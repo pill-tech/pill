@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ENDS, ROUND } from "./pill-ends.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -82,7 +83,7 @@ const ERRORS = (app) => app.said.filter((s) => (s.level === "error" && !/favicon
 /** Full screen's Note, as it is drawn: whether it is held, and its paint. */
 const NOTE_AT = `(() => {
   const b = document.querySelector('.vhv.vfull .vh .vta .lk'), s = getComputedStyle(b), r = b.getBoundingClientRect();
-  return { disabled: b.disabled, word: b.textContent.trim(), opacity: s.opacity, cursor: s.cursor, color: s.color, tone: s.backgroundColor, ring: s.boxShadow, border: s.borderTopColor, radius: parseFloat(s.borderTopLeftRadius), h: r.height, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  return { disabled: b.disabled, word: b.textContent.trim(), opacity: s.opacity, cursor: s.cursor, color: s.color, tone: s.backgroundColor, ring: s.boxShadow, border: s.borderTopColor, ends: ${ENDS}(b), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
 })()`;
 
 /** The least room between any two of the bar's pills as they are painted (their faces, less the room a target keeps). */
@@ -211,7 +212,7 @@ test("full screen's Note, held while the page's own note box is open, is drawn h
       assert.equal(held.word, "Note", `${name}: it keeps its word`);
       assert.equal(Number(held.opacity), 0.45, `${name}: faded to the kit's dim: ${J(held)}`);
       assert.equal(held.cursor, "default", `${name}: no pointer over a press that does nothing: ${J(held)}`);
-      assert.ok(held.radius >= held.h / 2 - 1, `${name}: still a pill: ${J(held)}`);
+      assert.ok(held.ends.off <= ROUND, `${name}: still a pill: ${J(held)}`);
       assert.equal(held.ring, "none", `${name}: no ring, no shadow: ${J(held)}`);
       assert.ok(/^rgba\(.*,\s*0\)$|transparent/.test(held.border), `${name}: no edge drawn round it: ${J(held)}`);
       if (!finger) {

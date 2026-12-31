@@ -258,13 +258,14 @@ html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg{background:color-mix(in s
   .dlv-rl-chips,.dlv-rl-bulk{gap:8px;margin-top:0}
   .dlv-rl-sum{margin-top:4px}
   .dlv .dlv-redline .seg.dlv-seg>:is(button,[data-slot=segmented-control-item]){min-width:44px}
-  /* A track and its thumb are drawn inside their 44px too: 36px and 32px for the two tabs, 32px and 28px for the rest. */
+  /* A track and its thumb are drawn inside their 44px too: 36px and 32px for the two tabs, 32px and 28px for the rest. The
+     thumb's clear edge is thicker over it than beside it, so its corner is said for each, or its ends are an egg's. */
   .dlv .dlv-redline .seg.dlv-seg{--_in:4px;position:relative;isolation:isolate;gap:0;padding:0;background:none}
   .dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg{--_in:6px;padding:0}
   .dlv .dlv-redline .seg.dlv-seg::before{content:"";position:absolute;z-index:-1;inset:var(--_in) 0;border-radius:var(--u-r-pill);background:var(--u-ground)}
   html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg{background:none}
   html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg::before{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
-  .dlv .dlv-redline .seg.dlv-seg>[role=radio],.dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg>[role=radio]{box-sizing:border-box;height:44px;padding:0 10px;border-block:solid calc(var(--_in) + 2px) transparent;border-inline:solid 2px transparent;background-clip:padding-box}
+  .dlv .dlv-redline .seg.dlv-seg>[role=radio],.dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg>[role=radio]{box-sizing:border-box;height:44px;padding:0 10px;border-block:solid calc(var(--_in) + 2px) transparent;border-inline:solid 2px transparent;border-radius:calc(22px - var(--_in))/22px;background-clip:padding-box}
   /* Said again for the one chosen: Light's own thumb is a whole `background`, which takes the clear edge back. */
   html .dlv .dlv-redline .seg.dlv-seg>[role=radio][role=radio][aria-checked=true]{background-clip:padding-box}
   .dlv-rl-go{min-height:44px}

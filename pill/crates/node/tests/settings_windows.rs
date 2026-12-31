@@ -24,6 +24,8 @@ const CODEX: &str = include_str!("../../../harnesses/codex.json");
 const SECURITY: &str = include_str!("../../../harnesses/codex-security.json");
 const ANTIGRAVITY: &str = include_str!("../../../harnesses/antigravity.json");
 const OPENCODE: &str = include_str!("../../../harnesses/opencode.json");
+const MUSE: &str = include_str!("../../../harnesses/muse.json");
+const MUSE_AUTH: &str = "xdg/config/muse/auth.json";
 
 struct World {
     dir: PathBuf,
@@ -188,11 +190,59 @@ fn an_antigravity_home_of_each_mode_shares_its_folders_with_no_privilege() {
     assert!(std::fs::symlink_metadata(world.home().join(".modes/api/.gemini/antigravity-acp/acp_token.json")).is_err());
 }
 
+/// Muse's configuration folder of each mode: its settings the mode's own, all
+/// else the shared one's, the person's git settings beside it, and one lock for
+/// every run of the account, none through the gateway.
+#[test]
+fn a_muse_home_of_each_mode_shares_its_folders_with_no_privilege() {
+    let world = unguarded_world(MUSE, MUSE_AUTH);
+    let git = world.dir.join("person").join(".config").join("git");
+    std::fs::create_dir_all(&git).unwrap();
+    std::fs::write(git.join("config"), "[user]\n").unwrap();
+    prepare_home(&world.table, &world.paths).unwrap();
+    let muse = world.shared().parent().unwrap().to_path_buf();
+    // The shared home's git link in other letters is git's all the same.
+    let config = muse.parent().unwrap();
+    std::fs::rename(config.join("git"), config.join("GIT")).unwrap();
+    std::fs::write(world.shared(), token("own")).unwrap();
+    std::fs::write(muse.join("trust.json"), "{}").unwrap();
+    let lock = muse.join(".auth.json.lock");
+    for mode in [RunAuth::Api, RunAuth::Account] {
+        // The same again changes nothing.
+        for _ in 0..2 {
+            let own = world.prepare(mode).join("xdg").join("config");
+            assert!(is_junction(&own.join("git")), "{mode:?}");
+            assert_eq!(std::fs::read_to_string(own.join("git").join("config")).unwrap(), "[user]\n");
+            let own = own.join("muse");
+            assert!(!is_junction(&own) && is_junction(&own.join("skills")), "{mode:?}");
+            std::fs::write(own.join("skills").join(mode.as_str()), "kept").unwrap();
+            assert_eq!(std::fs::read_to_string(muse.join("skills").join(mode.as_str())).unwrap(), "kept");
+            assert_eq!(FileIdentity::of_path(&own.join("trust.json")).unwrap(), FileIdentity::of_path(&muse.join("trust.json")).unwrap());
+            assert_eq!(std::fs::read_to_string(own.join("settings.json")).unwrap().contains("endpoint_transport"), mode == RunAuth::Api);
+            for name in ["auth.json", ".auth.json.lock"] {
+                assert_eq!(std::fs::symlink_metadata(own.join(name)).is_ok(), mode == RunAuth::Account, "{mode:?} {name}");
+            }
+            assert_eq!(lock.exists(), mode == RunAuth::Account, "made for its account's link alone");
+        }
+    }
+    world.assert_linked();
+    assert!(!muse.join("settings.json").exists());
+    assert_eq!(FileIdentity::of_path(&lock).unwrap(), FileIdentity::of_path(&world.at().with_file_name(".auth.json.lock")).unwrap());
+    // Ones left in the gateway's go, and the shared ones stay.
+    let api = world.home().join(".modes").join("api").join("xdg").join("config").join("muse");
+    std::fs::hard_link(world.shared(), api.join("auth.json")).unwrap();
+    std::fs::hard_link(&lock, api.join(".auth.json.lock")).unwrap();
+    world.prepare(RunAuth::Api);
+    assert!(std::fs::symlink_metadata(api.join("auth.json")).is_err() && std::fs::symlink_metadata(api.join(".auth.json.lock")).is_err());
+    assert_eq!(std::fs::read_to_string(world.shared()).unwrap(), token("own"));
+    assert!(lock.is_file());
+}
+
 /// A sign-in renewed by the harness, by the hub, and taken back: what a
 /// symbolic link does by itself.
 #[test]
 fn a_sign_in_is_renewed_and_taken_back_in_the_accounts_home_too() {
-    for (table, sign_in) in [(CODEX, "auth.json"), (ANTIGRAVITY, ".gemini/antigravity-acp/acp_token.json")] {
+    for (table, sign_in) in [(CODEX, "auth.json"), (ANTIGRAVITY, ".gemini/antigravity-acp/acp_token.json"), (MUSE, MUSE_AUTH)] {
         let world = unguarded_world(table, sign_in);
         let read = |at: &Path| std::fs::read_to_string(at).unwrap();
         // No sign-in yet: none is made up.
@@ -213,9 +263,9 @@ fn a_sign_in_is_renewed_and_taken_back_in_the_accounts_home_too() {
         // Written in place by the harness.
         std::fs::write(world.at(), token("in place")).unwrap();
         assert_eq!(read(&world.shared()), token("in place"));
-        // Put over the link: a newer one is kept (never over Codex's, which
-        // only the hub renews), an older one let go.
-        let kept = token(if sign_in == "auth.json" { "in place" } else { "renewed" });
+        // Put over the link: a newer one is kept (never over Codex's or
+        // Muse's, which only the hub renews), an older one let go.
+        let kept = token(if sign_in.ends_with("auth.json") { "in place" } else { "renewed" });
         aged(&world.shared(), 60);
         put_over(&world.at(), &token("renewed"), 0);
         world.prepare(RunAuth::Account);
@@ -249,7 +299,7 @@ fn a_sign_in_is_renewed_and_taken_back_in_the_accounts_home_too() {
 /// same: linked for the account's runs, and never for the gateway's.
 #[test]
 fn a_sign_in_in_other_letters_is_never_in_the_gateways_home() {
-    for (table, sign_in, written) in [(CODEX, "auth.json", "AUTH.json"), (ANTIGRAVITY, ".gemini/antigravity-acp/acp_token.json", ".gemini/antigravity-acp/ACP_Token.json")] {
+    for (table, sign_in, written) in [(CODEX, "auth.json", "AUTH.json"), (ANTIGRAVITY, ".gemini/antigravity-acp/acp_token.json", ".gemini/antigravity-acp/ACP_Token.json"), (MUSE, MUSE_AUTH, "xdg/config/muse/AUTH.json")] {
         let world = unguarded_world(table, sign_in);
         std::fs::create_dir_all(world.shared().parent().unwrap()).unwrap();
         std::fs::write(world.home().join(written), token("own")).unwrap();

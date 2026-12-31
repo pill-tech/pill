@@ -16,7 +16,9 @@
 //!   (`0600`, no secret in it), so it starts again with the node.
 //! - **Out of the way.** A writable run that needs the store's lock and
 //!   is not handed to the running sync (a backfill, `history`, a group
-//!   change, `store cleanup`) pauses it while it runs ([`pause`]). A sign-in
+//!   change, `store cleanup`) pauses it while it runs ([`pause`]). So does
+//!   a call from elsewhere that would be handed to it where the system's
+//!   sandbox cannot let it reach the sync's socket alone (Linux). A sign-in
 //!   or sign-out stops it ([`disarm`]) until the host's check passes again;
 //!   a sync that says the profile is signed out stops itself the same way.
 //!   Removing the profile stops it.
@@ -61,6 +63,8 @@ const READ_ONLY_ENV: &str = "WACLI_READONLY";
 const STORE_FLAG: &str = "--store";
 /// What a linked store holds.
 const SESSION_DB: &str = "session.db";
+/// The socket in a store its running sync takes other calls' work on.
+const SEND_SOCK: &str = ".send.sock";
 /// What wacli leaves in a store WhatsApp revoked.
 const SESSION_REVOKED: &str = "SESSION_REVOKED";
 /// Where the node keeps what it runs in the background, under its
@@ -169,16 +173,97 @@ fn flag_on(argv: &[String], flag: &str) -> bool {
     argv.iter().take_while(|word| *word != "--").any(|word| word == flag || word.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).is_some_and(truthy))
 }
 
-/// What a call needs of the sync, as wacli v0.28.0 takes its store's lock:
+/// How a call of wacli v0.31.0 uses the running sync's socket
+/// ([`SEND_SOCK`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Delegate {
+    /// It never dials it: a lock-free read, or a call that needs the sync
+    /// paused or stopped.
+    None,
+    /// Handed to the sync over it while one runs, else it takes the store's
+    /// lock itself.
+    OrLock,
+    /// It asks the running sync over it alone.
+    Only,
+}
+
+/// How a call uses the running sync's socket. A read-only one only asks after
+/// the sync: wacli refuses its writes itself, and downloads media with
+/// neither the socket nor the store's lock.
+pub(crate) fn delegate_of(run: &IntegrationRunSpec, argv: &[String]) -> Delegate {
+    let said = words(argv);
+    match (said.first().copied(), said.get(1).copied()) {
+        (Some("sync"), Some("health")) => Delegate::Only,
+        _ if read_only(run) => Delegate::None,
+        (Some("send" | "presence"), _)
+        | (Some("poll"), Some("vote"))
+        | (Some("profile"), Some("picture-info"))
+        | (Some("media"), Some("download"))
+        | (Some("messages"), Some("edit" | "pin"))
+        | (Some("chats"), Some("archive" | "unarchive" | "pin" | "unpin" | "mute" | "unmute" | "mark-read" | "mark-unread"))
+        | (Some("contacts"), Some("save" | "check")) => Delegate::OrLock,
+        _ => Delegate::None,
+    }
+}
+
+/// The one local socket a proxied call may connect to: its own store's
+/// [`SEND_SOCK`], for a call that dials it ([`delegate_of`]) where the
+/// system's sandbox can name it alone. `profile_dir` is the run's own.
+///
+/// What is asked over it is done by the sync, which is in no sandbox: it
+/// opens the file a `send file` names itself, so Pill's check of the call's
+/// words is all that holds that path, and the socket takes any send, edit or delete.
+/// So a read-only run is never given it for a call that could do without:
+/// `sync health` alone, which has no other way.
+pub(crate) fn delegate_socket(runner: &Runner, run: &IntegrationRunSpec, argv: &[String], profile_dir: &Path) -> Option<PathBuf> {
+    delegate_socket_for(runner, run, argv, profile_dir, crate::integration_egress::supports_unix_socket_allowlist())
+}
+
+/// [`delegate_socket`], told whether the sandbox can. None unless the store
+/// is a real folder in the profile's own, links followed, and the socket is
+/// its own, no link of either kind
+/// ([`crate::integration_egress::socket_is_its_own`]); one not there yet (the
+/// sync is just starting) is still named.
+fn delegate_socket_for(runner: &Runner, run: &IntegrationRunSpec, argv: &[String], profile_dir: &Path, allow_unix_socket: bool) -> Option<PathBuf> {
+    if !allow_unix_socket || !is_wacli(run) || delegate_of(run, argv) == Delegate::None {
+        return None;
+    }
+    let store = store_dir(runner, run).filter(|store| store.is_absolute())?;
+    let store = std::fs::canonicalize(store).ok()?;
+    if !store.starts_with(std::fs::canonicalize(profile_dir).ok()?) {
+        return None;
+    }
+    Some(store.join(SEND_SOCK)).filter(|socket| crate::integration_egress::socket_is_its_own(socket))
+}
+
+/// What a call needs of the sync, as wacli v0.31.0 takes its store's lock:
 /// a read-only one, nothing; `auth logout`, its stop; a write that takes
-/// the lock itself, a pause. Handed to a running sync over its socket, so
-/// needing nothing: `send`, `presence`, `poll`, `profile picture-info`,
-/// `media download`, `messages edit`, `chats` archive, pin and mute,
-/// `contacts save` and `check`, and group admin steps. Lock-free reads need
-/// nothing either, `sync health` (which asks the running sync) included.
+/// the lock itself, a pause. Handed to a running sync over its socket
+/// ([`delegate_of`]), so needing nothing: `send`, `presence`, `poll vote`,
+/// `profile picture-info`, `media download`, `messages edit` and `pin`, `chats`
+/// archive, pin, mute and mark-read and their opposites, `contacts save` and
+/// `check`. Lock-free reads (`poll show`) need nothing either, `sync health` (which asks the running sync) included.
+/// `messages delete` and `revoke`, and `groups info`, may be handed over too,
+/// but not every one (`--delete-media`, a message the store does not have): each
+/// still pauses it, and then takes the lock itself.
+/// Where the sandbox cannot let a call from elsewhere reach that socket
+/// alone (Linux), one that would be handed over needs a pause instead.
 pub(crate) fn need_of(run: &IntegrationRunSpec, argv: &[String]) -> Need {
+    need_of_for(run, argv, crate::integration_egress::supports_unix_socket_allowlist())
+}
+
+/// [`need_of`], told whether the sandbox can let a proxied call reach the
+/// sync's socket. Where it cannot, a proxied `sync health` finds no sync to
+/// ask and says so: it has no other way, a pause would only end what it asks
+/// after, and Linux's filter is never loosened for it (Landlock does not
+/// hold a pathname socket's `connect()`).
+pub(crate) fn need_of_for(run: &IntegrationRunSpec, argv: &[String], allow_unix_socket: bool) -> Need {
+    // A read-only one takes no lock, `media download` included.
     if read_only(run) {
         return Need::Nothing;
+    }
+    if run.proxied && !allow_unix_socket && delegate_of(run, argv) == Delegate::OrLock {
+        return Need::Pause;
     }
     let said = words(argv);
     match (said.first().copied(), said.get(1).copied(), said.get(2).copied()) {
@@ -898,7 +983,8 @@ mod tests {
     }
 
     fn need(argv: &[&str]) -> Need {
-        need_of(&spec(argv, false), &argv.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>())
+        let run = spec(argv, false);
+        need_of_for(&run, &run.argv, true)
     }
 
     #[test]
@@ -919,6 +1005,8 @@ mod tests {
         assert_eq!(need(&["sync", "--once"]), Need::Pause);
         assert_eq!(need(&["store", "cleanup"]), Need::Pause);
         assert_eq!(need(&["messages", "purge", "--chat", "x"]), Need::Pause);
+        assert_eq!(need(&["messages", "pin", "--chat", "x", "--id", "y"]), Need::Nothing, "the running sync is handed it");
+        assert_eq!(need(&["messages", "delete", "--chat", "x", "--id", "y", "--for-me", "--delete-media"]), Need::Pause, "it takes the lock itself");
         assert_eq!(need(&["groups", "rename", "--jid", "x"]), Need::Pause);
         assert_eq!(need(&["groups", "participants", "add", "--jid", "x"]), Need::Pause);
         for sub in ["set-picture", "remove-picture", "set-about", "set-name", "get-about", "business"] {
@@ -933,6 +1021,172 @@ mod tests {
         // Read-only: wacli refuses the writes itself; nothing waits.
         let ro = spec(&["history", "backfill"], true);
         assert_eq!(need_of(&ro, &ro.argv), Need::Nothing);
+    }
+
+    /// Every call handed to the running sync over its socket.
+    const HANDED_OVER: [&[&str]; 20] = [
+        &["send", "text", "--to", "1", "--message", "hi"],
+        &["--json", "--lock-wait", "5s", "send", "text", "--to", "1", "--message", "hi"],
+        &["--lock-wait=5s", "send", "file", "--to", "1"],
+        &["presence", "typing", "--to", "1"],
+        &["poll", "vote", "--chat", "x", "--id", "1"],
+        &["profile", "picture-info", "--jid", "x"],
+        &["--json", "media", "download", "--chat", "x", "--id", "1"],
+        &["messages", "edit", "--chat", "x", "--id", "1"],
+        &["messages", "pin", "--chat", "x", "--id", "1"],
+        &["messages", "pin", "--chat", "x", "--id", "1", "--unpin"],
+        &["chats", "archive", "--jid", "x"],
+        &["chats", "unarchive", "--jid", "x"],
+        &["chats", "pin", "--jid", "x"],
+        &["chats", "unpin", "--jid", "x"],
+        &["chats", "mute", "--jid", "x"],
+        &["chats", "unmute", "--jid", "x"],
+        &["chats", "mark-read", "--jid", "x"],
+        &["chats", "mark-unread", "--jid", "x"],
+        &["contacts", "save", "--jid", "x"],
+        &["contacts", "check", "1"],
+    ];
+    /// Lock-free reads, which never dial it.
+    const LOCK_FREE: [&[&str]; 16] = [
+        &["poll", "show", "--chat", "x", "--id", "1"],
+        &["chats", "show", "--jid", "x"],
+        &["--json", "chats", "list"],
+        &["--json", "--lock-wait", "5s", "messages", "list", "--chat", "send"],
+        &["messages", "search", "send"],
+        &["messages", "show", "--id", "1"],
+        &["messages", "context", "--id", "1"],
+        &["messages", "export", "--chat", "x"],
+        &["--json", "auth", "status"],
+        &["contacts", "resolve", "1@lid"],
+        &["groups", "list"],
+        &["groups", "participants", "list", "--jid", "x"],
+        &["doctor"],
+        &["history", "coverage"],
+        &["history", "fill", "--chat", "x"],
+        &["contacts", "import-system", "--dry-run"],
+    ];
+    /// Calls that need the sync out of the way.
+    const PAUSED: [&[&str]; 11] = [
+        &["history", "backfill", "--chat", "x"],
+        &["sync", "--once"],
+        &["store", "cleanup"],
+        &["messages", "delete", "--id", "1"],
+        &["messages", "delete", "--id", "1", "--for-me", "--delete-media"],
+        &["messages", "revoke", "--id", "1"],
+        &["groups", "info", "--jid", "x"],
+        &["groups", "rename", "--jid", "x"],
+        &["media", "retry"],
+        &["profile", "set-about", "x"],
+        &["auth", "--qr-format", "text"],
+    ];
+
+    #[test]
+    fn only_a_call_the_running_sync_answers_uses_its_socket() {
+        let of = |argv: &[&str], read_only: bool| {
+            let run = spec(argv, read_only);
+            delegate_of(&run, &run.argv)
+        };
+        for argv in HANDED_OVER {
+            assert_eq!(of(argv, false), Delegate::OrLock, "{argv:?}");
+            assert_eq!(of(argv, true), Delegate::None, "read-only {argv:?}");
+        }
+        for argv in LOCK_FREE.into_iter().chain(PAUSED).chain([&["auth", "logout"][..], &[], &["--json"]]) {
+            assert_eq!((of(argv, false), of(argv, true)), (Delegate::None, Delegate::None), "{argv:?}");
+        }
+        for read_only in [false, true] {
+            assert_eq!(of(&["--json", "sync", "health"], read_only), Delegate::Only);
+        }
+    }
+
+    /// Where the sandbox cannot let a call from elsewhere reach the sync's
+    /// socket, one that would be handed over takes the store's lock itself:
+    /// the sync makes way for it, and for nothing it did not before.
+    #[test]
+    fn a_call_kept_from_the_syncs_socket_pauses_it_instead() {
+        let of = |argv: &[&str], read_only: bool, proxied: bool, allowed: bool| {
+            let run = IntegrationRunSpec { proxied, ..spec(argv, read_only) };
+            need_of_for(&run, &run.argv, allowed)
+        };
+        for argv in HANDED_OVER {
+            assert_eq!(of(argv, false, true, true), Need::Nothing, "{argv:?}");
+            assert_eq!(of(argv, false, true, false), Need::Pause, "{argv:?}");
+            // wacli refuses a read-only write itself, and downloads media
+            // without the lock.
+            for allowed in [false, true] {
+                assert_eq!(of(argv, true, true, allowed), Need::Nothing, "read-only {argv:?}");
+            }
+            // A run on its own machine is in no sandbox: it dials it.
+            assert_eq!(of(argv, false, false, false), Need::Nothing, "local {argv:?}");
+        }
+        for allowed in [false, true] {
+            for argv in LOCK_FREE.into_iter().chain([&["sync", "health"][..]]) {
+                assert_eq!((of(argv, false, true, allowed), of(argv, true, true, allowed)), (Need::Nothing, Need::Nothing), "{argv:?}");
+            }
+            for argv in PAUSED {
+                assert_eq!((of(argv, false, true, allowed), of(argv, true, true, allowed)), (Need::Pause, Need::Nothing), "{argv:?}");
+            }
+            assert_eq!(of(&["auth", "logout"], false, true, allowed), Need::Stop);
+        }
+        // What this system's runs get.
+        let run = spec(HANDED_OVER[0], false);
+        let here = if cfg!(target_os = "macos") { Need::Nothing } else { Need::Pause };
+        assert_eq!(need_of(&run, &run.argv), here);
+    }
+
+    #[test]
+    fn a_calls_socket_is_its_own_stores_and_never_a_link() {
+        let dir = scratch("socket");
+        let runner = fake_wacli(&dir);
+        let store = store_of(&runner);
+        let named = |run: &IntegrationRunSpec, allowed: bool| delegate_socket_for(&runner, run, &run.argv, &store, allowed);
+        let send = spec(HANDED_OVER[1], false);
+        let socket = store.join(SEND_SOCK);
+        // The sync just starting, its socket not there yet, then there.
+        assert_eq!(named(&send, true), Some(socket.clone()));
+        std::fs::write(&socket, b"").unwrap();
+        assert_eq!(named(&send, true), Some(socket.clone()));
+        assert_eq!(named(&spec(&["sync", "health"], true), true), Some(socket.clone()));
+        assert_eq!(named(&spec(&["media", "download"], false), true), Some(socket.clone()));
+        assert_eq!(named(&send, false), None, "a sandbox that cannot name it alone");
+        assert_eq!(delegate_socket(&runner, &send, &send.argv, &store), cfg!(target_os = "macos").then(|| socket.clone()));
+        // Another integration's run, or program, is none of wacli's.
+        assert_eq!(named(&IntegrationRunSpec { integration_id: "other".into(), ..send.clone() }, true), None);
+        assert_eq!(named(&IntegrationRunSpec { program: "other".into(), ..send.clone() }, true), None);
+        for argv in LOCK_FREE.into_iter().chain(PAUSED).chain([&["auth", "logout"][..]]) {
+            assert_eq!((named(&spec(argv, false), true), named(&spec(argv, true), true)), (None, None), "{argv:?}");
+        }
+        for argv in HANDED_OVER {
+            assert_eq!(named(&spec(argv, true), true), None, "read-only {argv:?}");
+        }
+        // A link, to a socket there is or to none.
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("host.sock"), b"").unwrap();
+        for target in ["host.sock", "gone.sock"] {
+            std::fs::remove_file(&socket).unwrap();
+            std::os::unix::fs::symlink(outside.join(target), &socket).unwrap();
+            assert_eq!(named(&send, true), None, "{target}");
+        }
+        std::fs::remove_file(&socket).unwrap();
+        // A second name for a socket elsewhere, till that is its only one.
+        std::fs::hard_link(outside.join("host.sock"), &socket).unwrap();
+        assert_eq!(named(&send, true), None, "a hard link");
+        std::fs::remove_file(outside.join("host.sock")).unwrap();
+        assert_eq!(named(&send, true), Some(socket.clone()));
+        std::fs::remove_file(&socket).unwrap();
+        // A store outside the profile's folder: named so, by `..`, by a link
+        // in the profile, relative, or not there.
+        std::os::unix::fs::symlink(&outside, store.join("linked")).unwrap();
+        std::fs::create_dir_all(store.join("inner")).unwrap();
+        let profile = pill_proto::integrations_exec::PROFILE_DIR;
+        let at = |value: String| named(&IntegrationRunSpec { prefix_args: vec![STORE_FLAG.into(), value], ..send.clone() }, true);
+        for escaping in [outside.display().to_string(), format!("{profile}/../.."), format!("{profile}/linked"), "inner".into(), format!("{profile}/gone")] {
+            assert_eq!(at(escaping.clone()), None, "{escaping}");
+        }
+        assert_eq!(at(format!("{profile}/inner")), Some(store.join("inner").join(SEND_SOCK)));
+        assert_eq!(named(&IntegrationRunSpec { prefix_args: Vec::new(), ..send.clone() }, true), None, "no store named");
+        assert_eq!(delegate_socket_for(&runner, &send, &send.argv, &dir.join("gone"), true), None, "no profile folder");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

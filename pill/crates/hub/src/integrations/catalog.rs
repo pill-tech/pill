@@ -253,18 +253,17 @@ impl Entry {
     /// ("(read-only MCP)", [`without_kind_notes`]) weighs nothing: its words
     /// are only for a catalog query ([`Words::noted`]). A many-word id,
     /// name, tag, alias or display name ("Run Cloud", "fact-check", "Docker
-    /// Compose", "10-K")
-    /// weighs as a tag only where the task says it whole, so none of its
-    /// common words ("cloud", "check", "compose") is a name or a tag alone;
-    /// "many" is counted on its words as written, stop words and all. Its
-    /// program and any name of three letters or fewer (`tofu`, `pup`, `az`)
-    /// name it only beside [`FIT_LEAST`] of other words: said alone, one
-    /// weighs what its own tags or text give it (`aws` 3, its tag) and no
-    /// [`IDENTITY_BOOST`] ([`Words::identity`]). Only its
-    /// `agent_hints.exclude_terms` veto it ([`Words::veto`]): what its note
-    /// says it is not for is told to agents, never matched. Each word is a
-    /// [`stem`]. Read once per catalog, when first asked for ([`Catalog::words`]), where its
-    /// identity is held to what no other integration also claims.
+    /// Compose", "10-K") weighs as a tag only where the task says it whole,
+    /// so none of its common words ("cloud", "check", "compose") is a name
+    /// or a tag alone; "many" is counted on its words as written, stop words
+    /// and all. Its program and any name of three letters or fewer (`tofu`,
+    /// `pup`, `az`) name it only beside [`FIT_LEAST`] of other words: said
+    /// alone, one weighs what its own tags or text give it (`aws` 3, its tag)
+    /// and no [`IDENTITY_BOOST`] ([`Words::identity`]). Only its
+    /// `agent_hints.exclude_terms` veto it ([`Words::veto`]): what its note says
+    /// it is not for is told to agents, never matched. Each word is a [`stem`].
+    /// Read once per catalog, when first asked for ([`Catalog::words`]), where
+    /// its identity is held to what no other integration also claims.
     pub fn words(&self) -> Words {
         let m = &self.manifest;
         let hints = &m.agent_hints;
@@ -283,6 +282,7 @@ impl Entry {
                 [] => continue,
                 [one] if one.chars().count() > SHORT_NAME_MOST => {
                     words.named.insert(stem(one));
+                    words.names.insert(one.clone());
                     words.written.insert(one.clone());
                 }
                 [_] => {}
@@ -463,6 +463,9 @@ fn stems<'a>(texts: impl Iterator<Item = &'a str>) -> std::collections::BTreeSet
 pub struct Words {
     /// A one-word id or name of more than [`SHORT_NAME_MOST`] letters.
     pub named: std::collections::BTreeSet<String>,
+    /// [`Self::named`] as written, not stemmed: [`rank`] breaks a tie by them
+    /// ("email" is Emails, "hosted" is no Hostinger).
+    pub names: std::collections::BTreeSet<String>,
     /// Its one-word tags, capability tags, aliases and display name.
     pub tagged: std::collections::BTreeSet<String>,
     /// Its summary, about, summary line and recommend-when note (never a
@@ -505,7 +508,9 @@ pub struct Words {
     /// for a task that names places, none of them its; nor where the only
     /// words of it the task has are places; nor, where the task names none
     /// of its places, where its other words the task has are only those any
-    /// law says ([`GENERIC_LAW`]: "employment law article 5").
+    /// law says ([`GENERIC_LAW`]: "employment law article 5"); nor for a
+    /// household bill ([`household_bill`]: "my gas bill"), unless the task
+    /// asks of law or names one of its places.
     pub places: std::collections::BTreeSet<&'static str>,
 }
 
@@ -668,7 +673,7 @@ impl ToldOf for AgentsCatalog {
 /// nobody can connect now.
 pub(super) fn not_connected(id: &str, withheld: bool) -> String {
     if withheld {
-        format!("{id} is not connected, and cannot be now: it is temporarily disabled while its sign-in flow is being upgraded. Do the task another way")
+        format!("{id} is not connected, and cannot be now: it is not offered yet. Do the task another way")
     } else {
         format!("{id} is not connected: suggest it to the owner (`integration_suggest`)")
     }

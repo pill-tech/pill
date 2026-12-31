@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { SecretIntakeError, SecretLinkError, getSecretSpec, secretLinkOf, secretRelayToConfirm, submitCardShare, submitSecret, submitVaultPasswordSetup, submitVaultUnlock, verifiedSecretLink } from "../src/secretIntake.js";
+import { type SecretIntakeOptions, SecretIntakeError, SecretLinkError, getSecretSpec, secretLinkOf, secretRelayToConfirm, submitCardShare, submitSecret, submitVaultPasswordSetup, submitVaultUnlock, verifiedSecretLink } from "../src/secretIntake.js";
 import { base64urlEncode, hubIdFromKey } from "../src/pill_link/tunnel.js";
 import { PILL } from "./hub.js";
 
@@ -98,6 +98,24 @@ test("a refusal is the hub's words, refused; a line that never answers is not re
   await assert.rejects(getSecretSpec(LINK, { socketClass: Socket }), (e: unknown) => e instanceof SecretIntakeError && e.refused && e.message === "the link expired");
   const { Socket: Silent } = standIn(() => null);
   await assert.rejects(getSecretSpec(LINK, { socketClass: Silent, within: 30 }), (e: unknown) => e instanceof SecretIntakeError && !e.refused);
+});
+
+test("a line the hub closes with a `bye` is a refusal in its words, with no form: never a hub not reached", async () => {
+  // As `feed.rs` says them, before a link is looked up: the form's `vaultRefusal` tells by the words that it is still good.
+  const byes = [
+    { t: "bye", why: "other", reason: "too many secret forms at once: try again in a moment" },
+    { t: "bye", why: "hello", reason: "no hello came in time" },
+  ];
+  for (const bye of byes)
+    for (const ask of [
+      (o: SecretIntakeOptions) => getSecretSpec(LINK, o),
+      (o: SecretIntakeOptions) => submitVaultUnlock(LINK, { password: "correct horse" }, o),
+      (o: SecretIntakeOptions) => submitCardShare(LINK, { choice: "decline" }, o),
+    ]) {
+      const { Socket, log } = standIn(() => bye);
+      await assert.rejects(ask({ socketClass: Socket }), (e: unknown) => e instanceof SecretIntakeError && e.refused && e.message === bye.reason && e.spec === null);
+      assert.equal(log.closed, 1);
+    }
 });
 
 test("the intake keeps nothing: no storage, no console, no outbox", () => {

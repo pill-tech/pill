@@ -1,8 +1,8 @@
 // One password manager the vault syncs from, `#/settings/vault/sources/<id>` (VS-3; redrawn in VS-3R; wiki
 // `security/vault-password-manager-sync` 5), top to bottom in the order it is asked about: whose it is and how it
 // stands, with the one press that helps (Sync now, Resume, Update credential, Move) and the rest behind More; its figures in
-// one strip; its conflicts, then its logins that can't be read, each only while it has any; how it syncs; what it takes; the
-// machines it syncs on; how it connects; Disconnect.
+// one strip; the vaults it can open no more, its conflicts, then its logins that can't be read, each only while it has any;
+// how it syncs; what it takes; the machines it syncs on; how it connects; Disconnect.
 //
 // Every change is the owner's (`vault.source_update`, `vault.source_sync`, `vault.source_delete`): the hub refuses
 // anyone else, and the refusal is said in plain words. A change is drawn at once and sent in its turn (`vaultWrites.ts`).
@@ -13,10 +13,11 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   CREDENTIAL_FIELDS, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, buildCredential, credentialFixes, directionLocked, entryFacts, entryLine, entryTitle, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
-  massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, unreadBySource, unreadMayBeOf, wayHasCredential, wayOfSource, websiteFilterWords,
+  faultBesideUnread, loginsWords, lostVaults, massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, unreadBySource, unreadMayBeOf, wayHasCredential, wayOfSource, websiteFilterWords, withoutVault,
 } from "@pill/sync";
-import type { ConnectWay, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
+import type { ConnectWay, LostVaultRow, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
 import { useHealth, useRows } from "../sync";
+import { awaySaid, awayWord, machineHealth } from "./placesWords";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
 import { Confirm, Sheet } from "../kit/Sheet";
@@ -46,7 +47,7 @@ import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { syncSaid, syncedSaid } from "./syncSaid";
-import { nth } from "./commas";
+import { factComma, nth } from "./commas";
 
 const reason = (a: unknown, fallback: string) => plainWords(str((a as { reason?: unknown }).reason), fallback) || fallback;
 
@@ -64,27 +65,33 @@ async function saveCredential(id: string, credential: string): Promise<Wrote> {
  * A source synced now (`vault.source_sync`), its answer said in a toast as counts, what left the vault among them.
  * `allowMass`: the owner has said a mass removal may go through; left out, the hub holds one (VS-1R4; an older hub knows
  * no such word, and lets any sync asked for go through, so a held source is never synced unasked: `VaultSourcePage`).
+ * `gone`: the ids of the vaults the owner has said are gone for good, whose logins this sync lets go.
  */
-export async function syncSource(s: VaultSource, mode: "pull" | "push" | "both" = "both", allowMass = false): Promise<boolean> {
+export async function syncSource(s: VaultSource, mode: "pull" | "push" | "both" = "both", allowMass = false, gone: readonly string[] = []): Promise<boolean> {
   if (!lineUp()) {
     toast({ text: t("settingsInline.vaultSources.cantReachHub"), tone: "fault" });
     return false;
   }
   try {
-    const a = await vaultSend("vault.source_sync", { id: s.id, mode, ...(allowMass ? { allow_mass: true } : {}) }).answer;
+    const a = await vaultSend("vault.source_sync", { id: s.id, mode, ...(allowMass ? { allow_mass: true } : {}), ...(gone.length ? { gone_vaults: [...gone] } : {}) }).answer;
     if (!a.ok) {
       toast({ text: reason(a, t("settings.settings.notSynced")), tone: "fault" });
       return false;
     }
     const out = ((a as { output?: unknown }).output ?? {}) as Record<string, unknown>;
-    const err = str(out.error);
+    // A vault said to be gone went, or its logins changed here are the owner's to settle now: another one lost stays listed
+    // on the source's page, and is no fault of this. Only what became of it is said, as nothing else may have been read.
+    const [went, kept] = [Number(out.tombstoned) || 0, Number(out.conflicts) || 0];
+    const settled = gone.length > 0 && went + kept > 0 && out.error === "share_not_found";
+    const err = settled ? "" : str(out.error);
     const read = refreshVault(true);
     if (err) {
       // How many could not be read is told by the list as this sync left it, not as it was before.
       const unread = err === "store_failed" ? unreadBySource((await read).entries, [s]).get(s.id) : 0;
       const text = syncSaid(sourceErrorWords(s, err, unread));
       toast(syncErrorQuiet(err) ? { text } : { text, tone: "fault" });
-    } else toast({ text: syncedSaid(syncedWords(out, mode)) });
+    } else if (settled) toast({ text: syncedSaid([went ? `${went} removed` : "", kept ? `${kept} ${kept === 1 ? "conflict" : "conflicts"}` : ""].filter(Boolean).join(", ")) });
+    else toast({ text: syncedSaid(syncedWords(out, mode)) });
     return !err;
   } catch {
     toast({ text: t("settingsInline.settings.couldntReachHubTryAgain"), tone: "fault" });
@@ -98,12 +105,14 @@ export function useOwnerMachines() {
   const health = useHealth();
   const machines = createMemo(() => nodes().filter(isMachine));
   const online = (n: Row) => {
-    const h = ((health()?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && x.id === n.id);
+    const h = machineHealth(health(), n);
     return h ? h.up === true : n.online === true;
   };
+  /** Its line's state in a word: "Online", else why it is away, as its State on Places says it. */
+  const lineWord = (n: Row) => (online(n) ? t("settings.places.online") : awaySaid(awayWord(machineHealth(health(), n))));
   const nameOf = (id: string | undefined) => (id ? str(machines().find((n) => n.id === id)?.name) || t("settingsInline.skills.machine") : "");
   const isMac = (n: Row) => /mac|darwin/i.test(str(n.os));
-  return { machines, online, nameOf, isMac };
+  return { machines, online, lineWord, nameOf, isMac };
 }
 
 /** Where a source syncs from: the cloud, by the hub itself, or its first machine. */
@@ -144,9 +153,9 @@ export const STORAGE_LINE: Readonly<Record<SyncModeKind, string>> = {
 /**
  * A new credential for a source, in the fields its way asks for (`CREDENTIAL_FIELDS`: a token; a Bitwarden API key's
  * client id, secret and master password; a KeePassXC database's password), sealed as the hub keeps it
- * (`buildCredential`), sent once and wiped as the sheet closes. Never shows the one kept.
+ * (`buildCredential`), sent once and wiped as the sheet closes. Never shows the one kept. `onSaved`: the hub took it.
  */
-export function CredentialSheet(props: { source: VaultSource | null; onClose: () => void }): JSX.Element {
+export function CredentialSheet(props: { source: VaultSource | null; onClose: () => void; onSaved?: () => void }): JSX.Element {
   const sealed = new Map<string, SealedSecretFieldHandle>();
   let plain: HTMLInputElement | undefined;
   const [busy, setBusy] = createSignal(false);
@@ -191,7 +200,10 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
     setBusy(true);
     const saved = await saveCredential(s.id, built.credential);
     // Taken, whether or not the sheet is still there to say it.
-    if (saved === true) toast({ text: t("settings.vaultSources.credentialUpdated") });
+    if (saved === true) {
+      toast({ text: t("settings.vaultSources.credentialUpdated") });
+      props.onSaved?.();
+    }
     if (mine !== session) return;
     if (saved === true) return void close();
     wipe();
@@ -300,7 +312,7 @@ export function MachinePicks(props: {
   /** Left out where the sheet's own main button pairs one. */
   onPair?: () => void;
 }): JSX.Element {
-  const { machines, online, isMac } = useOwnerMachines();
+  const { machines, online, lineWord, isMac } = useOwnerMachines();
   const macOnly = () => !machineTakes(props.way, false);
   const offered = createMemo(() => machines().filter((n) => machineTakes(props.way, isMac(n))));
   return (
@@ -330,7 +342,7 @@ export function MachinePicks(props: {
                   <Ic i={isMac(n) ? "i-laptop" : "i-server"} class="u-ic" />
                   <span class="vt-pick-t">
                     <span class="vt-pick-n">{str(n.name) || t("settingsInline.projectPage.machine")}</span>
-                    <span class="vt-pick-l">{online(n) ? props.says?.(n) ?? t("settings.places.online") : t("settings.deviceConnections.offline")}</span>
+                    <span class="vt-pick-l">{(online(n) && props.says?.(n)) || lineWord(n)}</span>
                   </span>
                   <Tick on={on()} />
                 </button>
@@ -527,7 +539,7 @@ function ProviderSettings(props: { source: VaultSource; edit: (edit: SourceEdit)
 
 /** The machines a source syncs on, first first: each of the owner's machines, in or out, moved up or down. */
 function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => Promise<Wrote> }): JSX.Element {
-  const { machines, online, isMac } = useOwnerMachines();
+  const { machines, lineWord, isMac } = useOwnerMachines();
   const s = () => props.source;
   const listed = createMemo(() => {
     const pool = s().machine_pool;
@@ -567,7 +579,7 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
                 name={str(n.name) || t("settingsInline.projectPage.machine")}
                 line={
                   <span class="vt-pl">
-                    <span>{online(n) ? t("settings.places.online") : t("settings.deviceConnections.offline")}</span>
+                    <span>{lineWord(n)}</span>
                     <Show when={inPool() && many()}>
                       <span>{at() === 0 ? t("settings.vaultSources.triedFirst") : t("settings.vaultSources.triedNth", { nth: nth(at() + 1) })}</span>
                     </Show>
@@ -591,6 +603,31 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
 
 /** The states a source's head says in the fault's colour: what stops it, or waits on the owner. */
 const HEALTH_BAD: ReadonlySet<SourceHealth> = new Set<SourceHealth>(["halted", "held", "unread", "behind", "failing", "conflicts"]);
+
+/** A lost vault's name, or that it has none. */
+const vaultName = (v: LostVaultRow): string => v.name || t("settings.vaultSources.unnamedVault");
+/** What a lost vault's row says of it: how many logins are kept, and what it is called now where it was only renamed. */
+const lostLine = (v: LostVaultRow): string => [syncSaid(loginsWords(v.items)), v.renamed_to ? t("settings.vaultSources.renamedTo", { name: v.renamed_to }) : ""].filter(Boolean).join(factComma());
+/** What a lost vault's button says, by itself and with the vault it is about. */
+const lostPress = (v: LostVaultRow): { words: string; label: string } => {
+  const name = vaultName(v);
+  if (v.by === "none") return { words: t("settings.vaultSources.changeVaults"), label: t("settings.vaultSources.changeVaultsFor", { name }) };
+  if (v.by === "filter") return { words: t("settings.vaultSources.stopSyncing"), label: t("settings.vaultSources.stopSyncingVault", { name }) };
+  return v.items === 1
+    ? { words: t("settings.vaultSources.removeLogin"), label: t("settings.vaultSources.removeLoginFrom", { name }) }
+    : { words: t("settings.vaultSources.removeLogins"), label: t("settings.vaultSources.removeLoginsFrom", { name }) };
+};
+/** What is asked before a lost vault is settled: which, what becomes of its logins, and the way out. */
+const lostAsk = (v: LostVaultRow): { title: string; lead: string; safe: string } => {
+  // In a question, a vault with no name is not one called that.
+  const name = v.name || t("settings.vaultSources.thisVault");
+  const one = v.items === 1;
+  return {
+    title: t(v.by === "filter" ? "settings.vaultSources.stopSyncingAsk" : one ? "settings.vaultSources.removeLoginAsk" : "settings.vaultSources.removeLoginsAsk", { name }),
+    lead: one ? t("settings.vaultSources.lostGoesOne") : t("settings.vaultSources.lostGoes", { n: String(v.items) }),
+    safe: t(one ? "settings.vaultAdd.keep" : "settings.vaultSources.keepThem"),
+  };
+};
 
 /** The source `id` as the copy has it, with its row's own revision. */
 function keptSource(m: ReturnType<typeof useModel>, id: string): RowAt<VaultSource> | null {
@@ -635,6 +672,45 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
     setSyncing(mode);
     await syncSource(s, mode, allowMass);
     setSyncing("");
+  };
+  // A vault it can open no more, settled as the owner says: its logins go, by a sync that says so.
+  const [settling, setSettling] = createSignal<LostVaultRow | null>(null);
+  const lost = createMemo(() => ((s) => (s && !s.paused ? lostVaults(s) : []))(source()));
+  // One only renamed opens still: no new credential finds it by the name it had.
+  const credInLost = () => wayHasCredential(way()) && lost().some((v) => !v.renamed_to);
+  const filterField = () => document.getElementById("vt-sc-v-in");
+  // Where the focus goes as the question closes: its button, or the filter where that is what is left to change.
+  let backToFilter = false;
+  const settle = async (v: LostVaultRow) => {
+    const s = source();
+    if (!s || syncing()) return;
+    // Its name out of the filter as that is by now, which another screen may have changed since this was asked: never the
+    // last one there, as with none every vault is synced.
+    const last = (vaults: readonly string[]) => vaults.length > 0 && !withoutVault(vaults, v.name).length;
+    backToFilter = v.by === "filter" && last(s.scope.vaults);
+    setSettling(null);
+    if (backToFilter) return;
+    setSyncing("both");
+    let kept = false;
+    const w =
+      v.by === "filter"
+        ? await edit((now) => {
+            kept = last(now.scope.vaults);
+            return kept ? {} : { scope: { ...now.scope, vaults: withoutVault(now.scope.vaults, v.name) } };
+          })
+        : true;
+    if (w !== true) toast({ text: String(w), tone: "fault" });
+    else if (kept) filterField()?.focus();
+    else await syncSource(s, "both", false, v.ids);
+    setSyncing("");
+  };
+  const pressLost = (v: LostVaultRow) => {
+    if (v.by === "none") return filterField()?.focus();
+    if (syncing()) return;
+    backToFilter = false;
+    // With no login to lose there is nothing to ask.
+    if (v.items) setSettling(v);
+    else void settle(v);
   };
   const pause = async () => {
     const s = source();
@@ -695,14 +771,18 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   // A machine back since the last try is not said to be offline: the source is behind, and syncs soon.
   const back = () => source()!.locality === "machine_pool" && machines().some((n) => source()!.machine_pool.includes(str(n.id)) && online(n));
   const stale = () => back() && ["machine_away", "machine_went_away"].includes(source()!.status.last_error_code ?? "");
-  const bad = () => HEALTH_BAD.has(health()) && !stale();
+  const bad = () => HEALTH_BAD.has(health()) && (health() === "unread" || !stale());
   const unreadOf = useUnreadBySource(() => ((s) => (s ? [s] : []))(source()), away);
   const unread = () => ((all) => (all ? all.get(props.id) : null))(unreadOf());
   const words = () => syncSaid((health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!, undefined, unread())) || sourceNeed(source()!, now(), unread())?.words || HEALTH_WORDS[health()]);
+  // Beside a login not read, what else is wrong (a change its manager would not take) is said on its own, under the head.
+  const beside = () => (stale() ? null : faultBesideUnread(source()!));
   // A misplaced one is only set to its place: `MacBook Pro`, `Only syncs in the cloud` would read as said of the Mac.
   const place = () => (misplacedTo(source()!) ? keptWords("set", source()!, nameOf) : whereWords(source()!, nameOf));
   // The one thing to press: a sign-in refused is fixed by its credential, a paused source by Resume, one kept where it cannot sync moved, any other synced.
   const lead = (): "credential" | "resume" | "move" | "sync" => (source()!.paused ? "resume" : misplacedTo(source()!) ? "move" : source()!.status.halted && credentialFixes(source()!) ? "credential" : "sync");
+  // One the filter knows by its old name can be opened: the list is then of what waits on the owner.
+  const lostTitle = () => t(lost().some((v) => v.renamed_to) ? "settings.vaultList.needsAttention" : "settings.vaultSources.lostVaults");
   const owed = () => source()!.status.pending_writebacks + source()!.status.failed_writebacks;
   const act = (v: string) => {
     if (v === "sync") void run("both");
@@ -716,7 +796,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
     // Nothing is sent or read where its manager does not run: a sync is offered again once it has moved.
     ...(lead() === "sync" || source()!.paused || misplacedTo(source()!) ? [] : [{ value: "sync", label: t("settings.pillRouter.syncNow"), icon: "i-loop" }]),
     ...(owed() && !source()!.paused && !misplacedTo(source()!) ? [{ value: "push", label: t("settings.vaultSources.sendChangesNow"), icon: "i-upl" }] : []),
-    ...(wayHasCredential(way()) && lead() !== "credential" ? [{ value: "credential", label: t("settings.vaultSources.updateCredential"), icon: "i-key" }] : []),
+    ...(wayHasCredential(way()) && lead() !== "credential" && !credInLost() ? [{ value: "credential", label: t("settings.vaultSources.updateCredential"), icon: "i-key" }] : []),
     ...(source()!.paused ? [] : [{ value: "pause", label: t("settingsInline.projectPage.pause2"), icon: "i-pause" }]),
   ];
   return (
@@ -757,7 +837,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                     </Btn>
                   </Show>
                   <Show when={lead() === "sync"}>
-                    <Btn kind="pri" icon="i-loop" class="vt-sync-b" aria-busy={syncing() ? "true" : undefined} aria-disabled={syncing() ? "true" : undefined} onClick={() => void run("both")}>
+                    {/* Beside a vault lost it is no way out: it would only find it lost again. */}
+                    <Btn kind={lost().length ? "" : "pri"} icon="i-loop" class="vt-sync-b" aria-busy={syncing() ? "true" : undefined} aria-disabled={syncing() ? "true" : undefined} onClick={() => void run("both")}>
                       {syncing() ? t("settings.pillRouter.syncing") : t("settings.pillRouter.syncNow")}
                     </Btn>
                   </Show>
@@ -777,6 +858,16 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                     {t("settings.vaultSources.review")}
                   </Btn>
                 </section>
+              </Show>
+              <Show when={beside()}>
+                {(f) => (
+                  <section class="vt-strip" data-vault="source-beside" aria-label={t("settings.vaultList.needsAttention")}>
+                    <span class="vt-strip-t">
+                      <span class="vt-strip-n">{syncSaid(f().words)}</span>
+                      <span class="vt-strip-s fault">{syncSaid(f().why)}</span>
+                    </span>
+                  </section>
+                )}
               </Show>
 
               <dl class="vt-stats" data-vault="source-status" aria-label={t("settingsInline.updates.status")}>
@@ -804,6 +895,36 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                   <dd class={s().status.failed_writebacks ? "num fault" : "num"}>{s().status.failed_writebacks || s().status.pending_writebacks}</dd>
                 </div>
               </dl>
+
+              <Show when={lost().length}>
+                <LSection
+                  find="Vaults that can't be opened"
+                  name={lostTitle()}
+                  class="vt-sec"
+                  data={{ "data-vault": "source-lost" }}
+                  action={credInLost() ? { label: t("settings.vaultSources.updateCredential"), onPress: () => setCred(true) } : undefined}
+                >
+                  <LRows label={lostTitle()} class="vt-rows">
+                    <For each={lost()} keyed={(v) => `${v.by}:${v.ids.join()}:${v.name}`}>
+                      {(v) => (
+                        <LRow
+                          name={vaultName(v())}
+                          line={lostLine(v())}
+                          end={
+                            // One no id tells apart is not to be let go by itself: only its access given back settles it.
+                            <Show when={v().by !== "access"}>
+                              <Btn class="vt-resolve" aria-label={lostPress(v()).label} aria-disabled={syncing() && v().by !== "none" ? "true" : undefined} onClick={() => pressLost(v())}>
+                                {lostPress(v()).words}
+                              </Btn>
+                            </Show>
+                          }
+                          data={{ "data-lost": v().name }}
+                        />
+                      )}
+                    </For>
+                  </LRows>
+                </LSection>
+              </Show>
 
               <Show when={conflicts().length}>
                 <LSection find="Conflicts" name={t("settings.vaultSources.conflicts")} class="vt-sec" data={{ "data-vault": "source-conflicts" }}>
@@ -902,6 +1023,18 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 onCancel={() => setRemoving(false)}
               />
 
+              <Confirm
+                open={!!settling()}
+                title={settling() ? lostAsk(settling()!).title : ""}
+                lead={settling() ? lostAsk(settling()!).lead : ""}
+                ok={settling() ? lostPress(settling()!).words : ""}
+                safe={settling() ? lostAsk(settling()!).safe : undefined}
+                danger
+                returnTo={() => (backToFilter ? filterField() : null)}
+                onOk={() => void settle(settling()!)}
+                onCancel={() => setSettling(null)}
+              />
+
               <LDanger label={t("settingsInline.agentManagedSandboxes.disconnect2")} onPress={() => setDisconnecting(true)} />
               <Confirm
                 open={disconnecting()}
@@ -923,7 +1056,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                   </div>
                 </Show>
               </Confirm>
-              <CredentialSheet source={cred() ? s() : null} onClose={() => setCred(false)} />
+              {/* A new credential opens a lost vault again or does not: a sync tells, never the save. */}
+              <CredentialSheet source={cred() ? s() : null} onClose={() => setCred(false)} onSaved={() => s().status.last_error_code === "share_not_found" && !s().paused && void run("both")} />
               <MoveSheet source={moving() ? s() : null} onClose={() => setMoving(false)} go={props.go} />
               <VaultConflictSheet entry={resolving()} onClose={() => setResolving(null)} />
             </>

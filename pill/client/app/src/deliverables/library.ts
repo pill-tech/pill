@@ -59,7 +59,8 @@ const EXT: Record<string, Kind> = {
  */
 export function kindOf(name: string, type = ""): Kind {
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? "";
-  if (EXT[ext]) return EXT[ext];
+  // Own keys only: `foo.constructor` ends as a name every object has.
+  if (Object.hasOwn(EXT, ext)) return EXT[ext]!;
   if (type.startsWith("text/html")) return "page";
   if (isCadImage(type)) return "file";
   if (/^(image|video|audio)\//.test(type)) return "media";
@@ -82,8 +83,7 @@ const GLYPH: Record<string, string> = {
  */
 export function glyphFor(name: string, type = "", source?: ExtSubject["source"]): string {
   const ext = deliverableExt({ name, media_type: type, source });
-  const own = GLYPH[ext];
-  if (own) return own;
+  if (Object.hasOwn(GLYPH, ext)) return GLYPH[ext]!;
   if (type.startsWith("audio/")) return "i-speak";
   if (type.startsWith("video/")) return "i-play";
   if (type.startsWith("model/")) return "i-mesh";

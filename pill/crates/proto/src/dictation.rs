@@ -683,9 +683,10 @@ pub fn pinned_runner(catalog: &[RunnerArchive], runtime: LocalRuntime, os: &str,
 /// for Linux x86_64 and aarch64 and macOS x86_64 and arm64. Each archive
 /// holds `lib/libsherpa-onnx-c-api` and the `lib/libonnxruntime` it loads
 /// (by that plain name, from its own folder), both plain files, checked on
-/// Boat. The hub's own `pill-hub dictation-worker` loads them to keep a
-/// Parakeet model loaded between recordings; `binary` is the C library,
-/// loaded (never run).
+/// Boat. The hub's `pill-dictation-worker` loads them to keep a Parakeet
+/// model loaded between recordings; `binary` is the C library, loaded (never
+/// run). On macOS that program takes only the files of these very archives: a
+/// new pin moves its own too (`crates/dictation-worker/src/pins.rs`).
 pub fn resident_runner_catalog() -> Vec<RunnerArchive> {
     const SHERPA: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3";
     let lib = |os: &str, arch: &str, flavor: &str, ext: &str, sha256: &str, bytes: u64| RunnerArchive {

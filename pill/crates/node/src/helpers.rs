@@ -24,6 +24,15 @@
 //! If the turn that asked ends while the hub has not answered, the question
 //! is dropped the same way and the hub is told it is withdrawn.
 //!
+//! A run in a thread that holds its token already (it is at work, or was a
+//! moment ago) needs no leave, but the thread that asks may have moved to
+//! another machine since: what it left here asks for nothing in its name. So
+//! the hub is asked that alone ([`AskerCheck`]), and nothing starts without
+//! its word: with no line to the hub the run waits for one, as above. Only a
+//! hub whose last welcome did not say it answers this
+//! ([`crate::link::Link::hub_checks_askers`]) is not asked, and the token is
+//! enough.
+//!
 //! A question waits in memory only. If the node stops while one is open,
 //! the agent that asked is gone with it, and a late answer from the hub is
 //! told that nothing waits for it.
@@ -35,7 +44,7 @@ use std::time::Duration;
 
 use pill_proto::ThreadId;
 use pill_proto::transcript::Progress;
-use pill_proto::wire::{HelperFrame, HelperGrant, HelperQueued, HelperRefusal, HelperWithdrawn, NodeFrame};
+use pill_proto::wire::{AskerCheck, AskerChecked, HelperFrame, HelperGrant, HelperQueued, HelperRefusal, HelperWithdrawn, NodeFrame};
 use tokio::sync::oneshot;
 
 use crate::engine::{NotStarted, StartAsk};
@@ -82,6 +91,24 @@ impl Waiting {
     }
 }
 
+/// A run in a thread that holds its token, held until the hub says whether the
+/// thread that asked still runs here.
+struct Checking {
+    frame: AskerCheck,
+    ask: StartAsk,
+    reply: oneshot::Sender<Result<(), NotStarted>>,
+}
+
+impl Checking {
+    /// Tell the run that waits that it may not start, and the list of the
+    /// thread that asked what its call is told. The thread it was for is one
+    /// there is already, and stays.
+    fn not_started(self, node: &Arc<Node>, reason: String) {
+        threads::note(node, &self.frame.parent, Note::NotStarted { text: crate::engine::not_started_text(&reason) });
+        let _ = self.reply.send(Err(NotStarted { reason, leave_nothing: false }));
+    }
+}
+
 /// Whether nothing here wants `chat`: no other run asked for in it waits for
 /// the hub's leave or is being let start ([`Helpers::is_open_for`]), and it is
 /// no thread's, but for the row a leave that was not taken added (`made`).
@@ -102,6 +129,9 @@ fn unwanted(node: &Arc<Node>, chat: &str, made: Option<&ThreadId>) -> bool {
 struct Open {
     /// By the id the hub was asked under.
     waiting: HashMap<ThreadId, Waiting>,
+    /// By the question's id: several may stand for one thread, as a message
+    /// into a running turn waits behind no other.
+    checking: HashMap<String, Checking>,
     /// How many of the hub's leaves are being taken for each chat ([`admit`]).
     admitting: HashMap<String, usize>,
 }
@@ -144,6 +174,13 @@ impl Helpers {
         let mut frames: Vec<HelperFrame> = self.open().waiting.values().map(|waiting| waiting.frame.clone()).collect();
         frames.sort_by_key(|frame| frame.at);
         frames
+    }
+
+    /// Every question still open, as it is asked again after a reconnect.
+    pub fn ask_again(&self) -> Vec<NodeFrame> {
+        let mut checks: Vec<AskerCheck> = self.open().checking.values().map(|checking| checking.frame.clone()).collect();
+        checks.sort_by_key(|frame| frame.at);
+        self.waiting().into_iter().map(NodeFrame::Helper).chain(checks.into_iter().map(NodeFrame::AskerCheck)).collect()
     }
 
     /// Take a question out. With `n`, only that very question: the time
@@ -223,6 +260,17 @@ fn asked(node: &Arc<Node>, question: Question) {
         let _ = reply.send(Err(refuse(&why)));
         return;
     }
+    if let Some(thread) = &known {
+        match node.store().thread(thread) {
+            Ok(Some(row)) if row.token.is_some() => return check(node, ask, thread.clone(), parent, isolated.ok(), reply),
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(%thread, error = %format!("{err:#}"), "a run one thread starts in another is refused: whether that one holds its token could not be read");
+                let _ = reply.send(Err(refuse(&format!("this machine's node could not read the thread asked for ({err:#})"))));
+                return;
+            }
+        }
+    }
     let proposed: ThreadId = known.clone().unwrap_or_else(|| node.new_id());
     let frame = HelperFrame {
         thread: proposed.clone(),
@@ -259,6 +307,98 @@ fn asked(node: &Arc<Node>, question: Question) {
             waiting.not_started(&node, format!("the hub did not say within {} seconds whether it may start", wait.as_secs().max(1)), None);
         }
     });
+}
+
+/// Ask the hub whether `parent` still runs here, before the run it asks for in
+/// `thread`, which holds its token. Not asked of a hub that does not answer it.
+fn check(node: &Arc<Node>, ask: StartAsk, thread: ThreadId, parent: ThreadId, isolated: Option<bool>, reply: oneshot::Sender<Result<(), NotStarted>>) {
+    let at = now_ms();
+    let id = format!("asker:{at}:{}", node.helpers.asked.fetch_add(1, Ordering::AcqRel) + 1);
+    let frame = AskerCheck { id, thread, parent, at, in_vm: isolated.filter(|_| !node.shared.in_sandbox()) };
+    hold(node, Checking { frame, ask, reply }, || node.link.hub_checks_askers());
+}
+
+/// Hold a run for the hub's word of who asks, and ask for it. `answers` looks
+/// at whether the hub gives any ([`crate::link::Link::hub_checks_askers`]).
+fn hold(node: &Arc<Node>, checking: Checking, answers: impl FnOnce() -> Option<bool>) {
+    let frame = checking.frame.clone();
+    node.helpers.open().checking.insert(frame.id.clone(), checking);
+    // Its time runs from here, whatever comes of it below: none is ever held
+    // with no end.
+    no_word_in_time(node, frame.id.clone());
+    // Looked at once it is held: a welcome that says otherwise from here on
+    // finds it among those it lets go ([`hub_welcomed`]). One still held after
+    // that is asked: a hub that answers welcomed the node between the two looks.
+    if answers() == Some(false) {
+        hub_welcomed(node);
+        if !node.helpers.open().checking.contains_key(&frame.id) {
+            return;
+        }
+    }
+    node.link.send(NodeFrame::AskerCheck(frame));
+}
+
+/// Refuse the run held under `id` if the hub has not said in time whether the
+/// thread that asked still runs here.
+fn no_word_in_time(node: &Arc<Node>, id: String) {
+    let wait = Duration::from_millis(node.shared.settings().helper_wait_ms.unwrap_or(DEFAULT_WAIT_MS));
+    let node = node.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        let late = node.helpers.open().checking.remove(&id);
+        if let Some(checking) = late {
+            tracing::warn!(thread = %checking.frame.thread, asked_by = %checking.frame.parent, "the hub did not say in time whether the thread that asked still runs here");
+            checking.not_started(&node, format!("the hub did not say within {} seconds whether it may start", wait.as_secs().max(1)));
+        }
+    });
+}
+
+/// The hub has said whether the thread that asked still runs here.
+pub fn checked(node: &Arc<Node>, said: AskerChecked) {
+    let Some(checking) = node.helpers.open().checking.remove(&said.id) else {
+        tracing::debug!(id = %said.id, "nothing waits for the hub's word of who asked: it was given before, or not in time");
+        return;
+    };
+    if said.ok {
+        return go_on(node, checking);
+    }
+    let reason = said.reason.trim();
+    tracing::info!(thread = %checking.frame.thread, asked_by = %checking.frame.parent, %reason, "the hub does not allow a run in a thread that holds its token");
+    checking.not_started(node, if reason.is_empty() { "the hub did not allow it".to_owned() } else { reason.to_owned() });
+}
+
+/// A hub has welcomed the node. One that does not answer who may ask is asked
+/// nothing: what waited for its word goes on, as with any hub from before.
+pub fn hub_welcomed(node: &Arc<Node>) {
+    if node.link.hub_checks_askers() != Some(false) {
+        return;
+    }
+    let held: Vec<Checking> = node.helpers.open().checking.drain().map(|(_, checking)| checking).collect();
+    for checking in held {
+        go_on(node, checking);
+    }
+}
+
+/// Let a run go on in a thread that held its token when it was asked for, as
+/// things are now: that thread, or the one that asks, may be kept off this
+/// machine by an Isolated VM since, and the token may be gone, its turn over
+/// while the hub was asked. Then the run needs leave like any other.
+fn go_on(node: &Arc<Node>, checking: Checking) {
+    let (thread, parent) = (checking.frame.thread.clone(), checking.frame.parent.clone());
+    // First: a run refused here keeps the token no longer than it was.
+    if let Some(why) = node.shared.start_refusal(&parent, Some(&thread)) {
+        return checking.not_started(node, why);
+    }
+    // Before the token is looked at: from here it is kept a while, so the run
+    // finds it.
+    let _kept = node.threads.giving(&thread);
+    match node.store().thread(&thread) {
+        Ok(Some(row)) if row.token.is_some() && row.chat == checking.ask.chat => {
+            let _ = checking.reply.send(Ok(()));
+        }
+        Ok(_) => asked(node, Question { ask: checking.ask, reply: checking.reply }),
+        Err(err) => checking.not_started(node, format!("this machine's node could not read the thread asked for ({err:#})")),
+    }
 }
 
 /// The hub allows the run: make the thread's row, or give the one it has
@@ -481,9 +621,9 @@ fn new_helper_row(ask: &StartAsk, parent: &ThreadId, grant: &HelperGrant, run_au
 
 /// Put the helper under read-only first when it must be (`read_only`),
 /// and only then give it the hub's token. A run refused on the way leaves
-/// no token on the row: the engine's door asks the hub only for a thread
-/// that holds none, so a token left behind would let the agent's next try
-/// run unasked, perhaps still writable.
+/// no token on the row: for a thread that holds one the hub is asked only
+/// whether the asker still runs here ([`check`]), so a token left behind
+/// would let the agent's next try run with no leave, perhaps still writable.
 async fn give_leave(store: &crate::store::Store, thread: &ThreadId, grant: &HelperGrant, read_only: Option<impl std::future::Future<Output = anyhow::Result<()>>>) -> anyhow::Result<()> {
     if let Some(step) = read_only {
         step.await?;
@@ -550,17 +690,27 @@ pub fn queued(node: &Arc<Node>, order: HelperQueued) -> anyhow::Result<()> {
 /// What the hub is told when a queued thread is withdrawn.
 const QUEUED_WITHDRAWN: &str = "the turn that asked holds room of its own and does not wait for room";
 
+/// Why what a turn asked for and has no answer to is asked no longer.
+const ASKER_ENDED: &str = "the turn that asked for it ended first";
+
 /// A thread's turn has ended. Whatever it asked to start and has no answer
 /// for is asked no longer: nothing is left to take the answer. The hub is
 /// told, so it does not keep a place for a thread that will not come.
 pub fn turn_ended(node: &Arc<Node>, parent: &ThreadId) {
-    let gone: Vec<Waiting> = {
-        let waiting = &mut node.helpers.open().waiting;
-        let asked: Vec<ThreadId> = waiting.iter().filter(|(_, open)| &open.frame.parent == parent).map(|(helper, _)| helper.clone()).collect();
-        asked.iter().filter_map(|helper| waiting.remove(helper)).collect()
+    let (gone, unchecked) = {
+        let mut open = node.helpers.open();
+        let asked: Vec<ThreadId> = open.waiting.iter().filter(|(_, open)| &open.frame.parent == parent).map(|(helper, _)| helper.clone()).collect();
+        let gone: Vec<Waiting> = asked.iter().filter_map(|helper| open.waiting.remove(helper)).collect();
+        let asked: Vec<String> = open.checking.iter().filter(|(_, open)| &open.frame.parent == parent).map(|(id, _)| id.clone()).collect();
+        let unchecked: Vec<Checking> = asked.iter().filter_map(|id| open.checking.remove(id)).collect();
+        (gone, unchecked)
     };
+    // The hub keeps nothing of these: it is told nothing.
+    for open in unchecked {
+        let _ = open.reply.send(Err(NotStarted { reason: ASKER_ENDED.to_owned(), leave_nothing: false }));
+    }
     for open in gone {
-        let reason = "the turn that asked for it ended first".to_owned();
+        let reason = ASKER_ENDED.to_owned();
         tracing::info!(thread = %open.frame.thread, asked_by = %parent, "a thread that waited for the hub's leave is asked for no longer");
         node.link.send(NodeFrame::HelperWithdrawn(HelperWithdrawn {
             helper: open.frame.thread.clone(),
@@ -717,6 +867,152 @@ mod tests {
         answer
     }
 
+    /// The questions held of who asks.
+    fn checks(node: &Arc<Node>) -> Vec<AskerCheck> {
+        node.helpers.ask_again().into_iter().filter_map(|frame| if let NodeFrame::AskerCheck(asked) = frame { Some(asked) } else { None }).collect()
+    }
+
+    fn said(id: &str, ok: bool, reason: &str) -> AskerChecked {
+        AskerChecked { id: id.into(), ok, reason: reason.into() }
+    }
+
+    /// A run in a thread that holds its token waits for the hub's word that the
+    /// one that asks still runs here, whether or not the hub was ever heard
+    /// from: each by itself, and with no yes it does not start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_token_held_starts_no_run_until_the_hub_says_its_asker_runs_here() {
+        let place = crate::node::test_node::Place::new("asker-check");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let helper = place.thread(node.store(), "helper", Some(&asker));
+        let token = || node.store().thread(&helper.thread).unwrap().unwrap().token;
+        for heard in [None, Some(true)] {
+            if let Some(on) = heard {
+                node.link.set_hub_checks_askers(on);
+            }
+            // Two at once, as two messages into one running turn.
+            let (mut first, second) = (put(&node, &asker.chat, &helper.chat), put(&node, &asker.chat, &helper.chat));
+            let asked = checks(&node);
+            assert_eq!(asked.iter().map(|asked| (&asked.thread, &asked.parent, asked.in_vm)).collect::<Vec<_>>(), [(&helper.thread, &asker.thread, Some(false)); 2], "{heard:?}");
+            assert!(node.helpers.waiting().is_empty(), "no leave is asked for");
+            assert!(first.try_recv().is_err(), "{heard:?}: it started unasked");
+
+            let order: Vec<String> = asked.into_iter().map(|asked| asked.id).collect();
+            checked(&node, said("of-no-question", true, ""));
+            assert_eq!(checks(&node).len(), 2, "an answer to another question");
+            checked(&node, said(&order[0], false, " it moved "));
+            checked(&node, said(&order[0], true, ""));
+            checked(&node, said(&order[1], true, ""));
+            // Both may be asked in one moment, so either may be the first held.
+            let mut told = [first.await.unwrap(), second.await.unwrap()];
+            told.sort_by_key(|told| told.is_ok());
+            let [Err(refused), Ok(())] = told else { panic!("{heard:?}: one refused and one let go: {told:?}") };
+            assert_eq!((refused.reason.as_str(), refused.leave_nothing), ("it moved", false));
+            assert_eq!(token().as_deref(), Some("a-token"), "its token stays");
+
+            // No word in time is a no.
+            node.shared.set_settings(pill_proto::wire::Settings { helper_wait_ms: Some(20), ..node.shared.raw_settings() });
+            let late = tokio::time::timeout(Duration::from_secs(20), put(&node, &asker.chat, &helper.chat)).await.expect("it was never told");
+            assert!(late.unwrap().expect_err("nothing was said").reason.contains("did not say within"));
+            node.shared.set_settings(pill_proto::wire::Settings { helper_wait_ms: None, ..node.shared.raw_settings() });
+        }
+
+        // An answer that says nothing is a no.
+        let bare = put(&node, &asker.chat, &helper.chat);
+        let [asked] = checks(&node).try_into().expect("one question");
+        checked(&node, serde_json::from_value(serde_json::json!({ "id": asked.id })).unwrap());
+        bare.await.unwrap().expect_err("no yes was said");
+        // So is the end of the turn that asked: another's question stands.
+        let beside = place.thread(node.store(), "beside", None);
+        let (ended, stands) = (put(&node, &asker.chat, &helper.chat), put(&node, &beside.chat, &helper.chat));
+        turn_ended(&node, &asker.thread);
+        assert_eq!(ended.await.unwrap().expect_err("its turn ended").reason, ASKER_ENDED);
+        let [asked] = checks(&node).try_into().expect("the other's");
+        checked(&node, said(&asked.id, true, ""));
+        stands.await.unwrap().expect("asked by a thread whose turn goes on");
+        node.engine.shutdown().await;
+    }
+
+    /// What the hub said yes to is looked at again as it is let go: a thread
+    /// that lost its token meanwhile needs leave, and none starts where an
+    /// Isolated VM keeps it out by now.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_the_hub_said_yes_to_starts_only_as_things_are_by_then() {
+        let place = crate::node::test_node::Place::new("asker-check-late");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let helper = place.thread(node.store(), "helper", Some(&asker));
+
+        let isolated = put(&node, &asker.chat, &helper.chat);
+        let [asked] = checks(&node).try_into().expect("one question");
+        node.shared.vm.keep_in(asker.thread.as_str()).unwrap();
+        checked(&node, said(&asked.id, true, ""));
+        assert!(isolated.await.unwrap().expect_err("its asker is in a VM").reason.contains("Isolated VM"));
+        assert!(node.threads.clear_token_unless_giving(&helper.thread, || Ok(())).unwrap(), "a run refused keeps the token no longer");
+        node.shared.vm.let_out(asker.thread.as_str()).unwrap();
+
+        let goes = put(&node, &asker.chat, &helper.chat);
+        let [asked] = checks(&node).try_into().expect("one question");
+        checked(&node, said(&asked.id, true, ""));
+        goes.await.unwrap().expect("nothing keeps it out");
+        assert!(!node.threads.clear_token_unless_giving(&helper.thread, || Ok(())).unwrap(), "one let go finds the token still there");
+
+        let mut over = put(&node, &asker.chat, &helper.chat);
+        let [asked] = checks(&node).try_into().expect("one question");
+        node.store().clear_token(&helper.thread).unwrap();
+        checked(&node, said(&asked.id, true, ""));
+        assert!(over.try_recv().is_err(), "it started with no token");
+        let [leave] = node.helpers.waiting().try_into().expect("its leave is asked for");
+        assert_eq!((&leave.thread, &leave.parent), (&helper.thread, &asker.thread));
+        assert!(checks(&node).is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// A hub that answers welcomes the node in the moment between the look that
+    /// finds the last one did not and the letting go of what waits: the run is
+    /// asked of the new hub, and refused with no word in time, never held on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_held_as_a_hub_that_answers_takes_over_is_asked_and_has_an_end() {
+        let place = crate::node::test_node::Place::new("asker-check-flip");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let helper = place.thread(node.store(), "helper", Some(&asker));
+        let held = |id: &str, wait: Option<u64>| {
+            node.shared.set_settings(pill_proto::wire::Settings { helper_wait_ms: wait, ..node.shared.raw_settings() });
+            node.link.set_hub_checks_askers(false);
+            let (reply, answer) = oneshot::channel();
+            let frame = AskerCheck { id: id.into(), thread: helper.thread.clone(), parent: asker.thread.clone(), at: now_ms(), in_vm: None };
+            let ask = StartAsk { chat: helper.chat.clone(), asking: asker.chat.clone(), ..ask() };
+            hold(&node, Checking { frame, ask, reply }, || {
+                let looked = node.link.hub_checks_askers();
+                node.link.set_hub_checks_askers(true);
+                hub_welcomed(&node);
+                looked
+            });
+            answer
+        };
+        let sent = || match node.link.next_loose(&node.shared.tools) {
+            Some(NodeFrame::AskerCheck(asked)) => Some(asked.id),
+            other => panic!("not the question: {other:?}"),
+        };
+
+        let answered = held("answered", None);
+        assert_eq!(sent().as_deref(), Some("answered"));
+        checked(&node, said("answered", true, ""));
+        answered.await.unwrap().expect("the new hub said yes");
+
+        let late = tokio::time::timeout(Duration::from_secs(20), held("late", Some(20))).await.expect("it was held with no end");
+        assert!(late.unwrap().expect_err("nothing was said").reason.contains("did not say within"));
+        assert_eq!(sent().as_deref(), Some("late"));
+        assert!(checks(&node).is_empty());
+
+        // With no such welcome it goes on by its token, and nothing is asked.
+        node.link.set_hub_checks_askers(false);
+        put(&node, &asker.chat, &helper.chat).await.unwrap().expect("a hub from before");
+        assert!(node.link.next_loose(&node.shared.tools).is_none(), "it was asked");
+        node.engine.shutdown().await;
+    }
+
     /// A run asked for from an Isolated VM, or from any depth under one, or
     /// for a bare helper under one, is refused with nothing asked of the hub.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -755,7 +1051,8 @@ mod tests {
         let _new = put(&node, &other.chat, "chat-new");
         let _own_vm = put(&node, &other.chat, &helper.chat);
         assert_eq!(node.helpers.asked.load(Ordering::Acquire), 2);
-        assert_eq!(node.helpers.waiting().len(), 2);
+        // The one that holds its token, only of who asks.
+        assert!(matches!(node.helpers.ask_again().as_slice(), [NodeFrame::Helper(_), NodeFrame::AskerCheck(asked)] if asked.thread == helper.thread));
         node.engine.shutdown().await;
     }
 

@@ -6,6 +6,7 @@
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { awaySaid, awayWord } from "./placesWords";
 
 type Row = Record<string, unknown>;
 
@@ -111,9 +112,12 @@ export function managedGroupsOf(answer: unknown): ManagedGroup[] {
 /** The catalog id an integration's icon is kept under: `dev.pill.hetzner-cloud` is `hetzner-cloud`. */
 export const catalogSlug = (integrationId: string): string => integrationId.replace(/^dev\.pill\./, "");
 
-/** A server's state in one word, in the language the app speaks: Offline while its line is down, else as it is set. */
-export function serverStateWord(s: Pick<ManagedServer, "up" | "state">): string {
-  if (!s.up) return t("settings.deviceConnections.offline");
+/** Whether a server is up: Health's to say where it has a row there, which is live; the list is read again only every few seconds. */
+export const serverUp = (s: Pick<ManagedServer, "up">, health?: Row): boolean => (health ? health.up === true : s.up);
+
+/** A server's state in one word, in the language the app speaks: while its line is down why it is (`health`, its row there), else as it is set. */
+export function serverStateWord(s: Pick<ManagedServer, "up" | "state">, health?: Row): string {
+  if (!serverUp(s, health)) return awaySaid(awayWord(health));
   return s.state === "paused" ? t("settingsInline.projectPage.paused") : s.state === "off" ? t("settingsInline.advancedWords.off") : t("settingsInline.projectPage.running");
 }
 
@@ -122,8 +126,8 @@ export const TRANSPORT_WORDS: Readonly<Record<ServerTransport, string>> = { get 
 /** Kept when its thread is archived (Persistent), else detached with it (Ephemeral). */
 export const lifecycleWord = (s: Pick<ManagedServer, "persistent">): string => (s.persistent ? t("settings.agentManaged.persistent") : t("settings.agentManaged.ephemeral"));
 
-/** A group's count, as its row ends: `2 active`. */
-export const activeWords = (n: number): string => t("settings.agentManaged.active", { n });
+/** A group's count, as its row ends: `2 servers`, however each of them stands. */
+export const serversWords = (n: number): string => t(n === 1 ? "settings.agentManaged.servers.one" : "settings.agentManaged.servers.many", { n });
 
 /** A server's CPUs and memory, each its own part (`4 vCPU`, `8 GB`); none it did not say. */
 export function capacityParts(s: Pick<ManagedServer, "cpus" | "ramMb">): string[] {

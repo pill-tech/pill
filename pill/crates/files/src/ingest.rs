@@ -126,9 +126,42 @@ impl Drop for Temp {
 
 // ----------------------------------------------------------------- folders
 
+/// Why a file was not put in its content's folder just now.
+#[derive(Debug)]
+enum Unplaced {
+    /// The folder, or what was in it, went as it was being put there: the
+    /// last other id of the same content was forgotten. Tried again.
+    Gone(IngestError),
+    Refused(IngestError),
+}
+
+impl Unplaced {
+    fn why(self) -> IngestError {
+        match self {
+            Unplaced::Gone(why) | Unplaced::Refused(why) => why,
+        }
+    }
+
+    fn of(what: &str, path: &Path, e: io::Error) -> Unplaced {
+        let gone = e.kind() == io::ErrorKind::NotFound;
+        let why = io_err(what, path, e);
+        if gone {
+            Unplaced::Gone(why)
+        } else {
+            Unplaced::Refused(why)
+        }
+    }
+}
+
 /// Makes `dir` (mode 0700) if it is missing and checks it is a real folder,
 /// not a link to one.
 fn real_dir(dir: &Path) -> Result<(), IngestError> {
+    make_real_dir(dir).map_err(Unplaced::why)
+}
+
+/// [`real_dir`], telling a folder that went as it was looked at from one
+/// refused.
+fn make_real_dir(dir: &Path) -> Result<(), Unplaced> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -139,15 +172,15 @@ fn real_dir(dir: &Path) -> Result<(), IngestError> {
     match builder.create(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(io_err("could not make the folder", dir, e)),
+        Err(e) => return Err(Unplaced::of("could not make the folder", dir, e)),
     }
-    let meta = std::fs::symlink_metadata(dir).map_err(|e| io_err("could not look at", dir, e))?;
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| Unplaced::of("could not look at", dir, e))?;
     // On Windows any reparse point (a junction, a mount point) is a link.
     if pill_platform::sealed_root::is_link(&meta) {
-        return Err(IngestError::Unsafe(format!("{} is a link", dir.display())));
+        return Err(Unplaced::Refused(IngestError::Unsafe(format!("{} is a link", dir.display()))));
     }
     if !meta.is_dir() {
-        return Err(IngestError::Unsafe(format!("{} is not a folder", dir.display())));
+        return Err(Unplaced::Refused(IngestError::Unsafe(format!("{} is not a folder", dir.display()))));
     }
     Ok(())
 }
@@ -428,51 +461,133 @@ fn existing(path: &Path, size: u64) -> Result<bool, IngestError> {
     }
 }
 
-/// Moves the temporary file to `<root>/<sha[0:2]>/<sha>/<name>`, never over
-/// anything, and answers the final path.
-fn place(root: &Path, sha: &str, name: &str, temp: &Temp, size: u64) -> Result<PathBuf, IngestError> {
-    let dir = root.join(&sha[..2]);
-    real_dir(&dir)?;
-    let dir = dir.join(sha);
-    real_dir(&dir)?;
-    let target = dir.join(name);
+/// How many times a file is put in its content's folder, should that folder
+/// be let go of each time just before the file is in it.
+const PLACE_TRIES: usize = 16;
 
-    if existing(&target, size)? {
-        return Ok(target);
-    }
-    match std::fs::hard_link(&temp.path, &target) {
-        Ok(()) => {}
-        // Someone stored the same bytes under the same name just now.
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            return if existing(&target, size)? { Ok(target) } else { Err(io_err("could not store", &target, e)) };
-        }
-        // A file system without hard links: copy into an exclusively
-        // created file instead.
-        Err(_) => copy_new(&temp.path, &target, size)?,
-    }
-    sync_dir(&dir);
-    Ok(target)
+/// Another name for a file: [`std::fs::hard_link`], but in tests.
+type Link<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
+
+/// Moves the temporary file to `<root>/<sha[0:2]>/<sha>/<name>`, never over
+/// anything, and answers the final path. The file is there whole or not at
+/// all: others look for it as it is put there.
+fn place(root: &Path, sha: &str, name: &str, temp: &Temp, size: u64) -> Result<PathBuf, IngestError> {
+    place_with(root, sha, name, temp, size, &|from, to| std::fs::hard_link(from, to))
 }
 
-fn copy_new(from: &Path, to: &Path, size: u64) -> Result<(), IngestError> {
-    let mut out = match create_new(to) {
-        Ok(out) => out,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            return if existing(to, size)? { Ok(()) } else { Err(io_err("could not store", to, e)) };
+fn place_with(root: &Path, sha: &str, name: &str, temp: &Temp, size: u64, link: Link<'_>) -> Result<PathBuf, IngestError> {
+    let above = root.join(&sha[..2]);
+    let dir = above.join(sha);
+    let target = dir.join(name);
+    let mut tries = PLACE_TRIES;
+    loop {
+        tries -= 1;
+        let placed = make_real_dir(&above).and_then(|()| make_real_dir(&dir)).and_then(|()| place_in(&dir, &target, &temp.path, size, link));
+        match placed {
+            Ok(()) => return Ok(target),
+            Err(Unplaced::Gone(_)) if tries > 0 => std::thread::yield_now(),
+            Err(why) => return Err(why.why()),
         }
-        Err(e) => return Err(io_err("could not store", to, e)),
-    };
-    let written = (|| {
-        let mut src = File::open(from)?;
-        io::copy(&mut src, &mut out)?;
-        out.sync_all()
-    })();
-    if let Err(e) = written {
-        drop(out);
-        let _ = std::fs::remove_file(to);
-        return Err(io_err("could not store", to, e));
     }
+}
+
+/// Puts the file at `from` at `target` in `dir`, unless the same file is
+/// there already.
+fn place_in(dir: &Path, target: &Path, from: &Path, size: u64, link: Link<'_>) -> Result<(), Unplaced> {
+    if existing(target, size).map_err(Unplaced::Refused)? {
+        return Ok(());
+    }
+    match link(from, target) {
+        Ok(()) => {}
+        // Someone stored the same bytes under the same name just now.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return found(target, size, e),
+        // Never copied for this: the folder, not hard links, is missing.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Unplaced::of("could not store", target, e)),
+        // A file system without hard links, or another one than `from`'s.
+        Err(_) => copy_new(from, target, size, link)?,
+    }
+    sync_dir(dir);
     Ok(())
+}
+
+/// What was at `target` as a file was put there (`e`): the same file, or
+/// one let go of since.
+fn found(target: &Path, size: u64, e: io::Error) -> Result<(), Unplaced> {
+    match existing(target, size) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Unplaced::Gone(io_err("could not store", target, e))),
+        Err(why) => Err(Unplaced::Refused(why)),
+    }
+}
+
+/// A new name for a copy being written beside where it goes.
+fn copy_name() -> String {
+    format!(".{}.part", unique("copy"))
+}
+
+/// Whether a file by this `name` in an uploads folder is a copy still being
+/// written there, or one a crash left, not a file kept: no kept name starts
+/// with a dot ([`safe_name`]).
+pub fn is_copy_part(name: &str) -> bool {
+    name.starts_with(".copy-") && name.ends_with(".part")
+}
+
+/// Copies the file at `from` to `to`, never over anything: written and
+/// synced under a name of its own beside it first, so nobody finds `to`
+/// empty or cut short.
+fn copy_new(from: &Path, to: &Path, size: u64, link: Link<'_>) -> Result<(), Unplaced> {
+    let part = to.with_file_name(copy_name());
+    let mut out = create_new(&part).map_err(|e| Unplaced::of("could not store", to, e))?;
+    let mut temp = Temp { path: part, armed: true };
+    let copied = (|| -> io::Result<u64> {
+        let mut src = File::open(from)?;
+        let copied = io::copy(&mut src, &mut out)?;
+        out.sync_all()?;
+        Ok(copied)
+    })();
+    // Closed before it is moved, or let go of: Windows does neither to an
+    // open file.
+    drop(out);
+    let copied = copied.map_err(|e| Unplaced::of("could not store", to, e))?;
+    if copied != size {
+        return Err(Unplaced::Refused(IngestError::Io(format!("could not store {}: {copied} of its {size} bytes were copied", to.display()))));
+    }
+    match link(&temp.path, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => found(to, size, e),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Unplaced::of("could not store", to, e)),
+        Err(_) => match rename_new(&temp.path, to) {
+            Ok(()) => {
+                temp.armed = false;
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => found(to, size, e),
+            Err(e) => Err(Unplaced::of("could not store", to, e)),
+        },
+    }
+}
+
+/// Renames `from` to `to`, in the same folder, only while nothing is there
+/// (else [`io::ErrorKind::AlreadyExists`]): at once where the system and the
+/// drive can, else a look and then a rename. What is renamed over between
+/// the two can only be another store of the same bytes: the folder is their
+/// content's own.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if let (Some(dir), Some(from), Some(to)) = (to.parent(), from.file_name(), to.file_name()) {
+        use pill_platform::sealed_root::at;
+        let dir = at::open_root(dir)?;
+        match at::rename_new_between(&dir, from, &dir, to) {
+            Some(Err(e)) if matches!(e.raw_os_error(), Some(code) if code == libc::ENOSYS || code == libc::ENOTSUP || code == libc::EOPNOTSUPP || code == libc::EINVAL) => {}
+            Some(done) => return done,
+            None => {}
+        }
+    }
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(e) => Err(e),
+    }
 }
 
 /// Stores the file at `path`. A link is not followed and anything but a
@@ -1413,7 +1528,205 @@ mod tests {
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pill-ingest-{name}-{}", unique("t")));
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        // The temp folder may be behind a link (macOS's `/var`), which
+        // `rename_new` does not follow.
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    /// A copy's own name is told from every name a file is kept under.
+    #[test]
+    fn a_copy_being_written_is_told_by_its_name() {
+        assert!(is_copy_part(&copy_name()));
+        for kept in ["clip.mp4.part", "copy-1-2-3.part", ".copy-1-2-3.part", ".copy-.part"] {
+            assert!(!is_copy_part(&safe_name(Some(kept), "text/plain")), "{kept}");
+        }
+    }
+
+    /// A file system with no hard links, as a drive says it.
+    fn no_links(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// Hard links within a folder alone, as where the staged file is on
+    /// another file system.
+    fn links_within(from: &Path, to: &Path) -> io::Result<()> {
+        if from.parent() == to.parent() {
+            std::fs::hard_link(from, to)
+        } else {
+            Err(io::Error::from(io::ErrorKind::CrossesDevices))
+        }
+    }
+
+    fn real_links(from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::hard_link(from, to)
+    }
+
+    type LinkFn = fn(&Path, &Path) -> io::Result<()>;
+    const WAYS: [(&str, LinkFn); 3] = [("links", real_links), ("within", links_within), ("none", no_links)];
+
+    fn staged(root: &Path, bytes: &[u8]) -> Temp {
+        let path = root.join(unique("staged"));
+        std::fs::write(&path, bytes).unwrap();
+        Temp { path, armed: true }
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    /// Stored by several at once while others let the folder go and look on:
+    /// none is refused for what another is storing, and the file is only
+    /// ever seen whole.
+    #[test]
+    fn a_file_put_in_place_at_once_with_its_folder_let_go_is_only_ever_seen_whole() {
+        const STORES: usize = 4;
+        const ROUNDS: usize = 60;
+        let bytes: Vec<u8> = (0..200_000u32).map(|n| n as u8).collect();
+        let sha = "ab".repeat(32);
+        for (way, link) in WAYS {
+            let root = scratch_dir(&format!("place-{way}"));
+            let dir = root.join("ab").join(&sha);
+            let target = dir.join("a.txt");
+            let storing = AtomicU64::new(STORES as u64);
+            let stored = AtomicU64::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..STORES {
+                    let (root, bytes, sha, target, storing, stored) = (&root, &bytes, &sha, &target, &storing, &stored);
+                    scope.spawn(move || {
+                        /// Counted out even by a panic, so the others end.
+                        struct Done<'a>(&'a AtomicU64);
+                        impl Drop for Done<'_> {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                        let _done = Done(storing);
+                        for round in 0..ROUNDS {
+                            let temp = staged(root, bytes);
+                            // One whose folder went every time of its tries is
+                            // `keep_stored`'s to try again, with none let go.
+                            match place_with(root, sha, "a.txt", &temp, bytes.len() as u64, &link) {
+                                Ok(at) => {
+                                    assert_eq!(&at, target);
+                                    stored.fetch_add(1, Ordering::SeqCst);
+                                }
+                                Err(IngestError::Io(why)) => assert!(why.contains("could not"), "{way} round {round}: {why}"),
+                                Err(why) => panic!("{way} round {round}: {why}"),
+                            }
+                        }
+                    });
+                }
+                let (dir, target, bytes, storing) = (&dir, &target, &bytes, &storing);
+                scope.spawn(move || {
+                    while storing.load(Ordering::SeqCst) > 0 {
+                        let _ = std::fs::remove_file(target);
+                        let _ = std::fs::remove_dir(dir);
+                        std::thread::yield_now();
+                    }
+                });
+                scope.spawn(move || {
+                    while storing.load(Ordering::SeqCst) > 0 {
+                        if let Ok(seen) = std::fs::read(target) {
+                            assert!(&seen == bytes, "{way}: seen with {} of {} bytes", seen.len(), bytes.len());
+                        }
+                    }
+                });
+            });
+            assert!(stored.load(Ordering::SeqCst) > 0, "{way}: none was stored");
+            let left: Vec<String> = if dir.exists() { names_in(&dir) } else { vec![] };
+            assert!(left.iter().all(|name| name == "a.txt"), "{way}: no copy is left behind: {left:?}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A folder gone just as the file goes into it is made again; and a file
+    /// found there, then let go of before it is looked at, is stored again.
+    #[test]
+    fn a_folder_let_go_of_as_a_file_goes_into_it_is_made_again() {
+        let root = scratch_dir("place-again");
+        let sha = "cd".repeat(32);
+        let target = root.join("cd").join(&sha).join("a.txt");
+        let temp = staged(&root, b"some words");
+        let calls = Cell::new(0);
+        let link = |from: &Path, to: &Path| {
+            calls.set(calls.get() + 1);
+            match calls.get() {
+                1 => {
+                    std::fs::remove_dir(to.parent().unwrap()).unwrap();
+                    std::fs::hard_link(from, to)
+                }
+                2 => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+                _ => std::fs::hard_link(from, to),
+            }
+        };
+        assert_eq!(place_with(&root, &sha, "a.txt", &temp, 10, &link), Ok(target.clone()));
+        assert_eq!((calls.get(), std::fs::read(&target).unwrap()), (3, b"some words".to_vec()));
+        // One that goes every time is given up on, never looped over.
+        std::fs::remove_file(&target).unwrap();
+        calls.set(0);
+        let gone = |_: &Path, _: &Path| {
+            calls.set(calls.get() + 1);
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        };
+        assert!(matches!(place_with(&root, &sha, "a.txt", &temp, 10, &gone), Err(IngestError::Io(_))));
+        assert_eq!(calls.get(), PLACE_TRIES);
+        assert!(names_in(target.parent().unwrap()).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Whatever else is where a file goes is left as it was, and refused;
+    /// the same file there is kept. So too where it came as it was copied.
+    #[test]
+    fn what_is_there_already_is_never_written_over() {
+        let sha = "ef".repeat(32);
+        for (way, link) in WAYS {
+            let root = scratch_dir(&format!("place-over-{way}"));
+            let dir = root.join("ef").join(&sha);
+            std::fs::create_dir_all(&dir).unwrap();
+            let target = dir.join("a.txt");
+            let temp = staged(&root, b"some words");
+            let stores = || [place_with(&root, &sha, "a.txt", &temp, 10, &link).map(|_| ()), copy_new(&temp.path, &target, 10, &link).map_err(Unplaced::why)];
+            let refused = |what: &str| {
+                for stored in stores() {
+                    assert!(matches!(&stored, Err(IngestError::Unsafe(why)) if why.contains(what)), "{way}: {stored:?}");
+                }
+                assert_eq!(names_in(&dir), ["a.txt"], "{way}: no copy is left behind");
+            };
+
+            std::fs::write(&target, b"another file").unwrap();
+            refused("a different file of 12 bytes");
+            assert_eq!(std::fs::read(&target).unwrap(), b"another file");
+            std::fs::remove_file(&target).unwrap();
+
+            std::fs::create_dir(&target).unwrap();
+            refused("is not a plain file");
+            std::fs::remove_dir(&target).unwrap();
+
+            #[cfg(unix)]
+            {
+                let elsewhere = root.join("elsewhere");
+                std::fs::write(&elsewhere, b"ten bytes!").unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+                refused("is not a plain file");
+                assert_eq!(std::fs::read_link(&target).unwrap(), elsewhere);
+                assert_eq!(std::fs::read(&elsewhere).unwrap(), b"ten bytes!");
+                std::fs::remove_file(&target).unwrap();
+            }
+
+            for _ in 0..2 {
+                assert_eq!(stores(), [Ok(()), Ok(())], "{way}");
+            }
+            assert_eq!(std::fs::read(&target).unwrap(), b"some words");
+            assert_eq!(names_in(&dir), ["a.txt"], "{way}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::remove_file(&target).unwrap();
+                copy_new(&temp.path, &target, 10, &link).unwrap();
+                assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600, "{way}");
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     /// MM-2: a PDF is kept with its pages and whether it is encrypted, as

@@ -4,12 +4,29 @@
 //! Read-only first and holding it as its AUDIT.md says.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest, ReadOnlyEnforcement, RemoteMcpClientRegistration};
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "amplitude" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/amplitude/pill-plugin.json"),
+        "canny" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/canny/pill-plugin.json"),
+        "growthbook" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/growthbook/pill-plugin.json"),
+        "launchdarkly" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/launchdarkly/pill-plugin.json"),
+        "mixpanel" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/mixpanel/pill-plugin.json"),
+        "pendo" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pendo/pill-plugin.json"),
+        "productboard" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/productboard/pill-plugin.json"),
+        "statsig" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/statsig/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn shipped(folder: &str) -> IntegrationManifest {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     IntegrationManifest::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 

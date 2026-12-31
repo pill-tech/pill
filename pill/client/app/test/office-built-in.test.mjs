@@ -1152,8 +1152,8 @@ describe("save flow: open drafts, one save at a time, the close guard (Review 2 
       };
     };
     const view = code("OfficeView.tsx");
-    const stageSrc = view.slice(view.indexOf("const stage = async (label: string, ops: OfficePatch[], at?: number): Promise<boolean> => {"));
-    assert.match(stageSrc, /^const stage = async \(label: string, ops: OfficePatch\[\], at\?: number\): Promise<boolean> => \{\s*if \(disposed\) return false;\s*const s = live;/, "closed is checked before the session is touched");
+    const stageSrc = view.slice(view.indexOf("const stage = async (label: string, ops: OfficePatch[], at?: number, cell?: CellWrite | null): Promise<boolean> => {"));
+    assert.match(stageSrc, /^const stage = async \(label: string, ops: OfficePatch\[\], at\?: number, cell\?: CellWrite \| null\): Promise<boolean> => \{\s*if \(disposed\) return false;\s*const s = live;/, "closed is checked before the session is touched");
     assert.match(view, /return \(\) => \{\s*disposed = true;\s*flow\.stop\(\);\s*unsubscribe\?\.\(\);/, "the view's cleanup is what closes it (and stops saving by itself)");
     const PICTURE = [setOp("P1")];
     const timeline = async (gated) => {
@@ -2228,7 +2228,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
         cellDraftNow: o.cell?.typed ?? "",
         liveTable: () => ({}),
         editableCellText: () => o.cell?.text ?? null,
-        writeCell: (_at, was, now) => (was === now ? [] : ["written"]),
+        cellUnsaved: (_at, was, now) => was !== now,
         boxStage: { cancel: () => did.push("no pause") },
         cellStage: { cancel: () => did.push("no pause") },
         edit: (v) => did.push(v === null && "box closed"),
@@ -2659,8 +2659,11 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
       edit: (at, text = "") => Object.assign(env, { editNow: at, draftNow: text }),
       editCell: (at, text = "") => Object.assign(env, { cellNow: at, cellDraftNow: text }),
       paragraphTextOps: (_i, was, now) => (was === now ? [] : [setOp(now)]),
+      ownFormat: () => null,
       tableCellOps: (_i, _r, _c, was, now) => (was === now ? [] : [setOp(now)]),
-      writeCell: (_at, was, now) => env.tableCellOps(0, 0, 0, was, now),
+      writeCell: (_at, was, now) => ({ ops: env.tableCellOps(0, 0, 0, was, now), inPlace: null, left: null }),
+      cellUnsaved: (_at, was, now) => was !== now,
+      cellLeftAs: null,
       idleStage: (o) => ({ cancel: () => undefined, now: () => o.stage() }),
       keepDraft: () => undefined,
       startEdit: () => undefined,
@@ -3163,7 +3166,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
             const ops = v.docs[opsOf];
             v.docs[opsOf] = (...a) => {
               const made = ops(...a);
-              if (made.length) made[0].was = a.at(-2);
+              if (made.length) made[0].was = a.find((x) => typeof x === "string");
               return made;
             };
             const { stage } = v.docs.props.api;

@@ -3055,7 +3055,11 @@ fn botline() -> PluginInstall {
 
 /// A bot line with Ana on it, and her conversation after she wrote.
 fn on_botline() -> (World, ThreadId) {
-    let mut w = lines();
+    on_botline_in(World::new())
+}
+
+fn on_botline_in(w: World) -> (World, ThreadId) {
+    let mut w = lines_in(w);
     w.ok(w.member(), Command::PluginInstall(botline()));
     w.ok(w.member(), Command::ChannelAdd(channel("Bot", TELEGRAMISH)));
     contact(&mut w, "Ana", vec![address("Bot", Some("user_id"), "100001")]);
@@ -5293,6 +5297,64 @@ fn no_other_thread_acts_for_the_owner_and_sealed_asks_are_not_found() {
 /// reducer alike.
 fn owners_say(command: &str) -> Rejected {
     Rejected::NotAllowed { reason: format!("`{command}` is the member's, or the owner's own assistant thread's acting for them") }
+}
+
+/// `#8067` P2-1: the owner's assistant thread a record left behind a
+/// sealed wall (from before moves and seals refused it) acts for him on no
+/// ask and no notice: the member's say is refused it at the store's gate as
+/// any other thread's, and an ask is neither answered nor withdrawn by it.
+/// Nothing changes; the member still answers and dismisses.
+#[test]
+fn a_sealed_owners_assistant_thread_acts_for_the_owner_on_no_ask_or_notice() {
+    let dir = std::env::temp_dir().join(format!("pill-channels-sealed-assistant-asks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let (mut w, _) = on_botline_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
+    let assistant = workspace(&w).assistant_thread.unwrap();
+    let helper = helper_of(&mut w, &assistant, "Errands for him");
+    let spend = raised_ask(&w.hub(asking(&helper, vec![spend_part()])).unwrap());
+    let taken = raised_ask(&w.hub(asking(&helper, vec![spend_part()])).unwrap());
+    let me = w.member();
+    let posted = notice(&mut w, me, "The parcel came.", None);
+    // Open, it acts for him.
+    w.ok(World::agent(&assistant), answering(&taken.id, "pay", AnswerValue::Yes));
+    assert_eq!(w.ask(&taken.id).state, AskState::Answered, "the premise: open, it answers");
+
+    // Moved behind a sealed wall while it was open, then sealed on disk.
+    let vault = w.project("Vault");
+    let walled: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Walled".into(), sealed: false })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(walled.clone()) }));
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: assistant.clone(), project: Some(vault) }));
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let changed = raw.execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json('true')) WHERE id = ?1", [walled.as_str()]).unwrap();
+    assert_eq!(changed, 1, "the premise: sealed on disk");
+    drop(raw);
+
+    let actor = World::agent(&assistant);
+    let one = OneAnswer { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), ask: spend.id.clone(), part: "pay".into(), value: AnswerValue::Yes, note: String::new(), expect_rev: None };
+    assert_eq!(w.refused(actor.clone(), Command::AskAnswerMany(AskAnswerMany { retention_sources: Default::default(), kept_files: Vec::new(), answers: vec![one], through: String::new() })), owners_say("ask.answer_many"));
+    assert_eq!(w.refused(actor.clone(), Command::AskTakeBack(AskTakeBack { ask: taken.id.clone(), part: "pay".into() })), owners_say("ask.take_back"));
+    assert_eq!(w.refused(actor.clone(), dismiss(&posted)), owners_say("notice.dismiss"));
+    assert_eq!(
+        w.refused(actor.clone(), answering(&spend.id, "pay", AnswerValue::Yes)),
+        Rejected::NotAllowed { reason: "member-only ask: this ask is for the member (in Inbox), not Hive; a Hive thread cannot answer it — do not retry `ask_answer`".into() },
+        "answered"
+    );
+    assert_eq!(
+        w.refused(actor, Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: spend.id.clone(), note: String::new() })),
+        Rejected::NotAllowed {
+            reason: "an ask is withdrawn by the thread that raised it, a thread that started that thread, the Hive of that thread's project, the owner's assistant thread, or a member".into()
+        },
+        "withdrew"
+    );
+    assert_eq!(w.ask(&spend.id).state, AskState::Open);
+    assert_eq!(w.ask(&taken.id).state, AskState::Answered);
+    assert!(!notice_past(&w, &posted));
+    // The member still does.
+    w.ok(w.member(), answering(&spend.id, "pay", AnswerValue::Yes));
+    w.ok(w.member(), dismiss(&posted));
+    assert!(notice_past(&w, &posted));
 }
 
 fn notice(w: &mut World, by: Actor, text: &str, project: Option<&ProjectId>) -> NoticeId {

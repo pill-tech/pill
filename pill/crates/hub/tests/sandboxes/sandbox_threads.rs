@@ -24,7 +24,7 @@ use common::*;
 use futures_util::{SinkExt, StreamExt};
 use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::transcripts::Meta;
-use pill_hub::{Config, Hub, ManualClock};
+use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::sandbox_tunnel::{b64_decode, b64_encode, GatewayHttpReq};
 use pill_proto::wire::{Ack, Applied, Carries, Hello, HubFrame, NodeFrame, StartTurn, TurnOutcome, THREAD_BASES_FEATURE, WIRE_VERSION};
 use pill_proto::command::{Command, TurnWanted};
@@ -66,8 +66,8 @@ const CONSULTS: &[&str] = &[
 /// `refuse`: `create` fails with the code it holds; `create-wait`: the
 /// seconds `create` takes; every `create` asked is noted in `create-calls`
 /// and, while `create-gate` is there, waits for it to go; `never-runs`:
-/// its sandboxes never get past `starting`; `resume-fail`: `resume`
-/// fails with `unavailable`;
+/// its sandboxes never get past `starting`, or are in the state it holds
+/// from the first; `resume-fail`: `resume` fails with `unavailable`;
 /// `resume-paused`: `resume` fails with `provider_paused`, as Home
 /// Sandbox paused by its operator says;
 /// `resume-wait`: the seconds `resume` takes; `max-running`: `resume`
@@ -123,7 +123,7 @@ create)
     if [ -n "$mode" ] && ! grep -qx -- "$mode" "$here/inbound-modes"; then echo "{\"error\":{\"code\":\"invalid_input\",\"message\":\"unknown inbound mode $mode\"}}"; exit 2; fi
   fi
   n="sb-$$"; mkdir "$root/$n"
-  if [ -f "$here/never-runs" ]; then echo starting > "$root/$n/state"; else echo running > "$root/$n/state"; fi
+  if [ -f "$here/never-runs" ]; then s="$(cat "$here/never-runs")"; echo "${s:-starting}" > "$root/$n/state"; else echo running > "$root/$n/state"; fi
   echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
 status) shift; echo "$1" >> "$here/statuses"; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"$(cat "$root/$1/state")\"}" ;;
 endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone
@@ -1678,6 +1678,27 @@ async fn a_sandbox_that_never_runs_is_destroyed_first_and_a_failed_wake_never_mo
     assert_eq!(conn.sandbox, b.sandbox_id, "woken where it was");
 }
 
+/// A sandbox made that failed, and that its plugin could not delete, is said
+/// `starting` as it is made and `stopped` from then on: the next provider is
+/// tried within seconds, never after all the time a sandbox may take to run,
+/// and what is left there is destroyed once it can be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_sandbox_said_stopped_fails_over_at_once() {
+    let mut m = setup_many_with("sandbox-fresh-stopped", &[("Lab Sandbox", PRIVATE), ("Mock Cloud", CLOUD)], |config| config.sandbox_wake_ms = 600_000).await;
+    let first = m.provs[0].here.clone();
+    std::fs::write(first.join("never-runs"), "stopped").unwrap();
+    std::fs::write(first.join("destroy-fails"), "").unwrap();
+    let thread = thread_at(&mut m, "Stopped as it was made", "sandbox:auto");
+    let (_, conn) = ensure_at(&mut m, &thread, &[0, 1], EnsureOpts::default(), 1).await;
+    let left = boxes(&first);
+    assert_eq!((lines(&first.join("created-args")).len(), left.len()), (1, 1), "made there once, and not deleted yet");
+    let b = m.hub.sandbox_links.binding(&thread).unwrap();
+    assert_eq!((b.provider.clone(), b.sandbox_id.clone(), b.state), (m.provs[1].provider.id.clone(), conn.sandbox.clone(), BindingState::Running));
+    std::fs::remove_file(first.join("destroy-fails")).unwrap();
+    m.hub.sandbox_links.reap_now().await;
+    assert!(boxes(&first).is_empty(), "{left:?} is destroyed by the reaper");
+}
+
 /// #48008: a provider paused by its operator (Home Sandbox's
 /// `provider_paused`) is shown so in `places.targets` while `sandbox:auto`
 /// stays available; a new thread's sandbox is made at the next with no
@@ -1941,6 +1962,89 @@ async fn helps_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Re
         _ => None,
     })
     .await
+}
+
+/// What `conn`, holding the token of `helper`, is told of a run in it asked for
+/// in `parent`'s name.
+async fn checks_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Result<(), String> {
+    let id = format!("asker:{parent}:{helper}:{}", IdGen::new().id::<ThreadId>(now_ms()));
+    let asked = pill_proto::wire::AskerCheck { id: id.clone(), thread: helper.clone(), parent: parent.clone(), at: now_ms(), in_vm: None };
+    conn.send(&NodeFrame::AskerCheck(asked)).await;
+    conn.until("whether it may ask", |f| match f {
+        HubFrame::AskerChecked(said) if said.id == id => Some(if said.ok { Ok(()) } else { Err(said.reason.clone()) }),
+        _ => None,
+    })
+    .await
+}
+
+/// A sandbox's link that holds the tokens of all it runs is told yes for a run
+/// in a helper only where the thread that asks started that very helper, as for
+/// leave: not for one beside it, for the thread over it, or for one further
+/// down. Nor for a thread that is not on the link, or once the thread that asks
+/// has moved off it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_link_is_told_yes_only_for_the_askers_own_helper() {
+    const NOT_ITS_OWN: &str = "that thread was not started from the thread this sandbox runs";
+    let mut m = setup_many("sandbox-asker-check", &[("Mock Cloud", CLOUD)]).await;
+    let at = format!("sandbox:{}", m.provs[0].provider.id);
+    let root = thread_at(&mut m, "With helpers", &at);
+    m.member.done("thread.send", json!({ "thread": root, "text": "Start" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &root).await;
+    wait_for("the turn to be open", || m.hub.transcripts.view(&root).is_some_and(|v| v.turn_open && v.last_seq >= seq)).await;
+    let link = m.hub.sandbox_links.binding(&root).unwrap().link;
+    // Two helpers of its own, and one that the first started.
+    let mut ids = IdGen::new();
+    let [first, second, deeper]: [ThreadId; 3] = std::array::from_fn(|_| ids.id(now_ms()));
+    for (parent, helper) in [(&root, &first), (&root, &second), (&first, &deeper)] {
+        assert_eq!(helps_over(&mut conn, parent, helper).await, Ok(()));
+        conn.send(&NodeFrame::Entry(mark_piece(helper, 1, started()))).await;
+        wait_for("the helper's piece", || m.hub.transcripts.view(helper).is_some_and(|v| v.last_seq >= 1)).await;
+        assert_eq!(m.hub.transcripts.view(helper).unwrap().link, Some(link.clone()), "the premise: it runs on the link");
+    }
+
+    for (parent, helper) in [(&root, &first), (&root, &second), (&first, &deeper)] {
+        assert_eq!(checks_over(&mut conn, parent, helper).await, Ok(()), "its own helper");
+    }
+    for (what, parent, thread) in [
+        ("one beside it", &first, &second),
+        ("the thread over it", &first, &root),
+        ("the thread at the top", &deeper, &root),
+        ("its starter", &deeper, &first),
+        ("a helper's helper", &root, &deeper),
+    ] {
+        assert_eq!(checks_over(&mut conn, parent, thread).await, Err(NOT_ITS_OWN.to_owned()), "{what}");
+        assert_eq!(helps_over(&mut conn, parent, thread).await, Err(NOT_ITS_OWN.to_owned()), "{what}: as for leave");
+    }
+    assert_eq!(checks_over(&mut conn, &root, &root).await, Err("a thread is not its own helper".to_owned()));
+
+    // Not on the link: another of the workspace's, one the record has not, a
+    // helper of its own that never ran, and one a machine holds.
+    let other = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Not the sandbox's", "harness": "a-harness" }))).unwrap();
+    let unplaced = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Never ran", "harness": "a-harness", "parent": { "thread": root, "as": "helper" } }))).unwrap();
+    let unknown: ThreadId = ids.id(now_ms());
+    assert_eq!(checks_over(&mut conn, &root, &other).await, Err(NOT_ITS_OWN.to_owned()));
+    assert_eq!(checks_over(&mut conn, &root, &unknown).await, Err("that thread is not one the hub knows".to_owned()));
+    assert_eq!(checks_over(&mut conn, &root, &unplaced).await, Err("that thread does not run in this sandbox".to_owned()));
+    for thread in [&other, &unknown, &unplaced] {
+        assert_eq!(m.hub.transcripts.view(thread).and_then(|view| view.runner()), None, "nothing is noted of it");
+    }
+    let machine: NodeId = ids.id(now_ms());
+    m.hub.transcripts.set(&second, Meta::Node(machine.clone()));
+    assert_eq!(checks_over(&mut conn, &root, &second).await, Err("that thread lives on another machine".to_owned()));
+
+    // The thread that asks is on its way to a machine: the link asks for
+    // nothing in its name. Its helper, still there, asks for its own.
+    m.hub.transcripts.set(&root, Meta::Node(machine));
+    assert_eq!(checks_over(&mut conn, &root, &first).await, Err("a sandbox starts runs only from the thread it runs".to_owned()));
+    assert_eq!(checks_over(&mut conn, &first, &deeper).await, Ok(()));
+    // Gone from the link, it is not the link's to speak for: no answer at all.
+    m.hub.transcripts.set(&root, Meta::Link(None));
+    let before = m.hub.nodes.foreign_link_frames();
+    let asked = pill_proto::wire::AskerCheck { id: "gone".into(), thread: first.clone(), parent: root.clone(), at: now_ms(), in_vm: None };
+    conn.send(&NodeFrame::AskerCheck(asked)).await;
+    wait_for("the question, dropped", || m.hub.nodes.foreign_link_frames() > before).await;
+    assert_eq!(checks_over(&mut conn, &first, &deeper).await, Ok(()), "the next is answered");
 }
 
 /// A helper a sandbox's link ran, run on a machine since and then let go of
@@ -2330,6 +2434,168 @@ async fn a_stalled_away_check_ahead_of_the_turns_dispatch_wakes_the_sandbox_rath
     assert_eq!(lines(&m.provs[0].here.join("resumes")).len(), 1, "woken once, its two dispatches together");
     let said = told_of(&mut m.member, &thread);
     assert!(!said.iter().any(|text| text.contains("could not be reached")), "{said:?}");
+}
+
+/// A thread that ran in its sandbox once, put to sleep since: its link
+/// kept, closed.
+async fn asleep_after_a_turn(m: &mut Many, title: &str) -> ThreadId {
+    let at = format!("sandbox:{}", m.provs[0].provider.id);
+    let thread = thread_at(m, title, &at);
+    m.member.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let (_, last) = conn.run_turn(&thread, "Ran first.").await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    m.clock.advance(120_000);
+    assert_eq!(m.hub.sandbox_links.reap_now().await, 1);
+    conn.closed().await;
+    m.clock.advance(1_000);
+    thread
+}
+
+/// `thread`'s turn once it runs in the record, said to wait for its
+/// sandbox's wake.
+async fn waiting_for_the_wake(m: &mut Many, thread: &ThreadId) -> String {
+    wait_for("the turn to wait for the wake", || m.member.thread(thread.as_str()).0["sandbox_status"] == "waking").await;
+    assert_eq!(m.hub.sandbox_links.binding(thread).unwrap().state, BindingState::Waking);
+    assert!(m.hub.transcripts.view(thread).unwrap().runner().is_some(), "its sandbox's link is kept while it sleeps");
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!(row["state"], "running", "{row}");
+    row["turn"].as_str().expect("its turn").to_owned()
+}
+
+/// [`asleep_after_a_turn`], sent `text` while a wake takes `resume_wait`
+/// seconds, and the turn that waits for it ([`waiting_for_the_wake`]).
+async fn asleep_then_sent(m: &mut Many, title: &str, text: &str, resume_wait: &str) -> (ThreadId, String) {
+    let thread = asleep_after_a_turn(m, title).await;
+    std::fs::write(m.provs[0].here.join("resume-wait"), resume_wait).unwrap();
+    m.member.done("thread.send", json!({ "thread": thread, "text": text }));
+    let turn = waiting_for_the_wake(m, &thread).await;
+    (thread, turn)
+}
+
+/// No turn is handed on `conn` for a while.
+async fn hands_no_turn(conn: &mut Conn) {
+    let handed = tokio::time::timeout(Duration::from_millis(2_000), conn.until("a turn", |f| if let HubFrame::StartTurn(t) = f { Some(t.message.text.clone()) } else { None })).await;
+    assert!(handed.is_err(), "the stopped turn was handed to its sandbox: {handed:?}");
+}
+
+/// A turn waiting for its slept sandbox to wake, stopped: nothing of it was
+/// ever handed, so it ends interrupted at once, while the sandbox still
+/// wakes, its message out of the queue. The sandbox coming back runs none
+/// of it, and the thread's next message runs there as any does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_its_sandbox_wakes_ends_the_turn_and_it_never_runs() {
+    let mut m = setup_many("sandbox-stop-waking", &[("Mock Cloud", CLOUD)]).await;
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped mid-wake", "Second", "3").await;
+    m.member.done("thread.interrupt", json!({ "thread": thread }));
+    wait_for("the turn to end", || state_of(&mut m.member, &thread) != "running").await;
+    assert_eq!(m.hub.sandbox_links.binding(&thread).unwrap().state, BindingState::Waking, "ended without waiting for the wake");
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!((row["last_turn"]["turn"].as_str(), row["last_turn"]["how"].as_str()), (Some(turn.as_str()), Some("interrupted")), "{row}");
+    assert!(row["queued"].as_array().is_none_or(Vec::is_empty), "its message left the queue: {row}");
+    assert!(row["sandbox_status"].is_null(), "no longer said to wait for its sandbox: {row}");
+    assert!(kept_on_disk(&m, &thread).is_empty(), "no stop is kept for a turn that is over");
+
+    // Woken all the same: nothing is handed on its link.
+    let mut conn = m.provs[0].sandboxd.next().await;
+    hands_no_turn(&mut conn).await;
+    assert_ne!(state_of(&mut m.member, &thread), "running");
+
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Third" }));
+    let (next, last) = conn.run_turn(&thread, "Ran third.").await;
+    assert_eq!(next.message.text, "Third");
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(m.member.thread(thread.as_str()).0["last_turn"]["how"], "completed");
+}
+
+/// The same stop with a later message waiting behind the stopped one: only
+/// the stopped turn's own message goes. The later one runs, alone, in a
+/// turn of its own once the very same wake is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_its_sandbox_wakes_leaves_the_message_behind_it_to_run() {
+    let mut m = setup_many("sandbox-stop-waking-queued", &[("Mock Cloud", CLOUD)]).await;
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped with one behind", "Second", "3").await;
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Third" }));
+    m.member.done("thread.interrupt", json!({ "thread": thread }));
+    wait_for("the stopped turn to end", || m.member.thread(thread.as_str()).0["last_turn"]["turn"].as_str() == Some(turn.as_str())).await;
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(!row["queued"].to_string().contains("Second"), "{row}");
+
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let (next, last) = conn.run_turn(&thread, "Ran third.").await;
+    assert_eq!(next.message.text, "Third", "the stopped message never runs, nor is it folded into the next");
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(lines(&m.provs[0].here.join("resumes")).len(), 1, "woken once for both");
+}
+
+/// The turn stopped mid-wake was for a notice of the hub's own (a wake that
+/// came due): the notice is never lost to the stop. It stays at the head of
+/// the queue, held: the sandbox coming back runs nothing by itself, and the
+/// member's next message has it told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_its_sandbox_wakes_keeps_a_notice_of_the_hubs_until_the_member_acts() {
+    let mut m = setup_many("sandbox-stop-waking-notice", &[("Mock Cloud", CLOUD)]).await;
+    let thread = asleep_after_a_turn(&mut m, "Stopped with a notice").await;
+    std::fs::write(m.provs[0].here.join("resume-wait"), "3").unwrap();
+    m.member.done("wake.set", json!({ "target": { "kind": "thread", "thread": thread }, "due_at": m.clock.now() + 100 }));
+    m.clock.advance(1_000);
+    let turn = waiting_for_the_wake(&mut m, &thread).await;
+    let (row, _) = m.member.thread(thread.as_str());
+    let notice = row["queued"][0]["id"].as_str().unwrap_or_default().to_owned();
+    assert!(notice.starts_with("wake:"), "the wake's notice heads the queue: {row}");
+
+    m.member.done("thread.interrupt", json!({ "thread": thread }));
+    wait_for("the turn to end", || state_of(&mut m.member, &thread) != "running").await;
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!((row["last_turn"]["turn"].as_str(), row["last_turn"]["how"].as_str()), (Some(turn.as_str()), Some("interrupted")), "{row}");
+    assert_eq!(row["queued"][0]["id"], notice.as_str(), "never lost: {row}");
+
+    let mut conn = m.provs[0].sandboxd.next().await;
+    hands_no_turn(&mut conn).await;
+    assert_eq!(m.member.thread(thread.as_str()).0["queued"][0]["id"], notice.as_str(), "still held");
+
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Carry on" }));
+    let (next, _) = conn.run_turn(&thread, "Told.").await;
+    assert!(next.message.text.contains("Your wake"), "{}", next.message.text);
+}
+
+/// A stop of a turn that waits for its sandbox's wake, kept on disk as the
+/// hub stopped before it was dealt with. The hub that starts again hands
+/// nothing of that turn to the sandbox once it is back: the turn was never
+/// there to be stopped, so it ends as the kept stop is met, and the
+/// thread's next message runs. The stop itself goes from the disk once the
+/// sandbox is linked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_kept_across_a_restart_ends_a_turn_still_waiting_for_its_sandbox() {
+    let mut m = setup_many("sandbox-stop-waking-restart", &[("Mock Cloud", CLOUD)]).await;
+    // The first hub's wake outlives it here, where both run in one process:
+    // it never lands within the test, so the sandbox's only link is the
+    // second hub's. That one wakes it quickly.
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped as the hub restarts", "Second", "60").await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    std::fs::write(m.provs[0].here.join("resume-wait"), "0.3").unwrap();
+    let orders = rusqlite::Connection::open(m.config.transcripts_path()).unwrap();
+    orders
+        .execute(
+            "INSERT INTO pending_node_order (frame_id, thread, turn, kind, order_id) VALUES (?1, ?2, ?3, 'interrupt', 'stop-kept')",
+            rusqlite::params![format!("interrupt:{thread}:stop-kept"), thread.to_string(), turn],
+        )
+        .unwrap();
+    drop(orders);
+    assert_eq!(kept_on_disk(&m, &thread).len(), 1);
+
+    let mut m = m.restart().await;
+    wait_for("the stopped turn to end", || m.member.thread(thread.as_str()).0["last_turn"]["turn"].as_str() == Some(turn.as_str())).await;
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(row["queued"].as_array().is_none_or(Vec::is_empty), "its message left the queue: {row}");
+
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Third" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let (next, _) = conn.run_turn(&thread, "Ran third.").await;
+    assert_eq!(next.message.text, "Third", "the stopped message never runs, nor is it folded into the next");
+    wait_for("the stop to be done with", || kept_on_disk(&m, &thread).is_empty()).await;
 }
 
 /// Its sandbox let go while asleep (its snapshot gone), so the next turn
@@ -2922,12 +3188,12 @@ async fn a_wedged_virgin_sandbox_is_never_let_go_by_a_members_wake_or_a_dropped_
 
 /// A woken sandbox whose server neither its snapshot nor systemd brought
 /// back is bootstrapped after a brief dial, never after a quarter of the
-/// wake's time (75 s of the default 300 s) of dials into a dead port: the
+/// wake's time (105 s of the default 420 s) of dials into a dead port: the
 /// turn reaches it in seconds, the secret put in again over `exec`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_woken_sandbox_whose_server_did_not_come_back_is_bootstrapped_at_once() {
     let mut m = setup_many("sandbox-woken-cold", &[("Mock Cloud", CLOUD)]).await;
-    assert_eq!(m.config.sandbox_wake_ms, 300_000, "the default wake: its quarter is 75 s");
+    assert_eq!(m.config.sandbox_wake_ms, 420_000, "the default wake: its quarter is 105 s");
     let at = format!("sandbox:{}", m.provs[0].provider.id);
     let links = m.hub.sandbox_links.clone();
     let thread = thread_at(&mut m, "Woken cold", &at);
@@ -2951,7 +3217,7 @@ async fn a_woken_sandbox_whose_server_did_not_come_back_is_bootstrapped_at_once(
     assert_eq!(conn.sandbox, first_box, "the same sandbox, woken");
     assert_eq!(lines(&m.provs[0].here.join("resumes")), vec![first_box.clone()]);
     assert_eq!(lines(&m.provs[0].here.join("execs")), vec![first_box.clone(), first_box.clone()], "bootstrapped again once woken");
-    assert!(took < Duration::from_secs(20), "reached in seconds, not after a 75 s dial: {took:?}");
+    assert!(took < Duration::from_secs(20), "reached in seconds, not after a 105 s dial: {took:?}");
     let (_, last) = conn.run_turn(&thread, "Ran again.").await;
     m.member.at_rest(thread.as_str(), last - 1, WITHIN);
     assert_eq!(links.binding(&thread).unwrap().state, BindingState::Running);
@@ -6828,95 +7094,145 @@ async fn later_and_queued_helper_runs_over_a_sandbox_link_are_placed_at_its_prov
     assert_eq!(m.hub.nodes.foreign_link_frames(), 0);
 }
 
+/// How [`leave_over_a_sandbox_link`] goes for a helper that never ran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Leave {
+    /// It is given leave.
+    Given,
+    /// Its token cannot be made.
+    NoToken,
+    /// The record refuses it as it is placed: whom it helps cannot all be seen
+    /// by then.
+    Placing,
+    /// The same, of one that has a token already.
+    PlacingWithToken,
+    /// The same, of one bound to a sandbox's link of before.
+    PlacingBoundEarlier,
+}
+
 /// A helper that never ran, let go of the queue over its parent's sandbox link,
 /// is noted as run there, and given a token, only once it has leave: refused by
-/// the record as it is placed (whom it helps cannot all be seen by then), or its
-/// token not made, its node is told why, its turn is over, and it is bound to no
-/// link, made nowhere, and has no token, in `keys.db` or out of it.
+/// the record as it is placed, or its token not made, its node is told why, its
+/// turn is over, and it is bound to no link, made nowhere, and has no token, in
+/// `keys.db` or out of it. A token it had already stays its own, and a link it
+/// was bound to before is the one it is bound to after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_helper_refused_as_it_is_let_go_over_a_sandbox_link_is_left_as_it_was() {
-    for refused in [Some("crosses a sealed compartment's wall"), Some("could not make its token"), None] {
-        let at = refused.map_or("given", |why| if why.contains("token") { "token" } else { "placing" });
-        let mut m = setup_many(&format!("sandbox-let-go-{at}"), &[("Lab Sandbox", PRIVATE)]).await;
-        let lab = m.provs[0].provider.id.clone();
-        // A role that runs two at once: the parent, and one helper of its.
-        let (project, _) = m.member.project_with("Atlas", json!({ "harness": "a-harness" }));
-        m.member.done("project.set_target", json!({ "project": project, "target": "sandbox:auto" }));
-        let workers = m.member.created("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Workers", "harness": "a-harness" }));
-        m.member.done("role.update", json!({ "role": workers, "at_once": 2 }));
-        let lead = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Lead", "project": project }))).unwrap();
-        let mut as_lead = connect_thread(&m.hub, &lead, now_ms());
-        let mut worker = |title: &str| ThreadId::parse(&as_lead.created("thread.create", json!({ "title": title, "project": project, "role": workers, "harness": "a-harness" }))).unwrap();
-        let (parent, helper) = (worker("Parent"), worker("Never ran"));
-        m.member.done("thread.send", json!({ "thread": parent, "text": "Go" }));
-        let mut conn = m.provs[0].sandboxd.next().await;
-        start_turn(&mut conn, &parent).await;
-        placed_at_provider(&m.hub, &parent, &lab, "the parent").await;
+    for leave in [Leave::Placing, Leave::PlacingWithToken, Leave::PlacingBoundEarlier, Leave::NoToken, Leave::Given] {
+        leave_over_a_sandbox_link(leave, true).await;
+    }
+}
 
-        let raw = rusqlite::Connection::open(m.config.record_path()).unwrap();
-        raw.busy_timeout(Duration::from_secs(5)).unwrap();
-        let under = json!({ "parent": { "thread": parent, "as": "helper" } }).to_string();
-        assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [under.as_str(), helper.as_str()]).unwrap(), 1);
-        m.hub.settle().await;
+/// So too one whose run the record starts at once, never queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_refused_leave_at_once_over_a_sandbox_link_is_left_as_it_was() {
+    for leave in [Leave::Placing, Leave::PlacingWithToken, Leave::PlacingBoundEarlier, Leave::NoToken, Leave::Given] {
+        leave_over_a_sandbox_link(leave, false).await;
+    }
+}
 
-        async fn answered(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId, ask: bool) -> Option<Result<(), String>> {
-            if ask {
-                let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
-                conn.send(&NodeFrame::Helper(asked)).await;
-            }
-            conn.until("the helper's leave", |f| match f {
-                HubFrame::HelperGranted(g) if &g.helper == helper => Some(Some(Ok(()))),
-                HubFrame::HelperRefused(r) if &r.helper == helper => Some(Some(Err(r.reason.clone()))),
-                HubFrame::HelperQueued(q) if &q.helper == helper => Some(None),
-                _ => None,
-            })
-            .await
+/// A helper that never ran, asked for over its parent's sandbox link, going as
+/// `leave` says, let go of the queue or not (`queued`).
+async fn leave_over_a_sandbox_link(leave: Leave, queued: bool) {
+    let at = format!("{leave:?}-{queued}").to_lowercase();
+    let refused = match leave {
+        Leave::Given => None,
+        Leave::NoToken => Some("could not make its token"),
+        _ => Some("crosses a sealed compartment's wall"),
+    };
+    let mut m = setup_many(&format!("sandbox-leave-{at}"), &[("Lab Sandbox", PRIVATE)]).await;
+    let lab = m.provs[0].provider.id.clone();
+    // A role that runs two at once: the parent, and one helper of its.
+    let (project, _) = m.member.project_with("Atlas", json!({ "harness": "a-harness" }));
+    m.member.done("project.set_target", json!({ "project": project, "target": "sandbox:auto" }));
+    let workers = m.member.created("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Workers", "harness": "a-harness" }));
+    m.member.done("role.update", json!({ "role": workers, "at_once": 2 }));
+    let lead = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Lead", "project": project }))).unwrap();
+    let mut as_lead = connect_thread(&m.hub, &lead, now_ms());
+    let mut worker = |title: &str| ThreadId::parse(&as_lead.created("thread.create", json!({ "title": title, "project": project, "role": workers, "harness": "a-harness" }))).unwrap();
+    let (parent, helper) = (worker("Parent"), worker("Never ran"));
+    m.member.done("thread.send", json!({ "thread": parent, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn, &parent).await;
+    placed_at_provider(&m.hub, &parent, &lab, "the parent").await;
+
+    let raw = rusqlite::Connection::open(m.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let under = json!({ "parent": { "thread": parent, "as": "helper" } }).to_string();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [under.as_str(), helper.as_str()]).unwrap(), 1);
+    m.hub.settle().await;
+
+    async fn answered(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId, ask: bool) -> Option<Result<(), String>> {
+        if ask {
+            let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
+            conn.send(&NodeFrame::Helper(asked)).await;
         }
-        // Another takes the room there is, so it waits.
-        let first: ThreadId = IdGen::new().id(now_ms());
+        conn.until("the helper's leave", |f| match f {
+            HubFrame::HelperGranted(g) if &g.helper == helper => Some(Some(Ok(()))),
+            HubFrame::HelperRefused(r) if &r.helper == helper => Some(Some(Err(r.reason.clone()))),
+            HubFrame::HelperQueued(q) if &q.helper == helper => Some(None),
+            _ => None,
+        })
+        .await
+    }
+    // Another takes the room there is, so it waits.
+    let first: ThreadId = IdGen::new().id(now_ms());
+    if queued {
         assert_eq!(answered(&mut conn, &parent, &first, true).await, Some(Ok(())), "{at}: another");
         conn.send(&NodeFrame::Entry(mark_piece(&first, 1, started()))).await;
         placed_at_provider(&m.hub, &first, &lab, "another").await;
         assert_eq!(answered(&mut conn, &parent, &helper, true).await, None, "{at}: it waits");
+    }
+    let earlier: NodeId = IdGen::new().id(now_ms());
+    if leave == Leave::PlacingBoundEarlier {
+        m.hub.sandbox_links.bind_helper(&helper, &earlier);
+    }
+    let had = (leave == Leave::PlacingWithToken).then(|| m.hub.tokens.for_thread(&helper, now_ms()).unwrap());
 
-        let keys = rusqlite::Connection::open(m.config.data.join("keys.db")).unwrap();
-        keys.busy_timeout(Duration::from_secs(5)).unwrap();
-        // The link it runs over, as noted and as kept; made there; its token.
-        let noted = |hub: &Hub| {
-            let view = hub.transcripts.view(&helper).unwrap_or_default();
-            let kept: i64 = keys.query_row("SELECT count(*) FROM token WHERE thread = ?1", [helper.as_str()], |row| row.get(0)).unwrap();
-            (view.link, hub.sandbox_links.helper_link(&helper), view.created, hub.tokens.has(&helper), kept)
-        };
-        assert_eq!(noted(&m.hub), (None, None, false, false, 0), "{at}: the premise");
-        match at {
-            "placing" => {
-                // As its turn starts, before it is placed: the threads it was
-                // started from go round in a ring, so no root of them is seen.
-                let ring = json!({ "thread": helper, "as": "helper" });
-                raw.execute_batch(&format!(
-                    "CREATE TRIGGER ring AFTER UPDATE ON r_thread WHEN NEW.id = '{helper}' AND json_extract(NEW.body, '$.state') = 'running' \
-                     BEGIN UPDATE r_thread SET body = json_set(body, '$.parent', json('{ring}')) WHERE id = '{parent}'; END"
-                ))
-                .unwrap();
-            }
-            "token" => keys.execute_batch("CREATE TRIGGER full BEFORE INSERT ON token BEGIN SELECT RAISE(ABORT, 'the disk is full'); END").unwrap(),
-            _ => {}
+    let keys = rusqlite::Connection::open(m.config.data.join("keys.db")).unwrap();
+    keys.busy_timeout(Duration::from_secs(5)).unwrap();
+    // The link it runs over, as noted and as kept; made there; its token.
+    let noted = |hub: &Hub| {
+        let view = hub.transcripts.view(&helper).unwrap_or_default();
+        let kept: i64 = keys.query_row("SELECT count(*) FROM token WHERE thread = ?1", [helper.as_str()], |row| row.get(0)).unwrap();
+        (view.link, hub.sandbox_links.helper_link(&helper), view.created, hub.tokens.has(&helper), kept)
+    };
+    let bound = (leave == Leave::PlacingBoundEarlier).then_some(earlier);
+    let before = (None, bound, false, had.is_some(), i64::from(had.is_some()));
+    assert_eq!(noted(&m.hub), before, "{at}: the premise");
+    match leave {
+        Leave::Placing | Leave::PlacingWithToken | Leave::PlacingBoundEarlier => {
+            // As its turn starts, before it is placed: the threads it was
+            // started from go round in a ring, so no root of them is seen.
+            let ring = json!({ "thread": helper, "as": "helper" });
+            raw.execute_batch(&format!(
+                "CREATE TRIGGER ring AFTER UPDATE ON r_thread WHEN NEW.id = '{helper}' AND json_extract(NEW.body, '$.state') = 'running' \
+                 BEGIN UPDATE r_thread SET body = json_set(body, '$.parent', json('{ring}')) WHERE id = '{parent}'; END"
+            ))
+            .unwrap();
         }
+        Leave::NoToken => keys.execute_batch("CREATE TRIGGER full BEFORE INSERT ON token BEGIN SELECT RAISE(ABORT, 'the disk is full'); END").unwrap(),
+        Leave::Given => {}
+    }
 
+    if queued {
         let last = end_turn(&mut conn, &first, 1).await;
         m.member.at_rest(first.as_str(), last - 1, WITHIN);
-        let answer = answered(&mut conn, &parent, &helper, false).await;
-        if let Some(why) = refused {
-            assert!(matches!(&answer, Some(Err(said)) if said.contains(why)), "{at}: {answer:?}");
-            wait_for("its turn over", || state_of(&mut m.member, &helper) != "running").await;
-            m.hub.settle().await;
-            assert_eq!(noted(&m.hub), (None, None, false, false, 0), "{at}: as it was");
-        } else {
-            assert_eq!(answer, Some(Ok(())), "{at}: as ever");
-            let link = Some(row_link(&m.hub, &parent));
-            assert_eq!(noted(&m.hub), (link.clone(), link, true, true, 1), "{at}: as ever");
-            placed_at_provider(&m.hub, &helper, &lab, "a helper let go").await;
+    }
+    let answer = answered(&mut conn, &parent, &helper, !queued).await;
+    if let Some(why) = refused {
+        assert!(matches!(&answer, Some(Err(said)) if said.contains(why)), "{at}: {answer:?}");
+        wait_for("its turn over", || state_of(&mut m.member, &helper) != "running").await;
+        m.hub.settle().await;
+        assert_eq!(noted(&m.hub), before, "{at}: as it was");
+        if let Some(had) = had {
+            assert_eq!(m.hub.tokens.for_thread(&helper, now_ms()).unwrap(), had, "{at}: the token it had");
         }
+    } else {
+        assert_eq!(answer, Some(Ok(())), "{at}: as ever");
+        let link = Some(row_link(&m.hub, &parent));
+        assert_eq!(noted(&m.hub), (link.clone(), link, true, true, 1), "{at}: as ever");
+        placed_at_provider(&m.hub, &helper, &lab, "a helper let go").await;
     }
 }
 
@@ -8112,6 +8428,63 @@ async fn a_hub_started_again_stops_a_sandbox_it_left_running_asleep() {
     let m = m.restart().await;
     wait_for("the sandbox left running to be stopped", || lines(&here.join("stops")) == vec!["sb-left-running".to_owned()]).await;
     assert_eq!(m.hub.sandbox_links.binding(&thread).unwrap().state, BindingState::Sleeping, "asleep still: its next turn wakes it");
+}
+
+/// A hub that ended as a thread's sandbox was being woken, with no turn
+/// waiting for it, has it asleep as it starts again, taking no room, and
+/// stops it where its provider had woken it by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_started_again_has_a_sandbox_it_was_waking_asleep_and_stopped() {
+    use pill_hub::clock::Clock as _;
+    let mut m = setup_many("sandbox-restart-woken", &[("Mock Cloud", CLOUD)]).await;
+    let (here, provider) = (m.provs[0].here.clone(), m.provs[0].provider.clone());
+    std::fs::write(here.join("lists-boxes"), "").unwrap();
+    a_box(&here, "sb-woken", "running");
+    let thread = thread_at(&mut m, "Woken as the hub stopped", &format!("sandbox:{}", provider.id));
+    let b = binding_of(&thread, &provider, "sb-woken", BindingState::Waking, m.clock.now());
+    m.hub.sandbox_links.put_binding_for_tests(&b).unwrap();
+    assert_eq!(live_at(&m.hub, &provider), 1, "being woken takes room");
+    let m = m.restart().await;
+    assert_eq!(live_at(&m.hub, &provider), 0, "asleep, it takes none");
+    wait_for("the sandbox woken as the hub stopped to be stopped", || lines(&here.join("stops")) == vec!["sb-woken".to_owned()]).await;
+    let b = m.hub.sandbox_links.binding(&thread).unwrap();
+    assert_eq!((b.state, b.sandbox_id.as_str()), (BindingState::Sleeping, "sb-woken"), "its files kept: its next turn wakes it");
+}
+
+/// Threads' sandboxes taking room at `provider` now.
+fn live_at(hub: &Hub, provider: &SandboxProvider) -> usize {
+    hub.sandbox_links.thread_vm_counts().expect("counted").get(&provider.id).map_or(0, |c| c.live)
+}
+
+/// A sandbox made but never reached as the hub ended, with no turn waiting
+/// for it, is let go as the hub starts again: destroyed, its secret gone,
+/// and its room free, so another thread's is made under a limit of one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_started_again_lets_go_a_sandbox_made_and_never_reached() {
+    use pill_hub::sandbox_links::Binding;
+    let mut m = setup_many("sandbox-restart-unreached", &[("Mock Cloud", CLOUD)]).await;
+    let provider = m.provs[0].provider.clone();
+    let at = format!("sandbox:{}", provider.id);
+    m.member.done("sandbox_provider.update", json!({ "provider": provider.id, "max_threads": 1 }));
+    let first = thread_at(&mut m, "Made as the hub stopped", &at);
+    let (_, conn) = ensure_at(&mut m, &first, &[0], EnsureOpts::default(), 0).await;
+    let first_box = conn.sandbox.clone();
+    drop(conn);
+    let links = m.hub.sandbox_links.clone();
+    wait_for("the dropped link to be seen", || links.live(&first).is_none()).await;
+    // As one whose `create` answered and that was not dialled yet is kept.
+    links.put_binding_for_tests(&Binding { state: BindingState::Creating, ..links.binding(&first).unwrap() }).unwrap();
+    drop(links);
+    let mut m = m.restart().await;
+    let links = m.hub.sandbox_links.clone();
+    wait_for("the unreached sandbox to be destroyed", || lines(&m.provs[0].here.join("destroyed")) == vec![first_box.clone()]).await;
+    wait_for("its binding to go", || links.binding(&first).is_none()).await;
+    wait_for("its room to be free", || live_at(&m.hub, &provider) == 0).await;
+    let secret = format!("sandbox_thread:{first}");
+    assert!(!m.hub.keys.secret_names().iter().any(|(name, _)| name == &secret), "no secret left behind");
+    let second = thread_at(&mut m, "New after the restart", &at);
+    let (_, _conn) = ensure_at(&mut m, &second, &[0], EnsureOpts::default(), 0).await;
+    assert_eq!(links.binding(&second).unwrap().state, BindingState::Running);
 }
 
 /// A thread's sandbox gone at its provider, `stop` saying `not_found`

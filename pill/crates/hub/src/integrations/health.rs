@@ -147,7 +147,7 @@ pub fn interval(entry: &Entry, provider: Option<&str>, state: ProfileAuthState) 
     let flow = entry.manifest.way(provider).map(|way| way.flow).ok();
     let server = matches!(entry.manifest.runtime.mode, RuntimeMode::StdioMcp | RuntimeMode::RemoteMcp)
         || matches!(flow, Some(AuthFlow::OauthPkce | AuthFlow::RemoteMcpOauth))
-        || super::SITE_CHECKS.iter().any(|probe| probe.id == entry.id && probe.provider == provider);
+        || super::planning::site_row(entry, provider).is_some();
     if server {
         SERVER_EVERY
     } else {
@@ -841,12 +841,26 @@ async fn remote_check_within(way: &WayIn, entry: &Entry, row: &IntegrationProfil
     if !background {
         mcp.ask_sign_in_anew(&plan.token_key);
     }
-    match mcp.probe_remote(&plan, within).await {
+    // A key its service's own check proves is held to it here too, so one
+    // revoked since is found out. One that cannot be made says nothing.
+    let site = match plan.auth.api_key.as_deref().map(|key| crate::remote_mcp_key::site_of(entry, row, key)) {
+        Some(Ok(site)) => site,
+        Some(Err(why)) => return Found::Unknown(why),
+        None => None,
+    };
+    // One that was billed where only a refusal proves the key is not made
+    // again by itself: the member's own test makes it, and ends this as it
+    // passes.
+    if background && site.as_ref().is_some_and(|site| site.billed_2xx) && crate::remote_mcp_key::billed_last(row) {
+        return Found::Unknown("its last key check may have been billed: a background check spends nothing; the member's own test checks it".into());
+    }
+    match mcp.probe_remote(&plan, site.as_ref(), within).await {
         crate::mcp_proxy::RemoteHealth::Ok(_) => Found::Ok,
         crate::mcp_proxy::RemoteHealth::SignedOut(reason) => {
             let reason = if keyed { key_signed_out_words(entry.name(), row.auth_state, row.auth_reason.as_deref(), &reason) } else { reason };
             Found::Broken { state: ProfileAuthState::Expired, transient: false, reason }
         }
+        crate::mcp_proxy::RemoteHealth::Away(reason) if reason == crate::remote_mcp_key::BILLED => crate::remote_mcp_key::billed_found(entry, row),
         crate::mcp_proxy::RemoteHealth::Away(reason) => Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason },
         // Waited on now, and not answered: a failure, whoever started it. But
         // one started by the last test is the same request still, never a
@@ -1711,12 +1725,19 @@ mod tests {
                 assert_eq!(interval(&entry(id), provider, state), expected, "{id} {provider:?} {state:?}");
             }
         };
-        for probe in super::super::SITE_CHECKS {
+        // RentCast's plugin ships after its check (`tests/planning.rs`).
+        for probe in super::super::planning::SITE_CHECKS.iter().filter(|probe| probe.id != "rentcast" || super::super::catalog().get(probe.id).is_some()) {
             every(probe.id, probe.provider, SERVER_EVERY);
         }
         for id in ["resend", "figma-code-connect"] {
             assert_eq!(entry(id).manifest.runtime.mode, RuntimeMode::Cli, "{id}: a server by its site's check alone");
             every(id, None, SERVER_EVERY);
+            // A plugin of the owner's own by the same id has no such check.
+            for (built_in, folder) in [(false, None), (true, Some("/home/me/plugin".to_owned()))] {
+                let mut own = entry(id);
+                (own.manifest.built_in, own.package_dir) = (built_in, folder);
+                assert_eq!(interval(&own, None, ProfileAuthState::Ok), LOCAL_EVERY, "{id}: built in: {built_in}");
+            }
         }
         // Atlassian's hosted server: no site's check of their own.
         for id in ["jira", "confluence"] {
@@ -3084,6 +3105,102 @@ mod tests {
             let found = remote_check(&hub.way, &signs_in, &now, background).await;
             assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Expired, transient: false, .. }), "background: {background}: {found:?}");
         }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hosted server's key is held to its service's own check by the health
+    /// check, background or not: found signed out as it is refused there. A
+    /// 2xx, billed, is an incident at once and never asked for again in the
+    /// background, until the member's own test passes. A plugin of the
+    /// owner's own by that id, or a manifest that does not name the host,
+    /// never has its key sent there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_servers_key_is_held_to_its_services_own_check() {
+        use crate::remote_mcp_key::{kept_key, refused_words, tests::{as_rentcast, Service}, BILLED};
+        const KEY: &str = "rc_0123456789abcdef";
+        let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub("health-key-site", None).await;
+        let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "browser-use-cloud", "name": "Work", "slug": "work", "capability_tier": "read_only" } });
+        for (id, command) in [("connect", json!({ "name": "integration.connect", "args": { "integration_id": "browser-use-cloud" } })), ("add", add)] {
+            hub.record.apply(Envelope::new(id, actor.clone(), serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        }
+        let service = Arc::new(Service { site: Mutex::new(Ok((200, ""))), asked: Default::default() });
+        hub.way.mcp().expect("the hub's MCP servers").set_remote_transport(service.clone());
+        let row = || async { hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "browser-use-cloud").unwrap() };
+        let kept = |found: Found, n: &'static str| {
+            let hub = &hub;
+            async move { hub.way.record.hub(hub.way.command_id("test-key-site", n), Command::HubIntegrationProfileChecked(found.command(&row().await.id).expect("a finding"))).await.unwrap() }
+        };
+        let answers = |status: u16, body: &'static str| *service.site.lock().unwrap() = Ok((status, body));
+        let asked = || std::mem::take(&mut *service.asked.lock().unwrap()).len();
+        let mut rentcast = entry("browser-use-cloud");
+        as_rentcast(&mut rentcast);
+        let token_key = crate::remote_mcp::token_key("rentcast", Some(row().await.id.as_str()));
+        let url = rentcast.remote_mcp_url(None, &Default::default()).unwrap();
+        let keep = || crate::remote_mcp::RemoteMcpTokenStore::new(hub.keys.clone()).save(&token_key, &kept_key(KEY, &url).unwrap(), 1).unwrap();
+        keep();
+        const LIVE: (u16, &str) = (400, r#"{"error":"resource/bad-request"}"#);
+
+        for background in [true, false] {
+            let now = row().await;
+            answers(LIVE.0, LIVE.1);
+            assert_eq!(remote_check(&hub.way, &rentcast, &now, background).await, Found::Ok, "background: {background}");
+            assert_eq!(asked(), 1, "background: {background}: its service was asked");
+            answers(401, r#"{"error":"auth/api-key-invalid"}"#);
+            assert_eq!(remote_check(&hub.way, &rentcast, &now, background).await, Found::Broken { state: ProfileAuthState::Expired, transient: false, reason: refused_words("RentCast") }, "background: {background}");
+            keep();
+            answers(403, r#"{"error":"billing/subscription-inactive"}"#);
+            assert!(matches!(remote_check(&hub.way, &rentcast, &now, background).await, Found::Broken { state: ProfileAuthState::Unreachable, transient: true, .. }), "background: {background}");
+            *service.site.lock().unwrap() = Err(format!("could not send {KEY}"));
+            let away = remote_check(&hub.way, &rentcast, &now, background).await;
+            assert!(matches!(&away, Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason } if reason.contains("could not send") && !reason.contains(KEY)), "background: {background}: {away:?}");
+            asked();
+
+            answers(LIVE.0, LIVE.1);
+            for (built_in, folder) in [(false, None), (true, Some("/home/me/rentcast".to_owned()))] {
+                let mut own = rentcast.clone();
+                (own.manifest.built_in, own.package_dir) = (built_in, folder);
+                assert_eq!(remote_check(&hub.way, &own, &now, background).await, Found::Ok, "built in: {built_in}");
+                assert_eq!(asked(), 0, "built in: {built_in}: its key went to RentCast");
+            }
+            let mut unnamed = rentcast.clone();
+            unnamed.manifest.permissions.network.retain(|host| host != "api.rentcast.io");
+            assert!(matches!(remote_check(&hub.way, &unnamed, &now, background).await, Found::Unknown(why) if why.contains("permissions.network")));
+            assert_eq!(asked(), 0, "a host its manifest does not name");
+        }
+
+        // Good, then answered as a billed call: told at once, asked no more.
+        kept(Found::Ok, "good").await;
+        answers(200, r#"{"price":221000}"#);
+        let billed = remote_check(&hub.way, &rentcast, &row().await, true).await;
+        assert!(matches!(&billed, Found::Broken { state: ProfileAuthState::Unreachable, transient: false, reason } if reason.contains(BILLED)), "{billed:?}");
+        assert_eq!(asked(), 1);
+        kept(billed, "billed").await;
+        let now = row().await;
+        assert_eq!((now.auth_state, now.health_incident_epoch), (ProfileAuthState::Unreachable, 1), "never silently");
+        assert!(now.auth_reason.as_deref().is_some_and(|why| why.contains(BILLED)), "{:?}", now.auth_reason);
+        for _ in 0..3 {
+            assert!(matches!(remote_check(&hub.way, &rentcast, &now, true).await, Found::Unknown(_)));
+        }
+        assert_eq!(asked(), 0, "a background check spends nothing more");
+        // The member's own test asks, and its pass starts the checks again.
+        answers(LIVE.0, LIVE.1);
+        let passed = remote_check(&hub.way, &rentcast, &now, false).await;
+        assert_eq!((&passed, asked()), (&Found::Ok, 1));
+        kept(passed, "passed").await;
+        assert_eq!((remote_check(&hub.way, &rentcast, &row().await, true).await, asked()), (Found::Ok, 1));
+
+        // One not checked yet stays so (`unreachable` is usable), and is
+        // asked no more either.
+        let mut unchecked = row().await;
+        unchecked.auth_state = ProfileAuthState::Unchecked;
+        answers(200, "");
+        let billed = remote_check(&hub.way, &rentcast, &unchecked, true).await;
+        let Found::Broken { transient: true, reason, .. } = billed else { panic!("{billed:?}") };
+        unchecked.last_health_error = Some(reason);
+        asked();
+        assert!(matches!(remote_check(&hub.way, &rentcast, &unchecked, true).await, Found::Unknown(_)));
+        assert_eq!(asked(), 0);
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

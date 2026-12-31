@@ -215,7 +215,7 @@ function online(disk?: IdbDisk) {
   return {
     engine,
     dials,
-    ask: (req: number) => engine.handle({ op: "closed_items", req, project: PROJECT }),
+    ask: (req: number, project = PROJECT) => engine.handle({ op: "closed_items", req, project }),
     replies: () => repliesOf(posted),
     async on(n: number) {
       await until(() => engine.welcomes >= n && engine.line.open, 5_000, `welcome ${n}`);
@@ -271,28 +271,97 @@ test("the line dialled again: the close goes again, and the read asked again wai
   }
 });
 
-test("a relaunch with a close kept on the device: the read waits for it as for one made since", async () => {
-  const before = online(new IdbDisk("closed-relaunch"));
+/** A page that closes `A` and goes before the hub answers: the tasks and the close are left on the device `name`. */
+async function leftWithClose(name: string) {
+  const { engine, on } = online(new IdbDisk(name));
   try {
-    void before.engine.start();
-    (await before.on(1)).say(TASKS);
-    close(before.engine, "c1", A);
-    await before.engine.saveNow();
+    void engine.start();
+    (await on(1)).say(TASKS);
+    close(engine, "c1", A);
+    await engine.saveNow();
   } finally {
-    before.engine.stop();
+    engine.stop();
   }
-  await before.engine.saveNow();
+  await engine.saveNow();
+}
 
+/** The device `name`, its second read (the tasks) held until `letGo`. */
+function heldRest(name: string) {
+  const disk = new IdbDisk(name);
+  const loadRest = disk.loadRest.bind(disk);
+  let letGo!: () => void;
+  const gate = new Promise<void>((resolve) => (letGo = resolve));
+  disk.loadRest = () => gate.then(loadRest);
+  return { disk, letGo };
+}
+
+test("a relaunch with a close kept on the device: the read waits for it as for one made since", async () => {
+  await leftWithClose("closed-relaunch");
   const { engine, ask, on } = online(new IdbDisk("closed-relaunch"));
   try {
     void engine.start();
     const hub = await on(1);
-    assert.ok(engine.copy.get("item", A), "the copy came back with the task");
+    // The line is dialled while the device's tasks are still being read: it may open first.
+    await until(() => engine.copy.get("item", A) !== undefined, 5_000, "the copy back with the task");
     assert.equal(engine.read("item", A), undefined, "and the close still draws it gone");
     ask(1);
     assert.deepEqual(upOf(hub.said), ["c1"], "the kept close went; the read waits");
     hub.say({ t: "done", id: "c1", rev: 5 });
     assert.deepEqual(upOf(hub.said), ["c1", "read"]);
+  } finally {
+    engine.stop();
+  }
+});
+
+test("a relaunch asked before the device's tasks are read: the read waits for the kept close all the same", async () => {
+  await leftWithClose("closed-relaunch-early");
+  const { disk, letGo } = heldRest("closed-relaunch-early");
+  const { engine, ask, on } = online(disk);
+  try {
+    void engine.start();
+    const hub = await on(1);
+    assert.equal(engine.copy.get("item", A), undefined, "the tasks are not read yet");
+    ask(1);
+    assert.deepEqual(upOf(hub.said), ["c1"], "the kept close went; the read waits");
+    hub.say({ t: "done", id: "c1", rev: 5 });
+    assert.deepEqual(upOf(hub.said), ["c1", "read"], "sent once the hub has the close");
+  } finally {
+    letGo();
+    engine.stop();
+  }
+});
+
+test("a kept close whose task is not read yet holds every project's read, and its own project's alone once it is", async () => {
+  await leftWithClose("closed-relaunch-other");
+  const { disk, letGo } = heldRest("closed-relaunch-other");
+  const { engine, ask, on } = online(disk);
+  try {
+    void engine.start();
+    const hub = await on(1);
+    ask(1, OTHER);
+    assert.deepEqual(upOf(hub.said), ["c1"], "the task may be of any project");
+    letGo();
+    await until(() => engine.copy.get("item", A) !== undefined, 5_000, "the tasks read");
+    ask(2, OTHER);
+    assert.deepEqual(upOf(hub.said), ["c1", "read"], "the task is known to be of another project");
+    ask(3);
+    assert.deepEqual(upOf(hub.said), ["c1", "read"], "its own project's waits");
+    hub.say({ t: "done", id: "c1", rev: 5 });
+    assert.deepEqual(upOf(hub.said), ["c1", "read", "read", "read"]);
+  } finally {
+    letGo();
+    engine.stop();
+  }
+});
+
+test("a drop of a task the copy does not hold: the read waits for its answer, a refusal too", () => {
+  const { engine, read, ask, reads } = rig();
+  try {
+    engine.command("c1", "item.drop", { item: "itm_0706167696E670000000000004", note: "Not needed" });
+    ask(1);
+    assert.equal(reads(), 0);
+    read({ t: "refused", id: "c1", reason: "no", rejected: { why: "refused" } });
+    assert.equal(reads(), 1);
   } finally {
     engine.stop();
   }

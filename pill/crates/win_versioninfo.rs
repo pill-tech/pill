@@ -15,6 +15,7 @@ const WINDOWS_PROGRAMS: &[(&str, &str)] = &[
     ("pill", "Pill CLI"),
     ("pill-hub", "Pill Hub"),
     ("pill-node", "Pill Node"),
+    ("pill-dictation-worker", "Pill Dictation Worker"),
     ("pill-gateway", "Pill Gateway"),
     ("pill-watchdog", "Pill Watchdog"),
     ("pill-shim", "Pill Process Shim"),

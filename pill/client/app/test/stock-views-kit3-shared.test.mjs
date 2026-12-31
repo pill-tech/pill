@@ -167,6 +167,31 @@ test("skSearch opens in the tabs' place by its button or `/`, and Escape closes 
   search.open(true);
   search.open(true);
   assert.deepEqual(now(), OPEN);
+  search.open(false);
+
+  // One pane, the detail over the list: `/` would open it where no one sees. Back on the list, or beside it, it opens.
+  const split = $("t-split");
+  split.setAttribute("data-stack", "");
+  split.setAttribute("data-show", "detail");
+  assert.deepEqual([press(doc.body, "/"), now()], [false, SHUT]);
+  split.setAttribute("data-show", "list");
+  assert.deepEqual([press(doc.body, "/"), now()], [true, OPEN]);
+  search.open(false);
+  split.removeAttribute("data-stack");
+  split.setAttribute("data-show", "detail");
+  assert.deepEqual([press(doc.body, "/"), now()], [true, OPEN]);
+});
+
+test("skDots sets facts on a line, a mid-dot with each but the first, and the words read as they did", async () => {
+  const { win, $ } = await open();
+  const into = $("t-detail");
+  assert.equal(win.skDots(into, "INV-2033 \u00b7 46 days late \u00b7 Halden"), into);
+  assert.equal(into.textContent, "INV-2033 \u00b7 46 days late \u00b7 Halden");
+  assert.deepEqual(into.children.map((f) => [f.className, f.querySelectorAll(".sk-dot").length]), [["sk-f", 0], ["sk-f", 1], ["sk-f", 1]]);
+  const tone = win.skEl("span", "u-tone", "SEV1");
+  const line = win.skDots(win.skEl("p"), ["INC-1", tone]);
+  assert.deepEqual([line.textContent, tone.parentElement.className], ["INC-1 \u00b7 SEV1", "sk-f"]);
+  assert.equal(win.skDots(win.skEl("p"), "One fact").querySelector(".sk-dot"), null);
 });
 
 test("skSec folds by its heading, and skCall says what waits, in its tone", async () => {

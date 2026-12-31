@@ -769,6 +769,22 @@ export interface VaultSourceStatus {
   supports_writeback: boolean;
   consecutive_failures: number;
   halted: boolean;
+  /** Something of it kept here cannot be read, whatever `last_error_code` tells. False of an older hub's, which says it by that code alone. */
+  unread: boolean;
+  /** The vaults its last pull could not open, or not by the name its filter has: until its next sync says otherwise, whatever is edited meanwhile. None of an older hub's, which does not say which. */
+  lost_vaults: LostVault[];
+}
+/** A manager's vault a source synced and can open no more. `in_scope`: its filter names it, and nothing is pulled while it does. */
+export interface LostVault {
+  /** The manager's own id of it: "" where none is known, and then no sync can be told it is gone. */
+  id: string;
+  /** "" where none is known. */
+  name: string;
+  /** How many of its logins are kept here. */
+  items: number;
+  in_scope: boolean;
+  /** Lost by that name alone: it opens still, as this. */
+  renamed_to?: string;
 }
 
 /** One password manager the workspace syncs from, as the workspace row holds it. */
@@ -827,6 +843,10 @@ export function sourceStatusOf(raw: unknown): VaultSourceStatus {
     supports_writeback: o.supports_writeback === true,
     consecutive_failures: num(o.consecutive_failures),
     halted: o.halted === true,
+    unread: o.unread === true,
+    lost_vaults: (Array.isArray(o.lost_vaults) ? o.lost_vaults : [])
+      .filter((v): v is Record<string, unknown> => !!v && typeof v === "object")
+      .map((v) => ({ id: typeof v.id === "string" ? v.id : "", name: typeof v.name === "string" ? v.name : "", items: num(v.items), in_scope: v.in_scope === true, ...(typeof v.renamed_to === "string" && v.renamed_to ? { renamed_to: v.renamed_to } : {}) })),
   };
 }
 
@@ -875,11 +895,63 @@ export type SourceHealth = "synced" | "never" | "behind" | "halted" | "held" | "
  * failures (`vault_sync.rs`), and the next sync that is told to goes through with it.
  */
 export const massHeld = (s: Pick<VaultSource, "status">): boolean => s.status.last_error_code === "mass_tombstone_guard";
+/** A lost vault as the source's page settles it: `ids`, every one of its name where the source's filter names it, as that is let go whole. */
+export interface LostVaultRow {
+  name: string;
+  ids: string[];
+  items: number;
+  /**
+   * What lets its logins go: a sync that says it is gone, or its name taken out of the filter first. `none` where only the
+   * filter's own field settles it: no other name would be left there (with none, every vault is synced), or it is there by
+   * another name. `access` where its access given back alone does: no id tells it from another.
+   */
+  by: "sync" | "filter" | "none" | "access";
+  /** What it is called now, where it opens still: never one to let go. */
+  renamed_to?: string;
+}
+/**
+ * Whether source `s` lost vaults and no sync has said otherwise since. An edit, or a new credential, lifts its hold and
+ * opens nothing by itself: it is as it was until it syncs, never `Synced`.
+ */
+export const lostTold = (s: Pick<VaultSource, "status">): boolean => s.status.last_error_code === "share_not_found" && s.status.lost_vaults.length > 0;
+/** The vaults the hub says source `s` lost, each to be settled by its owner, as its filter is now; none once anything else is what is wrong. */
+export function lostVaults(s: Pick<VaultSource, "status" | "scope">): LostVaultRow[] {
+  if (!lostTold(s)) return [];
+  const rows: LostVaultRow[] = [];
+  // By name, those the filter named: let go whole, by the one name.
+  const named = new Map<string, LostVaultRow>();
+  for (const v of s.status.lost_vaults) {
+    const others = withoutVault(s.scope.vaults, v.name);
+    // Its name taken out since, one renamed or with nothing kept has nothing left to settle.
+    if (v.in_scope && others.length === s.scope.vaults.length && (v.renamed_to || !v.items)) continue;
+    const ids = v.id ? [v.id] : [];
+    const same = v.in_scope ? named.get(vaultKey(v.name)) : undefined;
+    if (same) {
+      same.ids.push(...ids);
+      same.items += v.items;
+      if (v.renamed_to && !same.renamed_to) Object.assign(same, { by: "none", renamed_to: v.renamed_to });
+      continue;
+    }
+    const by = v.renamed_to ? "none" : !v.in_scope || !s.scope.vaults.length ? (v.id ? "sync" : "access") : others.length ? "filter" : "none";
+    const row: LostVaultRow = { name: v.name, ids, items: v.items, by, ...(v.renamed_to ? { renamed_to: v.renamed_to } : {}) };
+    rows.push(row);
+    if (v.in_scope) named.set(vaultKey(v.name), row);
+  }
+  return rows;
+}
+/** As the hub tells one name of a vault from another: ASCII's case and the spaces around it aside, and no other letter's (`Équipe` is not `équipe`). */
+const vaultKey = (name: string): string => name.trim().replace(/[A-Z]/g, (c) => c.toLowerCase());
+const sameVault = (a: string, b: string): boolean => vaultKey(a) === vaultKey(b);
+/** A filter's names without `name`, however it is written there. */
+export const withoutVault = (names: readonly string[], name: string): string[] => names.filter((n) => !sameVault(n, name));
+/** `1 login`, `12 logins`. */
+export const loginsWords = (n: number): string => `${n} ${n === 1 ? "login" : "logins"}`;
 /**
  * Whether the hub could not read or keep something of the source's here: a login's sync, a change owed, or the vault. A pull
- * that ran past a login it could not read is told by this code alone, as a mass removal held is, and says so until one reads it.
+ * that ran past a login it could not read says so until one reads it: by this code, or beside another's, as a change its
+ * manager refused in the same run takes the one code there is (`unread`; an older hub's says the code alone).
  */
-export const storeFailed = (s: Pick<VaultSource, "status">): boolean => s.status.last_error_code === "store_failed";
+export const storeFailed = (s: Pick<VaultSource, "status">): boolean => s.status.unread || s.status.last_error_code === "store_failed";
 /**
  * Whether a login the hub could not read may be of source `s`, by the hub's own rule (`may_be_of`, `keys/synced.rs`): it names
  * that source, or names none and is of the same manager, or of none known. The one test of it: what a source counts and what
@@ -892,17 +964,25 @@ export function unreadBySource(entries: readonly Pick<VaultEntry, "source_id" | 
   const unread = entries.filter((e) => e.provenance_unread);
   return new Map(sources.map((s) => [s.id, unread.filter((e) => unreadMayBeOf(e, s)).length] as const).filter(([, n]) => n > 0));
 }
-/** The one word a source's status row says: the worst of what stands (never `Synced` beside a conflict). */
+/**
+ * Whether source `s` was changed since a sync of it failed, and none has gone through yet: a new credential or another filter
+ * lifts its hold and proves nothing. A sync that goes well clears the code, so one still there is not over.
+ */
+const unproven = (s: Pick<VaultSource, "status">): boolean =>
+  !!s.status.last_error_code && !s.status.halted && !s.status.consecutive_failures && !s.status.failed_writebacks && !s.status.pending_writebacks;
+/** The one word a source's status row says: the worst of what stands (never `Synced` beside a conflict, nor before a sync has gone through since one failed). */
 export function sourceHealth(s: VaultSource): SourceHealth {
   if (s.paused) return "paused";
   if (massHeld(s)) return "held";
-  if (s.status.halted || misplacedTo(s)) return "halted";
+  if (s.status.halted || misplacedTo(s) || lostTold(s)) return "halted";
   if (storeFailed(s)) return "unread";
   if (s.status.pull_behind_since || s.status.due_when_online) return "behind";
   if (s.status.consecutive_failures > 0 || s.status.failed_writebacks > 0) return "failing";
   if (s.status.conflict_count > 0) return "conflicts";
   if (!s.status.last_pull_at) return "never";
   if (s.status.pending_writebacks > 0) return "pending";
+  // One moved to where its manager runs is no longer in the wrong place, and has yet to sync there.
+  if (unproven(s)) return s.status.last_error_code === "locality_mismatch" ? "never" : "failing";
   return "synced";
 }
 export const HEALTH_WORDS: Readonly<Record<SourceHealth, string>> = {
@@ -950,9 +1030,9 @@ export interface SourceToken {
 export function sourceTokens(s: VaultSource, now: number): SourceToken[] {
   const st = s.status;
   const out: SourceToken[] = [];
-  out.push({ key: "items", words: `${st.item_count} ${st.item_count === 1 ? "login" : "logins"}` });
+  out.push({ key: "items", words: loginsWords(st.item_count) });
   if (s.paused) out.push({ key: "paused", words: "Paused", tone: "quiet" });
-  if (st.halted) out.push({ key: "halted", words: "Action needed", tone: "fault" });
+  if (st.halted || lostTold(s)) out.push({ key: "halted", words: "Action needed", tone: "fault" });
   const behind = st.pull_behind_since;
   if (behind && !s.paused) out.push({ key: "behind", words: `Behind ${spanShort(now - behind)}`, tone: "fault" });
   else if (st.due_when_online && !s.paused) out.push({ key: "behind", words: "Due when online", tone: "fault" });
@@ -1019,6 +1099,19 @@ export function syncErrorWords(code: string | undefined): string {
   if (!code) return "";
   return Object.hasOwn(SYNC_ERROR_WORDS, code) ? SYNC_ERROR_WORDS[code]! : "Sync error";
 }
+/**
+ * What else is wrong with a source that has something unread: how it would stand without that, and why. Null where it would be
+ * at no fault: a change refused and still tried again is among those that wait (`pending_writebacks`).
+ */
+export function faultBesideUnread(s: VaultSource): { words: string; why: string } | null {
+  const why = syncErrorWords(s.status.last_error_code);
+  if (sourceHealth(s) !== "unread" || !why || s.status.last_error_code === "store_failed") return null;
+  const health = sourceHealth({ ...s, status: { ...s.status, unread: false } });
+  if (health !== "behind" && health !== "failing") return null;
+  const n = s.status.failed_writebacks;
+  const ofChange = health === "failing" && n > 0 && s.status.consecutive_failures === 0;
+  return { words: ofChange ? `${n} ${n === 1 ? "change" : "changes"} not sent` : HEALTH_WORDS[health], why };
+}
 /** Where a manager syncs, when it is not where `s` is kept: the hub, or the owner's machines; null when it is, or for one that runs on both. */
 const placeWanted = (s: Pick<VaultSource, "provider" | "locality">): SyncLocalityKind | null => {
   const info = PROVIDER_INFO[s.provider];
@@ -1027,8 +1120,8 @@ const placeWanted = (s: Pick<VaultSource, "provider" | "locality">): SyncLocalit
 };
 /**
  * Where a source must move before it can sync, or null. Only on the hub's own word (`locality_mismatch`): a hub that
- * says nothing of it is never second-guessed. The code outlives a rename or a pause, which lift the hold and mend
- * nothing, and is over once the source stands where its manager runs.
+ * says nothing of it is never second-guessed. The code outlives an edit that lifts the hold and leaves it where it is (on
+ * an older hub, any), and is over once the source stands where its manager runs.
  */
 export const misplacedTo = (s: Pick<VaultSource, "provider" | "locality" | "status">): SyncLocalityKind | null => (s.status.last_error_code === "locality_mismatch" ? placeWanted(s) : null);
 /** Holds the place of words not known yet: a line as high as theirs, that says nothing. */
@@ -1036,9 +1129,9 @@ const WORDS_SOON = "\u00a0";
 /**
  * A source's error in plain words: one kept where its manager does not run says where it does, one with logins not read how
  * many (`unread`: `unreadBySource`; null while the list is on its way, and nothing is said until it is in). `code`: a sync's own
- * answer, before the row says it.
+ * answer, before the row says it; left out, what stands first of the source (`sourceHealth`).
  */
-export function sourceErrorWords(s: Pick<VaultSource, "provider" | "locality" | "status">, code: string | undefined = s.status.last_error_code, unread: number | null = 0): string {
+export function sourceErrorWords(s: VaultSource, code: string | undefined = sourceHealth(s) === "unread" ? "store_failed" : s.status.last_error_code, unread: number | null = 0): string {
   if (code === "store_failed" && unread === null) return WORDS_SOON;
   if (code === "store_failed" && unread) return `${unread} ${unread === 1 ? "login" : "logins"} can't be read`;
   const to = code === "locality_mismatch" ? placeWanted(s) : null;
@@ -1409,13 +1502,15 @@ export function sourceNeed(s: VaultSource, now: number, unread: number | null = 
   // The hub never halts for it (the pull went well), so it is read by its code: else the source would read Synced.
   if (massHeld(s)) return { source: s, words: said, act: "review" };
   if (misplacedTo(s)) return { source: s, words: said, act: "move" };
-  if (st.halted) return { source: s, words: said || HEALTH_WORDS.halted, act: credentialFixes(s) ? "credential" : "review" };
-  // By its code too. Before a conflict, as its page lists those, and nothing there would say this.
+  if (st.halted || lostTold(s)) return { source: s, words: said || HEALTH_WORDS.halted, act: credentialFixes(s) ? "credential" : "review" };
+  // Before a conflict, as its page lists those, and nothing there would say this.
   if (storeFailed(s)) return { source: s, words: said, act: "review" };
   if (st.conflict_count > 0) return { source: s, words: `${st.conflict_count} ${st.conflict_count === 1 ? "conflict" : "conflicts"}`, act: "conflicts" };
   if (st.failed_writebacks > 0) return { source: s, words: `${st.failed_writebacks} ${st.failed_writebacks === 1 ? "change" : "changes"} not sent`, act: "review" };
   if (st.consecutive_failures >= FAILS_SHOWN) return { source: s, words: said || HEALTH_WORDS.failing, act: "review" };
   if (st.pull_behind_since && now - st.pull_behind_since > DAY_MS) return { source: s, words: `Behind ${spanShort(now - st.pull_behind_since)}`, act: "review" };
+  // Nothing tries it again by itself.
+  if (s.schedule.every === "manual" && unproven(s) && sourceHealth(s) === "failing") return { source: s, words: said || HEALTH_WORDS.failing, act: "review" };
   return null;
 }
 /** Every source that needs its owner, those held first. `unread`: `unreadBySource`, null while the list is on its way. */
@@ -1424,7 +1519,7 @@ export const sourceNeeds = (sources: readonly VaultSource[], now: number, unread
     .map((s) => sourceNeed(s, now, unread === null ? null : unread?.get(s.id)))
     .filter((n): n is SourceNeed => !!n)
     .sort((a, b) => Number(held(b.source)) - Number(held(a.source)));
-const held = (s: VaultSource) => s.status.halted || massHeld(s) || !!misplacedTo(s);
+const held = (s: VaultSource) => s.status.halted || lostTold(s) || massHeld(s) || !!misplacedTo(s);
 /** Whether a new credential is what lets a held source go on. */
 export const credentialFixes = (s: VaultSource): boolean => wayHasCredential(wayOfSource(s)) && ["bad_credential", "source_key_missing", "credential_missing", "credential_incomplete"].includes(s.status.last_error_code ?? "");
 

@@ -961,7 +961,12 @@ pub(crate) fn set_repos(ctx: &mut Ctx, a: &ProjectSetRepos) -> R<Output> {
     ctx.emit(
         EventKind::ProjectReposSet,
         ctx::row_ref(&row),
-        json!({ "repos": a.repos.iter().map(|r| &r.repo).collect::<Vec<_>>() }),
+        // Those that refuse AI attribution are always listed (none: `[]`),
+        // so turning the rule on or off is kept in the event log (`events`).
+        json!({
+            "repos": a.repos.iter().map(|r| &r.repo).collect::<Vec<_>>(),
+            "no_ai_attribution": a.repos.iter().filter(|r| r.no_ai_attribution).map(|r| &r.repo).collect::<Vec<_>>(),
+        }),
     );
     Ok(Output::Done)
 }
@@ -2178,11 +2183,12 @@ pub(crate) fn setup_proposal_answered(ctx: &mut Ctx, ask: &mut Ask, part: &str, 
     let Some(at) = ask.parts.iter().position(|p| p.id == part) else {
         return Ok(());
     };
-    if setup_of(&ask.parts[at].spec).is_none() {
+    // Parts that go together wait for every required answer, and the last
+    // may be another part's (words, say); then each setup said yes to and
+    // not yet made is made, in order.
+    if !ask.together && setup_of(&ask.parts[at].spec).is_none() {
         return Ok(());
     }
-    // Parts that go together wait for every required answer; then each
-    // setup said yes to and not yet made is made, in order.
     if ask.together && !ask.all_required_answered() {
         return Ok(());
     }
@@ -2275,4 +2281,65 @@ fn make_setup(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
         json!({ "command": "project.propose", "by": ask.raised.by, "asked_by": member, "thread": ask.thread, "ask": ask.id, "project": project, "setup_thread": setup_thread, "name": setup.name.trim() }),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RecordStore, SqliteStore};
+
+    fn answered_with(ctx: &mut Ctx, ask: &AskId, part: &str, value: AnswerValue) -> R<Ask> {
+        let answer = json!({ "name": "ask.answer", "args": { "ask": ask, "part": part, "value": value, "through": "the app" } });
+        super::super::run(ctx, &serde_json::from_value(answer).unwrap())?;
+        ctx.need(ask.as_str())
+    }
+
+    /// A proposed project whose ask's parts go together is made by the
+    /// answer that completes it, whichever part that is: here words, after
+    /// its yes. `project.propose` never raises such an ask and `ask.raise`
+    /// refuses one, so it is built here.
+    #[test]
+    fn a_setup_that_goes_together_is_made_when_another_part_is_answered_last() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let member = Actor::Member { member: owner };
+        let mut n = 0;
+        let mut apply = |store: &mut SqliteStore, actor: Actor, command: serde_json::Value| {
+            n += 1;
+            store.apply(&Envelope::new(format!("c{n}"), actor, serde_json::from_value(command).unwrap()), 1).unwrap_or_else(|why| panic!("{why:?}")).output
+        };
+        let Output::Created { row } = apply(&mut store, member.clone(), json!({ "name": "thread.create", "args": { "title": "Plan the week" } })) else {
+            panic!("no thread")
+        };
+        let thread = Actor::Thread { thread: row.id.parse().unwrap() };
+        let context = "The member keeps the books for a small studio and asked for help closing each month on time.";
+        let Output::Raised { ask } = apply(&mut store, thread, json!({ "name": "project.propose", "args": { "name": "Books", "context": context } })) else {
+            panic!("not asked")
+        };
+        let setup = ask.parts[0].id.clone();
+        let mut bundle = (*ask).clone();
+        bundle.together = true;
+        let mut words = bundle.parts[0].clone();
+        words.id = "words".into();
+        words.spec = serde_json::from_value(json!({ "kind": "text", "question": "What should it start with?" })).unwrap();
+        bundle.parts.push(words);
+
+        store
+            .in_test_ctx(member, |ctx| {
+                let books = |ctx: &Ctx| ctx.count(RowKind::Project, "json_extract(body, '$.name') = 'Books'", &[]);
+                ctx.put(&mut bundle)?;
+                let half = answered_with(ctx, &bundle.id, &setup, AnswerValue::Yes)?;
+                assert!(half.parts[0].answer.as_ref().is_some_and(|given| given.used.is_none()), "its yes waits for the words");
+                assert_eq!(books(ctx)?, 0);
+                let done = answered_with(ctx, &bundle.id, "words", AnswerValue::Text { text: "Close December".into() })?;
+                assert_eq!(books(ctx)?, 1, "made once, by the words");
+                assert!(done.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()));
+                let PartSpec::Change { of: Some(ChangeOf::ProjectSetup { made, setup_thread, .. }), .. } = &done.parts[0].spec else {
+                    panic!("a project's setup")
+                };
+                assert!(made.is_some() && setup_thread.is_some(), "the ask names what it made");
+                Ok(())
+            })
+            .unwrap();
+    }
 }

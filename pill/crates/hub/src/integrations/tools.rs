@@ -56,17 +56,42 @@ pub const RUNTIME_UNKNOWN: &str = "where this thread runs is not known: it uses 
 /// runtime not known. A profile not listed here is invisible to it. Read
 /// from this integration's rows alone: another's that does not read is no
 /// error, and its own is.
-pub(super) fn usable(store: &SqliteStore, thread: &ThreadId, integration: &str, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)>, pill_record::StoreError> {
+pub(super) fn usable(store: &SqliteStore, thread: &ThreadId, integration: &str, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Vec<Usable>, pill_record::StoreError> {
+    Ok(granted(store, thread, integration, profiles, runtime, now)?.usable)
+}
+
+/// One use a thread may make of an integration: the profile (none for an
+/// integration with no profiles) and its access.
+pub(super) type Usable = (Option<IntegrationProfileRow>, EffectiveIntegrationAccess);
+
+/// One use a thread is given that cannot run now, and why: its profile's
+/// sign-in is not good, or the connection's vault is locked.
+pub(super) type Unavailable = (Option<IntegrationProfileRow>, EffectiveIntegrationAccess, IntegrationUnavailableReason);
+
+/// What a thread is given of an integration where it runs. A profile it is
+/// not given is in neither: nothing of it is ever said.
+#[derive(Default)]
+pub(super) struct Granted {
+    /// The uses that run now.
+    pub(super) usable: Vec<Usable>,
+    /// Those that cannot until the owner puts them right.
+    pub(super) unavailable: Vec<Unavailable>,
+}
+
+/// What `thread` is given of an integration where it runs ([`Granted`]);
+/// nothing for a runtime not known. Read from this integration's rows alone:
+/// another's that does not read is no error, and its own is.
+pub(super) fn granted(store: &SqliteStore, thread: &ThreadId, integration: &str, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Granted, pill_record::StoreError> {
     if runtime.is_none() {
-        return Ok(Vec::new());
+        return Ok(Granted::default());
     }
-    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Granted::default()) };
     let connection = store.integration_connection_of(integration)?;
-    ThreadUse::read(store, &row)?.usable(integration, connection.as_ref(), profiles, runtime, now)
+    ThreadUse::read(store, &row)?.granted(integration, connection.as_ref(), profiles, runtime, now)
 }
 
 /// What a thread's use of every integration is resolved from
-/// ([`pill_proto::resolve_integration_access`], as
+/// ([`pill_proto::resolve_integration_access_status`], as
 /// `pill_record::resolve_integration_access_for_thread` resolves one): the
 /// reach of its work, read once, as its opening asks of each integration
 /// connected as every turn starts; and, for each asked of, what the places
@@ -84,21 +109,40 @@ impl ThreadUse<'_> {
         Ok(ThreadUse { store, row, reaching: crate::reach::reaching(store, row)? })
     }
 
-    /// [`usable`], from the integration's `connection` and the `profiles`
+    /// The uses that run now of what the thread is [`Self::granted`].
+    fn usable(&self, integration: &str, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Vec<Usable>, pill_record::StoreError> {
+        Ok(self.granted(integration, connection, profiles, runtime, now)?.usable)
+    }
+
+    /// [`granted`], from the integration's `connection` and the `profiles`
     /// given.
-    fn usable(&self, integration: &str, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)>, pill_record::StoreError> {
+    fn granted(&self, integration: &str, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Granted, pill_record::StoreError> {
+        let mut given = Granted::default();
         if runtime.is_none() {
-            return Ok(Vec::new());
+            return Ok(given);
         }
         let (policies, thread_grants) = (self.store.integration_policies_of(integration)?, self.store.integration_grants_of_in(&self.row.id, integration)?);
         let view = pill_proto::IntegrationAccessView { connections: connection.map_or(&[], std::slice::from_ref), profiles, policies: &policies, thread_grants: &thread_grants };
         let work = pill_proto::IntegrationWork::thread(&self.reaching, self.row, runtime);
-        let access = |profile: Option<&IntegrationProfileRow>| pill_proto::resolve_integration_access(&view, &work, integration, profile.map(|p| &p.id), now);
         let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|p| p.integration_id == integration).collect();
-        if own.is_empty() {
-            return Ok(access(None).map(|access| (None, access)).into_iter().collect());
+        let asked: Vec<Option<&IntegrationProfileRow>> = if own.is_empty() { vec![None] } else { own.into_iter().map(Some).collect() };
+        for p in asked {
+            match pill_proto::resolve_integration_access_status(&view, &work, integration, p.map(|p| &p.id), now) {
+                IntegrationAccessOutcome::Usable(access) => given.usable.push((p.cloned(), access)),
+                IntegrationAccessOutcome::Unavailable { access, reason } => given.unavailable.push((p.cloned(), access, reason)),
+                IntegrationAccessOutcome::Denied => {}
+            }
         }
-        Ok(own.into_iter().filter_map(|p| access(Some(p)).map(|access| (Some(p.clone()), access))).collect())
+        Ok(given)
+    }
+}
+
+/// Whether `named` names a profile (by id, slug or name, any case), or the
+/// whole use of an integration with none ([`DEFAULT_PROFILE`]).
+fn names_profile(p: Option<&IntegrationProfileRow>, named: &str) -> bool {
+    match p {
+        Some(p) => p.id.as_str() == named || p.slug.eq_ignore_ascii_case(named) || p.name.eq_ignore_ascii_case(named),
+        None => named.eq_ignore_ascii_case(DEFAULT_PROFILE),
     }
 }
 
@@ -106,15 +150,12 @@ impl ThreadUse<'_> {
 /// name, any case), or the only one. A profile that is not there and one
 /// that is not this thread's get the same words: no other profile's name
 /// is ever said.
-pub(super) fn pick<'a>(usable: &'a [(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)], named: Option<&str>, integration: &str) -> Result<&'a (Option<IntegrationProfileRow>, EffectiveIntegrationAccess), String> {
-    let slug = |(p, _): &(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)| p.as_ref().map_or(DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
+pub(super) fn pick<'a>(usable: &'a [Usable], named: Option<&str>, integration: &str) -> Result<&'a Usable, String> {
+    let slug = |(p, _): &Usable| p.as_ref().map_or(DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     match named {
         Some(named) => usable
             .iter()
-            .find(|(p, _)| match p {
-                Some(p) => p.id.as_str() == named || p.slug.eq_ignore_ascii_case(named) || p.name.eq_ignore_ascii_case(named),
-                None => named.eq_ignore_ascii_case(DEFAULT_PROFILE),
-            })
+            .find(|(p, _)| names_profile(p.as_ref(), named))
             .ok_or_else(|| format!("{integration} has no profile {named:?} this thread may use (not found, or not given to its place): `integration_catalog` lists those it may")),
         None => match usable {
             [] => Err(format!("this thread may not use {integration} here: ask the owner (`integration_request_access`)")),
@@ -122,6 +163,125 @@ pub(super) fn pick<'a>(usable: &'a [(Option<IntegrationProfileRow>, EffectiveInt
             _ => Err(format!("name one of {integration}'s profiles (`profile`): {}", usable.iter().map(slug).collect::<Vec<_>>().join(", "))),
         },
     }
+}
+
+/// The longest reason a check kept that a thread is told, in characters.
+pub(super) const UNAVAILABLE_REASON_MOST: usize = 240;
+
+/// A check's reason as a thread is told it: one line, its spaces run
+/// together, cut to [`UNAVAILABLE_REASON_MOST`] characters.
+pub(super) fn reason_said(reason: &str) -> Option<String> {
+    let line = reason.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= UNAVAILABLE_REASON_MOST {
+        return Some(line);
+    }
+    Some(format!("{}…", line.chars().take(UNAVAILABLE_REASON_MOST).collect::<String>().trim_end()))
+}
+
+/// What is wrong with a use given but not running, and what the owner does
+/// about it.
+fn unavailable_words(reason: &IntegrationUnavailableReason) -> (&'static str, &'static str) {
+    use pill_proto::ProfileAuthState as S;
+    let state = match reason {
+        IntegrationUnavailableReason::VaultLocked => S::Locked,
+        IntegrationUnavailableReason::AuthNotOk { state, .. } => *state,
+    };
+    match state {
+        S::Expired => ("its sign-in expired", "signs it in again in Settings, Integrations"),
+        S::Locked => ("its vault is locked", "unlocks it in Settings, Integrations"),
+        S::PermissionRevoked => ("a machine permission it needs was taken back", "allows it again on that machine, then runs Test connection in Settings, Integrations"),
+        S::Unchecked => ("its sign-in is not checked yet", "runs Test connection in Settings, Integrations"),
+        S::MissingBinary => ("its program is missing on the machine that keeps it", "installs it there, then runs Test connection in Settings, Integrations"),
+        // Usable, so never unavailable: said for completeness.
+        S::Ok | S::Unreachable => ("its sign-in cannot be used now", "runs Test connection in Settings, Integrations"),
+    }
+}
+
+/// The name of the machine that keeps a use. One whose row does not read is
+/// said by its id alone: a name never costs a thread the rest of its answer.
+fn node_name(store: &SqliteStore, node: &NodeId) -> Option<String> {
+    store.find::<pill_proto::Node>(node.as_str()).ok().flatten().map(|n| n.name)
+}
+
+/// What a thread is told when every use it is given of `integration` that
+/// fits its call cannot run now: each profile, what is wrong, the machine
+/// that keeps it and the check's reason, and that the owner, not an access
+/// request, puts it right. Each comes with why this thread could not reach
+/// it from where it runs even once fixed (none: it could): said with it,
+/// and then no "try again" is promised. Only ever said of uses the thread
+/// is given.
+pub(super) fn unavailable_said(store: &SqliteStore, integration: &str, unavailable: &[(&Unavailable, Option<&str>)]) -> String {
+    let mut parts = Vec::new();
+    for ((p, access, reason), unreachable) in unavailable {
+        let slug = p.as_ref().map_or(DEFAULT_PROFILE, |p| p.slug.as_str());
+        let (wrong, fix) = unavailable_words(reason);
+        let mut part = format!("profile `{slug}`: {wrong}");
+        if let Some(node) = &access.node_id {
+            part.push_str(&match node_name(store, node) {
+                Some(name) => format!(" on {name} ({node})"),
+                None => format!(" on {node}"),
+            });
+        }
+        if let IntegrationUnavailableReason::AuthNotOk { reason: Some(why), .. } = reason {
+            if let Some(why) = reason_said(why) {
+                part.push_str(&format!(" ({why})"));
+            }
+        }
+        part.push_str(&format!("; the owner {fix}"));
+        if let Some(unreachable) = unreachable {
+            part.push_str(&format!("; even then, from where this thread runs: {unreachable}"));
+        }
+        parts.push(part);
+    }
+    let then = if unavailable.iter().any(|(_, unreachable)| unreachable.is_some()) { "" } else { ": try again once the owner has fixed it" };
+    format!("{integration} is given to this thread but cannot run now: {}. This thread already has access (no access request needed){then}", parts.join("; "))
+}
+
+/// One use given but not running, as the catalog lists it at `tier`, the
+/// level it would run at from here once fixed ([`described_tier`]).
+pub(super) fn unavailable_json(store: &SqliteStore, (p, access, reason): &Unavailable, tier: CapabilityTier) -> Value {
+    let mut one = match p {
+        Some(p) => json!({ "profile": p.slug, "name": p.name, "tier": tier.as_str() }),
+        None => json!({ "profile": DEFAULT_PROFILE, "tier": tier.as_str() }),
+    };
+    match reason {
+        IntegrationUnavailableReason::VaultLocked => one["vault_locked"] = json!(true),
+        IntegrationUnavailableReason::AuthNotOk { state, reason } => {
+            one["auth_state"] = json!(state.as_str());
+            if let Some(why) = reason.as_deref().and_then(reason_said) {
+                one["reason"] = json!(why);
+            }
+        }
+    }
+    if let Some(node) = &access.node_id {
+        one["node_id"] = json!(node);
+        if let Some(name) = node_name(store, node) {
+            one["node"] = json!(name);
+        }
+    }
+    one["fix"] = json!(format!("the owner {}", unavailable_words(reason).1));
+    one
+}
+
+/// Why a call that [`pick`] found nothing for did not run, where what it
+/// fits is given but not running: the profile it names, or, naming none,
+/// all the thread has. None where nothing given fits it, and [`pick`]'s own
+/// words stand: a profile the thread is not given is never told apart.
+/// `unavailable` is held to the live manifest's levels first ([`live`]).
+fn outage_said(store: &SqliteStore, entry: &Entry, remote_ok: bool, runtime: &EffectiveRuntime, unavailable: &[Unavailable], named: Option<&str>, integration: &str) -> Option<String> {
+    let offered = entry.offered_tiers();
+    let fits: Vec<(&Unavailable, Option<String>)> = unavailable
+        .iter()
+        .filter(|(p, access, _)| live(&offered, p.as_ref(), access) && named.is_none_or(|named| names_profile(p.as_ref(), named)))
+        // Why it could not be reached from here even once fixed: said with
+        // it, never left to read as a use the thread is not given.
+        .map(|one| (one, hosting_node(entry, remote_ok, &one.1, Some(runtime)).err()))
+        .collect();
+    let fits: Vec<(&Unavailable, Option<&str>)> = fits.iter().map(|(one, unreachable)| (*one, unreachable.as_deref())).collect();
+    (!fits.is_empty()).then(|| unavailable_said(store, integration, &fits))
 }
 
 /// Why a thread that was given a use of an integration (the profile `named`,
@@ -135,11 +295,7 @@ pub(super) fn pick<'a>(usable: &'a [(Option<IntegrationProfileRow>, EffectiveInt
 #[allow(clippy::too_many_arguments)]
 fn given_below_offered(store: &SqliteStore, thread: &ThreadId, integration: &str, profiles: &[IntegrationProfileRow], named: Option<&str>, runtime: &EffectiveRuntime, offered: &[CapabilityTier], now: pill_proto::Millis) -> Result<Option<String>, pill_record::StoreError> {
     let candidates: Vec<Option<&IntegrationProfileRow>> = if profiles.is_empty() { vec![None] } else { profiles.iter().map(Some).collect() };
-    let asked = |p: Option<&IntegrationProfileRow>| match (named, p) {
-        (None, _) => true,
-        (Some(named), Some(p)) => p.id.as_str() == named || p.slug.eq_ignore_ascii_case(named) || p.name.eq_ignore_ascii_case(named),
-        (Some(named), None) => named.eq_ignore_ascii_case(DEFAULT_PROFILE),
-    };
+    let asked = |p: Option<&IntegrationProfileRow>| named.is_none_or(|named| names_profile(p, named));
     for p in candidates.into_iter().filter(|p| asked(*p)) {
         let Some(given) = pill_record::integration_given_level_for_thread(store, thread, integration, p.map(|p| &p.id), Some(runtime), now)? else { continue };
         if clamp_to_offered(offered, given).is_some() {
@@ -1008,9 +1164,9 @@ pub(crate) async fn exec_claiming(way: &WayIn, thread: &ThreadId, args: &Value, 
 /// What a thread's run of an integration uses: where it runs, the profile
 /// and its access, and the connection (and whether other machines may reach
 /// it).
-struct RunAs {
+pub(super) struct RunAs {
     runtime: EffectiveRuntime,
-    profile: Option<IntegrationProfileRow>,
+    pub(super) profile: Option<IntegrationProfileRow>,
     access: EffectiveIntegrationAccess,
     connection: (pill_proto::IntegrationConnectionId, Option<bool>),
 }
@@ -1019,7 +1175,7 @@ struct RunAs {
 /// or none: the one it may use, or why there is no such one (`withheld`: as
 /// [`not_connected`] is told). The one copy:
 /// a run ([`exec_inner`]) and what is checked before it ([`run_profile`]).
-fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>, offered: &[CapabilityTier], withheld: bool, now: pill_proto::Millis) -> Result<Result<RunAs, String>, pill_record::StoreError> {
+pub(super) fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>, entry: &Entry, withheld: bool, now: pill_proto::Millis) -> Result<Result<RunAs, String>, pill_record::StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Err(format!("there is no thread {thread}"))) };
     let runtime = crate::access_policy::runtime_of(store, &row)?;
     let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
@@ -1027,17 +1183,22 @@ fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>
         return Ok(Err(not_connected(key, withheld)));
     };
     let profiles = store.integration_profiles_of(key)?;
-    let usable = usable(store, thread, key, &profiles, Some(&runtime), now)?;
+    let Granted { usable, unavailable } = granted(store, thread, key, &profiles, Some(&runtime), now)?;
+    let offered = entry.offered_tiers();
     // Picked among those the live manifest lets run, as the catalog
     // lists them: one held below every offered level never asks a
     // call to name a profile, nor is named. A lone one still falls
     // through, to be refused below in words.
-    let live_usable: Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> = usable.iter().filter(|(p, access)| live(offered, p.as_ref(), access)).cloned().collect();
+    let live_usable: Vec<Usable> = usable.iter().filter(|(p, access)| live(&offered, p.as_ref(), access)).cloned().collect();
     let among = if live_usable.is_empty() { &usable } else { &live_usable };
     let picked = match pick(among, named, key) {
         // One of several to be named is asked for as it is; a use given
-        // below every level offered is said to be that.
-        Err(why) if usable.is_empty() || named.is_some() => Err(given_below_offered(store, thread, key, &profiles, named, &runtime, offered, now)?.unwrap_or(why)),
+        // below every level offered is said to be that, and one given that
+        // is signed out or locked, to be that.
+        Err(why) if usable.is_empty() || named.is_some() => Err(match outage_said(store, entry, entry.proxy_allowed_for(Some(&connection)), &runtime, &unavailable, named, key) {
+            Some(outage) => outage,
+            None => given_below_offered(store, thread, key, &profiles, named, &runtime, &offered, now)?.unwrap_or(why),
+        }),
         picked => picked,
     };
     Ok(picked.map(|(profile, access)| RunAs { runtime, profile: profile.clone(), access: access.clone(), connection: (connection.id, connection.proxy_allowed) }))
@@ -1046,10 +1207,10 @@ fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>
 /// The profile a run of `integration` by `thread` naming `named` would use
 /// now ([`run_as`]); none where it has no profiles.
 pub(crate) async fn run_profile(way: &WayIn, thread: &ThreadId, integration: &str, named: Option<&str>) -> Result<Option<IntegrationProfileRow>, String> {
-    let offered = way.custom_plugins.for_agents().get(integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.offered_tiers();
+    let entry = way.custom_plugins.for_agents().get(integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.clone();
     let withheld = is_withheld_built_in(integration, |feature| way.offers_feature(feature));
     let (thread, key, named, now) = (thread.clone(), integration.to_owned(), named.map(str::to_owned), way.clock.now());
-    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &offered, withheld, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
+    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &entry, withheld, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
 }
 
 /// An approved draft's yes spent (`claim`) once its machine is `ready` for
@@ -1122,13 +1283,12 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         normalize_github_api_endpoint(&mut argv);
     }
     let named = text_arg(args, "profile").map(str::to_owned);
-    let offered = entry.offered_tiers();
     let withheld = is_withheld_built_in(&integration, |feature| way.offers_feature(feature));
     // Read again where the run then waits on its files, so it is the one way
     // both are worked out.
     let decide = async || {
-        let (id, key, named, offered, now) = (thread.clone(), integration.clone(), named.clone(), offered.clone(), way.clock.now());
-        way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, withheld, now)).await.map_err(|err| err.to_string())?
+        let (id, key, named, entry, now) = (thread.clone(), integration.clone(), named.clone(), entry.clone(), way.clock.now());
+        way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &entry, withheld, now)).await.map_err(|err| err.to_string())?
     };
     let RunAs { runtime, profile, access, connection: (connection_id, owner_proxy) } = decide().await?;
     // A run of an integration that bounds what Pill keeps of its data
@@ -1403,7 +1563,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // none fails closed, nothing run. The hub's own checks are behind it,
     // its machine connected and able to run this (above) among them, so a
     // call refused by one never spends a yes. A machine that drops between
-    // that check and the send still ends as outcome unknown.
+    // that check and the send was never sent it, and its action says so.
     // However it ends from here (ran, refused, timed out, dropped), its
     // outward action says how ([`preflight::Guard`]).
     let mut preflight = match gate {
@@ -1418,8 +1578,8 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
     // guard keeps its outcome unknown. Refused here, as what it was planned
-    // for is gone or what a removed profile left there could not be wiped
-    // first: it was never sent.
+    // for is gone, what a removed profile left there could not be wiped
+    // first, or its machine went before it was queued: it was never sent.
     let planned = profile.as_ref().map_or_else(|| Planned::Connection(connection_id.clone()), |row| Planned::Profile(row.id.clone()));
     let result = match files.integration_checked_planned(&host, &planned, op, Duration::from_millis(timeout_ms) + grace).await {
         Ok(result) => result,
@@ -1721,6 +1881,12 @@ fn is_connected(integration: &str, connection: Option<&IntegrationConnectionRow>
 /// ([`crate::mcp_proxy::remote_ready`]), never from its last check alone: one
 /// whose sign-in is not kept is signed out here too, whatever its row says.
 ///
+/// A use the thread is given that cannot run now, beside one signed in or
+/// behind the connection's locked vault, is listed apart (`unavailable`,
+/// left out where there is none), with what the owner puts right: `usable`
+/// stays what runs. One it is not given, or could not reach from where it
+/// runs, is in neither.
+///
 /// One whose own policies, or the thread's grants of it, do not read is told
 /// of as one the thread may use nothing of (`usable` empty), said in the
 /// hub's log. Any other error is the whole's: one of what the thread's use of
@@ -1776,23 +1942,31 @@ pub(super) fn described_with_use<'a>(to: &DescribedTo<'a>, uses: &mut Option<Thr
     }
     let connected = on && if none_kept { ready(None) } else { !signed_in.is_empty() };
     let remote_ok = reach_allowed(entry, connection);
-    let (mut listed, mut unread) = (Vec::new(), false);
+    let (mut listed, mut not_running, mut unread) = (Vec::new(), Vec::new(), false);
     // A thread whose runtime is not known uses nothing: nothing more is read.
     if let (true, Some(row), Some(runtime)) = (connected, row, runtime) {
         let uses: &ThreadUse<'_> = match uses {
             Some(uses) => uses,
             None => uses.insert(ThreadUse::read(store, row)?),
         };
-        let mut used = match uses.usable(&entry.id, connection, profiles, Some(runtime), now) {
-            Ok(used) => used,
+        let Granted { usable, mut unavailable } = match uses.granted(&entry.id, connection, profiles, Some(runtime), now) {
+            Ok(given) => given,
             Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
                 eprintln!("pill-hub: {} is listed to thread {} as none it may use, as what it may use of it could not be read: {err}", entry.name(), row.id);
                 unread = true;
-                Vec::new()
+                Granted::default()
             }
             Err(err) => return Err(err),
         };
-        used.retain(|(p, _)| p.as_ref().is_none_or(|p| signed_in.contains(&&p.id)));
+        // A hosted server's profile whose sign-in is not kept is signed out,
+        // whatever its row says.
+        let (used, lost): (Vec<Usable>, Vec<Usable>) = usable.into_iter().partition(|(p, _)| p.as_ref().is_none_or(|p| signed_in.contains(&&p.id)));
+        unavailable.extend(lost.into_iter().map(|(p, access)| (p, access, IntegrationUnavailableReason::AuthNotOk { state: pill_proto::ProfileAuthState::Expired, reason: None })));
+        let offered = entry.offered_tiers();
+        for one in &unavailable {
+            let Some(tier) = described_tier(entry, remote_ok, &offered, one.0.as_ref(), &one.1, Some(runtime)) else { continue };
+            not_running.push(unavailable_json(store, one, tier));
+        }
         for (p, tier) in described_tiers(entry, remote_ok, used, Some(runtime)) {
             listed.push(match p {
                 Some(p) => json!({ "profile": p.slug, "name": p.name, "tier": tier.as_str() }),
@@ -1808,6 +1982,9 @@ pub(super) fn described_with_use<'a>(to: &DescribedTo<'a>, uses: &mut Option<Thr
         "usable": listed,
         "remote_ok": remote_ok,
     });
+    if !not_running.is_empty() {
+        said["unavailable"] = json!(not_running);
+    }
     if on && !connected {
         said["state"] = json!(if unchecked { "not_checked" } else { "not_ready" });
         if !unchecked {
@@ -2222,7 +2399,7 @@ pub(super) async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result
         "The index alone, cut short: pass `query` (an id or a few words) for what one does and any not listed here, or `usable_only: true`."
     };
     let named = query.as_deref().is_some_and(|q| listed.first().is_some_and(|one| is_named(one, q)));
-    let rows = listed.into_iter().map(|one| FitRow { brief: index_row(&one, &["id", "name", "connected", "usable", ACCESS_UNREADABLE, "state", "media_render"]), full: query.is_some().then_some(one) }).collect();
+    let rows = listed.into_iter().map(|one| FitRow { brief: index_row(&one, &["id", "name", "connected", "usable", "unavailable", ACCESS_UNREADABLE, "state", "media_render"]), full: query.is_some().then_some(one) }).collect();
     Ok(fit_rows(rows, named, |shown| listing(shown, total, note)))
 }
 

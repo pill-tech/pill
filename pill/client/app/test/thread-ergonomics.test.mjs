@@ -818,8 +818,16 @@ describe("the wiring, read from its source", () => {
   test("More offers Turn outline only where the rail has no room; the walk reuses walkTo and the follow", () => {
     assert.match(thread, /<Show when=\{!railOn\(\) && !covered\(\) && landmarks\(\)\.length >= 2\}>\s*<MenuItem class="mi" value="outline">/);
     assert.match(thread, /if \(v === "outline"\) requestAnimationFrame\(\(\) => setOutlineOpen\(true, true\)\);/);
-    assert.match(thread, /if \(!\(await walkTo\(i, key, live\)\)\)|i < 0 \|\| !\(await walkTo\(i, key, live\)\)/);
-    assert.match(thread, /follow\.noteTop\(scroller\.scrollTop\);\s*list\.scrolled\(\);/);
+    assert.match(thread, /i < 0 \|\| !\(await walkTo\(i, key, live, landingUnder\)\)/);
+    // The landing's own scroll is the list's to draw for at once, never the reader's fling (`list.scrolled`).
+    const land = thread.slice(thread.indexOf("const landOn = async"), thread.indexOf("const goTo = async"));
+    assert.equal(land.match(/follow\.noteTop\(scroller\.scrollTop\);\s*list\.landed\(turn\);/g)?.length, 1);
+    // Named before anything moves too: a turn drawn already takes the screen over from the last jump's.
+    assert.match(land, /if \(!follow\.stuck\) list\.landed\(turn\);/);
+    // The reader's hand in the frame waited for is asked after before the landing is held again.
+    assert.match(land, /await frame\(\);\s*(?:\/\/[^\n]*\s*)*if \(follow\.stuck \|\| !live\(\) \|\| own\(\)\) break;/);
+    assert.match(land, /still = holdAt\(find, landingUnder\) \? still \+ 1 : 0;/);
+    assert.doesNotMatch(land, /list\.scrolled\(\)/);
     assert.match(thread, /follow\.stuck = false;\s*follow\.upAt = performance\.now\(\);\s*if \(!away\(\)\) setAway\(true\);\s*follow\.watchEnd\(\);/);
     assert.match(thread, /announce\(said\)/);
     // The sent bubble's brief stays as it was (#38280's lane).

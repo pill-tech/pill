@@ -737,7 +737,7 @@ fn a_record_used_by_a_build_before_it_is_checked_and_keeps_its_enrichment() {
 #[test]
 fn a_record_redacted_by_earlier_rules_is_redacted_again_once() {
     const LOGIN: &str = "Proxmox https://192.0.2.10:8006 - user: root@pam - pass: Kestrel77! - set up";
-    for (n, left_by) in ["DROP TABLE curated_state;", "UPDATE curated_state SET stamp = replace(stamp, 'redacted=2-', 'redacted=1-');"].into_iter().enumerate() {
+    for (n, left_by) in ["DROP TABLE curated_state;", "UPDATE curated_state SET stamp = replace(stamp, 'redacted=3-', 'redacted=2-');"].into_iter().enumerate() {
         let folder = Folder::new(&format!("rules-{n}"));
         let path = folder.record();
         let mut w = World::with(SqliteStore::open(&path).unwrap());
@@ -993,6 +993,43 @@ fn documents_with_no_words_take_no_place_in_what_a_search_gives() {
     let hits = store.curated_search(&everything(&store), "whimbrel", CURATED_KINDS, None, None, 1).unwrap();
     assert_eq!(hits.iter().map(|hit| format!("{}:{}", hit.kind, hit.row_id)).collect::<Vec<_>>(), [there]);
     assert_eq!(state(&path).4, 1);
+}
+
+/// The same however far on the one with its words is, a page of the search
+/// at a time as all at once.
+#[test]
+fn a_search_reads_on_past_hundreds_of_documents_with_no_words() {
+    let folder = Folder::new("places-far");
+    let path = folder.record();
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let alpha = w.project("Alpha");
+    let there = wiki(&mut w, &alpha, "a-first", "Ringing log", "# Ringing\nOne whimbrel among many other birds.");
+    drop(w);
+    // Better matches than it, more than a search once read again at most
+    // (600), and none with its words; and one after them that has its own,
+    // so the open, which reads the first and the last, finds none gone.
+    raw(
+        &path,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 700) \
+         INSERT INTO curated_fts (rowid, title, heading, body, alias) SELECT 100000 + i, 'Whimbrel', '', 'Whimbrel.', '' FROM n; \
+         INSERT INTO curated_fts (rowid, title, heading, body, alias) VALUES (200000, 'Tide table', '', 'High water.', ''); \
+         INSERT INTO curated_doc (fts, doc_id, kind, row_id, project_id, audience, path, at, title) \
+         SELECT f.rowid, 'wiki:lost-' || f.rowid, 'wiki', 'lost-' || f.rowid, (SELECT project_id FROM curated_doc WHERE path = 'a-first'), 'project', 'lost-' || f.rowid, 1, f.title \
+         FROM curated_fts f WHERE f.rowid > 100000; \
+         DELETE FROM curated_fts_content WHERE id > 100000 AND id < 200000; \
+         UPDATE curated_state SET doc_count = doc_count + 701 WHERE id = 1;",
+    );
+    let store = SqliteStore::open(&path).unwrap();
+    let reach = everything(&store);
+    let ids = |hits: &[pill_record::CuratedHit]| hits.iter().map(|hit| format!("{}:{}", hit.kind, hit.row_id)).collect::<Vec<_>>();
+    let hits = store.curated_search(&reach, "whimbrel", CURATED_KINDS, None, None, 1).unwrap();
+    assert_eq!(ids(&hits), std::slice::from_ref(&there));
+    assert_eq!(state(&path).4, 1, "said");
+    // Its first page gives none, and says there are more.
+    let first = store.curated_search_page(&reach, "whimbrel", CURATED_KINDS, None, None, 0, 1).unwrap();
+    assert!(first.found.is_empty() && first.next.is_some(), "{first:?}");
+    let last = store.curated_search_page(&reach, "whimbrel", CURATED_KINDS, None, None, 700, 5).unwrap();
+    assert_eq!((ids(&last.found), last.next), (vec![there], None));
 }
 
 /// Documents read by their ids, one with its words gone: the others are

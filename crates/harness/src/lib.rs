@@ -890,6 +890,12 @@ pub(crate) fn run_executable(request: &RunRequest, var: &str) -> Option<Result<s
     executable_in(&request.env, var)
 }
 
+/// Why a run in an Isolated VM ([`ISOLATED_VM_ENV`]) whose host names no program
+/// to start it there by is not started: `agent` would run on this machine.
+pub(crate) fn not_named_in_vm(agent: &str) -> HarnessError {
+    HarnessError::Protocol(format!("{agent} cannot run in an Isolated VM here, and an isolated thread's agent never runs on the machine itself"))
+}
+
 /// [`run_executable`], of a run's environment alone.
 pub(crate) fn executable_in(env: &std::collections::BTreeMap<String, String>, var: &str) -> Option<Result<std::path::PathBuf, HarnessError>> {
     let named = env.get(var)?;

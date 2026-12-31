@@ -345,65 +345,95 @@ fn an_antigravity_thread_in_a_shared_folder_has_its_own_home_with_no_privilege()
 }
 
 /// Muse reads its key again on every request: one replaced, taken back or
-/// signed out is so at once in both kinds of folder a thread may have.
+/// signed out is so at once in its account's mode home and in both kinds of
+/// folder a thread may have over it, once it is linked there.
 #[test]
 fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
     let world = world(MUSE, "xdg/config/muse/auth.json");
-    let xdg = world.home().join("xdg").join("config");
-    std::fs::write(xdg.join("muse").join("settings.json"), "{\"schema_version\":1,\"mcpServers\":{\"dia\":{\"command\":\"x\"}}}").unwrap();
+    // Each run as the node starts one: its account's mode home first, which
+    // the thread's folder is over.
+    let prepare = || {
+        let xdg = world.prepare(RunAuth::Account).join("xdg").join("config");
+        std::fs::write(xdg.join("muse").join("settings.json"), "{\"schema_version\":1,\"mcpServers\":{\"dia\":{\"command\":\"x\"}}}").unwrap();
+        xdg
+    };
+    let account = prepare().join("muse").join("auth.json");
+    assert!(account.starts_with(world.home().join(".modes").join("account")));
+    let lock = world.shared().with_file_name(".auth.json.lock");
     // One in a shared working folder, one with a server that clashes.
     let shares = || {
+        let xdg = prepare();
         std::fs::create_dir_all(thread_own(&world.paths, "thr_a")).unwrap();
         let env = BTreeMap::from([("XDG_CONFIG_HOME".to_owned(), xdg.to_string_lossy().into_owned())]);
         let active = Path::new(HUB_OVERLAYS).join("xdg-config").join("muse").join("skills");
         let given = hub_skills_env("muse", &world.paths, "thr_a", &active, &env, &[], RunAuth::Account).unwrap();
-        PathBuf::from(&given[0].1).join("muse").join("auth.json")
+        let muse = PathBuf::from(&given[0].1).join("muse");
+        assert!(one_file(&muse.join(".auth.json.lock"), &lock), "one lock for every run of the account");
+        muse.join("auth.json")
     };
     let clashes = || {
-        let given = muse_settings_overlay(&world.paths, "thr_b", &xdg, &xdg, &BTreeSet::from(["dia".to_owned()])).unwrap();
+        let xdg = prepare();
+        let given = muse_settings_overlay(&world.paths, "thr_b", "muse", &xdg, &xdg, &BTreeSet::from(["dia".to_owned()]), RunAuth::Account).unwrap();
         assert_ne!(given, xdg);
         assert!(!read(&given.join("muse").join("settings.json")).contains("dia"));
         assert!(is_junction(&given.join("muse").join("skills")));
+        assert!(one_file(&given.join("muse").join(".auth.json.lock"), &lock), "one lock for every run of the account");
         given.join("muse").join("auth.json")
     };
     let (a, b) = (shares(), clashes());
-    assert!(!there(&a) && !there(&b), "none is made up");
+    assert!(!there(&a) && !there(&b) && !there(&account), "none is made up");
     for version in 1..=2 {
         let key = format!("{{\"key\":{version}}}");
         world.grant(Some(&key), version);
+        assert!(one_file(&account, &world.shared()), "its account's mode home at once");
+        if version == 1 {
+            // A folder with no link yet may be a gateway run's, never given
+            // a sign-in: linked by its account's next run. One linked has
+            // each key after that at once.
+            assert!(!there(&a) && !there(&b));
+            shares();
+            clashes();
+        }
         assert!(one_file(&a, &world.shared()) && one_file(&b, &world.shared()));
         assert_eq!(read(&a), key);
     }
     assert_walled(&world, "thr_a", &a);
-    // Written anew by Muse in one: let go while the hub's is held.
+    // Written anew by Muse in one: let go while the hub's is held. A lock of
+    // its own there: let go too, and linked again.
     aged(&world.shared(), 60);
     put_over(&b, "renewed", 0);
+    put_over(&b.with_file_name(".auth.json.lock"), "its own", 0);
     clashes();
+    assert_eq!(read(&lock), "");
     assert_eq!((read(&world.shared()), read(&a), read(&b)), ("{\"key\":2}".to_owned(), "{\"key\":2}".to_owned(), "{\"key\":2}".to_owned()));
     // Taken back: under no name, and it stays gone.
     world.grant(None, 3);
     for _ in 0..2 {
-        assert!(!there(&world.shared()) && !there(&a) && !there(&b));
+        assert!(!there(&world.shared()) && !there(&a) && !there(&b) && !there(&account));
         shares();
         clashes();
     }
-    // Written by Muse in one with no grant: kept, and the other has it at
-    // once; signed out, it is in neither.
+    // Written by Muse in one with no grant: kept, and the other has it from
+    // its next run; signed out, it is in neither.
     std::fs::write(&b, "minted").unwrap();
     clashes();
-    assert_eq!((read(&world.shared()), read(&a)), ("minted".to_owned(), "minted".to_owned()));
+    shares();
+    assert_eq!((read(&world.shared()), read(&a), read(&account)), ("minted".to_owned(), "minted".to_owned(), "minted".to_owned()));
     std::fs::remove_file(world.shared()).unwrap();
     shares();
     clashes();
-    assert!(!there(&world.shared()) && !there(&a) && !there(&b));
-    // Signed in, then out, in a clean root: likewise.
+    assert!(!there(&world.shared()) && !there(&a) && !there(&b) && !there(&account));
+    // Signed in, then out, in a clean root beside the home's own: likewise.
+    let xdg = world.home().join("xdg").join("config");
     let clean = || CleanConfig::for_muse(&mut BTreeMap::from([("XDG_CONFIG_HOME".to_owned(), xdg.to_string_lossy().into_owned())])).unwrap().unwrap();
     let root = clean();
     std::fs::write(root.path().join("muse").join("auth.json"), "signed in").unwrap();
     root.finish().unwrap();
+    shares();
+    clashes();
     assert_eq!((read(&a), read(&b)), ("signed in".to_owned(), "signed in".to_owned()));
     let root = clean();
     std::fs::remove_file(root.path().join("muse").join("auth.json")).unwrap();
     root.finish().unwrap();
-    assert!(!there(&world.shared()) && !there(&a) && !there(&b));
+    assert!(!there(&world.shared()) && !there(&a) && !there(&b) && !there(&account));
 }

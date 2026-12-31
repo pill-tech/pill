@@ -8,7 +8,7 @@
 //! Run with `cargo test -p pill-plugin --test custom_host_remote_mcp`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{check_custom_remote_mcp_url, normalize_custom_host_url, ApiKeyReadOnlyEnforcement, IntegrationManifest};
 use serde_json::{json, Value};
@@ -71,8 +71,19 @@ fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
 }
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "browser-use-cloud" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/browser-use-cloud/pill-plugin.json"),
+        "splunk" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/splunk/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn shipped(folder: &str) -> IntegrationManifest {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     IntegrationManifest::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
@@ -402,4 +413,20 @@ fn splunk_is_the_members_own_splunk_mcp_server() {
         assert!(splunk.check_profile_fields(None, &fields(&[("endpoint", bad)])).is_err() || url(bad).is_err(), "{bad:?}");
     }
     assert!(splunk.check_profile_fields(None, &fields(&[("endpoint", "https://acme.splunkcloud.com/services/collector")])).is_err(), "the pattern holds the path");
+}
+
+/// A key's check tool that reads no key says so
+/// (`remote_mcp_api_key.test_reaches_only`), in the schema too; left out, it
+/// proves the key.
+#[test]
+fn a_check_tool_that_reads_no_key_says_so() {
+    let mut value = custom("https://{endpoint}", endpoint());
+    assert!(!parse(value.clone()).remote_mcp_api_key(None).unwrap().test_reaches_only);
+    value["auth"]["remote_mcp_api_key"]["test_reaches_only"] = json!(true);
+    passes(value.clone());
+    assert!(parse(value).remote_mcp_api_key(None).unwrap().test_reaches_only);
+    let schema: Value = serde_json::from_str(include_str!("../../../docs/plugins/pill-plugin.schema.json")).unwrap();
+    let spec = &schema["$defs"]["remote_mcp_api_key_spec"];
+    assert_eq!(spec["properties"]["test_reaches_only"]["type"], "boolean");
+    assert!(spec["propertyNames"]["enum"].as_array().unwrap().contains(&json!("test_reaches_only")));
 }

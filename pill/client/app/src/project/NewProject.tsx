@@ -1,8 +1,9 @@
 // New project (design `del_01M9X1WXA8R5A38RW1MJ892EDX`, wiki `ux/new-project`): a sheet over wherever the member is,
 // mounted once with the shell and opened by `openNewProject()` (the rail's +, Settings' two, the kept address
 // `#/settings/projects/add`). It asks for one thing, the project's name, and shows the two things a project is made of:
-// what it is (its icon beside its name) and who starts on it (Hive and Workhorse, each a Pill Pal on a model, with how
-// many of its threads run at once). What it covers is asked by its Hive in its Project setup discussion, never here.
+// what it is (its icon beside its name) and, folded to the line that says their model, who starts on it (Hive and
+// Workhorse, each a Pill Pal on a model, with how many of its threads run at once). What it covers is asked by its Hive
+// in its Project setup discussion, never here.
 // "Set up with an agent" hands the whole setup to Home's agent instead (an unsent brief carrying the typed name).
 // Create makes the project and lands in its Project setup discussion (`setup_thread`), where its Hive asks what it
 // needs; a hub that makes none lands on its New discussion, where its Hive stands at the composer.
@@ -21,7 +22,7 @@ import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@ui-sdk/s
 import { useModel } from "../model";
 import { discussBrief, go, phone } from "../route";
 import { send, useRows } from "../sync";
-import { Ic, ProjectIcon, iso, str } from "../ui";
+import { Ic, ProjectIcon, harnessName, iso, str } from "../ui";
 import { newProject } from "../settings/briefs";
 import { sourcesOn } from "../settings/sourcesOn";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
@@ -41,9 +42,10 @@ import { hiveSeed } from "../board/pillPal/traits";
 import { HALO_FROM } from "../board/pillPal/cut";
 import { harnessMark } from "../board/pillPal/icons";
 import { Sheet } from "../kit/Sheet";
+import { Fold } from "../kit/Fold";
 import { ModelPicker } from "../kit/ModelPicker";
 import type { PickValue } from "../kit/modelPick";
-import { pickedSpeed, speedWord } from "../kit/modelPick";
+import { chipFaceOf, pickedSpeed, rowIn, shownHarness, speedWord } from "../kit/modelPick";
 import { AtOnceStepper } from "../kit/AtOnceStepper";
 import { IconGrid } from "../shell/IconPicker";
 import { usePickerData } from "../thread/pickerData";
@@ -51,7 +53,7 @@ import { useStartModel } from "../thread/startModel";
 import { takes } from "../settings/projectPage";
 import { useSettings } from "../settings/state";
 import type { PickerData } from "../thread/pickerData";
-import { isOpen, onNewProject, openNewProject, setArriving, setOpen } from "./newProjectState";
+import { isOpen, onNewProject, openNewProject, setArriving, setOpen, teamLine } from "./newProjectState";
 import "../design/new-project.css";
 import { lessMotion } from "../appearance/motion";
 import { t } from "../i18n/t";
@@ -79,6 +81,8 @@ const palSize = (harness: string | null | undefined) => (harnessMark(harness) ? 
 // ── The draft: what the sheet holds, made new each time it opens ────────────────────────────────────────────────────
 const [draftId, setDraftId] = createSignal("", { ownedWrite: true });
 const [name, setName] = createSignal("", { ownedWrite: true });
+/** Who starts on it, opened to its models and limits: folded each time the sheet opens. */
+const [teamOpen, setTeamOpen] = createSignal(false, { ownedWrite: true });
 const [icon, setIcon] = createSignal<Row | null>(null, { ownedWrite: true });
 /** The capsule at the front of the ring: its icon while none else is chosen, where the hub keeps capsules. */
 const [taken, setTaken] = createSignal<CapsuleId>(CAPSULES[0][0], { ownedWrite: true });
@@ -117,6 +121,7 @@ onNewProject(() => {
   setDraftId(rowId("prj_"));
   setSetupId(rowId("thr_"));
   setName("");
+  setTeamOpen(false);
   setIcon(null);
   setLettered(false);
   setPicked(false);
@@ -288,19 +293,43 @@ function RoleLine(props: { role: (typeof ROLES)[number]; start: () => PickValue;
 }
 
 /**
- * Who starts on it: drawn while the sheet is open. Its pickers share the screen's catalogue (`thread/pickerData.ts`),
+ * Who starts on it: drawn while the sheet is open, folded to one line that says their model. Its pickers share the screen's catalogue (`thread/pickerData.ts`),
  * as every other picker does: worked out only once a picker reads it, and a shut chip reads its row through `index`.
  */
 function Team(props: { start: () => PickValue; busy: boolean }): JSX.Element {
   const data = usePickerData(useModel());
+  // Named as each role's own chip names it.
+  const line = () =>
+    teamLine(
+      ROLES.map((r) => {
+        const v = models()[r.key] ?? props.start();
+        const row = rowIn(data.index(), v);
+        const on = shownHarness(data.index(), v);
+        return { role: r.name, model: v.model ? chipFaceOf(row, v).name : "", harness: row?.harnessName || (on ? harnessName(on) : "") };
+      }),
+      t("project.w.chooseModel"),
+    );
   return (
     <section class="np-team" aria-labelledby="np-team-h">
-      <h3 class="np-h" id="np-team-h">
-        {t("project.new.startsWith")}
-      </h3>
-      <ul class="np-roles">
-        <For each={ROLES}>{(r, i) => <RoleLine role={r} start={props.start} data={data} busy={props.busy} clip={r.key === "hive" ? hiveClip() : "spawn"} delay={i() === 0 ? 0 : 160} />}</For>
-      </ul>
+      <Fold
+        class="np-fold"
+        open={teamOpen()}
+        onOpenChange={setTeamOpen}
+        summary={
+          <>
+            <span class="np-h" id="np-team-h">
+              {t("project.new.team")}
+            </span>
+            <span class="np-sum">
+              <For each={line()}>{(x) => <span class="np-sum-i">{x}</span>}</For>
+            </span>
+          </>
+        }
+      >
+        <ul class="np-roles">
+          <For each={ROLES}>{(r, i) => <RoleLine role={r} start={props.start} data={data} busy={props.busy} clip={r.key === "hive" ? hiveClip() : "spawn"} delay={i() === 0 ? 0 : 160} />}</For>
+        </ul>
+      </Fold>
     </section>
   );
 }

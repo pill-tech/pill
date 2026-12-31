@@ -140,6 +140,9 @@ test("a send is drawn at once and never twice: the hub's copy (by client id or m
     "oldest first, a message with no id dropped",
   );
   assert.equal(got.messages[1].attachments[0].image, true, "a picture known by its type");
+  const image = (f) => readFeed({ messages: [{ message_id: "z", side: "out", text: "", at: 2, attachments: [{ id: "att_1", name: "f", ...f }] }] }).messages[0].attachments[0].image;
+  for (const media_type of ["image/vnd.dxf", "image/x-dwg", "image/dwg"]) assert.deepEqual([image({ media_type }), image({ media_type, image: true })], [false, false], `a drawing is a file, whatever the hub says: ${media_type}`);
+  assert.deepEqual([image({ media_type: "image/png", image: true }), image({ media_type: "image/png", image: false }), image({ media_type: "", image: true })], [true, false, true], "else as the hub says");
   assert.deepEqual(got.reactions.z, [{ emoji: "love", by: "member", at: 3 }]);
   assert.equal(got.typing, false);
 });

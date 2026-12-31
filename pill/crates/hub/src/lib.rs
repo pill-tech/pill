@@ -49,6 +49,7 @@ pub mod assistant_pulse;
 pub mod attachments;
 pub mod calendar;
 pub mod jobs;
+mod job_folder_cache;
 pub mod job_output;
 pub mod job_receipts;
 pub mod board;
@@ -73,6 +74,7 @@ pub mod decisions;
 // Agents co-editing deliverables, and a person's edits waking their threads.
 pub mod deliverable_providers;
 pub mod deliverables;
+pub mod desktop_control;
 pub mod cards;
 pub mod dictation;
 // Local models kept loaded between recordings: Parakeet's worker over
@@ -80,7 +82,7 @@ pub mod dictation;
 pub mod dictation_resident;
 pub mod dictation_runners;
 pub mod dictation_segments;
-pub mod dictation_worker;
+pub use pill_dictation_worker as dictation_worker;
 pub mod discussion_refresh;
 pub mod derived_assets;
 pub mod file_downloads;
@@ -119,6 +121,7 @@ pub mod mcp_servers;
 mod mcp_triggers;
 pub mod mentions;
 pub mod nodes;
+pub(crate) mod node_diag;
 pub mod notifications;
 pub mod os_permission_asks;
 pub mod push_crypto;
@@ -203,11 +206,14 @@ pub mod sound_mcp;
 pub mod hub_skills;
 pub mod sidebar_page_actions;
 pub mod sidebar_page_bridge;
+pub mod sidebar_page_customize;
 pub mod sidebar_pages;
 pub mod sidebar_page_lint;
+pub mod sidebar_page_sections;
 pub mod sidebar_page_smoke;
 pub mod since;
 pub mod stale_work;
+pub mod stock_view_merge;
 pub mod stock_views;
 pub mod signed_in;
 mod socket;
@@ -324,6 +330,9 @@ pub struct Hub {
     /// and the yeses it was stopped in the middle of
     /// ([`way_in::WayIn::finish_left`]).
     sweeps: Sweeps,
+    /// The Stripe Link denials the start took up again, among `tasks`, to be
+    /// ended before the machines are let go ([`Hub::lets_go`]).
+    resuming: Vec<tokio::task::AbortHandle>,
     /// Updates: the rollout, the relay, the hub's own update.
     pub fleet: Arc<fleet::Fleet>,
     /// Threads that run in a cloud sandbox of their own, and their links.
@@ -880,6 +889,7 @@ impl Hub {
             channels: std::sync::OnceLock::new(),
             stores: std::sync::OnceLock::new(),
             ask_sweeping: std::sync::atomic::AtomicBool::new(false),
+            stopping: std::sync::atomic::AtomicBool::new(false),
             ask_sweep_failed_at: Mutex::default(),
             book: std::sync::OnceLock::new(),
             sending: Mutex::default(),
@@ -1004,6 +1014,8 @@ impl Hub {
             let channels_apart = way.offers_feature(notifications::FEATURE);
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
+            let view_customize = way.offers_feature(sidebar_pages::VIEW_CUSTOMIZE_FEATURE);
+            let stock_edits = way.offers_feature(sidebar_pages::STOCK_VIEW_EDITS_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
             let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
             let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
@@ -1030,6 +1042,10 @@ impl Hub {
                 let catalog = if channels_apart { catalog } else { catalog.without_notification_channels() };
                 // Nor of Views' badges and icons of their own, which no screen draws.
                 let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
+                // Nor is the tool that changes a View's settings, where no screen has them.
+                let catalog = if view_customize { catalog } else { catalog.without_view_customize() };
+                // Nor that a publish may carry a built-in View's edits to a newer version of it.
+                let catalog = if stock_edits { catalog } else { catalog.without_stock_view_edits() };
                 // Nor a Mac's Spotlight exclusions, where their page is not.
                 let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
                 // Nor that a bundle of settings may span projects, where no screen groups one.
@@ -1606,7 +1622,7 @@ impl Hub {
 
         // Updates: the rollout in waves, the release files relayed to
         // nodes, the hub's own update.
-        let fleet = fleet::Fleet::new(&config.data, &config.app_version).with_redpill(config.redpill_enabled).with_release_check(config.release_check_ms);
+        let fleet = fleet::Fleet::new(&config.data, &config.app_version).with_redpill(config.redpill_enabled).with_release_check(config.release_check_ms).with_desktop(config.desktop_control.clone());
         fleet.attach(record.clone(), &nodes);
         nodes.set_fleet(fleet.clone());
         let _ = places.fleet.set(fleet.clone());
@@ -1733,8 +1749,13 @@ impl Hub {
         let runs_here = demoted.is_none() && !shadow;
         // A member's no on a Stripe Link spend ask cancels the request at
         // Link from the answer itself, whether a watch follows it or not.
+        let mut denials_left = Default::default();
         if runs_here {
             integrations::stripe_link::listen(&way);
+            // And each no this hub was carrying out as it stopped is taken up
+            // again: found now, before anybody can answer an ask here, and gone
+            // on with once its machine can connect (below).
+            denials_left = integrations::stripe_link::denials_left(&way).await;
             // A web deploy's promotion runs on the owner's yes to the hub's own ask (NI-W1).
             integrations::web_deploy::listen(&way);
             // A lease a member's yes lent is held live from the answer.
@@ -1818,6 +1839,13 @@ impl Hub {
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
                 let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone())), way.screens_vnc.clone()).await?;
                 let _ = std::fs::write(config.data.join(CLIENTS_ADDRESS_FILE), serving.address().to_string());
+                // Held weakly: the feed holds the way in, which holds the fleet.
+                let feed = serving.feed.downgrade();
+                fleet.desktop.announce_with(move |version| {
+                    if let Some(feed) = feed.upgrade() {
+                        feed.stop_for_update(version);
+                    }
+                });
                 Some(Arc::new(serving))
             }
             None => None,
@@ -2190,6 +2218,9 @@ impl Hub {
             let rolling = fleet::run(fleet.clone());
             stop_on_demotion.push(rolling.abort_handle());
             tasks.push(rolling);
+            let following = desktop_control::run(fleet.clone(), record.clone());
+            stop_on_demotion.push(following.abort_handle());
+            tasks.push(following);
         }
         // The leader alone reaps metered sessions, and its stops end with a
         // demotion (NI-P4).
@@ -2455,6 +2486,15 @@ impl Hub {
         if !shadow {
             jobs.arm_reattach_deadlines();
         }
+        // The same of the noes found above that this hub was carrying out at
+        // Stripe Link as it stopped (none but where it runs): each waits a while
+        // for the machine that keeps its account. No sweep, which a settle waits
+        // for. Ended before the machines are let go: by a stop or a drain
+        // ([`Hub::lets_go`]), and by a demotion.
+        let resuming = integrations::stripe_link::resume_denials(&way, denials_left);
+        let resuming_ends: Vec<_> = resuming.iter().map(JoinHandle::abort_handle).collect();
+        stop_on_demotion.extend(resuming_ends.iter().cloned());
+        tasks.extend(resuming);
         // A revoke of this node that landed between `local::paired`'s look
         // and the store above cleared the flag before it was set, so it is
         // read again now: a revoke in the record by then is seen here, and
@@ -2617,7 +2657,7 @@ impl Hub {
         stages.healthy();
         tasks.push(phase::beating());
         begun.0 = None;
-        Ok(Hub { config, record, transcripts, keys, tokens, nodes, asker, gateway, usage: usage_store, way, tools, clients, local, places, channels: channel_host, hooks_address, debounce: book.engine(), node_address, runner: tx, runner_health, runner_watch, tasks, sweeps, fleet, sandbox_links, routines, stale_pause })
+        Ok(Hub { config, record, transcripts, keys, tokens, nodes, asker, gateway, usage: usage_store, way, tools, clients, local, places, channels: channel_host, hooks_address, debounce: book.engine(), node_address, runner: tx, runner_health, runner_watch, tasks, sweeps, resuming: resuming_ends, fleet, sandbox_links, routines, stale_pause })
     }
 
     /// What the feed to clients is given, over what this hub holds.
@@ -2721,6 +2761,7 @@ impl Hub {
     pub async fn drain_with(mut self, within: Duration, mode: DrainMode) -> bool {
         // A drain holds the runner up on purpose: no stall is said of it.
         self.runner_watch.stop();
+        self.lets_go();
         if let Some(clients) = &self.clients {
             clients.stop();
         }
@@ -2823,6 +2864,18 @@ impl Hub {
         flushed
     }
 
+    /// Before any machine is let go: a denied payment's cancel that comes to
+    /// nothing for that is not said to be one Link did not confirm, and is left
+    /// for the next start to take up
+    /// ([`integrations::stripe_link::denials_left`]). Those this start took up end
+    /// here.
+    fn lets_go(&self) {
+        self.way.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        for resuming in &self.resuming {
+            resuming.abort();
+        }
+    }
+
     /// Tells the runner this hub is about to stop its own machine's node
     /// (Track C): nothing more is handed to it until it is back, or for a
     /// short while at most ([`Msg::NodeStopping`]). Said before the stop
@@ -2848,6 +2901,7 @@ impl Hub {
         // The runner's watch first: a stop holds the runner up on purpose,
         // and that is no stall.
         self.runner_watch.stop();
+        self.lets_go();
         // This machine's node first, while the hub still takes in the end
         // of every turn the stop cuts; one a restart let go of is left
         // running ([`local::LocalNode::stop`]).

@@ -14,7 +14,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { openApp } from "./browser.mjs";
+import { openApp, evalInSession } from "./browser.mjs";
 import { cmd, hubRead, rows } from "./deliverables-seed.mjs";
 import { seedViews, viewHtml } from "./views-seed.mjs";
 
@@ -54,17 +54,14 @@ async function inFrame(expression) {
   const t = targetInfos.filter((x) => x.type === "iframe").at(-1);
   if (t) {
     const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
-    const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-    if (r.exceptionDetails) throw new Error(J(r.exceptionDetails).slice(0, 600));
-    return r.result.value;
+    return evalInSession(app.cdp, sessionId, expression);
   }
   const tree = await app.send("Page.getFrameTree", {});
   const kid = tree.frameTree.childFrames?.at(-1)?.frame;
   assert.ok(kid, "no frame for the View");
   const { executionContextId } = await app.send("Page.createIsolatedWorld", { frameId: kid.id, worldName: "s4-test" });
-  const r = await app.send("Runtime.evaluate", { expression, contextId: executionContextId, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) throw new Error(J(r.exceptionDetails).slice(0, 600));
-  return r.result.value;
+  // The isolated world's: evaluated, held and polled there (contextId), on the app's own session (app.send's).
+  return evalInSession((m, p) => app.send(m, p), undefined, expression, { contextId: executionContextId });
 }
 
 test("P1-1: the frame fills the pane, takes its manifest's measure, and has the app's faces", async () => {

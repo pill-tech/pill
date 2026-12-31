@@ -256,6 +256,12 @@ export type Turn = TurnSeq &
       files?: SentFile[];
       /** Whether `thread.send_attached` wrote it: false for an agent's plain `thread.send`, whose block is its words. */
       attached?: boolean;
+      /**
+       * On a queued row that holds several agents' messages, taken together by a turn: how many, and the threads that
+       * sent them, the first to write first (`coalesced_from`; "" for one this device may not know). `senderThread` is
+       * then only the first of them, never who the row is from.
+       */
+      batch?: { messages: number; from: string[] };
     }
   | {
       kind: "ag";

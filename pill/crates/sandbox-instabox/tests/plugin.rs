@@ -400,12 +400,12 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
-fn describe_answers_v1_6_without_a_key_or_the_network() {
+fn describe_answers_v1_7_without_a_key_or_the_network() {
     let out = Plugin::new(BIN).run(&["describe"]);
     assert_eq!(out.code, 0, "{}", out.stdout);
     let d: Describe = serde_json::from_value(out.json.clone()).unwrap();
     assert_eq!((d.api, d.name.as_str(), d.setup_url.as_deref()), (1, "instabox.sh", Some("https://dashboard.instabox.sh/api-keys")));
-    assert_eq!(d.create, ["project", "ttl", "isolated", "size", "vcpu", "ram_gb", "gpu", "os"]);
+    assert_eq!(d.create, ["project", "ttl", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "endpoint_port"]);
     let r = d.resources.unwrap();
     let sizes: Vec<(&str, u32, u32)> = r.sizes.iter().map(|s| (s.name.as_str(), s.vcpu, s.ram_gb.whole_gib().unwrap())).collect();
     assert_eq!(sizes, [("small", 2, 4), ("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]);
@@ -422,7 +422,7 @@ fn describe_answers_v1_6_without_a_key_or_the_network() {
     // A v1 hub refuses any `fields` key it does not know.
     let fields: Vec<&String> = out.json["fields"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["active_count", "age", "image", "live_sandboxes", "owning_thread", "resources", "stop_action", "warm_bases"]);
-    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "screen": true, "screen_stream": true, "screen_vnc": true }));
+    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "screen": true, "screen_stream": true, "screen_vnc": true, "daemon": true }));
 }
 
 #[test]

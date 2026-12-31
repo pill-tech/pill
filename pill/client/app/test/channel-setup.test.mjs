@@ -100,6 +100,7 @@ test("every error_kind of 8.2 has its sentence and its focus target", () => {
     // host, whose test `a_blocked_settings_reason_starts_as_the_setup_wizard_reads_it` pins these sentences).
     for (const reason of [
       "Pill blocks api.example.com for this plugin while it resolves to a private address.",
+      "Pill blocks api.example.com, files.example.com for this plugin while they resolve to private addresses.",
       "Pill blocks api.example.com for this plugin over a connection to another host.",
       "Pill blocks cdn.example.net for this plugin. Pill blocks api.example.com for this plugin while it resolves to a private address.",
     ])

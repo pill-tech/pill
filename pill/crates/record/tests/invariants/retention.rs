@@ -1113,3 +1113,48 @@ fn an_escalations_note_a_waits_why_and_a_holds_reason_go_with_it() {
     assert!(w.item(&parked).waits_on.iter().any(|wait| wait.on == WaitOn::Hold { hold: hold.clone() }), "what it parks stays parked");
     assert!(skipped(&w.hub(purge(None, None)).unwrap()), "nothing left to do");
 }
+
+/// `item.update`: a title or a body written after calling the integration
+/// tags its item, and a purge takes both and the title its event keeps. An
+/// edit that changes nothing, or that only clears the body, tags nothing.
+#[test]
+fn an_items_edited_title_and_body_go_with_it() {
+    let mut w = World::new();
+    let project = w.project("Aurora");
+    let outcome = w.outcome(&project, "Ship the launch");
+    let t0 = w.now;
+    let filed = |w: &mut World, title: &str| {
+        let mut file = item_under(&outcome, title);
+        file.body = "The first draft.".into();
+        w.file(w.member(), file).0
+    };
+    let update = |item: &ItemId, title: Option<&str>, body: Option<&str>| {
+        Command::ItemUpdate(ItemUpdate { retention_sources: vec![source(t0)], item: item.clone(), title: title.map(str::to_owned), body: body.map(str::to_owned), epoch: None })
+    };
+
+    let same = filed(&mut w, "Print the flyers");
+    assert!(skipped(&w.ok(w.member(), update(&same, Some("Print the flyers"), Some("The first draft.")))));
+    assert!(!tagged_item(&w, &same), "nothing was written");
+    w.ok(w.member(), update(&same, None, Some("")));
+    assert!(!tagged_item(&w, &same), "a cleared body has no words");
+
+    let retitled = filed(&mut w, "Order the paper");
+    w.ok(w.member(), update(&retitled, Some("Order the zephyrine paper"), None));
+    let specced = filed(&mut w, "Book the hall");
+    w.ok(w.member(), update(&specced, None, Some("Zephyrine wants the big hall.")));
+    for item in [&retitled, &specced] {
+        assert!(tagged_item(&w, item), "{item}");
+    }
+    assert_eq!(item_events(&w, &retitled, EventKind::ItemUpdated)[0].detail["title"], "Order the zephyrine paper");
+
+    let done = w.hub(purge(None, None)).unwrap();
+    assert_eq!(events_of(&done.events, EventKind::RetentionPurged)[0].detail["items"].as_u64(), Some(2));
+    for item in [&retitled, &specced] {
+        let row = w.item(item);
+        assert_eq!((row.title.as_str(), row.body.as_str()), (RETENTION_REMOVED_LINE, REDACTED_RECORD_TEXT));
+        for event in item_events(&w, item, EventKind::ItemUpdated) {
+            assert!(!event.detail.to_string().to_lowercase().contains("zephyrine"), "{}", event.detail);
+        }
+    }
+    assert_eq!(w.item(&same).title, "Print the flyers", "an untagged item stays");
+}

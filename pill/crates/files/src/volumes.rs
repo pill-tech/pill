@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use pill_proto::wire::ReadFailure;
@@ -57,14 +57,30 @@ pub fn home() -> PathBuf {
     crate::expand("~")
 }
 
-/// The app the system asks about when it guards a folder: the terminal the
-/// node runs in when it was started from one, else the node itself. Never a
-/// person's name or folder.
+/// The app the system asks about when it guards a folder: the app the node's
+/// program is in, by the name System Settings lists it under (`Pill`, `Pill
+/// Node`), else the terminal the node was started from, else the program
+/// itself (`pill-node`). The app first, as computer use has it
+/// (`os_permissions::host_name`): one opened from a terminal inherits its
+/// `TERM_PROGRAM`, and is still the one asked about. Never a person's name or
+/// folder.
+/// Read once: neither changes while the node runs.
 pub fn permission_subject() -> String {
-    subject_of(std::env::var("TERM_PROGRAM").ok().as_deref(), std::env::current_exe().ok().as_deref())
+    static SUBJECT: OnceLock<String> = OnceLock::new();
+    SUBJECT.get_or_init(|| subject_started_as(std::env::var("TERM_PROGRAM").ok().as_deref(), std::env::current_exe().ok())).clone()
+}
+
+/// [`subject_of`] for a node started as `exe`: by its real program, a link to
+/// it (`/usr/local/bin/pill-node`) resolved first.
+fn subject_started_as(term: Option<&str>, exe: Option<PathBuf>) -> String {
+    let exe = exe.map(|exe| exe.canonicalize().unwrap_or(exe));
+    subject_of(term, exe.as_deref())
 }
 
 fn subject_of(term: Option<&str>, exe: Option<&Path>) -> String {
+    if let Some(app) = exe.and_then(crate::app_bundle::host_app_name) {
+        return app;
+    }
     let known = match term.map(str::trim) {
         Some("Apple_Terminal") => Some("Terminal"),
         Some("iTerm.app") => Some("iTerm"),
@@ -1124,6 +1140,37 @@ cgroup2 /mnt/cg cgroup2 rw 0 0
         assert_eq!(subject_of(None, Some(Path::new("/opt/pill/bin/pill-node"))), "pill-node");
         assert_eq!(subject_of(Some("something-else"), None), "pill-node");
         assert_eq!(subject_of(Some("tmux"), Some(Path::new("/x/pill-node"))), "pill-node", "tmux is no app to grant");
+    }
+
+    #[test]
+    fn a_node_in_an_app_is_asked_about_by_the_apps_name() {
+        let root = std::env::temp_dir().join(format!("pill-files-subject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // The plist PillNode.app ships with, and Pill.app's name.
+        let shipped = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/macos-node/Info.plist")).unwrap();
+        let desktop = "<dict><key>CFBundleName</key><string>Pill</string></dict>";
+        for (app, plist, name) in [("PillNode.app", shipped.as_str(), "Pill Node"), ("Pill.app", desktop, "Pill")] {
+            let contents = root.join(app).join("Contents");
+            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+            std::fs::write(contents.join("Info.plist"), plist).unwrap();
+            let exe = contents.join("MacOS/pill-node");
+            std::fs::write(&exe, "").unwrap();
+            assert_eq!(subject_of(None, Some(&exe)), name);
+            assert_eq!(subject_of(Some("tmux"), Some(&exe)), name, "tmux is no app to grant");
+            assert_eq!(subject_of(Some("Apple_Terminal"), Some(&exe)), name, "an app opened from a terminal is still the one asked about");
+            let denied = io::Error::from_raw_os_error(1);
+            let hint = verdict(&denied, Spot::Drive, true, &subject_of(None, Some(&exe))).hint;
+            assert!(hint.contains(&format!("Files and Folders → {name} → Removable Volumes")), "{hint}");
+            #[cfg(unix)]
+            {
+                let link = root.join(format!("{app}-link"));
+                std::os::unix::fs::symlink(&exe, &link).unwrap();
+                assert_eq!(subject_started_as(None, Some(link)), name, "a link to the program is resolved");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(subject_started_as(None, Some(PathBuf::from("/no/such/bin/pill-node"))), "pill-node", "a program in no app is named itself");
+        assert_eq!(subject_started_as(Some("Apple_Terminal"), Some(PathBuf::from("/no/such/bin/pill-node"))), "Terminal", "or by the terminal it was started from");
     }
 
     #[test]

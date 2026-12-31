@@ -75,6 +75,7 @@ import { DEFAULT_SNOOZE_PRESETS, resetSnoozePresets, setSnoozePresets, snoozePre
 import type { SnoozePresetSpec } from "../shell/settle";
 import { setTheme, shownTheme } from "../theme";
 import { openOnboarding } from "../onboarding/parts";
+import { overviewOffered } from "../project/overviewOffered";
 import type { Theme } from "../theme";
 import { coreIn, listed, openSettings, routeArea, useSettings } from "./state";
 import { LANGUAGE, agentsDrawn, generalDrawn, wordsFound } from "./find";
@@ -579,6 +580,9 @@ export const SECTION_SWITCHES: readonly SectionSwitch[] = [
   { name: "Settled discussions", spoken: "Show settled discussions", on: (p) => !p.hideSettledDiscussions, field: "hide_settled_discussions", flip: true, words: "sidebar sections settled hide" },
 ];
 
+/** Those drawn: where a project's Overview lists its outcomes the sidebar has none, so their switch says nothing there. */
+const sectionSwitches = (): readonly SectionSwitch[] => (overviewOffered() ? SECTION_SWITCHES.filter((k) => k.field !== "hide_settled_outcomes") : SECTION_SWITCHES);
+
 /**
  * "Sidebar": which sections a thread list shows, on the member's own `ui_prefs`, sent with `member.set_ui_prefs` and
  * drawn at once (the sync package predicts the member row), so the sidebar changes before the hub answers; a refusal
@@ -592,7 +596,7 @@ function SidebarSections(): JSX.Element {
   return (
     <LSection find="Sidebar" name={t("settings.settings.sidebar")} id="us-ss" note={t("settings.settings.hiddenSectionsStaySearch")}>
       <LRows>
-        <For each={SECTION_SWITCHES}>{(k) => <LSwitch find={k.name} name={said(k.name)} label={said(k.spoken)} help={k.help} describedBy="us-ss-n" checked={k.on(prefs())} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: k.flip ? !on : on })} />}</For>
+        <For each={sectionSwitches()}>{(k) => <LSwitch find={k.name} name={said(k.name)} label={said(k.spoken)} help={k.help} describedBy="us-ss-n" checked={k.on(prefs())} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: k.flip ? !on : on })} />}</For>
       </LRows>
     </LSection>
   );
@@ -861,7 +865,7 @@ export function generalIndex(list: Row[] = []): PageFind[] {
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
     ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), appimage: appImageOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, appearance: !appearanceListed(), language: hasFeature(I18N_CHINESE) ? t("settings.language.name") : null }),
     // "Sidebar", by the switches' spoken names.
-    ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
+    ...sectionSwitches().map((k) => ({ name: k.spoken, words: k.words, path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),
     // Resources, and each by its name, while any is drawn.
     ...resourceFinds(resourceNames()),
@@ -1059,6 +1063,8 @@ export interface AreaDef {
   says?: () => string;
   /** How many things wait for the member there; the row then ends in the count (desktop) or the words in the fault colour (phone). */
   waits?: () => number;
+  /** What waits is nothing gone wrong: its row is drawn as any other, its count beside it. */
+  calm?: () => boolean;
   /** The page is a list or a table: the column is 1200 wide, not 760. */
   wide?: (path: string[]) => boolean;
   /** The page above one inside the area; left out, one step up the path. */
@@ -1174,7 +1180,11 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
   };
   // Settings with no area named opens on General, so that is the row it stands on.
   const current = (area: string) => (props.at[0] ?? "general") === area && area !== "projects";
-  const open = (area: string, path: string[] = [], taken?: () => void) => (setQ(""), props.go(area, path, taken && { taken }));
+  const open = (area: string, path: string[] = [], taken?: () => void) => {
+    setQ("");
+    // Only as the move is made: a page that holds it back leaves nothing picked.
+    props.go(area, path, { taken: () => ((picked = [area, ...path].join("/")), taken?.()) });
+  };
   // The sections of the page on show, under its row while the page is long (`onPage.ts`).
   const sections = usePageSections(() => props.at.join("/"));
   const OnPage = (p: { of: string }) => (
@@ -1292,7 +1302,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
                     <For each={SETTINGS_AREAS.filter((a) => a.group === group && shownArea(defs()[a.id]))}>
                       {(a) => {
                         const waits = () => defs()[a.id]?.waits?.() ?? 0;
-                        return <LRow find={a.name} name={said(a.name)} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0} onOpen={() => open(a.id)} />;
+                        return <LRow find={a.name} name={said(a.name)} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0 && !defs()[a.id]?.calm?.()} onOpen={() => open(a.id)} />;
                       }}
                     </For>
                   </LRows>
@@ -1325,7 +1335,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
                   {(a) => {
                     const waits = () => defs()[a.id]?.waits?.() ?? 0;
                     return (<>
-                      <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? joinFacts([said(a.name), defs()[a.id]?.says?.() ?? ""]) : undefined} onClick={() => open(a.id)}>
+                      <button type="button" class="us-side-row" data-calm={defs()[a.id]?.calm?.() ? "" : undefined} aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? joinFacts([said(a.name), defs()[a.id]?.says?.() ?? ""]) : undefined} onClick={() => open(a.id)}>
                         <span class="us-side-t">{said(a.name)}</span>
                         <AreaMark area={a.id} />
                         <Show when={waits()}>
@@ -1374,6 +1384,16 @@ const openers = new Map<string, { key: string | null; name: string; to?: string 
 let shownPath: string | null = null;
 /** The opener the member's last press was on; null once they press anything else (the sidebar, a menu, a key). */
 let pressedLast: object | null = null;
+/**
+ * The page last picked from the list of areas or by a search, until another is shown: opened, never gone back up to,
+ * though a page inside it was on show. So it starts at its top and its name takes the focus, not the row last pressed.
+ */
+let picked: string | null = null;
+/** Whether the page now shown at `path` was picked so; a pick of any other page is over. */
+const wasPicked = (path: string): boolean => {
+  if (picked !== path) picked = null;
+  return picked !== null;
+};
 let pressing = false;
 /** While Settings' pane is being put back where a page was left (`SettingsPlace`): puts it there again, `row` in sight. */
 let putBackWith: ((row: HTMLElement) => void) | null = null;
@@ -1489,10 +1509,10 @@ export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<str
             pagePath,
             (path) => {
               // Back one or more steps up (a page inside this one was shown), or a step back through the history from the page
-              // the control led to: the control that opened it, again.
+              // the control led to: the control that opened it, again. Never on a page picked from the list of areas.
               const from = shownPath;
               const stepped = !pressedSinceStep();
-              const up = from !== null && (from.startsWith(`${path}/`) || (stepped && openers.get(path)?.to === from));
+              const up = !wasPicked(path) && from !== null && (from.startsWith(`${path}/`) || (stepped && openers.get(path)?.to === from));
               const led = from !== null && from !== path && !stepped ? openers.get(from) : undefined;
               if (led && led === pressedLast) led.to = path;
               shownPath = path;
@@ -1725,9 +1745,9 @@ export function SettingsPlace(): JSX.Element {
     setTimeout(openNewProject, 0);
   });
   // Every page scrolls in this one pane, which stays where the page before was read to: a page starts at its top, and
-  // one gone back up to (a page inside it was on show) stands where it was left. Its rows may still be coming in, so it
-  // is held there as it grows, until a hand scrolls or presses, a search brings a row into view, or its time is up
-  // (`holdScroll`). The control that opened the page inside takes the keyboard meanwhile, and stays in sight.
+  // one gone back up to (a page inside it was on show, and it was not picked: `picked`) stands where it was left. Its
+  // rows may still be coming in, so it is held there as it grows, until a hand scrolls or presses, a search brings a row
+  // into view, or its time is up (`holdScroll`). The control that opened the page inside takes the keyboard meanwhile, and stays in sight.
   let pane: HTMLDivElement | undefined;
   const left = new Map<string, number>();
   let shown: string | null = null;
@@ -1754,7 +1774,7 @@ export function SettingsPlace(): JSX.Element {
   // On a desktop or an iPad, Settings with no area named is General.
   const address = createMemo(() => path().join("/") || (phone() ? "" : "general"));
   createEffect(address, (at) => {
-    const back = shown !== null && shown.startsWith(at && `${at}/`);
+    const back = !wasPicked(at) && shown !== null && shown.startsWith(at && `${at}/`);
     const top = back ? (left.get(at) ?? 0) : 0;
     stop();
     shown = at;

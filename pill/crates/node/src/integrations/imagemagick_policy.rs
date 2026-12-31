@@ -313,15 +313,15 @@ pub(crate) fn materialize(data: &Path) -> Result<PathBuf, String> {
     let runtime = root.join(super::uber_guard::RUNTIME);
     let dir = runtime.join(folder_name());
     // Two first runs at once: the other may make a folder between this
-    // one's look and its own `mkdir`, or remove its temporary file as a
-    // stray: tried again, and at the last what is there is taken only as
-    // shipped, in real folders.
-    let mut made = super::uber_guard::materialize_source_in(data, Some(&folder_name()), FILE, POLICY_SOURCE, WHAT);
+    // one's look and its own `mkdir`, or on Windows have the file open as
+    // this one replaces it: tried again, and at the last what is there is
+    // taken only as shipped, in real folders.
+    let mut made = super::uber_guard::materialize_source_in(data, &[&folder_name()], FILE, POLICY_SOURCE, WHAT);
     for _ in 0..3 {
         if made.is_ok() {
             break;
         }
-        made = super::uber_guard::materialize_source_in(data, Some(&folder_name()), FILE, POLICY_SOURCE, WHAT);
+        made = super::uber_guard::materialize_source_in(data, &[&folder_name()], FILE, POLICY_SOURCE, WHAT);
     }
     let file = match made {
         Ok(file) => file,
@@ -330,27 +330,7 @@ pub(crate) fn materialize(data: &Path) -> Result<PathBuf, String> {
     };
     // Nothing but the policy: ImageMagick reads any configure file it
     // finds in the folder (`delegates.xml`, `type.xml`).
-    let entries = std::fs::read_dir(&dir).map_err(|err| format!("{WHAT}'s folder could not be read: {err}"))?;
-    for entry in entries {
-        let entry = entry.map_err(|err| format!("{WHAT}'s folder could not be read: {err}"))?;
-        if entry.file_name() == FILE {
-            continue;
-        }
-        let kind = match entry.file_type() {
-            Ok(kind) => kind,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(format!("{WHAT}'s folder could not be read: {err}")),
-        };
-        if kind.is_dir() {
-            return Err(format!("{WHAT}'s folder holds a folder ({}): the run was not started", entry.file_name().to_string_lossy()));
-        }
-        // Gone already (another run's temporary file, renamed): nothing to do.
-        match std::fs::remove_file(entry.path()) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(format!("{WHAT}'s folder holds {} and it could not be removed: {err}", entry.file_name().to_string_lossy())),
-        }
-    }
+    super::uber_guard::remove_strays(&dir, &[FILE], WHAT)?;
     if !super::uber_guard::kept_as_shipped(&file, POLICY_SOURCE) {
         return Err(format!("{WHAT} could not be kept as shipped: the run was not started"));
     }
@@ -997,8 +977,9 @@ mod tests {
         #[test]
         fn a_folder_name_is_one_component() {
             let data = scratch("names");
-            for bad in ["", ".", "..", "a/b", "a\\b"] {
-                assert!(super::super::super::uber_guard::materialize_source_in(&data, Some(bad), FILE, POLICY_SOURCE, "x").is_err(), "{bad:?}");
+            for bad in ["", ".", "..", "a/b", "a\\b", "a/", "C:", "C:a", "a:b", "a\0b"] {
+                assert!(super::super::super::uber_guard::materialize_source_in(&data, &[bad], FILE, POLICY_SOURCE, "x").is_err(), "{bad:?}");
+                assert!(super::super::super::uber_guard::materialize_source_in(&data, &["ok", bad], FILE, POLICY_SOURCE, "x").is_err(), "ok/{bad:?}");
             }
         }
     }

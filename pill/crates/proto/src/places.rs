@@ -1525,8 +1525,8 @@ impl SandboxProvider {
             let named_default = res.size("default");
             let mut base = (res.default_vcpu.or(named_default.map(|d| d.vcpu)), res.default_ram_gb.or(named_default.map(|d| d.ram_gb)));
             if let Some(cap) = self.sizing.max_size.as_deref().and_then(|n| res.size(n)) {
-                // Neither said: it is not known, so held to the cap too.
-                if base == (None, None) || base.0.is_some_and(|v| v > cap.vcpu) || base.1.is_some_and(|r| r > cap.ram_gb) {
+                // One it does not say is not known, so held to the cap too.
+                if base.0.is_none_or(|v| v > cap.vcpu) || base.1.is_none_or(|r| r > cap.ram_gb) {
                     shape.size = Some(cap.name.clone());
                     base = (Some(cap.vcpu), Some(cap.ram_gb));
                 }
@@ -1538,10 +1538,25 @@ impl SandboxProvider {
             if let Some(cap) = self.sizing.max_ram_gb.filter(|cap| base.1.is_some_and(|r| r > RamGb::gib(*cap))) {
                 shape.ram_gb = Some(cap);
             }
+            let mut fraction = false;
+            // A default it does not say is not known, so may be past them:
+            // made at the ceiling on each such axis (the other's too, a
+            // number set on one alone), never left open. Never more than
+            // the provider gives.
+            if self.sizing.max_vcpu.is_some() || self.sizing.max_ram_gb.is_some() {
+                let given = |cap: u32, most: Option<u32>| most.map_or(cap, |most| cap.min(most));
+                if let Some(cap) = most_vcpu.filter(|_| base.0.is_none()) {
+                    shape.vcpu = Some(given(cap, res.max_vcpu));
+                }
+                if let Some(cap) = most_ram.filter(|_| base.1.is_none()) {
+                    shape.ram_gb = cap.whole_gib().map(|cap| given(cap, res.max_ram_gb));
+                    // A size's fraction of a GiB, as below.
+                    fraction = shape.ram_gb.is_none();
+                }
+            }
             // Numbers, then, never with a size (a plugin takes one or the
             // other): a size the member's Max job size made it is kept as
             // its numbers on the other axis.
-            let mut fraction = false;
             if (shape.vcpu.is_some() || shape.ram_gb.is_some()) && shape.size.take().is_some() {
                 shape.vcpu = shape.vcpu.or(base.0);
                 // `create` takes whole GiB: a size's fraction of one is no
@@ -4356,6 +4371,71 @@ mod tests {
         lab.resources.sizes.retain(|s| s.name != "default");
         lab.sizing.max_size = Some("small".into());
         assert_eq!(lab.check_job_request(&job(None, None)).unwrap(), JobShape { size: Some("small".into()), ..JobShape::default() });
+    }
+
+    /// A Max job size set by name holds an unsized job on a provider that
+    /// says half of its default: the half it does not say may be past it.
+    #[test]
+    fn a_max_size_by_name_holds_an_unsized_job_whose_default_is_half_said() {
+        let sizes = vec![SandboxSizeSpec::new("small", 2, 4), SandboxSizeSpec::new("big", 8, 16)];
+        let capped = |default_vcpu: Option<u32>, default_ram_gb: Option<u32>, max_vcpu: Option<u32>| {
+            let mut lab = custom(SandboxResources { sizes: sizes.clone(), default_vcpu, default_ram_gb: default_ram_gb.map(RamGb::gib), max_vcpu: Some(32), max_ram_gb: Some(64), ..Default::default() });
+            lab.sizing = SandboxJobSizing { max_size: Some("big".into()), max_vcpu, ..Default::default() };
+            lab.check_job_request(&job(None, None))
+        };
+        // The half it says is within `big`, at it, or past it: made at `big` alike.
+        for vcpu in [4, 8, 16] {
+            assert_eq!(capped(Some(vcpu), None, None), as_size("big"), "{vcpu} vCPUs");
+        }
+        for ram_gb in [8, 16, 32] {
+            assert_eq!(capped(None, Some(ram_gb), None), as_size("big"), "{ram_gb} GiB");
+        }
+        // Both said and within: left to its default. Neither said: held.
+        assert_eq!(capped(Some(8), Some(16), None), Ok(JobShape::default()));
+        assert_eq!(capped(None, None, None), as_size("big"));
+        // A Max vCPU under that size too: its numbers, the lower of each.
+        assert_eq!(capped(Some(4), None, Some(6)), Ok(JobShape { vcpu: Some(6), ram_gb: Some(16), ..JobShape::default() }));
+    }
+
+    /// A ceiling set by number alone holds an unsized job on a provider
+    /// that says no default (or half of one): never left open.
+    #[test]
+    fn a_ceiling_by_number_holds_an_unsized_job_whose_default_is_unknown() {
+        let capped = |resources: SandboxResources, max_vcpu: Option<u32>, max_ram_gb: Option<u32>| {
+            let mut lab = custom(resources);
+            (lab.sizing.max_vcpu, lab.sizing.max_ram_gb) = (max_vcpu, max_ram_gb);
+            lab.check_job_request(&job(None, None))
+        };
+        let as_numbers = |vcpu: Option<u32>, ram_gb: Option<u32>| Ok(JobShape { vcpu, ram_gb, ..JobShape::default() });
+        // Numbers alone, no sizes: made at the ceiling, on the axes it is set on.
+        let bare = SandboxResources { max_vcpu: Some(32), max_ram_gb: Some(64), ..Default::default() };
+        assert_eq!(capped(bare.clone(), Some(8), None), as_numbers(Some(8), None));
+        assert_eq!(capped(bare.clone(), None, Some(16)), as_numbers(None, Some(16)));
+        assert_eq!(capped(bare.clone(), Some(8), Some(16)), as_numbers(Some(8), Some(16)));
+        assert_eq!(capped(bare.clone(), None, None), Ok(JobShape::default()), "no ceiling set: nothing is asked");
+        // Never more than it gives, should its most have come down since.
+        assert_eq!(capped(bare.clone(), Some(64), Some(128)), as_numbers(Some(32), Some(64)));
+        // Half a default: the known axis is left under its ceiling, the other held.
+        let half = SandboxResources { default_vcpu: Some(4), ..bare.clone() };
+        assert_eq!(capped(half.clone(), Some(8), Some(16)), as_numbers(None, Some(16)));
+        assert_eq!(capped(half, Some(2), Some(16)), as_numbers(Some(2), Some(16)));
+        // With sizes, the axis with no number is held to the smallest's, as
+        // Max job size says (`8c/4G`).
+        let sizes = vec![SandboxSizeSpec::new("small", 2, 4), SandboxSizeSpec::new("big", 8, 16)];
+        let named = SandboxResources { sizes: sizes.clone(), ..bare };
+        assert_eq!(capped(named.clone(), Some(8), None), as_numbers(Some(8), Some(4)));
+        // Sized by name alone: its largest size within, or refused.
+        let only = SandboxResources { sizes: sizes.clone(), ..Default::default() };
+        assert_eq!(capped(only.clone(), Some(8), Some(16)), as_size("big"));
+        assert_eq!(capped(only.clone(), Some(7), Some(16)), as_size("small"));
+        assert!(capped(only, Some(1), None).unwrap_err().contains("max job size is 1c/4G"));
+        // A fraction of a GiB is no number `create` takes: a size instead.
+        let nano = SandboxResources { sizes: vec![SandboxSizeSpec { ram_gb: RamGb::mib(512), ..SandboxSizeSpec::new("nano", 1, 1) }], max_vcpu: Some(32), max_ram_gb: Some(64), ..Default::default() };
+        assert_eq!(capped(nano, Some(4), None), as_size("nano"));
+        // Its Max job size is what is not known, then, and a number under it.
+        let mut both = custom(named);
+        both.sizing = SandboxJobSizing { max_size: Some("big".into()), max_vcpu: Some(4), ..Default::default() };
+        assert_eq!(both.check_job_request(&job(None, None)), as_numbers(Some(4), Some(16)));
     }
 
     /// A Max GPU the provider no longer has closes GPU jobs, never opens

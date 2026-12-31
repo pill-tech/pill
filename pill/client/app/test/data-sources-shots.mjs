@@ -19,7 +19,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { freePort, HOVER_FLAGS } from "./browser.mjs";
+import { freePort, HOVER_FLAGS, evalInSession } from "./browser.mjs";
 import { labServer } from "./data-sources-lab.mjs";
 
 const argv = process.argv.slice(2);
@@ -85,7 +85,9 @@ async function browser(finger) {
   const send = (method, params = {}) => raw(method, params, sessionId);
   await send("Page.enable");
   await send("Runtime.enable");
-  const run = async (expr) => (await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true })).result?.value;
+  // A promise is held by the page till it settles (evalInSession); the page's own exception reads as no value, as it
+  // always has here.
+  const run = (expr) => evalInSession(send, sessionId, expr).catch((e) => (e?.exceptionDetails ? undefined : Promise.reject(e)));
   return { send, run, said, close: () => proc.kill() };
 }
 

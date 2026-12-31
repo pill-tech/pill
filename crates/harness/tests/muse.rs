@@ -804,6 +804,31 @@ async fn a_steer_with_another_model_is_sent_once_muse_switched() {
     assert_eq!(sent(&frames, "session/setModel")[0]["params"]["model"]["modelId"], "glm-5.3-flash");
 }
 
+/// A session Muse says went to its own `default` is on no model known to be
+/// the run's: the next prompt, on the same model, is sent once Muse is back
+/// on it.
+#[tokio::test]
+async fn a_session_that_went_to_muses_default_is_put_back_before_the_next_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = request(dir.path(), "steer-model-default", "one");
+    first.model = Some("glm-5.3-flash".into());
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(first, run).await.unwrap();
+    assert_eq!(text(&turn(&mut stream).await), "One.");
+    controls.steer.send(SteerMessage::text("two")).await.unwrap();
+    let second = turn(&mut stream).await;
+    assert_eq!((done(&second).0, text(&second)), (DoneStatus::Completed, "Two.".to_owned()), "{second:?}");
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    let methods: Vec<&str> = frames
+        .iter()
+        .filter_map(|f| f["method"].as_str())
+        .filter(|m| ["session/setModel", "turn/start"].contains(m))
+        .collect();
+    assert_eq!(methods, ["turn/start", "session/setModel", "turn/start"]);
+    assert_eq!(sent(&frames, "session/setModel")[0]["params"]["model"]["modelId"], "glm-5.3-flash");
+}
+
 /// When Muse does not switch, the prompt is not sent on the model before: its
 /// turn ends with the error, the session kept. The host says a changed model
 /// once, so the next prompt, which says none, asks for it again.
@@ -1930,6 +1955,35 @@ async fn a_stored_session_is_reopened_in_the_home_folder_only_when_stored_for_it
     assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
     ends(stream, controls).await;
     assert!(sent(&log(dir.path(), "inbound.ndjson"), "session/resume").is_empty());
+}
+
+/// Muse runs the commands in a trusted folder's `.muse/hooks.json`: in an
+/// Isolated VM the folder is never trusted, opened or reopened, whatever the
+/// run's access. The member's own machine is as ever.
+#[tokio::test]
+async fn a_folder_is_trusted_on_the_machine_and_never_in_a_vm() {
+    for (vm, full_access, resume, args) in [
+        (false, false, false, &["serve", "--trust-workspace"][..]),
+        (true, false, false, &["serve"]),
+        (true, true, false, &["serve", "--disable-sandbox"]),
+        (true, false, true, &["serve"]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), if resume { "resume" } else { "simple" }, "hi");
+        request.auto_approve = full_access;
+        request.resume = resume.then(|| "old-session".into());
+        if vm {
+            request.env.insert(zeron_harness::ISOLATED_VM_ENV.into(), "vm-1".into());
+        }
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+        ends(stream, controls).await;
+        assert_eq!(log(dir.path(), "launch.ndjson")[0]["args"], serde_json::json!(args), "vm {vm}, full access {full_access}, resume {resume}");
+        let frames = log(dir.path(), "inbound.ndjson");
+        let opened = sent(&frames, if resume { "session/resume" } else { "session/start" })[0];
+        assert_eq!(opened["params"]["config"]["admitSessionMcpServers"], true);
+    }
 }
 
 /// In an Isolated VM the host adds the servers on the way and tells the

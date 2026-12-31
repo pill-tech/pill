@@ -2417,6 +2417,14 @@
         "A2.CH02.worker-loop"
       ]
     },
+    "item_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.rewrite-spec"
+      ]
+    },
     "item_wait": {
       "kind": "command",
       "core": null,
@@ -2664,6 +2672,12 @@
       "scenarios": [
         "A1.node.node-skills"
       ]
+    },
+    "node_diagnostics": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads a machine's last look at its disk, logs and stores; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
     },
     "node_disable_on_hub": {
       "kind": "command",
@@ -3984,6 +3998,12 @@
         "A1.sidebar.view-kept-rows"
       ]
     },
+    "sidebar_page_customize": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes a View's settings; hidden until its panel is whole, and no scenario has a View that declares any: a probe for the bench's next version."
+    },
     "sidebar_page_dataset_get": {
       "kind": "read",
       "core": null,
@@ -4036,6 +4056,12 @@
         "A2.CH11.sidebar-view",
         "A2.CH16.remaining-hive"
       ]
+    },
+    "sidebar_page_patch": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Edits part of a View's page; WayBench v1.0.1's frozen scenarios, the ones this map is held to, publish Views whole: a probe for the bench's next version."
     },
     "sidebar_page_read": {
       "kind": "read",

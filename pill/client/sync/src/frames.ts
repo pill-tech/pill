@@ -175,7 +175,12 @@ export const PAGE_APPROVAL_POLICY = "sidebar_page_approval_policy";
  * a device's: a screen sends neither to one (`Pill.hasFeature`).
  */
 export const NOTIFICATION_CHANNELS_FEATURE = "notification_channels_v1";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY, NOTIFICATION_CHANNELS_FEATURE];
+/**
+ * The feature a hub says when its agents read a View by its sections (`sidebar_page_read` with `outline` or `section`)
+ * and change it by them (`sidebar_page_patch`). Words written for an agent name neither on a hub that did not say so.
+ */
+export const VIEW_SECTIONS = "view_sections";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY, NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -1144,7 +1149,7 @@ export interface LiveScreenHeldFrame {
 }
 export type LiveScreenHeld = Omit<LiveScreenHeldFrame, "t" | "ended">;
 /** What a metered integration session is (`pill_proto::integration_sessions::IntegrationSessionKind`); open, for a newer one's. */
-export type IntegrationSessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock";
+export type IntegrationSessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock" | "sandbox_desktop" | "sandbox_android";
 export type IntegrationSessionState = "active" | "stopping" | "stopped" | "reaped" | "teardown_failed";
 export type IntegrationSessionStopReason =
   | "manual" | "idle_ttl" | "hard_ttl" | "thread_settled" | "thread_archived" | "thread_crashed" | "provider_closed" | "hub_recovery";
@@ -1154,6 +1159,10 @@ export interface IntegrationSessionRow {
   project_id?: string | null; node_id?: string | null; provider_session_id: string; label: string; live_url?: string | null;
   state: IntegrationSessionState; stop_reason?: IntegrationSessionStopReason | null; error?: string | null; started_at: Millis;
   last_activity_at: Millis; idle_ttl_ms: number; expires_at?: Millis | null; stopped_at?: Millis | null; frame_count: number;
+  /** A cloud sandbox's screen alone: what it runs, how it is watched, its size, and who drives it. */
+  sandbox_os?: "linux" | "macos" | "windows" | "android" | null; live_stream_mode?: "vnc" | "iframe" | "frames" | null;
+  width?: number | null; height?: number | null; controller?: "agent" | "human" | null; agent_paused?: boolean | null;
+  sandbox_provider?: string | null; sandbox_made?: boolean | null;
   created_rev: Rev; rev: Rev;
 }
 /**
@@ -1191,7 +1200,7 @@ export interface NotifyFrame {
   t: "notify"; v: number; id: string; kind: string; title?: string; body?: string; project_id?: string; project_name?: string;
   deep_link?: string; collapse_id?: string; badge?: number; sound?: string; quick_approve?: QuickApprove; quick_reply?: QuickReplyField;
 }
-/** Notifications with this collapse id leave the screen; `badge` is what still waits. */
+/** Notifications with this collapse id leave the screen; an empty one names none, and only the badge is set. `badge` is what still waits. */
 export interface NotifyDismissFrame { t: "notify_dismiss"; collapse_id: string; badge: number }
 export const HEALTH_KEY = "workspace";
 export interface Unknown { t: "unknown" }

@@ -42,7 +42,9 @@ cleanup() {
   for d in ${SCRATCH[@]+"${SCRATCH[@]}"}; do rm -rf "$d"; done
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM HUP
+# The ) on a line of its own is for bash 5.2: see interrupts in pill/scripts/install.sh.
+trap 'exit 130
+)' INT TERM HUP
 fail() { echo "STEP_FAILED $1"; tail -40 "$2"; echo "PERF_EXIT 3"; exit 3; }
 step() { echo "== $* ($(date -u +%T))"; }
 # A binary of its own at $1: there, runnable, and not a link this script (or an earlier run) made.

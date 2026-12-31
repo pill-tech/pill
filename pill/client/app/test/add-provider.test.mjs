@@ -22,7 +22,7 @@ test("each harness is offered the providers it can run on, whatever a preset's o
   assert.deepEqual(offered("opencode"), all);
   assert.deepEqual(offered("claude-code"), ["anthropic", "openrouter", "opencode", "custom"]);
   assert.deepEqual(offered("codex"), ["openai", "openrouter", "opencode", "custom"]);
-  assert.deepEqual(offered("muse"), ["openrouter", "opencode", "meta", "custom"]);
+  assert.deepEqual(offered("muse"), ["openai", "openrouter", "opencode", "meta", "custom"]);
   assert.deepEqual(P.presetsFor(older).map((p) => p.preset), all, "added for none in particular");
 });
 
@@ -31,6 +31,7 @@ test("a format is offered only where the harness speaks it: Pi is never offered 
   assert.deepEqual(P.wiresOf(preset("custom"), "claude-code"), ["anthropic"]);
   assert.deepEqual(P.wiresOf(preset("custom"), "antigravity"), ["openai_compatible", "gemini"]);
   assert.deepEqual(P.wiresOf(preset("openrouter"), "codex"), ["openai_compatible"]);
+  assert.deepEqual(P.wiresOf(preset("custom"), "muse"), ["openai_compatible"], "nor Muse Code Anthropic's");
   assert.deepEqual(P.wiresOf(preset("custom")), ["openai_compatible", "anthropic", "gemini"]);
   assert.deepEqual(["openai_compatible", "anthropic", "gemini"].map(P.wirePath), ["/v1/responses", "/v1/messages", "/v1beta/models"]);
 });
@@ -45,7 +46,8 @@ test("OpenCode is offered every provider, format and first model Pi is, and is a
 
 test("a preset starts with its own few models, less another maker's", () => {
   assert.deepEqual(P.startsWith(preset("openrouter"), "openai_compatible", "pi"), ["openai/gpt-6-sol"]);
-  assert.deepEqual(P.startsWith(preset("openrouter"), "openai_compatible", "muse"), []);
+  assert.deepEqual(P.startsWith(preset("openrouter"), "openai_compatible", "muse"), ["openai/gpt-6-sol"], "Muse Code runs any maker's there");
+  assert.deepEqual(P.startsWith(preset("openrouter"), "openai_compatible", "antigravity"), []);
   assert.deepEqual(P.startsWith(preset("custom"), "anthropic", "pi"), []);
 });
 
@@ -154,6 +156,33 @@ test("an AI lab's harness is listed only what its own list has: one it refuses f
   assert.deepEqual(entries("pi", models).length, 3);
   assert.deepEqual(named("codex", p, models), [], "nor is a model named for it");
   assert.equal(named("codex", p).length, 1);
+});
+
+test("Muse Code on an API provider is listed, finds and names any maker's model, its own list aside", () => {
+  const p = provider("Lab", ["gpt-6-sol", "claude-opus-5-6", "muse-spark-1.3", "for-pi"]);
+  const models = [{ name: "muse-spark-1.3", names: { harnesses: [] }, from_harness: "muse" }, { name: "for-pi", names: { harnesses: [{ harness: "pi", name: "for-pi" }] } }];
+  const entries = (auths) => S.harnessEntries({ harness: "muse", auths, models, accounts: [p], pillRouter: null, routing: null }).map((e) => e.model);
+  assert.deepEqual(entries(on(p)), ["claude-opus-5-6", "gpt-6-sol", "muse-spark-1.3"], "one named for another harness aside");
+  const [n] = named("muse", p, models);
+  assert.equal(n.source, "api:Lab");
+  assert.deepEqual(S.knownEntries([{ id: "gpt-6-luna" }, { id: "claude-sonnet-5-6" }, { id: "gpt-6-sol" }], n, "muse").map((e) => e.model), ["gpt-6-luna", "claude-sonnet-5-6"]);
+  assert.equal(S.typedEntry("anthropic/claude-haiku-5.5", n, "Muse Code")?.model, "anthropic/claude-haiku-5.5");
+  // Its own account lists Meta's alone, and names none by hand.
+  const own = { ...p, name: "Muse", kind: "sign_in", provider: "muse", api: undefined };
+  const account = [{ mode: "account", account: own, explicit: true }];
+  assert.deepEqual(entries(account), ["muse-spark-1.3"]);
+  assert.deepEqual(S.namedOn({ harness: "muse", auths: account, models, accounts: [own] }), []);
+});
+
+test("Muse Code on pill-router picks among what it is named for, its API-only models off until ticked", () => {
+  const wires = ["openai_responses"];
+  const pillRouter = { enabled: true, models: Object.fromEntries([["gpt-sub", ["muse"], ["subscription"]], ["gpt-api", ["muse"], ["api"]], ["glm", ["opencode"], ["subscription"]]].map(([id, harnesses, tier_kinds]) => [id, { id, wires, harnesses, tier_kinds, enabled: true }])) };
+  const rows = (harness, routing = null) => S.harnessEntries({ harness, auths: [{ mode: "pill_router", explicit: true }], models: [], accounts: [], pillRouter, routing });
+  assert.deepEqual(rows("muse").map((e) => [e.model, e.on, e.origins]), [["gpt-sub", true, ["Subscription"]], ["gpt-api", false, ["API"]]]);
+  assert.deepEqual(rows("muse", { harness_models: { muse: { pill_router: { "gpt-api": true } } } }).map((e) => e.on), [true, true]);
+  assert.deepEqual(rows("opencode").map((e) => [e.model, e.on]), [["glm", true]]);
+  const draft = S.withTicks(rows("muse"), new Map(), rows("muse").map((e) => [e.key, true]));
+  assert.deepEqual(S.applyCommands(rows("muse"), draft, "muse"), [{ name: "harness.set_models", args: { harness: "muse", source: "pill_router", models: { "gpt-api": true } } }]);
 });
 
 test("a model named by its ID is a row of its own, unless the provider has it or the harness may not run it", () => {

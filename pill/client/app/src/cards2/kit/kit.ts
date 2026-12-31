@@ -48,12 +48,55 @@ const span = (e: Element) => {
 };
 /** What `make` says of a thing, asked of each once. */
 const once = <T>(make: (e: Element) => T) => {
-  const had = new Map<Element, T>();
+  const had = new WeakMap<Element, T>();
   return (e: Element): T => {
     if (!had.has(e)) had.set(e, make(e));
     return had.get(e)!;
   };
 };
+/** Whether a box may be told not to scroll sideways, and then does not: `e` is told so, and left so. */
+const loose = (e: HTMLElement): boolean => {
+  e.style.setProperty("overflow-x", "visible", "important");
+  return getComputedStyle(e).overflowX === "visible";
+};
+/**
+ * Whether a box that scrolls was made to sideways alone. How full it is does not tell, and a browser says `auto` of both
+ * its ways whichever its page wrote; but its width's may be `visible` only where nothing is said of its height's. To ask
+ * makes a box for a moment one that does not scroll, which ends a smooth scroll in it, so an empty copy is asked, in
+ * copies of all it stands in, none of them drawn. One of the page's own elements is a plain one there, as a copy would
+ * start its work again; and none has its `on…`, as a `<body>` gives those to its window, over what is there since. Only
+ * where the page's sheet does not say of the copy what it says of the box (it goes by what stands beside it) is the box
+ * itself asked, and its `style` put back to the letter. Once for good, each.
+ */
+const sideways = once((a) => {
+  const { overflow, overflowY } = getComputedStyle(a);
+  if (overflowY === "hidden") return true;
+  const copy = (e: Element) => {
+    const to = document.createElementNS(e.namespaceURI, e.localName.includes("-") ? "div" : e.localName) as HTMLElement;
+    for (const at of [...e.attributes]) if (!at.name.startsWith("on")) to.setAttributeNode(at.cloneNode() as Attr);
+    return to;
+  };
+  const one = copy(a);
+  let top = one;
+  for (let e = a.parentElement!; e !== root; e = e.parentElement!) {
+    const up = copy(e);
+    up.append(top);
+    top = up;
+  }
+  top.hidden = true;
+  root.append(top);
+  const same = getComputedStyle(one).overflow === overflow;
+  let alone = same && loose(one);
+  top.remove();
+  if (!same) {
+    const was = a.getAttribute("style");
+    alone = loose(a as HTMLElement);
+    // Written first, even if there was none: Chromium and WebKit leave an empty one of what script alone has set.
+    a.setAttribute("style", was ?? "");
+    if (was === null) a.removeAttribute("style");
+  }
+  return alone;
+});
 /**
  * Sizes each figure to what holds it (`--fit`) where that is less than its page's width: another beside it, a column of
  * its own. Each is first as large as it would be alone; those on a line that runs past what holds it, or over one
@@ -61,7 +104,8 @@ const once = <T>(make: (e: Element) => T) => {
  *
  * Before that those are tried at their least, once: what runs over even then (a number in a ring, one drawn up over a
  * gauge, a banner out to the page's edges) is as its page means it, no size of theirs mends it, and it is let be. The
- * page keeps its height meanwhile, and a box in it its place: one scrolled to its foot would be drawn back, and stay so.
+ * page keeps its height meanwhile, and every box round a figure its place: one scrolled to its foot would be drawn back,
+ * and stay so. One that did not move is not told to, as that would end a scroll under way in it.
  */
 const fit = () => {
   const all = [...document.querySelectorAll<PillFigure>("pill-figure")];
@@ -73,17 +117,14 @@ const fit = () => {
   const letBe = new Set<string>();
   size(all, "");
   const { body } = document;
-  const place = (e: Element) => ({ left: e.scrollLeft, top: e.scrollTop, behavior: "instant" as const });
-  const places = new Map([[body as Element, place(body)]]);
+  const places = new Map<Element, [number, number]>();
+  for (const f of all) for (let e = f.parentElement; e && !places.has(e); e = e.parentElement) places.set(e, [e.scrollLeft, e.scrollTop]);
   // What is asked of the room it has, from a thing outward: to the box it scrolls in; and nothing in one that scrolls
-  // sideways, as what is in that may be as wide as it likes. One that says how tall it is at most, or is fuller, scrolls down.
+  // sideways, as what is in that may be as wide as it likes.
   const holders = once((a): Element[] | null => {
     if (a === root) return [];
     const own = getComputedStyle(a);
-    if (a !== body && /auto|scroll/.test(own.overflowX)) {
-      places.set(a, place(a));
-      return a.scrollHeight > a.clientHeight || own.maxHeight !== "none" ? [] : null;
-    }
+    if (a !== body && /auto|scroll/.test(own.overflowX)) return sideways(a) ? null : [];
     const out = holders(a.parentElement!);
     return out && !/^(inline|contents)$/.test(own.display) ? [a, ...out] : out;
   });
@@ -96,9 +137,11 @@ const fit = () => {
     const room = once((a) => {
       const own = getComputedStyle(a);
       const box = a.getBoundingClientRect();
+      // Its sides go with what is in it, where that is scrolled sideways: one that cuts off its sides may be, by its page.
+      const gone = a.scrollLeft;
       return {
-        l: box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft),
-        r: box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight),
+        l: box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - gone,
+        r: box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight) - gone,
         held: [...a.children].filter((e) => e.localName !== "pill-chart" && !/absolute|fixed/.test(getComputedStyle(e).position)).map(drawn).sort((x, y) => x.l - y.l),
       };
     });
@@ -110,7 +153,7 @@ const fit = () => {
       // Wider than its own box, which is its column's where it stands in a grid.
       const past = at.r - at.own;
       if (past > 0.5) by(f, 1 - (past + 0.5) / (at.r - at.l));
-      holders(f.parentElement!)?.forEach((a, up) => {
+      holders(f.parentElement!)?.forEach((a, up, within) => {
         const { l, r, held } = room(a);
         const line = held.filter(beside);
         // Past its near side and its far side; and over the one before.
@@ -120,8 +163,11 @@ const fit = () => {
         [sides, laps].forEach((far, i) => {
           const which = `${n} ${up} ${i}`;
           if (!turn) first.set(which, far);
-          // At their least: past a side by most of what it was, or still over one another at all.
-          if (turn === 1 && far > Math.max(0.5, i ? 0 : (first.get(which) ?? 0) / 2)) letBe.add(which);
+          // At their least: still over one another at all; or past a side by most of what it was. Or past one at all in a
+          // box that scrolls, as it would still have to be scrolled, only smaller: but not where another thing stands
+          // beside it on the way out to that box (a column's), as what runs past is then drawn over that one.
+          const strip = () => !within.includes(body) && within.slice(up).every((b) => room(b.parentElement!).held.filter(beside).length < 2);
+          if (turn === 1 && far > Math.max(0.5, i || strip() ? 0 : (first.get(which) ?? 0) / 2)) letBe.add(which);
           if (!letBe.has(which)) over += far;
         });
         if (over > 0.5) {
@@ -134,7 +180,7 @@ const fit = () => {
     if (turn === 1) {
       size(all, "");
       root.style.minHeight = tall;
-      places.forEach((at, e) => e.scrollTo(at));
+      places.forEach(([left, top], e) => (e.scrollLeft !== left || e.scrollTop !== top) && e.scrollTo({ left, top, behavior: "instant" }));
     } else if (!less.size) return;
     else if (!turn) {
       root.style.minHeight = `${root.scrollHeight}px`;

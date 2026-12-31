@@ -57,17 +57,20 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   // The composer's own 8px top (PillPal's feet stand on it) is not this sheet's to change.
   assert.doesNotMatch(css, /\.cmp\b/);
   // Where a pointer hovers, an earlier turn's row is laid over the gap (no room at rest); the last turn's stays in flow.
-  assert.match(css, /@media \(any-hover:hover\)\{\s*\.th \.msgs>:is\(\.ag,article\.me\[data-bub\]\):not\(:nth-last-child\(1 of :not\(\.sr\)\)\)\{position:relative\}/);
-  assert.match(css, /\.msgs>\.ag:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.ag-tl\{position:absolute;top:100%;left:var\(--ag-tl-x,0px\);width:max-content;height:22px;gap:0;padding:0 3px;margin:-2px 0 0 -7px;pointer-events:none;z-index:2\}/);
+  assert.match(css, /@media \(any-hover:hover\)\{\s*\.th \.msgs>:is\(\.ag,article\.me\[data-bub\]\):not\(\[data-last\]\[data-last\]\)\{position:relative\}/);
+  assert.match(css, /\.msgs>\.ag:not\(\[data-last\]\[data-last\]\)>\.ag-tl\{position:absolute;top:100%;left:var\(--ag-tl-x,0px\);width:max-content;height:22px;gap:0;padding:0 3px;margin:-2px 0 0 -7px;pointer-events:none;z-index:2\}/);
+  // The last is asked of its attribute, there too (thread/paneMarks.ts): asked of the page, every turn is styled again as
+  // one is drawn or let go of.
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ""), /:nth-last-child\(1 of/);
   // There, compact on every pointer: 22px buttons on a strip that is all that can be pressed.
-  assert.match(css, /\.msgs>\.ag:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.ag-tl>\.ib,[^{]*\{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center\}/);
+  assert.match(css, /\.msgs>\.ag:not\(\[data-last\]\[data-last\]\)>\.ag-tl>\.ib,[^{]*\{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center\}/);
   // A reply ending in work: the row's pull-up stops on the fold's edge.
   assert.match(css, /\.msgs \.ag>\.btw\+\.ag-tl,\.phn \.msgs \.ag>\.btw\+\.ag-tl\{margin-top:-8px\}/);
   // Laid over the gap after work, the row starts on the fold's edge because the turn ends 2px past it, as it does past its
   // words: never a row pushed down into the next turn. Where turns are closer than the row is tall, the header whose mark
   // would be under it starts lower.
   // The work just before the row: the turn says it has one, never a `:has()` asked of the work (css-has-perf.test.mjs).
-  assert.match(css, /^  \.msgs>\.ag\[data-tl\]:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.btw:nth-last-child\(2\)\{margin-bottom:2px\}$/m);
+  assert.match(css, /^  \.msgs>\.ag\[data-tl\]:not\(\[data-last\]\[data-last\]\)>\.btw:nth-last-child\(2\)\{margin-bottom:2px\}$/m);
   const turn = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
   assert.match(turn, /<article class="ag" data-k=\{props\.turn\.key\} data-tl=\{hasRow\(\) \? "" : undefined\}/);
   assert.match(turn, /<Show when=\{hasRow\(\)\}>\s*<ReplyActions [^>]*\/>\s*<\/Show>\s*<\/article>/, "said by what draws the row, the turn's last child");

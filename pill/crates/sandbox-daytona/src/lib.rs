@@ -43,7 +43,7 @@ use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::{check_base, query};
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeMacos, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{clean_name, epoch_s, idempotency_key, now_s, positive};
-use pill_sandbox_sdk::{call_timeout, codes, exit_code, port, sandbox_id, segment, shell_line, within_call, Api, ApiError, Auth, Deadline, Done, Fail, Method, Provider};
+use pill_sandbox_sdk::{call_timeout, codes, exit_code, failed_create, port, sandbox_id, segment, shell_line, within_call, Api, ApiError, Auth, Deadline, Done, Fail, Method, Provider};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -829,7 +829,8 @@ fn recover(api: &Api, env: &Env, body: &Value, tag: &str, deadline: &Deadline, l
 
 /// `create`: a sandbox for `thread`, waited for until it has started, its
 /// work folder made. Still starting when the time is up: `starting`. A
-/// sandbox that failed is deleted with a budget of its own.
+/// sandbox that failed is deleted, and one that could not be deleted is
+/// `starting` too, for pill to destroy.
 pub fn create(api: &Api, env: &Env, cred: &Credential, image: &str, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
     let deadline = env.deadline(env.create_wait, "create");
     let tag: String = idempotency_key("").chars().take(24).collect();
@@ -860,16 +861,18 @@ pub fn create(api: &Api, env: &Env, cred: &Credential, image: &str, thread: &str
     let id = made.get("id").and_then(Value::as_str).ok_or_else(|| Fail::bad_answer("Daytona made a sandbox and gave no id"))?.to_owned();
     sandbox_id(&id).map_err(|_| Fail::bad_answer("Daytona gave a sandbox id pill cannot pass on"))?;
     // Never left running up a bill because the create's time was spent.
-    let cleanup = |fail: Fail| {
-        let _ = destroy_within(api, env, &id, REQUEST);
-        fail
+    // Not deleted, it is `starting`, so pill knows of it and destroys it.
+    let failed = |fail: Fail| {
+        let deleted = destroy_within(api, env, &id, deadline.cleanup());
+        let held = env.secrets();
+        failed_create(said(json!({ "id": id, "state": "starting" })), fail, deleted, &held.iter().map(String::as_str).collect::<Vec<_>>())
     };
     let mut sandbox = made;
     while state_of(&sandbox) != "started" {
         let state = state_of(&sandbox).to_owned();
         if FAILED.contains(&state.as_str()) || GONE.contains(&state.as_str()) || STOPPED.contains(&state.as_str()) {
             let why = reason(&sandbox);
-            return Err(cleanup(Fail::new(1, codes::CREATE_FAILED, format!("Daytona's sandbox {id} did not start (it is {state}){why}"))));
+            return failed(Fail::new(1, codes::CREATE_FAILED, format!("Daytona's sandbox {id} did not start (it is {state}){why}")));
         }
         if deadline.left() < env.poll + Duration::from_millis(500) {
             return Ok(said(json!({ "id": id, "state": "starting" })));
@@ -884,7 +887,7 @@ pub fn create(api: &Api, env: &Env, cred: &Credential, image: &str, thread: &str
             Ok(now) => sandbox = now,
             // A moment's trouble, a sandbox not listed yet, or asked too often: look again.
             Err(err) if passing(&err) || gone(&err) || err.status() == Some(429) => {}
-            Err(err) => return Err(cleanup(fail(err))),
+            Err(err) => return failed(fail(err)),
         }
     }
     // `exec` runs in the work folder, and `sync` copies it back. Making it
@@ -895,13 +898,13 @@ pub fn create(api: &Api, env: &Env, cred: &Credential, image: &str, thread: &str
     }
     let asking = Asking { retry_for: Duration::from_secs(10), poll: env.poll, most: deadline.left() };
     let made_dir = toolbox(api, env, cred, &id, &deadline).and_then(|tb| command(&tb, &id, &format!("mkdir -p {WORK_DIR}"), 15, asking));
-    let failed = match made_dir {
+    let broke = match made_dir {
         Ok(Ran { code: 0, .. }) => None,
         Ok(ran) => Some(format!("it exited {}", ran.code)),
         Err(fail) => Some(fail.message),
     };
-    if let Some(why) = failed {
-        return Err(cleanup(Fail::new(1, codes::CREATE_FAILED, format!("Daytona's sandbox {id} could not make its work folder: {why}"))));
+    if let Some(why) = broke {
+        return failed(Fail::new(1, codes::CREATE_FAILED, format!("Daytona's sandbox {id} could not make its work folder: {why}")));
     }
     Ok(said(json!({ "id": id, "state": "running" })))
 }
@@ -947,8 +950,8 @@ pub fn destroy(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
     destroy_by(api, env, id, &env.deadline(env.overall, "destroy"))
 }
 
-/// `destroy` with a budget of its own, from now: a failed `create`'s
-/// cleanup, which must reach Daytona whatever time the create used.
+/// `destroy` within `within`, not `destroy`'s own time: a failed `create`'s
+/// cleanup, in what is left of the create's ([`Deadline::cleanup`]).
 pub fn destroy_within(api: &Api, env: &Env, id: &str, within: Duration) -> Result<Value, Fail> {
     destroy_by(api, env, id, &Deadline::within(within, "destroy"))
 }

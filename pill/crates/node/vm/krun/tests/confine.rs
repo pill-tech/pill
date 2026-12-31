@@ -177,6 +177,101 @@ fn a_confined_helper_reaches_its_image_instance_and_shares_and_nothing_else() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// In the VM's own folder the helper makes, writes and removes plain files and
+/// makes sockets, and nothing pill-node could be led by: no link, folder or pipe,
+/// and no folder there moved or taken away. In a share, `tmp` in that folder among
+/// them, it does all the guest asks of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_helper_puts_nothing_in_its_instance_that_leads_elsewhere() {
+    let root = scratch();
+    let (image, instance, rw, ro, outside) = folders(&root);
+    let tmp = instance.join("tmp");
+    for dir in [&instance.join("state"), &instance.join("egress"), &tmp] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for file in [instance.join("egress/kept"), instance.join("old.log"), instance.join("log")] {
+        write(&file, "kept");
+    }
+    let change = |how: &str, at: PathBuf| json!([how, s(at)]);
+    let across = |how: &str, at: PathBuf, to: PathBuf| json!([how, s(at), s(to)]);
+    let mut denied_there = Vec::new();
+    for dir in [&instance, &instance.join("egress")] {
+        denied_there.extend(["symlink", "mkdir", "fifo"].map(|how| change(how, dir.join(how))));
+    }
+    denied_there.extend(["state", "egress", "tmp"].map(|name| change("move", instance.join(name))));
+    denied_there.push(change("rmdir", instance.join("state")));
+    denied_there.push(across("move", instance.join("egress/kept"), instance.join("moved")));
+    denied_there.push(across("link", instance.join("egress/kept"), instance.join("linked")));
+    denied_there.push(across("move", instance.join("log"), outside.join("log")));
+    let mut done = vec![change("socket", instance.join("exec.sock")), change("remove", instance.join("exec.sock")), change("remove", instance.join("old.log")), change("move", instance.join("log"))];
+    for share in [&rw, &tmp] {
+        done.extend(["symlink", "mkdir", "fifo", "socket"].map(|how| change(how, share.join(how))));
+        done.push(change("mkdir", share.join("other")));
+        done.push(across("move", share.join("fifo"), share.join("mkdir/fifo")));
+        done.push(change("move", share.join("mkdir")));
+        done.push(change("rmdir", share.join("other")));
+    }
+    let said = helper(&json!({ "params": {
+        "kernel": s(image.join("vmlinux")),
+        "rootfs": s(image.join("rootfs.img")),
+        "overlay": s(instance.join("overlay.img")),
+        "exec_socket": s(instance.join("exec.sock")),
+        "console_log": s(instance.join("console.log")),
+        "shares": [{ "tag": "s0", "path": s(&rw), "read_only": false }, { "tag": "s1", "path": s(&ro), "read_only": true }, { "tag": "s2", "path": s(&tmp), "read_only": false }],
+    }, "shape": denied_there.iter().chain(&done).collect::<Vec<_>>() }));
+    if said["confined"] != true {
+        let why = said["why"].as_str().unwrap_or_default();
+        assert!(why.contains("Landlock is not enabled"), "the helper was not confined: {why}");
+        eprintln!("skipped: {why}");
+        return;
+    }
+    // SAFETY: the version query takes no attribute.
+    let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u8>(), 0usize, 1u32) };
+    let answers = said["shape"].as_array().unwrap();
+    assert_eq!(answers.len(), denied_there.len() + done.len());
+    for (asked, answer) in denied_there.iter().zip(answers) {
+        // Landlock's own refusals: EACCES, or EXDEV of one folder to another.
+        assert!(answer.as_str().is_some_and(|said| said.ends_with("(os error 13)") || said.ends_with("(os error 18)")), "{asked} was not refused: {answer}");
+    }
+    for (asked, answer) in done.iter().zip(&answers[denied_there.len()..]) {
+        // Before ABI 2 nothing is moved from one folder to another, wherever.
+        if abi < 2 && asked.as_array().is_some_and(|parts| parts.len() == 3) {
+            continue;
+        }
+        assert_eq!(answer, "ok", "{asked}");
+    }
+    for name in ["state", "egress", "tmp"] {
+        assert!(std::fs::symlink_metadata(instance.join(name)).unwrap().is_dir(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// It makes threads, and no process that would be left when it is ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_helper_makes_threads_and_no_other_process() {
+    let root = scratch();
+    let (image, instance, rw, ro, _) = folders(&root);
+    let said = helper(&json!({ "params": params(&image, &instance, &rw, &ro), "processes": true }));
+    if said["confined"] != true {
+        let why = said["why"].as_str().unwrap_or_default();
+        assert!(why.contains("Landlock is not enabled"), "the helper was not confined: {why}");
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let processes = said["processes"].as_object().unwrap();
+    assert_eq!(processes.len(), if cfg!(target_arch = "x86_64") { 4 } else { 3 });
+    for (how, answer) in processes {
+        if how == "thread" {
+            assert_eq!(answer, "ok");
+        } else {
+            assert!(answer.as_str().is_some_and(|said| said.ends_with("(os error 1)")), "{how}: {answer}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Whether this machine runs a WHP partition at all (unconfined).
 #[cfg(windows)]
 fn whp_here() -> bool {

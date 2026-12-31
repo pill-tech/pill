@@ -902,3 +902,18 @@ async fn the_run_frame_carries_the_send_bounds() {
 
 /// A real 1x1 grey PNG: inlined images must decode (B96 follow-up 9).
 const TINY_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0aIDAT\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00IEND\xae\x42\x60\x82";
+
+/// In an Isolated VM Cursor is started by the program its host names, and with
+/// none it does not run: nothing of its is run, or installed, here instead.
+#[tokio::test]
+async fn in_an_isolated_vm_it_is_started_by_its_hosts_program_or_not_at_all() {
+    let (first, _steer, _token) = controls();
+    let mut req = request("scenario:happy");
+    req.env.insert("PILL_VM".into(), "vm-1".into());
+    let refused = CursorHarness::new().run(req.clone(), first).await.err().expect("it did not start").to_string();
+    assert!(refused.contains("never runs on the machine itself"), "{refused}");
+    req.env.insert("CURSOR_SDK_SHIM_EXECUTABLE".into(), fixture_path().to_string_lossy().into_owned());
+    let (second, _steer, _token) = controls();
+    let events = run_to_first_done(&CursorHarness::new(), req, second).await;
+    assert!(matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })), "{events:?}");
+}

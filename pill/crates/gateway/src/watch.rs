@@ -420,8 +420,9 @@ impl Watch {
             .collect();
         for id in over {
             if let Some(held) = inner.socks.remove(&id) {
-                shut(&held);
+                // Counted first: whoever sees it closed finds it counted.
                 self.closed_at_deadline.fetch_add(1, Ordering::Relaxed);
+                shut(&held);
             }
         }
 

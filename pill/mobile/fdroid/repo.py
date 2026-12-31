@@ -24,6 +24,10 @@ import zipfile
 from pathlib import Path
 
 PACKAGE = "dev.pill.app"
+# The language F-Droid falls back on: it has the pictures and the changelogs that the others lack.
+DEFAULT_LOCALE = "en-US"
+# Each language's texts, by the name the index has them under.
+TEXTS = {"name": "title.txt", "summary": "short_description.txt", "description": "full_description.txt"}
 REVALIDATE = "no-cache"
 SHORT = "public, max-age=300"
 FOREVER = "public, max-age=31536000, immutable"
@@ -77,6 +81,50 @@ def app_fields(recipe):
     if not fields:
         raise Refused(f"no fields from Categories: to RepoType: in {recipe}")
     return fields[0]
+
+
+def store_text(path):
+    """fdroidserver swaps bytes that are not UTF-8 for others, and says nothing."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        raise Refused(f"no {path.name} in {path.parent}") from None
+    except UnicodeDecodeError:
+        raise Refused(f"not UTF-8: {path}") from None
+    if not text:
+        raise Refused(f"nothing in {path}")
+    return text
+
+
+def locales(fastlane):
+    """Every language's folder. `fdroid update` takes any name that starts with two small letters, and would publish zh_CN
+    as that. So one not named as `fdroid lint` knows a language is refused here."""
+    found = sorted(p for p in fastlane.iterdir() if p.is_dir() and not p.name.startswith("."))
+    if DEFAULT_LOCALE not in [p.name for p in found]:
+        raise Refused(f"--fastlane-dir must be the folder that holds {DEFAULT_LOCALE} and the other languages: {fastlane}")
+    for path in found:
+        if not re.fullmatch(r"[a-z]{2,3}(-([A-Z][A-Za-z]+|[0-9]+|[a-z]+))*", path.name):
+            raise Refused(f"not named as a language is, as en-US: {path}")
+    return found
+
+
+def copy_locale(source, to):
+    to.mkdir()
+    for name in TEXTS.values():
+        store_text(source / name)
+        shutil.copyfile(source / name, to / name)
+    if (source / "changelogs").is_dir():
+        (to / "changelogs").mkdir()
+        for path in sorted((source / "changelogs").glob("*.txt")):
+            if re.fullmatch(r"[1-9]\d*\.txt", path.name):
+                store_text(path)
+                shutil.copyfile(path, to / "changelogs" / path.name)
+    for path in sorted((source / "images").rglob("*")) if (source / "images").is_dir() else []:
+        if not path.is_file() or path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+            continue
+        image = (to / "images" / path.relative_to(source / "images")).with_suffix(path.suffix.lower())
+        image.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, image)
 
 
 def apk_name(code):
@@ -137,32 +185,15 @@ def prepare(work, apks_file, options_file):
     icon_name = f"icon-{sha256(icon)[:16]}.png"
     shutil.copyfile(icon, work / icon_name)
 
-    fastlane = Path(options["fastlane"])
-    if not re.fullmatch(r"[a-z]{2,3}(-[A-Z][A-Za-z]{1,3})?", fastlane.name):
-        raise Refused(f"--fastlane-dir must be one language's folder, as en-US: {fastlane}")
-    locale = meta / fastlane.name
-    locale.mkdir()
-    for name in ("title.txt", "short_description.txt", "full_description.txt"):
-        if not (fastlane / name).is_file():
-            raise Refused(f"no {name} in {fastlane}")
-        shutil.copyfile(fastlane / name, locale / name)
-    if (fastlane / "changelogs").is_dir():
-        (locale / "changelogs").mkdir()
-        for path in sorted((fastlane / "changelogs").glob("*.txt")):
-            if re.fullmatch(r"[1-9]\d*\.txt", path.name):
-                shutil.copyfile(path, locale / "changelogs" / path.name)
-    if not (locale / "changelogs" / f"{new['code']}.txt").is_file():
-        print(f"warning: no changelogs/{new['code']}.txt: this version has no What's New", file=sys.stderr)
-    for path in sorted((fastlane / "images").rglob("*")) if (fastlane / "images").is_dir() else []:
-        if not path.is_file() or path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
-            continue
-        to = (locale / "images" / path.relative_to(fastlane / "images")).with_suffix(path.suffix.lower())
-        to.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, to)
+    for source in locales(Path(options["fastlane"])):
+        copy_locale(source, meta / source.name)
+    default = meta / DEFAULT_LOCALE
+    if not (default / "changelogs" / f"{new['code']}.txt").is_file():
+        print(f"warning: no {DEFAULT_LOCALE}/changelogs/{new['code']}.txt: this version has no What's New", file=sys.stderr)
     # The launcher icon is adaptive, all XML, so fdroidserver finds no picture in the APK to list the app with.
-    if not any((locale / "images").glob("icon.*")):
-        (locale / "images").mkdir(exist_ok=True)
-        shutil.copyfile(icon, locale / "images" / "icon.png")
+    if not any((default / "images").glob("icon.*")):
+        (default / "images").mkdir(exist_ok=True)
+        shutil.copyfile(icon, default / "images" / "icon.png")
 
     # YAML takes JSON's strings as they are. The passwords are named, never written.
     config = {
@@ -225,6 +256,10 @@ def verify(work, apks_file, options_file):
     for name, value in want.items():
         if metadata.get(name) != value:
             raise Refused(f"the index has {name} {metadata.get(name)!r}, not {value!r}")
+    for source in sorted(p for p in (Path(work) / "metadata" / PACKAGE).iterdir() if p.is_dir()):
+        for name, file in TEXTS.items():
+            if metadata.get(name, {}).get(source.name, "").strip() != store_text(source / file):
+                raise Refused(f"the index does not have the {source.name} {name} as it is in {file}")
     if not metadata.get("icon"):
         raise Refused("the index has no icon for the app")
     versions = index["packages"][PACKAGE]["versions"]

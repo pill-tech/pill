@@ -23,11 +23,17 @@
 //!   anyone else's `origin`), of the exact bundle the registry hashes to
 //!   (checked by the hub against this registry before the record sees it),
 //!   with no actions, on a sidebar its template is for.
+//! - One edited since is brought to a newer version with its edits kept, or
+//!   put back as shipped (`stock_view_edits`). Its edits are carried by the
+//!   hub where nothing clashes ([`check`], [`crate::stock_view_merge`]), or by
+//!   whoever publishes it with `takes_update`; either way it stays forked,
+//!   and what it is made of is the newer version from then on, whose bundle
+//!   the sweep keeps though it was live nowhere.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use pill_proto::view_offers::StockViewUpdate;
+use pill_proto::view_offers::{StockViewChecked, StockViewEdit, StockViewMerge, StockViewPart, StockViewUpdate, StockViewUpdateCheck};
 use pill_proto::{
     sidebar_page_contracts, sidebar_page_icon, sidebar_page_label, sidebar_page_semver, sidebar_page_template_id, ProjectId, SidebarPage, SidebarPageLayout, SidebarPageOrigin, SidebarPageOriginState,
     SidebarPageUpsert, ViewContractFallback, ViewContractMode, ViewContractSlot, SIDEBAR_PAGE_BUNDLE_MOST, SIDEBAR_PAGE_DATASET_MOST, SIDEBAR_PAGE_KIT_LEAST, SIDEBAR_PAGE_KIT_VERSION,
@@ -127,7 +133,13 @@ impl StockViewSpec {
 
     /// The lineage a View made of it starts with: built in.
     pub fn origin(&self) -> SidebarPageOrigin {
-        SidebarPageOrigin { template_id: self.template_id.to_owned(), template_version: self.template_version.to_owned(), base_sha256: bundle_sha256(self), state: SidebarPageOriginState::BuiltIn }
+        SidebarPageOrigin { template_id: self.template_id.to_owned(), template_version: self.template_version.to_owned(), base_sha256: bundle_sha256(self), state: SidebarPageOriginState::BuiltIn, base_contracts: None }
+    }
+
+    /// The lineage of a View whose edits were carried to it: forked, its own
+    /// slots said, as no version of that View keeps them.
+    pub fn carried_origin(&self) -> SidebarPageOrigin {
+        SidebarPageOrigin { base_contracts: Some(self.contracts()), ..self.origin().forked() }
     }
 
     /// The hub's publish that makes a View of it on a sidebar (`project`,
@@ -159,8 +171,8 @@ impl StockViewSpec {
     /// The hub's publish that brings a View of an earlier version of this
     /// template to this one, named by `page`, never found by its slug. Its
     /// title, icon, layout, status and place are left as the member has
-    /// them. Its note says an update: a reset of a View to the version it
-    /// was made of would give a `note` of its own. Send it through
+    /// them. Its note says an update: a reset ([`reset_of`]) gives one of
+    /// its own. Send it through
     /// [`publish`], which also refuses it for a View on a sidebar this
     /// template is not for.
     pub fn upgrade(&self, page: pill_proto::SidebarPageId) -> SidebarPageUpsert {
@@ -173,6 +185,15 @@ impl StockViewSpec {
             note: Some(format!("Updated to {}", self.template_version)),
             ..Default::default()
         }
+    }
+
+    /// The hub's publish that brings an edited View to this version with its
+    /// edits: the page and slots they made of it ([`check`]). Its actions
+    /// stay, approved as they are, with everything [`StockViewSpec::upgrade`]
+    /// leaves. Send it through [`publish_run`]: it is linted and run as any
+    /// page is.
+    pub fn carry(&self, page: pill_proto::SidebarPageId, html: String, slots: Vec<ViewContractSlot>) -> SidebarPageUpsert {
+        SidebarPageUpsert { page: Some(page), html: Some(html), contracts: Some(slots), origin: Some(self.carried_origin()), note: Some(format!("Updated to {}, edits kept", self.template_version)), ..Default::default() }
     }
 }
 
@@ -198,8 +219,28 @@ pub async fn publish(
     lines: Option<&crate::clients::Lines>,
     up: SidebarPageUpsert,
 ) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    publish_run(record, pages, contracts, lines, None, up).await.map(|(applied, _)| applied)
+}
+
+/// [`publish`], a page that is not the release's own (a member's, their edits
+/// carried to a newer version) run first by `actions`' smoke check, as any
+/// publish's is; the static one alone where there are none. A stock bundle,
+/// named by its hash, was run before it shipped. Says how such a page was
+/// checked, a stock bundle's being none.
+pub async fn publish_run(
+    record: &crate::record::Record,
+    pages: &SidebarPages,
+    contracts: &crate::view_contracts::ViewContracts,
+    lines: Option<&crate::clients::Lines>,
+    actions: Option<&Arc<crate::sidebar_page_actions::Actions>>,
+    up: SidebarPageUpsert,
+) -> Result<(pill_proto::Applied, Option<StockViewChecked>), pill_proto::Rejected> {
     let mut command = pill_proto::Command::SidebarPageUpsert(up);
     let staged = crate::sidebar_pages::stage(record, pages, &pill_proto::Actor::Hub, &mut command, Default::default()).await?;
+    let checked = match &staged {
+        Some(staged) => crate::sidebar_page_actions::before_publish(actions, record, &pill_proto::Actor::Hub, &pill_proto::Shown::Unsaid, &command, staged).await?,
+        None => None,
+    };
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|err| pill_proto::Rejected::Failed { error: format!("no id for the stock publish: {err}") })?;
     let id = format!("stock-view:{}", nonce.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -211,7 +252,7 @@ pub async fn publish(
         Box::pin(contracts.after_events(record, lines, &applied.events, at)).await;
     }
     committed?;
-    Ok(applied)
+    Ok((applied, checked))
 }
 
 /// A stock View package's own words besides its [`StockViewSpec`]: where
@@ -389,23 +430,114 @@ pub fn upgrade_available(page: &SidebarPage, specs: &[StockViewSpec], kit: u32) 
     (newest > had).then(|| StockUpgrade { latest_version: latest.template_version.to_owned(), latest_sha256: bundle_sha256(latest), is_forked: origin.state == SidebarPageOriginState::Forked })
 }
 
-/// The update a member may take on a stock View: its newer version, where
-/// the View is still built in, its template is still for the sidebar it
-/// sits on and the hub offers the kit it is made with (`kit`). A forked View
-/// has none: its edits are the member's to keep.
-pub fn update_of(page: &SidebarPage, specs: &[StockViewSpec], kit: u32) -> Option<StockViewUpdate> {
-    let origin = page.origin.as_ref().filter(|origin| origin.state == SidebarPageOriginState::BuiltIn)?;
+/// The update a member may take on a stock View: its newer version, where its
+/// template is still for the sidebar it sits on and the hub offers the kit it
+/// is made with (`kit`). An edited View has one only where the hub offers that
+/// (`edits`, [`SidebarPages::updates_edited`]): its edits are the member's to
+/// keep, so it says whether there are any. One brought back to an earlier
+/// stock version has none to keep, and is told of the newer one all the same.
+pub fn update_of(page: &SidebarPage, specs: &[StockViewSpec], kit: u32, edits: bool) -> Option<StockViewUpdate> {
+    let origin = page.origin.as_ref().filter(|origin| edits || origin.is_built_in() || page.is_older_stock())?;
     let upgrade = upgrade_available(page, specs, kit)?;
-    if scope_refusal(find(specs, &origin.template_id)?, page.project.is_none()).is_some() {
+    let latest = find(specs, &origin.template_id)?;
+    if scope_refusal(latest, page.project.is_none()).is_some() {
         return None;
     }
-    Some(StockViewUpdate { page: page.id.clone(), version: page.version, from: origin.template_version.clone(), to: upgrade.latest_version })
+    let edited = upgrade.is_forked && !page.is_older_stock();
+    Some(StockViewUpdate { page: page.id.clone(), version: page.version, from: origin.template_version.clone(), to: upgrade.latest_version, kit: latest.kit, edited })
+}
+
+/// Why the edits of a View whose stock version is not kept here are not
+/// carried.
+const BASE_GONE: &str = "the built-in version this View was made from is not kept on this hub, so its edits cannot be told apart from it";
+
+/// An edited View held to the update it is offered (`update`, to `latest`):
+/// what was changed, whether that goes onto the newer version by itself, and
+/// the page and slots it makes there, linted and not yet run. Nothing is
+/// written.
+///
+/// Reads two bundles and compares them: off the async runtime.
+pub fn check(pages: &SidebarPages, page: &SidebarPage, latest: &StockViewSpec, update: StockViewUpdate) -> (StockViewUpdateCheck, Option<(String, Vec<ViewContractSlot>)>) {
+    use crate::stock_view_merge::{held, merge, Side};
+    let mut said = StockViewUpdateCheck { update, yours: 0, merge: StockViewMerge::Unknown, why: None, clashes: Vec::new(), edits: Vec::new(), cut: false };
+    let base = page.origin.as_ref().and_then(|origin| pages.bundle(&origin.base_sha256)).zip(page.base_contracts());
+    let ((base, base_slots), yours) = match (base, pages.bundle(&page.bundle_sha256)) {
+        (Some(base), Some(yours)) => (base, yours),
+        (None, _) => {
+            said.why = Some(BASE_GONE.to_owned());
+            return (said, None);
+        }
+        (_, None) => {
+            said.why = Some(format!("the bundle of version {} is not kept on this hub", page.version));
+            return (said, None);
+        }
+    };
+    let slots = latest.contracts();
+    let merged = merge(Side { html: &base, slots: base_slots }, Side { html: &yours, slots: &page.contracts }, Side { html: latest.html, slots: &slots });
+    let mut result = merged.result;
+    (said.clashes, said.edits) = (merged.clashes, merged.edits);
+    said.edits.extend(page.actions.iter().map(|action| StockViewEdit { part: StockViewPart::Action, name: Some(action.name.clone()), line: None, was: String::new(), now: action.name.clone() }));
+    said.yours = u32::try_from(said.edits.len()).unwrap_or(u32::MAX);
+    said.merge = match &result {
+        None => StockViewMerge::Conflict,
+        Some((html, slots)) => {
+            let names: Vec<&str> = slots.iter().map(|slot| slot.slot.as_str()).collect();
+            let fine = sidebar_page_contracts(slots, page.project.is_none()).and_then(|_| SidebarPages::check_bundle_with_slots(html, (!names.is_empty()).then_some(names.as_slice()), pages.kit()));
+            match fine {
+                Ok(_) => StockViewMerge::Clean,
+                Err(why) => {
+                    said.why = Some(why);
+                    StockViewMerge::Refused
+                }
+            }
+        }
+    };
+    if said.merge != StockViewMerge::Clean {
+        result = None;
+    }
+    said.cut = held(&mut said.clashes, &mut said.edits);
+    (said, result)
+}
+
+/// The publish that puts a View back as shipped, and the version it is back
+/// at: the newest this release ships, else (its template no longer shipped,
+/// shipped in a kit this hub does not offer, or older than the View is) the
+/// one it was made of, as kept. Its settings go with the version it replaces.
+/// Refused, in words, where there is nothing to put back, or to put it back to.
+pub fn reset_of(page: &SidebarPage, specs: &[StockViewSpec], kit: u32) -> Result<(SidebarPageUpsert, String), String> {
+    let Some(origin) = &page.origin else { return Err("this View was not made from a built-in one".into()) };
+    let shipped = find(specs, &origin.template_id);
+    if let Some(refused) = shipped.and_then(|spec| scope_refusal(spec, page.project.is_none())) {
+        return Err(refused);
+    }
+    let been = sidebar_page_semver(&origin.template_version).unwrap_or_default();
+    let newest = shipped.filter(|spec| kit_refusal(spec, kit).is_none() && sidebar_page_semver(spec.template_version).is_ok_and(|version| version >= been));
+    let (to, slots) = match (newest, page.base_contracts()) {
+        (Some(spec), _) => (spec.origin(), spec.contracts()),
+        (None, Some(slots)) => (SidebarPageOrigin { state: SidebarPageOriginState::BuiltIn, base_contracts: None, ..origin.clone() }, slots.to_vec()),
+        (None, None) => return Err("neither this release nor this View's history has the built-in version to go back to".into()),
+    };
+    if origin.is_built_in() && origin.same_base(&to) && page.custom.is_none() {
+        return Err("this View is as it shipped already".into());
+    }
+    let version = to.template_version.clone();
+    let up = SidebarPageUpsert {
+        page: Some(page.id.clone()),
+        bundle_sha256: to.base_sha256.clone(),
+        actions: Some(Vec::new()),
+        contracts: Some(slots),
+        origin: Some(to),
+        note: Some(format!("Reset to built-in {version}")),
+        reset: true,
+        ..Default::default()
+    };
+    Ok((up, version))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pill_proto::{Rank, Revision, SidebarPageStatus};
+    use pill_proto::{Rank, Revision, SidebarPageStatus, SidebarPageVersion};
 
     const BUDGET_HTML: &str = r#"<main class="u-page">
   <h2>Budget</h2>
@@ -541,6 +673,8 @@ mod tests {
             origin: Some(SidebarPageOrigin { state, ..spec.origin() }),
             contracts: spec.contracts(),
             author: None,
+            custom: None,
+            custom_rev: 0,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }
@@ -576,7 +710,7 @@ mod tests {
         assert!(STOCK_VIEWS.windows(2).all(|w| w[0].template_id < w[1].template_id), "sorted by template id");
         // The first approved niche's View: Findings, as its manifest says.
         let findings = find(STOCK_VIEWS, "cybersecurity.findings").expect("Findings ships");
-        assert_eq!((findings.template_version, findings.title, findings.icon), ("1.0.0", "Findings", "shield"));
+        assert_eq!((findings.template_version, findings.title, findings.icon), ("2.0.0", "Findings", "shield"));
         assert_eq!(findings.scope, StockViewScope::Project);
         assert_eq!(findings.layout, SidebarPageLayout::Full);
         assert_eq!(
@@ -762,12 +896,62 @@ mod tests {
     fn an_update_is_only_for_an_unedited_view_on_a_sidebar_its_template_is_for() {
         let on_a_project = |state| SidebarPage { project: Some("prj_01JD0000000000000000000001".parse().unwrap()), ..stock_page(&BUDGET, state) };
         let page = on_a_project(SidebarPageOriginState::BuiltIn);
-        let update = update_of(&page, UPGRADED, KIT).unwrap();
+        let update = update_of(&page, UPGRADED, KIT, false).unwrap();
         let said = (update.page, update.version, update.from.as_str(), update.to.as_str());
         assert_eq!(said, (page.id.clone(), page.version, "1.0.0", UPGRADED[0].template_version));
-        assert_eq!(update_of(&page, REGISTRY, KIT), None, "as new as the release's");
-        assert_eq!(update_of(&on_a_project(SidebarPageOriginState::Forked), UPGRADED, KIT), None, "a fork keeps its edits");
-        assert_eq!(update_of(&SidebarPage { project: None, ..page }, UPGRADED, KIT), None, "not for Home's sidebar");
+        assert_eq!(update_of(&page, REGISTRY, KIT, true), None, "as new as the release's");
+        assert_eq!((update.kit, update.edited), (2, false));
+        let fork = SidebarPage { bundle_sha256: format!("sha256:{}", "0".repeat(64)), ..on_a_project(SidebarPageOriginState::Forked) };
+        assert_eq!(update_of(&fork, UPGRADED, KIT, false), None, "a fork keeps its edits");
+        // Where the hub offers it: said, and that it was edited.
+        assert!(update_of(&fork, UPGRADED, KIT, true).unwrap().edited);
+        // On a sidebar its template is not for: neither, and no reset.
+        for page in [page, fork] {
+            let moved = SidebarPage { project: None, ..page };
+            assert_eq!(update_of(&moved, UPGRADED, KIT, true), None, "not for Home's sidebar");
+            assert!(reset_of(&moved, UPGRADED, KIT).unwrap_err().contains("only on a project's sidebar"));
+        }
+    }
+
+    /// A reset goes to the newest version shipped that the hub can publish,
+    /// else to the one the View was made of, as its history keeps it.
+    #[test]
+    fn a_reset_goes_to_the_newest_version_there_is() {
+        let version = |spec: &StockViewSpec| SidebarPageVersion {
+            version: 1,
+            bundle_sha256: bundle_sha256(spec),
+            actions: Vec::new(),
+            at: 1,
+            by_thread: None,
+            note: None,
+            reverted_from: None,
+            contracts: spec.contracts(),
+            origin_state: Some(SidebarPageOriginState::BuiltIn),
+            kit_version: Some(2),
+            origin: None,
+            custom: None,
+        };
+        let fork = SidebarPage { project: project(), version: 2, versions: vec![version(&BUDGET)], bundle_sha256: format!("sha256:{}", "0".repeat(64)), ..stock_page(&BUDGET, SidebarPageOriginState::Forked) };
+        let to = |page: &SidebarPage, specs: &[StockViewSpec], kit: u32| reset_of(page, specs, kit).map(|(up, version)| (up.bundle_sha256, up.contracts.unwrap(), up.origin.unwrap(), version));
+        let (own, newer) = ((bundle_sha256(&BUDGET), BUDGET.contracts(), BUDGET.origin(), "1.0.0".to_owned()), (bundle_sha256(&UPGRADED[0]), BUDGET.contracts(), UPGRADED[0].origin(), "1.1.0".to_owned()));
+        assert_eq!(to(&fork, REGISTRY, 2), Ok(own.clone()));
+        assert_eq!(to(&fork, UPGRADED, 2), Ok(newer));
+        assert_eq!(to(&fork, RETROFITTED, 3).unwrap().3, "2.0.0");
+        // In a kit this hub does not offer; no longer shipped.
+        assert_eq!(to(&fork, RETROFITTED, 2), Ok(own.clone()));
+        assert_eq!(to(&fork, &[], 2), Ok(own));
+        // Made of a newer one than a hub rolled back ships: never an older.
+        let ahead = SidebarPage { origin: Some(UPGRADED[0].carried_origin()), ..fork.clone() };
+        assert_eq!(to(&ahead, REGISTRY, 2).unwrap().3, "1.1.0");
+        // Neither shipped nor kept.
+        assert!(reset_of(&SidebarPage { versions: Vec::new(), ..fork.clone() }, &[], 2).unwrap_err().contains("to go back to"));
+        assert!(reset_of(&SidebarPage { origin: None, ..fork.clone() }, REGISTRY, 2).unwrap_err().contains("not made from a built-in one"));
+        // As shipped already, but for its settings.
+        let shipped = SidebarPage { project: project(), ..stock_page(&BUDGET, SidebarPageOriginState::BuiltIn) };
+        assert!(reset_of(&shipped, REGISTRY, 2).unwrap_err().contains("as it shipped already"));
+        let custom = pill_proto::SidebarPageCustom { values: [("start".to_owned(), "all".into())].into(), by: pill_proto::Actor::Hub, at: 1, rev: 1, revs: Default::default() };
+        let (up, _) = reset_of(&SidebarPage { custom: Some(custom), ..shipped }, REGISTRY, 2).unwrap();
+        assert!(up.reset && up.actions == Some(Vec::new()) && up.note.as_deref() == Some("Reset to built-in 1.0.0"));
     }
 
     /// A version made with a kit the hub does not offer is no update there: it
@@ -776,13 +960,14 @@ mod tests {
     fn a_kit_3_version_is_an_update_only_where_kit_3_is_offered() {
         let page = SidebarPage { project: project(), ..stock_page(&BUDGET, SidebarPageOriginState::BuiltIn) };
         for retrofitted in [RETROFITTED, RETROFITTED_UNSURE] {
-            assert_eq!((upgrade_available(&page, retrofitted, 2), update_of(&page, retrofitted, 2)), (None, None));
+            assert_eq!((upgrade_available(&page, retrofitted, 2), update_of(&page, retrofitted, 2, true)), (None, None));
             assert_eq!(upgrade_available(&page, retrofitted, 3).unwrap().latest_version, "2.0.0");
-            assert_eq!(update_of(&page, retrofitted, 3).unwrap().to, "2.0.0");
+            let update = update_of(&page, retrofitted, 3, false).unwrap();
+            assert_eq!((update.to.as_str(), update.kit), ("2.0.0", 3), "and says its kit, for an app that draws none of it");
         }
         // A kit 2 one is an update on either.
-        assert_eq!(update_of(&page, UPGRADED, 3), update_of(&page, UPGRADED, 2));
-        assert!(update_of(&page, UPGRADED, 2).is_some());
+        assert_eq!(update_of(&page, UPGRADED, 3, false), update_of(&page, UPGRADED, 2, false));
+        assert!(update_of(&page, UPGRADED, 2, false).is_some());
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
@@ -1024,6 +1209,410 @@ mod tests {
             assert!(on_disk(&pages_dir, &blob));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A page long enough to be changed in several places at once.
+    const LONG: &str = r#"<main class="u-page">
+  <h2>Budget</h2>
+  <p id="lead">Spent this month</p>
+  <p id="spent">0</p>
+  <p id="hint">All accounts</p>
+</main>
+<script>
+  const spent = document.getElementById("spent");
+  const tabs = ["all", "food"];
+  const first = tabs[0];
+  spent.textContent = first;
+  const limit = 100;
+  pill.ready();
+</script>
+"#;
+
+    /// `LONG` with each of `changes` made of it.
+    fn long(changes: &[(&str, &str)]) -> &'static str {
+        let html = changes.iter().fold(LONG.to_owned(), |html, (was, now)| {
+            assert_eq!(html.matches(was).count(), 1, "{was}");
+            html.replace(was, now)
+        });
+        Box::leak(html.into_boxed_str())
+    }
+
+    fn shipping(version: &'static str, html: &'static str, contracts: &'static [ViewContractSlotSpec]) -> &'static [StockViewSpec] {
+        Box::leak(vec![StockViewSpec { template_version: version, html, contracts, ..BUDGET }].into_boxed_slice())
+    }
+
+    /// A hub's folders, its record and a project, with a View of `first` in it.
+    struct Desk {
+        dir: std::path::PathBuf,
+        record: crate::record::Record,
+        contracts: crate::view_contracts::ViewContracts,
+        me: pill_proto::Actor,
+        page: pill_proto::SidebarPageId,
+        _transcripts: crate::transcripts::Transcripts,
+    }
+
+    impl Desk {
+        async fn with(name: &str, first: &'static [StockViewSpec]) -> Desk {
+            let dir = temp(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (record, owner, _transcripts) = workspace(&dir);
+            let contracts = crate::view_contracts::ViewContracts::open(&dir);
+            let me = pill_proto::Actor::Member { member: owner };
+            let create = pill_proto::Command::ProjectCreate(serde_json::from_value(serde_json::json!({ "name": "Spring launch" })).unwrap());
+            let project: ProjectId = match record.apply(pill_proto::Envelope::new("project-1", me.clone(), create)).await.unwrap().output {
+                pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+                other => panic!("{other:?}"),
+            };
+            let mut desk = Desk { dir, record, contracts, me, page: page_id(), _transcripts };
+            let made = desk.publish(&desk.pages(first), first[0].upsert(Some(project), "budget").unwrap()).await.unwrap();
+            let pill_proto::Output::SidebarPage { id, .. } = made.output else { panic!("{:?}", made.output) };
+            desk.page = id;
+            desk
+        }
+
+        /// The hub's folders as a release that ships `specs` has them, edited
+        /// Views' updates offered.
+        fn pages(&self, specs: &'static [StockViewSpec]) -> SidebarPages {
+            let says = |id: &str| format!("{}{id}", pill_proto::features::FEATURE_PREFIX);
+            SidebarPages::new(self.dir.join("sidebar_pages")).with_stock_views(specs).with_kit(&[says(crate::sidebar_pages::STOCK_VIEW_EDITS_FEATURE), says(crate::sidebar_pages::VIEW_CUSTOMIZE_FEATURE)])
+        }
+
+        async fn publish(&self, pages: &SidebarPages, up: SidebarPageUpsert) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+            publish(&self.record, pages, &self.contracts, None, up).await
+        }
+
+        /// The member's own publish, as the way in makes it.
+        async fn edit(&self, pages: &SidebarPages, up: SidebarPageUpsert) -> Result<(), pill_proto::Rejected> {
+            let mut command = pill_proto::Command::SidebarPageUpsert(SidebarPageUpsert { page: Some(self.page.clone()), ..up });
+            let staged = crate::sidebar_pages::stage(&self.record, pages, &self.me, &mut command, Default::default()).await?.unwrap();
+            let id = format!("edit-{}", self.row().await.version);
+            self.record.apply(pill_proto::Envelope::new(id, self.me.clone(), command)).await?;
+            staged.commit().unwrap();
+            Ok(())
+        }
+
+        async fn row(&self) -> SidebarPage {
+            let id = self.page.clone();
+            self.record.read(move |store| store.find::<SidebarPage>(id.as_str())).await.unwrap().unwrap()
+        }
+
+        /// The View held to the one update `pages`' release has for it.
+        async fn check(&self, pages: &SidebarPages, specs: &'static [StockViewSpec]) -> (StockViewUpdateCheck, Option<(String, Vec<ViewContractSlot>)>) {
+            let row = self.row().await;
+            let update = update_of(&row, specs, pages.kit(), true).expect("an update");
+            assert!(update.edited);
+            check(pages, &row, &specs[0], update)
+        }
+
+        fn done(self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn html(text: &str) -> SidebarPageUpsert {
+        SidebarPageUpsert { html: Some(text.to_owned()), ..Default::default() }
+    }
+
+    /// Two updates in a row, each release shipping its own version alone and
+    /// the disk swept between: the edits are told apart from the version they
+    /// were last carried to, though that was never live here.
+    #[tokio::test]
+    async fn an_edited_views_edits_are_kept_through_two_updates_and_a_sweep() {
+        let (one, two, three) = (
+            shipping("1.0.0", LONG, &[LEDGER]),
+            shipping("1.1.0", long(&[("All accounts", "Every account")]), &[LEDGER, LIMITS]),
+            shipping("1.2.0", long(&[("All accounts", "Every account"), ("limit = 100", "limit = 200")]), &[LEDGER, LIMITS]),
+        );
+        let desk = Desk::with("two-updates", one).await;
+        desk.edit(&desk.pages(one), html(long(&[("Spent this month", "Spent so far")]))).await.unwrap();
+
+        let pages = desk.pages(two);
+        let (said, carried) = desk.check(&pages, two).await;
+        assert_eq!((said.yours, said.merge, said.clashes.len(), said.cut, said.why), (1, StockViewMerge::Clean, 0, false, None));
+        assert_eq!((said.edits[0].was.trim(), said.edits[0].now.trim(), said.edits[0].line), (r#"<p id="lead">Spent this month</p>"#, r#"<p id="lead">Spent so far</p>"#, Some(3)));
+        let (merged, slots) = carried.unwrap();
+        assert_eq!(merged, long(&[("Spent this month", "Spent so far"), ("All accounts", "Every account")]));
+        // An edit made while the sheet was open: refused, and nothing lost.
+        let before = desk.row().await;
+        let stale = SidebarPageUpsert { expected_version: Some(before.version - 1), ..two[0].carry(desk.page.clone(), merged.clone(), slots.clone()) };
+        assert!(matches!(desk.publish(&pages, stale).await, Err(pill_proto::Rejected::Conflict { .. })));
+        assert_eq!(desk.row().await, before);
+        desk.publish(&pages, two[0].carry(desk.page.clone(), merged, slots)).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.version, row.origin.clone(), row.contracts.len()), (3, Some(two[0].carried_origin()), 2));
+        assert_eq!(row.versions.last().unwrap().note.as_deref(), Some("Updated to 1.1.0, edits kept"));
+        assert_eq!(update_of(&row, two, pages.kit(), true), None, "offered no more");
+
+        // The next release has 1.1.0 no longer, and the sweep has run.
+        let pages = desk.pages(three);
+        crate::sidebar_pages::collect(&desk.record, &pages, std::time::Duration::ZERO).await.unwrap();
+        assert!(!pages.has_stock_bundle(&bundle_sha256(&two[0])) && pages.bundle(&bundle_sha256(&two[0])).is_some());
+        let (said, carried) = desk.check(&pages, three).await;
+        assert_eq!((said.yours, said.merge, said.update.from.as_str()), (1, StockViewMerge::Clean, "1.1.0"), "what 1.1.0 changed is no edit");
+        let (merged, slots) = carried.unwrap();
+        assert_eq!(merged, long(&[("Spent this month", "Spent so far"), ("All accounts", "Every account"), ("limit = 100", "limit = 200")]));
+        desk.publish(&pages, three[0].carry(desk.page.clone(), merged, slots)).await.unwrap();
+        assert_eq!(desk.row().await.origin, Some(three[0].carried_origin()));
+
+        // Its base gone after all: not known, and never a guess.
+        std::fs::remove_file(desk.dir.join("sidebar_pages/bundles").join(&bundle_sha256(&three[0])["sha256:".len()..])).unwrap();
+        let four = shipping("1.3.0", LONG, &[LEDGER]);
+        let (said, carried) = desk.check(&desk.pages(four), four).await;
+        assert_eq!((said.merge, said.yours, carried), (StockViewMerge::Unknown, 0, None));
+        assert!(said.why.unwrap().contains("not kept on this hub"));
+        desk.done();
+    }
+
+    /// What both sides changed is told, part by part, and nothing is made of
+    /// it: neither of the page nor of a slot.
+    #[tokio::test]
+    async fn an_edit_that_clashes_with_the_update_is_told_and_nothing_is_made_of_it() {
+        const WRITES: &[ViewContractSlotSpec] = &[ViewContractSlotSpec { contract: "finance.transactions@2", ..LEDGER }];
+        let one = shipping("1.0.0", LONG, &[LEDGER]);
+        let two = shipping("1.1.0", long(&[(r#"["all", "food"]"#, r#"["all", "rent"]"#), ("All accounts", "Every account")]), WRITES);
+        let desk = Desk::with("clash", one).await;
+        let slot = ViewContractSlot { optional: true, ..LEDGER.to_slot() };
+        desk.edit(&desk.pages(one), SidebarPageUpsert { contracts: Some(vec![slot]), ..html(long(&[(r#"["all", "food"]"#, r#"["food"]"#), ("limit = 100", "limit = 50")])) }).await.unwrap();
+        let (said, carried) = desk.check(&desk.pages(two), two).await;
+        assert_eq!((said.merge, said.yours, carried), (StockViewMerge::Conflict, 3, None));
+        let clashes: Vec<_> = said.clashes.iter().map(|clash| (clash.part, clash.name.as_deref(), clash.line)).collect();
+        assert_eq!(clashes, [(StockViewPart::Page, None, Some(9)), (StockViewPart::Slot, Some("ledger"), None)]);
+        assert_eq!((said.clashes[0].yours.trim(), said.clashes[0].theirs.trim()), (r#"const tabs = ["food"];"#, r#"const tabs = ["all", "rent"];"#));
+        let text = serde_json::to_string(&said).unwrap();
+        assert!(!text.contains("u-page") && !text.contains("Every account"), "the parts alone: {text}");
+        desk.done();
+    }
+
+    /// Changes that fit and make no View a publish takes: the lint tells at
+    /// the check, the run as it is published, and the View is as it was.
+    #[tokio::test]
+    async fn a_merge_that_fails_the_lint_or_the_run_publishes_nothing() {
+        // Each side adds the settings block, at its own place.
+        let block = |id: &str| {
+            let block = serde_json::json!({ "v": 1, "controls": [{ "id": id, "at": "show", "type": "toggle", "label": "L", "default": true }] });
+            format!("{}{block}</script>\n", crate::sidebar_page_customize::BLOCK_OPEN)
+        };
+        let one = shipping("1.0.0", LONG, &[LEDGER]);
+        let two = shipping("1.1.0", long(&[("</main>\n", &format!("</main>\n{}", block("a")))]), &[LEDGER]);
+        let desk = Desk::with("lint", one).await;
+        desk.edit(&desk.pages(one), html(&format!("{}{LONG}", block("b")))).await.unwrap();
+        let before = desk.row().await;
+        let (said, carried) = desk.check(&desk.pages(two), two).await;
+        assert_eq!((said.merge, carried), (StockViewMerge::Refused, None));
+        assert!(said.why.as_deref().unwrap().contains("a second block"), "{said:?}");
+        // Sent all the same, the publish holds it to the same.
+        let merged = format!("{}{}", block("b"), two[0].html);
+        let why = desk.publish(&desk.pages(two), two[0].carry(desk.page.clone(), merged, two[0].contracts())).await.unwrap_err().to_string();
+        assert!(why.contains("a second block"), "{why}");
+        assert_eq!(desk.row().await, before);
+        desk.done();
+
+        // Each side has its own `pill.ready()`, and takes out the other's.
+        let ready = "  pill.ready();\n";
+        let twice = long(&[("<script>\n", "<script>\n  pill.ready();\n")]);
+        let one = shipping("1.0.0", twice, &[LEDGER]);
+        let two = shipping("1.1.0", Box::leak(twice.replacen(ready, "", 1).into_boxed_str()), &[LEDGER]);
+        let desk = Desk::with("run", one).await;
+        let last = twice.rfind(ready).unwrap();
+        desk.edit(&desk.pages(one), html(&format!("{}{}", &twice[..last], &twice[last + ready.len()..]))).await.unwrap();
+        let before = desk.row().await;
+        let pages = desk.pages(two);
+        let (said, carried) = desk.check(&pages, two).await;
+        assert_eq!(said.merge, StockViewMerge::Clean);
+        let (merged, slots) = carried.unwrap();
+        assert!(!merged.contains("pill.ready"));
+        let why = desk.publish(&pages, two[0].carry(desk.page.clone(), merged.clone(), slots)).await.unwrap_err().to_string();
+        assert!(why.contains("the smoke check refused it"), "{why}");
+        assert_eq!(desk.row().await, before);
+        assert!(!on_disk(&desk.dir.join("sidebar_pages"), &Pages::blob_of(&merged)) && !on_disk(&desk.dir.join("sidebar_pages"), &bundle_sha256(&two[0])), "nor is anything written");
+        desk.done();
+    }
+
+    /// Edits an agent carried by hand: the publish says to which version, the
+    /// hub holds that to the one it ships and keeps its bundle, and the View
+    /// is offered it no more.
+    #[tokio::test]
+    async fn a_publish_that_takes_an_update_is_made_of_the_version_shipped() {
+        let (one, two) = (shipping("1.0.0", LONG, &[LEDGER]), shipping("1.1.0", long(&[("All accounts", "Every account")]), &[LEDGER, LIMITS]));
+        let desk = Desk::with("takes", one).await;
+        let pages = desk.pages(two);
+        let takes = |version: &str, text: &str| SidebarPageUpsert { takes_update: Some(version.into()), ..html(text) };
+        desk.edit(&pages, html(long(&[("limit = 100", "limit = 50")]))).await.unwrap();
+        let before = desk.row().await;
+        for version in ["1.0.0", "1.2.0", "2", ""] {
+            let why = desk.edit(&pages, takes(version, LONG)).await.unwrap_err().to_string();
+            assert!(why.contains("`takes_update` is `1.1.0`"), "{version}: {why}");
+        }
+        let nothing = SidebarPageUpsert { takes_update: Some("1.1.0".into()), ..Default::default() };
+        assert!(desk.edit(&pages, nothing).await.unwrap_err().to_string().contains("send its `html` too"));
+        // The hub's words are the hub's alone; and nothing where it is not offered.
+        for theirs in [SidebarPageUpsert { takes_base: Some(two[0].carried_origin()), ..takes("1.1.0", LONG) }, SidebarPageUpsert { reset: true, ..html(LONG) }] {
+            assert!(desk.edit(&pages, theirs).await.unwrap_err().to_string().contains("the hub's alone"));
+        }
+        let unoffered = pages.clone().with_kit(&[]);
+        assert!(desk.edit(&unoffered, takes("1.1.0", LONG)).await.unwrap_err().to_string().contains("does not offer"));
+        assert_eq!(desk.row().await, before);
+
+        let mine = long(&[("All accounts", "Every account"), ("limit = 100", "limit = 50")]);
+        desk.edit(&pages, takes("1.1.0", mine)).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.origin.clone(), row.contracts.len()), (Some(two[0].carried_origin()), 1), "its own slots, as they are");
+        assert!(on_disk(&desk.dir.join("sidebar_pages"), &bundle_sha256(&two[0])));
+        assert_eq!(update_of(&row, two, pages.kit(), true), None);
+        // A hub rolled back to 1.0.0 takes it back to no older version.
+        let before = desk.row().await;
+        let why = desk.edit(&desk.pages(one), takes("1.0.0", mine)).await.unwrap_err().to_string();
+        assert!(why.contains("`takes_update` is `1.0.0`, older than the `1.1.0`"), "{why}");
+        assert_eq!(desk.row().await, before);
+        // As 1.1.0 ships, slots and all: built in, not an older one held.
+        desk.edit(&pages, SidebarPageUpsert { contracts: Some(two[0].contracts()), ..takes("1.1.0", two[0].html) }).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.origin.clone(), row.is_older_stock()), (Some(two[0].origin()), false));
+        // Of a template no longer shipped, there is none to take.
+        assert!(desk.edit(&desk.pages(&[]), takes("1.1.0", LONG)).await.unwrap_err().to_string().contains("ships no `finance.budget` any more"));
+        desk.done();
+    }
+
+    /// Edits patched onto a newer version are made on its own page, with the
+    /// slots each side changed; one both changed is told, and nothing made.
+    /// Worked out again for the version it was made on, it is the same.
+    #[tokio::test]
+    async fn a_patch_onto_an_update_brings_its_slots() {
+        use crate::sidebar_pages::{as_of, patched};
+        const WRITES: &[ViewContractSlotSpec] = &[ViewContractSlotSpec { contract: "finance.transactions@2", ..LEDGER }, LIMITS];
+        let (one, two) = (shipping("1.0.0", LONG, &[LEDGER]), shipping("1.1.0", long(&[("All accounts", "Every account")]), &[LEDGER, LIMITS]));
+        let desk = Desk::with("patch-onto", one).await;
+        let pages = desk.pages(two);
+        let asked = |version: u32, onto: Option<&str>, find: &str| pill_proto::SidebarPagePatchArgs {
+            page: desk.page.clone(),
+            expected_version: version,
+            note: None,
+            onto: onto.map(str::to_owned),
+            edits: vec![pill_proto::SidebarPagePatchEdit { section: None, find: find.into(), replace: "limit = 50".into() }],
+        };
+        desk.edit(&pages, html(long(&[("limit = 100", "limit = 50")]))).await.unwrap();
+        let before = desk.row().await;
+        let (up, lines) = patched(&pages, &before, asked(2, Some("1.1.0"), "limit = 100")).unwrap();
+        assert_eq!((up.html.as_deref(), up.takes_update.as_deref(), up.expected_version), (Some(long(&[("All accounts", "Every account"), ("limit = 100", "limit = 50")])), Some("1.1.0"), Some(2)));
+        assert_eq!((up.contracts.clone(), lines), (Some(two[0].contracts()), vec![[12, 12]]));
+        desk.edit(&pages, up.clone()).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.version, row.origin.clone(), row.contracts.len()), (3, Some(two[0].carried_origin()), 2));
+        // The version it was made on, as it was then: the same publish.
+        let was = as_of(&row, 2).unwrap();
+        assert_eq!((&was.bundle_sha256, &was.contracts, &was.origin.as_ref().unwrap().template_version, was.version), (&before.bundle_sha256, &before.contracts, &"1.0.0".to_owned(), 2));
+        assert_eq!(patched(&pages, &was, asked(2, Some("1.1.0"), "limit = 100")).unwrap().0, up);
+        assert!(as_of(&row, 9).is_none());
+
+        // With nothing kept of the slots it was made with, only those the
+        // version has already are known to be right for its page.
+        let mut lost = before.clone();
+        let base = lost.origin.as_mut().unwrap();
+        base.base_contracts = None;
+        let bundle = base.base_sha256.clone();
+        lost.versions.retain(|version| version.bundle_sha256 != bundle);
+        assert_eq!(lost.base_contracts(), None);
+        let refused = patched(&pages, &lost, asked(2, Some("1.1.0"), "limit = 100")).unwrap_err();
+        assert!(refused.contains("the slots this View was made with are not kept") && refused.contains("`sidebar_page_upsert`, its `contracts` and `takes_update`"), "{refused}");
+        lost.contracts = Vec::new();
+        assert!(patched(&pages, &lost, asked(2, Some("1.1.0"), "limit = 100")).is_err());
+        lost.contracts = two[0].contracts();
+        let (up, _) = patched(&pages, &lost, asked(2, Some("1.1.0"), "limit = 100")).unwrap();
+        assert_eq!((up.contracts, up.takes_update.as_deref()), (None, Some("1.1.0")));
+
+        // Of the live page, its slots are left as they are.
+        let (up, _) = patched(&pages, &row, asked(3, None, "limit = 50")).unwrap();
+        assert_eq!((up.contracts, up.takes_update), (None, None));
+        for (onto, why) in [("1.0.0", "`onto` is `1.1.0`"), ("2", "`onto` is `1.1.0`")] {
+            let refused = patched(&pages, &row, asked(3, Some(onto), "a")).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        assert!(patched(&pages.clone().with_kit(&[]), &row, asked(3, Some("1.1.0"), "a")).unwrap_err().contains("does not offer"));
+        assert!(patched(&desk.pages(one), &row, asked(3, Some("1.0.0"), "a")).unwrap_err().contains("older than the `1.1.0`"));
+
+        // One slot changed by both.
+        let slot = ViewContractSlot { optional: true, ..LEDGER.to_slot() };
+        desk.edit(&pages, SidebarPageUpsert { contracts: Some(vec![slot, LIMITS.to_slot()]), ..Default::default() }).await.unwrap();
+        let three = shipping("1.2.0", LONG, WRITES);
+        let refused = patched(&desk.pages(three), &desk.row().await, asked(4, Some("1.2.0"), "limit = 100")).unwrap_err();
+        assert!(refused.contains("each changed the slot `ledger`"), "{refused}");
+        desk.done();
+    }
+
+    /// A publish sent again once the View moved on is held to the View as it
+    /// was at the version it was made on, and answered as it was; one that is
+    /// new, or made on the live version, is held to the View as it is now.
+    #[tokio::test]
+    async fn a_publish_sent_again_is_held_to_the_view_it_was_made_on() {
+        use crate::sidebar_pages::{as_of, patched, stage_sent};
+        let (one, two) = (shipping("1.0.0", LONG, &[LEDGER]), shipping("1.1.0", long(&[("All accounts", "Every account")]), &[LEDGER, LIMITS]));
+        let desk = Desk::with("sent-again", one).await;
+        let pages = desk.pages(two);
+        desk.edit(&pages, html(long(&[("limit = 100", "limit = 50")]))).await.unwrap();
+        let asked = |replace: &str| pill_proto::SidebarPagePatchArgs {
+            page: desk.page.clone(),
+            expected_version: 2,
+            note: None,
+            onto: Some("1.1.0".into()),
+            edits: vec![pill_proto::SidebarPagePatchEdit { section: None, find: "limit = 100".into(), replace: replace.into() }],
+        };
+        let (up, _) = patched(&pages, &desk.row().await, asked("limit = 50")).unwrap();
+        desk.edit(&pages, up.clone()).await.unwrap();
+        // Then a slot goes, and the calls of it.
+        desk.edit(&pages, SidebarPageUpsert { contracts: Some(vec![LIMITS.to_slot()]), ..html("<main class=\"u-page\"><h2>Budget</h2></main><script>pill.ready();</script>") }).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.version, row.contracts.len()), (4, 1));
+
+        let staged = |id: Option<&'static str>, up: SidebarPageUpsert| {
+            let (record, pages, me) = (desk.record.clone(), pages.clone(), desk.me.clone());
+            async move {
+                let mut command = pill_proto::Command::SidebarPageUpsert(up);
+                let staged = stage_sent(&record, &pages, id, &me, &mut command, Default::default()).await?.unwrap();
+                Ok::<_, pill_proto::Rejected>((staged.told_again(), command))
+            }
+        };
+        let was = as_of(&row, 2).unwrap();
+        let (told, command) = staged(Some("edit-2"), patched(&pages, &was, asked("limit = 50")).unwrap().0).await.unwrap();
+        assert!(told);
+        let applied = desk.record.apply(pill_proto::Envelope::new("edit-2", desk.me.clone(), command)).await.unwrap();
+        assert!(applied.replayed && matches!(applied.output, pill_proto::Output::SidebarPage { version: 3, .. }), "{applied:?}");
+        // Other edits under its id are another command.
+        let (told, command) = staged(Some("edit-2"), patched(&pages, &was, asked("limit = 75")).unwrap().0).await.unwrap();
+        assert!(told);
+        assert!(matches!(desk.record.apply(pill_proto::Envelope::new("edit-2", desk.me.clone(), command)).await, Err(pill_proto::Rejected::IdReused { .. })));
+
+        // A page that calls its slot, sent alone: held to what is declared.
+        let calls = |version: u32| SidebarPageUpsert { page: Some(desk.page.clone()), expected_version: Some(version), ..html("<main class=\"u-page\"><h2>Budget</h2></main><script>pill.contract.call('ledger', 'list'); pill.ready();</script>") };
+        assert!(staged(Some("edit-2"), calls(3)).await.unwrap().0);
+        for (id, version) in [(None, 3), (Some("never-sent"), 3), (Some("edit-2"), 4), (Some("edit-2"), 9)] {
+            let refused = staged(id, calls(version)).await.unwrap_err().to_string();
+            assert!(refused.contains("[undeclared-port]"), "{id:?} {version}: {refused}");
+        }
+        assert_eq!(desk.row().await, row);
+        desk.done();
+    }
+
+    /// A View whose template a release dropped goes back to the version it
+    /// was made of, from what the hub kept of it, and to no other bundle.
+    #[tokio::test]
+    async fn a_view_no_longer_shipped_is_reset_to_what_is_kept_of_it() {
+        let one = shipping("1.0.0", LONG, &[LEDGER]);
+        let desk = Desk::with("dropped", one).await;
+        let pages = desk.pages(&[]);
+        desk.edit(&pages, SidebarPageUpsert { contracts: Some(Vec::new()), ..html(long(&[("limit = 100", "limit = 50")])) }).await.unwrap();
+        let (up, to) = reset_of(&desk.row().await, &[], pages.kit()).unwrap();
+        assert_eq!(to, "1.0.0");
+        for wrong in [
+            SidebarPageUpsert { reset: false, ..up.clone() },
+            SidebarPageUpsert { contracts: Some(Vec::new()), ..up.clone() },
+            SidebarPageUpsert { origin: Some(BUDGET.origin()), bundle_sha256: bundle_sha256(&BUDGET), ..up.clone() },
+        ] {
+            assert!(matches!(desk.publish(&pages, wrong).await, Err(pill_proto::Rejected::Invalid { .. })));
+        }
+        desk.publish(&pages, up).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.version, row.origin.clone(), row.bundle_sha256.clone(), row.contracts.clone()), (3, Some(one[0].origin()), bundle_sha256(&one[0]), one[0].contracts()));
+        desk.done();
     }
 
     /// The regression F1-B dropped, again: a thread naming a stock bundle's

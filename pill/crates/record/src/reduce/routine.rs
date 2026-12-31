@@ -219,6 +219,11 @@ fn check_in(
             if name == EventKind::NodeSeen.as_str() {
                 return invalid(format!("a routine never runs on `{name}`: it says only when a machine was last connected"));
             }
+            // Nor by a metered session's use, written every few seconds: a
+            // routine whose turn uses one would set itself off again.
+            if name == EventKind::IntegrationSessionUpdated.as_str() {
+                return invalid(format!("a routine never runs on `{name}`: it says only that a running session was used or changed"));
+            }
             // Nor by a draft kept or let go: that is told to its member's own
             // screens alone.
             if name.starts_with("composer_draft.") {
@@ -3146,9 +3151,23 @@ fn whose_thread(ctx: &Ctx, thread: &ThreadId) -> R<Whose> {
     })
 }
 
-/// Whose work an item is: by its project and the thread that owes it,
-/// both. Fails closed on an item that is gone.
-fn whose_item(ctx: &Ctx, item: &ItemId) -> R<Whose> {
+/// Whose work an item is, for event `seq` on it, a wake on it or a thing
+/// linked to it: by its project and the thread that owes it, both. Fails
+/// closed on an item that is gone.
+///
+/// One in a project whose owing thread was removed is its project's alone
+/// from then on, as `Viewer::sees_item` reads it, so an event written after
+/// goes by the project. One written before, or as the thread went, was
+/// written of that thread's work too, behind whatever wall it stood: it is
+/// kept apart. What else names such an item (an ask, `ask_sides`; a note; a
+/// pull request's tie) reads the gone thread as `Sides::item` does, and
+/// fails closed whenever it was written.
+fn whose_item(ctx: &Ctx, item: &ItemId, seq: u64) -> R<Whose> {
+    if let Some(Item { project: Some(project), thread: Some(owner), .. }) = ctx.get::<Item>(item.as_str())? {
+        if super::registry::removed_before_event(ctx.conn, owner.as_str(), seq)? {
+            return whose_project(ctx, project);
+        }
+    }
     let mut sides = Sides::default();
     sides.item(ctx, Some(item))?;
     sides.whose(ctx)
@@ -3573,14 +3592,15 @@ fn ask_in_reach(ctx: &Ctx, routine: &Routine, id: &str) -> R<bool> {
     Ok(true)
 }
 
-/// Whose work the row an event is about is: every kind of row that lives
+/// Whose work the row event `seq` is about is: every kind of row that lives
 /// in a project, by its project; a thread or what it holds, by its thread;
 /// a row naming several (a project, a thread, an item, who made it), by
 /// every one of them together (`whose_sides`). Fails closed: a row that is
 /// gone, an assistant's or contact's held conversation and what it holds,
 /// a straddler's, sides on two walls, and any kind not placed here are
-/// kept apart, so no routine is set off by them.
-fn whose_row(ctx: &Ctx, row: &RowRef) -> R<Whose> {
+/// kept apart, so no routine is set off by them. Only an item goes by its
+/// project once the thread that owes it is gone ([`whose_item`]).
+fn whose_row(ctx: &Ctx, row: &RowRef, seq: u64) -> R<Whose> {
     let id = row.id.as_str();
     let kept = Ok(Whose::Kept);
     match row.kind {
@@ -3593,7 +3613,7 @@ fn whose_row(ctx: &Ctx, row: &RowRef) -> R<Whose> {
             Err(_) => kept,
         },
         RowKind::Item => match ItemId::parse(id) {
-            Ok(item) => whose_item(ctx, &item),
+            Ok(item) => whose_item(ctx, &item, seq),
             Err(_) => kept,
         },
         RowKind::Outcome => Ok(ctx.get::<Outcome>(id)?.map_or(Whose::Kept, |o| Whose::Project(o.project))),
@@ -3602,13 +3622,13 @@ fn whose_row(ctx: &Ctx, row: &RowRef) -> R<Whose> {
         // whose work alone would skip the resource gate.
         RowKind::Ask => kept,
         RowKind::ItemThing => match ctx.get::<ItemThing>(id)? {
-            Some(link) => whose_item(ctx, &link.item),
+            Some(link) => whose_item(ctx, &link.item, seq),
             None => kept,
         },
         RowKind::Wake => match ctx.get::<Wake>(id)? {
             Some(wake) => match wake.target {
                 WakeTarget::Thread { thread } => whose_thread(ctx, &thread),
-                WakeTarget::Item { item } => whose_item(ctx, &item),
+                WakeTarget::Item { item } => whose_item(ctx, &item, seq),
             },
             None => kept,
         },
@@ -3736,7 +3756,7 @@ fn event_in_reach(ctx: &Ctx, routine: &Routine, seq: u64, cause: &Cause) -> R<()
     let seen = match row.kind {
         RowKind::Ask => ask_in_reach(ctx, routine, row.id.as_str())?,
         _ => {
-            sees_whose(ctx, routine, whose_row(ctx, row)?)?
+            sees_whose(ctx, routine, whose_row(ctx, row, seq)?)?
                 && account_reaches_routine(ctx, routine, row)?
                 && playbook_reaches_routine(ctx, routine, cause)?
                 && keeper_reaches_routine(ctx, routine, cause)?

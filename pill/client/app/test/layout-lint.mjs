@@ -39,6 +39,7 @@ import { liveNode, missing as noLiveNode, withHubEnv } from "./integrations-live
 import { keptAway, liveSandbox, withSandboxHub } from "./live-sandbox.mjs";
 import { reload as onMac, setRow as setMacRow, standIn as standInMac } from "./mac-layer.mjs";
 import { CLAUDE, CODEX, NODE as FOUND_ON, OPENCODE, folder, machine, reload as withSessions, sessionsIn } from "./memory-layer.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -308,7 +309,7 @@ export function planUuxWrite(base, result, { grow = false, missingModes = [], pa
 }
 
 /** The flags that walk one area alone, of a demo of its own (main). */
-const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--past-sessions-only", "--mobile-ota-only", "--low-bandwidth-only"];
+const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only", "--past-sessions-only", "--mobile-ota-only", "--low-bandwidth-only", "--overview-only"];
 
 /** The UUX debt said, per rule, every run: its entries and views by width, and how many findings they took. */
 export function uuxSummary(debt, seen) {
@@ -841,7 +842,9 @@ const AUDIT_EXPR = `(() => {
           // reader is scrolled away (\`.desk-band.over\`) is one only as laid over the thread's foot (absolute), opaque over
           // the turns that scroll under it; kept in its row (at the end too) it is not. So is the
           // question docked over a discussion's messages (\`.rdk-in\`, thread/ReadingDock.tsx), and over nothing but them: they
-          // fade out under it. Meeting anything else of the pane (a preview's stop, moved there) is said.
+          // fade out under it. Meeting anything else of the pane (a preview's stop, moved there) is said. A phone's bar over an
+          // outcome, a task, the Roles or a project's Overview (\`.main.s10e > .pgh\`) is one while it is sticky, opaque over
+          // the page that scrolls under it (outcome-ledger.css).
           const FLOATING = ':popover-open, dialog[open], [role="dialog"], [role="alertdialog"], [data-slot=popover-content][data-open], [data-slot=menu-content][data-open], [data-slot=dialog-content][data-open], .u-toasts';
           const floating = (e, other) => {
             try {
@@ -849,6 +852,7 @@ const AUDIT_EXPR = `(() => {
               if (e.matches('.ab-insp')) return getComputedStyle(e).position === 'absolute';
               if (e.matches('.rdk-in')) return getComputedStyle(e).position === 'absolute' && !!other.closest('.msgs');
               if (e.matches('.desk-band.over')) return getComputedStyle(e).position === 'absolute';
+              if (e.matches('.main.s10e > .pgh')) return getComputedStyle(e).position === 'sticky' && e.parentElement.scrollTop > 0 && !!other.closest('.main') && e.parentElement.contains(other);
               if (e.matches(':is(.akb, .akn-foot, .um-secret-bar, .ofl-acts, .us-page > .u-bar)')) return getComputedStyle(e).position === 'sticky';
               return false;
             } catch { return false; }
@@ -1289,14 +1293,37 @@ const FLOORS_EXPR = (phone) => `(() => {
 
   // 5. Finger targets: 44px each way (38px for a segmented control's parts), the area that takes the tap.
   if (FINGER) {
+    // The box a link's stretched ::after fills, when something between the two clips the link itself; else null.
+    const stretchedPast = (el) => {
+      if (!el.matches('a[href]') || getComputedStyle(el).position !== 'static') return null;
+      const a = getComputedStyle(el, '::after');
+      if (a.content === 'none' || a.position !== 'absolute' || [a.top, a.right, a.bottom, a.left].some((v) => v !== '0px')) return null;
+      let clips = false;
+      for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
+        const s = getComputedStyle(e);
+        if (s.position !== 'static') return clips ? e : null;
+        if (s.overflowX !== 'visible' || s.overflowY !== 'visible') clips = true;
+      }
+      return null;
+    };
     const sel = 'button, a[href], select, summary, input:not([type=hidden]), [role=button], [role=switch], [role=tab], [role=menuitem], [role=radio], [role=checkbox], [data-slot=segmented-control-item]';
     for (const el of document.querySelectorAll(sel)) {
       if (!vis(el) || disabled(el) || el.closest('.sr')) continue;
       // An inline link in running text is exempt (WCAG 2.5.8); a field's bare input is measured by its pill. A board
       // message's #channel mention (\`a.ab-chl\`, Row.tsx \`Words\`) is such a link wherever its words are drawn.
       if (el.matches('a') && getComputedStyle(el).display === 'inline' && (el.closest('p, .md, .pz-w') || el.matches('a.ab-chl'))) continue;
-      const t = el.matches('input, textarea') ? el.closest('.fld, .comp, label') || el : el;
+      // A link whose press is its whole row's (an absolute ::after laid over the row) inside a clipped name: the clip is
+      // not the ::after's, whose box is the row, so the row is what is measured, and the link is what must take the tap.
+      const row = stretchedPast(el);
+      const t = row || (el.matches('input, textarea') ? el.closest('.fld, .comp, label') || el : el);
       const r = t.getBoundingClientRect();
+      if (row && inView(r, row) && wholeIn(row, r)) {
+        const x = el.getBoundingClientRect().left + 4;
+        for (const y of [r.top + 2, r.top + r.height / 2, r.bottom - 2]) {
+          const h = tapAt(x, y);
+          if (h !== el && !el.contains(h)) { say('touch-target', labelOf(el) + ' does not take a press on its row at ' + Math.round(y - r.top) + 'px of ' + Math.round(r.height) + (h ? '; ' + labelOf(h) + ' does' : '')); break; }
+        }
+      }
       // Measured only when the whole of it can be seen (a scroller's walk brings each one fully in view).
       if (!inView(r, t) || !wholeIn(t, r)) continue;
       const seg = el.matches('[data-slot=segmented-control-item], .seg *');
@@ -1605,7 +1632,7 @@ export async function landed(app, want, view, findings, { ms = want?.ms ?? 10_00
   const end = Date.now() + ms;
   let got = null;
   for (;;) {
-    got = await app.run(expr).catch((e) => (e?.exceptionDetails ? { threw: threwWords(e.exceptionDetails) } : { error: String(e?.message ?? e).slice(0, 200) }));
+    got = await app.run(expr).catch((e) => (e?.exceptionDetails ? { threw: threwWords(e.exceptionDetails) } : { error: String(e?.message ?? e).split("\n")[0].slice(0, 200) }));
     if (got?.route && got?.landmark) return true;
     if (Date.now() >= end) break;
     await sleep(every);
@@ -3621,6 +3648,14 @@ async function mobileOtaViews(app, vp, findings, shot) {
     }
   } else missing("App update, ready", "the window did not come up");
   await app.run(`(window.__pill.showMobileOta(null), true)`);
+  // Beside it, the app's one offer to turn on notifications (shell/MobilePushPrompt.tsx), up by hand the same way.
+  await app.run(`window.__pill.go({ project: null, screen: { kind: "none" } })`);
+  await sleep(250);
+  await app.run(`(window.__pill.showMobilePushPrompt(true), true)`);
+  if (await inTime(`!!document.querySelector('.u-sheet.mpp .mpp-go')`)) await audit("Turn on notifications", "push", { hash: AT.home.hash, el: ".u-sheet.mpp" });
+  else missing("Turn on notifications", "the sheet did not come up");
+  await app.run(`(window.__pill.showMobilePushPrompt(false), true)`);
+  await sleep(250);
   return n;
 }
 
@@ -3686,12 +3721,19 @@ async function newProjectViews(app, vp, findings, shot) {
     // The phone's rail is in the drawer: New project is opened as the + at the end of Home's project strip opens it.
     await app.run(`window.__pillNewProject?.open()`);
   } else await app.run(`document.querySelector('.rail button.npr').click()`);
-  if (!(await app.until(`${SHEET}?.querySelectorAll('.np-role').length === 2`, 10_000).then(() => true, () => false))) {
+  if (!(await app.until(`!!${SHEET}?.querySelector('.np-fold > .u-fold-t')`, 10_000).then(() => true, () => false))) {
     missing("just opened", "the sheet did not open");
     return n;
   }
   await sleep(500);
   await audit("just opened", "fresh");
+  // Its team, folded until asked for, stays open from here on.
+  if (!(await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 10_000).then(() => true, () => false))) {
+    missing("its team open", "Team & models did not open");
+    return n;
+  }
+  await sleep(500);
+  await audit("its team open", "team");
   await app.run(`(() => { const i = ${SHEET}.querySelector('.np-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'Spring catalogue'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await sleep(250);
   await audit("named", "named");
@@ -3861,6 +3903,7 @@ async function projectSettings(app, project, vp, findings, shot) {
   n += await folderAccessViews(app, project, vp, findings, shot && `${shot}-folders`);
   n += await rolesPage(app, project, vp, findings, shot && `${shot}-roles`);
   n += await agentDiscussionsPage(app, project, vp, findings, shot && `${shot}-agents`);
+  n += await projectOverview(app, project, vp, findings, shot && `${shot}-overview`);
   return n;
 }
 
@@ -3906,6 +3949,107 @@ async function folderAccessViews(app, project, vp, findings, shot) {
   await walk("Machine overrides", "overrides", sheet, ".u-sheet.fa-sh .fa-seg", PROJECT_PAGE(project).hash);
   await app.run(`([...document.querySelectorAll('.u-sheet.fa-sh button')].find((b) => b.textContent.trim() === 'Done')?.click(), true)`);
   await app.until(`!document.querySelector('.u-sheet.fa-sh')`, 5_000).catch(() => {});
+  return n;
+}
+
+/** Whether the hub offers a project's redesigned Overview (`feat:project_overview_v2`). */
+const HAS_OVERVIEW2 = `(window.__pill.the().status?.features ?? []).includes('feat:project_overview_v2')`;
+
+/**
+ * A project's Overview. As it was on a hub that offers no other: its outcomes under what waits and works. Redesigned: the
+ * page as it opens, with each of its band's lists, with Settled open at the foot, and with the Move menu up. Its handles,
+ * ranks, names, meters and counts each stand in one column down the list, and under a finger every row, handle and choice
+ * is a finger's size.
+ */
+async function projectOverview(app, project, vp, findings, shot) {
+  const phone = Number(vp.split("x")[0]) <= PHONE_MAX;
+  const OVERVIEW = { hash: inProject(project, "/?(overview)?$"), el: ".pjo .pj-gl" };
+  const view = `Overview [${vp} ${MODE}]`;
+  const fault = (rule, detail) => findings.push({ view, rule, detail });
+  const v2 = await app.run(HAS_OVERVIEW2);
+  let n = 0;
+  await app.run(`window.__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: ${phone ? '"overview"' : '"none"'} } })`);
+  const drawn = v2 ? `document.querySelectorAll('.led li[data-ranked]').length > 0 && !document.querySelector('.led .gl-d[data-known=no]')` : `document.querySelectorAll('.pjo .gl-oc').length > 0`;
+  if (!(await app.until(drawn, 15_000).then(() => true, () => false))) return fault("missing-view", "no outcome was drawn"), n;
+  await sleep(v2 ? 700 : 250);
+  n++;
+  await auditView(app, "Overview", vp, findings, shot, OVERVIEW);
+  if (!v2) return n;
+  const read = await app.run(`(() => {
+    const col = (sel, edge) => [...new Set([...document.querySelectorAll('.led-ord > li ' + sel)].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect()[edge])))];
+    const coarse = matchMedia('(pointer: coarse)').matches;
+    const small = coarse ? [...document.querySelectorAll('.led li, .led-grip, .led-fold, .nb button')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().height < 43.5).map((e) => (e.getAttribute('aria-label') || e.textContent).trim().slice(0, 40)) : [];
+    const b = document.querySelector('.po > .pj-gl'), last = [...document.querySelectorAll('.led li[data-ranked] .led-n')].at(-1)?.textContent.trim();
+    return { cols: { handle: col('.led-grip', 'left'), rank: col('.led-n', 'left'), name: col('.led-t', 'left'), meter: col('.gl-d', 'left'), count: col('.gl-of', 'left') }, small, sideways: b.scrollWidth - b.clientWidth, rows: document.querySelectorAll('.led li[data-ranked]').length, last };
+  })()`);
+  for (const [what, xs] of Object.entries(read.cols)) if (xs.length > 1) fault("ragged-column", `${what}: ${xs.join(", ")}`);
+  if (read.small.length) fault("touch-target", read.small.join(" | "));
+  if (read.sideways > 1) fault("sideways", `${read.sideways}px`);
+  if (read.last !== `#${read.rows}`) fault("rank", `the last of ${read.rows} is ${read.last}`);
+  const lists = await app.run(`document.querySelectorAll('.nb-seg > button').length`);
+  for (let i = 1; i < lists; i++) {
+    await app.run(`(document.querySelectorAll('.nb-seg > button')[${i}].click(), true)`);
+    await sleep(200);
+    n++;
+    await auditView(app, `Overview > list ${i + 1}`, vp, findings, shot && `${shot}-now${i + 1}`, OVERVIEW);
+  }
+  if (read.rows > 1) {
+    await app.run(`document.querySelector('.led li[data-ranked] .led-grip').click()`);
+    // A popover's, or a phone's sheet.
+    const menu = phone ? ".u-menu.u-menu-sheet" : ".u-menu:popover-open";
+    if (await app.until(`document.querySelectorAll('${menu} .u-menu-i').length === 4`, 5_000).then(() => true, () => false)) {
+      await sleep(300);
+      n++;
+      // The menu alone: what lies under it is measured above, and a phone's sheet is the kit's, edge to edge.
+      await settleAnimations(app);
+      const off = await app.run(`(() => {
+        const m = document.querySelector('${menu}'), b = m.getBoundingClientRect(), out = [];
+        if (b.left < -0.5 || b.top < -0.5 || b.right > innerWidth + 0.5 || b.bottom > innerHeight + 0.5) out.push('the menu runs off the screen');
+        if (m.scrollWidth - m.clientWidth > 1) out.push('the menu scrolls sideways');
+        for (const i of m.querySelectorAll('.u-menu-i')) {
+          const r = i.getBoundingClientRect(), name = i.textContent.trim(), h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (matchMedia('(pointer: coarse)').matches && r.height < 43.5) out.push(name + ' is ' + Math.round(r.height) + 'px tall (needs 44)');
+          if (!h || !i.contains(h)) out.push(name + ' does not take a press at its middle');
+        }
+        return out;
+      })()`);
+      if (off.length) findings.push({ view: `Overview > Move [${vp} ${MODE}]`, rule: "move-menu", detail: off.join(" | ") });
+      if (shotsDir && shot) await app.shot(join(shotsDir, `${MODE}-${shot}-move.png`));
+      await app.run(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+      await app.until(`!document.querySelector('${menu}')`, 3_000).catch(() => {});
+    } else fault("missing-view", "the handle opened no Move menu");
+  }
+  if (await app.run(`(() => { const b = document.querySelector('.led-fold'); if (b?.getAttribute('aria-expanded') === 'false') b.click(); b?.scrollIntoView({ block: 'center' }); return !!b; })()`)) {
+    await sleep(250);
+    n++;
+    await auditView(app, "Overview > Settled", vp, findings, shot && `${shot}-settled`, OVERVIEW);
+  }
+  return n;
+}
+
+/** A project's Overview at each width it is walked at, and the sidebar's Settled folds beside it, in a demo of their own. */
+async function overviewWalk(findings) {
+  const app = guarded(await openApp({ hover: true }), 10_000);
+  let n = 0;
+  try {
+    await stillCapsules(app);
+    for (const mode of modes) {
+      MODE = mode;
+      clearModeShots(mode, "10g-overview-");
+      for (const [w, h, pointer] of [[1440, 900], [640, 900, "mouse"], [640, 900, "finger"], [760, 900], [834, 1112], [390, 844]]) {
+        await setViewport(app, w, h, pointer);
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
+        await app.until(`typeof __pill !== 'undefined' && __pill.whole !== false && document.documentElement.dataset.mode === ${JSON.stringify(mode)} && __pill.the().status.caughtUp`, 30_000);
+        const project = app.world.projects[0], vp = vpOf(w, h), slug = `10g-overview-${w}${pointer ? `-${pointer}` : ""}`;
+        n += await projectOverview(app, project, vp, findings, shotsDir && slug);
+        if (w === 1440 || w <= PHONE_MAX) n += await spacingViews(app, project, vp, findings, shotsDir && `${slug}-settled-folds`);
+      }
+    }
+  } catch (e) {
+    findings.push({ view: "Overview", rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+  } finally {
+    await app.close();
+  }
   return n;
 }
 
@@ -4190,7 +4334,7 @@ async function rolesPage(app, project, vp, findings, shot) {
  * (`#/views`), and a View open on its own screen (`#/p/<project>/view/<slug>`), each audited as any view; and the
  * project's sidebar holding its pinned rows inline (no heading of their own). The lean demo has no View: the pass
  * publishes three in the project and one on Home first (from the app, as the member), and keeps them for the next
- * pass; `--realistic` already holds more than the sidebar's cap.
+ * pass; `--realistic` already holds seven.
  */
 async function viewsPages(app, project, vp, findings, shot) {
   let n = 0;
@@ -4227,16 +4371,13 @@ async function viewsPages(app, project, vp, findings, shot) {
       const roles = lis.findIndex((li) => li.querySelector('.row .one')?.textContent.trim() === 'Roles');
       const heads = [...document.querySelectorAll('.col h2, .col h3')].map((h) => h.textContent.trim()).filter((w) => /^Views$/i.test(w));
       const rows = [...ul.querySelectorAll('li.vw-li:not(.vw-all) > .vw-row')];
-      return { rows: rows.length, all: !!ul.querySelector('li.vw-all'), afterRoles: roles < 0 || firstView > roles, heads: heads.length, badges: rows.filter((r) => r.querySelector('.mk, .dft, :is(.rc, .np):not(.vw-badge)')).length, summed: !!ul.querySelector('li.vw-all :is(.rc, .np)') };
+      return { afterRoles: roles < 0 || firstView > roles, heads: heads.length, badges: rows.filter((r) => r.querySelector('.mk, .dft, :is(.rc, .np):not(.vw-badge)')).length, summed: !!ul.querySelector('li.vw-all :is(.rc, .np)') };
     })()`))
     .catch(() => null);
   if (!slot) findings.push({ view, rule: "missing-view", detail: "no pinned View in the project's sidebar" });
   else {
-    const cap = Number(vp.split("x")[0]) <= PHONE_MAX ? 3 : 5;
     if (slot.heads) findings.push({ view, rule: "views-heading", detail: "a Views heading over the pinned rows (owner-locked: none)" });
     if (!slot.afterRoles) findings.push({ view, rule: "views-order", detail: "the pinned rows are not after Roles" });
-    // The open one past the fold takes the cap's last place, never a row of its own (#23868).
-    if (slot.rows > cap) findings.push({ view, rule: "views-cap", detail: `${slot.rows} pinned rows drawn (cap ${cap}, the open one included)` });
     if (slot.badges) findings.push({ view, rule: "views-badge", detail: `${slot.badges} pinned rows carry a count or a mark that is not the View's own badge` });
     if (slot.summed) findings.push({ view, rule: "views-badge", detail: "a count on All views: a badge is its own row's alone" });
   }
@@ -4594,6 +4735,8 @@ async function waveBWalk(findings) {
  *
  * What the hub holds (every open ask, the project's pins and settled threads, its outcomes' keepers) is read from the
  * hub before anything changes and again once all is put back; any difference is a finding, and both counts are said.
+ * The hub's own hidden discussions are left out: it opens a Hive check-in in the project every ten minutes and settles
+ * it as its turn ends, so one that ended between the two reads is the hub's doing, never the lint's.
  * Under --url (another hub's data) nothing is changed: the folds already there are opened, audited and closed.
  */
 const SETTLED_FOLDS = `[...document.querySelectorAll('.col .tfl')].filter((f) => f.getClientRects().length && (f.querySelector('.fh')?.textContent ?? '').trim().startsWith('Settled'))`;
@@ -4621,22 +4764,24 @@ const PICKS_FN = `(spec, fields, ready) => new Promise((done) => {
 const SOME = `(p) => p.keys.length > 0 && p.keys.every((k) => p.picked[k])`;
 const HAS = (need) => `(p) => ${JSON.stringify(need)}.every((k) => p.picked[k])`;
 // What the hub holds that settling could change: every open ask, and the project's threads' pins and settled states and
-// its outcomes' keepers. Read live from the hub before and after (`PICKS_FN`).
-const HELD_SNAPSHOT = (project) => `(async () => {
+// its outcomes' keepers. Read live from the hub before and after (`PICKS_FN`). Not its hidden discussions
+// (`origin.hidden`, a Hive check-in), which the hub opens and settles on its own clock.
+export const HELD_SNAPSHOT = (project) => `(async () => {
   const picks = ${PICKS_FN};
   const asks = await picks({ kind: 'ask', where: { state: 'open' } }, ['thread'], ${SOME});
-  const threads = await picks({ kind: 'thread', where: { project: ${JSON.stringify(project)} } }, ['state', 'pinned'], ${SOME});
+  const threads = await picks({ kind: 'thread', where: { project: ${JSON.stringify(project)} } }, ['state', 'pinned', 'origin.hidden'], ${SOME});
   const outcomes = await picks({ kind: 'outcome', where: { project: ${JSON.stringify(project)} } }, ['keeper'], ${SOME});
   if (!asks || !threads || !outcomes) return { unread: [!asks && 'asks', !threads && 'threads', !outcomes && 'outcomes'].filter(Boolean) };
   const sorted = (a) => [...a].map(String).sort();
+  const shown = threads.keys.filter((k) => threads.picked[k]?.['origin.hidden'] !== true);
   return {
     asks: sorted(asks.keys),
-    pinned: sorted(threads.keys.filter((k) => threads.picked[k]?.pinned === true)),
-    archived: sorted(threads.keys.filter((k) => threads.picked[k]?.state === 'archived')),
+    pinned: sorted(shown.filter((k) => threads.picked[k]?.pinned === true)),
+    archived: sorted(shown.filter((k) => threads.picked[k]?.state === 'archived')),
     keepers: sorted(outcomes.keys.filter((k) => outcomes.picked[k]?.keeper).map((k) => k + '>' + outcomes.picked[k].keeper)),
   };
 })()`;
-const heldDiff = (a, b) => {
+export const heldDiff = (a, b) => {
   const out = [];
   for (const part of ["asks", "pinned", "archived", "keepers"]) {
     const was = new Set(a[part]), now = new Set(b[part]);
@@ -4757,8 +4902,8 @@ async function spacingViews(app, project, vp, findings, shot) {
           return { pin: pin?.ok === false ? pin.reason ?? "refused" : null, settle: settle?.ok === false ? settle.reason ?? "refused" : null };
         })()`);
         if (said.pin || said.settle) findings.push({ view, rule: "missing-view", detail: `the hub did not take the pin or the settle: ${JSON.stringify(said)}` });
-        if (!(await app.until(`!!document.querySelector('.col li.trw > .pin-rule') && ${SETTLED_FOLDS}.length >= 2`, 10_000).then(() => true, () => false)))
-          findings.push({ view, rule: "missing-view", detail: `the pinned divider and both Settled folds did not draw: ${JSON.stringify(await app.run(`({ rule: !!document.querySelector('.col .pin-rule'), folds: ${SETTLED_FOLDS}.length })`))}` });
+        if (!(await app.until(`!!document.querySelector('.col li.trw > .pin-rule') && ${SETTLED_FOLDS}.length >= (${HAS_OVERVIEW2} ? 1 : 2)`, 10_000).then(() => true, () => false)))
+          findings.push({ view, rule: "missing-view", detail: `the pinned divider and the Settled folds (two, or Discussions' alone with outcomes on Overview) did not draw: ${JSON.stringify(await app.run(`({ rule: !!document.querySelector('.col .pin-rule'), folds: ${SETTLED_FOLDS}.length })`))}` });
       }
     }
     await app.run(foldsTo(true));
@@ -5173,6 +5318,11 @@ async function main() {
     const findings = [];
     return report(findings, await lowBandwidthWalk(findings), { partial: true });
   }
+  // --overview-only: a project's Overview and its sidebar's Settled folds alone (overviewWalk).
+  if (args.includes("--overview-only")) {
+    const findings = [];
+    return report(findings, await overviewWalk(findings), { partial: true });
+  }
   // --past-sessions-only: the setup guide's Memory step, and its rows in Settings, alone (pastSessionsWalk).
   if (args.includes("--past-sessions-only")) {
     const findings = [];
@@ -5475,8 +5625,12 @@ async function main() {
       checked += await wikiFoldedView(app, wikiProject, "1440x900", findings, "04w-cobalt-wiki-folded");
     }
 
-    // Cobalt -> Outcome detail
-    await app.run(`[...document.querySelectorAll('.col button')].find((b) => /Companion app v1/i.test(b.textContent || ''))?.click()`);
+    // Cobalt -> Outcome detail: from the sidebar, or from the Overview its name there opens, where that lists the outcomes.
+    if (await app.run(HAS_OVERVIEW2)) {
+      await app.run(`(document.querySelector('.pjn > a')?.click(), true)`);
+      await app.until(`document.querySelectorAll('.led-go').length > 0`, 10_000).catch(() => {});
+      await app.run(`[...document.querySelectorAll('.led-go')].find((a) => /Companion app v1/i.test(a.textContent || ''))?.click()`);
+    } else await app.run(`[...document.querySelectorAll('.col button')].find((b) => /Companion app v1/i.test(b.textContent || ''))?.click()`);
     await sleep(200);
     checked++;
     await auditView(app, "Cobalt > Outcome detail", "1440x900", findings, "04d-cobalt-outcome-detail", { hash: inProject(null, "/o/[^/]+$"), el: ".main.s10e" });

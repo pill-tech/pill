@@ -206,9 +206,11 @@ fn a_read_only_plan_takes_no_stdin_unless_its_manifest_opts_in() {
     let github = catalog.get("github").unwrap();
     assert!(!github.manifest.runtime.allow_read_only_stdin());
     let argv = v(&["api", "graphql", "--input", "-"]);
-    let read = plan_run_for_tier(github, "work", CapabilityTier::ReadOnly, &argv).unwrap();
+    let reads = v(&["api", "user"]);
+    let read = plan_run_for_tier(github, "work", CapabilityTier::ReadOnly, &reads).unwrap();
     assert!(read.disallow_stdin && read.disallow_input_files, "read-only");
-    assert!(plan_run(github, "work", &argv).unwrap().disallow_stdin, "unknown is the lowest");
+    assert!(plan_run(github, "work", &reads).unwrap().disallow_stdin, "unknown is the lowest");
+    assert!(plan_run_for_tier(github, "work", CapabilityTier::ReadOnly, &argv).unwrap_err().contains("--input"), "read-only names no body either");
     for tier in [CapabilityTier::Standard, CapabilityTier::Admin] {
         assert!(!plan_run_for_tier(github, "work", tier, &argv).unwrap().disallow_stdin, "{tier:?}");
     }
@@ -393,6 +395,54 @@ fn a_plan_holds_a_flags_values_to_the_callers_level_and_carries_its_rules() {
     assert_eq!(plan_run(&entry, "work", &v(&["pr", "list"])).unwrap().blocked_flag_value_substrings.len(), 2);
 }
 
+/// `#90676` Minor 1: a call that breaks a rule of its level and one of every
+/// level is told of no level that allows it, whichever rule is met first.
+#[test]
+fn a_call_refused_at_every_level_names_no_level_that_allows_it() {
+    use pill_plugin::integration::{BlockedFlagValueSuffix, CapabilityTier as Level, FlagValueHosts};
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let catalog = bundled();
+    let azure = catalog.get("azure").unwrap();
+    let list = v(&["ad", "app", "list"]);
+    // Each is Read-only's alone: a blocked flag, an `@` word.
+    let own = [v(&["--next-token", "t"]), v(&["--filter", "@f"])];
+    for own in &own {
+        let words = [list.clone(), own.clone()].concat();
+        let why = plan_run_for_tier(azure, "work", ReadOnly, &words).unwrap_err();
+        assert!(why.ends_with("at read-only: the standard level allows it"), "{own:?}: {why}");
+        assert!(plan_run_for_tier(azure, "work", Standard, &words).is_ok(), "{own:?}: as the refusal says");
+        for every in [v(&["--query", "[].keyCredentials"]), v(&["--a.b", "x"])] {
+            let words = [list.clone(), own.clone(), every.clone()].concat();
+            for tier in [ReadOnly, Standard, Admin] {
+                let why = plan_run_for_tier(azure, "work", tier, &words).unwrap_err();
+                assert!(!why.contains("allows it"), "{tier:?} {own:?} {every:?}: {why}");
+            }
+        }
+    }
+
+    // A rule Azure has none of: a value's blocked suffix.
+    let mut entry = azure.clone();
+    entry.manifest.runtime.blocked_flag_value_suffixes = vec![BlockedFlagValueSuffix { flag: "--to".into(), suffix: "lua".into(), strip_after: Vec::new() }];
+    entry.manifest.runtime.flag_value_hosts = vec![FlagValueHosts { subcommand: None, flag: "--app".into(), abbrev_from: None, hosts: v(&["*.example.com"]), tier: Some(Level::ReadOnly) }];
+    let refused = |more: &[&str]| plan_run_for_tier(&entry, "work", ReadOnly, &[list.clone(), v(&["--app", "https://other.test"]), v(more)].concat()).unwrap_err();
+    assert!(refused(&[]).ends_with("at read-only: the standard level allows it"), "{}", refused(&[]));
+    let why = refused(&["--to", "x.lua"]);
+    assert!(!why.contains("allows it"), "{why}");
+}
+
+/// `#90743` Minor 4: a call from elsewhere reaches the regional hosts
+/// `containerapp logs show` reads from, never one an app is served at.
+#[test]
+fn azure_reaches_the_container_apps_log_stream_and_no_app() {
+    let catalog = bundled();
+    let run = plan_run_for_tier(catalog.get("azure").unwrap(), "work", CapabilityTier::ReadOnly, &v(&["containerapp", "logs", "show", "-n", "ca1", "-g", "rg"])).unwrap();
+    let reaches = |host: &str| pill_proto::integrations_exec::network_host_covered(&run.allowed_hosts, host);
+    assert!(reaches("eastus.azurecontainerapps.dev") && reaches("northcentralus.azurecontainerapps.dev"));
+    for host in ["ca1.happy-hill-1a2b3c4d.eastus.azurecontainerapps.io", "azurecontainerapps.dev", "evilazurecontainerapps.dev", "eastus.azurecontainerapps.dev.example.com"] {
+        assert!(!reaches(host), "{host}");
+    }
+}
+
 #[test]
 fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder() {
     let catalog = bundled();
@@ -419,7 +469,7 @@ fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder
     let mut prefixed = github.clone();
     prefixed.manifest.runtime.blocked_arg_prefixes = v(&["|", "https://"]);
     for argv in [v(&["api", "|id"]), v(&["api", "--input=|id"]), v(&["api", "-F|id"]), v(&["api", "HTTPS://evil.example"])] {
-        let why = plan_run(&prefixed, "work", &argv).unwrap_err();
+        let why = plan_run_for_tier(&prefixed, "work", CapabilityTier::Standard, &argv).unwrap_err();
         assert!(why.starts_with("GitHub never takes an argument starting with"), "{argv:?}: {why}");
         assert!(!why.contains("evil.example") && !why.contains("|id"), "the word itself is never said: {why}");
     }
@@ -430,7 +480,7 @@ fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder
     let mut midword = github.clone();
     midword.manifest.runtime.blocked_arg_substrings = v(&["${"]);
     for argv in [v(&["api", "x${.env:GH_TOKEN}"]), v(&["api", "--field=a${b}"]), v(&["api", "--", "${HOME}"])] {
-        let why = plan_run(&midword, "work", &argv).unwrap_err();
+        let why = plan_run_for_tier(&midword, "work", CapabilityTier::Standard, &argv).unwrap_err();
         assert!(why.starts_with("GitHub never takes an argument holding `${`"), "{argv:?}: {why}");
         assert!(!why.contains("GH_TOKEN") && !why.contains("field"), "the word itself is never said: {why}");
     }
@@ -461,7 +511,7 @@ fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder
         assert!(why.starts_with("GitHub never takes a dotted flag"), "{argv:?}: {why}");
         assert!(!why.contains("evil.example") && !why.contains("hostname") && !why.contains("s3cr3t"), "the word itself is never said: {why}");
     }
-    let planned = plan_run(&dotted, "work", &v(&["api", "--input=body.json", "repos/a.b/c"])).unwrap();
+    let planned = plan_run_for_tier(&dotted, "work", CapabilityTier::Standard, &v(&["api", "--input=body.json", "repos/a.b/c"])).unwrap();
     assert!(planned.block_dotted_flags, "carried to the node");
     assert!(!plan_run(github, "work", &v(&["api", "--hostname.x=1"])).unwrap().block_dotted_flags, "only where the manifest says");
 }
@@ -1068,7 +1118,7 @@ fn a_proxied_gh_jq_filter_passes_and_a_path_behind_a_non_path_flag_does_not() {
     let github = catalog.get("github").unwrap();
     let reported = r#".total_count as $t | "total=\($t)", (.check_runs[] | [.name, .status, (.conclusion // "-"), .started_at, (.completed_at // "-"), (.details_url|tostring)] | @tsv)"#;
     let plan = |argv: &[&str]| {
-        let mut run = plan_run(github, "work", &v(argv)).unwrap();
+        let mut run = plan_run_for_tier(github, "work", CapabilityTier::Standard, &v(argv)).unwrap();
         run.proxied = true;
         run
     };
@@ -1756,10 +1806,59 @@ fn a_site_proves_the_ways_their_program_cannot() {
     // Every check the table names is one a node makes, and names a
     // secret and a way its manifest has.
     for probe in SITE_CHECKS {
+        // RentCast's plugin ships after the check it waits on; held to the
+        // same once it is bundled.
+        if probe.id == "rentcast" && catalog.get(probe.id).is_none() {
+            continue;
+        }
         let entry = catalog.get(probe.id).unwrap_or_else(|| panic!("{} is bundled", probe.id));
         let way = entry.manifest.way(probe.provider).unwrap_or_else(|why| panic!("{}: {why}", probe.id));
         assert!(way.secrets.iter().any(|secret| secret.name == probe.secret), "{}: {}", probe.id, probe.secret);
+        // A service's own address is one the manifest says it reaches.
+        if let SiteAt::Fixed(url) = &probe.at {
+            let (host, _) = http_probe_url_check(url).unwrap_or_else(|why| panic!("{}: {why}", probe.id));
+            assert!(host_matches_allowlist(&host, &manifest_hosts(&entry.manifest)), "{}: permissions.network names no {host}", probe.id);
+        }
     }
+}
+
+/// The table of sites is of Pill's own integrations: a plugin of the
+/// owner's, or one run from a folder, whose id is one of the table's
+/// (RentCast's was free to take before it shipped) never has its secret
+/// sent there. Nor does a built-in whose manifest does not name the host.
+#[test]
+fn a_site_is_only_ever_asked_for_a_built_in_that_names_it() {
+    let catalog = bundled();
+    // Resend's manifest under each id: a CLI with one secret, `api_key`.
+    let named = |id: &str, host: &str| {
+        let mut entry = catalog.get("resend").unwrap().clone();
+        entry.id = id.into();
+        entry.manifest.permissions.network = vec![host.into()];
+        entry
+    };
+    for (id, host) in [("rentcast", "api.rentcast.io"), ("resend", "api.resend.com"), ("zotero", "api.zotero.org")] {
+        let built_in = named(id, host);
+        let url = site_probe(&built_in, None).unwrap().unwrap_or_else(|| panic!("{id}: the premise")).url;
+        assert!(url.starts_with(&format!("https://{host}/")), "{id}: {url}");
+        for (ours, folder) in [(false, None), (true, Some("/home/me/plugin".to_owned())), (false, Some("/home/me/plugin".to_owned()))] {
+            let mut own = built_in.clone();
+            (own.manifest.built_in, own.package_dir) = (ours, folder);
+            assert_eq!(site_probe(&own, None), Ok(None), "{id}: built in: {ours}");
+            let IntegrationOp::Probe { http, .. } = plan_probe(&own, None, 10_000).unwrap() else { panic!("a probe") };
+            assert_eq!(http, None, "{id}: built in: {ours}: its machine is sent no site");
+        }
+        for elsewhere in ["example.com", "rentcast.io", "api.rentcast.io.example.com"] {
+            let why = site_probe(&named(id, elsewhere), None).unwrap_err();
+            assert!(why.contains(host) && why.contains("permissions.network"), "{id}: {why}");
+        }
+    }
+    assert!(site_probe(&named("rentcast", "*.rentcast.io"), None).unwrap().is_some(), "a wildcard names it");
+    // RentCast's alone bills a 2xx, and only as Pill's own.
+    let row = with_values(1, "rentcast", None, &[]);
+    let mut rentcast = named("rentcast", "api.rentcast.io");
+    assert!(site_bills_2xx(&rentcast, &row) && !site_bills_2xx(&named("resend", "api.resend.com"), &row));
+    rentcast.manifest.built_in = false;
+    assert!(!site_bills_2xx(&rentcast, &row));
 }
 
 /// Jira and Confluence sign in at Atlassian's one hosted server, each
@@ -1826,8 +1925,8 @@ fn an_unknown_way_in_requires_every_ways_secrets() {
 /// proxied call, a `..:` component, `..` before a variable, a braced
 /// (or defaulted) variable, `%NAME%\\` and a rooted drive are refused
 /// whatever the manifest says; a bare `$HOME` only where it sets
-/// `runtime.block_bare_env_vars`, and a coder path only where it sets
-/// `runtime.block_coder_paths`, each carried to the node by the plan. A
+/// `runtime.block_bare_env_vars`, and a coder path or a percent-encoded one
+/// only where it sets `runtime.block_coder_paths`, each carried to the node by the plan. A
 /// drive-relative `X:100-200` names no path on the POSIX hosts the hub
 /// sends to.
 #[test]
@@ -1841,7 +1940,7 @@ fn a_proxied_coder_path_drive_relative_path_or_bare_variable_is_refused_before_t
         Ok(()) => false,
     };
     let always = ["..:/host", "--in=..:x", "${TMPDIR}x", "${HOME}.bak", "${UNSET:-/etc/passwd}", "%USERPROFILE%\\x", "%HOMEDRIVE%\\x", "..$HOME/x", "./..${HOME}", "custom://..%USERPROFILE%\\x", "C:\\Windows"];
-    let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "ephemeral:text:/etc/passwd"];
+    let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "ephemeral:text:/etc/passwd", "%2Fetc%2Fpasswd", "%2e%2e%2fx", "--template=%2E%2E/x", "-H%2Fetc%2Fpasswd", "%252Fetc%252Fpasswd"];
     let searches = ["path:/src", "resource_name:/api/users", "transaction:/api/0/projects/"];
     let posix = ["C:x", "X:100-200", "--region=X:100-200", "--a=b:c", "-c:V:0", "R:out.raw", "-oc:.env"];
     let bare = ["$HOME", "--in=$AWS_CONFIG_FILE", "--dir=$HOME", "-d$HOME", "$HOME.bak", "$TMPDIR"];
@@ -1859,7 +1958,7 @@ fn a_proxied_coder_path_drive_relative_path_or_bare_variable_is_refused_before_t
     }
     run.block_bare_env_vars = true;
     run.block_coder_paths = true;
-    run.argv = v(&["convert", "costs $50", "^foo$", "-c:a:0", "-map", "0:v:0", "00:00:05", "concat:a.ts|b.ts", "owner:feat/branch", "arn:aws:s3:::bucket", "%C3%A9", "100%"]);
+    run.argv = v(&["convert", "costs $50", "^foo$", "-c:a:0", "-map", "0:v:0", "00:00:05", "concat:a.ts|b.ts", "owner:feat/branch", "arn:aws:s3:::bucket", "%C3%A9", "100%", "report%201.md", "a%2Fb", "%Y/%m/%d", "frame_%04d.png", "%2d/x.png"]);
     assert!(proxied_path_check(&run).is_ok());
 }
 
@@ -1894,7 +1993,7 @@ fn the_shipped_manifests_switches_reach_the_plan_and_hold_a_call_from_elsewhere(
         for word in ["text:/etc/passwd", "text://etc/passwd", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "8BIM:/etc/passwd", "msl:/x", "--in:text:/etc/passwd", "https://example.com/x.mp4"] {
             assert!(check(&run, word).is_err(), "{id}: {word}");
         }
-        for word in ["-c:v", "-c:V:0", "-c:a:0", "0:v:0", "00:00:05", "concat:a.ts|b.ts", "R:out.raw", "$HOME", "out.mp4"] {
+        for word in ["-c:v", "-c:V:0", "-c:a:0", "0:v:0", "00:00:05", "concat:a.ts|b.ts", "R:out.raw", "$HOME", "out.mp4", "frame_%04d.png", "%2d/x.png", "f%3d/x.png", "%w x %h", "50%x50%", "drawtext=text='%{localtime\\:%d/%m/%Y}'"] {
             assert!(check(&run, word).is_ok(), "{id}: {word}");
         }
     }
@@ -1911,7 +2010,7 @@ fn the_shipped_manifests_switches_reach_the_plan_and_hold_a_call_from_elsewhere(
             &["SELECT account WHERE account ~ '^(Income|Expenses)' AND year = 2026", "JOURNAL 'Assets:Bank:EUR'", "SELECT account WHERE narration ~ '..'", "SELECT account WHERE narration ~ '[0-9]+'", "SELECT account WHERE account ~ '^Assets:Bank$'"][..],
         ),
         ("mediainfo", &["master.mov"][..], &["sftp://host/x", "--Inform=ftp://host/x"][..], &["--Inform=Video;%Width%x%Height% %FrameRate%", "--Output=JSON"][..]),
-        ("pandoc", &["notes.md", "-t", "gfm"][..], &["--resource-path=.:/etc", "https://example.com/a.md"][..], &["--resource-path=.:images", "geometry:margin=1in"][..]),
+        ("pandoc", &["notes.md", "-t", "gfm"][..], &["--resource-path=.:/etc", "https://example.com/a.md", "%2Fetc%2Fpasswd", "--template=%2Fetc%2Fpasswd", "--css=%2E%2E/x.css", "--csl=..%2Fx.csl", "-H%2Fetc%2Fpasswd", "-A%2e%2e%2fx"][..], &["--resource-path=.:images", "geometry:margin=1in", "report%201.md", "--css=styles%2Fmain.css", "date=%Y/%m/%d"][..]),
     ] {
         let run = plan(id, argv);
         assert!(run.block_coder_paths, "{id}");
@@ -2208,12 +2307,12 @@ fn nextcloud_talk_and_telegram_probe_with_one_read_and_install_as_pinned() {
     assert_eq!(expect_json, &BTreeMap::from([("type".to_owned(), json!("user"))]));
     let order = plan_install_in(&telegram, &catalog).unwrap();
     // Its folder keyed by the commit, its constraints and what is installed beside it too; the version uv's list is held to, the version alone.
-    assert_eq!((order.plugin_id.as_str(), order.program.as_deref(), order.version.as_deref()), ("dev.pill.telegram", Some("telegram-mcp"), Some("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312")));
+    assert_eq!((order.plugin_id.as_str(), order.program.as_deref(), order.version.as_deref()), ("dev.pill.telegram", Some("telegram-mcp"), Some("3.5.93+5d1c740ce810.c-0fc4c169fb4d.w-c6260076c4b5.py312")));
     let InstallStep::Command { argv, expected_version, uv_package, bin_dir, files, .. } = &order.step else { panic!("{:?}", order.step) };
     let constraints = format!("{INSTALL_DIR}/constraints.txt");
-    assert_eq!(argv, &v(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--constraints", constraints.as_str(), "--with", "python-socks==3.2.2", "telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@36a598f5abd11036e186bf04ba63a2981d9874d1"]));
+    assert_eq!(argv, &v(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--constraints", constraints.as_str(), "--with", "python-socks==3.2.2", "telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@5d1c740ce810a4e4d43d2302c43b9af63c542f2c"]));
     assert!(!argv.iter().any(|word| word == "--no-build"), "a git checkout is built: never claimed wheels-only");
-    assert_eq!((expected_version.as_str(), uv_package.as_deref(), bin_dir.as_deref()), ("3.5.33", Some("telegram-mcp"), Some("bin")));
+    assert_eq!((expected_version.as_str(), uv_package.as_deref(), bin_dir.as_deref()), ("3.5.93", Some("telegram-mcp"), Some("bin")));
     assert_eq!(files.get("constraints.txt").map(String::as_str), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n"), "{files:?}");
     // It travels as JSON, and reads back the same.
     let wire = serde_json::to_value(IntegrationOp::Install { install: order.clone() }).unwrap();

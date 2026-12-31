@@ -4,6 +4,8 @@
 // (the rail: the icon tile and the pals; the words: the name, what it covers, each role), the two roles one under the
 // other with one hairline between them, each role's model and limit on one line on the desktop and the tablet, both
 // painting the same height (32 with a mouse, 36 inside a 44 under a finger), and the body never scrolling.
+// Folded or open (its team is, from a press), whatever stands over the name: the capsules to choose from give up their
+// height first (new-project.css).
 // Used by new-project-layout.test.mjs (the checks) and new-project-clean-shots.mjs (the pictures, with WebGL pals).
 
 export const VIEWS = [
@@ -11,6 +13,13 @@ export const VIEWS = [
   { view: "ipad-landscape", width: 1194, height: 834, finger: true },
   { view: "ipad-portrait", width: 834, height: 1194, finger: true },
   { view: "phone", width: 390, height: 844, finger: true },
+];
+
+/** Read with the four in the tests alone: a short laptop, a phone's home bar under the sheet, and a small phone. */
+export const TIGHT = [
+  { view: "desktop", width: 1280, height: 640, finger: false },
+  { view: "phone", width: 390, height: 844, finger: true, safe: 34 },
+  { view: "phone", width: 360, height: 800, finger: true },
 ];
 
 export const SHEET = `document.querySelector('.u-sheet.np-sh')`;
@@ -57,6 +66,12 @@ export const MEASURE = `(() => {
   };
 })()`;
 
+/** The sheet as it opens, its team folded: whether it is, and how far its body scrolls. */
+export const FOLDED = `(() => { const b = ${SHEET}?.querySelector('.u-sheet-b'), t = b?.querySelector('.np-fold > .u-fold-t'); return t ? { folded: t.getAttribute('aria-expanded') !== 'true', h: b.scrollHeight, client: b.clientHeight } : null; })()`;
+
+/** The body scrolled to its end: where the last role's limit and the sheet's foot lie. */
+export const END = `(() => { const s = ${SHEET}, b = s.querySelector('.u-sheet-b'); b.scrollTop = b.scrollHeight; const l = s.querySelector('.np-role[data-role=workhorse] .nst').getBoundingClientRect().bottom; const f = s.querySelector('.u-sheet-f').getBoundingClientRect().top; b.scrollTop = 0; return { last: l, foot: f }; })()`;
+
 /** `reading` once the sheet's way in has played out, else null: asked and read in one evaluation. */
 export const atRest = (reading) => `(${SHEET}?.getAnimations().every((a) => a.playState === 'finished') ? ${reading} : null)`;
 
@@ -93,7 +108,7 @@ export function layoutFaults(m, { view, finger }) {
   const w = Object.values(m.words).filter((x) => x !== null);
   if (Math.max(...w) - Math.min(...w) > 1) bad("the name and both roles share one start edge", m.words);
   const rl = Object.values(m.rail);
-  if (Math.max(...rl) - Math.min(...rl) > 1) bad("the tile, Starts with and both pals share the rail's start edge", m.rail);
+  if (Math.max(...rl) - Math.min(...rl) > 1) bad("the tile, Team & models and both pals share the rail's start edge", m.rail);
   if (!near(m.tile.w, 52, 0.5) || !near(m.tile.h, 52, 0.5) || !near(m.tile.name, 52, 0.5)) bad("the tile is 52 square and the name 52 tall", m.tile);
   for (const k of ["hive", "workhorse"]) {
     const p = m[k].pal;
@@ -107,7 +122,7 @@ export function layoutFaults(m, { view, finger }) {
   if (m.hive.pal.bottom > m.workhorse.top - 0.5) bad("Hive's feet clear of the hairline", { feet: m.hive.pal.bottom, hairline: m.workhorse.top });
   if (m.workhorse.pal.top < m.workhorse.top + 1) bad("Workhorse's head clear of the hairline", { head: m.workhorse.pal.top, hairline: m.workhorse.top });
   if (m.workhorse.pal.bottom > m.bodyBottom + 0.5 || m.workhorse.pal.bottom > m.footTop) bad("Workhorse's feet inside the body, clear of the foot", { feet: m.workhorse.pal.bottom, body: m.bodyBottom, foot: m.footTop });
-  // The model and the limit: one height, one line (but on the phone, where they may wrap).
+  // The model and the limit: one height, one line.
   for (const k of ["hive", "workhorse"]) {
     const c = m[k];
     if (c.chipRight > c.colRight + 0.5) bad(`${k}'s chip within its column`, c);
@@ -116,7 +131,7 @@ export function layoutFaults(m, { view, finger }) {
       if (!near(c.chipPainted, 36, 0.5) || !near(c.stPainted, 36, 0.5)) bad(`${k}'s chip and stepper paint 36`, c);
       if (c.chipClip !== "padding-box" || c.stClip !== "padding-box") bad(`${k}'s fills kept off the clear border`, c);
     } else if (!near(c.chipH, 32, 0.5) || !near(c.stH, 32, 0.5) || !near(c.chipPainted, c.stPainted, 0.5)) bad(`${k}'s chip and stepper paint 32`, c);
-    if (view !== "phone" && !near(c.chipTop, c.stTop, 2)) bad(`${k}'s chip and stepper on one line`, c);
+    if (!near(c.chipTop, c.stTop, 2)) bad(`${k}'s chip and stepper on one line`, c);
   }
   if (m.scroll.h > m.scroll.client + 1) bad("the body never scrolls", m.scroll);
   return out;
@@ -127,13 +142,13 @@ export const CAPSULED = `(() => {
   const s = ${SHEET};
   if (!s) return null;
   const n1 = (v) => Math.round(v * 10) / 10;
-  const box = (e) => { const b = e.getBoundingClientRect(); return { left: n1(b.left), right: n1(b.right), top: n1(b.top), bottom: n1(b.bottom), w: n1(b.width), mid: n1((b.top + b.bottom) / 2) }; };
+  const box = (e) => { const b = e.getBoundingClientRect(); return { left: n1(b.left), right: n1(b.right), top: n1(b.top), bottom: n1(b.bottom), w: n1(b.width), h: n1(b.height), mid: n1((b.top + b.bottom) / 2) }; };
   const role = (k) => {
     const e = s.querySelector('.np-role[data-role=' + k + ']');
     return { row: box(e), pal: box(e.querySelector('.np-pal')).w, name: box(e.querySelector('.np-role-n')), help: box(e.querySelector('.np-role-h')), chip: box(e.querySelector('.np-role-c > .u-mp-chip')), stepper: box(e.querySelector('.np-role-c .nst')) };
   };
-  const body = s.querySelector('.u-sheet-b');
-  return { capsules: document.documentElement.hasAttribute('data-capsule'), tile: box(s.querySelector('.np-tile')).left, heading: box(s.querySelector('.np-h')).left, hive: role('hive'), workhorse: role('workhorse'), across: body.scrollWidth - body.clientWidth };
+  const body = s.querySelector('.u-sheet-b'), ring = s.querySelector('.np-form > .cft-ring');
+  return { capsules: document.documentElement.hasAttribute('data-capsule'), tile: box(s.querySelector('.np-tile')).left, heading: box(s.querySelector('.np-h')).left, hive: role('hive'), workhorse: role('workhorse'), ring: ring ? box(ring).h : null, scroll: { h: body.scrollHeight, client: body.clientHeight }, across: body.scrollWidth - body.clientWidth };
 })()`;
 
 /** What is wrong in one CAPSULED reading, each said with what was read. */
@@ -145,14 +160,18 @@ export function capsuledFaults(m, { view }) {
   for (const k of ["hive", "workhorse"]) {
     const r = m[k];
     if (r.pal !== 0) bad(`no pal beside ${k}, nor its place`, r.pal);
-    if (![m.tile, m.heading, r.name.left, r.help.left].every((x) => near(x, r.row.left, 1))) bad(`the tile, Starts with and ${k}'s words share one start edge`, { tile: m.tile, heading: m.heading, ...r });
+    if (![m.tile, m.heading, r.name.left, view === "phone" ? r.chip.left : r.help.left].every((x) => near(x, r.row.left, 1))) bad(`the tile, Team & models and ${k}'s words share one start edge`, { tile: m.tile, heading: m.heading, ...r });
     if (r.chip.left < r.row.left - 0.5 || Math.max(r.chip.right, r.stepper.right) > r.row.right + 0.5) bad(`${k}'s chip and stepper within its row`, r);
-    if (view !== "phone") {
-      if (!near(r.chip.mid, r.stepper.mid, 2)) bad(`${k}'s chip and stepper on one line`, r);
+    if (!near(r.chip.mid, r.stepper.mid, 2)) bad(`${k}'s chip and stepper on one line`, r);
+    if (view === "phone") {
+      if (r.help.left < r.name.right || r.help.h > 24) bad(`${k}'s name and what it is for on one line`, r);
+    } else {
       if (r.chip.left < Math.max(r.name.right, r.help.right) - 0.5) bad(`${k}'s controls clear of its words`, r);
     }
   }
   if (m.workhorse.row.top < m.hive.row.bottom - 1) bad("Workhorse stands under Hive", { hive: m.hive.row, workhorse: m.workhorse.row });
+  if (m.ring === null || m.ring < 95.5) bad("the capsules to choose from are there, 96 tall at least", m.ring);
+  if (m.scroll.h > m.scroll.client + 1) bad("the body never scrolls", m.scroll);
   if (m.across > 1) bad("the body never scrolls across", m.across);
   return out;
 }

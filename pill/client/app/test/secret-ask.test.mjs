@@ -26,6 +26,7 @@ const R = await load("asks/refusal");
 const N = await load("asks/secretNames", { "../sync": "const read = (...a) => (globalThis.__secretsRead ?? (async () => ({ secrets: [] })))(...a);" });
 const RA = await load("asks/rowAnswer");
 const SW = await load("asks/sweepApprove");
+const F = await load("secret-form/TypedSecretFields", { "./bits": "const Ic = () => null;" });
 
 // ---- looksSecret: the lab's 43 cases, 25 to hold and 18 to pass, and the starts added since ----
 
@@ -347,6 +348,20 @@ test("every secret refusal says what happened and what becomes of the value", ()
     assert.ok(hubSays.includes(locked.replace("`BANK`", "`{name}`")), "the hub still says it so");
     assert.deepEqual(at(locked, { why: "not_allowed" }, { ...ctx, name: "BANK", exists: true }), r);
   }
+  // With what is kept under the name, past what one secret holds, in the hub's own words (`answered_over`): never "Try
+  // again", as the same again never fits. What less of the answer would settle stays to be changed.
+  const over = (reason, hub) => {
+    assert.ok(hubSays.includes(hub), "the hub still says it so");
+    const r = at(reason, null, { ...ctx, name: "BANK", exists: true });
+    assert.ok(!r.block && !r.missing && !r.replace && !r.unpick && !/try again/i.test(r.words));
+    return [r.words, r.keep];
+  };
+  const fields = ["With what BANK already holds, this is over 16 fields. Workhorse has to ask for another name.", false];
+  assert.deepEqual(over("a custom secret has at most 16 fields, and with those kept already this one has more: keep it under a new name", "a custom secret has at most {} fields, and with those kept already this one has more: keep it under a new name"), fields);
+  assert.deepEqual(over("a custom secret has 1 to 16 fields", "a custom secret has 1 to {} fields"), fields, "an older hub's words");
+  // The same words with nothing kept under the name: no field was filled, and nothing "already" is held.
+  assert.doesNotMatch(at("a custom secret has 1 to 16 fields", null, { ...ctx, name: "BANK" }).words, /already holds|another name/);
+  assert.deepEqual(over("a secret is at most 64 KiB, and with what is kept already this one is more", "a secret is at most {} KiB, and with what is kept already this one is more"), ["With what BANK already holds, this is over 64 KB. Use a shorter value.", true]);
   // One that could not be read keeps its own words.
   r = at("the secret kept under `BANK` could not be read, so it is never written over or handed to an ask: keep this one under a new name", null, { ...ctx, name: "BANK" });
   assert.equal(r.keep, false);
@@ -372,6 +387,21 @@ test("every secret refusal says what happened and what becomes of the value", ()
 });
 
 // ---- The saved ones: names alone, never the hub's own, only what the asking work reaches ----
+
+test("a custom secret whose fields are all optional is never sent blank", () => {
+  const optional = F.fieldsOf("custom", [{ key: "id", label: "ID", input: "text", required: false }, { key: "hash", label: "Hash", input: "secret", required: false }]);
+  assert.equal(F.filledEnough("custom", optional, {}), false, "nothing typed, or emptied by `wipe()`");
+  assert.equal(F.filledEnough("custom", optional, { id: true }), true, "one is enough");
+  assert.equal(F.filledEnough("custom", optional, { id: false, hash: false }), false, "typed, then cleared");
+  const mixed = F.fieldsOf("custom", [{ key: "id", label: "ID", input: "text" }, { key: "hash", label: "Hash", input: "secret", required: false }]);
+  assert.equal(F.filledEnough("custom", mixed, { hash: true }), false, "a required one is still asked for");
+  assert.equal(F.filledEnough("custom", mixed, { id: true }), true);
+  assert.equal(F.filledEnough("password", F.fieldsOf("password"), { username: true, url: true }), false, "any other kind: its required ones");
+  assert.equal(F.filledEnough("password", F.fieldsOf("password"), { password: true }), true);
+  // Said so by both: an edit by hand, and `wipe()`.
+  const text = src("secret-form/TypedSecretFields.tsx");
+  assert.deepEqual([...text.matchAll(/props\.onFilled\?\.\((.*)\);/g)].map((m) => m[1]), Array(2).fill("filledEnough(props.kind, list(), full)"));
+});
 
 test("savedOf leaves the hub's own out and keeps names alone", () => {
   const got = N.savedOf({ secrets: [{ name: "b", version: 2 }, { name: "channel:tg:bot", version: 1, hub_owned: true }, { name: "a", version: 1 }, { name: "a", version: 3 }, { name: "" }, null], values: "never given" });
@@ -800,7 +830,7 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(part, /createEffect\(partData, \(d\) => \{\s*if \(!d \|\| saidBefore\.includes\(d\)\) return;\s*const was = untrack\(refused\);\s*const now = reconcileMissing\(was, d\);\s*if \(now !== was\) setRefused\(now\);/);
   assert.match(part, /saidBefore = \[untrack\(partData\), partSecretsNow\(ask, part\)\];\s*setRefused\(\(was\) => \(\{ \.\.\.was, missing: new Set\(\[\.\.\.was\.missing, name\]\) \}\)\);/, "what was said before the refusal never clears it");
   // Minor 1: the asked name blocked: no second line in the bar.
-  assert.match(part, /if \(r\.block && name === s\(\)\.name\) return;\s*setErr\(got\.why \|\| r\.words\);/);
+  assert.match(part, /if \(r\.block && name === s\(\)\.name\) return;\s*(?:\/\/[^\n]*\n\s*)?setErr\(got\.why \? "The login was not replaced\. Try again\." : r\.words\);/);
   // Minor 2: the words held before the answer is taken back, cleared if it is not.
   assert.match(part, /wordsBack = lastWords \|\| str\(value\(\)\.text\);\s*const a = await send\("ask\.take_back"/);
   assert.match(part, /if \(!a\.ok\) \{\s*wordsBack = "";/);
@@ -847,7 +877,8 @@ test("the password goes with the login once, is emptied as it goes, and never wa
   assert.match(part, /onPark\(useParked\(\), \(\) => away\(\)\);/, "and as its thread goes out of sight");
   // Not it, too many, or the line lost: said under the field, the question up and the login as typed. It is emptied after.
   const keep = part.slice(part.indexOf("const keep = async"), part.indexOf("const sayWhy = "));
-  assert.match(keep, /if \(!got\.ok && got\.why && untrack\(replacing\)\) \{[^{}]*if \(!untrack\(asksPassword\)\) \{\s*shutReplace\(\);\s*return void setErr\(got\.why\);\s*\}\s*setProofWhy\(got\.why\);\s*return void proof\?\.focus\(\);\s*\}\s*shutReplace\(\);\s*if \(got\.ok\) \{\s*field\?\.clear\(false\);/, "and on the part, the question closed, where its field went meanwhile");
+  assert.match(keep, /if \(!got\.ok && got\.why && untrack\(replacing\)\) \{[^{}]*if \(!untrack\(asksPassword\)\) \{\s*shutReplace\(\);\s*return void setErr\("The login was not replaced\. Try again\."\);\s*\}\s*setProofWhy\(got\.why\);\s*return void proof\?\.focus\(\);\s*\}\s*shutReplace\(\);\s*if \(got\.ok\) \{\s*field\?\.clear\(false\);/, "and on the part, the question closed, where its field went meanwhile");
+  assert.doesNotMatch(keep, /setErr\(got\.why(?: \|\||\))/, "why the Vault password was refused is said under its own field alone, never beside the login's");
   // What cannot be undone is read out as the question opens, though the focus starts past it.
   assert.match(part, /describedBy=\{`\$\{id\}-rl`\}/);
   assert.match(part, /<p id=\{`\$\{id\}-rl`\}>\{SAY\.replaceLead\}<\/p>/);

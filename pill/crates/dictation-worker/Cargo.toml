@@ -1,0 +1,27 @@
+[package]
+name = "pill-dictation-worker"
+description = "Keeps a Parakeet model loaded between recordings, in a child process of the hub's that holds nothing of the hub's: the one Pill program that may load sherpa-onnx's library under macOS's hardened runtime."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-dictation-worker"
+path = "src/main.rs"
+
+# Nothing more than this, ever: on macOS this program may load libraries
+# Apple's library validation would refuse (pill-dictation-worker.entitlements),
+# so it carries no hub, record, key, TLS or network code for one to reach.
+[dependencies]
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2" # dlopen, and its own descriptor for the protocol
+
+[dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
+sha2.workspace = true

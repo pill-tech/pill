@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "software_devops.service_catalog",
-  "template_version": "1.0.0",
+  "template_version": "2.0.0",
   "niche": "software_devops",
   "title": "Service Catalog",
   "icon": "layers",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     {
       "slot": "services",

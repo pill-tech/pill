@@ -1525,14 +1525,15 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  * role, the golden seed's Reader), by kind, as `hub/src/tools.rs` says. All
  * but `skills` and `hive` are `held_from_reader`, whole:
  * - `deliverables`, `changes`, `discussion`, `appdrop`, `pr_cards`, `cards`,
- *   `files`, `renders`, `threads`, `view_rows`:
+ *   `files`, `renders`, `threads`, `view_rows`, `items`:
  *   `READS_ONLY_HELD`, refused by name or through `tool_run` (a resource
  *   taken or given back, a board channel pinned or muted,
  *   `READS_ONLY_CHANGE_REFUSED`, though who holds a lease stays a reader's
  *   read; a machine's remote commands asked for, RC-1, since a reader runs
- *   none; an AppDrop build published, `APPDROP_READS_ONLY_REFUSED`, its
- *   links and crash reports staying a reader's; a pull request card kept or
- *   fetched again, `PR_CARD_READS_ONLY_REFUSED`, since each commits a
+ *   none, `REMOTE_COMMANDS_READS_ONLY_REFUSED`; an AppDrop build published,
+ *   `APPDROP_READS_ONLY_REFUSED`, its links and crash reports staying a
+ *   reader's; a pull request card kept or fetched again,
+ *   `PR_CARD_READS_ONLY_REFUSED`, since each commits a
  *   deliverable revision, though a card that is there stays a reader's to
  *   read, `deliverable_inspect`; a card shared, changed or
  *   turned off, though `card_list` stays a reader's; a file saved into its
@@ -1542,7 +1543,9 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  *   `REWIND_READS_ONLY_REFUSED`, though it reads what a rewind would do,
  *   `thread_rewind_preview`; a project's Kept-in-Pill rows written or
  *   removed, `KEPT_ROWS_READS_ONLY_REFUSED`, though it lists them,
- *   `sidebar_page_contract_store_list`);
+ *   `sidebar_page_contract_store_list`; an item's title or body edited,
+ *   `READS_ONLY_ITEM_UPDATE_REFUSED`, its items staying a reader's to
+ *   read);
  * - `git`, `sandbox`: what `held_from_reader` names beside that list: a
  *   push to origin, a branch's deletion there, a tag pushed or deleted,
  *   though it reads origin's refs and tags (`git_remote_refs`), fetches
@@ -1604,6 +1607,7 @@ export const READER_DENIED = Object.freeze({
   vault: Object.freeze(["secret_store"]),
   snippets: Object.freeze(["snippet_save", "snippet_remove"]),
   view_rows: Object.freeze(["sidebar_page_contract_store_upsert"]),
+  items: Object.freeze(["item_update"]),
   skills: Object.freeze(["skill_create", "skill_update", "skill_put_files", "skill_set_access", "skill_delete"]),
   hive: Object.freeze(["project_set_check_in_ledger", "project_set_check_in_policy", "project_set_description", "item_batch", "item_set_scope", "item_decide_overlap", "outcome_propose", "project_pause", "role_create"]),
 });

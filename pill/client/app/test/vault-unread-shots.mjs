@@ -2,11 +2,12 @@
 // A synced login the hub cannot read the sync of (`provenance_unread`, SEC-7A), on the real app and a real hub: logins its own
 // 1Password adapter synced (vault-agent-world.mjs), then their provenance made unreadable in the demo's own `keys.db`, as
 // the hub's tests do (`vault_sync/tests.rs`). In the table, on its own page with its source known and not, as it is
-// deleted, what its source says of them once synced (the strip, the Sources tab, its page and its list of them, Sync now), and
+// deleted, what its source says of them once synced (the strip, the Sources tab, its page and its list of them, Sync now), alone and beside a change its manager refused, still tried again and then given up on, and
 // the composer's `/vault` picker, which leaves both out, and with nothing else kept says so, at Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), Dark (ink) and Light
 // (paper). What each page says and offers is checked against what the hub takes; any that is wrong fails the run.
 //
-//   CHROME=… node test/vault-unread-shots.mjs --out /tmp/vault-unread [--tag before-] [--no-check]
+//   CHROME=… node test/vault-unread-shots.mjs --out /tmp/vault-unread [--tag before-] [--no-check] [--refused]
+//   (`--refused`: only what is said beside a change its manager refused)
 //   (needs target/release/pill-hub, stand_in_node and a vite build)
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -21,6 +22,7 @@ const flag = (name, fallback) => (argv.includes(`--${name}`) ? argv[argv.indexOf
 const OUT = flag("out", "/tmp/vault-unread");
 const TAG = flag("tag", "");
 const CHECK = !argv.includes("--no-check");
+const REFUSED = argv.includes("--refused");
 const FRAMES = [
   { name: "desktop", width: 1440, height: 900, finger: false },
   { name: "tablet", width: 834, height: 1194, finger: true },
@@ -35,6 +37,15 @@ const MORE = [
   { id: "optypefm0001", title: "Typeform", user: "forms@northwind.example", url: "https://typeform.com" },
   { id: "opzendsk0001", title: "Zendesk", user: "support@northwind.example", url: "https://northwind.zendesk.com" },
 ];
+/** The name a login of its password manager's is kept under, by its id there. */
+function named({ hub }, id) {
+  const db = new DatabaseSync(join(hub, "keys.db"), { readOnly: true });
+  try {
+    return db.prepare("SELECT name FROM secret_meta WHERE external_id = ?").get(id).name;
+  } finally {
+    db.close();
+  }
+}
 /** Makes two logins' provenance unreadable, one's source with it; their names. */
 function unread({ hub }) {
   const db = new DatabaseSync(join(hub, "keys.db"));
@@ -51,6 +62,22 @@ function unread({ hub }) {
 
 const failed = [];
 let taken = 0;
+/** What checks a page and takes its picture, at `f` in `mode`; a check that is wrong is told under `at`. */
+function checks(app, f, mode, at) {
+  const is = async (what, expr) => {
+    if (CHECK && !(await app.run(`!!(${expr})`))) failed.push(`${at}: ${what}`);
+  };
+  const snap = async (name) => {
+    await app.run("document.fonts.ready.then(() => true)");
+    await sleep(450);
+    await app.run("Promise.race([Promise.allSettled(document.getAnimations().map((a) => a.finished)), new Promise((r) => setTimeout(r, 1500))]).then(() => true)");
+    await is(`${name}: scrolls sideways`, "document.documentElement.scrollWidth <= innerWidth + 1");
+    const file = `${TAG}${name}-${f.name}-${mode === "ink" ? "dark" : "light"}.png`;
+    writeFileSync(join(OUT, file), Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    taken++;
+  };
+  return { is, snap };
+}
 for (const finger of [false, true]) {
   const frames = FRAMES.filter((f) => f.finger === finger);
   const app = await agentVaultApp({ width: frames[0].width, height: frames[0].height, webgl: true, threads: 1, synced: MORE, features: `${FEATURES},composer_superpowers`, chrome: finger ? FINGER : HOVER_FLAGS });
@@ -62,7 +89,8 @@ for (const finger of [false, true]) {
     cmd(app.hub, "vault.source_sync", { id: source, mode: "pull" });
     const told = rows(app.hub, "workspace")[0].vault_sources.find((s) => s.id === source).status;
     if (told.last_error_code !== "store_failed" || told.halted || told.consecutive_failures) failed.push(`the hub's status after the pull: ${J(told)}`);
-    if (told.item_count !== MORE.length) failed.push(`the hub counts ${told.item_count} read, not ${MORE.length}`);
+    // Those read, and the one known to be its own.
+    if (told.item_count !== MORE.length + 1 || !told.unread) failed.push(`the hub's counts after the pull: ${J(told)}`);
     // What the hub itself does with an edit of either, so no Edit is what its page should say.
     for (const name of [known, lost]) {
       let took = true;
@@ -73,20 +101,9 @@ for (const finger of [false, true]) {
       }
       if (took) failed.push(`the hub took an edit of ${name}`);
     }
-    for (const f of frames) for (const mode of ["ink", "paper"]) {
+    for (const f of REFUSED ? [] : frames) for (const mode of ["ink", "paper"]) {
       const at = `${f.name} ${mode === "ink" ? "dark" : "light"}`;
-      const is = async (what, expr) => {
-        if (CHECK && !(await app.run(`!!(${expr})`))) failed.push(`${at}: ${what}`);
-      };
-      const snap = async (name) => {
-        await app.run("document.fonts.ready.then(() => true)");
-        await sleep(450);
-        await app.run("Promise.race([Promise.allSettled(document.getAnimations().map((a) => a.finished)), new Promise((r) => setTimeout(r, 1500))]).then(() => true)");
-        await is(`${name}: scrolls sideways`, "document.documentElement.scrollWidth <= innerWidth + 1");
-        const file = `${TAG}${name}-${f.name}-${mode === "ink" ? "dark" : "light"}.png`;
-        writeFileSync(join(OUT, file), Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
-        taken++;
-      };
+      const { is, snap } = checks(app, f, mode, at);
       await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
       if (f.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: mode === "paper" ? "light" : "dark" }] });
@@ -196,6 +213,58 @@ for (const finger of [false, true]) {
       await snap("picker-none");
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await app.until("!document.querySelector('.vpk')", 5_000);
+    }
+    // A login deleted here, which its manager would not let go: the sync it was refused in says both. It is still owed, as it is tried again.
+    const gone = named(app, MORE.at(-1).id);
+    cmd(app.hub, "vault.source_update", { id: source, direction: "two_way" });
+    cmd(app.hub, "vault.source_sync", { id: source, mode: "pull" });
+    cmd(app.hub, "secret.delete", { name: gone });
+    cmd(app.hub, "vault.source_sync", { id: source, mode: "both" });
+    const both = rows(app.hub, "workspace")[0].vault_sources.find((s) => s.id === source).status;
+    if (both.last_error_code !== "needs_permission" || !both.unread || both.pending_writebacks !== 1 || both.failed_writebacks) failed.push(`the hub's status after a change was refused: ${J(both)}`);
+    const SAYS = "2 logins can't be read";
+    const drawn = async (f, mode) => {
+      await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
+      if (f.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: mode === "paper" ? "light" : "dark" }] });
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
+      await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .main')`, 30_000);
+    };
+    // The source's page: how many are not read in its head, and nothing else at fault there; under it, what else is wrong.
+    const page = async ({ is, snap }, name, beside, figures) => {
+      await goTo(app, vaultAt("sources", source));
+      await app.until("!!document.querySelector('.vt-sync-b')", 20_000);
+      await app.until(`document.querySelector('.vt-health.fault')?.textContent.trim() === ${J(SAYS)}`, 10_000).catch(() => {});
+      await is(`${name}: its head says the one`, `JSON.stringify([...document.querySelectorAll('.vt-health.fault')].map((x) => x.textContent.trim())) === ${J(J([SAYS]))}`);
+      await is(`${name}: beside it ${beside ? beside.join(", ") : "nothing"}`, `JSON.stringify([...document.querySelectorAll('[data-vault=source-beside] :is(.vt-strip-n, .vt-strip-s.fault)')].map((x) => x.textContent.trim())) === ${J(J(beside ?? []))}`);
+      for (const figure of figures) await is(`${name}: ${figure}`, `[...document.querySelectorAll('.vt-stats > div')].some((x) => x.textContent.replace(/\\s+/g, " ").trim() === ${J(figure)})`);
+      await snap(name);
+    };
+    for (const f of frames) for (const mode of ["ink", "paper"]) {
+      const { is, snap } = checks(app, f, mode, `${f.name} ${mode === "ink" ? "dark" : "light"}, refused`);
+      await drawn(f, mode);
+      await openVault(app);
+      await app.until("!!document.querySelector('[data-vault=attention]')", 20_000);
+      // How many is known once the list is in: until then its place is held, with nothing said.
+      await is("the strip says nothing else first", `["\\u00a0", ${J(SAYS)}].includes(document.querySelector('[data-vault=attention] .vt-strip-s.fault')?.textContent)`);
+      await app.until("document.querySelectorAll('.vt-r').length >= 10", 20_000);
+      await is("the strip still says how many", `document.querySelector('[data-vault=attention] .vt-strip-s.fault')?.textContent === ${J(SAYS)}`);
+      await snap("refused-strip");
+      await app.run(`(document.querySelector('.vt-tab[data-tab="sources"]').click(), true)`);
+      await app.until(`!!document.querySelector('[data-source=${J(source)}]')`, 10_000);
+      await is("the Sources tab still says how many", `document.querySelector('[data-source=${J(source)}]').textContent.includes(${J(SAYS)})`);
+      await snap("refused-sources");
+      await app.run(`(document.querySelector('.vt-tab[data-tab="all"]').click(), true)`);
+      await page({ is, snap }, "retrying-source-page", null, ["Pending1"]);
+    }
+    // Refused until the hub gives it up; and a pull after, which reads those two no better, still has why.
+    for (let tries = 1; tries < 5; tries++) cmd(app.hub, "vault.source_sync", { id: source, mode: "both" });
+    cmd(app.hub, "vault.source_sync", { id: source, mode: "pull" });
+    const over = rows(app.hub, "workspace")[0].vault_sources.find((s) => s.id === source).status;
+    if (over.last_error_code !== "needs_permission" || !over.unread || over.failed_writebacks !== 1) failed.push(`the hub's status after a change was given up on: ${J(over)}`);
+    for (const f of frames) for (const mode of ["ink", "paper"]) {
+      await drawn(f, mode);
+      await page(checks(app, f, mode, `${f.name} ${mode === "ink" ? "dark" : "light"}, given up on`), "given-up-source-page", ["1 change not sent", "Permission needed"], ["Not sent1"]);
     }
     // The way out it offers is one the hub takes.
     cmd(app.hub, "secret.delete", { name: lost });

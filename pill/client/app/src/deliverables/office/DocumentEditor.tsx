@@ -53,7 +53,7 @@ import {
   bodyFontCss,
   bodySizePt,
   cellBidi,
-  cellEditOps,
+  cellEdited,
   cellSymbols,
   columnsRtl,
   countWord,
@@ -143,6 +143,7 @@ import {
   type DocTableWithCells,
   type EngineDocBlock,
   type LinkedPiece,
+  planCellEdit,
 } from "./docModel";
 import { SESSION_MOST_OPS } from "./editSession";
 import { createEngineProjection } from "./engineProjection";
@@ -195,6 +196,7 @@ import {
   runFormatOps,
   tableColOps,
   tableRowOps,
+  type CellSpan,
 } from "./officeOps";
 import type { DocBlock, DocComment, OfficePatch, RunFormat } from "./officeTypes";
 import RedlineRail, { type ReviewTab } from "./RedlineRail";
@@ -1006,7 +1008,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           else keepDraft(b.block_index, after);
         });
       }
-      const ops = paragraphTextOps(b.block_index, b.text, after);
+      const ops = paragraphTextOps(b.block_index, b.text, after, ownFormat(b)?.links);
       if (!ops.length) return;
       return props.api.stage("Edit text", ops, entered).then((ok) => {
         if (!ok) keepDraft(b.block_index, after);
@@ -1215,11 +1217,17 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     return !!cellNow && cellNow.block === index && cellNow.row === row && cellNow.col === col;
   }
 
-  /** What writes `after` over a cell that reads `before` (`cellEditOps`), tracked where `OfficeView` stages it so. */
+  /** The cell last written in place and its stretches then: where its symbols stand while the drawing is still behind. */
+  let cellLeftAs: { block: number; row: number; col: number; spans: CellSpan[] } | null = null;
+  /** What writes `after` over a cell that reads `before` (`planCellEdit`), tracked where `OfficeView` stages it so. */
   const writeCell = (at: { block: number; row: number; col: number }, before: string, after: string) => {
     const tracking = untrack(() => props.api.redline?.() === true) && liveDoc()?.tracked_changes?.track_revisions_enabled === true;
-    return cellEditOps(at, untrack(shownOf).get(at.block), tableCells(liveTable(at.block))[at.row]?.length ?? 0, before, after, tracking);
+    const w = cellLeftAs;
+    const left = w && w.block === at.block && w.row === at.row && w.col === at.col ? w.spans : null;
+    return planCellEdit(at, untrack(shownOf).get(at.block), tableCells(liveTable(at.block))[at.row]?.length ?? 0, before, after, tracking, left, liveDoc()?.comments);
   };
+  /** Whether a cell's box holds words the cell does not: asked at each key (`cellEdited`). */
+  const cellUnsaved = (at: { block: number; row: number; col: number }, before: string, after: string) => cellEdited(before, after, () => writeCell(at, before, after));
   function commitCell(): void {
     const e = cellNow;
     if (!e) return;
@@ -1236,10 +1244,17 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         props.api.refused?.(entered);
         return;
       }
-      const ops = writeCell(e, before, after);
-      if (ops.length) return props.api.stage("Edit cell", ops, entered);
+      return stageCell(e, before, after, entered);
     });
     syncDraft();
+  }
+  /** Stages `after` over the cell that reads `before`, where that writes anything. */
+  function stageCell(e: { block: number; row: number; col: number }, before: string, after: string, entered: number | undefined): Promise<unknown> | undefined {
+    const { ops, inPlace, left } = writeCell(e, before, after);
+    if (!ops.length) return;
+    return props.api.stage("Edit cell", ops, entered, inPlace).then((ok) => {
+      if (ok) cellLeftAs = left && { block: e.block, row: e.row, col: e.col, spans: left };
+    });
   }
 
   /**
@@ -1261,7 +1276,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       const entered = props.api.asked?.();
       pendingCommit = commits.after(pendingCommit, () => {
         const now = blockAt(e.block);
-        const ops = now ? paragraphTextOps(now.block_index, now.text, words) : [];
+        const ops = now ? paragraphTextOps(now.block_index, now.text, words, ownFormat(now)?.links) : [];
         if (ops.length) return holdWhile(props.api.stage("Edit text", ops, entered));
       });
       syncDraft();
@@ -1275,15 +1290,14 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       const e = cellNow;
       if (!e) return null;
       const words = cellDraftNow;
-      const opsNow = () => {
-        const before = editableCellText(liveTable(e.block), e.row, e.col);
-        return before === null ? [] : writeCell(e, before, words);
-      };
-      if (!opsNow().length) return null;
+      const cellReads = () => editableCellText(liveTable(e.block), e.row, e.col);
+      const was = cellReads();
+      if (was === null || !cellUnsaved(e, was, words)) return null;
       const entered = props.api.asked?.();
       pendingCommit = commits.after(pendingCommit, () => {
-        const ops = opsNow();
-        if (ops.length) return holdWhile(props.api.stage("Edit cell", ops, entered));
+        const before = cellReads();
+        const staged = before === null ? undefined : stageCell(e, before, words, entered);
+        if (staged) return holdWhile(staged);
       });
       syncDraft();
       return pendingCommit;
@@ -1298,7 +1312,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const para = !!e && draftNow !== (blockAt(e.block)?.text ?? draftNow);
     const before = c ? editableCellText(liveTable(c.block), c.row, c.col) : null;
     // A box already closed whose commit is still being staged is a draft too, until it lands (`#48240` m-a).
-    props.api.draft?.(commits.active() || para || (!!c && before !== null && writeCell(c, before, cellDraftNow).length > 0) || altUnsaved() !== null);
+    props.api.draft?.(commits.active() || para || (!!c && before !== null && cellUnsaved(c, before, cellDraftNow)) || altUnsaved() !== null);
   }
 
   /** A table as the session holds it now. */
@@ -1510,7 +1524,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     }
     const c = cellNow;
     const held = c ? editableCellText(liveTable(c.block), c.row, c.col) : null;
-    if (c && (held === null || !writeCell(c, held, cellDraftNow).length)) {
+    if (c && (held === null || !cellUnsaved(c, held, cellDraftNow))) {
       cellStage.cancel();
       editCell(null);
     }

@@ -300,7 +300,9 @@ fn common_folder(said: &str) -> Result<PathBuf, String> {
 /// Where an editing thread works: a git worktree of its own, made at `at`
 /// from the repository `folder` is in, on a new branch `branch` from that
 /// checkout's `HEAD`, and the same folder inside it. A folder in no
-/// repository has no worktree to make: `None`, and the thread shares it.
+/// repository, or in a repository with no commit yet (unless `branch` is
+/// already there), has no worktree to make: `None`, and the thread shares
+/// it.
 pub async fn worktree_for(folder: &Path, at: &Path, branch: &str) -> Result<Option<PathBuf>, String> {
     let git = find("git", &[]).ok_or("git is not on this node")?;
     worktree_for_with(&git, folder, at, branch, WORKTREE_WAIT).await
@@ -345,6 +347,15 @@ async fn worktree_for_with(git: &Path, folder: &Path, at: &Path, branch: &str, w
         cleanup_worktree_at(git, &top, at, &common, recorded, wait).await?;
     }
     let (kept, _, _) = git_run(git, &[arg("rev-parse"), arg("--verify"), arg("--quiet"), format!("refs/heads/{branch}")], Some(&top)).await?;
+    // A repository with no commit yet (`git init` and nothing since): its
+    // `HEAD` names a branch that is not there, so there is nothing to make
+    // a worktree from. The thread shares the folder, as one in no
+    // repository does, rather than fail to be made. A `HEAD` that names
+    // nothing at all is broken, not new: git is asked and says so.
+    if !kept && unborn_head(git, &top).await? {
+        tracing::info!(folder = %folder.display(), "repository has no commits yet (unborn HEAD); thread shares the folder without a worktree");
+        return Ok(None);
+    }
     let add = if kept {
         vec![arg("worktree"), arg("add"), at.to_string_lossy().into_owned(), arg(branch)]
     } else {
@@ -388,6 +399,19 @@ async fn worktree_for_with(git: &Path, folder: &Path, at: &Path, branch: &str, w
     }
     pin_common(at, &common);
     Ok(Some(at.join(inside)))
+}
+
+/// Whether the checkout at `top` has no commit yet: its `HEAD` resolves to
+/// none, while still naming a branch (`git symbolic-ref`), as it does right
+/// after `git init`. A `HEAD` that resolves to nothing and names no branch
+/// is broken, and is not taken for new.
+async fn unborn_head(git: &Path, top: &Path) -> Result<bool, String> {
+    let (has_head, _, _) = git_run(git, &["rev-parse".to_owned(), "--verify".to_owned(), "--quiet".to_owned(), "HEAD".to_owned()], Some(top)).await?;
+    if has_head {
+        return Ok(false);
+    }
+    let (names_branch, _, _) = git_run(git, &["symbolic-ref".to_owned(), "--quiet".to_owned(), "HEAD".to_owned()], Some(top)).await?;
+    Ok(names_branch)
 }
 
 /// The git folder the worktree at `at` was made from (`common`, as git
@@ -2230,6 +2254,80 @@ exec "$REAL" "$@"
             let _ = std::process::Command::new("kill").arg("-9").arg(said).status();
         }
         assert!(ended, "the child {said} that left the group still has its pipes read");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A repository made with `git init` and no commit yet (its `HEAD`
+    /// unborn) has nothing to make a worktree from: the thread shares the
+    /// folder, nothing of a worktree left behind, rather than fail with
+    /// git's `invalid reference: HEAD`. Once it has a commit, the worktree
+    /// is made. A `HEAD` that is broken is no new repository: git's error
+    /// is said.
+    #[tokio::test]
+    async fn a_repository_with_no_commit_yet_shares_its_folder_until_it_has_one() {
+        let Some(real) = find("git", &[]) else { return };
+        let root = std::env::temp_dir().join(format!("pill-worktree-unborn-{}", uuid::Uuid::new_v4()));
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        assert!(git_in(&repo, &["init", "-q", "-b", "main"]).0);
+        std::fs::write(repo.join("sub/page.ts"), "old\n").unwrap();
+        let wait = Duration::from_secs(30);
+        let branch_there = |name: &str| git_in(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")]).0;
+
+        let at = root.join("threads/thr_unborn/tree");
+        assert_eq!(worktree_for_with(&real, &repo, &at, "pill/thr_unborn", wait).await, Ok(None), "no commit yet: the folder is shared");
+        assert_eq!(worktree_for_with(&real, &repo.join("sub"), &at, "pill/thr_unborn", wait).await, Ok(None), "and a folder inside it too");
+        assert!(at.symlink_metadata().is_err(), "no worktree folder left");
+        assert!(!branch_there("pill/thr_unborn"), "no branch made");
+        assert!(std::fs::read_dir(repo.join(".git/worktrees")).map(|mut entries| entries.next().is_none()).unwrap_or(true), "git keeps no record of one");
+
+        // Its first commit: the worktree is made from it.
+        assert!(git_in(&repo, &["add", "."]).0);
+        assert!(git_in(&repo, &["commit", "-q", "-m", "first"]).0);
+        let tree = worktree_for_with(&real, &repo.join("sub"), &at, "pill/thr_unborn", wait).await.unwrap().expect("a worktree once there is a commit");
+        assert_eq!(std::fs::read_to_string(tree.join("page.ts")).unwrap(), "old\n");
+        assert!(branch_there("pill/thr_unborn"));
+
+        // `HEAD` unborn again (an orphan branch checked out), but the
+        // thread's branch is already there: the worktree is made on it,
+        // with its work, rather than the folder shared.
+        assert!(git_in(&repo, &["branch", "pill/thr_kept"]).0);
+        assert!(git_in(&repo, &["checkout", "-q", "--orphan", "fresh"]).0);
+        assert!(unborn_head(&real, &repo).await.unwrap(), "an orphan branch checked out is unborn");
+        let at = root.join("threads/thr_kept/tree");
+        let tree = worktree_for_with(&real, &repo.join("sub"), &at, "pill/thr_kept", wait).await.unwrap().expect("a worktree on the branch that was there");
+        assert_eq!(std::fs::read_to_string(tree.join("page.ts")).unwrap(), "old\n");
+        // A thread with no branch yet still shares the folder.
+        let at = root.join("threads/thr_fresh/tree");
+        assert_eq!(worktree_for_with(&real, &repo, &at, "pill/thr_fresh", wait).await, Ok(None), "unborn and no branch: shared");
+        assert!(!branch_there("pill/thr_fresh"));
+
+        // A `HEAD` that names a branch whose ref is broken (not a commit
+        // id): it resolves to nothing, yet `symbolic-ref` names no branch
+        // either. Broken, not new: git's own error is said.
+        let broken = root.join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        assert!(git_in(&broken, &["init", "-q", "-b", "main"]).0);
+        std::fs::write(broken.join("page.ts"), "old\n").unwrap();
+        assert!(git_in(&broken, &["add", "."]).0);
+        assert!(git_in(&broken, &["commit", "-q", "-m", "first"]).0);
+        assert!(!unborn_head(&real, &broken).await.unwrap(), "a repository with a commit is not new");
+        let (_, sha) = git_in(&broken, &["rev-parse", "HEAD"]);
+        std::fs::write(broken.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(broken.join(".git/refs/heads/main"), "garbage\n").unwrap();
+        assert!(!git_in(&broken, &["rev-parse", "--verify", "--quiet", "HEAD"]).0, "HEAD resolves to nothing");
+        assert!(!git_in(&broken, &["symbolic-ref", "--quiet", "HEAD"]).0, "and names no branch");
+        assert_eq!(unborn_head(&real, &broken).await, Ok(false), "a HEAD on a broken ref is not taken for new");
+        let at = root.join("threads/thr_broken/tree");
+        assert!(worktree_for_with(&real, &broken, &at, "pill/thr_broken", wait).await.is_err(), "git's own error is said");
+
+        // Detached on a well-formed commit id that is not there: `HEAD`
+        // still resolves (to that id), so it is not new either, and git's
+        // error is said.
+        std::fs::write(broken.join(".git/HEAD"), format!("{}\n", "0".repeat(sha.trim().len()))).unwrap();
+        assert_eq!(unborn_head(&real, &broken).await, Ok(false), "a detached HEAD on a missing commit is not taken for new");
+        let at = root.join("threads/thr_detached/tree");
+        assert!(worktree_for_with(&real, &broken, &at, "pill/thr_detached", wait).await.is_err(), "git's own error is said");
         let _ = std::fs::remove_dir_all(&root);
     }
 

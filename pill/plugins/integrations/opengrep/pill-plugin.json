@@ -3,7 +3,7 @@
   "id": "dev.pill.opengrep",
   "name": "Opengrep",
   "aliases": ["SAST", "static analysis", "code scanning", "Semgrep rules"],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -67,10 +67,26 @@
     "blocked_flags": [
       { "flag": "-a", "tier": "read_only" },
       { "flag": "--autofix", "tier": "read_only" },
+      { "flag": "-o", "tier": "read_only" },
+      { "flag": "--output", "tier": "read_only" },
+      { "flag": "--json-output", "tier": "read_only" },
+      { "flag": "--sarif-output", "tier": "read_only" },
+      { "flag": "--text-output", "tier": "read_only" },
+      { "flag": "--vim-output", "tier": "read_only" },
+      { "flag": "--emacs-output", "tier": "read_only" },
+      { "flag": "--junit-xml-output", "tier": "read_only" },
+      { "flag": "--gitlab-sast-output", "tier": "read_only" },
+      { "flag": "--gitlab-secrets-output", "tier": "read_only" },
+      { "flag": "--baseline-commit", "tier": "read_only" },
       { "flag": "--validate" }
     ],
     "blocked_arg_prefixes": ["auto", "r2c", "p/", "r/", "s/", "git+", "http://", "https://"],
     "blocked_arg_substrings": [".jsonnet", ".libsonnet"],
+    "tier_subcommands": {
+      "read_only": [
+        ["scan"], ["test"], ["show"]
+      ]
+    },
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
     "capability_tiers": ["read_only", "standard"]
@@ -91,13 +107,13 @@
     "capability_tags": ["security", "sast", "static-analysis", "code-scanning", "taint-analysis", "rules"],
     "quick_examples": [
       "opengrep scan --config /absolute/path/rules --json /absolute/path/to/repo",
-      "opengrep scan --config /absolute/path/rules/sqli.yaml --sarif --output /absolute/path/findings.sarif /absolute/path/src/",
+      "opengrep scan --config /absolute/path/rules/sqli.yaml --sarif /absolute/path/src/",
       "opengrep scan --pattern 'eval(...)' --lang python /absolute/path/to/repo",
       "opengrep test /absolute/path/rules"
     ],
     "safety_notes": [
       "Only local YAML rule files and folders work: auto, r2c, p/, r/, s/, git+, http(s) and .jsonnet configs are refused, and the registry address is switched off, so a scan that names no --config or --pattern exits with an error instead of fetching Semgrep registry rules. Write the rule or keep it in the project.",
-      "ci, lsp and validate (also scan --validate, which downloads registry lint rules) are blocked. At read-only, --autofix (-a) is refused: scans never rewrite code. Write languages as --lang python, not -lpython.",
+      "ci, lsp and validate (also scan --validate, which downloads registry lint rules) are blocked. Read-only runs scan, test and show, subcommand first, and prints what it finds: --autofix (-a), --output (-o) and every --*-output file, and --baseline-commit (it checks out a worktree and runs the repository's git hooks) are refused. Write languages as --lang python, not -lpython.",
       "A word starting with auto, r2c, p/, r/ or s/ is refused even when it is a path: write ./auto_rules or ./p/x instead."
     ]
   },

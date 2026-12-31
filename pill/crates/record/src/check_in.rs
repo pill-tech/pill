@@ -91,6 +91,13 @@ const FAILED_CLAIMS_LABEL: &str = "Failed claims, longest failed first (resume, 
 const STUCK_LABEL: &str = "Stuck (unblock or escalate)";
 const NEEDS_RECOVERY_LABEL: &str = "Needs recovery, lapsed or reclaimed (re-dispatch, or hold with a reason)";
 const STALLED_LABEL: &str = "Stalled or warm claims, oldest idle first";
+/// How a digest's line of the claims a long job holds starts ([`job_held`]).
+pub const JOB_HELD_LABEL: &str = "Claims a job has held 4h+ (check it with `job_output`; `job_stop` a wedged one)";
+/// How long a job queued or running may hold a claim before a check-in is
+/// told ([`job_held`]).
+pub const JOB_HELD_AFTER_MS: Millis = 4 * 60 * 60 * 1000;
+/// The most claims held by a long job a digest names.
+const JOB_HELD_MOST: usize = 10;
 const ASKS_FOR_HIVE_LABEL: &str = "Asks for Hive (first)";
 const DUE_LABEL: &str = "Due";
 const FAILED_ROUTINES_LABEL: &str = "Failed routines";
@@ -352,6 +359,25 @@ impl StalledClaim {
             sweep_eligible: false,
         }
     }
+}
+
+/// A claim whose thread is at rest while a job it started, or whose end
+/// wakes it, has been queued or running for [`JOB_HELD_AFTER_MS`] or more
+/// of it. Such a job keeps the claim out of the stalled ones, the idle
+/// sweep and a reclaim (`check_in_ops::ActiveWork`), and renews its lease
+/// where its end wakes the thread, so one that never ends (a dev server, a
+/// wedged build) would hold it for good unseen.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct JobHeldClaim {
+    pub item: ItemId,
+    pub title: String,
+    pub role: Option<String>,
+    pub thread: ThreadId,
+    pub job: JobId,
+    /// Queued or running.
+    pub job_state: JobState,
+    /// How long the job has held the claim: since the later of the two.
+    pub held_ms: Millis,
 }
 
 /// An open item said to be stuck.
@@ -754,6 +780,13 @@ pub struct CheckInDigest {
     pub stalled_count: usize,
     /// The stalled claims whose thread's last turn failed.
     pub failed_count: usize,
+    /// Claims a job queued or running has held for [`JOB_HELD_AFTER_MS`] or
+    /// more ([`job_held`]), longest held first (at most [`JOB_HELD_MOST`]):
+    /// left out while there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub job_held: Vec<JobHeldClaim>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub job_held_count: usize,
     pub stuck: Vec<StuckItem>,
     pub stuck_count: usize,
     pub needs_recovery: Vec<RecoveryItem>,
@@ -1664,6 +1697,66 @@ fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut As
     Ok(out)
 }
 
+/// The jobs queued or running since a time (bound to `?`) or before, found
+/// through the job index on [`crate::schema::JOB_ACTIVE`] among the live
+/// jobs alone. `+` keeps the time off the index on a job's thread and time
+/// (`schema::JOB_THREAD_AT`): with statistics, SQLite would else skip
+/// through that one, over every job there ever was.
+pub(crate) fn long_jobs_sql() -> String {
+    format!("({}) = 1 AND +json_extract(body, '$.at') <= ?", crate::schema::JOB_ACTIVE)
+}
+
+/// The project's claims a long job holds ([`JobHeldClaim`]): one entry for
+/// each such job of a claim's thread, longest held first. Read from the live
+/// jobs that old alone, most often none, then the claims of the threads they
+/// name.
+///
+/// Only a claim the project's check-in governs, on an item the digest sees
+/// ([`AskSight::governed_claim_thread`], [`BehindSight::sees`]), and only a
+/// job whose own thread it sees too: one across a sealed wall is never named
+/// nor hinted at. A thread at work otherwise (its turn running, or waiting
+/// for room) is moving; one a job does not keep at work (parked, archived)
+/// is among the stalled claims.
+fn job_held(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<JobHeldClaim>> {
+    use crate::check_in_ops::ActiveWork;
+    let mut out = Vec::new();
+    let mut roles: HashMap<RoleId, Option<String>> = HashMap::new();
+    let since = ctx.now.saturating_sub(JOB_HELD_AFTER_MS);
+    for job in ctx::list_readable::<Job>(ctx.conn, &long_jobs_sql(), &[Sql::Integer(since)])? {
+        if !seen.thread_seen(ctx, &job.thread)? {
+            continue;
+        }
+        let other = job.notify_thread.as_ref().filter(|thread| **thread != job.thread);
+        for claimer in std::iter::once(&job.thread).chain(other) {
+            for item in ctx.list::<Item>(crate::store::OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(claimer.to_string())])? {
+                let Some(claim) = item.claim.as_ref().filter(|_| item.project.as_ref() == Some(project)) else { continue };
+                let from = claimed_at(ctx, claim)?.map_or(job.at, |at| at.max(job.at));
+                if from > since || !behind_seen.sees(ctx, &item)? {
+                    continue;
+                }
+                let Some(thread) = seen.governed_claim_thread(ctx, &item, claimer)? else { continue };
+                if !matches!(crate::check_in_ops::thread_active_work(ctx, &thread)?, Some(ActiveWork::LiveJob | ActiveWork::HoldsWork)) {
+                    continue;
+                }
+                out.push(JobHeldClaim {
+                    title: cut(&item.title, TITLE_CHARS),
+                    role: match &thread.role {
+                        Some(role) => role_name(ctx, &mut roles, role)?,
+                        None => None,
+                    },
+                    item: item.id,
+                    thread: thread.id,
+                    job: job.id.clone(),
+                    job_state: job.state,
+                    held_ms: ctx.now.saturating_sub(from),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.held_ms.cmp(&a.held_ms).then_with(|| a.item.cmp(&b.item)).then_with(|| a.job.cmp(&b.job)));
+    Ok(out)
+}
+
 /// A role's name by its id, read once.
 fn role_name(ctx: &Ctx, roles: &mut HashMap<RoleId, Option<String>>, id: &RoleId) -> R<Option<String>> {
     if let Some(name) = roles.get(id) {
@@ -2032,8 +2125,12 @@ fn unasked_on_member(
 /// time or on an event alone (a park on `job.ended:<job>` is due at no
 /// time: `wake_due` does not tell of it). An open one the ledger holds now
 /// is Hive's known, as in [`unasked_on_member`]; a parked one cannot be held
-/// ([`still_held`]), so only a wake or a wait quiets it. A routine that names the item
-/// is no wake: a run leaves a task still owed as it is
+/// ([`still_held`]), so only a wake or a wait quiets it. Nor is one a Hive
+/// thread places now or is about to (`hub::Placers::being_placed`: the
+/// worker its wake opened, or its owner told of it): that thread parks it
+/// again or lets go of it, never a check-in beside it, and left with
+/// nothing to wake it, it is named once that turn ends. A routine that
+/// names the item is no wake: a run leaves a task still owed as it is
 /// (`reduce::routine`). Only items the digest sees (`behind_seen`), with the
 /// ledger's seen holds, and an ask it does not see quiets nothing, so what
 /// it names, or leaves out, hints at nothing hidden.
@@ -2046,10 +2143,16 @@ fn unscheduled_outside(
     behind_seen: &mut BehindSight<'_>,
 ) -> R<Vec<UnscheduledOutside>> {
     let mut items: Vec<Item> = Vec::new();
+    let mut placers = hub::Placers::default();
     for which in ["state = 'open' AND holder_kind = 'outside'", "state = 'later'"] {
         for item in ctx.list::<Item>(&format!("project = ? AND {which} AND IFNULL(waits_open, 0) = 0 AND wake_due IS NULL"), &[Sql::Text(project.to_string())])? {
             let held = ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0);
-            if !held && item.open_waits().next().is_none() && behind_seen.sees(ctx, &item)? && !hub::has_pending_wake(ctx, &item.id)? {
+            if !held
+                && item.open_waits().next().is_none()
+                && behind_seen.sees(ctx, &item)?
+                && !placers.being_placed(ctx, &item)?
+                && !hub::has_pending_wake(ctx, &item.id)?
+            {
                 items.push(item);
             }
         }
@@ -3397,15 +3500,19 @@ fn paged_ready(
 // it, worked out by the same functions under the same sight, and none of
 // the rest read. Each is bounded by the digest's own caps.
 
-/// The stalled claims and stuck items, as [`CheckInDigest`]'s fields of the
-/// same names say them.
+/// The stalled claims, those a long job holds and the stuck items, as
+/// [`CheckInDigest`]'s fields of the same names say them.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct StalledSection {
     pub stalled_count: usize,
     pub failed_count: usize,
     pub stuck_count: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub job_held_count: usize,
     pub nudge_after_ms: Millis,
     pub stalled: Vec<StalledClaim>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub job_held: Vec<JobHeldClaim>,
     pub stuck: Vec<StuckItem>,
 }
 
@@ -3444,18 +3551,22 @@ pub(crate) fn needs_recovery_alone(ctx: &Ctx, project: &Project, caller: Option<
     needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)
 }
 
-/// The digest's stalled claims and stuck items alone. `why`: why a claim's
-/// thread failed, as the caller is told it ([`WhyTold`]).
+/// The digest's stalled claims, those a long job holds and stuck items alone.
+/// `why`: why a claim's thread failed, as the caller is told it
+/// ([`WhyTold`]).
 pub(crate) fn stalled_alone(ctx: &Ctx, project: &Project, caller: Option<&dyn Fn(&ThreadId) -> bool>, why: Option<WhyTold<'_>>) -> R<StalledSection> {
     let id = &project.id;
     let (mut seen, mut behind_seen) = (AskSight::new(id, caller), BehindSight::new(id, caller));
     let stalled = stalled(ctx, id, &project.check_in_policy, &mut seen, &mut behind_seen, why)?;
     let stalled_count = stalled.len();
     let (stalled, failed_count) = kept_stalled(stalled);
+    let job_held = job_held(ctx, id, &mut seen, &mut behind_seen)?;
     let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
     Ok(StalledSection {
         stalled_count,
         failed_count,
+        job_held_count: job_held.len(),
+        job_held: job_held.into_iter().take(JOB_HELD_MOST).collect(),
         stuck_count: stuck.len(),
         nudge_after_ms: crate::check_in_ops::stalled_after(&project.check_in_policy),
         stalled,
@@ -3537,6 +3648,8 @@ fn digest_inner(
     let nudge_after_ms = crate::check_in_ops::stalled_after(policy);
     let (stalled_governed, stalled_longest) = stalled_governed(&stalled, nudge_after_ms);
     let (stalled, failed_count) = kept_stalled(stalled);
+    let job_held = job_held(ctx, id, &mut seen, &mut behind_seen)?;
+    laps.end("job_held");
     let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
     let (needs_recovery, needs_recovery_count) = needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)?;
     laps.end("recovery");
@@ -3625,6 +3738,8 @@ fn digest_inner(
         stalled_count,
         failed_count,
         stalled,
+        job_held_count: job_held.len(),
+        job_held: job_held.into_iter().take(JOB_HELD_MOST).collect(),
         stuck_count: stuck.len(),
         stuck: stuck.into_iter().take(STUCK_MOST).collect(),
         needs_recovery_count,
@@ -4699,6 +4814,7 @@ const PROTECTED_LAST: &[&str] = &[
     STUCK_LABEL,
     NEEDS_RECOVERY_LABEL,
     STALLED_LABEL,
+    JOB_HELD_LABEL,
     ASKS_FOR_HIVE_LABEL,
     ASKS_TO_REFRESH_LABEL,
     UNASKED_ON_MEMBER_LABEL,
@@ -4722,6 +4838,57 @@ const LAST_CHECK_INS_LABEL: &str = "Last check-ins, newest first";
 /// ([`ROLES_LABEL`]): where there is room to place work is acted on. The
 /// roles themselves come after every section of [`PROTECTED_LAST`].
 const BEFORE_ROLES: &[&str] = &[PLAYBOOKS_LABEL, ACTIVE_OUTCOMES_LABEL, BOARD_ACTIVITY_LABEL, EFFICIENCY_MARKS_LABEL, LAST_CHECK_INS_LABEL, BOARD_LABEL];
+
+/// A ready item as the digest's Ready line says it.
+fn ready_entry(r: &ReadyItem) -> String {
+    let mut text = format!("{} `{}` ({}", r.title, r.item, r.outcome_place.map_or_else(|| "no outcome".to_owned(), |n| format!("outcome #{n}")));
+    text.push_str(&format!("; {}; {}", r.role.as_deref().unwrap_or("any role"), r.tag));
+    if let Some(other) = &r.overlaps {
+        text.push_str(&format!(" with `{other}`, `item_decide_overlap` decides it"));
+    }
+    if let Some(back) = &r.handed_back {
+        text.push_str(&format!("; handed back by {back} ago"));
+    }
+    if r.behind > 0 {
+        text.push_str(&format!("; {} behind", r.behind));
+    }
+    if !r.lanes.is_empty() {
+        text.push_str(&format!("; lanes {}", r.lanes.join(",")));
+    }
+    if let Some(why) = &r.conflict {
+        text.push_str(&format!("; waits: {why}"));
+    }
+    if let Some(why) = &r.worker_conflict {
+        text.push_str(&format!("; a writer waits: {why}"));
+    }
+    text.push(')');
+    // Why is said once, in the Held section.
+    if r.held.is_some() {
+        text.push_str(" [HELD]");
+    }
+    if let Some(why) = &r.hold_note {
+        text.push_str(&format!(" [HOLD NOTE: {why}]"));
+    }
+    text
+}
+
+/// How many of the digest's ready items `markdown`, this digest rendered,
+/// still names in its Ready line: the first so many, as a line gives up its
+/// last entry first. An item another section or another item's words name is
+/// not counted, nor one cut short.
+pub fn ready_named(digest: &CheckInDigest, markdown: &str) -> usize {
+    let label = format!("\n  {READY_LINE}: ");
+    let Some(at) = markdown.find(&label) else { return 0 };
+    let mut rest = &markdown[at + label.len()..];
+    let mut named = 0;
+    for item in &digest.ready {
+        let Some(after) = rest.strip_prefix(ready_entry(item).as_str()) else { break };
+        named += 1;
+        let Some(next) = after.strip_prefix("; ") else { break };
+        rest = next;
+    }
+    named
+}
 
 fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect_last: bool) -> String {
     let head = DIGEST_HEAD.to_owned();
@@ -4895,6 +5062,26 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             .collect();
         lines.push(Line::of(STALLED_LABEL, stalled, digest.stalled_count - digest.failed_count));
     }
+    // Said only when a job has held one that long: 0 B otherwise.
+    if digest.job_held_count > 0 {
+        let held = digest
+            .job_held
+            .iter()
+            .map(|h| {
+                format!(
+                    "{} `{}` ({}, `{}`, held {} by job `{}`, {})",
+                    h.title,
+                    h.item,
+                    h.role.as_deref().unwrap_or("no role"),
+                    h.thread,
+                    span(h.held_ms),
+                    h.job,
+                    if h.job_state == JobState::Queued { "queued" } else { "running" }
+                )
+            })
+            .collect();
+        lines.push(Line::of(JOB_HELD_LABEL, held, digest.job_held_count));
+    }
     if digest.asks_for_hive_count > 0 {
         lines.push(Line::of(ASKS_FOR_HIVE_LABEL, ask_entries(&digest.asks_for_hive), digest.asks_for_hive_count));
     }
@@ -4928,41 +5115,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             lines.push(line);
         }
     }
-    let ready: Vec<String> = digest
-        .ready
-        .iter()
-        .map(|r| {
-            let mut text = format!("{} `{}` ({}", r.title, r.item, r.outcome_place.map_or_else(|| "no outcome".to_owned(), |n| format!("outcome #{n}")));
-            text.push_str(&format!("; {}; {}", r.role.as_deref().unwrap_or("any role"), r.tag));
-            if let Some(other) = &r.overlaps {
-                text.push_str(&format!(" with `{other}`, `item_decide_overlap` decides it"));
-            }
-            if let Some(back) = &r.handed_back {
-                text.push_str(&format!("; handed back by {back} ago"));
-            }
-            if r.behind > 0 {
-                text.push_str(&format!("; {} behind", r.behind));
-            }
-            if !r.lanes.is_empty() {
-                text.push_str(&format!("; lanes {}", r.lanes.join(",")));
-            }
-            if let Some(why) = &r.conflict {
-                text.push_str(&format!("; waits: {why}"));
-            }
-            if let Some(why) = &r.worker_conflict {
-                text.push_str(&format!("; a writer waits: {why}"));
-            }
-            text.push(')');
-            // Why is said once, in the Held section.
-            if r.held.is_some() {
-                text.push_str(" [HELD]");
-            }
-            if let Some(why) = &r.hold_note {
-                text.push_str(&format!(" [HOLD NOTE: {why}]"));
-            }
-            text
-        })
-        .collect();
+    let ready: Vec<String> = digest.ready.iter().map(ready_entry).collect();
     if !digest.lanes.is_empty() {
         let lanes: Vec<String> = lane_entries(&digest.lanes).into_iter().take(LANES_MOST).collect();
         lines.push(Line::of("Lanes", lanes, digest.lanes.len()));
@@ -6274,7 +6427,7 @@ mod tests {
     #[test]
     fn a_tight_digest_names_every_actionable_section_before_an_informational_one() {
         use super::{fit_lines_keeping, Line, PROTECTED_LAST};
-        assert_eq!(PROTECTED_LAST.len(), 13);
+        assert_eq!(PROTECTED_LAST.len(), 14);
         let informs = ["Last check-ins, newest first", "Playbooks", "Recent board posts", "Active outcomes", "Commitments"];
         let lines = || {
             let acted = PROTECTED_LAST.iter().map(|label| Line::of(*label, vec![format!("act {}", "x".repeat(120)), "act too".to_owned()], 2));
@@ -6386,6 +6539,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What a digest's Ready line still names, however little room it had:
+    /// its first items, never one only another's words or section name.
+    #[test]
+    fn the_ready_items_a_cut_digest_names_are_counted_as_its_line_says_them() {
+        use super::{ready_named, render_within, CheckInDigest, ReadyPage, DIGEST_MOST_BYTES, READY_LINE};
+        let ready: Vec<_> = (1..=12)
+            .map(|n| {
+                let mut row = waiting(n, None, None);
+                row.title = format!("Item {n}; its `quoted` words ({n})");
+                row.overlaps = Some(waiting(n + 1, None, None).item);
+                row
+            })
+            .collect();
+        let page = ReadyPage { ready_total_matching: 40, ready_offset: 0, ready_limit: 12, ready_has_more: true };
+        let digest = CheckInDigest { ready_count: 40, ready: ready.clone(), ready_page: Some(page), ..Default::default() };
+        let mut counts = std::collections::BTreeSet::new();
+        for most in 0..=DIGEST_MOST_BYTES {
+            let text = render_within(&digest, &[], most);
+            let line = text.lines().find(|line| line.starts_with(&format!("  {READY_LINE}: "))).unwrap_or_default();
+            let named = ready_named(&digest, &text);
+            // The line's own count of what it leaves out, where it is whole.
+            if line.ends_with(']') {
+                assert!(line.contains(&format!("+{} more [filtered", 40 - named)), "{named} at {most} B: {line}");
+            }
+            counts.insert(named);
+        }
+        assert_eq!(counts, (0..=12).collect());
+        assert_eq!((ready_named(&digest, ""), ready_named(&digest, &render_within(&CheckInDigest::default(), &[], DIGEST_MOST_BYTES))), (0, 0));
     }
 
     /// Each of the five frictions fires on what the digest read, and only

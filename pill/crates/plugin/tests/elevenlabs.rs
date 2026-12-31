@@ -200,9 +200,16 @@ fn agents_price_a_render_first_and_hand_back_the_file() {
     // A harness may cut an opening's instructions: a longer note pushes out
     // the server's own (Claude Code keeps 4,096 characters).
     assert!(metered[0].chars().count() <= 571, "{}", metered[0].chars().count());
-    for needle in ["media_render_estimate", "media_render_start without command", "working_asset with parent_deliverable", "final_deliverable", "owner's Approve", "media_render_update", "actual_credits", "output_file_path", "duration_s", "batch_count per dub language", "media_type", "estimate_only", "live_quote"] {
+    for needle in ["media_render_estimate", "media_render_start without command", "working_asset with parent_deliverable", "final_deliverable", "owner's Approve", "media_render_update", "actual_credits", "output_file_path", "duration_s", "batch_count per dub language", "media_type", "estimate_only", "live_quote", "never waiting"] {
         assert!(metered[0].contains(needle), "{needle}: {}", metered[0]);
     }
+    // What does not say its kind is opened by a render of its own name alone.
+    let (_, named) = metered[0].split_once("operation: exact tool name for ").expect("the note says what `operation` is");
+    let named = named.split(';').next().unwrap();
+    for needle in ["creative_run_flow_nodes", "creative_run_app", "unknown node_type in creative_generate_in_flow"] {
+        assert!(named.contains(needle), "{needle}: {named}");
+    }
+    assert!(metered[0].trim() == metered[0] && !metered[0].contains('\n'), "one line: {}", metered[0]);
     for needle in [
         "leave this workspace for ElevenLabs",
         "Every generation spends credits",

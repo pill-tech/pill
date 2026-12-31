@@ -375,8 +375,8 @@ const line = (t: string) => (!t || t.endsWith("\n") ? t : `${t}\n`);
  * a change that is only looked back on, keeps each line whole as a code file does, unless the member has long lines wrap.
  * With a one-file `patch`, its hunks are drawn as it has them, each line by the file's own number; `before` and `after`
  * are what shows when it cannot be (several files in it). `numbered` false: a change whose place in its file nobody said,
- * so no line has a number. */
-export function Diff(props: { name: string; before: string; after: string; patch?: string; label?: string; class?: string; diffStyle?: "unified" | "split"; numbered?: boolean; overflow?: "wrap" | "scroll" }): JSX.Element {
+ * so no line has a number. `read`: lines of a file only looked at, so none left out before them is said to be unmodified. */
+export function Diff(props: { name: string; before: string; after: string; patch?: string; label?: string; class?: string; diffStyle?: "unified" | "split"; numbered?: boolean; overflow?: "wrap" | "scroll"; read?: boolean }): JSX.Element {
   const style = () => props.diffStyle ?? "unified";
   const wraps = createMemo(() => props.overflow !== "scroll" || prefsInForce().code_wrap === true);
   const reach = reachScroller(() => props.label ?? props.name, () => !wraps());
@@ -391,7 +391,7 @@ export function Diff(props: { name: string; before: string; after: string; patch
         diffStyle: style(),
         diffIndicators: "bars",
         lineDiffType: "word-alt",
-        hunkSeparators: "line-info",
+        hunkSeparators: props.read ? "simple" : "line-info",
         onPostRender: (node, view, phase) => {
           reach(node, view, phase);
           if (phase === "unmount") return;

@@ -25,6 +25,8 @@ fn a_catalog_answer_is_held_to_the_manifests_levels() {
     raw.as_object_mut().unwrap().remove("provides");
     raw.as_object_mut().unwrap().remove("adapters");
     raw["auth"].as_object_mut().unwrap().remove("permissions");
+    // Nor its flags held to one level: there is no level above it here.
+    raw["runtime"]["blocked_flags"].as_array_mut().unwrap().retain(|flag| flag.get("tier").is_none());
     let entry = checked(raw);
     assert_eq!(entry.offered_tiers(), vec![CapabilityTier::ReadOnly]);
     let run = |granted, own, argv: &[&str]| tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own, &v(argv));
@@ -45,7 +47,13 @@ fn telegram_is_served_as_it_was_while_its_in_app_sign_in_is_hidden() {
     const SAME_APP: &str = " with the same app.";
     let catalog = bundled();
     let telegram = catalog.get("telegram").unwrap();
-    let raw: Value = serde_json::from_str(include_str!("../../../../../client/app/test/fixtures/telegram-before-in-app-login.json")).unwrap();
+    // The release each pins is no part of that: the older one is read as if
+    // it pinned today's, in its install and in the command its step gives.
+    let older = include_str!("../../../../../client/app/test/fixtures/telegram-before-in-app-login.json");
+    let pin = |install: &Value| ["version", "git_rev"].map(|key| install[key].as_str().unwrap().to_owned());
+    let (was, now) = (pin(&serde_json::from_str::<Value>(older).unwrap()["install"]), pin(&telegram.raw.read()["install"]));
+    let mut raw: Value = serde_json::from_str(&older.replace(&was[1], &now[1])).unwrap();
+    raw["install"]["version"] = json!(now[0]);
     let old = Entry { id: "telegram".into(), manifest: serde_json::from_value(raw.clone()).unwrap(), raw: raw.into(), package_dir: None };
     let mut served = catalog_entry(&before_in_app_login(telegram));
     // What it is installed with since, whichever way it signs in: its
@@ -188,7 +196,7 @@ fn the_embedded_catalog_is_the_bundled_one() {
 }
 
 /// The built-ins held back: exactly two, sorted, each one carried
-/// (so one connected before still runs), told by its catalog id or its
+/// (so one connected before stays callable), told by its catalog id or its
 /// manifest's in any case, and never one whose name only begins alike.
 #[test]
 fn the_hidden_built_ins_are_two_shipped_ones_known_by_either_id() {

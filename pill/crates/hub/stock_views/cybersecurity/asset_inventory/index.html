@@ -1,167 +1,250 @@
-<main class="u-page ai" id="ai" data-layout="full">
-<header class="ai-top">
-<div class="ai-kpis" id="ai-kpis" role="group" aria-label="Filter by summary"></div>
-<div class="ai-src"><span class="ai-mode" id="ai-mode"></span><span id="ai-snap"></span><button type="button" class="u-btn quiet" id="ai-csv">Export CSV</button></div>
-</header>
-<div class="ai-attn" id="ai-attn"></div>
-<div class="ai-split" id="ai-split">
-<section class="u-split-list ai-list" id="ai-list" aria-label="Asset inventory"><div class="ai-tool"><div id="ai-filter"></div></div><div class="ai-body" id="ai-body"></div></section>
-<aside class="u-split-detail u-insp ai-insp" id="ai-insp" aria-label="Selected asset"></aside>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["since","Since review"],["unobserved","Unobserved"],["unmatched","Unmatched"]],"default":"since"},
+ {"id":"sections","at":"layout","type":"set","label":"Overview sections","options":[["details","Details"],["findings","Open findings"]],"default":["details","findings"]}
+]}
+</script>
+<main class="u-page u-wb sk ai" id="ai" data-layout="full">
+<div id="ai-split">
+<section class="u-split-list u-pane" id="ai-list" aria-label="Asset inventory">
+<div class="u-bar">
+<div id="ai-tabs"></div>
+<div class="u-bar-q" id="ai-find" hidden><input class="u-input" id="ai-q" type="search" aria-label="Search key, alias, owner, version" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="ai-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="ai-csv" aria-label="Export CSV"><pill-icon name="download"></pill-icon></button>
 </div>
+<div class="u-pane-body"><div class="sk-src" id="ai-src"></div><div class="sk-attn" id="ai-attn" hidden></div><div id="ai-rows"></div><p class="u-empty" id="ai-none" hidden></p></div>
+</section>
+<section class="u-split-detail u-pane" id="ai-insp" aria-label="Selected asset">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="ai-back" aria-label="Back to all assets"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="ai-sign"></span><h2 class="u-bar-t" id="ai-title"></h2><button type="button" class="u-ib" id="ai-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="ai-foot" data-foot><div id="ai-dtabs"></div><span class="u-grow"></span><div class="u-acts" id="ai-acts"></div></div>
+<div class="u-pane-body" id="ai-body" data-pad><div id="ai-overview"></div><div id="ai-history"></div></div>
+</section>
+</div>
+</main>
 <style>
-/* Asset Inventory: two dated snapshots compared by stable key, grouped by owner, with the one identity question waiting.
-   Findings' own grammar: words carry the change, tone steps the selection; no fill says a state. */
-.u-page.ai { gap: 12px; padding-bottom: 0; }
-.ai-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 0 12px; border-bottom: 1px solid var(--u-rule); }
-.ai-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
-.ai-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); font: inherit; cursor: pointer; }
-.ai-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
-.ai-kpi:hover { color: var(--u-text); }
-.ai-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
-.ai-kpi:focus-visible { background: var(--u-step); }
-.ai-src { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
-.ai-src > .u-btn { font-family: var(--u-sans); }
-.ai-said { display: flex; flex-wrap: wrap; gap: 2px 14px; }
-.ai-mode { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text-2); font: 500 12px/1 var(--u-sans); white-space: nowrap; }
-.ai-mode:empty { display: none; }
-
-/* The one identity question waiting: what to decide, the two names, two calm actions. */
-.ai-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 6px 0; border-bottom: 1px solid var(--u-rule); }
-.ai-attn[hidden] { display: none; }
-.ai-attn-say { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.ai-attn-k { flex: none; color: var(--u-fault); font: 600 12px/16px var(--u-sans); }
-.ai-attn-id { flex: none; color: var(--u-text); font: 500 12px/16px var(--u-mono); }
-.ai-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
-.ai-attn-w > span { margin-inline-start: 4px; }
-.ai-attn-a { display: flex; gap: 6px; margin-inline-start: auto; flex: none; }
-.ai-attn-a > .u-btn.quiet { color: var(--u-text-2); }
-.ai-attn-a > .u-btn.quiet:hover { color: var(--u-text); }
-
-/* The toolbar: state tabs on a hairline, then a search that is a tone step, never an outline. */
-.ai-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
-.ai-tool { position: sticky; top: 0; z-index: 4; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; background: var(--u-ground); }
-.ai-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 0; }
-.ai-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.ai-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.ai-tool .u-filterbar-q > .u-input { border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); padding-inline: 34px 36px; }
-.ai-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
-.ai-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
-.ai-tool .u-filterbar-q > .u-filterbar-kbd { border: 0; background: var(--u-step); }
-.ai-tool .u-filterbar-count { display: none; }
-.ai-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; margin-inline-start: 8px; }
-
-/* The sheet: one group per owner; each row its asset, what moved since the last snapshot, and the change in a word. */
-.ai-body { container-type: inline-size; container-name: ai-body; }
-.ai-groups { display: flex; flex-direction: column; gap: 18px; padding: 8px 0 24px; }
-.ai-g-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 14px 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
-.ai-g-n { font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
-.ai-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.ai-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 272px) 88px; align-items: center; column-gap: 16px; min-height: 56px; padding: 9px 14px; border-radius: 12px; cursor: pointer; }
-.ai-row:hover { background: var(--u-step); }
-.ai-row[aria-selected="true"] { background: var(--u-panel); }
-/* The keyboard's focus comes last, so it shows on the one chosen too. */
-.ai-row:focus-visible { background: var(--_lit, var(--u-step)); }
-.ai-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.ai-rt { color: var(--u-text); font: 600 13.5px/1.35 var(--u-sans); overflow-wrap: break-word; }
-.ai-rs { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.ai-ver { min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 18px; overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
-.ai-to { font-family: var(--u-sans); }
-.ai-ver > b { color: var(--u-text); font-weight: 500; white-space: nowrap; }
-.ai-tok { display: inline-flex; align-items: center; justify-self: end; gap: 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
-.ai-tok > pill-icon { width: 12px; height: 12px; }
-.ai-tok[data-change="Unmatched"] { color: var(--u-text); font-weight: 600; }
-.ai-tok[data-change="Unobserved"] { color: var(--u-text); }
-.ai-row[data-quiet] .ai-rt { color: var(--u-text-2); font-weight: 500; }
-.ai-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
-.ai-none { color: var(--u-text-2); padding: 24px 14px; }
-@container ai-body (max-width: 580px) {
-  .ai-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
-  .ai-rm { grid-column: 1; grid-row: 1; }
-  .ai-ver { grid-column: 1; grid-row: 2; }
-  .ai-tok { grid-column: 2; grid-row: 1 / span 2; }
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* A line breaks between facts. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
 }
-
-/* Inspector: its header and actions stay; the rest reads down. A 2px edge marks the one thing to decide. */
-.ai-insp { min-width: 0; padding: 0 12px 24px 24px; }
-.ai-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
-.ai-insp .u-insp-meta > .ai-more { margin-inline-start: auto; }
-.ai-lab { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; }
-.ai-call { display: flex; flex-direction: column; gap: 12px; padding-inline-start: 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-text-2) 55%, var(--u-rule)); }
-.ai-call[data-change="Unmatched"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
-.ai-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--u-text); font-weight: 600; }
-/* The two snapshots' names, side by side: its date, its alias, its version. */
-.ai-kv { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); align-items: baseline; gap: 6px 14px; margin: 0; }
-.ai-kv > div { display: contents; }
-.ai-kv dt { color: var(--u-text-2); line-height: 20px; }
-.ai-kv dd { margin: 0; min-width: 0; line-height: 20px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.ai-kv dd.u-mono, .ai-insp .u-insp-kv dd.u-mono { font-size: 12px; }
-.ai-kv dd:last-child { color: var(--u-text-2); }
-.ai-call-a { display: flex; flex-wrap: wrap; gap: 8px; }
-.ai-cmp { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
-.ai-cmp th { padding: 0 12px 6px 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; text-align: start; }
-.ai-cmp th:first-child { width: 68px; }
-.ai-cmp td { padding: 5px 12px 5px 0; color: var(--u-text-2); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; vertical-align: baseline; }
-.ai-cmp td:first-child { font-size: 12px; }
-.ai-cmp td.u-mono { font-size: 12px; }
-.ai-cmp td:last-child { padding-inline-end: 0; }
-.ai-cmp tr[data-changed] td:last-child { color: var(--u-text); font-weight: 600; }
-/* A row that opens nothing says its whole title: it wraps, never cut. */
-.ai-insp div.u-insp-link { padding-block: 6px; cursor: default; }
-.ai-insp div.u-insp-link > :nth-child(2) { white-space: normal; overflow-wrap: break-word; line-height: 20px; }
-.ai-insp div.u-insp-link:hover { background: none; }
-.ai-insp div.u-insp-link > :first-child { font-family: var(--u-mono); }
-.ai-insp .u-insp-link > [data-sev="Critical"] { color: var(--u-fault); font-weight: 600; }
-.ai-insp .u-insp-link > [data-sev] { font-size: 12px; }
-
-/* Narrow: the sheet alone; an asset opens on its own screen with a bar at the top and its actions at the foot. */
-.ai-pbar, .ai-pfoot { display: none; }
-.ai[data-narrow] .ai-top { padding: 0 0 10px; row-gap: 8px; }
-.ai[data-narrow] .ai-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
-.ai[data-narrow] .ai-kpi { justify-content: flex-start; align-items: center; padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
-.ai[data-narrow] .ai-kpi > .u-num { font-size: 18px; line-height: 24px; }
-.ai[data-narrow] .ai-kpi[aria-pressed="true"] { background: var(--u-step); }
-.ai[data-narrow] .ai-src { flex-wrap: nowrap; margin-inline-start: 0; }
-.ai[data-narrow] .ai-src > .u-btn { display: none; }
-.ai[data-narrow] .ai-attn { flex-wrap: wrap; gap: 6px 12px; padding: 4px 0 10px; }
-.ai[data-narrow] .ai-attn-say { flex-wrap: wrap; flex-basis: 100%; gap: 4px 10px; }
-.ai[data-narrow] .ai-attn-w { flex-basis: 100%; white-space: normal; }
-.ai[data-narrow] .ai-attn-w > span { display: inline-block; max-width: 100%; margin: 0; }
-.ai[data-narrow] .ai-attn-a { margin: 0; flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr; }
-.ai[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
-.ai[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
-.ai[data-narrow] .ai-list { padding-inline-end: 0; }
-.ai[data-narrow] .ai-row[aria-selected="true"]:not(:active, :focus-visible) { background: transparent; }
-.ai[data-narrow] .ai-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.u-page.ai[data-narrow][data-detail] { padding-top: 0; }
-.ai[data-narrow][data-detail] .ai-top, .ai[data-narrow][data-detail] .ai-attn { display: none; }
-.ai[data-narrow] .ai-insp { padding: 0 0 8px; }
-.ai[data-narrow] .ai-insp > .u-insp-head { position: static; padding-top: 16px; }
-.ai[data-narrow] .ai-insp .u-insp-meta, .ai[data-narrow] .ai-insp .u-insp-acts { display: none; }
-.ai[data-narrow] .ai-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.ai[data-narrow] .ai-pbar > .ai-pid { font: 600 13px/1 var(--u-mono); }
-.ai[data-narrow] .ai-pbar > :first-child { justify-self: start; }
-.ai[data-narrow] .ai-pbar > :last-child { justify-self: end; }
-.ai[data-narrow] .ai-pfoot { display: flex; flex-wrap: nowrap; margin-top: auto; }
-.ai[data-narrow] .ai-pfoot > .u-btn { flex: 0 0 auto; }
-.ai[data-narrow] .ai-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.ai[data-narrow] .ai-g-h { padding-inline: 12px; }
-.ai[data-narrow] .ai-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 10px 12px; column-gap: 12px; }
-.ai[data-narrow] .ai-chev { display: inline; grid-column: 3; grid-row: 1 / span 2; }
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Asset Inventory's own. A change is an icon and its word; two snapshots stand side by side, what moved in ink. */
+/* A row says fewer facts in a narrow list, by the list's own width: whole ones, the last first. The detail has them all. */
+.u-page.ai { container-name: u-page ai-list; }
+.u-split:not([data-stack]) > .u-split-list { container: ai-list / inline-size; }
+@container ai-list (max-width: 480px) { .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; } }
+@container ai-list (max-width: 360px) { .u-wrow-m > :nth-child(n+6) { display: none; } }
+.ai-cmp { width: 100%; font-variant-numeric: tabular-nums; border-spacing: 0; table-layout: fixed; line-height: 20px; }
+.ai-cmp :is(th, td) { padding: 3px 12px 3px 0; color: var(--u-text-2); text-align: start; vertical-align: baseline; overflow-wrap: anywhere; }
+.ai-cmp th { font-size: 12px; font-weight: 500; line-height: 16px; }
+.ai-cmp :is(th, td):first-child { width: 9ch; }
+.ai-cmp .u-mono { font-size: 12px; }
+.ai-cmp [data-changed] > :last-child { color: var(--u-text); }
+.ai-find { grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; }
+.ai-said { padding: 6px 0; line-height: 20px; overflow-wrap: anywhere; }
+.ai-said > small { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 </style>
 <script>
 (function () {
 "use strict";
 var SAMPLE = /*sample:begin*/{"review":{"name":"Quarterly asset review","previous":"2026-12-06","current":"2026-12-20","source":"CMDB export","partial":"Frankfurt not exported"},"links":{"discussion":"Gateway release triage","outcome":"Signed artifacts live"},"owners":["M. Chen","P. Nair","D. Park","E. Novak","L. Fischer","A. Rivera","J. Reyes","T. Mansour"],"findings":[{"id":"FND-014","title":"OpenSSL X.509 name-constraint bypass","severity":"Critical","state":"Disputed"},{"id":"FND-012","title":"Go net/http header smuggling","severity":"High","state":"Open"},{"id":"FND-013","title":"SQL built from a request parameter","severity":"High","state":"Open"},{"id":"FND-007","title":"Path traversal in archive extract","severity":"Medium","state":"Open"},{"id":"FND-002","title":"Legacy TLS cipher suite enabled","severity":"Medium","state":"Open"}],"rows":[{"id":"AST-101","cells":{"key":"api-gateway","name":"API gateway","kind":"Service","cohort":"Edge","site":"Dublin","owner":"M. Chen","change":"Changed","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":"api-gateway","before_version":"2.13.4","before_owner":"M. Chen","after_alias":"api-gateway","after_version":"2.14.0-rc2","after_owner":"M. Chen","finding_ids":"FND-014 FND-012"}},{"id":"AST-102","cells":{"key":"edge-gw-01","name":"Edge gateway node 1","kind":"Host","cohort":"Edge","site":"Dublin","owner":"M. Chen","change":"Changed","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":"edge-gw-01","before_version":"nginx 1.27.2","before_owner":"M. Chen","after_alias":"edge-gw-01","after_version":"nginx 1.27.3","after_owner":"M. Chen","finding_ids":"FND-002"}},{"id":"AST-103","cells":{"key":"edge-gw-02","name":"Edge gateway node 2","kind":"Host","cohort":"Edge","site":"Austin","owner":"M. Chen","change":"Changed","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":"edge-gw-02","before_version":"nginx 1.27.2","before_owner":"M. Chen","after_alias":"edge-gw-02","after_version":"nginx 1.27.3","after_owner":"M. Chen","finding_ids":"FND-002"}},{"id":"AST-104","cells":{"key":"edge-gw-03","name":"Edge gateway node 3","kind":"Host","cohort":"Edge","site":"Austin","owner":"M. Chen","change":"New","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":null,"before_version":null,"before_owner":null,"after_alias":"edge-gw-03","after_version":"nginx 1.27.3","after_owner":"M. Chen","finding_ids":""}},{"id":"AST-111","cells":{"key":"payments-worker-3","name":"Payments worker","kind":"Service","cohort":"Payments","site":"Dublin","owner":"P. Nair","change":"Unmatched","reviewed":false,"scope":"SR-PAY-1","last_seen":"2026-12-20","before_alias":"pay-worker-legacy","before_version":"4.2.1","before_owner":"P. Nair","after_alias":"payments-worker-3","after_version":"4.3.0","after_owner":"P. Nair","match_reason":"Alias changed with the version","match_evidence":"Same host and port in both exports","finding_ids":""}},{"id":"AST-112","cells":{"key":"orders-svc","name":"Orders service","kind":"Service","cohort":"Payments","site":"Dublin","owner":"P. Nair","change":"Unchanged","reviewed":false,"scope":"SR-PAY-1","last_seen":"2026-12-20","before_alias":"orders-svc","before_version":"3.8.0","before_owner":"P. Nair","after_alias":"orders-svc","after_version":"3.8.0","after_owner":"P. Nair","finding_ids":"FND-013"}},{"id":"AST-113","cells":{"key":"billing-xml","name":"Billing XML library","kind":"Package","cohort":"Payments","site":"Dublin","owner":"P. Nair","change":"Unchanged","reviewed":false,"scope":"SR-PAY-1","last_seen":"2026-12-20","before_alias":"billing-xml","before_version":"1.9.2","before_owner":"P. Nair","after_alias":"billing-xml","after_version":"1.9.2","after_owner":"P. Nair","finding_ids":""}},{"id":"AST-114","cells":{"key":"ledger-db","name":"Ledger database","kind":"Host","cohort":"Payments","site":"Frankfurt","owner":"P. Nair","change":"Unobserved","reviewed":false,"scope":"SR-PAY-1","last_seen":"2026-12-06","before_alias":"ledger-db","before_version":"PostgreSQL 16.4","before_owner":"P. Nair","after_alias":null,"after_version":null,"after_owner":null,"finding_ids":""}},{"id":"AST-121","cells":{"key":"ci-runner-07","name":"CI runner 7","kind":"Host","cohort":"Build","site":"Austin","owner":"D. Park","change":"New","reviewed":false,"scope":"SR-BLD-2","last_seen":"2026-12-20","before_alias":null,"before_version":null,"before_owner":null,"after_alias":"ci-runner-07","after_version":"runner 17.6","after_owner":"D. Park","finding_ids":""}},{"id":"AST-122","cells":{"key":"build-cache","name":"Build cache","kind":"Service","cohort":"Build","site":"Austin","owner":"D. Park","change":"Changed","reviewed":false,"scope":"SR-BLD-2","last_seen":"2026-12-20","before_alias":"build-cache","before_version":"2.4.0","before_owner":"J. Reyes","after_alias":"build-cache","after_version":"2.4.0","after_owner":"D. Park","finding_ids":""}},{"id":"AST-123","cells":{"key":"artifact-store","name":"Artifact store","kind":"Service","cohort":"Build","site":"Austin","owner":"D. Park","change":"Unchanged","reviewed":false,"scope":"SR-BLD-2","last_seen":"2026-12-20","before_alias":"artifact-store","before_version":"3.1.5","before_owner":"D. Park","after_alias":"artifact-store","after_version":"3.1.5","after_owner":"D. Park","finding_ids":""}},{"id":"AST-131","cells":{"key":"ingest-worker","name":"Ingest worker","kind":"Service","cohort":"Ingest","site":"Dublin","owner":"E. Novak","change":"Changed","reviewed":false,"scope":"SR-ING-1","last_seen":"2026-12-20","before_alias":"ingest-worker","before_version":"5.1.0","before_owner":"E. Novak","after_alias":"ingest-worker","after_version":"5.1.1","after_owner":"E. Novak","finding_ids":"FND-007"}},{"id":"AST-132","cells":{"key":"ingest-queue","name":"Ingest queue","kind":"Service","cohort":"Ingest","site":"Dublin","owner":"E. Novak","change":"Unchanged","reviewed":false,"scope":"SR-ING-1","last_seen":"2026-12-20","before_alias":"ingest-queue","before_version":"RabbitMQ 3.13.7","before_owner":"E. Novak","after_alias":"ingest-queue","after_version":"RabbitMQ 3.13.7","after_owner":"E. Novak","finding_ids":""}},{"id":"AST-133","cells":{"key":"scan-mirror-a","name":"Scan mirror","kind":"Host","cohort":"Ingest","site":"Austin","owner":"E. Novak","change":"Unmatched","reviewed":false,"scope":"SR-ING-1","last_seen":"2026-12-20","before_alias":"mirror-01","before_version":"1.2.0","before_owner":"E. Novak","after_alias":"scan-mirror-a","after_version":"1.2.0","after_owner":"E. Novak","match_reason":"New alias, same version","match_evidence":"Serial differs between exports","finding_ids":""}},{"id":"AST-141","cells":{"key":"web-console","name":"Web console","kind":"Service","cohort":"Front office","site":"Dublin","owner":"L. Fischer","change":"Unchanged","reviewed":false,"scope":"SR-FO-1","last_seen":"2026-12-20","before_alias":"web-console","before_version":"8.2.0","before_owner":"L. Fischer","after_alias":"web-console","after_version":"8.2.0","after_owner":"L. Fischer","finding_ids":""}},{"id":"AST-142","cells":{"key":"kiosk-tab-14","name":"Front desk tablet 14","kind":"Device","cohort":"Front office","site":"Frankfurt","owner":"L. Fischer","change":"Unobserved","reviewed":false,"scope":"SR-FO-1","last_seen":"2026-12-06","before_alias":"kiosk-tab-14","before_version":"iPadOS 18.6","before_owner":"L. Fischer","after_alias":null,"after_version":null,"after_owner":null,"finding_ids":""}},{"id":"AST-151","cells":{"key":"vpn-concentrator","name":"VPN concentrator","kind":"Device","cohort":"Edge","site":"Dublin","owner":"A. Rivera","change":"Changed","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":"vpn-concentrator","before_version":"firmware 9.18.4","before_owner":"A. Rivera","after_alias":"vpn-concentrator","after_version":"firmware 9.20.1","after_owner":"A. Rivera","finding_ids":""}},{"id":"AST-161","cells":{"key":"lab-hsm-02","name":"Lab HSM 2","kind":"Device","cohort":"Lab","site":"Austin","owner":null,"change":"New","reviewed":false,"scope":"SR-LAB-1","last_seen":"2026-12-20","before_alias":null,"before_version":null,"before_owner":null,"after_alias":"lab-hsm-02","after_version":"firmware 7.3.1","after_owner":null,"finding_ids":""}}]}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 // What the member did to the sample (never to bound rows), kept for them alone.
 var STORE_KEY = "asset_inventory_sample_v2";
 var MEMBER = { scope: "member" };
 var PAGE_MOST = 100, PAGES_MOST = 10, LOG_MOST = 20;
 var DISCUSS = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160, instruction: 1000, prompt: 200 };
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
-/** Words side by side, each its own span; a space between them for whoever reads them aloud. */
-var parts = function (cls, words) { var w = el("span", cls); words.filter(Boolean).forEach(function (t, i) { if (i) w.append(document.createTextNode(" ")); w.append(el("span", null, t)); }); return w; };
+var byId = function (id) { return document.getElementById(id); };
 var clone = function (v) { return JSON.parse(JSON.stringify(v)); };
 var clip = function (s, n) { s = s === undefined || s === null ? "" : String(s).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
 var clipText = function (s, n) { s = s === undefined || s === null ? "" : String(s).trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
@@ -188,7 +271,7 @@ var CHANGES = ["New", "Changed", "Unobserved", "Unmatched", "Unchanged"];
 var OPEN = { New: 1, Changed: 1, Unobserved: 1, Unmatched: 1 };
 var live = false, partial = false;
 var D = null;
-var state = { q: "", tab: "since", sel: null, log: {} };
+var state = { q: "", tab: skPrefs.now.start || "since", sel: null, view: "overview", log: {}, sections: skPrefs.now.sections };
 var sampleData = function () {
   return { review: clone(SAMPLE.review), links: clone(SAMPLE.links || {}), owners: clone(SAMPLE.owners), findings: clone(SAMPLE.findings),
     assets: SAMPLE.rows.map(function (r) { var a = clone(r.cells); a.id = r.id; a.rev = null; return a; }) };
@@ -340,93 +423,38 @@ var commit = function (a, change, title, detail) {
   });
 };
 
-/* ---- summary strip and the identity question waiting ---- */
-var kpis = document.getElementById("ai-kpis");
-var drawKpis = function () {
-  kpis.textContent = "";
-  [["all", count("all"), "Assets"], ["since", count("since"), "Since review"], ["unobserved", count("unobserved"), "Unobserved"], ["unmatched", count("unmatched"), "Unmatched"]].forEach(function (k) {
-    var b = el("button", "ai-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
-    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
-    b.addEventListener("click", function () { setTab(k[0]); });
-    kpis.append(b);
-  });
-  var r = D.review;
-  var snap = document.getElementById("ai-snap"); snap.textContent = ""; snap.append(parts("ai-said", [r.current && r.previous ? curDay() + " vs " + prevDay() : "", r.source, r.partial]));
-  document.getElementById("ai-mode").textContent = !live ? "Sample" : partial ? "Partial \u00b7 first " + PAGE_MOST * PAGES_MOST : "";
+/* ---- where it is from, and the identity question waiting ---- */
+/* A change's icon and tone; one retired or reviewed is done with. */
+var SIGN = { Unmatched: ["alert-circle", "fault"], Unobserved: ["alert-triangle", "warn"], Changed: ["diff", "info"], New: ["plus", "muted"], Unchanged: ["check", "muted"] };
+var signOf = function (a) { return a.retired || a.reviewed ? ["check-circle", "muted"] : SIGN[a.change]; };
+var drawSrc = function () {
+  var src = byId("ai-src"), r = D.review; src.textContent = "";
+  if (!live) src.append(chip("Sample", "muted")); else if (partial) src.append(chip("Partial \u00b7 first " + PAGE_MOST * PAGES_MOST, "warn"));
+  src.append(skDots(skEl("span"), [live ? "Live" : "", r.current && r.previous ? curDay() + " vs " + prevDay() : "", r.source, r.partial].filter(Boolean)));
 };
-var attn = document.getElementById("ai-attn");
 var drawAttn = function () {
   var a = D.assets.filter(function (x) { return x.change === "Unmatched" && openNow(x) && before(x) && after(x); })[0];
-  attn.textContent = "";
-  if (!a) { attn.setAttribute("hidden", ""); return; }
-  attn.removeAttribute("hidden");
-  var say = el("span", "ai-attn-say"); say.setAttribute("role", "status");
-  var q = el("span", "ai-attn-w", "Same asset? "); q.append(el("span", null, before(a).alias + " \u2192 " + after(a).alias));
-  say.append(el("span", "ai-attn-k", "Decide"), el("span", "ai-attn-id", a.id), q);
-  var acts = el("span", "ai-attn-a");
-  acts.append(button("Inspect", "quiet", function () { select(a.id, true); }), button("Discuss", "soft", function () { discuss(a); }, "message"));
-  attn.append(say, acts);
+  skAttn(byId("ai-attn"), a && { verb: "Inspect", title: "Same asset? " + before(a).alias + " \u2192 " + after(a).alias, note: (a.match_evidence ? a.match_evidence + " \u00b7 " : "") + a.id, icon: "alert-circle", tone: "fault", open: function () { state.view = "overview"; select(a.id, true); }, discuss: function () { discuss(a); } });
 };
 
-/* ---- the sheet, grouped by owner ---- */
-var body = document.getElementById("ai-body");
-var changeOf = function (a) { return a.retired ? "Retired" : a.reviewed ? "Reviewed" : a.change; };
-var tok = function (a) { var t = el("span", "ai-tok"), ch = changeOf(a); t.setAttribute("data-change", ch); if (ch === "Unmatched") t.append(icon("tag")); t.append(document.createTextNode(word(a))); return t; };
-var drawBody = function () {
-  var was = state.sel;
-  var rows = shown();
-  body.textContent = "";
-  if (!rows.length) { body.append(el("p", "ai-none", D.assets.length ? "No assets match" : live ? "No assets in this inventory yet" : "No assets")); if (state.sel !== was) drawInsp(); return; }
-  if (!rows.some(function (a) { return a.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
-  var owners = [];
-  rows.forEach(function (a) { var o = a.owner || "Unassigned"; if (owners.indexOf(o) < 0) owners.push(o); });
+/* ---- the list, grouped by owner, those with none first; a filtered group says how many of its own it shows ---- */
+var ownerOf = function (a) { return a.owner || "Unassigned"; };
+var grouped = function () {
+  var rows = shown(), owners = [];
+  rows.forEach(function (a) { if (owners.indexOf(ownerOf(a)) < 0) owners.push(ownerOf(a)); });
   owners.sort(function (x, y) { return (x === "Unassigned" ? 0 : 1) - (y === "Unassigned" ? 0 : 1); });
-  var roving = rows.some(function (a) { return a.id === state.sel; }) ? state.sel : rows[0].id;
-  var groups = el("div", "ai-groups");
-  owners.forEach(function (o) {
-    var mine = rows.filter(function (a) { return (a.owner || "Unassigned") === o; });
-    var all = D.assets.filter(function (a) { return (a.owner || "Unassigned") === o; }).length;
-    var g = el("section", "ai-g");
-    var h = el("div", "ai-g-h"); h.append(el("span", "ai-g-o", o), el("span", "ai-g-n", mine.length === all ? String(all) : mine.length + " of " + all));
-    var ul = el("ul", "ai-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", "Assets owned by " + o);
-    mine.forEach(function (a) {
-      var li = el("li", "ai-row");
-      li.setAttribute("role", "option"); li.setAttribute("data-id", a.id); li.setAttribute("aria-selected", String(a.id === state.sel)); li.tabIndex = a.id === roving ? 0 : -1;
-      if (!openNow(a)) li.setAttribute("data-quiet", "");
-      var m = el("div", "ai-rm");
-      var meta = el("span", "ai-rs");
-      var mv = movedOf(a), ver = el("span", "ai-ver" + (mv.words ? "" : " u-mono"));
-      if (mv.now) ver.append(document.createTextNode(mv.was + " "), el("span", "ai-to", "\u2192"), document.createTextNode(" "), el("b", null, mv.now)); else ver.textContent = mv.was;
-      meta.append(el("span", "u-mono", a.key));
-      if (a.cohort) meta.append(el("span", null, a.cohort));
-      var n = findingIds(a).length;
-      if (n) meta.append(el("span", null, n + (n === 1 ? " finding" : " findings")));
-      m.append(el("span", "ai-rt", a.name || a.key), meta);
-      li.append(m, ver, tok(a), el("span", "ai-chev", "\u203a"));
-      li.addEventListener("click", function () { select(a.id, true); });
-      ul.append(li);
-    });
-    g.append(h, ul); groups.append(g);
+  return owners.map(function (o) {
+    var mine = rows.filter(function (a) { return ownerOf(a) === o; }), all = D.assets.filter(function (a) { return ownerOf(a) === o; }).length, some = mine.length !== all;
+    return { id: o, label: o + (some ? " \u00b7 " + mine.length + " of " + all : ""), count: some ? false : undefined, items: mine };
   });
-  body.append(groups);
-  if (state.sel !== was) drawInsp();
 };
-var items = function () { return Array.prototype.slice.call(body.querySelectorAll(".ai-row")); };
-var step = function (by) {
-  var all = items(); if (!all.length) return;
-  var i = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
-  var to = all[Math.max(0, Math.min(all.length - 1, i + by))];
-  select(to.getAttribute("data-id"), false);
-  var now = body.querySelector('.ai-row[data-id="' + esc(state.sel) + '"]'); if (now) { now.focus(); if (now.scrollIntoView) now.scrollIntoView({ block: "nearest" }); }
+var noneWords = function () { return D.assets.length ? "No assets match" : live ? "No assets in this inventory yet" : "No assets"; };
+var rowOf = function (a) {
+  var i = signOf(a), mv = movedOf(a), n = findingIds(a).length;
+  return { id: a.id, title: a.name || a.key, icon: { name: i[0], tone: i[1], label: word(a) }, meta: [mv.now ? mv.was + " \u2192 " + mv.now : mv.was, a.cohort || "", n ? n + (n === 1 ? " finding" : " findings") : "", a.name ? a.key : ""] };
 };
-body.addEventListener("keydown", function (e) {
-  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
-  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
-  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(state.sel, true); }
-});
 
 /* ---- the inspector ---- */
-var insp = document.getElementById("ai-insp");
 var factsOf = function (a) { return [["Kind", a.kind], ["Cohort", a.cohort], ["Site", a.site], ["Owner", a.owner || "Unassigned"], ["Scope", a.scope], ["Last seen", a.last_seen]]; };
 /** Only the branch for its change is built, each side guarded; every field held to the bridge's caps, no empty fact. */
 var briefOf = function (a) {
@@ -491,12 +519,14 @@ var exportCsv = function (rows, name) {
   var body1 = rows.map(function (a) { var b = before(a) || {}, n = after(a) || {}; return [a.id, a.key, a.name || "", a.kind || "", a.cohort || "", a.site || "", a.owner || "", word(a), b.version || "", n.version || "", a.last_seen || "", a.scope || "", findingIds(a).join(" ")]; });
   Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(body1) })).catch(function () {});
 };
-var moreMenu = function (a) {
-  Promise.resolve(pill.menu([{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export this asset" }, { id: "retire", label: "Confirm retired", disabled: !(a.change === "Unobserved" && openNow(a)) }])).then(function (id) {
+/* At 350px the third action hides, so with one pane the menu has it too. */
+var moreMenu = function (a, button) {
+  skMenu(button, [{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export this asset" }].concat(narrow() && reviewable(a) ? [{ id: "reviewed", label: "Mark reviewed" }] : [], "-", { id: "retire", label: "Confirm retired", disabled: !(a.change === "Unobserved" && openNow(a)) })).then(function (id) {
     if (id === "copy") Promise.resolve(pill.clipboard.write([a.id, a.key, a.name || "", word(a), versionOf(a).join(" \u2192 "), a.owner || "Unassigned", a.scope || ""].filter(Boolean).join(" \u00b7 "))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
     else if (id === "csv") exportCsv([a], a.key + ".csv");
+    else if (id === "reviewed") reviewed(a);
     else if (id === "retire") retire(a);
-  }).catch(function () {});
+  });
 };
 var historyOf = function (a) {
   var b = before(a), n = after(a), out = [];
@@ -505,48 +535,40 @@ var historyOf = function (a) {
   else if (b) out.push({ id: "m", at: D.review.current || "", title: "Missing from the " + curDay() + " snapshot", detail: D.review.partial || "" });
   return out.concat(state.log[a.id] || []).map(function (h) { return { id: h.id, at: when(h.at), title: h.title, detail: h.detail }; });
 };
-/* The one thing to decide on an asset: what is in question, on what evidence, its calm actions. */
-var callout = function (a) {
-  if (!openNow(a)) return null;
-  var box = el("div", "ai-call"), kv = null, act = el("div", "ai-call-a"), head = "", lab = "";
-  var b = before(a), n = after(a);
-  if (a.change === "Unmatched" && b && n) {
-    head = "Alias not matched"; lab = a.match_evidence || "";
-    kv = el("dl", "ai-kv");
-    [[prevDay(), b], [curDay(), n]].forEach(function (x) { var w = el("div"); w.append(el("dt", null, x[0]), el("dd", "u-mono", x[1].alias || "\u2014"), el("dd", "u-mono", x[1].version || "\u2014")); kv.append(w); });
-    act.append(button("Confirm same asset", "soft", function () { matchSame(a); }), button("Keep separate", "soft", function () { matchSplit(a); }));
-  } else if (a.change === "Unobserved") {
-    head = "Missing from " + curDay();
-    // The export's own gap is the evidence when it names this asset's site.
-    lab = D.review.partial && a.site && D.review.partial.indexOf(a.site) >= 0 ? D.review.partial : "Unconfirmed";
-    act.append(button("Confirm retired", "soft", function () { retire(a); }));
-  } else if (!a.owner) {
-    head = "No owner"; lab = a.last_seen ? "First seen " + day(a.last_seen) : "";
-    act.append(button("Set owner", "soft", function () { assign(a); }));
-  } else return null;
-  box.setAttribute("data-change", a.change);
-  var h = el("div", "ai-call-h"); h.append(el("span", null, head)); if (lab) h.append(el("span", "ai-lab", lab));
-  box.append(h); if (kv) box.append(kv); box.append(act);
-  var sec = el("section", "u-insp-sec"); sec.append(box);
-  return sec;
+/* Two snapshots side by side: what moved is in ink. */
+var sides = function (into, label, b, n, rows) {
+  var t = skEl("table", "ai-cmp"), tr = skEl("tr"), th = skEl("thead"), tb = skEl("tbody"); t.setAttribute("aria-label", label);
+  tr.append(skEl("th", null, ""), skEl("th", null, prevDay()), skEl("th", null, curDay())); th.append(tr);
+  rows.forEach(function (f) {
+    var x = b ? b[f[1]] : "", y = n ? n[f[1]] : "", r = skEl("tr"); if (n && x !== y) r.setAttribute("data-changed", "");
+    r.append(skEl("td", null, f[0]), skEl("td", f[2] && x ? "u-mono" : null, x || "\u2014"), skEl("td", f[2] && y ? "u-mono" : null, y || "\u2014")); tb.append(r);
+  });
+  t.append(th, tb); into.append(t);
 };
-var compare = function (a) {
+var NAMES = [["Alias", "alias", true], ["Version", "version", true]];
+/* The one thing to decide on an asset: what is in question, on what evidence, its calm actions. */
+var callout = function (a, into) {
+  if (!openNow(a)) return;
+  var b = before(a), n = after(a), i = SIGN[a.change], box, acts = skEl("div", "sk-acts");
+  if (a.change === "Unmatched" && b && n) {
+    box = skCall(into, i[1], i[0], "Alias not matched", a.match_evidence || "");
+    sides(box, "The alias in question", b, n, NAMES);
+    acts.append(skButton("Confirm same asset", "", function () { matchSame(a); }), skButton("Keep separate", "", function () { matchSplit(a); }));
+  } else if (a.change === "Unobserved") {
+    // The export's own gap is the evidence when it names this asset's site.
+    box = skCall(into, i[1], i[0], "Missing from " + curDay(), D.review.partial && a.site && D.review.partial.indexOf(a.site) >= 0 ? D.review.partial : "Unconfirmed");
+    acts.append(skButton("Confirm retired", "", function () { retire(a); }));
+  } else if (!a.owner) {
+    box = skCall(into, "info", "user", "No owner", a.last_seen ? "First seen " + day(a.last_seen) : "");
+    acts.append(skButton("Set owner", "", function () { assign(a); }));
+  } else return;
+  box.append(acts);
+};
+var compare = function (a, into) {
   var b = before(a), n = after(a);
   // An alias in question is compared in its callout, unless its owner moved too.
-  if (openNow(a) && a.change === "Unmatched" && b && n && b.owner === n.owner) return null;
-  var s = el("section", "u-insp-sec"), sh = el("div", "u-insp-sec-h");
-  sh.append(el("span", "u-insp-lab", "Since " + prevDay())); s.append(sh);
-  var t = el("table", "ai-cmp"); t.setAttribute("aria-label", "Changes since " + prevDay());
-  var hr = el("tr"); hr.append(el("th", null, ""), el("th", null, prevDay()), el("th", null, curDay())); var th = el("thead"); th.append(hr);
-  var tb = el("tbody");
-  [["Alias", "alias", true], ["Version", "version", true], ["Owner", "owner"]].forEach(function (f) {
-    var x = b ? b[f[1]] : "", y = n ? n[f[1]] : "";
-    var tr = el("tr"); if (n && x !== y) tr.setAttribute("data-changed", "");
-    tr.append(el("td", null, f[0]), el("td", f[2] && x ? "u-mono" : null, x || "\u2014"), el("td", f[2] && y ? "u-mono" : null, y || "\u2014"));
-    tb.append(tr);
-  });
-  t.append(th, tb); s.append(t);
-  return s;
+  if (openNow(a) && a.change === "Unmatched" && b && n && b.owner === n.owner) return;
+  sides(skSec(into, "Since " + prevDay()), "Changes since " + prevDay(), b, n, NAMES.concat([["Owner", "owner"]]));
 };
 /* ---- Linked in Pill: the discussion and outcome found by title (no id baked in) ---- */
 var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
@@ -580,90 +602,109 @@ var findLinks = function () {
     drawInsp();
   });
 };
+/** Whether the member left a section in. */
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
+var reviewable = function (a) { return openNow(a) && (a.change === "New" || a.change === "Changed"); };
+/** The actions stay as assets are walked; each is of the one chosen. */
+var withAsset = function (run) { return function (button) { var a = asset(state.sel); if (a) run(a, button); }; };
+var acts = [skButton("Discuss", "pri", withAsset(discuss), { icon: "message" }), skButton("Owner", "quiet", withAsset(assign)), skButton("Mark reviewed", "quiet", withAsset(reviewed))];
+acts.forEach(function (b) { byId("ai-acts").append(b); });
+var moreBtn = byId("ai-more");
+moreBtn.addEventListener("click", function () { withAsset(moreMenu)(moreBtn); });
+var panels = { overview: byId("ai-overview"), history: byId("ai-history") };
+var viewTabs = function (n) { return [["overview", "Overview"], ["history", "History"]].map(function (v) { return { id: v[0], label: v[1], count: v[0] === "history" ? n : undefined, panel: panels[v[0]] }; }); };
+var views = pill.ui.tabs(byId("ai-dtabs"), { label: "Asset", tabs: viewTabs(), active: state.view, onChange: function (v) { state.view = v; byId("ai-body").scrollTop = 0; } });
 var drawInsp = function () {
-  insp.textContent = "";
-  var a = asset(state.sel);
-  if (!a) { insp.append(el("p", "ai-none", "Pick an asset")); return; }
-  var bar = el("div", "ai-pbar");
-  var more1 = button("\u22ef", "quiet", function () { moreMenu(a); }); more1.setAttribute("aria-label", "More for " + a.key);
-  bar.append(button("\u2039 All assets", "quiet", function () { back(); }), el("span", "ai-pid", a.id), more1);
-  var head = el("header", "u-insp-head");
-  var meta = el("div", "u-insp-meta");
-  [a.id, a.scope].filter(Boolean).forEach(function (t) { meta.append(el("span", null, t)); });
-  var more = button("\u22ef", "quiet ai-more", function () { moreMenu(a); }); more.setAttribute("aria-label", "More for " + a.key);
-  meta.append(more);
-  var h = el("h2", "u-insp-title", a.name || a.key);
-  var acts = el("div", "u-insp-acts");
-  acts.append(button("Discuss", "pri", function () { discuss(a); }, "message"), button("Owner", "quiet", function () { assign(a); }, "users"));
-  var reviewable = openNow(a) && (a.change === "New" || a.change === "Changed");
-  if (reviewable) acts.append(button("Mark reviewed", "quiet", function () { reviewed(a); }));
-  head.append(meta, h, acts);
-  insp.append(bar, head);
-  var c = callout(a); if (c) insp.append(c);
-  var cmp = compare(a); if (cmp) insp.append(cmp);
-  var ks = el("section", "u-insp-sec"); var kh = el("div", "u-insp-sec-h"); kh.append(el("span", "u-insp-lab", "Details")); ks.append(kh);
-  var facts = el("dl", "u-insp-kv");
-  [["Key", a.key]].concat(factsOf(a)).forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", f[0] === "Scope" || f[0] === "Key" ? "u-mono" : null, (f[0] === "Last seen" ? day(f[1]) : f[1]) || "\u2014")); facts.append(w); });
-  ks.append(facts); insp.append(ks);
-  var ids = findingIds(a);
-  if (ids.length) {
-    var fs = el("section", "u-insp-sec"); var fh = el("div", "u-insp-sec-h"); fh.append(el("span", "u-insp-lab", "Open findings"), el("span", "ai-g-n u-muted", String(ids.length))); fs.append(fh);
-    var rows = el("div", "u-insp-links");
-    ids.forEach(function (id) { var f = finding(id) || { id: id, title: id, severity: "" }; var r = el("div", "u-insp-link"), sv = el("span", null, f.severity); sv.setAttribute("data-sev", f.severity); r.append(el("span", null, f.id), el("span", null, f.title), sv); rows.append(r); });
-    fs.append(rows); insp.append(fs);
+  // A section the member folded stays folded as the detail is drawn again.
+  var body = byId("ai-body"), shut = Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+  var a = asset(state.sel), sign = byId("ai-sign"), into = panels.overview;
+  sign.textContent = ""; byId("ai-title").textContent = a ? a.name || a.key : "Pick an asset";
+  moreBtn.hidden = byId("ai-foot").hidden = body.hidden = !a;
+  if (!a) {
+    // The one open on one pane is gone from its source: back to the list, the keyboard too if it was in here.
+    if (narrow() && byId("ai-split").getAttribute("data-show") === "detail") { var had = document.activeElement; split.show("list"); if (had && had.closest && had.closest("#ai-insp")) list.focus(); }
+    return;
   }
-  if (LINKS.thread || LINKS.outcome) {
-    var ls = el("section", "u-insp-sec"); var lh = el("div", "u-insp-sec-h"); lh.append(el("span", "u-insp-lab", "Linked in Pill")); ls.append(lh);
-    var lrows = el("div", "u-insp-links");
-    [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].forEach(function (l) {
-      if (!l[3]) return;
-      var r = el("button", "u-insp-link ai-go"); r.type = "button";
-      r.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a"));
-      r.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
-      lrows.append(r);
+  var i = signOf(a), events = historyOf(a), tone = skEl("span", "u-tone", word(a)), ids = findingIds(a);
+  if (i[1] !== "muted") tone.setAttribute("data-tone", i[1]);
+  sign.append(skIcon(i[0], i[1], word(a))); moreBtn.setAttribute("aria-label", "More for " + a.key); acts[2].hidden = !reviewable(a);
+  into.textContent = ""; panels.history.textContent = "";
+  into.append(skDots(skEl("p", "sk-lead"), [a.id, tone, a.scope].filter(Boolean)));
+  callout(a, into); compare(a, into);
+  if (shows("details")) {
+    var dl = skEl("dl", "sk-dl");
+    [["Key", a.key]].concat(factsOf(a)).forEach(function (f) { dl.append(skEl("dt", null, f[0]), skEl("dd", f[0] === "Scope" || f[0] === "Key" ? "u-mono" : null, (f[0] === "Last seen" ? day(f[1]) : f[1]) || "\u2014")); });
+    skSec(into, "Details").append(dl);
+  }
+  if (ids.length && shows("findings")) {
+    var ul = skEl("ul", "u-ledger"); ul.setAttribute("aria-label", "Open findings");
+    ids.forEach(function (id) {
+      var f = finding(id) || { id: id, title: id, severity: "" }, li = skEl("li", "u-lrow ai-find"), w = skEl("span", "ai-said", f.title), sv = skEl("span", "u-lrow-s u-tone", f.severity);
+      if (f.title !== f.id) w.append(skEl("small", null, f.id)); if (f.severity === "Critical") sv.setAttribute("data-tone", "fault");
+      li.append(skIcon("bug", "muted"), w, sv); ul.append(li);
     });
-    ls.append(lrows); insp.append(ls);
+    skSec(into, "Open findings", String(ids.length)).append(ul);
   }
-  var hs = el("section", "u-insp-sec"); var hh = el("div", "u-insp-sec-h"); hh.append(el("span", "u-insp-lab", "History")); hs.append(hh);
-  var tl = el("div"); hs.append(tl); insp.append(hs);
-  pill.ui.timeline(tl, { label: "History of " + a.key, events: historyOf(a) });
-  var foot = el("div", "u-actionbar ai-pfoot");
-  foot.append(button("Discuss", "pri", function () { discuss(a); }, "message"), button("Owner", "quiet", function () { assign(a); }));
-  if (reviewable) foot.append(button("Mark reviewed", "quiet", function () { reviewed(a); }));
-  insp.append(foot);
+  var links = [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].filter(function (l) { return l[3]; });
+  if (links.length) {
+    var box = skEl("div", "u-insp-links");
+    links.forEach(function (l) {
+      var b = skEl("button", "u-insp-link"); b.type = "button";
+      b.append(skEl("span", null, l[0]), skEl("span", null, l[1]), skIcon("chevron-right", null, null, 14));
+      b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); }); box.append(b);
+    });
+    skSec(into, "Linked in Pill").append(box);
+  }
+  views.update({ tabs: viewTabs(events.length), active: state.view });
+  pill.ui.timeline(panels.history, { label: "History of " + a.key, events: events });
+  Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
 };
 
 /* ---- the frame of it all ---- */
-var page = document.getElementById("ai");
-var split = pill.ui.splitPane(document.getElementById("ai-split"), { label: "Asset inventory", detail: innerWidth < 1200 ? 380 : 420, min: 320, max: 560, fill: true, stack: 820, backButton: false, show: "list" });
-var narrow = function () { return document.getElementById("ai-split").hasAttribute("data-stack"); };
-// A stacked detail is never shorter than its frame: its actions sit at the foot of the screen, not under a short asset.
-var FOOT_PAD = 8;
-var markNarrow = function () { var on = narrow(); if (on) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); insp.style.minHeight = on ? innerHeight - FOOT_PAD + "px" : ""; };
-var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = body.querySelector('.ai-row[data-id="' + esc(state.sel) + '"]'); if (s) { s.focus(); if (s.scrollIntoView) s.scrollIntoView({ block: "nearest" }); } };
-var select = function (id, openIt) {
-  state.sel = id;
-  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
-  drawInsp();
-  if (insp.scrollTo) insp.scrollTo({ top: 0 });
-  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+var folds = {};
+var list = pill.ui.groupedList(byId("ai-rows"), { label: "Asset inventory", groups: [], follow: true, onSelect: function (id) { select(id, true); }, onFold: function (id, open) { folds[id] = !open; } });
+var split = pill.ui.splitPane(byId("ai-split"), { label: "Asset inventory", size: 42, fill: true, stack: 860, show: "list" });
+var narrow = function () { return byId("ai-split").hasAttribute("data-stack"); };
+/* The list is drawn again for a filter, a tab or a sort: one that hides the row chosen moves the selection, and the
+   detail follows it. */
+var drawList = function () {
+  var was = state.sel, groups = grouped(), rows = groups.reduce(function (all, g) { return all.concat(g.items); }, []), none = byId("ai-none");
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows.length ? rows[0].id : null;
+  byId("ai-rows").hidden = !rows.length; none.hidden = !!rows.length; none.textContent = noneWords();
+  list.update({ follow: !narrow(), selected: state.sel, groups: groups.filter(function (g) { return g.items.length; }).map(function (g) { var o = { id: g.id, label: g.label, rows: g.items.map(rowOf) }; if (g.count === false) o.count = false; return o; }) });
+  if (state.sel !== was) drawInsp();
 };
-var tabs = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
-var bar = pill.ui.filterBar(document.getElementById("ai-filter"), {
-  label: "Assets", placeholder: "Search key, alias, owner, version", shortcut: "/", tabs: tabs(), active: state.tab,
-  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); }
-});
-var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); };
-document.getElementById("ai-csv").addEventListener("click", function () { exportCsv(shown(), "asset-inventory.csv"); });
-var redraw = function () { bar.update({ tabs: tabs() }); markNarrow(); drawKpis(); drawAttn(); drawBody(); drawInsp(); split.update({}); };
-addEventListener("resize", markNarrow);
+/** `j` and `k`: the rows as drawn, those under a folded heading passed over. */
+var step = function (by) {
+  var all = grouped().filter(function (g) { return !folds[g.id]; }).reduce(function (out, g) { return out.concat(g.items); }, []); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.id === state.sel; });
+  select(all[Math.max(0, Math.min(all.length - 1, at + by))].id, false);
+  var now = byId("ai-rows").querySelector('[data-key="' + esc(state.sel) + '"]'); if (now) now.focus();
+};
+var select = function (id, openIt) {
+  state.sel = id; list.update({ selected: id }); drawInsp();
+  byId("ai-body").scrollTop = 0;
+  if (narrow() && openIt) { split.show("detail"); if (document.activeElement !== document.body) byId("ai-back").focus(); }
+};
+var chip = function (words, tone) { var c = skEl("span", "u-chip", words); c.setAttribute("data-tone", tone); c.setAttribute("data-tint", ""); return c; };
+var tabsNow = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.tabs(byId("ai-tabs"), { label: "Asset inventory", tabs: tabsNow(), active: state.tab, onChange: function (t) { state.tab = t; drawList(); } });
+skSearch({ field: byId("ai-find"), tabs: byId("ai-tabs"), input: byId("ai-q"), button: byId("ai-search"), onInput: function (q) { state.q = q; drawList(); } });
+var redraw = function () { bar.update({ tabs: tabsNow(), active: state.tab }); drawSrc(); drawAttn(); drawList(); drawInsp(); split.update({}); };
+var wasNarrow = narrow();
+addEventListener("resize", function () { var now = narrow(); if (now !== wasNarrow) { wasNarrow = now; drawList(); } });
+// A setting changed while it is open: that one alone, so what was filtered here since stays.
+var prefs = skPrefs.now;
+skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; state.sections = p.sections; prefs = p; redraw(); });
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "j") { e.preventDefault(); step(1); }
   else if (e.key === "k") { e.preventDefault(); step(-1); }
-  else if (e.key === "d") { var a = asset(state.sel); if (a) { e.preventDefault(); discuss(a); } }
+  // An arrow's move is told late: `d` is of the row lit.
+  else if (e.key === "d") { var lit = byId("ai-rows").querySelector('.u-wrow[aria-selected="true"]'), x = asset(lit ? lit.getAttribute("data-key") : state.sel); if (x) { e.preventDefault(); discuss(x); } }
 });
+byId("ai-csv").addEventListener("click", function () { exportCsv(shown(), "asset-inventory.csv"); });
 var restore = function () {
   return Promise.resolve(pill.store.get(STORE_KEY, MEMBER)).then(function (got) {
     var v = got && got.value; if (!v || live || !Array.isArray(v.rows)) return;
@@ -683,4 +724,3 @@ follow("inventory"); follow("findings");
 reload();
 })();
 </script>
-</main>

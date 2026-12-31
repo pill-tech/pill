@@ -138,6 +138,9 @@ try {
   await fatal(`@cursor/sdk failed to load: ${e?.message ?? e}`);
 }
 const { Agent, Cursor, FileCredentialStore, JsonlLocalAgentStore } = sdk;
+// Behind a proxy that speaks HTTP/1.1 alone (Pill's, for a run in an Isolated
+// VM), the agent's stream goes over that.
+if (process.env.ZERON_CURSOR_HTTP1 === "1") Cursor.configure({ local: { useHttp1ForAgent: true } });
 
 // ---- per-run agent store --------------------------------------------------
 // The SDK's default local store is SQLite keyed by WORKSPACE
@@ -910,7 +913,9 @@ async function start(msg) {
   const servers = [...(msg.extraMcp ?? []), ...(msg.mcp ? [msg.mcp] : [])];
   const options = {
     model,
-    ...(servers.length ? { mcpServers: Object.fromEntries(servers.map(server => [server.name, {
+    ...(servers.length ? { mcpServers: Object.fromEntries(servers.map(server => [server.name, server.type === "http" ? {
+      type: "http", url: server.url, headers: server.headers,
+    } : {
       type: "stdio", command: server.command, args: server.args, env: server.env,
     }])) } : {}),
     // askQuestion has no public answer channel in this SDK (SDKRequestMessage
@@ -947,6 +952,11 @@ async function start(msg) {
       }
     }
   } catch (e) {
+    // The SDK has no such agent (its store went with an Isolated VM, say), and
+    // never will: said in the words the engine starts a fresh session on.
+    if (msg.resume && e?.code === "agent_not_found") {
+      await fatal(`No conversation found with session ID: ${msg.resume}`);
+    }
     // Auth is the common cause: the SDK's credentials are SEPARATE from
     // `cursor-agent login` (verified) — name the fix precisely.
     const auth = await Cursor.auth.status().catch(() => null);

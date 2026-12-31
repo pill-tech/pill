@@ -943,12 +943,14 @@ pub(super) fn let_go_reason(gone: &crate::limit_watch::LetGo) -> String {
     format!("Worker stopped {what}{on}{why}; claim still held")
 }
 
-/// How long before its lease ends a live claim of a thread parked on a
-/// usage limit or a passing overload (held, or stopped and watched) is
-/// renewed by the hub ([`Runner::queue_parked_claim_renewals`]) on the
-/// limit watch's periodic look and the orphaned-claim sweep, each using
-/// at least twice its own period: a worker waiting out a limit never
-/// loses its live claim to its lease lapsing.
+/// How long before its lease ends a live claim of a waiting thread is
+/// renewed by the hub ([`Runner::queue_parked_claim_renewals`]): one parked
+/// on a usage limit or a passing overload (held, or stopped and watched) on
+/// the limit watch's periodic look, and that one or any other the
+/// orphaned-claim sweep keeps alive (waiting on a job whose end wakes it, or
+/// on its role's room: [`Runner::keep_held_claims_alive`]) on that sweep,
+/// each using at least twice its own period: a worker that waits never loses
+/// its live claim to its lease lapsing.
 pub(super) const LIMIT_LEASE_RENEW_MARGIN_MS: Millis = 10 * 60 * 1_000;
 
 /// How long before its lease ends a live claim of a held turn run again
@@ -975,10 +977,10 @@ pub(super) fn parked_renewal_lease(margin_ms: Millis, period_ms: Millis) -> Mill
     DEFAULT_ITEM_LEASE_MS.max(margin_ms.saturating_add(period_ms)).min(MAX_ITEM_LEASE_MS)
 }
 
-/// The claims of `thread` the hub renews while it waits out a limit, each
-/// with its epoch and the lease it has now: open items it holds whose
-/// lease is still live (a lapsed one is never revived) and ends within
-/// `margin_ms`; with `tracked_epochs`, only the claims (item and epoch)
+/// The claims of `thread` the hub renews while it waits (on a limit, a job
+/// whose end wakes it, its role's room), each with its epoch and the lease
+/// it has now: open items it holds whose lease is still live (a lapsed one
+/// is never revived) and ends within `margin_ms`; with `tracked_epochs`, only the claims (item and epoch)
 /// it held when it was parked, so a claim settled, reclaimed or taken
 /// again since is never touched.
 pub(super) fn claims_needing_limit_renewal(
@@ -2100,18 +2102,20 @@ impl Runner {
         }
     }
 
-    /// Queues the hub's renewal of each live claim of `thread`, parked on
-    /// a usage limit or a passing overload, whose lease ends within
-    /// `margin_ms` among `items` (the record's, read by the caller:
+    /// Queues the hub's renewal of each live claim of `thread`, which waits
+    /// (parked on a usage limit or a passing overload, or on a job or its
+    /// role's room: [`Runner::keep_held_claims_alive`]), whose lease ends
+    /// within `margin_ms` among `items` (the record's, read by the caller:
     /// [`claims_needing_limit_renewal`]): each for `lease_ms` (the default
     /// lease on a wake or a resume, [`parked_renewal_lease`] on a periodic
     /// look), once per claim epoch, lease end and renewal lease (a wake's
-    /// and a long period's look never share a command id), never awaited (the record's writer
-    /// takes them in order, ahead of whatever the caller queues next). The
-    /// hub's renewal only extends `lease_until`: it never touches the
-    /// claim (`active_at`, `nudged_at` and `idle_check_ins` stay as they
-    /// were, as does a failed turn's reclaim clock), never shortens a
-    /// longer lease, and a lapsed or reclaimed claim is refused.
+    /// and a long period's look never share a command id), never awaited
+    /// (the record's writer takes them in order, ahead of whatever the
+    /// caller queues next). The hub's renewal only extends `lease_until`: it
+    /// never touches the claim (`active_at`, `nudged_at` and
+    /// `idle_check_ins` stay as they were, as does a failed turn's reclaim
+    /// clock), never shortens a longer lease, and a lapsed or reclaimed
+    /// claim is refused.
     pub(super) fn queue_parked_claim_renewals(&self, items: &[Item], thread: &ThreadId, tracked: Option<&[(pill_proto::ItemId, u64)]>, now: Millis, margin_ms: Millis, lease_ms: Millis) {
         for (item, epoch, lease_until) in claims_needing_limit_renewal(items, thread, tracked, now, margin_ms) {
             let renew = Command::ItemRenew(pill_proto::command::ItemClaim { item: item.clone(), thread: Some(thread.clone()), lease: lease_ms });

@@ -44,18 +44,18 @@
   "binary_name": "wacli",
   "install": {
     "strategy": "github_release",
-    "version": "v0.28.0",
+    "version": "v0.31.0",
     "download_urls": {
-      "darwin_arm64": "https://github.com/openclaw/wacli/releases/download/v0.28.0/wacli_0.28.0_darwin_arm64.tar.gz",
-      "darwin_x86_64": "https://github.com/openclaw/wacli/releases/download/v0.28.0/wacli_0.28.0_darwin_amd64.tar.gz",
-      "linux_x86_64": "https://github.com/openclaw/wacli/releases/download/v0.28.0/wacli_0.28.0_linux_amd64.tar.gz",
-      "linux_arm64": "https://github.com/openclaw/wacli/releases/download/v0.28.0/wacli_0.28.0_linux_arm64.tar.gz"
+      "darwin_arm64": "https://github.com/openclaw/wacli/releases/download/v0.31.0/wacli_0.31.0_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/openclaw/wacli/releases/download/v0.31.0/wacli_0.31.0_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/openclaw/wacli/releases/download/v0.31.0/wacli_0.31.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/openclaw/wacli/releases/download/v0.31.0/wacli_0.31.0_linux_arm64.tar.gz"
     },
     "sha256": {
-      "darwin_arm64": "98ecb5ac8dfd7c12cc62d4ced25e15f43feac60df3b4e654646bd23b94eadec3",
-      "darwin_x86_64": "0baa5e997cf5beb301379ec4423eacdfa9a70d383d4bc76ffb06301028cef60a",
-      "linux_x86_64": "cda688e7381c047c7cb2d4ad1dcedb8f52c91ad3086ea8a5f3a7a2ba77f01e1d",
-      "linux_arm64": "3cd1781b70980b78e0f1086b11fed28db6193311870ccf1118520a6d87ee1521"
+      "darwin_arm64": "94210577de74639d34f463d84adc44b07d9b75c46043a981efbe70d2a39a275e",
+      "darwin_x86_64": "8f721f86a4b2425ac6636539a8c7b805c8436b59d73ef69dc2f29e344763610c",
+      "linux_x86_64": "fc6cda6e09caa11512effd121388ea5395c5d54a748c0798a4dbe4704a83260d",
+      "linux_arm64": "0ab1108db10bb32c0e4e2d92766e4914b99958c634c2baa0276531f1aad4ec23"
     },
     "asset_pattern": "wacli",
     "no_auto_update": true
@@ -67,6 +67,7 @@
     "blocked_flags": [
       { "subcommand": ["sync"], "flag": "--webhook" },
       { "subcommand": ["sync"], "flag": "--webhook-secret" },
+      { "subcommand": ["sync"], "flag": "--webhook-secret-file" },
       { "subcommand": ["sync"], "flag": "--webhook-allow-private" },
       { "subcommand": ["sync"], "flag": "--webhook-events" },
       { "flag": "--store" },
@@ -115,10 +116,13 @@
     ],
     "safety_notes": [
       "Standard: send and reply as the member, after the member approves each send. Show the chat and the exact text first, and send one message at a time: never bulk, broadcast or scripted runs, which get numbers banned.",
-      "Read-only grants run with wacli's own read-only mode on (WACLI_READONLY=1): it refuses send, presence, poll, messages delete/revoke/edit/forward/purge, groups, channels, chats archive/pin/mute/cleanup, profile, contacts save, store cleanup, sync, history and auth logout, and never writes to WhatsApp or opens a WhatsApp session. media download --output still fetches a message's media to a local file: give --output an absolute path, since every Pill run starts in a fresh, empty working folder that is deleted when the call ends.",
+      "Read-only grants run with wacli's own read-only mode on (WACLI_READONLY=1): it refuses send, presence, poll, messages delete/revoke/edit/forward/pin/purge, groups, channels, chats archive/pin/mute/cleanup, profile, contacts save, store cleanup, sync, history and auth logout, and never writes to WhatsApp or opens a WhatsApp session. media download --output still fetches a message's media to a local file: give --output an absolute path, since every Pill run starts in a fresh, empty working folder that is deleted when the call ends.",
       "The local store is already current: the hosting machine keeps a quiet sync --follow running for every linked profile. Do not run sync yourself to refresh it; read with messages list, messages search or chats list.",
       "One person's chat can sit under their phone JID (…@s.whatsapp.net) and their LID (…@lid). Pass --chat as their number or either JID: messages list and messages search read both halves together. contacts resolve <lid|phone> maps one to the other.",
-      "Never pass --webhook, --webhook-secret or --webhook-allow-private to sync: they post the member's messages to an outside address.",
+      "messages pin, revoke and delete (unless --for-me) change the chat for everyone in it, and in a group the member admins, revoke and delete also take down other people's messages: confirm each one first.",
+      "send text --reply-to-chat <group> answers a group message in a private chat with its author: show the member that person as the recipient, not the group.",
+      "Leave out an option you have no value for: wacli refuses an empty one.",
+      "Never pass --webhook, --webhook-secret, --webhook-secret-file or --webhook-allow-private to sync: they post the member's messages to an outside address.",
       "Sending a link fetches it for a preview: pass --no-preview unless the member wants one.",
       "Never pass --store or --account yourself: Pill sets the profile's store, and another store is another linked device."
     ]

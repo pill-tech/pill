@@ -518,6 +518,14 @@ pub fn make_junction(link: &Path, target: &Path) {
     assert!(status.success(), "mklink /J {} {}", link.display(), target.display());
 }
 
+/// Whether this run must be on a real Windows (`windows-smoke.yml` says so):
+/// what a stand-in (Wine) or a person's own machine may lack is then a
+/// failure, never a skip.
+#[cfg(test)]
+pub fn needs_real_windows() -> bool {
+    std::env::var_os("PILL_REQUIRE_REAL_WINDOWS").is_some_and(|said| said == "1")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +557,18 @@ mod tests {
     /// left it. With no second try, one was refused in most runs where the
     /// event reached the sending shell too, and in none where it did not.
     const IN_A_ROW: usize = 8;
+
+    /// The processes on this test's own console. A run from a terminal has
+    /// one, and so does a step on GitHub's runner; one with none (a service)
+    /// gives no list, and what is checked on it is skipped.
+    fn this_console() -> Option<Vec<u32>> {
+        let on_console = console_processes();
+        if on_console.is_none() {
+            assert!(!needs_real_windows(), "this test has no console");
+            eprintln!("skipped: this test has no console");
+        }
+        on_console
+    }
 
     #[test]
     fn a_console_that_refuses_for_a_moment_is_tried_again() {
@@ -600,9 +620,7 @@ mod tests {
         // This process's own creation time, and none for pid 0.
         assert!(created(me).is_some());
         assert!(created(0).is_none());
-        // A test run from a terminal has a console with this process on it;
-        // one with none (a service) gives no list.
-        if let Some(on_console) = console_processes() {
+        if let Some(on_console) = this_console() {
             assert!(on_console.contains(&me));
         }
     }
@@ -610,7 +628,7 @@ mod tests {
     #[test]
     fn a_child_on_this_console_is_ours_and_this_terminal_is_not() {
         let me = std::process::id();
-        let Some(on_console) = console_processes() else { return };
+        let Some(on_console) = this_console() else { return };
         let processes = all_processes().unwrap();
         // A child this test starts, sharing its console: started by it.
         let mut child = std::process::Command::new("cmd.exe").args(["/c", "ping", "-n", "3", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();

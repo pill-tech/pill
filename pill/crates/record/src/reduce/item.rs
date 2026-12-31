@@ -1988,8 +1988,9 @@ fn claim_core(
     // Its lease lapsed before the hub's own sweep ended it: it ran out of
     // time all the same.
     if let Some(from) = &took_over {
-        if item.claim.is_some() {
-            hub::note_past_claim(ctx, &mut item, from, ClaimEndReason::TimedOut);
+        if let Some(old) = &item.claim {
+            let claimed_at = old.claimed_at;
+            hub::note_past_claim(ctx, &mut item, from, claimed_at, ClaimEndReason::TimedOut);
         }
     }
     if item.fenced.as_ref().is_some_and(|f| f.thread == *thread) {
@@ -2183,8 +2184,9 @@ pub(crate) fn renew(ctx: &mut Ctx, a: &ItemClaim) -> R<Output> {
     // A claim its role no longer picks up runs to its lease and no further.
     let holder: Thread = ctx.need(renewed.as_str())?;
     may::pick_up(ctx, &holder, &item)?;
-    // The hub's renewal (a keepalive while its thread waits out a limit)
-    // is no word from the holder: its lease runs on, its idle marks stay.
+    // The hub's renewal (a keepalive while its thread waits: on a limit or
+    // an overload, on a job whose end wakes it, on its role's room) is no
+    // word from the holder: its lease runs on, its idle marks stay.
     let touch = !matches!(ctx.actor, Actor::Hub);
     renew_tail(ctx, item, &renewed, lease_until, touch)?;
     Ok(Output::Done)
@@ -3904,6 +3906,94 @@ pub(crate) fn stuck(ctx: &mut Ctx, a: &ItemStuck) -> R<Output> {
             crate::hub::tell_hive(ctx, &project, ctx::row_ref(&item), &format!("Stuck: {}", item.title))?;
         }
     }
+    Ok(Output::Done)
+}
+
+/// Who edits an open item's title and body (`item.update`), in words.
+const UPDATE_BY: &str = "an item's title and body are edited by the member, the project's Hive, the thread that owes it, the thread holding its active claim (or a helper of it), or a thread outside every project (Home)";
+
+/// An open (or parked) item's title or body, edited in place: a spec written
+/// into the item, or amended. By the member, the project's Hive, the thread
+/// that owes it, the thread holding its active claim (or a helper of it),
+/// or a thread outside every project. A run whose claim is over is told it
+/// is stale, and newer work on the item is never overwritten (`fence`).
+pub(crate) fn update(ctx: &mut Ctx, a: &ItemUpdate) -> R<Output> {
+    let mut item: Item = ctx.need(a.item.as_str())?;
+    owed(&item)?;
+    let holds_claim = match &ctx.actor {
+        Actor::Member { .. } => false,
+        Actor::Thread { thread } => {
+            let by: Thread = ctx.need(thread.as_str())?;
+            if by.contact_conversation() {
+                return not_allowed("a contact's conversation cannot edit an item's title or body");
+            }
+            if super::ask::reads_only(ctx, thread)? {
+                return not_allowed("a thread that only reads cannot edit an item's title or body");
+            }
+            let holds_claim = match &item.claim {
+                Some(c) if c.lease_until > ctx.now => c.thread == *thread || helps(ctx, thread, &c.thread)?,
+                _ => false,
+            };
+            let owes = item.thread.as_ref() == Some(thread);
+            let hive = match &item.project {
+                Some(project) => {
+                    let project: Project = ctx.need(project.as_str())?;
+                    crate::may::hive(ctx, &project, &by)?
+                }
+                None => false,
+            };
+            let home = !(holds_claim || owes || hive)
+                && super::reach::reaching(ctx, &by)?.own.project.is_none()
+                && !super::reach::straddles_at(&by, ctx)?;
+            if !(holds_claim || owes || hive || home) {
+                // A run whose claim was taken over is told so: it is stale.
+                if a.epoch.is_some() || item.fenced.as_ref().is_some_and(|f| f.thread == *thread) {
+                    fence(ctx, &item, a.epoch)?;
+                }
+                return not_allowed(UPDATE_BY);
+            }
+            holds_claim
+        }
+        _ => return not_allowed(UPDATE_BY),
+    };
+    // A run that no longer holds it never overwrites the new holder's work.
+    fence(ctx, &item, a.epoch)?;
+    if a.title.is_none() && a.body.is_none() {
+        return invalid("give `title`, `body` or both");
+    }
+    if let Some(title) = &a.title {
+        named(title, "an item's title")?;
+    }
+    let title_changed = a.title.as_ref().is_some_and(|t| *t != item.title);
+    let body_changed = a.body.as_ref().is_some_and(|b| *b != item.body);
+    if !title_changed && !body_changed {
+        return Ok(Output::Skipped { reason: "it is already so".into() });
+    }
+    let mut changed: Vec<&str> = Vec::new();
+    if title_changed {
+        item.title = a.title.clone().unwrap_or_default();
+        changed.push("title");
+    }
+    if body_changed {
+        item.body = a.body.clone().unwrap_or_default();
+        changed.push("body");
+    }
+    // The claim's own word on its item is activity: idle from now, its
+    // nudge and stalled count cleared.
+    if holds_claim {
+        if let Some(claim) = &mut item.claim {
+            claim.touched(ctx.now);
+        }
+    }
+    ctx.put_item(&mut item)?;
+    let mut detail = json!({ "changed": changed, "by": ctx.actor });
+    if title_changed {
+        detail["title"] = json!(item.title);
+    }
+    if body_changed {
+        detail["body_bytes"] = json!(item.body.len());
+    }
+    ctx.emit(EventKind::ItemUpdated, ctx::row_ref(&item), detail);
     Ok(Output::Done)
 }
 

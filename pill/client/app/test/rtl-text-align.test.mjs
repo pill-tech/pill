@@ -25,20 +25,21 @@ const noComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 const noStyleTests = (s) => s.replace(/\[style[*^$~|]?=(?:"[^"]*"|'[^']*')\]/g, "");
 /** A physical alignment in any form the app writes one: a stylesheet's or a style string's `text-align:left`, a style
  *  object's `"text-align": "right"`, and an element's `style.textAlign = "left"` (or a `textAlign: "left"` style
- *  object). A canvas context's `textAlign` (`ctx.`, `g.`, `context.`) is where a drawn label anchors, not the page's
+ *  object). A canvas context's `textAlign` (`ctx.`, `c.`, `g.`, `context.`) is where a drawn label anchors, not the page's
  *  direction, and is left out. */
 const PHYSICAL = new RegExp(
   [
     String.raw`text-align\s*:\s*(?:left|right)\b`,
     String.raw`["']text-align["']\s*:\s*["'](?:left|right)["']`,
-    String.raw`(?<!\b(?:ctx|g|context)\.)\btextAlign\s*[:=]\s*["'](?:left|right)["']`,
+    String.raw`(?<!\b(?:ctx|c|g|context)\.)\btextAlign\s*[:=]\s*["'](?:left|right)["']`,
   ].join("|"),
   "g",
 );
 /** The one physical side a rule may say outside Deliverables: `right` for a right-to-left page's words that read in
  *  their own order (`unicode-bidi:plaintext`, a role's description in roles.css). Under `plaintext`, `start` is each
- *  paragraph's own start, so an English one would leave the page's edge. All three must be in the one rule. */
-const PLAINTEXT_RTL = /\[dir=rtl\][^{}]*\{(?=[^{}]*unicode-bidi:plaintext)[^{}]*text-align:right[^{}]*\}/g;
+ *  paragraph's own start, so an English one would leave the page's edge. All three must be in the one rule, spaced or
+ *  broken over lines as PHYSICAL reads them. */
+const PLAINTEXT_RTL = /\[dir=rtl\][^{}]*\{(?=[^{}]*unicode-bidi\s*:\s*plaintext\b)[^{}]*text-align\s*:\s*right\b[^{}]*\}/g;
 /** The physical rules the Deliverables surface still has, never more: 10, with no room left. Two are on purpose (its
  *  own right-to-left track, itm_01MADA8BN7MW90Z5YV7A3CZ1EA): a note's body and a reply's words say `left`, with a
  *  `:is([dir=rtl],[dir=rtl] *)` twin saying `right`, for the reason above. */
@@ -70,13 +71,19 @@ test("no stylesheet or inline style outside Deliverables aligns words to a physi
 
 test("the physical-alignment pattern catches each form the app could write, and never a canvas label's anchor", () => {
   const n = (t) => (t.match(PHYSICAL) ?? []).length;
-  for (const t of [".a{text-align:left}", ".a{text-align: right !important}", 'style={{ "text-align": "right" }}', "el.style.textAlign = 'left'", '{ textAlign: "right" }']) assert.equal(n(t), 1, t);
-  for (const t of ['ctx.textAlign = "left"', 'g.textAlign = "right"', 'context.textAlign="left"', 'ctx.textAlign = p.anchor === "end" ? "right" : "left"', ".a{text-align:start}", ".a{text-align:end}", 'textAlign: "center"']) assert.equal(n(t), 0, t);
+  for (const t of [".a{text-align:left}", ".a{text-align: right !important}", 'style={{ "text-align": "right" }}', "el.style.textAlign = 'left'", 'c.style.textAlign = "left"', '{ textAlign: "right" }']) assert.equal(n(t), 1, t);
+  for (const t of ['ctx.textAlign = "left"', 'g.textAlign = "right"', 'c.textAlign = "right"', 'context.textAlign="left"', 'ctx.textAlign = p.anchor === "end" ? "right" : "left"', ".a{text-align:start}", ".a{text-align:end}", 'textAlign: "center"']) assert.equal(n(t), 0, t);
   assert.equal(n(noStyleTests('td:is(.is-left,[style*="text-align:left"]){padding:0}')), 0, "a test of an inline style");
   assert.equal(n(noStyleTests('td[style*="text-align:left"]{text-align:right}')), 1, "the rule after one");
   const kept = (t) => n(t.replace(PLAINTEXT_RTL, ""));
-  assert.equal(kept(".d:is([dir=rtl],[dir=rtl] *){text-align:right;unicode-bidi:plaintext}"), 0, "plaintext words on a right-to-left page's edge");
-  for (const t of [".d{text-align:right;unicode-bidi:plaintext}", ".d:is([dir=rtl],[dir=rtl] *){text-align:right}", ".d:is([dir=rtl],[dir=rtl] *){text-align:left;unicode-bidi:plaintext}"]) assert.equal(kept(t), 1, t);
+  const RTL = ".d:is([dir=rtl], [dir=rtl] *)";
+  for (const t of [
+    ".d:is([dir=rtl],[dir=rtl] *){text-align:right;unicode-bidi:plaintext}",
+    `${RTL} { text-align: right; unicode-bidi: plaintext; }`,
+    `${RTL} { unicode-bidi: plaintext; text-align: right; }`,
+    `${RTL} {\n  unicode-bidi : plaintext;\n  text-align : right;\n}`,
+  ]) assert.equal(kept(t), 0, `plaintext words on a right-to-left page's edge: ${t}`);
+  for (const t of [".d{text-align:right;unicode-bidi:plaintext}", ".d:is([dir=rtl],[dir=rtl] *){text-align:right}", ".d:is([dir=rtl],[dir=rtl] *){text-align:left;unicode-bidi:plaintext}", ".d { text-align: right; unicode-bidi: plaintext; }", `${RTL} { text-align: right; }`, `${RTL} { text-align: left; unicode-bidi: plaintext; }`, `${RTL} { unicode-bidi: plaintext; }\n.e { text-align: right; }`]) assert.equal(kept(t), 1, t);
 });
 
 test("the board's screen (.scr) starts its words by their direction", () => {

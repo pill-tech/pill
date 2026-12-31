@@ -37,7 +37,7 @@ export interface TypedSecretFieldsProps {
   /** Ids start with it. */
   id: string;
   busy?: boolean;
-  /** Called as fields fill and empty: whether every required one holds something. */
+  /** Called as fields fill and empty: whether every required one holds something (of a custom secret, one at least). */
   onFilled?: (filled: boolean) => void;
   /** Called as a field comes to hold something: from the first character typed, long before `onFilled` says yes. */
   onTyped?: () => void;
@@ -81,6 +81,14 @@ export function fieldsOf(kind: SecretKind, custom: readonly SecretFieldSpec[] = 
 }
 
 /**
+ * Whether what the fields hold (`full`, by key) can be sent: every required one filled, and of a custom secret, whose
+ * fields may all be optional, one at least: the hub keeps none with no field.
+ */
+export function filledEnough(kind: SecretKind, fields: readonly { key: string; required: boolean }[], full: Readonly<Record<string, boolean>>): boolean {
+  return fields.every((f) => !f.required || full[f.key]) && (kind !== "custom" || fields.some((f) => full[f.key]));
+}
+
+/**
  * The browser's autofill name for a field: its card names for a card (so a card kept by the browser fills in), and
  * nothing else: a username or a secret is never offered to, or taken by, the browser's own password manager.
  */
@@ -112,7 +120,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
     full = { ...full, [key]: on };
     setFilled(full);
     if (on) props.onTyped?.();
-    props.onFilled?.(list().every((x) => !x.required || full[x.key]));
+    props.onFilled?.(filledEnough(props.kind, list(), full));
   };
 
   /** What is wrong with a field's value, `done` once the member left it. */
@@ -195,7 +203,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
       setLuhn({});
       setShown({});
       setOtp(null);
-      props.onFilled?.(list().every((x) => !x.required));
+      props.onFilled?.(filledEnough(props.kind, list(), full));
     },
     show(p) {
       // Said by the caller, or by what it checked the values with (`buildPayload`).

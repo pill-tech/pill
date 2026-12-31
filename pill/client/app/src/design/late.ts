@@ -10,6 +10,8 @@ import "./places2.css";
 import "./settings2.css";
 import "./settings-fix.css";
 import "./r5b-ops.css";
+// An outcome's and a task's, but for what the first screen has of it (first-under-ledger.css).
+import "./outcome-ledger.css";
 import "./r5a-settings.css";
 import "./r5a-assistant.css";
 import "./r5b-accounts-usage.css";

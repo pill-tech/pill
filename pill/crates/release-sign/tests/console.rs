@@ -1249,3 +1249,99 @@ async fn nothing_is_prepared_with_no_key_nor_published_with_nowhere_to() {
     assert!(!site.calls().contains("release edit"));
     assert_eq!(site.release("publish", json!({ "session": session, "dry_run": true })).await.0, 200, "still signed");
 }
+
+// ----------------------------------------------------------------- programs
+
+/// The console as it is served, stopped when it is let go of.
+struct Served {
+    child: std::process::Child,
+    port: u16,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Served {
+    /// `prepare`, asked as this site's own page asks it.
+    fn prepare(&self, body: Value) -> Value {
+        use std::io::{Read as _, Write as _};
+        let body = body.to_string();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        write!(
+            stream,
+            "POST /api/release/1.2.3/prepare HTTP/1.1\r\nhost: {RP}\r\norigin: https://{RP}\r\nsec-fetch-site: same-origin\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
+        assert!(head.starts_with("HTTP/1.1 200"), "{answer}");
+        serde_json::from_str(body).unwrap()
+    }
+}
+
+/// The console started with no program named, on a `PATH` that puts relative
+/// folders first: it runs none of theirs, whichever folder it runs one in,
+/// nor has a script of its own read by one.
+#[test]
+fn the_console_runs_no_program_of_a_relative_folder_on_path() {
+    use std::io::BufRead as _;
+    let site = site("relative-path");
+    let (dir, bin) = (&site.dir, site.dir.join("bin"));
+    let (ran, start) = (dir.join("planted-ran"), dir.join("start"));
+    // Where it is started, and where it runs a program: `work`, and a
+    // release's own folder in it, whose `..` is `work`.
+    for folder in [start.clone(), start.join("rel"), dir.join("work"), dir.join("work/rel")] {
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["gh", "curl", "pill-release", "aws", "sh"] {
+            script(&folder.join(name), &format!("#!/bin/sh\n: >'{}'\n", ran.display()));
+        }
+    }
+    // Each good one is read by the `sh` that `env` finds.
+    for name in ["gh", "curl", "pill-release"] {
+        let text = std::fs::read_to_string(bin.join(name)).unwrap();
+        script(&bin.join(name), &text.replacen("#!/bin/sh\n", "#!/usr/bin/env sh\n", 1));
+    }
+    let console = |path: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pill-release-sign"));
+        command.args(["--bind", "127.0.0.1:0", "--root", "../root.json", "--work", "../work"]).current_dir(&start).env("PATH", path).env_remove("R2_ENDPOINT").stderr(std::process::Stdio::piped());
+        command
+    };
+    let relative = ":.:rel:./rel:..";
+
+    // With none in an absolute folder it does not start, and says which.
+    for (path, missing) in [(relative.to_owned(), "--pill-release: no pill-release "), (format!("{relative}:{}", dir.join("only").display()), "--gh: no gh ")] {
+        std::fs::create_dir_all(dir.join("only")).unwrap();
+        std::fs::copy(bin.join("pill-release"), dir.join("only/pill-release")).unwrap();
+        let out = console(&path).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(missing) && said.contains("absolute folders on PATH"), "{said}");
+    }
+
+    let mut child = console(&format!("{relative}:{}:/usr/bin:/bin", bin.display())).spawn().unwrap();
+    let mut said = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    let port = line.trim().rsplit_once(':').and_then(|(_, port)| port.parse().ok());
+    let served = Served { port: port.unwrap_or_default(), child };
+    assert!(port.is_some(), "{line}");
+    let session = served.prepare(json!({ "manifest": {} }))["session"].clone();
+    let mut last = Value::Null;
+    for _ in 0..600 {
+        last = served.prepare(json!({ "session": session }));
+        if last["stage"] != "checking" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!ran.exists(), "ran a planted one: {last}");
+    // To the end of its checks: `gh`, `curl` and `pill-release` have all run.
+    assert!(last["ask"]["challenge"].is_string(), "{last}");
+    let calls = site.calls();
+    assert!(calls.contains("release view") && calls.contains("attestation verify"), "{calls}");
+}

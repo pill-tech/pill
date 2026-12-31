@@ -86,7 +86,7 @@ test("UX-47: any other message an agent sent is not one (drawn as it was)", () =
 
 test("UX-47: AgentMessage reads a peer's answer for its folded line and opens it as a reply; other messages as before", () => {
   const th = read("thread/Thread.tsx");
-  assert.match(th, /import \{ parseQueuedPeerAnswer \} from "\.\/peerConsultBlocks";/);
+  assert.match(th, /import \{ batchParts, parseQueuedPeerAnswer \} from "\.\/peerConsultBlocks";/);
   const start = th.indexOf("function AgentMessage(");
   const end = th.indexOf("\nfunction ", start + 10);
   const am = th.slice(start, end);

@@ -38,7 +38,7 @@
 
 use std::future::Future;
 
-use pill_proto::command::{HelperWanted, OnThread, TurnWanted};
+use pill_proto::command::{HelperWanted, TurnWanted};
 use pill_proto::wire::{HelperFrame, HelperGrant, HelperQueued, HelperRefusal, HubFrame};
 use pill_proto::{Capacity, Command, Millis, NodeId, Output, ParentAs, Rejected, Thread, ThreadId, ThreadState};
 
@@ -199,38 +199,22 @@ pub trait Decides {
     /// or says why not. A refusal leaves nothing running and nothing queued.
     /// A later run that finds no room waits in the queue.
     fn decide(&self, ask: &HelperAsk) -> impl Future<Output = Result<Decided, String>> + Send;
-
-    /// Gives back what [`Decides::decide`] took, when the hub cannot let the
-    /// run go ahead after all.
-    fn undo(&self, ask: &HelperAsk, decided: &Decided) -> impl Future<Output = ()> + Send;
 }
 
-/// Asks the record, and turns its decision into what the node is told.
-pub async fn answer<D: Decides>(
-    ask: &HelperAsk,
-    record: &D,
-    tokens: &Tokens,
-    now: Millis,
-    quiet_after_ms: Option<u64>,
-) -> HelperAnswer {
-    let decided = match record.decide(ask).await {
-        Ok(decided) => decided,
-        Err(reason) => return HelperAnswer::Refused { asked: ask.thread.clone(), reason },
-    };
-    if let Some(reason) = decided.waits.clone() {
-        return HelperAnswer::Waits { asked: ask.thread.clone(), thread: decided.thread, reason };
-    }
-    match leave(ask, &decided.thread, decided.model.clone(), tokens, now, quiet_after_ms) {
-        Ok(granted) => granted,
-        Err(reason) => {
-            record.undo(ask, &decided).await;
-            HelperAnswer::Refused { asked: ask.thread.clone(), reason }
-        }
+/// Asks the record: the run it started, whose leave is still to be given
+/// ([`leave`]), or else what the node is told of one that is refused, or that
+/// waits. No token is made here: the runner may refuse the leave yet.
+pub async fn started<D: Decides>(ask: &HelperAsk, record: &D) -> Result<Decided, HelperAnswer> {
+    match record.decide(ask).await {
+        Ok(Decided { thread, waits: Some(reason), .. }) => Err(HelperAnswer::Waits { asked: ask.thread.clone(), thread, reason }),
+        Ok(decided) => Ok(decided),
+        Err(reason) => Err(HelperAnswer::Refused { asked: ask.thread.clone(), reason }),
     }
 }
 
-/// Leave for a run the record has started: the thread's own token among
-/// it. Also for a run that waited in the queue, once its turn has come.
+/// Leave for a run the record has started, at once or once its turn in the
+/// queue has come: the thread's own token among it, made where it has none.
+/// Asked for only once the run may have leave (`Runner::grant`).
 pub fn leave(
     ask: &HelperAsk,
     thread: &ThreadId,
@@ -361,13 +345,6 @@ impl Decides for ByRecord<'_> {
             Err(rejected) => Err(refusal_reason(rejected)),
         }
     }
-
-    async fn undo(&self, ask: &HelperAsk, decided: &Decided) {
-        let ended = Command::HubTurnEnded(OnThread { thread: decided.thread.clone() });
-        let _ = self.record.hub(format!("turn-ended:{}:ungranted:{}", decided.thread, ask.at), ended).await;
-        // Even one made for this and never run stays until a member or an
-        // agent settles it: the hub never settles a thread.
-    }
 }
 
 #[cfg(test)]
@@ -388,8 +365,6 @@ mod tests {
                 Err(reason) => Err(reason.to_owned()),
             }
         }
-
-        async fn undo(&self, _: &HelperAsk, _: &Decided) {}
     }
 
     fn tokens(name: &str) -> (Tokens, std::path::PathBuf) {
@@ -408,6 +383,7 @@ mod tests {
             project: None,
             title: "t".into(),
             named_by: NamedBy::Hive,
+            title_by_hub: false,
             ask: None,
             role: None,
             model: None,
@@ -533,7 +509,9 @@ mod tests {
             caller_in_vm: None,
             caller_node: None,
         };
-        let answer = answer(&ask, &StandIn(Ok(())), &tokens, 3, Some(90_000)).await;
+        let decided = started(&ask, &StandIn(Ok(()))).await.unwrap();
+        assert!(!tokens.has(&helper), "none is made until it is given leave");
+        let answer = leave(&ask, &decided.thread, decided.model, &tokens, 3, Some(90_000)).unwrap();
         let HelperAnswer::Granted { asked, thread, token, model, quiet_after_ms } = answer.clone() else {
             panic!("not granted: {answer:?}");
         };
@@ -554,7 +532,8 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // Asked again, the answer is the same grant.
-        let again = super::answer(&ask, &StandIn(Ok(())), &tokens, 4, Some(90_000)).await;
+        let decided = started(&ask, &StandIn(Ok(()))).await.unwrap();
+        let again = leave(&ask, &decided.thread, decided.model, &tokens, 4, Some(90_000)).unwrap();
         assert!(matches!(&again, HelperAnswer::Granted { token: second, .. } if *second == token));
         assert_eq!(again.frame(ask.at), answer.frame(ask.at));
         let _ = std::fs::remove_dir_all(dir);
@@ -578,7 +557,7 @@ mod tests {
             caller_node: None,
         };
         let why = "its role may do more than the role of the thread that asks";
-        let answer = answer(&ask, &StandIn(Err(why)), &tokens, 3, None).await;
+        let answer = started(&ask, &StandIn(Err(why))).await.expect_err("refused");
         assert_eq!(answer, HelperAnswer::Refused { asked: helper.clone(), reason: why.into() });
         match answer.frame(ask.at) {
             Some(HubFrame::HelperRefused(refusal)) => assert_eq!((refusal.helper, refusal.reason.as_str()), (helper.clone(), why)),
@@ -597,7 +576,7 @@ mod by_record_tests {
     use super::*;
     use crate::clock::ManualClock;
     use pill_proto::command::{
-        AccountAdd, CompartmentCreate, HarnessAdd, HarnessSet, ModelAdd, ModelStateSet, ProjectCreate, ProjectSetCompartment, SetAutoSettle,
+        AccountAdd, CompartmentCreate, HarnessAdd, HarnessSet, ModelAdd, ModelStateSet, OnThread, ProjectCreate, ProjectSetCompartment, SetAutoSettle,
         SetDefaultModel, ThreadCreate,
     };
     use pill_proto::{AccountKind, Actor, CompartmentId, Envelope, HarnessName, MemberId, ModelNames, ModelState, ProjectId, ReachNeeds, Serves};
@@ -1005,9 +984,7 @@ mod by_record_tests {
         refused_without_names(&refused, "decide");
         assert!(decides.thread(&helper).await.unwrap().is_none(), "a refused helper leaves no row");
 
-        let keys = Arc::new(crate::keys::Keys::open(&w.dir.join("keys.db"), &w.dir.join("local.key")).unwrap());
-        let tokens = Tokens::load(keys).unwrap();
-        let answered = answer(&HelperAsk { at: 3, ..ask }, &decides, &tokens, 1_800_000_000_000, None).await;
+        let answered = started(&HelperAsk { at: 3, ..ask }, &decides).await.expect_err("refused");
         assert_eq!(answered, HelperAnswer::Refused { asked: helper.clone(), reason: expected });
         let Some(HubFrame::HelperRefused(frame)) = answered.frame(1) else { panic!("refused: {answered:?}") };
         refused_without_names(&frame.reason, "the frame");

@@ -1203,6 +1203,17 @@ pub struct Parts<'a> {
     pub promoted: &'a [PromotedFile],
 }
 
+impl Parts<'_> {
+    /// Whether [`render_with`] renders the message with its plain list
+    /// (`Attached:`) and its `pill-attached` block, given its comments and
+    /// view events: anything it carries besides its words. Words alone, even
+    /// ones that spell out a block, are never structured. The one test both
+    /// the render and the record's stamp (`structured`) make.
+    pub fn structured(&self, notes: &[Note], events: &[ViewEvent]) -> bool {
+        !notes.is_empty() || !self.refs.is_empty() || !events.is_empty() || !self.attachments.is_empty() || !self.files.is_empty()
+    }
+}
+
 /// Escapes what would end or break a Markdown link's words.
 pub fn link_words(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1748,8 +1759,7 @@ pub fn render_with(text: &str, notes: &[Note], parts: &Parts<'_>, events: &[View
     let shown = shown_words(text, parts);
     let listed_refs: Vec<&Resolved> = parts.refs.iter().filter(|r| !r.inline).collect();
     let listed_files: Vec<&AttachedNodeFile> = parts.files.iter().filter(|f| !f.inline).collect();
-    let structured = !notes.is_empty() || !parts.refs.is_empty() || !events.is_empty() || !parts.attachments.is_empty() || !parts.files.is_empty();
-    if !structured {
+    if !parts.structured(notes, events) {
         return shown;
     }
     let mut out = String::new();
@@ -2742,6 +2752,35 @@ mod tests {
         let atts = [AttachedFile { inline: false, ..kept(ATT2, "report.pdf", AttachmentClass::Pdf) }];
         let out = render_with("", &[], &Parts { attachments: &atts, ..Parts::default() }, &[]);
         assert!(out.starts_with(&format!("Attached:\n- The file \u{201C}report.pdf\u{201D} ({ATT2}), x/y, goes with this message.\n\n```pill-attached\n")), "{out}");
+    }
+
+    /// `Parts::structured` is the one test for a rendered block: true
+    /// exactly when `render_with` lists and fences what a message carries,
+    /// never for words alone, even words that spell out a block.
+    #[test]
+    fn structured_is_exactly_when_render_with_writes_a_block() {
+        let fenced = |out: &str| out.contains(&format!("```{ATTACHED_FENCE}\n"));
+        let spelled = format!("Attached:\n\n```{ATTACHED_FENCE}\n{{}}\n```");
+        let atts = [AttachedFile { inline: false, ..kept(ATT2, "report.pdf", AttachmentClass::Pdf) }];
+        let notes = [diff(3, None)];
+        let events = [ViewEvent { view: "v".into(), event: "clicked".into(), data: Value::Null }];
+        let cases: [(&[Note], Parts<'_>, &[ViewEvent], bool); 5] = [
+            (&[], Parts::default(), &[], false),
+            (&notes, Parts::default(), &[], true),
+            (&[], Parts::default(), &events, true),
+            (&[], Parts { attachments: &atts, ..Parts::default() }, &[], true),
+            (&[], Parts { promoted: &[], ..Parts::default() }, &[], false),
+        ];
+        for (i, (notes, parts, events, want)) in cases.into_iter().enumerate() {
+            assert_eq!(parts.structured(notes, events), want, "case {i}");
+            let out = render_with(&spelled, notes, &parts, events);
+            assert_eq!(out.ends_with("\n```") && out != spelled, want, "case {i}: {out}");
+            if !want {
+                assert_eq!(out, spelled, "words alone stay as written: case {i}");
+            } else {
+                assert!(fenced(&out), "case {i}: {out}");
+            }
+        }
     }
 
     #[test]

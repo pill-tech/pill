@@ -53,8 +53,9 @@
 # libkrunfw.dll exports the libkrunfw ABI 6 symbols; none names a PDB (no
 # CodeView debug record, whose GUID would differ on every build); none holds
 # a path of this build (its temporary folder, this folder, CARGO_HOME,
-# RUSTUP_HOME or the xwin cache). So two builds are byte for byte the same,
-# from any checkout, home or temporary folder:
+# RUSTUP_HOME or the xwin cache) or of the toolchain's rust-src. So two
+# builds are byte for byte the same, from any checkout, home or temporary
+# folder, whether or not the rust-src component is installed:
 # .github/workflows/vm-krun-windows.yml builds twice and compares.
 set -euo pipefail
 
@@ -146,7 +147,19 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_INCREMENTAL=0
 trim_slash() { local p="$1"; while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done; printf '%s' "$p"; }
 cargo_home="$(trim_slash "${CARGO_HOME:-$HOME/.cargo}")"
 rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
-rustflags="-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$work=/build --remap-path-prefix=$work/src=/libkrun-$LIBKRUN_VERSION --remap-path-prefix=$here=/pill-vm-krun"
+# std's files are /rustc/<commit>/... to rustc, but where they are on disk
+# when the optional rust-src component is installed, which rustup's map would
+# then name /rustup/toolchains/...: named the first way again, so a machine
+# with it makes the bytes of one without. Inside rustup's home, so its map
+# comes after rustup's. build-release.sh does the same, and its RUSTC_WRAPPER
+# hands this build the same map; run on its own, this is the only one.
+sysroot="$(trim_slash "$(rustc --print sysroot || true)")"
+rustc_commit="$(rustc -vV | sed -n 's/^commit-hash: //p' || true)"
+if [ -z "$sysroot" ] || [ -z "$rustc_commit" ]; then
+  echo "build-windows.sh: rustc does not say its sysroot ('$sysroot') and commit-hash ('$rustc_commit')" >&2
+  exit 1
+fi
+rustflags="-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$rustc_commit --remap-path-prefix=$work=/build --remap-path-prefix=$work/src=/libkrun-$LIBKRUN_VERSION --remap-path-prefix=$here=/pill-vm-krun"
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$rustflags"
 
 echo "build-windows.sh: libkrun $LIBKRUN_VERSION ($LIBKRUN_COMMIT)" >&2
@@ -239,8 +252,9 @@ for f in pill-vm-krun.exe krun.dll libkrunfw.dll; do
   fi
   # A folder of this build left in the file makes its bytes depend on where
   # it was built (a remap missed: a crate's panic paths name CARGO_HOME's
-  # registry).
-  for p in "$work" "$here" "$cargo_home" "$rustup_home" "$XWIN_CACHE_DIR"; do
+  # registry), and so does rust-src's, which rustup's map alone would leave as
+  # /rustup/toolchains/<name>/lib/rustlib/src/rust.
+  for p in "$work" "$here" "$cargo_home" "$rustup_home" "$XWIN_CACHE_DIR" lib/rustlib/src/rust; do
     [ "${#p}" -gt 1 ] || continue
     if LC_ALL=C grep -aqF -- "$p" "$out/$f"; then
       echo "build-windows.sh: $f holds the build path $p: its bytes depend on where it was built" >&2

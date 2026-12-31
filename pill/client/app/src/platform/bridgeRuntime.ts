@@ -7,7 +7,7 @@
 import type { Row } from "@pill/sync";
 
 import { isNotificationLink, parseDeepLink } from "./deepLink";
-import { MAX_REPLY_LABEL, MAX_REPLY_PLACEHOLDER, replyChannel, replyRetryMs } from "./quickReply";
+import { MAX_REPLY_LABEL, MAX_REPLY_PLACEHOLDER, REPLY_HUB_ID, replyChannel, replyRetryMs } from "./quickReply";
 import type { DeepLinkTarget, PendingAppIntent, PendingShare, PlatformBridge, PushSound, QuickAnswer, QuickReply, QuickReplyAction, ResumeInfo, Unlisten } from "./types";
 import "../i18n/catalogs/en/platform";
 import { t } from "../i18n/t";
@@ -239,6 +239,49 @@ export function pushWantedFrom(member: Row | null, device: string): boolean {
   if (prefs.enabled === false) return false;
   const over = ((prefs.device_overrides as Row | undefined)?.[device] as Row | undefined) ?? {};
   return over.enabled !== false;
+}
+
+/** A hub's id as a push registration names it, or null for anything else. */
+function hubIdOf(v: unknown): string | null {
+  const id = typeof v === "string" ? v.trim() : "";
+  return REPLY_HUB_ID.test(id) ? id : null;
+}
+
+/** The kept pairing (`pill.hub`) as an object; null when none is kept, or what is kept is no pairing. */
+function heldPairing(heldRaw: string | null): Row | null {
+  try {
+    const held: unknown = JSON.parse(heldRaw ?? "null");
+    return held && typeof held === "object" && !Array.isArray(held) ? (held as Row) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The hub's own id as its workspace row says it, whether or not the relay is on; null when it says none. */
+export function workspaceHubId(workspace: Row | null | undefined): string | null {
+  const connection = workspace?.connection as { relay?: { hub_id?: unknown } | null } | null | undefined;
+  return hubIdOf(connection?.relay?.hub_id);
+}
+
+/**
+ * Which hub and device this is, for a push registration. A pill.link pairing keeps the hub's id; one made directly
+ * (the local network, Tailscale, an address of one's own) keeps none, and the workspace row says it. Null with no
+ * pairing kept, whatever row is still in memory: signed out, this device is no hub's.
+ */
+export function pushIdsFrom(heldRaw: string | null, device: string, workspace?: Row | null): { hub: string; device: string } | null {
+  const held = heldPairing(heldRaw);
+  if (!held || !device) return null;
+  const hub = hubIdOf(held.hubId) ?? workspaceHubId(workspace);
+  return hub ? { hub, device } : null;
+}
+
+/**
+ * Whether the hub's id is still on its way: a pairing is kept without one, and the workspace row has not come. The copy
+ * answers null, not undefined, for a row it does not hold yet, and every hub has this one: null is not come either.
+ */
+export function pushIdsPending(heldRaw: string | null, workspace: Row | null | undefined): boolean {
+  const held = heldPairing(heldRaw);
+  return !!held && !hubIdOf(held.hubId) && !workspace;
 }
 
 /** The surface the hub reads as the assistant's In-app chat on screen (`pill_proto::notifications::IN_APP_SURFACE`). */
@@ -483,9 +526,10 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
       if (!showsOwn) return;
       // The body is the hub's for this device: a private preview's "New message" stays as it came, never the words.
       const sound = soundOf(n.sound);
-      // A reply field only with the hub it goes to: typed after pairing anew, it never goes to the other hub.
-      const hubId = deps.ids()?.hub;
-      const reply = deps.reply && platform.push.onQuickReply && hubId ? replyOf(n) : undefined;
+      // A reply field only with the hub it goes to: typed after pairing anew, it never goes to the other hub. Read only
+      // where the device takes replies: in a browser, `ids()` would make another tab's newer pairing this tab's to forget.
+      const hubId = deps.reply && platform.push.onQuickReply ? deps.ids()?.hub : undefined;
+      const reply = hubId ? replyOf(n) : undefined;
       void platform.push.notifyLocal({
         title: n.title ?? "",
         body: n.body ?? "",

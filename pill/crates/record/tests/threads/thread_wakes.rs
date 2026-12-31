@@ -1576,7 +1576,11 @@ fn joined(lease: Millis) -> Joined {
 /// holding an item that closes on `closes_on`: with a wake of its own set on
 /// it (`wakes`), or only what it was filed with (`Joined::wake`, either way).
 fn helper_ended(lease: Millis, closes_on: ClosesOn, wakes: bool) -> (Joined, Vec<Event>) {
-    let mut w = World::new();
+    helper_ended_in(World::new(), lease, closes_on, wakes)
+}
+
+/// [`helper_ended`], in the world given.
+fn helper_ended_in(mut w: World, lease: Millis, closes_on: ClosesOn, wakes: bool) -> (Joined, Vec<Event>) {
     w.place("The office machine", 8);
     let p = w.project("Broker merges");
     let lead = w.role("lead", |role| role.at_once = Some(1));
@@ -1612,6 +1616,62 @@ impl Joined {
     fn settled(&self, events: &[Event], what: &str) {
         assert_eq!(self.told(events).len(), 1, "{what}: {events:?}");
         assert!(thread_row(&self.w, &self.parent).waits_on_helpers.is_empty(), "{what}");
+    }
+}
+
+/// A helper at rest waiting on a job it started on another thread is joined
+/// until the job ends. Its end wakes the helper, whose parent hears only
+/// once that turn is over; where it does not (the helper stopped the job
+/// itself), the parent hears as the job ends, never left waiting.
+#[test]
+fn a_helper_waiting_on_a_job_on_another_thread_is_joined_until_it_ends() {
+    for own_stop in [false, true] {
+        let dir = std::env::temp_dir().join(format!("pill-joined-on-a-job-{own_stop}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("record.db");
+        let w = World::with(pill_record::SqliteStore::open(&db).unwrap());
+        let (mut j, _) = helper_ended_in(w, DAY, ClosesOn::Manual, true);
+        let project = thread_row(&j.w, &j.parent).project;
+        let runs_in = j.w.thread(project.as_ref(), "Builds");
+        let by = j.w.member();
+        let job: JobId = made(&j.w.ok(by.clone(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: runs_in.clone(), command: "cargo test".into(), place: None, sandbox: None, notify_on_end: Some(true), node: None, folder: None, if_allowed: false })));
+        let state = |state: JobState| {
+            Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })
+        };
+        j.w.hub(state(JobState::Running)).unwrap();
+        // As the helper's own `job_start` on that thread, and its own
+        // `job_stop` of it, leave the row.
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(
+                "UPDATE r_job SET body = json_set(body, '$.notify_thread', ?1, '$.self_stopped', json(?2)) WHERE id = ?3",
+                rusqlite::params![j.helper.as_str(), own_stop.to_string(), job.as_str()],
+            )
+            .unwrap();
+        let row = j.w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+        assert_eq!((&row.thread, row.notify_thread.as_ref(), row.self_stopped), (&runs_in, Some(&j.helper), own_stop), "the premise");
+        // The wake on its item goes: the job alone is waited on.
+        let wake = j.wake.clone();
+        let cancelled = j.w.ok(by, Command::WakeCancel(OnWake { wake }));
+        assert!(j.told(&cancelled.events).is_empty(), "{own_stop}: its job runs still: {:?}", cancelled.events);
+        assert_eq!(thread_row(&j.w, &j.parent).waits_on_helpers, vec![j.helper.clone()], "{own_stop}: still joined");
+
+        let over = j.w.hub(state(if own_stop { JobState::Stopped } else { JobState::Done })).unwrap();
+        if own_stop {
+            assert!(thread_row(&j.w, &j.helper).queued.is_empty(), "the premise: its own stop wakes it for nothing");
+            j.settled(&over.events, "its own stop ended the job");
+            let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        }
+        assert!(!thread_row(&j.w, &j.helper).queued.is_empty(), "the premise: its end wakes the helper");
+        assert!(j.told(&over.events).is_empty(), "the helper has a turn to take: {:?}", over.events);
+        assert_eq!(turn_aside(j.w.hub(wanted(&j.helper)).unwrap().output), Output::Started);
+        let message = thread_row(&j.w, &j.helper).queued.first().expect("the job's end").id.clone();
+        j.w.hub(Command::HubQueuedSent(QueuedOne { thread: j.helper.clone(), message })).unwrap();
+        let ended = j.w.hub(Command::HubTurnEnded(OnThread { thread: j.helper.clone() })).unwrap();
+        j.settled(&ended.events, "the turn the job's end woke is over");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

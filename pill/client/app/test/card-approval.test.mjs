@@ -362,7 +362,7 @@ test("in the live app: a change to a link that is out says so in Inbox, in its t
     await app.run(`([...document.querySelectorAll('.iac-appr .u-btn')].find((b) => b.textContent.trim() === 'Decline').click(), true)`);
     await app.until(`!document.querySelector('.iac-appr') && [...document.querySelectorAll('.iac-stamp')].some((p) => p.textContent === 'Declined \u00b7 link still public')`, 15_000);
     // Its page in Inbox once answered: the answer and the hub's words for it, never the ask's paragraph and options again.
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
     await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(ask)} } })`);
     await app.until(`!!document.querySelector('.main.akv .capr-done[data-terms="ready"]')`, 30_000);
     const page = await app.run(`(() => { const el = document.querySelector('.main.akv'); return { facts: [...el.querySelectorAll('.capr-done .nip-kv > div')].map((d) => [...d.children].map((c) => c.textContent.trim()).join(' ')), answer: el.querySelector('.capr-done .dec b').textContent, again: el.innerText.includes('An agent wants') || !!el.querySelector('.akv-os') }; })()`);

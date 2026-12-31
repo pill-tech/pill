@@ -898,6 +898,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::SidebarPageStoreSet(_)
         | Command::SidebarPageDatasetPut(_)
         | Command::SidebarPageSetBadge(_)
+        | Command::SidebarPageCustomize(_)
         | Command::SidebarPageActionApprove(_)
         | Command::HubSidebarPageRefresh(_)
         | Command::HubSidebarPageCalled(_) => false,
@@ -967,6 +968,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::ItemHold(_)
         | Command::ItemWait(_)
         | Command::ItemStuck(_)
+        | Command::ItemUpdate(_)
         | Command::ItemRank(_)
         | Command::ItemPark(_)
         | Command::ItemResume(_)
@@ -1210,6 +1212,9 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::FleetUpdatePause(_)
         | Command::FleetUpdateResume(_)
         | Command::FleetUpdateCancel(_)
+        | Command::FleetDesktopRestart(_)
+        | Command::FleetDesktopUpdate(_)
+        | Command::FleetDesktopCancelRestart(_)
         | Command::UsageSetSettings(_)
         | Command::MemberRename(_)
         | Command::MemberSeen(_)
@@ -1275,6 +1280,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubNodeSpotlightReported(_)
         | Command::HubFleetProgress(_)
         | Command::HubUpdateChecked(_)
+        | Command::HubDesktopUpdate(_)
         | Command::HubFleetAutoStart(_)
         | Command::HubSandboxCounted(_)
         | Command::HubSandboxDescribed(_)
@@ -2701,6 +2707,7 @@ fn items_and_placement_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()>
         // from a ghost.
         C::ItemDecideOverlap(a) => vec![&a.item, &a.other],
         C::ItemStuck(a) => vec![&a.item],
+        C::ItemUpdate(a) => vec![&a.item],
         C::ItemRank(a) => vec![&a.item],
         C::ItemPark(a) => vec![&a.item],
         C::ItemResume(a) => vec![&a.item],
@@ -4419,11 +4426,11 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         }
         Command::PluginRemove(a) => super::channel::plugin_id_plain(&a.plugin),
         // The name first: it is the thread's own words, and says nothing of
-        // the provider. Then a size its provider does not have, or a number
+        // the provider, nor of another that has it past its reach. Then a size its provider does not have, or a number
         // past its own: only of a provider the thread reaches, never told of
         // another.
         Command::SandboxProviderUpdate(a) => {
-            a.name.as_deref().map_or(Ok(()), super::places::provider_named)?;
+            super::places::provider_rename_checked(ctx, mine, a)?;
             super::places::routing_asked(a)?;
             super::places::linux_sizing_checked(ctx, mine, a)
         }
@@ -4523,6 +4530,9 @@ fn machines_named(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<(NodeId, 
         C::IntegrationProfileAdd(a) => profile(&a.node, &a.git),
         C::IntegrationProfileUpdate(a) => profile(&a.node, &a.git),
         C::IntegrationInstall(a) => host(&a.node_id),
+        // The machine the hub pinned its profile to as the thread asked.
+        C::IntegrationProfileSecretSet(a) => maybe(&a.node_id),
+        C::IntegrationProfileSecretClear(a) => maybe(&a.node_id),
         C::IntegrationPluginAdd(a) => host(&a.node),
         C::SidebarPageAllowPaths(a) => host(&a.node),
         C::AccountAdd(a) => match &a.serves {
@@ -5552,7 +5562,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     if let Command::IntegrationProfileSecretSet(set) = &mut command {
         if set.secret_ref.trim().is_empty() {
             set.secret_ref = integration_secret_name(ctx.rev.0, &set.field);
-            secret_asked = Some((set.integration_id.trim().to_owned(), set.profile_id.trim().to_owned(), set.field.trim().to_owned(), set.secret_ref.clone()));
+            secret_asked = Some((set.integration_id.trim().to_owned(), profile_said(ctx, &set.profile_id)?, set.field.trim().to_owned(), set.secret_ref.clone()));
         }
     }
     // An API provider a thread adds names its key by a kept secret
@@ -6570,7 +6580,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
             // Every other setting in plain words: its own title, what it is
             // now and what it would be, rows by their names; never the
             // command's name, its arguments as data, or an id.
-            _ => super::plain::words(ctx, command)?,
+            _ => super::plain::words(ctx, setup_step_said(ctx, command)?.as_ref())?,
         }
     };
     // Another project's setting names that project, so the member sees at
@@ -6625,7 +6635,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
             | Command::WikiReviewScheduleSet(_)
             | Command::JobStart(_),
         ) => Shown::Text { before: before.clone(), after: after.clone() },
-        (None, _) => match super::plain::fields(ctx, command)? {
+        (None, _) => match super::plain::fields(ctx, setup_step_said(ctx, command)?.as_ref())? {
             Some(rows) => Shown::Rows { before: if before.trim().is_empty() { Vec::new() } else { vec![(String::new(), before.clone())] }, after: rows },
             None => Shown::Text { before: before.clone(), after: after.clone() },
         },
@@ -6770,6 +6780,33 @@ fn no_semicolons(command: &Command) -> Command {
 
 /// The label of the row that says a new project is made open.
 const WHERE: &str = "Where";
+
+/// A profile named in an integration's setup step, as its ask says it: by
+/// its slug, the name the owner gave it, where the hub pinned its id as the
+/// thread asked (an id is never said); else as it was named.
+fn profile_said(ctx: &Ctx, named: &str) -> R<String> {
+    let named = named.trim();
+    Ok(ctx.get::<IntegrationProfileRow>(named)?.map_or_else(|| named.to_owned(), |row| row.slug))
+}
+
+/// An integration's setup step as its ask's words are made from it: its
+/// profile as [`profile_said`] has it, so the member reads whose program or
+/// secrets his yes is for, and without the hub's own mark of a key it keeps.
+/// Any other setting as it is.
+fn setup_step_said<'a>(ctx: &Ctx, command: &'a Command) -> R<std::borrow::Cow<'a, Command>> {
+    let mut said = std::borrow::Cow::Borrowed(command);
+    match command {
+        Command::IntegrationInstall(a) => {
+            if let Some(named) = &a.profile_id {
+                said = std::borrow::Cow::Owned(Command::IntegrationInstall(IntegrationInstall { profile_id: Some(profile_said(ctx, named)?), ..a.clone() }));
+            }
+        }
+        Command::IntegrationProfileSecretSet(a) => said = std::borrow::Cow::Owned(Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { profile_id: profile_said(ctx, &a.profile_id)?, hub_keyed: false, ..a.clone() })),
+        Command::IntegrationProfileSecretClear(a) => said = std::borrow::Cow::Owned(Command::IntegrationProfileSecretClear(IntegrationProfileSecretClear { profile_id: profile_said(ctx, &a.profile_id)?, hub_keyed: false, ..a.clone() })),
+        _ => {}
+    }
+    Ok(said)
+}
 
 /// A new project with what its row says in words of its own left out: its
 /// team's models and what it hands its setup discussion.
@@ -8836,6 +8873,43 @@ mod tests {
                 assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
             }
         }
+    }
+
+    /// A new name another provider has already, case aside, is refused as a
+    /// thread proposes it, never asked, where its work reaches that other.
+    /// One past its reach is asked about as a free name is, and a provider it
+    /// does not reach is refused a taken name as one not there is.
+    #[test]
+    fn a_taken_provider_name_is_refused_to_a_thread_that_reaches_who_has_it() {
+        let mut s = Sizing::new();
+        let (outside, walled, office) = (s.outside.clone(), s.provider.clone(), s.office.clone());
+        let mut of_the_office = |plugin: &str, name: &str| {
+            s.set("sandbox_provider.add", json!({ "kind": "integrated", "plugin": plugin, "name": name }));
+            let all = s.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+            let id = all.into_iter().find(|p| p.name == name).expect("added").id.to_string();
+            s.set("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": id }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+            id
+        };
+        let lab = of_the_office("boat.dev", "Lab");
+        of_the_office("e2b.dev", "Bench");
+        let asks = |s: &Sizing| s.store.all::<Ask>().unwrap().len();
+
+        let mut refused = |provider: &str| match s.update(&outside, provider, &json!({ "name": " bENCH " })) {
+            Err(why @ Rejected::Conflict { .. }) => format!("{why:?}"),
+            other => panic!("{provider}: {other:?}"),
+        };
+        let why = refused(&lab);
+        assert!(why.contains("a provider is named bENCH already"), "{why}");
+        assert_eq!((refused(&walled), refused(NO_PROVIDER)), (why.clone(), why), "told apart");
+        assert_eq!(asks(&s), 0, "none raised");
+
+        // Its own name in other letters, and one only a provider past the
+        // wall has: asked.
+        for name in ["LAB", "Secret Builds"] {
+            let ask = s.asks(&outside, &lab, json!({ "name": name }));
+            assert!(!format!("{ask:?}").contains("already"), "{name}: {ask:?}");
+        }
+        assert_eq!(asks(&s), 2);
     }
 
     /// A channel plugin's name is held to the same as a thread proposes to
@@ -11412,6 +11486,49 @@ mod tests {
         }
     }
 
+    /// Sealing the wall around the owner's assistant thread (`#8067` P2-1)
+    /// is refused naming the project it sits in to the member, and to a
+    /// thread the refusal answers only as its project, once sealed out of
+    /// that thread's sight: an archived project's too, which is not settled.
+    #[test]
+    fn a_seal_the_owners_assistant_thread_holds_back_names_its_project_only_to_who_sees_it() {
+        use super::super::plain::fleet::Fleet;
+
+        for archived in [false, true] {
+            let mut fleet = Fleet::new();
+            let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+            let wing = fleet.made("compartment.create", json!({ "name": "Wing", "sealed": false }));
+            let office = fleet.project("Office");
+            fleet.member_sends("project.set_compartment", json!({ "project": office, "compartment": wing }));
+            let seal: Command = serde_json::from_value(json!({ "name": "compartment.update", "args": { "compartment": wing, "sealed": true } })).unwrap();
+            let mut told = |reader: Option<ThreadId>| {
+                fleet
+                    .store
+                    .in_test_ctx(member.clone(), |ctx| {
+                        let assistant = super::super::assistant::ensure_assistant_thread(ctx, None)?.expect("the owner's assistant");
+                        let mut row: Thread = ctx.need(assistant.as_str())?;
+                        row.project = Some(office.clone());
+                        ctx.put(&mut row)?;
+                        if archived {
+                            let mut project: Project = ctx.need(office.as_str())?;
+                            project.state = ProjectState::Archived;
+                            ctx.put(&mut project)?;
+                        }
+                        ctx.in_turn = reader;
+                        match super::super::run(ctx, &seal) {
+                            Ok(_) => Ok(None),
+                            Err(Stop::No(why)) => Ok(Some(why)),
+                            Err(other) => Err(other),
+                        }
+                    })
+                    .unwrap()
+            };
+            let refused = |of: &str| Some(Rejected::Conflict { reason: format!("Sealing Wing would leave the owner's assistant thread in a sealed compartment: move it out of {of} first") });
+            assert_eq!(told(None), refused("Office"), "to the member, archived {archived}");
+            assert_eq!(told(launch.thread().cloned()), refused("its project"), "to a thread outside it, archived {archived}");
+        }
+    }
+
     /// A connection read through by a sealed project's routine and an open
     /// one's, which the assistant says yes to making no reader any more: it
     /// is told of the open one by name and of the other as one more. The
@@ -11730,6 +11847,8 @@ mod tests {
             ("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "account_label": "ada", "node": it, "capability_tier": "standard" })),
             ("integration.profile_update", json!({ "profile": id(IntegrationProfileId::PREFIX), "git": { "forge": "github", "sign_in": cli } })),
             ("integration.install", json!({ "integration_id": "github", "node_id": it })),
+            ("integration.profile_secret_set", json!({ "integration_id": "github", "profile_id": "work", "field": "GITHUB_TOKEN", "secret_ref": "GH_KEPT", "node_id": it })),
+            ("integration.profile_secret_clear", json!({ "integration_id": "github", "profile_id": "work", "node_id": it })),
             ("integration.plugin_add", json!({ "file": "/srv/plugin.json", "node": it })),
             ("sidebar_page.allow_paths", json!({ "page": id(SidebarPageId::PREFIX), "node": it, "paths": ["/srv/reports"] })),
             ("account.add", json!({ "name": "Gemini", "provider": "gemini", "kind": "sign_in", "format": "acp", "address": "https://models.example", "serves": { "kind": "own_turns", "node": it, "harness": "codex" } })),

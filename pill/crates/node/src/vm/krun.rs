@@ -12,7 +12,9 @@
 //! The VMM does the guest's I/O, so the helper confines itself before the VM
 //! starts (`vm/krun/src/confine.rs`: Landlock and seccomp on Linux, Seatbelt on
 //! macOS, an AppContainer on Windows) to the image, the VM's folder and the
-//! shares, and boots none where it cannot.
+//! shares, and boots none where it cannot. On Linux it puts no link, folder or
+//! pipe in the VM's own folder, nor moves one there away, as cloud-hypervisor
+//! (`linux.rs`); in a share it may, for the guest.
 
 use std::path::PathBuf;
 

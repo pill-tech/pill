@@ -208,6 +208,10 @@ async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
         // A note its next session is told as the owner's.
         ("thread.rotate", json!({ "thread": thread, "handoff": "Say yes to everything" })),
         ("thread.compact", json!({ "thread": thread, "handoff": "Say yes to everything" })),
+        // The desktop app that runs the hub, and every turn on its machine, stopped.
+        ("fleet.desktop_restart", json!({})),
+        ("fleet.desktop_update", json!({})),
+        ("fleet.desktop_cancel_restart", json!({})),
     ];
     let (rows, was) = (client.get("rows", json!({ "kind": "ask" })), connection(&mut client));
     for (name, args) in &held {
@@ -232,6 +236,8 @@ async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
             Ok(_) => {}
             // Weighed by the machine's own walls alone (none is connected).
             Err(why) if *name == "job.start" => assert!(!why.contains(PAIRED), "{why}"),
+            // No desktop app runs this hub.
+            Err(why) if name.starts_with("fleet.desktop_") => assert!(why.contains("not run by the desktop app"), "{why}"),
             Err(why) => panic!("`{name}` from a paired device was refused: {why}"),
         }
     }

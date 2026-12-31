@@ -8,7 +8,7 @@
 //! channel plugin (the hub's `pill-plugin`): one filter and one ruleset
 //! builder for all of them.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,12 @@ pub const DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/tty"
 /// The devices a VMM reads and writes ([`held_vmm`]), as the VM helper's: never
 /// the terminal the node may have been started from.
 const VMM_DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/urandom"];
+/// What a reader is given of its own process's `/proc` entry ([`reader_plan`]):
+/// what a C library or a language's runtime asks as it starts. Never what it was
+/// started with (`environ`, where a key may be, or `cmdline`), its memory, or
+/// what it has open: a link to one of those is read as any file is, and a
+/// program tells of a file it cannot make out.
+const OWN_PROC: &[&CStr] = &[c"/proc/self/maps", c"/proc/self/status", c"/proc/self/stat", c"/proc/self/mountinfo", c"/proc/self/cgroup", c"/proc/self/limits", c"/proc/self/auxv"];
 /// What a VMM never does in a folder it writes: run what is there, or put a link,
 /// a folder, a pipe or a device where the node or a file server of the VM's looks
 /// next, or move one of theirs away. It makes, writes and removes plain files, and
@@ -269,6 +275,7 @@ const ARG1: u32 = 24;
 const ARG2: u32 = 32;
 const ARG3: u32 = 40;
 const CLONE_NEW: u32 = 0x7e02_0080;
+const CLONE_THREAD: u32 = libc::CLONE_THREAD as u32;
 /// `SOCK_TYPE_MASK`: a socket's type without `SOCK_NONBLOCK`/`SOCK_CLOEXEC`.
 const SOCK_TYPE_MASK: u32 = 0xf;
 /// `TCP_ULP`: attaches an upper-layer protocol to a TCP socket (kTLS,
@@ -399,7 +406,7 @@ impl Asm {
 ///   not this architecture (or x32)          -> kill
 ///   a refused call                           -> EPERM (listen/accept/accept4 among them)
 ///   clone3                                   -> ENOSYS (glibc then uses clone)
-///   clone with a CLONE_NEW* flag             -> EPERM
+///   clone with a CLONE_NEW* flag             -> EPERM (a VMM's: any but a thread's, [`vmm_filter`])
 ///   socket: AF_INET/AF_INET6 TCP stream      -> allowed
 ///           AF_INET/AF_INET6 anything else   -> EPERM (UDP, raw, SCTP, MPTCP)
 ///           any other family                 -> EAFNOSUPPORT (AF_UNIX, netlink, packet, vsock)
@@ -453,11 +460,21 @@ pub fn browser_filter() -> Vec<Insn> {
 /// which makes sockets no filter sees, is refused with the rest (cloud-hypervisor
 /// then does its disk I/O by `aio`). Before ABI 3 `truncate(2)` by a path is
 /// refused, which Landlock does not hold then.
+///
+/// It makes threads and no other process, by any call there is: whoever ends it
+/// ends one process, and waits for that one alone, so a child would go on
+/// writing the VM's disk and folder after. It may still run another program in
+/// its own place, as a wrapper that sets it up does; one that starts a program
+/// beside itself does not work.
 fn vmm_filter(abi: i64) -> Vec<Insn> {
     let mut calls: Vec<libc::c_long> = refused().into_iter().filter(|nr| ![libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4].contains(nr)).collect();
     if abi < HELD_ABI {
         calls.push(libc::SYS_truncate);
     }
+    // Calls of their own there; elsewhere there is `clone` alone, which
+    // `assemble` holds to threads.
+    #[cfg(target_arch = "x86_64")]
+    calls.extend([libc::SYS_fork, libc::SYS_vfork]);
     assemble(&calls, Sockets::Unix)
 }
 
@@ -533,6 +550,9 @@ fn assemble(refused: &[libc::c_long], sockets: Sockets) -> Vec<Insn> {
     a.label("clone");
     a.op(LD_W_ABS, ARG0);
     a.jump(JSET_K, CLONE_NEW, "eperm", true);
+    if sockets == Sockets::Unix {
+        a.jump(JSET_K, CLONE_THREAD, "eperm", false);
+    }
     a.op(RET_K, RET_ALLOW);
     a.label("socket");
     a.op(LD_W_ABS, ARG0);
@@ -1735,8 +1755,9 @@ pub fn writer_plan(folders: &[BorrowedFd<'_>], abi: i64) -> Result<Plan, String>
 
 /// [`writer_plan`] for a program that is kept in what it reads too: nothing
 /// but beneath `reads` and `writes`, each the folder its descriptor holds;
-/// `paths`, those that are there; its own process's `/proc` entry; and the
-/// few devices every program uses. What is there and how large it is it may
+/// `paths`, those that are there; the few files of its own process's `/proc`
+/// entry any program may need ([`OWN_PROC`]), and no other there; and the few
+/// devices every program uses. What is there and how large it is it may
 /// still ask of any path (Landlock holds no `stat`), and it runs any program
 /// it may read.
 pub fn reader_plan(reads: &[BorrowedFd<'_>], paths: &[PathBuf], writes: &[BorrowedFd<'_>], abi: i64) -> Result<Plan, String> {
@@ -1755,8 +1776,9 @@ pub fn reader_plan(reads: &[BorrowedFd<'_>], paths: &[PathBuf], writes: &[Borrow
         let folder = folder.try_clone_to_owned().map_err(|e| format!("a folder could not be held open: {e}"))?;
         rules.push(Rule { at: At::Held(folder), access: access & fs });
     }
-    // Opened in the child, so it is the child's own.
-    rules.push(Rule { at: At::Path(c"/proc/self".into()), access: READ_DATA & fs });
+    // Opened in the child, so they are the child's own. (Each a file: a right
+    // that is a folder's alone would be refused.)
+    rules.extend(OWN_PROC.iter().map(|&path| Rule { at: At::Path(path.into()), access: READ_FILE & fs }));
     // (The first field alone: every ABI takes it so.)
     Ok(Plan { fs, net: 0, scoped: 0, size: 8, rules, connect: Vec::new() })
 }
@@ -1802,8 +1824,9 @@ pub fn held_probe(grants: &[Grant]) -> Result<Held, String> {
 /// that speaks `abi`: where it writes, it makes plain files and sockets and nothing
 /// else, and runs none of it ([`VMM_NEVER`]); no network ([`vmm_filter`], and TCP by
 /// Landlock too from ABI 4), no abstract socket or signal outside it (ABI 6), its
-/// own process's `/proc` entry, no terminal and no capability. It may still start
-/// what it may run, and put a filter of its own on itself. A socket it connects to
+/// own process's `/proc` entry, no terminal, no capability and no process but its
+/// own. It may still run what it may in its own place, and put a filter of its own
+/// on itself. A socket it connects to
 /// by its path is not held (no ruleset here holds one).
 pub fn held_vmm(grants: &[Grant], abi: i64) -> Result<Held, String> {
     if abi < 1 {
@@ -1833,6 +1856,32 @@ pub fn enter_held(held: &Held) -> std::io::Result<()> {
         seccomp(filter)?;
     }
     Ok(())
+}
+
+/// Whether a program [`enter_held`] holds with no capability may open the file at
+/// `path` to read and write, by its owner, its modes and its access list alone: root's
+/// own right to any file is a capability, and such a program has none. It is opened,
+/// as whom the program would (`access(2)` asks for the real user, not that one).
+///
+/// Done on a thread of its own, which gives its capabilities up first (they are
+/// each thread's) and ends.
+pub fn read_write_held(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    /// `_LINUX_CAPABILITY_VERSION_3` (linux/capability.h).
+    const VERSION: u32 = 0x2008_0522;
+    let path = path.to_owned();
+    let asks = move || {
+        // Its version and the caller; then none effective, permitted or
+        // inheritable, in two halves.
+        let (head, none) = ([VERSION, 0], [0u32; 6]);
+        // SAFETY: capset(2) of this thread alone, reading the two.
+        if unsafe { libc::syscall(libc::SYS_capset, head.as_ptr(), none.as_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Never waiting, should it be a pipe.
+        std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(path).map(drop)
+    };
+    std::thread::Builder::new().name("access".into()).spawn(asks)?.join().map_err(|_| std::io::Error::other("the thread that asked ended"))?
 }
 
 /// The rules `plan` holds, for a test: each path and what it may do.
@@ -1910,7 +1959,8 @@ mod tests {
 
     /// A VMM writes plain files in its folder and runs nothing it wrote there; it
     /// puts no link, folder or pipe there and moves no folder away; what it is not
-    /// given it neither reads nor writes; and no kernel without Landlock runs one.
+    /// given it neither reads nor writes; it starts no process that would outlive it;
+    /// and no kernel without Landlock runs one.
     #[test]
     fn a_vmm_is_held_to_what_it_is_given_or_not_run() {
         assert!(held_vmm(&[], 0).is_err());
@@ -1952,13 +2002,17 @@ mod tests {
                 unsafe { command.pre_exec(move || enter_held(&held)) };
                 command.status().unwrap().success()
             };
-            assert!(run("cat image > own/copy && mv own/copy own/moved && cat own/moved > own/sub/copy && rm own/moved own/sub/copy"), "ABI {abi}");
-            for out in ["cat secret", "echo x > secret", "echo x > image", "echo x > new", "ln secret own/linked", "printf '#!/bin/sh\n' > own/run && chmod 700 own/run && own/run"] {
+            // Each program in the shell's own place: it starts none beside it.
+            for own in ["exec cat image > own/copy", "exec mv own/copy own/moved", "exec cat own/moved > own/sub/copy", "exec rm own/moved own/sub/copy", "printf '#!/bin/sh\n' > own/run", "exec chmod 700 own/run"] {
+                assert!(run(own), "ABI {abi}: {own}");
+            }
+            for out in ["exec cat secret", "echo x > secret", "echo x > image", "echo x > new", "exec ln secret own/linked", "exec own/run"] {
                 assert!(!run(out), "ABI {abi}: {out}");
             }
-            for swap in ["ln -s /etc own/link", "mkdir own/new", "mkfifo own/pipe", "mv own/sub own/aside", "rmdir own/empty", "ln own/kept own/sub/kept"] {
+            for swap in ["exec ln -s /etc own/link", "exec mkdir own/new", "exec mkfifo own/pipe", "exec mv own/sub own/aside", "exec rmdir own/empty", "exec ln own/kept own/sub/kept"] {
                 assert!(!run(swap), "ABI {abi}: {swap}");
             }
+            assert!(run("exec cat image") && !run("cat image; exit 0"), "ABI {abi}: a program beside it");
             // SAFETY: takes nothing and cannot fail.
             if unsafe { libc::geteuid() } == 0 {
                 assert!(run("while read -r name value; do [ \"$name\" = CapEff: ] && [ \"$value\" = 0000000000000000 ] && exit 0; done < /proc/self/status; exit 1"), "ABI {abi}: root keeps no capability");
@@ -1968,9 +2022,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A held VMM makes no process, by the C library's `fork` or by any call
+    /// under it: what each gives is an error, and there is no child.
+    #[test]
+    fn a_vmm_makes_no_process_that_would_outlive_it() {
+        if abi() < 1 {
+            eprintln!("SKIPPED: no Landlock in this kernel");
+            return;
+        }
+        let held = held_vmm(&[Grant { path: "/".into(), dir: true, access: Access::ReadRun }], abi()).unwrap();
+        // SAFETY: takes nothing; the child makes system calls alone, and exits.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: as above. A child any of these makes exits at once.
+            unsafe {
+                if enter_held(&held).is_err() {
+                    libc::_exit(100);
+                }
+                // As `fork`, `vfork` (its memory not shared, for a test that
+                // fails to end well) and `posix_spawn` ask it, and with a flag
+                // no thread is without.
+                for (n, flags) in [libc::SIGCHLD, libc::CLONE_VFORK | libc::SIGCHLD, libc::CLONE_PARENT | libc::SIGCHLD, 0].into_iter().enumerate() {
+                    match libc::syscall(libc::SYS_clone, flags as libc::c_ulong, 0usize, 0usize, 0usize, 0usize) {
+                        0 => libc::_exit(0),
+                        -1 if *libc::__errno_location() == libc::EPERM => {}
+                        _ => libc::_exit(1 + n as libc::c_int),
+                    }
+                }
+                #[cfg(target_arch = "x86_64")]
+                match libc::syscall(libc::SYS_fork) {
+                    0 => libc::_exit(0),
+                    -1 if *libc::__errno_location() == libc::EPERM => {}
+                    _ => libc::_exit(11),
+                }
+                match libc::fork() {
+                    0 => libc::_exit(0),
+                    -1 => {}
+                    _ => libc::_exit(12),
+                }
+                libc::_exit(0)
+            }
+        }
+        assert_eq!(exit_of(pid), 0, "a process was made");
+    }
+
+    /// Root's VMM opens what its owner and mode let it, not what root could.
+    #[test]
+    fn what_a_held_program_may_open_is_asked_without_roots_rights() {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        let at = std::env::temp_dir().join(format!("pill-held-access-{}", std::process::id()));
+        std::fs::write(&at, "").unwrap();
+        let mode = |mode: u32| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o600);
+        read_write_held(&at).expect("its own");
+        mode(0o400);
+        assert_eq!(read_write_held(&at).unwrap_err().raw_os_error(), Some(libc::EACCES), "its own, to read alone");
+        assert_eq!(read_write_held(&at.join("none")).unwrap_err().raw_os_error(), Some(libc::ENOTDIR));
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            chown(&at, Some(65534), Some(65534)).unwrap();
+            mode(0o660);
+            assert_eq!(read_write_held(&at).unwrap_err().raw_os_error(), Some(libc::EACCES), "another's");
+            // This thread kept what it had.
+            std::fs::OpenOptions::new().read(true).write(true).open(&at).unwrap();
+            mode(0o666);
+            read_write_held(&at).expect("anyone's");
+        } else {
+            eprintln!("SKIPPED in part: another user's file takes root to make");
+        }
+        let _ = std::fs::remove_file(&at);
+    }
+
     /// A VMM makes `AF_UNIX` streams and no other socket, by no other way; it
-    /// still starts a program and puts its own filter on; and a file is not cut
-    /// short by its path where Landlock would not see it.
+    /// still runs a program in its place, starts threads and puts its own filter
+    /// on; and a file is not cut short by its path where Landlock would not see it.
     #[test]
     fn a_vmms_filter_leaves_it_its_own_sockets_and_no_network() {
         let errno = |code: libc::c_int| RET_ERRNO | code as u32;
@@ -1989,8 +2115,24 @@ mod tests {
                     }
                 }
             }
-            for nr in [libc::SYS_execve, libc::SYS_seccomp, libc::SYS_prctl, libc::SYS_listen, libc::SYS_accept4, libc::SYS_connect, libc::SYS_sendmsg, libc::SYS_ioctl, libc::SYS_ftruncate, libc::SYS_io_setup, libc::SYS_clone] {
+            for nr in [libc::SYS_execve, libc::SYS_seccomp, libc::SYS_prctl, libc::SYS_listen, libc::SYS_accept4, libc::SYS_connect, libc::SYS_sendmsg, libc::SYS_ioctl, libc::SYS_ftruncate, libc::SYS_io_setup] {
                 assert_eq!(call(nr, [0; 4]), RET_ALLOW, "ABI {abi}: call {nr}");
+            }
+            // A thread as glibc makes one, and as musl does.
+            const THREADS: [u32; 2] = [0x003d_0f00, 0x007d_0f00];
+            for thread in THREADS {
+                assert_eq!(call(libc::SYS_clone, [thread, 0, 0, 0]), RET_ALLOW, "ABI {abi}");
+                for not in [thread & !CLONE_THREAD, thread | libc::CLONE_NEWUSER as u32, thread | libc::CLONE_NEWPID as u32] {
+                    assert_eq!(call(libc::SYS_clone, [not, 0, 0, 0]), errno(libc::EPERM), "ABI {abi}: {not:#x}");
+                }
+            }
+            #[cfg(target_arch = "x86_64")]
+            for nr in [libc::SYS_fork, libc::SYS_vfork] {
+                assert_eq!(call(nr, [0; 4]), errno(libc::EPERM), "ABI {abi}: call {nr}");
+            }
+            // A program that is no VMM starts others as before.
+            for other in [super::filter(), reader_filter(), browser_filter()] {
+                assert_eq!(run_filter(&other, ARCH, libc::SYS_clone as u32, [libc::SIGCHLD as u32, 0, 0, 0]), RET_ALLOW);
             }
             for nr in [libc::SYS_io_uring_setup, libc::SYS_ptrace, libc::SYS_mount, libc::SYS_unshare, libc::SYS_bpf] {
                 assert_eq!(call(nr, [0; 4]), errno(libc::EPERM), "ABI {abi}: call {nr}");
@@ -2036,6 +2178,14 @@ mod tests {
         }
         for written in ["echo x > aside/file", "echo x > out/file", "echo x > named", "rm aside/kept"] {
             assert!(!run(written), "{written}");
+        }
+        // Of itself (`exec`: the process the plan was applied to, as another it
+        // starts is given none of this), what it needs and no more.
+        for own in OWN_PROC.iter().map(|own| own.to_str().unwrap()).filter(|own| Path::new(own).exists()) {
+            assert!(run(&format!("exec cat {own}")), "{own}");
+        }
+        for never in ["cat /proc/self/environ", "cat /proc/self/cmdline", "cat /proc/thread-self/environ", "cat /proc/self/task/$$/environ", "cat /proc/self/cwd/out/kept", "ls /proc/self", "ls /proc/self/fd"] {
+            assert!(!run(&format!("exec {never}")), "{never}");
         }
         let _ = std::fs::remove_dir_all(root);
     }

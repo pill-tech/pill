@@ -24,6 +24,7 @@
     "test:built": "node tools/built-dist.mjs && node tools/run-tests.mjs",
     "test:unit": "node tools/run-tests.mjs unit",
     "test:browser": "node tools/run-tests.mjs browser",
+    "test:full-chrome": "node tools/built-dist.mjs && node tools/full-chrome-tests.mjs",
     "test:pbt": "node --test --test-concurrency=1 --test-reporter=spec \"test/**/*.pbt.test.mjs\"",
     "test:tear": "bash ../../scripts/tear-run.sh test test/*.tear.ts --runs 200 --allow-empty",
     "test:tear:browser": "bash ../../scripts/tear-browser.sh test test/*.tear.tsx --runs 40 --allow-empty",
@@ -37,6 +38,7 @@
   "dependencies": {
     "@f-office/core": "0.14.0",
     "@ironcalc/wasm-xlsx": "0.9.1",
+    "@novnc/novnc": "1.7.0",
     "@p10node/office-engine": "0.23.1",
     "@pierre/diffs": "1.7.3",
     "@pierre/highlights": "0.7.0",

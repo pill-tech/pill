@@ -1,7 +1,8 @@
-// The publish-time lint for a Page's bundle, as the app's tests and any client-side check run it, with the 25
+// The publish-time lint for a Page's bundle, as the app's tests and any client-side check run it, with the 26
 // rule ids of the spec (wiki `architecture/sidebar-pages` v2, section 4): the core 12, the structural 6, the SDK's
 // `clipboard-api`, then Kit 2's 6 (`kit-api`, `undeclared-port`, `port-escape`, `unlabelled-control`, `status-dot`,
-// `drag-only`: the SDK's surface, its typed ports, and what a person needs to use the Page). The hub's `sidebar_page_upsert` names its findings by the same ids (test/sidebar-views-sdk-parity
+// `drag-only`: the SDK's surface, its typed ports, and what a person needs to use the Page), and last `customize`, a
+// View's settings (customize.ts). The hub's `sidebar_page_upsert` names its findings by the same ids (test/sidebar-views-sdk-parity
 // checks the two lists are one). test/fixtures/sidebar-pages-lint.json is written to be shared by both. Each finding
 // says what to do instead, in words an agent acts on. A Page is held to the kit its hub offers (`LintOpts.kit`): where
 // that is 2, kit 3's icons, helpers and tokens are refused as any other name the kit lacks. Which kit a Page needs is
@@ -13,10 +14,13 @@
 
 import { ICON_NAMES, KIT_ICON_NAMES } from "./icons";
 import { BUNDLE_MOST } from "./cache";
+import { BLOCK_ID, blockAt, blockProblems } from "./customize";
+import { TEXT_BODY, asciiLower, attrsOf, bodyEnd, commentEnd, decode, isSpace, tagEnd, tagName } from "./tags";
+import type { Attr } from "./tags";
 import { TOKEN_NAMES } from "./tokens";
 import { KIT_LEAST, KIT_VERSION } from "./types";
 
-/** The rule ids, in the spec's order: the core 12, then the structural 6, then the SDK's own, then Kit 2's 6. */
+/** The rule ids, in the spec's order: the core 12, then the structural 6, then the SDK's own, then Kit 2's 6, then a View's settings. */
 export const RULE_IDS = [
   "raw-color",
   "shadow",
@@ -43,6 +47,7 @@ export const RULE_IDS = [
   "unlabelled-control",
   "status-dot",
   "drag-only",
+  "customize",
 ] as const;
 export type Rule = (typeof RULE_IDS)[number];
 
@@ -85,6 +90,7 @@ export const RULES: Record<Rule, string> = {
   "unlabelled-control": "Name every control: an icon-only button or link takes aria-label (or title); an input, select or textarea takes aria-label, a placeholder, or a <label> round it or for its id.",
   "status-dot": "No status dots: say the state with a <pill-icon data-tone> and its label, or in words with .u-chip.",
   "drag-only": "Dragging needs a keyboard way too: give the draggable aria-keyshortcuts and handle keydown, or add a Move control (data-move, an aria-label that says move or reorder, or pill.menu); pill.ui.kanban does both.",
+  customize: 'A View\'s settings are one <script type="application/json" id="pill-customize">, to the letter, before the Page\'s first script, with no "<" in it: {"v":1,"live":true,"controls":[{"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"]],"default":"all"}]}. At most 12 controls and 16 KiB; id and each earlier id in was once; at show, layout or badge; type choice, set, toggle, number or text; label of at most 40 characters; a choice or a set has options (24 at most) or from ({slot, field} or {dataset, field}); a set may have order, a number min, max and unit; every control has a default it takes. live is the block\'s, for a Page that listens for pill:customize.',
 };
 
 /** What a rule says on a hub that offers kit 2, where kit 3's words would name what is not there. */
@@ -206,21 +212,8 @@ const SRCSETS = new Set(["srcset", "imagesrcset"]);
 const WORD_ATTRS = new Set(["title", "aria-label", "alt", "placeholder", "label", "value"]);
 const EMBEDS = new Set(["iframe", "object", "embed", "base", "frame", "frameset", "portal", "fencedframe"]);
 const GRADIENTS = new Set(["lineargradient", "radialgradient", "meshgradient"]);
-/** Elements whose body the parser does not read as markup: the lint passes over it (scripts and styles are read apart). */
-const RAW_BODY = new Set(["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext"]);
-/** Elements whose body is text, not markup. */
-const TEXT_BODY = new Set(["textarea", "title"]);
 /** Elements that are not content on their own: a bundle of only these (and text-less) is empty. */
 const FRAME_TAGS = new Set(["html", "head", "body", "meta", "title"]);
-
-interface Attr {
-  name: string;
-  /** The value as written. */
-  raw: string;
-  /** The value with its character references read. */
-  value: string;
-  at: number;
-}
 
 interface Tag {
   name: string;
@@ -248,89 +241,9 @@ interface Parsed {
 
 type Event = { kind: "start"; tag: Tag } | { kind: "end"; name: string } | { kind: "text"; text: string };
 
-const NAMED_REFS: Record<string, string> = { colon: ":", tab: "\t", newline: "\n", num: "#", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", sol: "/", period: ".", comma: ",", semi: ";", equals: "=", nbsp: "\u00a0" };
-
-/** Reads the character references in `s` that could hide a colour, a URL or an emoji. */
-function decode(s: string): string {
-  if (!s.includes("&")) return s;
-  return s.replace(/&(?:#(\d{1,8})|#[xX]([0-9a-fA-F]{1,7})|([a-zA-Z]{2,8}));?/g, (all, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
-    if (dec || hex) {
-      const cp = dec ? parseInt(dec, 10) : parseInt(hex!, 16);
-      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
-    }
-    return NAMED_REFS[name!.toLowerCase()] ?? all;
-  });
-}
-
-const isSpace = (c: string | undefined) => c === " " || c === "\n" || c === "\t" || c === "\r" || c === "\f";
-
-/**
- * Where a start tag ends: after its `>`. A quote opens a value only after `=`, as the HTML parser reads it, so a stray
- * quote in a name cannot hide the rest of the bundle; an unclosed value runs to the end (the parser drops it all).
- */
-function tagEnd(html: string, from: number): number {
-  const n = html.length;
-  let i = from;
-  while (i < n) {
-    const c = html[i];
-    if (c === ">") return i + 1;
-    if (c === "=") {
-      i++;
-      while (i < n && isSpace(html[i])) i++;
-      const q = html[i];
-      if (q === '"' || q === "'") {
-        const close = html.indexOf(q, i + 1);
-        if (close < 0) return n;
-        i = close + 1;
-      }
-      continue;
-    }
-    i++;
-  }
-  return n;
-}
-
-/** The attributes of the start tag `html[from..end)`, `from` just past its name. */
-function attrsOf(html: string, from: number, end: number): Attr[] {
-  const out: Attr[] = [];
-  let i = from;
-  while (i < end) {
-    while (i < end && (isSpace(html[i]) || html[i] === "/")) i++;
-    if (i >= end || html[i] === ">") break;
-    const s = i;
-    i++;
-    while (i < end && !isSpace(html[i]) && html[i] !== "/" && html[i] !== ">" && html[i] !== "=") i++;
-    const name = html.slice(s, i).toLowerCase();
-    let j = i;
-    while (j < end && isSpace(html[j])) j++;
-    let raw = "";
-    if (html[j] === "=") {
-      j++;
-      while (j < end && isSpace(html[j])) j++;
-      const q = html[j];
-      if (q === '"' || q === "'") {
-        const close = html.indexOf(q, j + 1);
-        const stop = close < 0 || close >= end ? end : close;
-        raw = html.slice(j + 1, stop);
-        i = stop + 1;
-      } else {
-        const v = j;
-        while (j < end && !isSpace(html[j]) && html[j] !== ">") j++;
-        raw = html.slice(v, j);
-        i = j;
-      }
-    }
-    out.push({ name, raw, value: decode(raw), at: s });
-  }
-  return out;
-}
-
-const NAME = /[a-zA-Z][^\s/>]*/y;
-const END_NAME = /[a-zA-Z][^\s/>]*/y;
-
 /** One pass over the bundle: its tags, its text, its style and script bodies. */
 function parse(html: string): Parsed {
-  const lower = html.toLowerCase();
+  const lower = asciiLower(html);
   const n = html.length;
   const out: Parsed = { tags: [], texts: [], styles: [], scripts: [], content: false, events: [] };
   const text = (from: number, to: number, counts = true) => {
@@ -349,8 +262,7 @@ function parse(html: string): Parsed {
     }
     text(i, lt);
     if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
-      i = end < 0 ? n : end + 3;
+      i = commentEnd(html, lt + 4);
       continue;
     }
     const c = html[lt + 1];
@@ -358,37 +270,29 @@ function parse(html: string): Parsed {
     if (c === "!" || c === "?" || c === "/") {
       const end = html.indexOf(">", lt + 2);
       if (c === "/") {
-        END_NAME.lastIndex = lt + 2;
-        const m = END_NAME.exec(html);
-        if (m && (end < 0 || m.index + m[0].length <= end)) out.events.push({ kind: "end", name: m[0].toLowerCase() });
+        const ended = tagName(html, lt + 2);
+        if (ended && (end < 0 || lt + 2 + ended.length <= end)) out.events.push({ kind: "end", name: asciiLower(ended) });
       }
       i = end < 0 ? n : end + 1;
       continue;
     }
-    NAME.lastIndex = lt + 1;
-    const m = NAME.exec(html);
-    if (!m) {
+    const written = tagName(html, lt + 1);
+    if (!written) {
       text(lt, lt + 1);
       i = lt + 1;
       continue;
     }
-    const name = m[0].toLowerCase();
-    const nameEnd = lt + 1 + m[0].length;
+    const name = asciiLower(written);
+    const nameEnd = lt + 1 + written.length;
     const end = tagEnd(html, nameEnd);
     const tag = { name, at: lt, attrs: attrsOf(html, nameEnd, end) };
     out.tags.push(tag);
     out.events.push({ kind: "start", tag });
     if (!FRAME_TAGS.has(name)) out.content = true;
-    i = end;
-    const selfClosed = html[end - 2] === "/" && html[end - 1] === ">";
-    if ((RAW_BODY.has(name) || TEXT_BODY.has(name)) && !selfClosed) {
-      const close = lower.indexOf(`</${name}`, end);
-      const stop = close < 0 ? n : close;
-      if (name === "script") out.scripts.push({ text: html.slice(end, stop), at: end });
-      else if (name === "style") out.styles.push({ text: html.slice(end, stop), at: end });
-      else if (TEXT_BODY.has(name)) text(end, stop, false);
-      i = stop;
-    }
+    i = bodyEnd(lower, name, end);
+    if (name === "script") out.scripts.push({ text: html.slice(end, i), at: end });
+    else if (name === "style") out.styles.push({ text: html.slice(end, i), at: end });
+    else if (TEXT_BODY.has(name)) text(end, i, false);
   }
   return out;
 }
@@ -1407,6 +1311,8 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
 
   const doc = parse(html);
   if (!doc.content) add("empty", 0, html.trim().slice(0, 120) || "(nothing)");
+  // First of the rules, so its problems are told however many others the Page has: the hub counts each rule by itself.
+  customize(html, doc, add);
 
   /** The kit's tokens used in `text`, held to `raw-color`: a name the kit lacks, and an ink of kit 3's as a ground. */
   const tokens = (text: string, where: (i: number) => number) => {
@@ -1532,6 +1438,22 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
   if (!done()) kit2(doc, add, kit, opts.declaredSlots);
 
   return result();
+}
+
+/** The settings block: each problem told at its tag, as the hub's `customize` does. */
+function customize(html: string, doc: Parsed, add: (rule: Rule, at: number, excerpt: string) => void): void {
+  let blocks = 0;
+  let scriptSeen = false;
+  for (const t of doc.tags) {
+    if (t.attrs.find((a) => a.name === "id")?.value === BLOCK_ID) {
+      const read = blockAt(html, t.at);
+      if (blocks++ > 0) add("customize", t.at, "a second block");
+      else if (scriptSeen) add("customize", t.at, "after the page's first script");
+      else if ("why" in read) add("customize", t.at, read.why);
+      else for (const why of blockProblems(read.text)) add("customize", t.at, why);
+    }
+    scriptSeen ||= t.name === "script";
+  }
 }
 
 /** The spec's name for {@link lintPage}. */

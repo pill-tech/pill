@@ -250,11 +250,15 @@ fieldset.chc .chg2{margin:8px 0 2px;color:var(--text-2);font:var(--t-ui)}
    a page's other forms keep one height. The search-picks' options are 44 in their own popup (.spk-p), which only
    Access opens. A mouse keeps 32, 24 and 28. */
 @media (pointer:coarse){
+  /* A pill at one line's 48, and round its chips' 22 with the 2px inset once they wrap. */
+  :is(.sdp.dpg,.us-page,.stf.rch) .spk{border-radius:24px}
   :is(.sdp.dpg .dsa .stf,.us-page .dsa .stf,.stf.rch) .sel select{min-height:44px}
   :is(.sdp.dpg,.us-page,.stf.rch) .pks .chip{height:44px}
   :is(.sdp.dpg,.us-page,.stf.rch) .spk .spk-i,:is(.sdp.dpg,.us-page,.stf.rch) .spk>.spk-t{height:44px}
   :is(.sdp.dpg,.us-page,.stf.rch) .spk>.spk-t{width:44px}
-  :is(.sdp.dpg,.us-page,.stf.rch) .spk .spk-c{height:44px;margin:0;padding-left:14px}
+  :is(.sdp.dpg,.us-page,.stf.rch) .spk>.spk-t>.ic{translate:6px}
+  :is(.sdp.dpg,.us-page,.stf.rch) .spk>.spk-t:is([dir=rtl],[dir=rtl] *)>.ic{translate:-6px}
+  :is(.sdp.dpg,.us-page,.stf.rch) .spk .spk-c{height:44px;margin:0;padding-inline-start:14px}
   :is(.sdp.dpg,.us-page,.stf.rch) .spk .spk-x{width:44px;height:44px}
   .spk-p .spk-o{min-height:44px}
   .stf.rch>.stfb>.btn,.stf.rch>.stfa>.btn{min-height:44px}

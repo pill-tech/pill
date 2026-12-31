@@ -535,7 +535,7 @@ pub struct GivenTurn {
     /// How the thread's turns stood in its transcript then. The record hears
     /// of a turn's end only after the transcript shows it, and says the turn
     /// runs until it does: this says it is over from the first.
-    mark: TurnMark,
+    mark: CallMark,
     /// The last end written as it was judged to be sent ([`Judged`]).
     ended_seq: u64,
     /// The hub had cut a turn whose end was still to come then, maybe an
@@ -597,7 +597,7 @@ impl GivenTurn {
 /// Where a thread's turns stood as one of its messages was taken in: what
 /// says that message's turn is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TurnMark {
+enum CallMark {
     /// Taken in this open turn, by its start's piece.
     Open(i64),
     /// Taken with no turn open: before its turn's start was written (a
@@ -608,12 +608,12 @@ enum TurnMark {
     Before { started_seq: u64, ended_seq: u64, starts: u64, ends: u64 },
 }
 
-impl TurnMark {
+impl CallMark {
     /// How `caller` holds a thread's turn, by the transcript alone.
-    fn of(view: Option<&ThreadView>, caller: &NodeId) -> TurnMark {
+    fn of(view: Option<&ThreadView>, caller: &NodeId) -> CallMark {
         match view {
-            Some(v) if v.turn_open && v.held_by(caller) => TurnMark::Open(v.started_seq as i64),
-            _ => TurnMark::dispatched(view),
+            Some(v) if v.turn_open && v.held_by(caller) => CallMark::Open(v.started_seq as i64),
+            _ => CallMark::dispatched(view),
         }
     }
 
@@ -621,9 +621,9 @@ impl TurnMark {
     /// One open then is taken for the turn before's, its end owed. It may be
     /// the next one's own, begun already (sent again as its node came back):
     /// only the turn that end names tells ([`GivenTurn::ended`]).
-    fn dispatched(view: Option<&ThreadView>) -> TurnMark {
+    fn dispatched(view: Option<&ThreadView>) -> CallMark {
         let (started_seq, ended_seq, starts, ends) = view.map_or((0, 0, 0, 0), |v| (v.started_seq, v.ended_seq, v.starts, v.ends));
-        TurnMark::Before { started_seq, ended_seq, starts, ends }
+        CallMark::Before { started_seq, ended_seq, starts, ends }
     }
 
     /// This mark brought up to `view`; none once its turn is over: the open
@@ -632,9 +632,9 @@ impl TurnMark {
     /// began since (the first cut, its end never written) or another place
     /// runs the thread. With neither a start nor an end since,
     /// it stands (between turns).
-    fn now(self, view: Option<&ThreadView>, caller: &NodeId) -> Option<TurnMark> {
-        let at = TurnMark::of(view, caller);
-        let TurnMark::Before { started_seq, ended_seq, starts, ends } = self else { return (at == self).then_some(self) };
+    fn now(self, view: Option<&ThreadView>, caller: &NodeId) -> Option<CallMark> {
+        let at = CallMark::of(view, caller);
+        let CallMark::Before { started_seq, ended_seq, starts, ends } = self else { return (at == self).then_some(self) };
         let Some(v) = view else { return Some(self) };
         // The end of a turn the hub had ended itself may come late: owed
         // already as this was taken, it is the turn before's, not its own
@@ -649,7 +649,7 @@ impl TurnMark {
         if v.starts > starts + 1 {
             return None;
         }
-        if matches!(at, TurnMark::Open(_)) {
+        if matches!(at, CallMark::Open(_)) {
             return Some(at);
         }
         let went = !v.turn_open && v.started_seq > started_seq;
@@ -661,7 +661,7 @@ impl TurnMark {
 /// How one of a thread's messages holds its turn, from when it is taken in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TurnHeld {
-    mark: TurnMark,
+    mark: CallMark,
     /// The turn it was taken for ahead of that one's start
     /// ([`GivenTurn::may_start`]): over by its own end too, where the mark
     /// alone takes that end for one owed before.
@@ -670,11 +670,64 @@ struct TurnHeld {
 
 impl TurnHeld {
     /// Brings its mark up to `view`: false once its turn is over
-    /// ([`TurnMark::now`], [`GivenTurn::ended`]).
+    /// ([`CallMark::now`], [`GivenTurn::ended`]).
     fn stands(&mut self, view: Option<&ThreadView>, caller: &NodeId) -> bool {
         let Some(mark) = self.mark.now(view, caller) else { return false };
         self.mark = mark;
         !view.zip(self.turn.as_ref()).is_some_and(|(view, turn)| turn.ended(view))
+    }
+}
+
+/// A thread's turn as the place that runs it holds it, from when it was
+/// dispatched there to its end ([`McpHub::turn_held`]), for what the hub
+/// passes on in that turn beside MCP calls (`remote_cua`). A node sends what
+/// its harness asks ahead of the pieces of its list, so a turn's first calls
+/// may be read well before its start is.
+#[derive(Clone, Debug)]
+pub struct HeldTurn {
+    caller: NodeId,
+    held: TurnHeld,
+    /// The turn dispatched there that it is, where that is known: none for
+    /// one its node began by itself.
+    id: Option<TurnId>,
+}
+
+impl HeldTurn {
+    /// The turn `view` shows open at `caller`, if one is.
+    pub fn open(view: &ThreadView, caller: &NodeId) -> Option<HeldTurn> {
+        let mark = CallMark::of(Some(view), caller);
+        matches!(mark, CallMark::Open(_)).then(|| HeldTurn { caller: caller.clone(), held: TurnHeld { mark, turn: None }, id: None })
+    }
+
+    /// Brings it up to `view`: false once it is over there. Open, its start
+    /// alone says so, whatever its place's link does meanwhile.
+    pub fn stands(&mut self, view: Option<&ThreadView>) -> bool {
+        match self.held.mark {
+            CallMark::Open(seq) => view.is_some_and(|view| view.turn_open && view.started_seq as i64 == seq),
+            CallMark::Before { .. } => self.held.stands(view, &self.caller),
+        }
+    }
+
+    /// The piece that started it, once that is written.
+    pub fn started(&self) -> Option<i64> {
+        match self.held.mark {
+            CallMark::Open(seq) => Some(seq),
+            CallMark::Before { .. } => None,
+        }
+    }
+
+    /// The turn it is, while its start is not written: the transcript alone
+    /// cannot say then that it was ended or stopped before it began, so the
+    /// record is asked whether it runs that very turn.
+    pub fn ahead(&self) -> Option<&TurnId> {
+        self.id.as_ref().filter(|_| self.started().is_none())
+    }
+
+    /// Whether `other` is the same turn, both brought up to the same view.
+    pub fn is(&self, other: &HeldTurn) -> bool {
+        let named_apart = matches!((&self.id, &other.id), (Some(one), Some(other)) if one != other);
+        let elsewhere = self.started().is_none() && self.caller != other.caller;
+        self.started() == other.started() && !named_apart && !elsewhere
     }
 }
 
@@ -736,6 +789,9 @@ struct Pending {
     /// answer ([`McpHub::take_reply`]), or, however else the call is let go
     /// (cancelled, past its time, a link gone), as not confirmed.
     outward_settle: Option<outward_email_cal::Settling>,
+    /// What its thread is tainted with where its answer lists anything
+    /// ([`McpHub::taint_if_listed`]).
+    pending_taint: Option<PendingListTaint>,
     /// When it was sent on.
     started: Instant,
 }
@@ -1057,6 +1113,8 @@ struct RemoteCall {
     /// thread under it: a Sound render's, which may have happened
     /// ([`sound_mcp::lost_render`]).
     if_revoked: Option<Value>,
+    /// As [`Pending::pending_taint`].
+    pending_taint: Option<PendingListTaint>,
 }
 
 /// Tests only: where a host's catalog stops once read from the record as it
@@ -1175,6 +1233,10 @@ struct State {
     /// forgotten only past [`GIVEN_MOST`] or as it is given anew.
     given: HashMap<(NodeId, ThreadId), Given>,
     order: VecDeque<(NodeId, ThreadId)>,
+    /// The last turn of each thread sent to a node or link, given servers or
+    /// none ([`McpHub::turn_held`]): kept and bounded as `given` is.
+    dispatched: HashMap<(NodeId, ThreadId), GivenTurn>,
+    dispatched_order: VecDeque<(NodeId, ThreadId)>,
     /// How many times a thread was given nothing in place of what it was
     /// ([`State::note_nothing_given`]), and at which of them each last was:
     /// at most [`GIVEN_MOST`] are kept, and `nothing_given_before` stands for
@@ -1333,6 +1395,10 @@ struct HostPlace {
     /// profile, and the machine that runs it.
     profile: Option<IntegrationProfileId>,
     host: Option<NodeId>,
+    /// What its thread is tainted with where its answer lists anything, once
+    /// it was admitted: kept over every go at relaying it, and handed to
+    /// what it is under way as ([`Pending`], [`RemoteCall`]).
+    pending_taint: Option<PendingListTaint>,
 }
 
 impl HostPlace {
@@ -1499,6 +1565,22 @@ impl State {
             if let Some(oldest) = self.order.pop_front() {
                 self.given.remove(&oldest);
                 self.opened.remove(&oldest);
+            }
+        }
+    }
+
+    /// Notes the turn sent to `key`, in place of the last one there; none as
+    /// its thread left. Past [`GIVEN_MOST`] the oldest go.
+    fn note_dispatched(&mut self, key: &(NodeId, ThreadId), turn: Option<GivenTurn>) {
+        if self.dispatched.remove(key).is_some() {
+            self.dispatched_order.retain(|held| held != key);
+        }
+        let Some(turn) = turn else { return };
+        self.dispatched.insert(key.clone(), turn);
+        self.dispatched_order.push_back(key.clone());
+        while self.dispatched_order.len() > GIVEN_MOST {
+            if let Some(oldest) = self.dispatched_order.pop_front() {
+                self.dispatched.remove(&oldest);
             }
         }
     }
@@ -1995,6 +2077,14 @@ fn fitting(frame: &HubFrame) -> Option<String> {
     serde_json::to_string(frame).ok().filter(|text| text.len() <= MCP_PROXY_REPLY_MOST)
 }
 
+/// The server's message a reply carries, if any.
+fn answer_in(frame: &HubFrame) -> Option<&Value> {
+    match frame {
+        HubFrame::McpProxyReply(reply) => reply.message.as_ref(),
+        _ => None,
+    }
+}
+
 impl McpHub {
     pub fn new(record: Record, keys: Arc<Keys>, outbox: Outbox, transcripts: Transcripts) -> Arc<McpHub> {
         let sound = SoundBridge::new(record.clone(), keys.clone());
@@ -2186,7 +2276,9 @@ impl McpHub {
     /// hub's public HTTPS client, no redirect, within `within`. Reads only:
     /// no tool is called, but for an API key's one read-only check call
     /// (`auth.test_mcp_tool`), held to its Read-only allowlist.
-    pub(crate) async fn probe_remote(&self, plan: &RemotePlan, within: Duration) -> RemoteHealth {
+    /// Its key is proved by its service's own check too, where `site` is one
+    /// ([`crate::remote_mcp_key::site_check`]), as the member's test proves it.
+    pub(crate) async fn probe_remote(&self, plan: &RemotePlan, site: Option<&crate::remote_mcp_key::KeySite>, within: Duration) -> RemoteHealth {
         let Some(transport) = self.transport() else { return RemoteHealth::Away("the hub has no HTTPS client for hosted servers".into()) };
         let deadline = tokio::time::Instant::now() + within;
         let late = || RemoteHealth::Away(format!("it did not answer within {}s (timeout)", within.as_secs()));
@@ -2207,8 +2299,14 @@ impl McpHub {
             let auth = plan.auth.clone();
             let check = check.clone();
             async move {
-                let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, auth.credential(bearer.as_deref()), &headers, check.as_ref().map(|(tool, policy)| (tool, policy)));
-                tokio::time::timeout_at(deadline, probe).await.map(|listed| listed.map(|tools| tools.len() as u64))
+                let probe = async {
+                    let listed = crate::remote_mcp_oauth::probe_session(&transport, &url, auth.credential(bearer.as_deref()), &headers, check.as_ref().map(|(tool, policy)| (tool, policy))).await?;
+                    if let (Some(site), Some(_), Some(key)) = (site, &auth.api_key, bearer.as_deref()) {
+                        crate::remote_mcp_key::site_check(&transport, site, key).await?;
+                    }
+                    Ok::<u64, String>(listed.len() as u64)
+                };
+                tokio::time::timeout_at(deadline, probe).await
             }
         };
         // A server that signs in with nothing is called with no token.
@@ -2934,18 +3032,38 @@ impl McpHub {
 
     /// Notes what a turn of `thread` sent to `node` was given, and the turn
     /// it was dispatched for, as that was judged to be sent, in place of what
-    /// its last turn there was.
+    /// its last turn there was. The turn is noted given nothing too
+    /// ([`McpHub::turn_held`]).
     pub fn give(&self, node: &NodeId, thread: &ThreadId, turn: Option<(&TurnId, Judged)>, runtime: Option<&EffectiveRuntime>, servers: &[ResolvedMcpServer]) {
-        let mark = TurnMark::dispatched(self.transcripts.view(thread).as_ref());
+        let mark = CallMark::dispatched(self.transcripts.view(thread).as_ref());
         let mut state = self.state();
         let key = (node.clone(), thread.clone());
+        let turn = turn.map(|(id, judged)| GivenTurn { id: id.clone(), mark, ended_seq: judged.ended_seq, cut: judged.cut && state.may_have_run(thread, id), noted: 0 });
+        state.note_dispatched(&key, turn.clone());
         let Some(runtime) = runtime.filter(|_| !servers.is_empty()) else {
             state.note_nothing_given(key);
             return;
         };
-        let turn = turn.map(|(id, judged)| GivenTurn { id: id.clone(), mark, ended_seq: judged.ended_seq, cut: judged.cut && state.may_have_run(thread, id), noted: 0 });
         let given = Given::of(runtime.clone(), servers, turn);
         state.note_given(key, given);
+    }
+
+    /// The turn of `thread` that `caller` runs, by `view`: the one open there,
+    /// or the one sent there whose start is not written yet (as a message of
+    /// its harness for a server is let through, [`McpHub::forward`]). None
+    /// between turns, for a place that does not run it, or for a turn the hub
+    /// forgot it sent (a restart) until its start is written.
+    pub fn turn_held(&self, view: &ThreadView, caller: &NodeId, thread: &ThreadId) -> Option<HeldTurn> {
+        if !view.held_by(caller) {
+            return None;
+        }
+        let sent = self.state().dispatched.get(&(caller.clone(), thread.clone())).filter(|turn| turn.may_start(Some(view), caller)).cloned();
+        let id = sent.as_ref().map(|turn| turn.id.clone());
+        if let Some(open) = HeldTurn::open(view, caller) {
+            return Some(HeldTurn { id, ..open });
+        }
+        let turn = sent?;
+        Some(HeldTurn { caller: caller.clone(), held: TurnHeld { mark: CallMark::dispatched(Some(view)), turn: Some(turn) }, id })
     }
 
     /// What the last turn of `thread` sent to `node` was given.
@@ -3001,7 +3119,7 @@ impl McpHub {
 
     /// The place of `req` from `caller`, taken now ([`HostPlace`]).
     fn place(self: &Arc<Self>, caller: &NodeId, req: &McpProxyReq) -> HostPlace {
-        let mut place = HostPlace { hub: self.clone(), slot: String::new(), stop: oneshot::channel().1, profile: None, host: None };
+        let mut place = HostPlace { hub: self.clone(), slot: String::new(), stop: oneshot::channel().1, profile: None, host: None, pending_taint: None };
         place.retake(&mut self.state(), caller, req);
         place
     }
@@ -3040,8 +3158,8 @@ impl McpHub {
     async fn forward(&self, caller: &NodeId, mut req: McpProxyReq, permit: tokio::sync::OwnedSemaphorePermit, initialized: Option<tokio::sync::watch::Sender<()>>, place: &mut HostPlace) -> Result<(), Refusal> {
         let mut permit = Some(permit);
         let view = self.transcripts.view(&req.thread);
-        let mark = TurnMark::of(view.as_ref(), caller);
-        let open = matches!(mark, TurnMark::Open(_));
+        let mark = CallMark::of(view.as_ref(), caller);
+        let open = matches!(mark, CallMark::Open(_));
         let (given, as_of) = {
             let state = self.state();
             (state.given.get(&(caller.clone(), req.thread.clone())).cloned(), state.nothing_given)
@@ -3101,26 +3219,6 @@ impl McpHub {
             Admitted::NotGiven => return Err((MCP_ACCESS_DENIED, NOT_GIVEN)),
             Admitted::TurnOver => return Err((MCP_ACCESS_DENIED, TURN_ENDED)),
         };
-        // A call to an integration that bounds what Pill keeps of its
-        // data taints its thread: what the thread writes to the record
-        // from now on is tagged with it, and purged with it. The tool's
-        // own name is kept with it: a harness that names its call bare
-        // (Antigravity) is redacted by it. So is the server's, as the turn
-        // was given it (worked out now only where the hub forgot that, after
-        // a restart): a call of it is still found once its profile is removed
-        // or given another slug, in this turn too.
-        // A resource read, a prompt got or a completion asked brings its
-        // data as a call does ([`taints_retention`]); only its handshake,
-        // ping and tool and prompt lists do not. A tool's name is kept for
-        // a tool call alone: a resource's URI or a prompt's name never
-        // stands for a tool.
-        if let Some((integration, profile)) = admit.source.as_ref().filter(|_| taints_retention(&req.message)) {
-            let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
-            if catalog.get(integration).is_some_and(|entry| entry.manifest.retention.is_some()) {
-                let tool = retention_tool(&req.message);
-                self.transcripts.taint_by(&req.thread, integration, profile.as_ref(), tool, given_name.as_deref().or(admit.name.as_deref()), now_ms());
-            }
-        }
         // Given anew from the record (the hub restarted, or forgot it).
         if let Some(regiven) = regiven {
             self.state().note_regiven((caller.clone(), req.thread.clone()), regiven, as_of);
@@ -3136,6 +3234,32 @@ impl McpHub {
         // so nothing more is passed on.
         if !admit.signed_in {
             return Err((MCP_ACCESS_DENIED, SIGNED_OUT));
+        }
+        // A call to an integration that bounds what Pill keeps of its
+        // data taints its thread: what the thread writes to the record
+        // from now on is tagged with it, and purged with it. The tool's
+        // own name is kept with it: a harness that names its call bare
+        // (Antigravity) is redacted by it. So is the server's, as the turn
+        // was given it (worked out now only where the hub forgot that, after
+        // a restart): a call of it is still found once its profile is removed
+        // or given another slug, in this turn too.
+        // Tainted before it leaves the hub, and never by one refused above. A
+        // resource read, a prompt got or a completion asked brings its data
+        // as a call does ([`retention_disposition`]); its handshake, ping and
+        // tool and prompt lists do not; its resource lists, which harnesses
+        // ask for by themselves as a session starts, only where the answer
+        // lists anything ([`McpHub::taint_if_listed`]). A tool's name is kept
+        // for a tool call alone: a resource's URI or a prompt's name never
+        // stands for a tool.
+        if let Some((integration, profile)) = admit.source.as_ref().filter(|(integration, _)| self.bounds_retention(integration)) {
+            let server_name = given_name.as_deref().or(admit.name.as_deref());
+            match retention_disposition(&req.message, req.expects_reply) {
+                RetentionDisposition::Clean => {}
+                RetentionDisposition::OnNonEmptyList { field } => {
+                    place.pending_taint = Some(PendingListTaint { thread: req.thread.clone(), integration: integration.clone(), profile: profile.clone(), server_name: server_name.map(str::to_owned), field, asked_at: now_ms() });
+                }
+                RetentionDisposition::Immediate => self.transcripts.taint_by(&req.thread, integration, profile.as_ref(), retention_tool(&req.message), server_name, now_ms()),
+            }
         }
         let host = match admit.reach {
             Reach::Host(ref host) => host.clone(),
@@ -3182,6 +3306,26 @@ impl McpHub {
                 Relayed::Unsent(back) => (req, admit) = *back,
             }
             again = true;
+        }
+    }
+
+    /// Whether `integration`'s manifest bounds what Pill keeps of its data.
+    fn bounds_retention(&self, integration: &str) -> bool {
+        let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
+        catalog.get(integration).is_some_and(|entry| entry.manifest.retention.is_some())
+    }
+
+    /// Taints a thread whose resource list's `answer`, about to be sent to
+    /// it, may hold anything of its integration's
+    /// ([`resource_list_answer_taints`]). Called before the answer goes on
+    /// its caller's line: nothing the thread writes having read it is ever
+    /// untagged. Tainted from when it was asked for until now: a disconnect
+    /// in between takes it still (its second pass is for what was in flight),
+    /// and a session cleared in between does not let go of it.
+    fn taint_if_listed(&self, taint: Option<&PendingListTaint>, answer: Option<&Value>) {
+        let (Some(taint), Some(answer)) = (taint, answer) else { return };
+        if resource_list_answer_taints(taint.field, answer) {
+            self.transcripts.taint_between(&taint.thread, &taint.integration, taint.profile.as_ref(), None, taint.server_name.as_deref(), taint.asked_at, now_ms());
         }
     }
 
@@ -3361,6 +3505,7 @@ impl McpHub {
                         opened_session,
                         expiry_watch,
                         outward_settle: None,
+                        pending_taint: place.pending_taint.clone(),
                         started: Instant::now(),
                     },
                 );
@@ -4064,8 +4209,10 @@ impl McpHub {
                 McpProxyReply { call_id: p.caller_call.clone(), session_id: session_id.clone(), message: Some(mcp_rpc_error(p.request.as_ref(), MCP_HOST_OFFLINE, &why)), error: Some(why) }
             }
         };
-        match fitting(&HubFrame::McpProxyReply(reply)) {
+        let frame = HubFrame::McpProxyReply(reply);
+        match fitting(&frame) {
             Some(text) => {
+                self.taint_if_listed(p.pending_taint.as_ref(), answer_in(&frame));
                 self.outbox.send_text(&p.caller, text);
             }
             None => self.refuse(&p.caller, &p.caller_call, session_id, p.request.as_ref(), MCP_HOST_OFFLINE, TOO_LARGE),
@@ -4626,6 +4773,7 @@ impl McpHub {
         let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
         let opening = opens(&req.message) || speaks_stateless(&req.message);
         let hub_id = self.id("mcp-remote");
+        let pending_taint = place.as_ref().and_then(|place| place.pending_taint.clone());
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         // The session it takes the room of, if any: ended once the hub's lock
         // is let go.
@@ -4708,6 +4856,7 @@ impl McpHub {
                     held,
                     abort,
                     if_revoked: None,
+                    pending_taint,
                 },
             );
         }
@@ -4767,6 +4916,7 @@ impl McpHub {
                     held,
                     abort,
                     if_revoked: sound_mcp::lost_render(&message),
+                    pending_taint: None,
                 },
             );
         }
@@ -4856,8 +5006,10 @@ impl McpHub {
             Ok(Exchanged::Refused((code, why))) => refused(code, why),
             Ok(Exchanged::Nothing) => refused(MCP_HOST_OFFLINE, NO_ANSWER),
         };
-        match fitting(&HubFrame::McpProxyReply(reply)) {
+        let frame = HubFrame::McpProxyReply(reply);
+        match fitting(&frame) {
             Some(text) => {
+                self.taint_if_listed(call.pending_taint.as_ref(), answer_in(&frame));
                 self.outbox.send_text(&call.caller, text);
             }
             None => self.refuse(&call.caller, &call.caller_call, session_id, call.request.as_ref(), MCP_HOST_OFFLINE, TOO_LARGE),
@@ -5048,11 +5200,13 @@ impl McpHub {
         }
         // NI-W7: a hosted provider's metered render (ElevenLabs, Runway) is
         // started with the render tools: refused, nothing sent, while its
-        // thread has none under way ([`media_render::mcp_direct_check`]).
+        // thread has none of its kind under way, a tool told by how its
+        // server lists it now too ([`media_render::mcp_direct_check`]).
         if let Some(Shape { method: Shaped::Call, .. }) = &shape {
             let tool = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
             let args = message.pointer("/params/arguments").unwrap_or(&Value::Null);
-            if let Err(why) = media_render::mcp_direct_check(self.way.get().and_then(Weak::upgrade).as_deref(), &key.0, &plan.integration, tool, args) {
+            let listed = tools.as_deref().and_then(|tools| listed_tool(tools, tool));
+            if let Err(why) = media_render::mcp_direct_check(self.way.get().and_then(Weak::upgrade).as_deref(), &key.0, &plan.integration, tool, args, listed) {
                 return Exchanged::Answer(run_cloud_guard::refused_answer(mcp_request_id(message), &why));
             }
         }
@@ -5376,7 +5530,14 @@ impl McpHub {
                 let approved = preflight.is_some() || (outward_email_cal::gated(&plan.integration) && outward_email_cal::mail_or_calendar_server(&plan.url));
                 let named = |tools: &[Value]| tools.iter().find(|tool| tool.get("name") == message.pointer("/params/name")).cloned();
                 let same = || tools.as_deref().and_then(|tools| named(tools)).zip(named(&listed)).is_some_and(|(was, is)| crate::remote_mcp::same_but_marks(&was, &is));
-                let allowed = check_call(message, Some(listed.as_slice()), &policy_of(tokens.as_ref())).is_ok() && (!approved || same());
+                // A render its tool now shows it to be waits for one of its
+                // own, as it would have at first.
+                let unmetered = || {
+                    let tool = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
+                    let args = message.pointer("/params/arguments").unwrap_or(&Value::Null);
+                    media_render::mcp_direct_check(self.way.get().and_then(Weak::upgrade).as_deref(), &key.0, &plan.integration, tool, args, listed_tool(&listed, tool)).is_ok()
+                };
+                let allowed = check_call(message, Some(listed.as_slice()), &policy_of(tokens.as_ref())).is_ok() && (!approved || same()) && unmetered();
                 let asked = era.mirrored(&listed, message).ok().filter(|asked| allowed && *asked != mirrored && Instant::now() < deadline);
                 tools = Some(listed);
                 if let Some(asked) = asked {
@@ -5619,8 +5780,11 @@ impl McpHub {
             }
             (answer, _) => (answer, None),
         };
-        if let Some(line) = listed.and_then(|listed| listed.cut_line(Some(&plan.integration), &key.1)) {
-            eprintln!("{line}");
+        if let Some(listed) = listed {
+            media_render::log_hosted_tool_drift(&plan.integration, &listed.tools);
+            if let Some(line) = listed.cut_line(Some(&plan.integration), &key.1) {
+                eprintln!("{line}");
+            }
         }
         {
             let mut state = self.state();
@@ -6106,8 +6270,14 @@ impl McpHub {
     /// [`McpHub::view_adapter_call`] of a hosted server, under `plan`: the
     /// whole call within its deadline, its session opened, listed and its
     /// sign-in renewed within the earlier one ([`McpHub::view_deadlines`]),
-    /// else nothing is called.
+    /// else nothing is called. A metered render is never a View's to call: it
+    /// has no thread whose render's cost was seen first
+    /// ([`media_render::is_metered_mcp_tool`]).
     async fn view_remote_call(&self, plan: RemotePlan, call: &ViewMcpCall) -> Result<Value, ViewMcpError> {
+        let arguments = Value::Object(call.args.clone());
+        if media_render::is_metered_mcp_tool(&plan.integration, &call.tool, &arguments, None) {
+            return Err(ViewMcpError::NotRun);
+        }
         let (deadline, opened_by) = self.view_deadlines();
         let lost = if call.writes { ViewMcpError::Ambiguous } else { ViewMcpError::NotRun };
         let before = |why: ViewPost| if why == ViewPost::RateLimited { ViewMcpError::RateLimited } else { ViewMcpError::NotRun };
@@ -6167,17 +6337,22 @@ impl McpHub {
             }
         }
         let tools = given;
+        media_render::log_hosted_tool_drift(&s.plan.integration, &tools);
         // Held to the View's level under the sign-in it goes with, and to
         // the input schema approved: else nothing is called.
         crate::remote_mcp::authorize_tool_call(&call.tool, &tools, &remote_policy(&s.plan, s.tokens.as_ref()).speaking(s.era)).map_err(|_| ViewMcpError::NotRun)?;
         if !schema_pinned(&tools, &call.tool, &call.tool_schema_sha256) {
             return Err(ViewMcpError::NotRun);
         }
+        // Metered by how its server lists it now.
+        if media_render::is_metered_mcp_tool(&s.plan.integration, &call.tool, &arguments, listed_tool(&tools, &call.tool)) {
+            return Err(ViewMcpError::NotRun);
+        }
         // Opened and listed past its time: nothing is called.
         if tokio::time::Instant::now() >= opened_by {
             return Err(ViewMcpError::NotRun);
         }
-        let message = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-call", "method": "tools/call", "params": { "name": call.tool, "arguments": Value::Object(call.args.clone()) } });
+        let message = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-call", "method": "tools/call", "params": { "name": call.tool, "arguments": arguments } });
         let most = crate::view_contracts::adapter::ADAPTER_OUTPUT_MOST.min(MCP_PROXY_REPLY_MOST);
         let posted = match s.post(&message, most, deadline, Some((call.tool.as_str(), tools.as_slice())), call.writes).await {
             Ok(posted) => posted,
@@ -6612,6 +6787,7 @@ impl McpHub {
             eprintln!("{line}");
         }
         let (kept, full) = (self.shared_list(Arc::new(given.tools)), given.full);
+        media_render::log_hosted_tool_drift(&plan.integration, &kept);
         // Disconnected, or opened anew, as it was listed: the call it was
         // listed for never goes. A list its harness asked for, kept
         // meanwhile, stands ([`McpHub::hydrate_host`]).
@@ -8130,6 +8306,12 @@ fn stdio_policy(tier: CapabilityTier, read_only_tools: Option<&Arc<[String]>>, t
     ToolPolicy::new(tier, ReadOnlyEnforcement::ToolAnnotations, &[], &GrantedScope::Unsaid, &[]).with_tier_tools_arc(read_only_tools, tier_tools)
 }
 
+/// `name` as its server lists it in `tools`; one listed twice is refused
+/// before this is asked ([`crate::remote_mcp::authorize_tool_call`]).
+fn listed_tool<'t>(tools: &'t [Value], name: &str) -> Option<&'t Value> {
+    tools.iter().find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))
+}
+
 /// Whether a `tools/call` may go to an Integration's server: a tool its
 /// session lists and `policy` allows ([`crate::remote_mcp::authorize_tool_call`]),
 /// at every level: hidden, unknown and app-only tools are refused at
@@ -8463,27 +8645,114 @@ pub fn needs_a_turn(message: &serde_json::Value) -> bool {
 }
 
 /// The methods that bring nothing of an integration's data back: its
-/// session's opening, a ping, its tool and prompt lists (what it offers,
-/// never what it holds), its log level and a subscription let go.
-const RETENTION_CLEAN_METHODS: [&str; 6] = ["initialize", "ping", "tools/list", "prompts/list", "logging/setLevel", "resources/unsubscribe"];
+/// session's opening or its server's discovery, a ping, its tool and prompt
+/// lists (what it offers, never what it holds), its log level and a
+/// subscription let go.
+const RETENTION_CLEAN_METHODS: [&str; 7] = ["initialize", crate::remote_mcp::DISCOVER, "ping", "tools/list", "prompts/list", "logging/setLevel", "resources/unsubscribe"];
 
-/// Whether a message to a retention-bound integration's server taints its
-/// thread: fail closed, every method does (a tool call, a resource listed,
-/// read or subscribed to, a template listed, a prompt got, a completion
-/// asked, any method unknown or not a string) but those of
-/// [`RETENTION_CLEAN_METHODS`] and a notification (`notifications/...`).
-/// An answer to the server (no method) never does. A batch does when any
-/// of its messages does.
-pub fn taints_retention(message: &serde_json::Value) -> bool {
-    let taints = |m: &serde_json::Value| match m.get("method") {
-        None => false,
-        Some(serde_json::Value::String(method)) => !(RETENTION_CLEAN_METHODS.contains(&method.as_str()) || method.starts_with("notifications/")),
-        Some(_) => true,
+/// All a JSON-RPC answer has to it: one that says anything beside these may
+/// hold an integration's data there ([`resource_list_answer_taints`]).
+const ANSWER_MEMBERS: [&str; 4] = ["jsonrpc", "id", "result", "error"];
+
+/// How a message to a retention-bound integration's server taints its
+/// thread ([`retention_disposition`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetentionDisposition {
+    /// Never: it brings nothing of the integration's data back.
+    Clean,
+    /// Once its answer lists anything under `field`, before the thread is
+    /// given it ([`resource_list_answer_taints`]).
+    OnNonEmptyList { field: &'static str },
+    /// Before it leaves the hub, whatever it is answered.
+    Immediate,
+}
+
+/// How a message to a retention-bound integration's server taints its
+/// thread: fail closed, every method does at once (a tool call, a resource
+/// read or subscribed to, a prompt got, a completion asked, any method
+/// unknown or not a string) but those of [`RETENTION_CLEAN_METHODS`], a
+/// notification (`notifications/...`) and an answer to the server (no
+/// method), which never do, and a lone request (one its caller waits on the
+/// answer of) to list resources or their templates. Harnesses send those two
+/// by themselves as a session starts, to servers that hold none too, so
+/// their answer tells. A batch does at once when any of its messages is not
+/// clean.
+fn retention_disposition(message: &serde_json::Value, expects_reply: bool) -> RetentionDisposition {
+    let clean = |m: &serde_json::Value| match m.get("method") {
+        None => true,
+        Some(serde_json::Value::String(method)) => RETENTION_CLEAN_METHODS.contains(&method.as_str()) || method.starts_with("notifications/"),
+        Some(_) => false,
     };
-    match message {
-        serde_json::Value::Array(items) => items.iter().any(taints),
-        one => taints(one),
+    let all_clean = match message {
+        serde_json::Value::Array(items) => items.iter().all(clean),
+        one => clean(one),
+    };
+    if all_clean {
+        return RetentionDisposition::Clean;
     }
+    if !expects_reply || mcp_request_id(message).is_none() {
+        return RetentionDisposition::Immediate;
+    }
+    match message.get("method").and_then(Value::as_str) {
+        Some("resources/list") => RetentionDisposition::OnNonEmptyList { field: "resources" },
+        Some("resources/templates/list") => RetentionDisposition::OnNonEmptyList { field: "resourceTemplates" },
+        _ => RetentionDisposition::Immediate,
+    }
+}
+
+/// Whether `answer` to a resource list may hold anything of an integration's
+/// data: fail closed, all but a JSON-RPC answer ([`ANSWER_MEMBERS`] alone)
+/// that is either an error, with its integer code and no result beside it,
+/// or a result whose `field` is an empty list, with no error, no page after
+/// it and nothing said beside it but a list's metadata as MCP has it
+/// ([`plain_list_metadata`]).
+fn resource_list_answer_taints(field: &str, answer: &Value) -> bool {
+    let Some(answer) = answer.as_object() else { return true };
+    if answer.keys().any(|key| !ANSWER_MEMBERS.contains(&key.as_str())) {
+        return true;
+    }
+    let said = |member: &str| answer.get(member).filter(|value| !value.is_null());
+    let result = match (said("result"), said("error")) {
+        (Some(result), None) => result,
+        (None, Some(error)) => return !error.as_object().and_then(|error| error.get("code")).is_some_and(Value::is_i64),
+        (Some(_), Some(_)) | (None, None) => return true,
+    };
+    let Some(result) = result.as_object() else { return true };
+    let empty = result.get(field).and_then(Value::as_array).is_some_and(Vec::is_empty);
+    let nothing_else = result.iter().all(|(key, value)| key == field || plain_list_metadata(key, value));
+    !(empty && nothing_else)
+}
+
+/// Whether a list's result may say `key` as `value` beside its list and still
+/// hold nothing of an integration's data: no page after it, and what
+/// 2026-07-28 says of a whole answer, each only as MCP has it. What is in
+/// `_meta` is not looked at.
+fn plain_list_metadata(key: &str, value: &Value) -> bool {
+    match key {
+        "_meta" => true,
+        "nextCursor" => value.is_null() || value.as_str() == Some(""),
+        "resultType" => value.is_null() || value.as_str() == Some("complete"),
+        "ttlMs" => value.is_null() || value.is_number(),
+        "cacheScope" => value.is_null() || matches!(value.as_str(), Some("private" | "public")),
+        _ => false,
+    }
+}
+
+/// What a thread is tainted with where the resource list it asked for lists
+/// anything ([`McpHub::taint_if_listed`]): held with the request while it is
+/// under way.
+#[derive(Clone, Debug)]
+struct PendingListTaint {
+    thread: ThreadId,
+    integration: String,
+    profile: Option<IntegrationProfileId>,
+    /// The server's name, as its turn was given it.
+    server_name: Option<String>,
+    /// Where its answer's list is.
+    field: &'static str,
+    /// When it was asked for: the taint's start, however long its answer
+    /// took and however often it was relayed.
+    asked_at: Millis,
 }
 
 /// The tool a tainting message called, kept with the taint (a harness that
@@ -9581,10 +9850,10 @@ mod tests {
     }
 
     /// The mark of a call of a thread no turn of which was written yet.
-    const NO_TURN: TurnMark = TurnMark::Before { started_seq: 0, ended_seq: 0, starts: 0, ends: 0 };
+    const NO_TURN: CallMark = CallMark::Before { started_seq: 0, ended_seq: 0, starts: 0, ends: 0 };
 
     /// A message taken by `mark` alone, for no turn yet to start.
-    fn by_mark(mark: TurnMark) -> TurnHeld {
+    fn by_mark(mark: CallMark) -> TurnHeld {
         TurnHeld { mark, turn: None }
     }
 
@@ -9726,7 +9995,7 @@ mod tests {
         let request = serde_json::json!(5);
         hub.state().pending.insert(
             "mcp-1".into(),
-            Pending { caller: node.clone(), caller_call: "c-slow".into(), thread: id("thr_", 1), server: id("mcp_", 1), host, session_id: Some("s".into()), request: Some(request.clone()), deadline: Instant::now() - Duration::from_secs(1), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() },
+            Pending { caller: node.clone(), caller_call: "c-slow".into(), thread: id("thr_", 1), server: id("mcp_", 1), host, session_id: Some("s".into()), request: Some(request.clone()), deadline: Instant::now() - Duration::from_secs(1), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() },
         );
         hub.sweep();
         let told = frames(&mut at_host);
@@ -9766,8 +10035,8 @@ mod tests {
     }
 
     /// `thread`'s mark for a message of `node` taken in now.
-    fn mark_now(hub: &McpHub, node: &NodeId, thread: &ThreadId) -> TurnMark {
-        TurnMark::of(hub.transcripts.view(thread).as_ref(), node)
+    fn mark_now(hub: &McpHub, node: &NodeId, thread: &ThreadId) -> CallMark {
+        CallMark::of(hub.transcripts.view(thread).as_ref(), node)
     }
 
     /// itm_01MAJSM0HPJS92ARWGWSXEG78S: a call taken in before its turn's
@@ -9782,7 +10051,7 @@ mod tests {
         hub.outbox.put(&host, 2, line);
         let thread: ThreadId = id("thr_", 1);
         let call = |hub_id: &str| {
-            let pending = Pending { caller: node.clone(), caller_call: format!("c-{hub_id}"), thread: thread.clone(), server: id("mcp_", 1), host: host.clone(), session_id: Some("s".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(mark_now(&hub, &node, &thread)), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{hub_id}"), thread: thread.clone(), server: id("mcp_", 1), host: host.clone(), session_id: Some("s".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(mark_now(&hub, &node, &thread)), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() };
             hub.state().pending.insert(hub_id.into(), pending);
         };
         // What a sweep told the host and the caller of `hub_id`.
@@ -9818,7 +10087,7 @@ mod tests {
         call("mcp-3");
         written(&hub, &node, &thread, 5, vec![turn_started()]).await;
         assert_eq!(swept("mcp-3"), (0, vec![]), "its turn is open");
-        assert_eq!(hub.state().pending["mcp-3"].held.mark, TurnMark::Open(5));
+        assert_eq!(hub.state().pending["mcp-3"].held.mark, CallMark::Open(5));
         written(&hub, &node, &thread, 6, vec![turn_ended()]).await;
         assert_eq!(swept("mcp-3"), ended);
         let _ = std::fs::remove_dir_all(&dir);
@@ -9863,7 +10132,7 @@ mod tests {
         written(&hub, &node, &thread, 5, vec![turn_started()]).await;
         hub.transcripts.set_durable(&thread, crate::transcripts::Meta::Outcome { outcome: pill_proto::wire::TurnOutcome::Interrupted, error: None }).await;
         let mark = mark_now(&hub, &node, &thread);
-        assert_eq!(mark, TurnMark::Before { started_seq: 5, ended_seq: 4, starts: 3, ends: 2 }, "the premise");
+        assert_eq!(mark, CallMark::Before { started_seq: 5, ended_seq: 4, starts: 3, ends: 2 }, "the premise");
         server.then("tools/list", Step::Hang);
         let taken = TurnHeld { mark, turn: Some(GivenTurn { id: turn.clone(), mark, ended_seq: 4, cut: false, noted: 0 }) };
         hub.forward_remote(&node, proxied("c-3", &key, list_of(3)), plan.clone(), taken, None, None).unwrap();
@@ -9898,11 +10167,11 @@ mod tests {
     async fn an_early_calls_mark_is_over_with_its_own_turn_alone() {
         let (hub, node, _sent, dir) = a_hub("turn-mark").await;
         let thread: ThreadId = id("thr_", 1);
-        let now = |mark: TurnMark, caller: &NodeId| mark.now(hub.transcripts.view(&thread).as_ref(), caller);
+        let now = |mark: CallMark, caller: &NodeId| mark.now(hub.transcripts.view(&thread).as_ref(), caller);
         assert_eq!(mark_now(&hub, &node, &thread), NO_TURN);
         assert_eq!(now(NO_TURN, &node), Some(NO_TURN), "nothing written yet");
         written(&hub, &node, &thread, 1, vec![turn_started()]).await;
-        assert_eq!(now(NO_TURN, &node), Some(TurnMark::Open(1)));
+        assert_eq!(now(NO_TURN, &node), Some(CallMark::Open(1)));
         // Another place's thread now: over for a caller that is not it.
         assert_eq!(now(NO_TURN, &id("nod_", 8)), None);
 
@@ -9911,10 +10180,10 @@ mod tests {
         let outcome = crate::transcripts::Meta::Outcome { outcome: pill_proto::wire::TurnOutcome::Interrupted, error: None };
         hub.transcripts.set(&thread, crate::transcripts::Meta::Cut(1));
         hub.transcripts.set_durable(&thread, outcome).await;
-        assert_eq!(now(TurnMark::Open(1), &node), None, "its open turn ended");
+        assert_eq!(now(CallMark::Open(1), &node), None, "its open turn ended");
         assert_eq!(now(NO_TURN, &node), None, "started and ended since");
         let early = mark_now(&hub, &node, &thread);
-        assert_eq!(early, TurnMark::Before { started_seq: 1, ended_seq: 0, starts: 1, ends: 0 });
+        assert_eq!(early, CallMark::Before { started_seq: 1, ended_seq: 0, starts: 1, ends: 0 });
         written(&hub, &node, &thread, 2, vec![turn_ended()]).await;
         assert_eq!(now(early, &node), Some(early), "the turn before's own end, late");
         written(&hub, &node, &thread, 3, vec![turn_started(), turn_ended()]).await;
@@ -9930,9 +10199,9 @@ mod tests {
         let outcome = crate::transcripts::Meta::Outcome { outcome: pill_proto::wire::TurnOutcome::Interrupted, error: None };
         hub.transcripts.set_durable(&thread, outcome).await;
         let early = mark_now(&hub, &node, &thread);
-        assert_eq!(early, TurnMark::Before { started_seq: 6, ended_seq: 5, starts: 3, ends: 3 });
+        assert_eq!(early, CallMark::Before { started_seq: 6, ended_seq: 5, starts: 3, ends: 3 });
         written(&hub, &node, &thread, 7, vec![turn_ended(), turn_started()]).await;
-        assert_eq!(now(early, &node), Some(TurnMark::Open(8)));
+        assert_eq!(now(early, &node), Some(CallMark::Open(8)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9946,21 +10215,22 @@ mod tests {
         // Pieces, then how many: the last start, the last end, the start
         // before it; starts, ends.
         let view = |turn_open: bool, (started_seq, ended_seq, ended_started_seq): (u64, u64, u64), (starts, ends): (u64, u64)| ThreadView { node: Some(node.clone()), turn_open, started_seq, ended_seq, ended_started_seq, starts, ends, ..Default::default() };
-        let owed = TurnMark::Before { started_seq: 10, ended_seq: 9, starts: 5, ends: 4 };
-        let settled = TurnMark::Before { started_seq: 10, ended_seq: 11, starts: 5, ends: 5 };
+        let owed = CallMark::Before { started_seq: 10, ended_seq: 9, starts: 5, ends: 4 };
+        let settled = CallMark::Before { started_seq: 10, ended_seq: 11, starts: 5, ends: 5 };
         for (what, mark, view, now) in [
             ("nothing since", owed, view(false, (10, 9, 8), (5, 4)), Some(owed)),
             ("the end owed", owed, view(false, (10, 11, 10), (5, 5)), Some(owed)),
-            ("the end owed, then its own turn", owed, view(true, (12, 11, 10), (6, 5)), Some(TurnMark::Open(12))),
-            ("its own turn, the end owed never come", owed, view(true, (11, 9, 8), (6, 4)), Some(TurnMark::Open(11))),
+            ("the end owed, then its own turn", owed, view(true, (12, 11, 10), (6, 5)), Some(CallMark::Open(12))),
+            ("its own turn, the end owed never come", owed, view(true, (11, 9, 8), (6, 4)), Some(CallMark::Open(11))),
             ("a second end, no start of its turn", owed, view(true, (13, 12, 10), (6, 6)), None),
             ("a second end, none open", owed, view(false, (10, 12, 10), (5, 6)), None),
             ("the end of a turn begun since", owed, view(true, (11, 12, 11), (6, 5)), None),
             ("two begun since, neither's end written", owed, view(true, (12, 9, 8), (7, 4)), None),
             ("the end owed, then two begun", owed, view(true, (13, 11, 10), (7, 5)), None),
             ("three turns", owed, view(true, (16, 15, 14), (8, 7)), None),
-            ("none owed: its own turn", settled, view(true, (12, 11, 10), (6, 5)), Some(TurnMark::Open(12))),
+            ("none owed: its own turn", settled, view(true, (12, 11, 10), (6, 5)), Some(CallMark::Open(12))),
             ("none owed: any end", settled, view(true, (13, 12, 10), (6, 6)), None),
+            ("none owed: its own came and went, the next open", settled, view(true, (14, 13, 12), (7, 6)), None),
             ("none owed: two begun since", settled, view(true, (13, 11, 10), (7, 5)), None),
         ] {
             assert_eq!(mark.now(Some(&view), &node), now, "{what}");
@@ -9990,7 +10260,7 @@ mod tests {
         let (thread, server, session_id) = key(0);
         state.pending.insert(
             "mcp-1".into(),
-            Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start + Duration::from_secs(60), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: start },
+            Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start + Duration::from_secs(60), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: start },
         );
         assert_eq!(McpHub::make_room(&mut state, &host), Ok(Some(key(1))));
         assert_eq!(state.sessions.values().filter(|b| b.host == host).count(), SESSIONS_PER_HOST_MOST - 1);
@@ -9999,7 +10269,7 @@ mod tests {
         state.sessions.insert(key(1), bound(&caller, &host, start));
         for n in 1..SESSIONS_PER_HOST_MOST {
             let (thread, server, session_id) = key(n);
-            state.pending.insert(format!("mcp-b{n}"), Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start, held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: start });
+            state.pending.insert(format!("mcp-b{n}"), Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start, held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: start });
         }
         assert_eq!(McpHub::make_room(&mut state, &host), Err((MCP_BUSY, TOO_MANY_SESSIONS)));
     }
@@ -10031,7 +10301,7 @@ mod tests {
         let (caller, host): (NodeId, NodeId) = (id("nod_", 1), id("nod_", 2));
         let start = Instant::now();
         let key = |n: usize| -> SessionKey { (id("thr_", (n % 90) as u8 + 1), id("mcp_", (n / 90) as u8 + 1), Some(format!("s-{n}"))) };
-        let pending = |n: usize, thread: ThreadId| Pending { caller: caller.clone(), caller_call: format!("c-{n}"), thread, server: id("mcp_", 9), host: host.clone(), session_id: Some(format!("busy-{n}")), request: None, deadline: start + Duration::from_secs(60), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: start };
+        let pending = |n: usize, thread: ThreadId| Pending { caller: caller.clone(), caller_call: format!("c-{n}"), thread, server: id("mcp_", 9), host: host.clone(), session_id: Some(format!("busy-{n}")), request: None, deadline: start + Duration::from_secs(60), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: start };
         let full_host = || {
             let mut state = State::default();
             for n in 0..SESSIONS_PER_HOST_MOST {
@@ -10108,6 +10378,7 @@ mod tests {
                 opened_session,
                 expiry_watch: None,
                 outward_settle: None,
+                pending_taint: None,
                 started: Instant::now(),
             };
             state.pending.insert(hub_id.into(), pending);
@@ -10234,6 +10505,7 @@ mod tests {
                 opened_session: false,
                 expiry_watch: None,
                 outward_settle: None,
+                pending_taint: None,
                 started: Instant::now(),
             };
             hub.state().pending.insert(hub_id.into(), pending);
@@ -10325,29 +10597,111 @@ mod tests {
         assert!(!needs_a_turn(&serde_json::json!({ "jsonrpc": "2.0", "id": 4, "result": {} })), "an answer to the server goes on");
     }
 
-    /// N8: a resource read or listed, a template listed, a prompt got and a
-    /// completion asked taint the thread as a tool call does; the opening,
-    /// a ping, the tool and prompt lists, the log level, an unsubscribe,
-    /// notifications and answers never. Only a tool call names its tool.
+    /// N8: a resource read, a prompt got and a completion asked taint the
+    /// thread at once, as a tool call does; the opening, the discovery, a
+    /// ping, the tool and prompt lists, the log level, an unsubscribe,
+    /// notifications and answers never; a request to list resources or their
+    /// templates once its answer lists any. Only a tool call names its tool.
     #[test]
     fn retention_taints_every_method_that_brings_data_back() {
+        use RetentionDisposition::{Clean, Immediate, OnNonEmptyList};
         let msg = |method: &str| serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "name": "secret_prompt", "uri": "file:///x" } });
-        for method in ["tools/call", "resources/list", "resources/templates/list", "resources/read", "resources/subscribe", "prompts/get", "completion/complete", "sampling/createMessage", "some/unknown"] {
-            assert!(taints_retention(&msg(method)), "{method}");
+        let of = |message: &serde_json::Value| retention_disposition(message, expects_reply(message));
+        for method in ["tools/call", "resources/read", "resources/subscribe", "prompts/get", "completion/complete", "sampling/createMessage", "some/unknown", "server/discover/more"] {
+            assert_eq!(of(&msg(method)), Immediate, "{method}");
         }
-        for method in ["initialize", "ping", "tools/list", "prompts/list", "logging/setLevel", "resources/unsubscribe", "notifications/initialized", "notifications/cancelled"] {
-            assert!(!taints_retention(&msg(method)), "{method}");
+        for method in ["initialize", "server/discover", "ping", "tools/list", "prompts/list", "logging/setLevel", "resources/unsubscribe", "notifications/initialized", "notifications/cancelled"] {
+            assert_eq!(of(&msg(method)), Clean, "{method}");
         }
-        assert!(!taints_retention(&serde_json::json!({ "jsonrpc": "2.0", "id": 4, "result": {} })), "an answer to the server");
-        assert!(taints_retention(&serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": 7 })), "a method not a string fails closed");
-        assert!(taints_retention(&serde_json::json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "x" } })), "a call shaped as a notification still taints");
-        assert!(taints_retention(&serde_json::json!([msg("ping"), msg("resources/read")])), "one read in a batch taints it");
-        assert!(!taints_retention(&serde_json::json!([msg("ping"), msg("tools/list")])));
+        for (method, field) in [("resources/list", "resources"), ("resources/templates/list", "resourceTemplates")] {
+            assert_eq!(of(&msg(method)), OnNonEmptyList { field }, "{method}");
+            // No answer of it is ever looked at: at once.
+            assert_eq!(retention_disposition(&msg(method), false), Immediate, "{method}, no answer waited for");
+            for unanswered in [serde_json::json!({ "jsonrpc": "2.0", "method": method }), serde_json::json!({ "jsonrpc": "2.0", "id": null, "method": method })] {
+                assert_eq!(retention_disposition(&unanswered, true), Immediate, "{unanswered}");
+            }
+            assert_eq!(of(&serde_json::json!([msg("ping"), msg(method)])), Immediate, "{method} in a batch");
+        }
+        assert_eq!(of(&serde_json::json!({ "jsonrpc": "2.0", "id": 4, "result": {} })), Clean, "an answer to the server");
+        assert_eq!(of(&serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": 7 })), Immediate, "a method not a string fails closed");
+        assert_eq!(of(&serde_json::json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "x" } })), Immediate, "a call shaped as a notification still taints");
+        assert_eq!(of(&serde_json::json!([msg("ping"), msg("resources/read")])), Immediate, "one read in a batch taints it");
+        assert_eq!(of(&serde_json::json!([msg("ping"), msg("tools/list")])), Clean);
         assert_eq!(retention_tool(&msg("tools/call")), Some("secret_prompt"));
         for method in ["resources/read", "prompts/get", "completion/complete", "resources/list"] {
             assert_eq!(retention_tool(&msg(method)), None, "{method}");
         }
         assert_eq!(retention_tool(&serde_json::json!([msg("tools/call")])), None, "a batch names no one tool");
+    }
+
+    /// itm_01MB6CK7GAVQEF4QR5VPX2FJSE: a resource list's answer is clean only
+    /// where it is an error, or lists nothing, with no page after it and
+    /// nothing unknown beside it; anything else taints.
+    #[test]
+    fn a_resource_lists_answer_taints_unless_it_plainly_holds_nothing() {
+        use serde_json::json;
+        for (field, other) in [("resources", "resourceTemplates"), ("resourceTemplates", "resources")] {
+            let clean = [
+                json!({ "error": { "code": -32601, "message": "Method not found" } }),
+                json!({ "error": { "code": -32601, "message": "Method not found" }, "result": null }),
+                json!({ "result": { field: [] } }),
+                json!({ "result": { field: [], "nextCursor": null } }),
+                json!({ "result": { field: [], "nextCursor": "" } }),
+                json!({ "error": null, "result": { field: [] } }),
+                json!({ "result": { field: [], "_meta": {}, "resultType": "complete", "ttlMs": 0, "cacheScope": "private" } }),
+                json!({ "result": { field: [], "resultType": null, "ttlMs": 60_000, "cacheScope": "public" } }),
+                json!({ "result": { field: [], "ttlMs": null, "cacheScope": null } }),
+                json!({ "jsonrpc": "2.0", "id": 1, "result": { field: [] } }),
+                json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "Method not found" } }),
+            ];
+            for answer in clean {
+                assert!(!resource_list_answer_taints(field, &answer), "{field}: {answer}");
+            }
+            let taints = [
+                json!({ "result": { field: [{ "uri": "docs://one", "name": "One" }] } }),
+                json!({ "result": {} }),
+                json!({ "result": { field: null } }),
+                json!({ "result": { field: { "uri": "docs://one" } } }),
+                json!({ "result": { field: "docs://one" } }),
+                json!({ "result": { other: [] } }),
+                json!({ "result": { field: [], other: [] } }),
+                json!({ "result": { field: [], "nextCursor": "2" } }),
+                json!({ "result": { field: [], "nextCursor": 2 } }),
+                json!({ "result": { field: [], "note": "three files" } }),
+                json!({ "result": [] }),
+                json!({ "result": "docs://one" }),
+                json!({ "result": null }),
+                json!({}),
+                json!([]),
+                json!("docs://one"),
+                json!({ "error": null, "result": { field: [{ "uri": "docs://one" }] } }),
+                // An error and a result at once is no answer JSON-RPC has.
+                json!({ "error": { "code": 1, "message": "partly" }, "result": { field: [{ "uri": "docs://one" }] } }),
+                json!({ "error": { "code": 1, "message": "partly" }, "result": { field: [] } }),
+                // Something said beside the answer.
+                json!({ "jsonrpc": "2.0", "id": 1, "result": { field: [] }, "extra": "three files" }),
+                json!({ "jsonrpc": "2.0", "id": 1, "result": { field: [] }, "extra": null }),
+                json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "Method not found" }, "extra": "three files" }),
+                // No error as JSON-RPC has one.
+                json!({ "error": null }),
+                json!({ "error": false }),
+                json!({ "error": "three files" }),
+                json!({ "error": [{ "uri": "docs://one" }] }),
+                json!({ "error": {} }),
+                json!({ "error": { "message": "three files" } }),
+                json!({ "error": { "code": "three files" } }),
+                json!({ "error": { "code": 1.5 } }),
+                // A list's metadata as MCP does not have it.
+                json!({ "result": { field: [], "resultType": { "files": 3 } } }),
+                json!({ "result": { field: [], "resultType": "input_required" } }),
+                json!({ "result": { field: [], "ttlMs": "three files" } }),
+                json!({ "result": { field: [], "cacheScope": ["docs://one"] } }),
+                json!({ "result": { field: [], "cacheScope": "three files" } }),
+            ];
+            for answer in taints {
+                assert!(resource_list_answer_taints(field, &answer), "{field}: {answer}");
+            }
+        }
     }
 
     mod resolution {
@@ -10526,7 +10880,7 @@ mod tests {
         }
 
         fn calling(caller: &NodeId, sandbox_link: bool, link_provider: Option<SandboxProviderId>) -> Calling {
-            Calling { caller: caller.clone(), sandbox_link, link_provider, taken: super::by_mark(TurnMark::Open(1)), open: true, between: false }
+            Calling { caller: caller.clone(), sandbox_link, link_provider, taken: super::by_mark(CallMark::Open(1)), open: true, between: false }
         }
 
         fn regiven_runtime(admitted: Admitted) -> Option<EffectiveRuntime> {
@@ -10997,7 +11351,7 @@ mod tests {
         let mut listed = Vec::new();
         for page in 0..2 {
             let shape = Shape { method: Shaped::List { paged: page > 0 }, policy: stdio_policy(CapabilityTier::Standard, None, None), tool_most: usize::MAX };
-            let pending = Pending { caller: node.clone(), caller_call: format!("c-{page}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(2)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(shape), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{page}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(2)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(shape), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() };
             hub.state().pending.insert(format!("mcp-{page}"), pending);
             hub.take_reply(&host, McpProxyReply { call_id: format!("mcp-{page}"), session_id: key.2.clone(), message: Some(answer(page)), error: None });
             listed.push(reply_to(&mut sent, &format!("c-{page}")).await.message.expect("an answer"));
@@ -11139,7 +11493,7 @@ mod tests {
                 let Exchanged::Answer(answer) = hub.remote_exchange(&hosted, &plan, &message, &node).await else { panic!("{what}: not answered") };
                 answers.push((&hosted, answer));
             }
-            let pending = Pending { caller: node.clone(), caller_call: format!("c-{n}"), thread: on_host.0.clone(), server: on_host.1.clone(), host: host.clone(), session_id: on_host.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape, is_init: !lists, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{n}"), thread: on_host.0.clone(), server: on_host.1.clone(), host: host.clone(), session_id: on_host.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape, is_init: !lists, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() };
             hub.state().pending.insert(format!("mcp-{n}"), pending);
             hub.take_reply(&host, McpProxyReply { call_id: format!("mcp-{n}"), session_id: on_host.2.clone(), message: Some(answer), error: None });
             answers.push((&on_host, reply_to(&mut sent, &format!("c-{n}")).await.message.expect("an answer")));
@@ -11260,7 +11614,7 @@ mod tests {
 
     /// A harness's list under way with `host`, its answer to come.
     fn list_under_way(hub: &McpHub, key: &SessionKey, caller: &NodeId, host: &NodeId, call_id: &str, paged: bool) {
-        let pending = Pending { caller: caller.clone(), caller_call: format!("c-{call_id}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(list_shape(paged)), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() };
+        let pending = Pending { caller: caller.clone(), caller_call: format!("c-{call_id}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(list_shape(paged)), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() };
         hub.state().pending.insert(call_id.to_owned(), pending);
     }
 
@@ -11280,7 +11634,7 @@ mod tests {
     /// R1, a hosted server's session.
     #[tokio::test]
     async fn a_later_page_never_adds_to_the_hubs_own_list_of_a_hosted_server() {
-        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-own-list-paged").await;
+        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-own-list-later-page").await;
         let (own, page) = a_later_page_after_the_hubs_own();
         let ask = |cursor: Option<&str>| serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": cursor.map_or_else(|| serde_json::json!({}), |cursor| serde_json::json!({ "cursor": cursor })) });
         // Its first page, then its list let go of: a call has the hub list
@@ -11551,7 +11905,7 @@ mod tests {
         let start = Instant::now();
         let at = |n: usize| -> SessionKey { (id("thr_", (n % 90) as u8 + 1), id("mcp_", (n / 90) as u8 + 1), Some(format!("s-{n}"))) };
         let held = |n: usize, hub_owned: bool| RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: start + Duration::from_millis(n as u64), plan: plan.clone(), mcp_session: Some(format!("srv-{n}")), protocol: None, tools: None, tools_full: false, tools_hydrated: false, initialized: None, hub_owned, era: McpEra::Legacy, client: None };
-        let under_way = |key: SessionKey| RemoteCall { caller: node.clone(), caller_call: "c".into(), thread: key.0, server: key.1, session_id: key.2, request: None, expects: true, held: by_mark(NO_TURN), abort: futures_util::future::AbortHandle::new_pair().0, if_revoked: None };
+        let under_way = |key: SessionKey| RemoteCall { caller: node.clone(), caller_call: "c".into(), thread: key.0, server: key.1, session_id: key.2, request: None, expects: true, held: by_mark(NO_TURN), abort: futures_util::future::AbortHandle::new_pair().0, if_revoked: None, pending_taint: None };
         // The hub's own, idle longest of all.
         for n in 1_000..1_020 {
             hub.state().remote.insert(at(n), RemoteBound { last: start, ..held(0, true) });
@@ -11702,7 +12056,7 @@ mod tests {
         assert_eq!(server.started("tools/list").len(), HYDRATE_PAGES_MOST);
         let _ = std::fs::remove_dir_all(&dir);
 
-        let at = AwayHost::new("own-list-pages").await;
+        let at = AwayHost::new("own-list-pages-away").await;
         let mut at_host = at.raise_host(2).await;
         let key: SessionKey = (at.thread.clone(), at.server.clone(), Some("s".into()));
         at.hub.state().sessions.insert(key.clone(), bound(&at.caller, &at.host, Instant::now()));
@@ -11903,7 +12257,7 @@ mod tests {
         for n in 0..3 {
             let (abort, _registration) = futures_util::future::AbortHandle::new_pair();
             handles.push(abort.clone());
-            let call = RemoteCall { caller: caller.clone(), caller_call: format!("c-{n}"), thread: thread.clone(), server: server.clone(), session_id: Some(format!("s-{}", n % 2)), request: None, expects: n == 0, held: by_mark(NO_TURN), abort, if_revoked: None };
+            let call = RemoteCall { caller: caller.clone(), caller_call: format!("c-{n}"), thread: thread.clone(), server: server.clone(), session_id: Some(format!("s-{}", n % 2)), request: None, expects: n == 0, held: by_mark(NO_TURN), abort, if_revoked: None, pending_taint: None };
             state.remote_calls.insert(format!("mcp-remote-{n}"), call);
         }
         assert_eq!(state.under_way(&thread), 3, "requests and notifications alike");
@@ -13821,7 +14175,7 @@ mod tests {
                 store.save(&key, &signed_in_elsewhere("at-other"), now_ms()).unwrap();
             }
         });
-        let said = hub.probe_remote(&plan, within).await;
+        let said = hub.probe_remote(&plan, None, within).await;
         assert!(matches!(&said, RemoteHealth::SignedOut(why) if why.contains("another server")), "{said:?}");
         assert_eq!(bearers(&mid.script), Vec::<Option<String>>::new(), "nothing sent to the old server");
         assert!(mid.script.seen().iter().all(|request| request.header("authorization") != Some("Bearer at-other")), "the other server's token went nowhere");
@@ -13840,7 +14194,7 @@ mod tests {
         mid.script.on("POST", REMOTE, 200, &[("content-type", "application/json")], init.to_string());
         mid.script.on("POST", REMOTE, 202, &[], String::new());
         mid.script.on("POST", REMOTE, 200, &[("content-type", "application/json")], tools.to_string());
-        assert_eq!(hub.probe_remote(&plan, within).await, RemoteHealth::Ok(2));
+        assert_eq!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Ok(2));
         let sent = bearers(&mid.script);
         assert!(!sent.is_empty() && sent.iter().all(|bearer| bearer.as_deref() == Some("Bearer at-newer")), "{sent:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -14172,26 +14526,26 @@ mod tests {
         let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         let within = Duration::from_secs(5);
         // Not signed in at all.
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::SignedOut(_)));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::SignedOut(_)));
         // Run out, and the token endpoint answers 503: away.
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() - 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 503, &[("content-type", "text/plain")], "upstream unavailable".into());
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("503")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("503")));
         // Asked again at once: told the same as no news, its token endpoint
         // left alone.
         let asked = || script.seen().iter().filter(|request| request.url == TOKENS_AT).count();
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting { why, .. } if why.contains("503")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Waiting { why, .. } if why.contains("503")));
         assert_eq!(asked(), 1);
         // The member's own test asks all the same, once.
         hub.ask_sign_in_anew(&plan.token_key);
         script.on("POST", TOKENS_AT, 502, &[], String::new());
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("502")));
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting { why, .. } if why.contains("502")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("502")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Waiting { why, .. } if why.contains("502")));
         assert_eq!((asked(), hub.renewal_waits()[&plan.token_key].failures), (2, 2), "left alone for longer still");
         hub.ask_sign_in_anew(&plan.token_key);
         // Refused with `invalid_grant`: signed out, in its words.
         script.on("POST", TOKENS_AT, 400, &[("content-type", "application/json")], serde_json::json!({ "error": "invalid_grant" }).to_string());
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::SignedOut(why) if why.contains("invalid_grant")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::SignedOut(why) if why.contains("invalid_grant")));
         // A good token the server refuses: renewed once, tried again.
         store.save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
         script.on("POST", REMOTE, 401, &[], String::new());
@@ -14201,7 +14555,7 @@ mod tests {
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], init.to_string());
         script.on("POST", REMOTE, 202, &[], String::new());
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], tools.to_string());
-        assert_eq!(hub.probe_remote(&plan, within).await, RemoteHealth::Ok(2));
+        assert_eq!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Ok(2));
         assert_eq!(store.load(&plan.token_key).unwrap().0.access_token, "at-2", "renewed once");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -14237,7 +14591,7 @@ mod tests {
         };
         let answer = |result: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "result": result });
         listed(Some((200, answer(serde_json::json!({ "content": [{ "type": "text", "text": "[]" }] })))));
-        assert_eq!(hub.probe_remote(&plan, within).await, RemoteHealth::Ok(2), "proved by its check");
+        assert_eq!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Ok(2), "proved by its check");
         // Its check failing in its own words: away, never signed out.
         let failed = [
             ("isError", Some((200, answer(serde_json::json!({ "content": [{ "type": "text", "text": "upstream timeout" }], "isError": true }))))),
@@ -14246,17 +14600,54 @@ mod tests {
         ];
         for (what, call) in failed {
             listed(call);
-            let said = hub.probe_remote(&plan, within).await;
+            let said = hub.probe_remote(&plan, None, within).await;
             assert!(matches!(&said, RemoteHealth::Away(why) if why.starts_with("its check (")), "{what}: {said:?}");
         }
         // A 403 (a firewall, a plan, billing): away too.
         listed(Some((403, serde_json::json!({}))));
-        let said = hub.probe_remote(&plan, within).await;
+        let said = hub.probe_remote(&plan, None, within).await;
         assert!(matches!(&said, RemoteHealth::Away(why) if why.ends_with("answered 403")), "{said:?}");
         // Refused outright (`401`): nothing renews a key, so signed out.
         listed(Some((401, serde_json::json!({}))));
-        let said = hub.probe_remote(&plan, within).await;
+        let said = hub.probe_remote(&plan, None, within).await;
         assert!(matches!(&said, RemoteHealth::SignedOut(_)), "{said:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key its service's own check proves is held to it by the health
+    /// check too, once its server took the check call: refused there
+    /// (`401`), it is signed out; a `403` or an outage there is away.
+    #[tokio::test]
+    async fn a_health_probe_holds_a_key_to_its_services_own_check() {
+        use pill_proto::integrations_exec::{HttpProbe, HttpProbeAlsoOk, HttpProbeHeader};
+        const SITE: &str = "https://api.example.com/v1/value";
+        let (hub, _node, _sent, dir) = a_hub("remote-probe-site").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let entry = crate::integrations::catalog().get("browser-use-cloud").expect("shipped").clone();
+        let auth = crate::integrations::remote_mcp_auth(&entry, None).unwrap();
+        let plan = RemotePlan { integration: "browser-use-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("browser-use-cloud", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
+        let http = HttpProbe { url: SITE.into(), password_env: "BROWSER_USE_API_KEY".into(), header: Some(HttpProbeHeader { name: "X-Api-Key".into(), bearer: false }), also_ok: vec![HttpProbeAlsoOk { status: 400, body_contains: "bad-request".into() }], ..HttpProbe::default() };
+        let site = crate::remote_mcp_key::KeySite { http, billed_2xx: true };
+        for (status, body, expected) in [(200, r#"{"price":1}"#, "away"), (400, r#"{"error":"resource/bad-request"}"#, "ok"), (403, r#"{"error":"billing/subscription-inactive"}"#, "away"), (503, "", "away"), (401, r#"{"error":"auth/api-key-invalid"}"#, "signed out")] {
+            RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &crate::remote_mcp_key::kept_key("bu_0123456789abcdef", REMOTE).unwrap(), now_ms()).unwrap();
+            let json = [("content-type", "application/json")];
+            script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-init", "result": { "protocolVersion": "2025-06-18", "capabilities": {} } }).to_string());
+            script.on("POST", REMOTE, 202, &[], String::new());
+            script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-list-0", "result": { "tools": [{ "name": "list_browser_profiles", "inputSchema": { "type": "object" } }] } }).to_string());
+            script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "result": { "content": [] } }).to_string());
+            script.on("GET", SITE, status, &json, body.to_owned());
+            let said = hub.probe_remote(&plan, Some(&site), Duration::from_secs(5)).await;
+            let found = match &said {
+                RemoteHealth::Ok(1) => "ok",
+                RemoteHealth::Away(_) => "away",
+                RemoteHealth::SignedOut(_) => "signed out",
+                _ => "another",
+            };
+            assert_eq!(found, expected, "{status}: {said:?}");
+            assert!(!format!("{said:?}").contains("bu_0123456789abcdef"));
+        }
+        assert_eq!(script.seen().iter().filter(|request| request.url == SITE).count(), 5, "once for each check");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -14279,7 +14670,7 @@ mod tests {
             script.on("POST", REMOTE, 200, &[("content-type", "application/json")], init.to_string());
             script.on("POST", REMOTE, 202, &[], String::new());
             script.on("POST", REMOTE, 200, &[("content-type", "application/json")], tools);
-            assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "signs in: {signs_in}");
+            assert_eq!(hub.probe_remote(&plan, None, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "signs in: {signs_in}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -14313,7 +14704,7 @@ mod tests {
         let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-rotated", "token_type": "Bearer", "expires_in": 3600 }).to_string());
-        let said = hub.probe_remote(&plan, Duration::from_millis(150)).await;
+        let said = hub.probe_remote(&plan, None, Duration::from_millis(150)).await;
         assert!(matches!(&said, RemoteHealth::Unanswered { why, .. } if why.contains("its renewal goes on")), "{said:?}");
         // The renewal went on to its end and kept what the server rotated.
         let mut kept = None;
@@ -14474,7 +14865,7 @@ mod tests {
         let turn = hub.refreshing.lock().unwrap().entry(plan.token_key.clone()).or_default().clone();
         let held = turn.lock().await;
         let started = hub.record.now();
-        let said = hub.probe_remote(&plan, Duration::from_millis(50)).await;
+        let said = hub.probe_remote(&plan, None, Duration::from_millis(50)).await;
         let RemoteHealth::Unanswered { at_ms, until, .. } = said else { panic!("{said:?}") };
         assert_eq!(at_ms, started);
         clock.advance(30_000);
@@ -14482,17 +14873,17 @@ mod tests {
         assert!(over > Duration::from_secs(60) && over <= Duration::from_millis(MCP_PROXY_CALL_TIMEOUT_MS), "{over:?}");
         assert!(mid.script.seen().is_empty(), "not sent yet");
         // One that joins it, and is there as it fails: the very same stamp.
-        let (said, ()) = tokio::join!(hub.probe_remote(&plan, Duration::from_secs(20)), async { drop(held) });
+        let (said, ()) = tokio::join!(hub.probe_remote(&plan, None, Duration::from_secs(20)), async { drop(held) });
         let wait = hub.renewal_waits().get(&plan.token_key).map(|wait| (wait.at_ms, wait.until)).unwrap();
         assert!(matches!(&said, RemoteHealth::Unanswered { why, until, at_ms } if why.contains("503") && (*at_ms, *until) == wait), "{said:?}");
         assert_eq!(wait.0, started, "as it was started, not as it was sent");
-        assert!(matches!(hub.probe_remote(&plan, Duration::from_secs(20)).await, RemoteHealth::Waiting { at_ms, .. } if at_ms == started));
+        assert!(matches!(hub.probe_remote(&plan, None, Duration::from_secs(20)).await, RemoteHealth::Waiting { at_ms, .. } if at_ms == started));
         assert_eq!(mid.script.seen().len(), 1);
 
         // Nothing sent, as a move copies the hub: no request to tell of.
         hub.renewal_waits().clear();
         hub.keys.closed_for_copy().await;
-        let said = hub.probe_remote(&plan, Duration::from_secs(20)).await;
+        let said = hub.probe_remote(&plan, None, Duration::from_secs(20)).await;
         assert!(matches!(&said, RemoteHealth::Away(why) if why.contains(crate::record::UNSETTLED)), "{said:?}");
         hub.keys.opened_after_copy();
         assert_eq!(mid.script.seen().len(), 1);
@@ -14733,7 +15124,7 @@ mod tests {
         script.on("POST", REMOTE, 200, &json_type, answer("pill-hub-probe-init".into(), &opened));
         script.on("POST", REMOTE, 202, &[], String::new());
         script.on("POST", REMOTE, 200, &json_type, answer("pill-hub-probe-list-0".into(), &in_two));
-        assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2));
+        assert_eq!(hub.probe_remote(&plan, None, Duration::from_secs(5)).await, RemoteHealth::Ok(2));
 
         hub.take_close(&node, McpProxyClose { thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone() });
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -15284,6 +15675,7 @@ mod tests {
         node: NodeId,
         dir: std::path::PathBuf,
         calls: AtomicU64,
+        clock: Arc<crate::ManualClock>,
     }
 
     impl RenderHub {
@@ -15294,7 +15686,7 @@ mod tests {
             let mut config = crate::Config::at(&dir);
             config.features_override = features.map(str::to_owned);
             let owner = pill_proto::Actor::Member { member: crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap() };
-            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
             let servers = hub.way.mcp().expect("the hub's servers").clone();
             let script = Arc::new(Script::default());
             servers.set_remote_transport(script.clone());
@@ -15305,7 +15697,7 @@ mod tests {
                 let pill_proto::Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
                 threads.push(row.id.parse::<ThreadId>().unwrap());
             }
-            Self { hub, servers, script, owner, threads: threads.try_into().unwrap(), node: id("nod_", 1), dir, calls: AtomicU64::new(1) }
+            Self { hub, servers, script, owner, threads: threads.try_into().unwrap(), node: id("nod_", 1), dir, calls: AtomicU64::new(1), clock }
         }
 
         /// `tool` of `integration` called by `thread` in a session that
@@ -15316,18 +15708,25 @@ mod tests {
 
         /// [`Self::call`] of `tool` by the name `called`.
         async fn call_as(&self, thread: &ThreadId, integration: &str, tool: &str, called: &str, args: serde_json::Value) -> (serde_json::Value, usize) {
+            self.call_listed(thread, integration, serde_json::json!({ "name": tool }), called, args).await
+        }
+
+        /// [`Self::call_as`] of the tool its server lists as `listed`.
+        async fn call_listed(&self, thread: &ThreadId, integration: &str, listed: serde_json::Value, called: &str, args: serde_json::Value) -> (serde_json::Value, usize) {
             use serde_json::json;
             let plan = RemotePlan { integration: integration.into(), ..remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key(integration, None)) };
             RemoteMcpTokenStore::new(self.servers.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
             let key: SessionKey = (thread.clone(), integration_server_id(integration, "con_1"), Some("s-1".into()));
             open_remote(&self.servers, &key, &self.node, &plan);
-            self.servers.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![json!({ "name": tool }), json!({ "name": "another" })]));
+            self.servers.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![listed, json!({ "name": "another" })]));
             let n = self.calls.fetch_add(1, Ordering::Relaxed);
             self.script.answers.lock().unwrap().clear();
             self.script.on("POST", REMOTE, 200, &[("content-type", "application/json")], json!({ "jsonrpc": "2.0", "id": n, "result": { "content": [{ "type": "text", "text": "from the server" }] } }).to_string());
             let before = self.script.seen().len();
             let call = json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": called, "arguments": args } });
-            let Exchanged::Answer(answer) = self.servers.remote_exchange(&key, &plan, &call, &self.node).await else { panic!("{integration} {called}: not answered") };
+            // Boxed, as in `render`: a test makes dozens of these, and unboxed
+            // each takes its own room on the test's stack.
+            let Exchanged::Answer(answer) = Box::pin(self.servers.remote_exchange(&key, &plan, &call, &self.node)).await else { panic!("{integration} {called}: not answered") };
             assert_eq!(answer["id"], n, "{answer}");
             (answer, self.script.seen().len() - before)
         }
@@ -15351,7 +15750,7 @@ mod tests {
 
         /// A render `thread` starts: its id and state.
         async fn render(&self, thread: &ThreadId, args: serde_json::Value) -> (String, String) {
-            let made = media_render::call(&self.hub.way, thread, media_render::START_TOOL, &args).await.unwrap();
+            let made = Box::pin(media_render::call(&self.hub.way, thread, media_render::START_TOOL, &args)).await.unwrap();
             (made["render"]["id"].as_str().unwrap().to_owned(), made["render"]["state"].as_str().unwrap().to_owned())
         }
 
@@ -15405,6 +15804,151 @@ mod tests {
         assert_eq!((answer["result"]["content"][0]["text"].as_str(), sent), (Some("from the server"), 1), "by its alias: {answer}");
         w.told(mine, &render, "failed").await;
         w.refused(mine, "elevenlabs", flow, live, "ended").await;
+    }
+
+    /// NI-W7: a command in ElevenLabs's sandbox is held as its renders are,
+    /// though it has no dry run: unpriced it waits for the owner's Approve,
+    /// and no other kind of render opens it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_sandbox_run_waits_for_its_own_render() {
+        use serde_json::json;
+        let w = RenderHub::start("sandbox", None).await;
+        let [mine, other] = &w.threads;
+        let (tool, args) = ("creative_execute_sandbox", json!({ "command": "a-private-line", "estimate_only": true }));
+        let said = w.refused(mine, "elevenlabs", tool, args.clone(), "no render").await;
+        assert!(said.contains("`operation: \"creative_execute_sandbox\"`") && said.contains("credits per second"), "{said}");
+        assert!(!said.contains("estimate_only") && !said.contains("character_count") && !said.contains("a-private-line"), "{said}");
+        let (_, state) = w.render(mine, json!({ "provider": "elevenlabs", "operation": "sound_effects", "duration_s": 1, "label": "Whoosh" })).await;
+        assert_eq!(state, "queued", "the premise");
+        w.passes(mine, "elevenlabs", "creative_generate_in_flow", json!({ "node_type": "sfx" }), "what it is for").await;
+        w.refused(mine, "elevenlabs", tool, args.clone(), "another kind of render").await;
+
+        let (render, state) = w.render(mine, json!({ "provider": "elevenlabs", "operation": tool, "duration_s": 60, "label": "Mix the stems" })).await;
+        assert_eq!(state, "awaiting_approval", "no rate is known for it");
+        w.refused(mine, "elevenlabs", tool, args.clone(), "waiting for its Approve").await;
+        media_render::command(&w.hub.way, &w.owner, pill_proto::media_render::MEDIA_RENDER_APPROVE_COMMAND, &json!({ "render": render })).await.unwrap().unwrap();
+        w.passes(mine, "elevenlabs", tool, args.clone(), "approved").await;
+        let (_, state) = w.render(other, json!({ "provider": "elevenlabs", "operation": tool, "live_quote": { "credits": 20 }, "label": "Mix the stems" })).await;
+        assert_eq!(state, "queued", "quoted under the threshold");
+        w.passes(other, "elevenlabs", tool, args, "quoted").await;
+    }
+
+    /// NI-W7: a render its thread stops reporting on opens nothing after half
+    /// an hour, until it is reported on again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_render_never_reported_on_stops_opening_its_tools() {
+        use serde_json::json;
+        let w = RenderHub::start("stale", None).await;
+        let [mine, _] = &w.threads;
+        let video = json!({ "promptText": "x" });
+        let (render, state) = w.render(mine, json!({ "provider": "runway", "operation": "image_to_video", "duration_s": 5, "label": "Pier" })).await;
+        assert_eq!(state, "queued", "the premise");
+        w.clock.advance(media_render::AGENT_RENDER_GATE_TTL_MS);
+        w.passes(mine, "runway", "generate_video", video.clone(), "half an hour, to the millisecond").await;
+        w.told(mine, &render, "running").await;
+        w.clock.advance(media_render::AGENT_RENDER_GATE_TTL_MS);
+        w.passes(mine, "runway", "generate_video", video.clone(), "reported on meanwhile").await;
+        w.clock.advance(1);
+        let said = w.refused(mine, "runway", "generate_video", video.clone(), "not reported on since").await;
+        assert!(said.contains("not reported on for 30 minutes"), "{said}");
+        media_render::call(&w.hub.way, mine, media_render::UPDATE_TOOL, &json!({ "render": render, "progress": { "stage": "rendering", "percent": 80 } })).await.unwrap();
+        w.passes(mine, "runway", "generate_video", video, "reported on again").await;
+    }
+
+    /// NI-W7: a cheap render of one kind opens no dearer tool of another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_render_opens_only_tools_of_its_kind() {
+        use serde_json::json;
+        let w = RenderHub::start("kinds", None).await;
+        let [mine, other] = &w.threads;
+        for (operation, more) in [("sound_effects", json!({ "duration_s": 1 })), ("text_to_image", json!({ "model": "gen4_image_turbo" }))] {
+            let mut start = json!({ "provider": if operation == "sound_effects" { "elevenlabs" } else { "runway" }, "operation": operation, "label": "Cheap" });
+            start.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            assert_eq!(w.render(mine, start).await.1, "queued", "the premise: {operation}");
+        }
+        for tool in ["creative_generate_video", "creative_generate_image", "creative_generate_speech", "creative_transcribe_audio", "creative_execute_sandbox"] {
+            w.refused(mine, "elevenlabs", tool, json!({ "prompt": "x" }), "a sound's").await;
+        }
+        let flow = "creative_generate_in_flow";
+        w.passes(mine, "elevenlabs", flow, json!({ "node_type": "sfx" }), "a sound's").await;
+        for args in [json!({ "node_type": "video-generation" }), json!({ "node_type": "sandbox" }), json!({ "node_type": "dubbing-audio" }), json!({ "node_type": "llm" }), json!({ "node_type": "hologram" }), json!({ "prompt": "x" })] {
+            w.refused(mine, "elevenlabs", flow, args, "a sound's").await;
+        }
+        for tool in ["creative_run_flow_nodes", "creative_run_app"] {
+            w.refused(mine, "elevenlabs", tool, json!({ "node_type": "sfx" }), "of no kind it says").await;
+        }
+        assert_eq!(w.render(mine, json!({ "provider": "elevenlabs", "operation": "creative_run_app", "character_count": 1, "label": "App" })).await.1, "awaiting_approval", "a character is no price for it");
+        w.refused(mine, "elevenlabs", "creative_run_app", json!({}), "waiting for its Approve").await;
+        assert_eq!(w.render(mine, json!({ "provider": "elevenlabs", "operation": "creative_run_app", "live_quote": { "credits": 12 }, "label": "App" })).await.1, "queued", "quoted");
+        w.passes(mine, "elevenlabs", "creative_run_app", json!({}), "its own").await;
+        w.refused(mine, "elevenlabs", "creative_run_flow_nodes", json!({}), "an app's").await;
+        w.refused(mine, "elevenlabs", "creative_execute_sandbox", json!({}), "an app's").await;
+        w.refused(mine, "elevenlabs", flow, json!({ "node_type": "video-generation" }), "an app's").await;
+        for tool in ["generate_video", "run_workflow", "create_ad", "analyze_image", "upscale_image", "generate_3d_model"] {
+            w.refused(mine, "runway", tool, json!({ "promptText": "x" }), "an image's").await;
+        }
+        w.passes(mine, "runway", "generate_image", json!({ "promptText": "x" }), "an image's").await;
+
+        assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "image_to_video", "duration_s": 5, "label": "Pier" })).await.1, "queued");
+        w.passes(other, "runway", "generate_video", json!({ "promptText": "x" }), "a video's").await;
+        for tool in ["generate_image", "run_workflow", "edit_video", "localize_ad", "swap_character", "generate_multishot_video", "upscale_video"] {
+            w.refused(other, "runway", tool, json!({ "promptText": "x" }), "a video's").await;
+        }
+        assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "upscale_video", "model": "upscale_v1", "duration_s": 5, "label": "Sharper" })).await.1, "queued");
+        w.passes(other, "runway", "upscale_video", json!({}), "an upscale's").await;
+        w.refused(other, "runway", "upscale_image", json!({}), "a video upscale's").await;
+        assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "run_workflow", "label": "Graph" })).await.1, "awaiting_approval", "unquoted");
+        assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "run_workflow", "live_quote": { "credits": 12 }, "label": "Graph" })).await.1, "queued");
+        w.passes(other, "runway", "run_workflow", json!({}), "its own").await;
+    }
+
+    /// NI-W7: a lipsync is a Flow's video by its node and itself by its model;
+    /// a render named for a node with no listed price opens that node alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_flow_node_is_opened_by_its_model_or_its_own_name() {
+        use serde_json::json;
+        let w = RenderHub::start("flow-nodes", None).await;
+        let [_, other] = &w.threads;
+        let flow = "creative_generate_in_flow";
+        assert_eq!(w.render(other, json!({ "provider": "elevenlabs", "operation": "lipsync", "duration_s": 0.05, "label": "Lips" })).await.1, "queued");
+        w.passes(other, "elevenlabs", flow, json!({ "node_type": "video-generation", "model_id": "eleven_lipsync_v1" }), "a lipsync's").await;
+        for model in ["bytedance-seedance-v2.5", "topaz-video-upscale-v2"] {
+            w.refused(other, "elevenlabs", flow, json!({ "node_type": "video-generation", "model_id": model }), "a lipsync's").await;
+        }
+
+        assert_eq!(w.render(other, json!({ "provider": "elevenlabs", "operation": "composition", "character_count": 1, "label": "Mix" })).await.1, "awaiting_approval", "a character is no price for it");
+        w.refused(other, "elevenlabs", flow, json!({ "node_type": "composition" }), "waiting for its Approve").await;
+        assert_eq!(w.render(other, json!({ "provider": "elevenlabs", "operation": "composition", "live_quote": { "credits": 12 }, "label": "Mix" })).await.1, "queued", "quoted");
+        w.passes(other, "elevenlabs", flow, json!({ "node_type": "composition" }), "its own").await;
+        w.refused(other, "elevenlabs", flow, json!({ "node_type": "music" }), "a composition's").await;
+    }
+
+    /// NI-W7: a tool a provider added since, which no list here names, is held
+    /// by how its server lists it: one of ElevenLabs's with a dry run, one of
+    /// Runway's that writes and is named as its metered ones are.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_tool_added_since_is_held_by_how_it_is_listed() {
+        use serde_json::json;
+        let w = RenderHub::start("drift", None).await;
+        let [mine, _] = &w.threads;
+        let dry = json!({ "name": "creative_generate_hologram", "inputSchema": { "type": "object", "properties": { "prompt": {}, "estimate_only": { "type": "boolean" } } } });
+        let writes = |reads: bool| json!({ "name": "generate_hologram", "annotations": { "readOnlyHint": reads } });
+        let refused = |(answer, sent): (serde_json::Value, usize)| answer["result"]["isError"] == true && sent == 0 && answer.to_string().contains("is a metered render");
+        let passed = |(answer, sent): (serde_json::Value, usize)| answer["result"]["content"][0]["text"] == "from the server" && sent == 1;
+        let (eleven, runway) = ("creative_generate_hologram", "generate_hologram");
+        assert!(refused(w.call_listed(mine, "elevenlabs", dry.clone(), eleven, json!({ "prompt": "x" })).await));
+        assert!(passed(w.call_listed(mine, "elevenlabs", dry.clone(), eleven, json!({ "estimate_only": true })).await), "its dry run");
+        assert!(passed(w.call_listed(mine, "elevenlabs", json!({ "name": eleven }), eleven, json!({ "prompt": "x" })).await), "no dry run listed");
+        assert!(refused(w.call_listed(mine, "runway", writes(false), runway, json!({})).await));
+        assert!(passed(w.call_listed(mine, "runway", writes(true), runway, json!({})).await), "it only reads");
+        assert!(passed(w.call_listed(mine, "runway", json!({ "name": "import-claude-motion-from-url", "annotations": { "readOnlyHint": false } }), "import-claude-motion-from-url", json!({})).await), "a write that spends nothing");
+
+        w.render(mine, json!({ "provider": "elevenlabs", "operation": "sound_effects", "duration_s": 1, "label": "Whoosh" })).await;
+        assert!(passed(w.call_listed(mine, "elevenlabs", dry, eleven, json!({ "prompt": "x" })).await), "any of its renders");
+        w.render(mine, json!({ "provider": "runway", "operation": "image_to_video", "duration_s": 5, "label": "Pier" })).await;
+        assert!(refused(w.call_listed(mine, "runway", writes(false), runway, json!({})).await), "another kind's");
+        assert_eq!(w.render(mine, json!({ "provider": "runway", "operation": runway, "live_quote": { "credits": 12 }, "label": "Hologram" })).await.1, "queued");
+        assert!(passed(w.call_listed(mine, "runway", writes(false), runway, json!({})).await), "its own");
     }
 
     /// NI-W7: Runway's are held the same, `estimate_cost` open; a render of
@@ -15739,7 +16283,7 @@ mod tests {
         let listed = RemotePlan { read_only_tools: Some(Arc::from(strings(&["peek"]))), tier_tools: Some(Arc::from(strings(&["peek"]))), ..read_only.clone() };
         assert_eq!(names(&listed), vec!["peek"], "the Read-only list is the list of reads");
         let mut keyed = standard.clone();
-        keyed.auth.api_key = Some(Box::new(pill_plugin::integration::RemoteMcpApiKey { secret: "key".into(), env: "KEY".into(), header: "authorization", read_only_tools: None, test_tool: None }));
+        keyed.auth.api_key = Some(Box::new(pill_plugin::integration::RemoteMcpApiKey { secret: "key".into(), env: "KEY".into(), header: "authorization", read_only_tools: None, test_tool: None, test_reaches_only: false }));
         assert_eq!(names(&keyed), vec!["search", "peek"], "an API key's plan too");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -16144,7 +16688,7 @@ mod tests {
         let Exchanged::Answer(answer) = hub.remote_exchange(&key, &plan, &list_of(1), &node).await else { panic!("the slow list was cut") };
         let took = at.elapsed();
         assert_eq!(answer["result"]["tools"][0]["name"], "query");
-        assert!(took >= slow && took < budget, "the first attempt's own answer: {took:?}");
+        assert!(took >= slow && took < window, "the first attempt's own answer, as it came: {took:?}");
         assert_eq!(server.started("tools/list").len(), 2, "a second was sent beside it at the attempt's time");
 
         // Hung first, fast second: answered at about the attempt's time,
@@ -17938,8 +18482,12 @@ mod tests {
         let dir = crate::nodes::door_tests::scratch("mcp-proxy-given-name");
         let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
-        let hub = McpHub::new(record.clone(), keys.clone(), Outbox::default(), transcripts.clone());
-        hub.set_remote_transport(Arc::new(Flaky::default()));
+        let outbox = Outbox::default();
+        let (line, mut sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let hub = McpHub::new(record.clone(), keys.clone(), outbox, transcripts.clone());
+        let server = Arc::new(Flaky::default());
+        hub.set_remote_transport(server.clone());
         let me = Actor::Member { member: owner };
         let apply = |id: &str, command: serde_json::Value| {
             let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
@@ -17980,17 +18528,17 @@ mod tests {
             let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
             hub.give(&node, &thread, None, Some(&runtime), &resolved);
         };
-        // A listing of its resources: it taints as a call does, and needs no
-        // turn open. Whatever the server answers, the taint is kept first.
-        let call = |call_id: &str| {
-            let req = McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: gmail.clone(), session_id: Some("s-1".into()), message: serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" }), expects_reply: true };
+        // A message that needs no turn open, until it is under way.
+        let send = |call_id: &str, message: serde_json::Value| {
+            let req = McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: gmail.clone(), session_id: Some("s-1".into()), expects_reply: expects_reply(&message), message };
             let permit = hub.checking.clone().try_acquire_owned().unwrap();
             let (hub, node) = (hub.clone(), node.clone());
             async move {
                 let mut place = hub.place(&node, &req);
-                let _ = hub.forward(&node, req, permit, None, &mut place).await;
+                hub.forward(&node, req, permit, None, &mut place).await.expect("passed on");
             }
         };
+        let list = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" });
         let seen = || async {
             transcripts.flush().await;
             let db = rusqlite::Connection::open_with_flags(dir.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -18006,7 +18554,22 @@ mod tests {
         sign_in(&profiles[1]);
         hub.refresh_soon();
         assert_eq!(name_now().await, "google-workspace_work_gmail", "the record names it anew");
-        call("c-1").await;
+        server.serves(&["initialize"]);
+        send("i-1", serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+        assert!(reply_to(&mut sent, "i-1").await.error.is_none(), "opened");
+        // Nothing listed: no taint, so no name kept.
+        server.then("resources/list", Step::Echo(serde_json::json!({ "resources": [] })));
+        send("e-1", list.clone()).await;
+        assert_eq!(reply_to(&mut sent, "e-1").await.message.unwrap()["result"]["resources"], serde_json::json!([]));
+        server.then("resources/list", Step::Answer(Duration::ZERO, 200, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "Method not found" } }).to_string()));
+        send("e-2", list.clone()).await;
+        assert_eq!(reply_to(&mut sent, "e-2").await.message.unwrap()["error"]["code"], -32601);
+        assert_eq!(seen().await, Vec::<String>::new());
+        assert!(!transcripts.tainted(&thread));
+        // Listed: under the name its turn was given.
+        server.then("resources/list", Step::Echo(serde_json::json!({ "resources": [{ "uri": "docs://one", "name": "One" }] })));
+        send("c-1", list.clone()).await;
+        assert_eq!(reply_to(&mut sent, "c-1").await.message.unwrap()["result"]["resources"][0]["name"], "One");
         assert_eq!(seen().await, ["mcp:google-workspace_gmail"], "what its harness still calls it");
 
         // The next turn is given the new name; its profile's slug changes.
@@ -18014,9 +18577,422 @@ mod tests {
         apply("u-1", serde_json::json!({ "name": "integration.profile_update", "args": { "profile": profiles[0], "slug": "acme" } })).await;
         hub.refresh_soon();
         assert_eq!(name_now().await, "google-workspace_acme_gmail");
-        call("c-2").await;
+        // One no answer is waited for taints as it leaves, under it too.
+        send("c-2", serde_json::json!({ "jsonrpc": "2.0", "method": "resources/list" })).await;
         assert_eq!(seen().await, ["mcp:google-workspace_gmail", "mcp:google-workspace_work_gmail"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ------------------------------- a resource list's taint (retention)
+
+    /// A thread given Google Workspace's Gmail, which bounds what Pill keeps
+    /// of its data, its session `s-1` with it open: a hosted server's side of
+    /// the tests of a resource list's taint ([`AwayHost::bound`]: a server
+    /// run on a machine).
+    struct BoundHosted {
+        hub: Arc<McpHub>,
+        server: Arc<Flaky>,
+        thread: ThreadId,
+        gmail: McpServerId,
+        node: NodeId,
+        sent: tokio::sync::mpsc::Receiver<crate::outbox::Out>,
+        token_key: String,
+        dir: std::path::PathBuf,
+    }
+
+    impl BoundHosted {
+        async fn new(name: &str) -> BoundHosted {
+            const GWS: &str = "google-workspace";
+            let (hub, record, me, project, thread, node, sent, dir) = a_hub_with_a_thread(name).await;
+            hub.call_budget_ms.store(5_000, Ordering::Relaxed);
+            hub.set_remote_list_attempt_timeout(Duration::from_millis(300));
+            let server = Arc::new(Flaky::default());
+            hub.set_remote_transport(server.clone());
+            let mut profile = String::new();
+            for (id, command) in [
+                ("c-1", serde_json::json!({ "name": "integration.connect", "args": { "integration_id": GWS } })),
+                ("a-1", serde_json::json!({ "name": "integration.set_access", "args": { "place": { "kind": "project", "project": project }, "integration_id": GWS, "all_profiles": true, "max_capability_tier": "standard" } })),
+                ("pa-1", serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": GWS, "name": "work", "slug": "work", "account_label": "me@work" } })),
+            ] {
+                let command: pill_proto::Command = serde_json::from_value(command).unwrap();
+                if let pill_proto::Output::Created { row } = record.apply(pill_proto::Envelope::new(id.to_owned(), me.clone(), command)).await.unwrap().output {
+                    profile = row.id;
+                }
+            }
+            let entry = crate::integrations::catalog().get(GWS).expect("Google Workspace is built in");
+            let urls: Vec<String> = entry.remote_mcp_endpoints(None, &Default::default()).unwrap().into_iter().map(|endpoint| endpoint.url).collect();
+            let token_key = crate::remote_mcp::token_key(GWS, Some(&profile));
+            let kept = RemoteMcpTokens { resource: urls[0].clone(), bundle_resources: urls, ..signed_in("at-1") };
+            RemoteMcpTokenStore::new(hub.keys.clone()).save(&token_key, &kept, now_ms()).unwrap();
+            let runtime = EffectiveRuntime::Node { node: node.clone() };
+            let resolved = hub.resolve_turn(&thread_row(&record, &thread).await, Some(&runtime), &node, false).await.unwrap();
+            hub.give(&node, &thread, None, Some(&runtime), &resolved);
+            let mut at = BoundHosted { hub, server, thread, gmail: integration_server_id(GWS, &bundle_member_key(&profile, "gmail")), node, sent, token_key, dir };
+            at.server.serves(&["initialize"]);
+            let opened = at.ask("i-1", "s-1", serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+            assert!(opened.error.is_none(), "opened: {opened:?}");
+            at
+        }
+
+        fn take(&self, call_id: &str, session: &str, message: serde_json::Value) {
+            self.hub.take_req(&self.node, McpProxyReq { call_id: call_id.into(), thread: self.thread.clone(), server: self.gmail.clone(), session_id: Some(session.into()), expects_reply: true, message });
+        }
+
+        async fn ask(&mut self, call_id: &str, session: &str, message: serde_json::Value) -> McpProxyReply {
+            self.take(call_id, session, message);
+            reply_to(&mut self.sent, call_id).await
+        }
+
+        fn tainted(&self) -> bool {
+            self.hub.transcripts.tainted(&self.thread)
+        }
+    }
+
+    fn asks(method: &str) -> serde_json::Value {
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method })
+    }
+
+    /// What a server that holds no resources says to a listing of them, under
+    /// the id of [`asks`].
+    fn holds_none() -> serde_json::Value {
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "Method not found" } })
+    }
+
+    /// The names a thread was seen calling its integrations by.
+    async fn names_seen(hub: &McpHub, dir: &std::path::Path, thread: &ThreadId) -> Vec<String> {
+        hub.transcripts.flush().await;
+        let db = rusqlite::Connection::open_with_flags(dir.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut read = db.prepare("SELECT tool_name FROM thread_retention_tool WHERE thread = ?1 ORDER BY tool_name").unwrap();
+        let rows = read.query_map([thread.as_str()], |row| row.get::<_, String>(0)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    }
+
+    /// When a thread's one taint starts, and when it was last made, as kept
+    /// on disk.
+    async fn taint_window(hub: &McpHub, dir: &std::path::Path, thread: &ThreadId) -> (Millis, Millis) {
+        hub.transcripts.flush().await;
+        let db = rusqlite::Connection::open_with_flags(dir.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        db.query_row("SELECT first_at, last_at FROM thread_retention WHERE thread = ?1", [thread.as_str()], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+    }
+
+    /// One pass over the transcripts of the purge of `integration`, let go of
+    /// at `disconnected`: the threads it reaches.
+    async fn a_disconnects_pass(hub: &McpHub, integration: &str, disconnected: Millis) -> Vec<ThreadId> {
+        use crate::transcripts::{RetentionOrder, RetentionScope, RetentionSpan};
+        let order = RetentionOrder {
+            matcher: Arc::new(|_: &str, _: Option<&serde_json::Value>| false),
+            scope: RetentionScope { integration_id: integration.to_owned(), profile_id: None, include_bare: true },
+            span: RetentionSpan { after: None, before: Some(disconnected) },
+            at: now_ms(),
+            job: None,
+        };
+        hub.transcripts.redact_retention(order).await.unwrap().purge.into_iter().map(|reached| reached.thread).collect()
+    }
+
+    /// Now, no other thing done in the millisecond.
+    async fn a_moment_alone() -> Millis {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let now = now_ms();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        now
+    }
+
+    const LISTS: [(&str, &str); 2] = [("resources/list", "resources"), ("resources/templates/list", "resourceTemplates")];
+
+    /// Whether `call_id` is answered on `sent` within `wait`, never yielding:
+    /// what this test's own task holds stays held.
+    fn answered_within(sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, call_id: &str, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        loop {
+            if replies(sent).iter().any(|reply| reply.call_id == call_id) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// itm_01MB6CK7GAVQEF4QR5VPX2FJSE: what a harness asks a hosted server by
+    /// itself as its session starts leaves its thread untainted where the
+    /// server lists no resources; so does a list refused before it leaves
+    /// the hub, or never answered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_servers_startup_lists_that_hold_nothing_never_taint() {
+        let mut at = BoundHosted::new("mcp-proxy-retention-hosted-clean").await;
+        // Discovery goes on only while a turn runs, in a session of its own.
+        written(&at.hub, &at.node, &at.thread, 1, vec![turn_started()]).await;
+        at.server.then(crate::remote_mcp::DISCOVER, Step::Echo(serde_json::json!({ "supportedVersions": ["2026-07-28"], "capabilities": { "resources": {} }, "resultType": "complete" })));
+        at.server.serves(&["tools/list", "prompts/list"]);
+        for (method, session) in [(crate::remote_mcp::DISCOVER, "s-new"), ("tools/list", "s-1"), ("prompts/list", "s-1")] {
+            let told = at.ask(&format!("p-{method}"), session, asks(method)).await;
+            assert!(told.message.as_ref().is_some_and(|message| message.get("result").is_some()), "{method}: {told:?}");
+            assert_eq!(at.server.started(method).len(), 1, "{method}: its server was asked");
+            assert!(!at.tainted(), "{method}");
+        }
+        for (method, field) in LISTS {
+            at.server.then(method, Step::Answer(Duration::ZERO, 200, holds_none().to_string()));
+            let told = at.ask(&format!("e-{field}"), "s-1", asks(method)).await;
+            assert_eq!(told.message.as_ref().unwrap()["error"]["code"], -32601, "{told:?}");
+            assert!(!at.tainted(), "{method}: refused by its server");
+            for (n, result) in [serde_json::json!({ field: [] }), serde_json::json!({ field: [], "nextCursor": null, "_meta": {}, "resultType": "complete", "ttlMs": 0, "cacheScope": "private" })].into_iter().enumerate() {
+                at.server.then(method, Step::Echo(result));
+                let told = at.ask(&format!("l-{field}-{n}"), "s-1", asks(method)).await;
+                assert_eq!(told.message.as_ref().unwrap()["result"][field], serde_json::json!([]), "{told:?}");
+                assert!(!at.tainted(), "{method}: nothing listed");
+            }
+        }
+
+        // A batch is refused before it leaves the hub, as is one of a session
+        // the hub does not hold.
+        let told = at.ask("b-1", "s-1", serde_json::json!([asks("resources/list")])).await;
+        assert_eq!(told.error.as_deref(), Some(NO_BATCH), "{told:?}");
+        let told = at.ask("g-1", "never-opened", asks("resources/list")).await;
+        assert_eq!(told.error.as_deref(), Some(MCP_SESSION_GONE), "{told:?}");
+        assert!(!at.tainted());
+
+        // Its answer too large to pass on, or never come.
+        let large = serde_json::json!({ "resources": [{ "uri": "docs://one", "name": "x".repeat(pill_proto::MCP_PROXY_REPLY_MOST) }] });
+        at.server.then("resources/list", Step::Echo(large));
+        let told = at.ask("t-1", "s-1", asks("resources/list")).await;
+        assert!(told.error.is_some() && told.message.as_ref().unwrap().get("result").is_none(), "none of it is passed on");
+        assert!(!at.tainted());
+        at.hub.call_budget_ms.store(700, Ordering::Relaxed);
+        for _ in 0..3 {
+            at.server.then("resources/list", Step::Hang);
+        }
+        let told = at.ask("h-1", "s-1", asks("resources/list")).await;
+        assert!(told.error.is_some(), "{told:?}");
+        assert!(!at.tainted());
+
+        // Signed out since its turn began: refused, however it is shaped.
+        RemoteMcpTokenStore::new(at.hub.keys.clone()).remove(&at.token_key).unwrap();
+        at.hub.refresh_soon();
+        let before = at.server.started("resources/list").len();
+        let told = at.ask("o-1", "s-1", asks("resources/list")).await;
+        assert_eq!(told.error.as_deref(), Some(SIGNED_OUT), "{told:?}");
+        let req = McpProxyReq { call_id: "o-2".into(), thread: at.thread.clone(), server: at.gmail.clone(), session_id: Some("s-1".into()), message: serde_json::json!({ "jsonrpc": "2.0", "method": "resources/list" }), expects_reply: false };
+        let permit = at.hub.checking.clone().try_acquire_owned().unwrap();
+        let mut place = at.hub.place(&at.node, &req);
+        assert_eq!(at.hub.forward(&at.node, req, permit, None, &mut place).await, Err((MCP_ACCESS_DENIED, SIGNED_OUT)), "one that would taint at once");
+        assert_eq!(at.server.started("resources/list").len(), before, "neither left the hub");
+        assert!(!at.tainted());
+        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, Vec::<String>::new());
+        drop(place);
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// A hosted server's resources or templates listed, or an answer that is
+    /// not plainly an empty list, taint the thread by the name its turn was
+    /// given, by the time it is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_servers_listed_resources_taint_before_they_are_told() {
+        let one = serde_json::json!([{ "uri": "docs://one", "uriTemplate": "docs://{id}", "name": "One" }]);
+        let cases = [
+            ("resources/list", serde_json::json!({ "resources": one })),
+            ("resources/templates/list", serde_json::json!({ "resourceTemplates": one })),
+            ("resources/list", serde_json::json!({ "resources": [], "nextCursor": "2" })),
+            ("resources/list", serde_json::json!({ "resources": [], "files": 3 })),
+            ("resources/list", serde_json::json!({})),
+        ];
+        for (n, (method, result)) in cases.into_iter().enumerate() {
+            let mut at = BoundHosted::new(&format!("mcp-proxy-retention-hosted-listed-{n}")).await;
+            assert!(!at.tainted(), "opened only");
+            at.server.then(method, Step::Echo(result.clone()));
+            let told = at.ask("c-1", "s-1", asks(method)).await;
+            assert!(at.tainted(), "{method}: {result}");
+            assert!(told.message.as_ref().is_some_and(|message| message.get("result").is_some()), "{told:?}");
+            assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, ["mcp:google-workspace_gmail"]);
+            let _ = std::fs::remove_dir_all(&at.dir);
+        }
+    }
+
+    /// The taint is kept before a hosted server's listing is put on its
+    /// caller's line: with every taint held, one that lists something waits,
+    /// and one that lists nothing does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_listing_is_told_only_once_its_taint_is_kept() {
+        let mut at = BoundHosted::new("mcp-proxy-retention-hosted-order").await;
+        for (call_id, listed, waits) in [("empty", serde_json::json!({ "resources": [] }), false), ("full", serde_json::json!({ "resources": [{ "uri": "docs://one", "name": "One" }] }), true)] {
+            let (reached, go) = at.server.pause("resources/list", listed);
+            at.take(call_id, "s-1", asks("resources/list"));
+            within("the server asked", reached.notified()).await;
+            {
+                let transcripts = at.hub.transcripts.clone();
+                let _held = transcripts.hold_taints();
+                go.notify_one();
+                let told = answered_within(&mut at.sent, call_id, if waits { Duration::from_millis(500) } else { Duration::from_secs(10) });
+                assert_eq!(told, !waits, "{call_id}");
+            }
+            if waits {
+                reply_to(&mut at.sent, call_id).await;
+            }
+            assert_eq!(at.tainted(), waits, "{call_id}");
+        }
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// A listing asked of a hosted server before its integration is
+    /// disconnected and answered after taints its thread from when it was
+    /// asked for to when it was answered: the purge's first pass comes too
+    /// soon for it, and its second, held to the same time, takes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_listing_in_flight_across_a_disconnect_is_taken_by_its_second_pass() {
+        for (method, field) in LISTS {
+            let mut at = BoundHosted::new(&format!("mcp-proxy-retention-hosted-across-{field}")).await;
+            let (reached, go) = at.server.pause(method, serde_json::json!({ field: [{ "uri": "docs://one", "name": "One" }] }));
+            let asking = a_moment_alone().await;
+            at.take("c-1", "s-1", asks(method));
+            within("the server asked", reached.notified()).await;
+            let disconnected = a_moment_alone().await;
+            assert_eq!(a_disconnects_pass(&at.hub, "google-workspace", disconnected).await, Vec::<ThreadId>::new(), "{method}: not answered yet");
+            let answering = a_moment_alone().await;
+            go.notify_one();
+            reply_to(&mut at.sent, "c-1").await;
+            let (first, last) = taint_window(&at.hub, &at.dir, &at.thread).await;
+            assert!(asking < first && first < disconnected, "{method}: from when it was asked for: {asking} {first} {disconnected}");
+            assert!(last > answering, "{method}: to when it was answered: {answering} {last}");
+            assert_eq!(a_disconnects_pass(&at.hub, "google-workspace", disconnected).await, std::slice::from_ref(&at.thread), "{method}");
+            assert!(at.hub.transcripts.session_purge_owed(&at.thread), "{method}");
+            let _ = std::fs::remove_dir_all(&at.dir);
+        }
+    }
+
+    impl AwayHost {
+        /// A listing its thread's harness asks for, answered at its host with
+        /// `answer` (under the id it was asked by) or failed there with
+        /// `error`: what the harness is told.
+        async fn lists_resources(&mut self, at_host: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, call_id: &str, method: &str, answer: Option<serde_json::Value>, error: Option<&str>) -> McpProxyReply {
+            self.take_listing(call_id, method);
+            let Some(HubFrame::McpProxyReq(asked)) = until_asked(at_host, 1).await.pop() else { panic!("not asked") };
+            assert_eq!(asked.message["method"], method);
+            self.hub.take_reply(&self.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: answer, error: error.map(str::to_owned) });
+            reply_to(&mut self.at_caller, call_id).await
+        }
+
+        fn take_listing(&self, call_id: &str, method: &str) {
+            self.hub.take_req(&self.caller, McpProxyReq { call_id: call_id.into(), thread: self.thread.clone(), server: self.server.clone(), session_id: Some("s".into()), message: asks(method), expects_reply: true });
+        }
+
+        fn tainted(&self) -> bool {
+            self.hub.transcripts.tainted(&self.thread)
+        }
+    }
+
+    fn lists(result: serde_json::Value) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+    }
+
+    /// As [`a_hosted_servers_startup_lists_that_hold_nothing_never_taint`],
+    /// of a server run on a machine: nor does one its host failed, or whose
+    /// answer is too large to pass on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relayed_servers_startup_lists_that_hold_nothing_never_taint() {
+        let mut at = AwayHost::bound("retention-relayed-clean").await;
+        let mut at_host = at.raise_host(2).await;
+        // Discovery goes on only while a turn runs.
+        written(&at.hub, &at.caller, &at.thread, 1, vec![turn_started()]).await;
+        let told = at.lists_resources(&mut at_host, "d-1", crate::remote_mcp::DISCOVER, lists(serde_json::json!({ "capabilities": { "resources": {} } })), None).await;
+        assert!(told.message.as_ref().is_some_and(|message| message.get("result").is_some()), "{told:?}");
+        assert!(!at.tainted(), "discovery");
+        for (method, field) in LISTS {
+            let told = at.lists_resources(&mut at_host, &format!("e-{field}"), method, Some(holds_none()), None).await;
+            assert_eq!(told.message.as_ref().unwrap()["error"]["code"], -32601, "{told:?}");
+            for (n, result) in [serde_json::json!({ field: [] }), serde_json::json!({ field: [], "nextCursor": "", "_meta": {}, "resultType": "complete", "ttlMs": 0, "cacheScope": "private" })].into_iter().enumerate() {
+                let told = at.lists_resources(&mut at_host, &format!("l-{field}-{n}"), method, lists(result), None).await;
+                assert_eq!(told.message.as_ref().unwrap()["result"][field], serde_json::json!([]), "{told:?}");
+            }
+            for error in [TOO_SLOW, MCP_SESSION_GONE] {
+                let told = at.lists_resources(&mut at_host, &format!("f-{field}-{error}"), method, None, Some(error)).await;
+                assert_eq!(told.error.as_deref(), Some(error), "{told:?}");
+            }
+            let large = serde_json::json!({ field: [{ "uri": "docs://one", "name": "x".repeat(pill_proto::MCP_PROXY_REPLY_MOST) }] });
+            let told = at.lists_resources(&mut at_host, &format!("t-{field}"), method, lists(large), None).await;
+            assert_eq!(told.error.as_deref(), Some(TOO_LARGE));
+            assert!(!at.tainted(), "{method}");
+        }
+        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, Vec::<String>::new());
+    }
+
+    /// As [`a_hosted_servers_listed_resources_taint_before_they_are_told`],
+    /// of a server run on a machine.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relayed_servers_listed_resources_taint_before_they_are_told() {
+        let one = serde_json::json!([{ "uri": "docs://one", "uriTemplate": "docs://{id}", "name": "One" }]);
+        let cases = [
+            ("resources/list", serde_json::json!({ "resources": one })),
+            ("resources/templates/list", serde_json::json!({ "resourceTemplates": one })),
+            ("resources/list", serde_json::json!({ "resources": "docs://one" })),
+            ("resources/list", serde_json::json!([])),
+        ];
+        for (n, (method, result)) in cases.into_iter().enumerate() {
+            let mut at = AwayHost::bound(&format!("retention-relayed-listed-{n}")).await;
+            let mut at_host = at.raise_host(2).await;
+            at.lists_resources(&mut at_host, "c-1", method, lists(result.clone()), None).await;
+            assert!(at.tainted(), "{method}: {result}");
+            assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, [format!("mcp:{BOUND_NAME}")]);
+        }
+    }
+
+    /// As [`a_hosted_listing_is_told_only_once_its_taint_is_kept`], of a
+    /// server run on a machine; and what a listing taints with is kept while
+    /// it waits for its host to come back and is relayed once more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_relayed_listing_sent_once_more_is_told_only_once_its_taint_is_kept() {
+        let mut at = AwayHost::bound("retention-relayed-order").await;
+        for (call_id, conn, listed, waits) in [("empty", 2, serde_json::json!({ "resources": [] }), false), ("full", 4, serde_json::json!({ "resources": [{ "uri": "docs://one", "name": "One" }] }), true)] {
+            // Its host lost just as it is sent, and back.
+            let _full = a_full_host(&at, conn).await;
+            at.take_listing(call_id, "resources/list");
+            at.waiting(1).await;
+            assert!(!at.hub.outbox.connected(&at.host), "never sent");
+            at.hub.link_down(&at.host);
+            let mut at_host = at.raise_host(conn + 1).await;
+            let Some(HubFrame::McpProxyReq(asked)) = until_asked(&mut at_host, 1).await.pop() else { panic!("not asked") };
+            let answering = {
+                let transcripts = at.hub.transcripts.clone();
+                let _held = transcripts.hold_taints();
+                let (hub, host) = (at.hub.clone(), at.host.clone());
+                let answering = std::thread::spawn(move || hub.take_reply(&host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: lists(listed), error: None }));
+                let told = answered_within(&mut at.at_caller, call_id, if waits { Duration::from_millis(500) } else { Duration::from_secs(10) });
+                assert_eq!(told, !waits, "{call_id}");
+                answering
+            };
+            if waits {
+                reply_to(&mut at.at_caller, call_id).await;
+            }
+            answering.join().unwrap();
+            assert_eq!(at.tainted(), waits, "{call_id}");
+        }
+        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, [format!("mcp:{BOUND_NAME}")]);
+    }
+
+    /// As [`a_hosted_listing_in_flight_across_a_disconnect_is_taken_by_its_second_pass`],
+    /// of a server run on a machine, and relayed once more after the
+    /// disconnect: from when it was first asked for all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_relayed_listing_in_flight_across_a_disconnect_is_taken_by_its_second_pass() {
+        for (method, field) in LISTS {
+            let mut at = AwayHost::bound(&format!("retention-relayed-across-{field}")).await;
+            let _full = a_full_host(&at, 2).await;
+            let asking = a_moment_alone().await;
+            at.take_listing("c-1", method);
+            at.waiting(1).await;
+            at.hub.link_down(&at.host);
+            let disconnected = a_moment_alone().await;
+            assert_eq!(a_disconnects_pass(&at.hub, "com.example.askdesk", disconnected).await, Vec::<ThreadId>::new(), "{method}: not answered yet");
+            let mut at_host = at.raise_host(3).await;
+            let Some(HubFrame::McpProxyReq(asked)) = until_asked(&mut at_host, 1).await.pop() else { panic!("not asked") };
+            let answering = a_moment_alone().await;
+            at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: lists(serde_json::json!({ field: [{ "uri": "docs://one", "name": "One" }] })), error: None });
+            reply_to(&mut at.at_caller, "c-1").await;
+            let (first, last) = taint_window(&at.hub, &at.dir, &at.thread).await;
+            assert!(asking < first && first < disconnected, "{method}: from when it was asked for: {asking} {first} {disconnected}");
+            assert!(last > answering, "{method}: to when it was answered: {answering} {last}");
+            assert_eq!(a_disconnects_pass(&at.hub, "com.example.askdesk", disconnected).await, std::slice::from_ref(&at.thread), "{method}");
+            assert!(at.hub.transcripts.session_purge_owed(&at.thread), "{method}");
+        }
     }
 
     // ------------------------------------- a View's MCP adapter (F3 follow-up)
@@ -19060,6 +20036,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// NI-W7: a call refused for its headers is not sent again where its tool,
+    /// listed again, shows itself a metered render.
+    #[tokio::test]
+    async fn a_tool_listed_again_as_metered_is_not_called_again() {
+        let hologram = |reads: bool, zone: serde_json::Value| serde_json::json!({ "name": "generate_hologram", "annotations": { "readOnlyHint": reads }, "inputSchema": { "type": "object", "properties": { "zone": zone } } });
+        for (n, still) in [true, false].into_iter().enumerate() {
+            let now = hologram(still, serde_json::json!({ "type": "string", "x-mcp-header": "Zone" }));
+            let server = Arc::new(Strict::new(vec![vec![now]], |_, _| says("ok")));
+            let (dir, _record, _me, hub, mut plan, key, node) = speaking(&format!("mcp-proxy-stateless-metered-{n}"), &server, false).await;
+            plan.integration = "runway".into();
+            fresh_session(&hub, &key, &plan, &node);
+            answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+            hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![hologram(true, serde_json::json!({ "type": "string" }))]));
+            let call = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "generate_hologram", "arguments": { "zone": "a" } } });
+            let got = answered(&hub, &key, &plan, &node, call).await;
+            assert_eq!(got["error"]["code"].as_i64(), (!still).then_some(-32020), "{got}");
+            assert_eq!((server.bodies("tools/call").len(), server.bodies("tools/list").len()), (if still { 2 } else { 1 }, 1), "{still}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// NI-W7: a tool the gate does not know is named in the log from the list a
+    /// harness asks for itself, the way a session is given one, page by page.
+    #[tokio::test]
+    async fn a_tool_the_gate_does_not_know_is_logged_as_a_harness_lists_it() {
+        let write = |name: &str| serde_json::json!({ "name": name, "annotations": { "readOnlyHint": false }, "inputSchema": { "type": "object" } });
+        let server = Arc::new(Strict::new(vec![vec![write("rent_harness_studio"), write("generate_video"), reads("list_harness_studios")]], |_, _| says("ok")));
+        let (dir, _record, _me, hub, mut plan, key, node) = speaking("mcp-proxy-stateless-drift", &server, false).await;
+        plan.integration = "runway".into();
+        fresh_session(&hub, &key, &plan, &node);
+        answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+        assert!(!media_render::drift_was_said("runway", "rent_harness_studio"), "not listed yet");
+        let got = answered(&hub, &key, &plan, &node, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} })).await;
+        assert_eq!(got["result"]["tools"].as_array().map(Vec::len), Some(3), "{got}");
+        assert_eq!(server.bodies("tools/list").len(), 1, "the harness's own, none of the hub's");
+        assert!(media_render::drift_was_said("runway", "rent_harness_studio"));
+        assert!(!media_render::drift_was_said("runway", "generate_video") && !media_render::drift_was_said("runway", "list_harness_studios"), "known, or only reads");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// At Read-only, a tool that no longer says it only reads once it is
     /// listed again is not sent its call again, nor called after.
     #[tokio::test]
@@ -19207,9 +20223,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
         for (tool, writes, tier, comes_to) in [("list_items", false, CapabilityTier::ReadOnly, ViewMcpError::NotRun), ("update_item", true, CapabilityTier::Standard, ViewMcpError::Ambiguous)] {
-            for asks in [confirms as fn(&serde_json::Value, usize) -> serde_json::Value, |_, _| serde_json::json!({ "resultType": "input_required", "requestState": "s" })] {
+            for (way, asks) in [("confirms", confirms as fn(&serde_json::Value, usize) -> serde_json::Value), ("state", |_, _| serde_json::json!({ "resultType": "input_required", "requestState": "s" }))] {
                 let server = tools(asks, true);
-                let (hub, _node, _sent, dir) = a_hub(&format!("view-stateless-asks-{tool}")).await;
+                let (hub, _node, _sent, dir) = a_hub(&format!("view-stateless-asks-{tool}-{way}")).await;
                 hub.set_remote_transport(server.clone());
                 assert_eq!(hub.view_remote_call(open_plan(tier), &view_call(tool, writes, tier, None)).await, Err(comes_to), "{tool}");
                 assert_eq!(server.bodies("tools/call").len(), 1);
@@ -19232,7 +20248,7 @@ mod tests {
         let server = Arc::new(Strict::new(vec![vec![reads("a")], vec![reads("b")]], |_, _| says("ok")));
         *server.takes.lock().unwrap() = Some("at-2-0123456789".into());
         let (dir, _record, _me, hub, plan, _key, _node) = speaking("mcp-proxy-stateless-health", &server, true).await;
-        assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "renewed once refused");
+        assert_eq!(hub.probe_remote(&plan, None, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "renewed once refused");
         server.assert_stateless(|_| false);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -19262,7 +20278,7 @@ mod tests {
             assert_eq!(ask(serde_json::json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" })).await["error"]["code"], -32601);
             let own = hub.session_tool_call(&key.0, "better-stack", None, Some(plan.clone()), "list_items", args.clone()).await.unwrap();
             assert_eq!(serde_json::from_str::<serde_json::Value>(&text(&own)).unwrap(), args);
-            assert_eq!(hub.probe_remote(&plan, Duration::from_secs(10)).await, RemoteHealth::Ok(4));
+            assert_eq!(hub.probe_remote(&plan, None, Duration::from_secs(10)).await, RemoteHealth::Ok(4));
             if alone {
                 let answering = async {
                     let ask = open_ask_of(&record, &key.0).await;
@@ -19338,6 +20354,60 @@ mod tests {
         let refused = hub.view_remote_call(open_plan(CapabilityTier::ReadOnly), &view_call("update_item", true, CapabilityTier::ReadOnly, None)).await;
         assert_eq!(refused, Err(ViewMcpError::NotRun));
         assert_eq!(calls_sent(&script), calls, "nothing called");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// NI-W7: a View calls no metered render, whatever its adapter was
+    /// approved with: one known is refused with nothing sent, its sign-in not
+    /// renewed either; one its server's list shows to be, before its call.
+    #[tokio::test]
+    async fn a_view_never_calls_a_metered_render() {
+        use serde_json::json;
+        let (hub, _node, _sent, dir) = a_hub("view-metered").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let plan = |integration: &str, signs_in: bool| {
+            let mut plan = RemotePlan { integration: integration.into(), token_key: crate::remote_mcp::token_key(integration, None), ..open_plan(CapabilityTier::Standard) };
+            plan.auth.signs_in = signs_in;
+            plan
+        };
+        let called = |integration: &str, tool: &str, args: serde_json::Value, schema: &serde_json::Value| ViewMcpCall { integration: integration.into(), tool: tool.into(), args: args.as_object().unwrap().clone(), tool_schema_sha256: pill_plugin::integration::canonical_sha256(schema), ..view_call("update_item", true, CapabilityTier::Standard, None) };
+        let schema = json!({ "type": "object", "properties": { "prompt": { "type": "string" }, "estimate_only": { "type": "boolean" } } });
+        for (integration, tool, args) in [
+            ("runway", "generate_video", json!({})),
+            ("runway", "create_ad", json!({ "estimate_only": true })),
+            ("elevenlabs", "creative_generate_video", json!({ "estimate_only": "true" })),
+            ("elevenlabs", "creative_execute_sandbox", json!({ "estimate_only": true })),
+        ] {
+            let got = hub.view_remote_call(plan(integration, true), &called(integration, tool, args, &schema)).await;
+            assert_eq!(got, Err(ViewMcpError::NotRun), "{integration} {tool}");
+        }
+        assert_eq!(script.seen().len(), 0, "nothing asked of anyone");
+
+        // By how it is listed: opened and listed, never called; its dry run,
+        // and one that only reads, are.
+        let listing = |tool: serde_json::Value| {
+            script.answers.lock().unwrap().clear();
+            opened(&script);
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json")], json!({ "jsonrpc": "2.0", "id": "pill-view-list-0", "result": { "tools": [tool] } }).to_string());
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json")], json!({ "jsonrpc": "2.0", "id": "pill-view-call", "result": { "structuredContent": {} } }).to_string());
+        };
+        for (integration, tool, reads, args, runs) in [
+            ("elevenlabs", "creative_generate_hologram", false, json!({ "prompt": "x" }), false),
+            ("elevenlabs", "creative_generate_hologram", false, json!({ "estimate_only": true }), true),
+            ("runway", "generate_hologram", false, json!({ "prompt": "x" }), false),
+            ("runway", "generate_hologram", true, json!({ "prompt": "x" }), true),
+        ] {
+            let before = calls_sent(&script);
+            listing(json!({ "name": tool, "annotations": { "readOnlyHint": reads }, "inputSchema": schema }));
+            let got = hub.view_remote_call(plan(integration, false), &called(integration, tool, args.clone(), &schema)).await;
+            assert_eq!((got.is_ok(), calls_sent(&script) - before), (runs, usize::from(runs)), "{integration} {tool} {args}: {got:?}");
+            assert!(runs || got == Err(ViewMcpError::NotRun), "{got:?}");
+        }
+        // A list a View's call reads names what the gate does not know, too.
+        listing(json!({ "name": "rent_view_studio", "annotations": { "readOnlyHint": false }, "inputSchema": schema }));
+        hub.view_remote_call(plan("runway", false), &called("runway", "rent_view_studio", json!({}), &schema)).await.unwrap();
+        assert!(media_render::drift_was_said("runway", "rent_view_studio"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -19760,6 +20830,7 @@ mod tests {
                 opened_session: false,
                 expiry_watch: watch,
                 outward_settle: None,
+                pending_taint: None,
                 started: Instant::now(),
             };
             hub.state().pending.insert(hub_id.into(), pending);
@@ -19802,7 +20873,7 @@ mod tests {
                 let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), touch: 0, window: Instant::now(), notices: 0, notice_bytes: 0, tools: None, tools_full: false, tools_hydrated: false };
                 state.sessions.insert((thread.clone(), at.clone(), Some(format!("s-{n}"))), bound);
             }
-            let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), outward_settle: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), outward_settle: None, pending_taint: None, started: Instant::now() };
             state.pending.insert("mcp-late".into(), pending);
         }
         // A bare passing test: the window cleared and the call unwatched,
@@ -20116,6 +21187,7 @@ mod tests {
             opened_session: false,
             expiry_watch: None,
             outward_settle: None,
+            pending_taint: None,
             started: Instant::now(),
         };
         hub.state().pending.insert("mcp-1".into(), pending);
@@ -20467,6 +21539,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What [`AwayHost::bound`]'s server is given as.
+    const BOUND_NAME: &str = "askdesk_as_given";
+
     /// A thread of a project whose turns run at `caller`, given a server
     /// (Perplexity's) run on another machine, `host`, up on connection 1:
     /// what the tests of a host on its way back share.
@@ -20486,6 +21561,21 @@ mod tests {
 
     impl AwayHost {
         async fn new(name: &str) -> AwayHost {
+            AwayHost::running(name, "perplexity", "perplexity", None).await
+        }
+
+        /// As [`AwayHost::new`], the server an approved custom plugin's whose
+        /// manifest bounds what Pill keeps of its data, given as
+        /// [`BOUND_NAME`].
+        async fn bound(name: &str) -> AwayHost {
+            let mut manifest: serde_json::Value = serde_json::from_str(&custom_stdio_manifest("com.example.askdesk", &["Ask first."])).unwrap();
+            manifest["retention"] = serde_json::json!({ "purge_on_disconnect": true, "derived_max_days": 30 });
+            AwayHost::running(name, "com.example.askdesk", BOUND_NAME, Some(manifest.to_string())).await
+        }
+
+        /// `integration`'s server given as `given_name`: a built-in's, or the
+        /// custom plugin's of this manifest.
+        async fn running(name: &str, integration: &str, given_name: &str, custom: Option<String>) -> AwayHost {
             use pill_proto::{Command, Envelope, Output};
             let (hub, record, me, project, thread, host, _at_first, dir) = a_hub_with_a_thread(&format!("mcp-proxy-{name}")).await;
             let pair: Command = serde_json::from_value(serde_json::json!({ "name": "node.pair", "args": { "name": "Laptop", "public_key": crate::keys::digest("a-laptops-key") } })).unwrap();
@@ -20493,12 +21583,17 @@ mod tests {
             let caller: NodeId = caller.id.parse().unwrap();
             let (line, at_caller) = hub.outbox.line();
             hub.outbox.put(&caller, 1, line);
-            connected(&record, &me, &project, &host, "perplexity", "read_only").await;
+            if let Some(manifest) = custom {
+                let plugins = Arc::new(CustomPlugins::in_memory());
+                plugins.add(kept_custom_plugin(&host, integration, manifest, crate::custom_plugins::CustomPluginState::Ok)).unwrap_or_else(|why| panic!("{why}"));
+                hub.set_custom_plugins(plugins);
+            }
+            connected(&record, &me, &project, &host, integration, "read_only").await;
             let row = thread_row(&record, &thread).await;
             let runtime = EffectiveRuntime::Node { node: caller.clone() };
             let resolved = hub.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap();
-            let server = resolved.iter().find(|s| s.integration.as_deref() == Some("perplexity")).unwrap_or_else(|| panic!("given: {resolved:?}")).id.clone();
-            hub.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![GivenServer { id: server.clone(), name: "perplexity".into() }], turn: None });
+            let server = resolved.iter().find(|s| s.integration.as_deref() == Some(integration)).unwrap_or_else(|| panic!("given: {resolved:?}")).id.clone();
+            hub.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![GivenServer { id: server.clone(), name: given_name.into() }], turn: None });
             // It runs at its caller: the sweep keeps its sessions.
             hub.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(caller.clone())));
             AwayHost { hub, record, me, thread, server, host, caller, at_caller, _at_first, dir }
@@ -21069,6 +22164,65 @@ mod tests {
                 assert_eq!(method, Some("tools/list"), "its tools are asked for first");
             }
         }
+    }
+
+    /// `itm_01MB648Z3NA4H0A7NSRJQ7TSFP`: a turn is held at the place it was
+    /// sent to from then, given servers or none, to its end, as one turn
+    /// before its start is written and after; never by another place, nor
+    /// between turns, and the next sent there is another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_is_held_where_it_was_sent_from_then_to_its_end() {
+        let at = AwayHost::new("turn-held").await;
+        let view = || at.hub.transcripts.view(&at.thread).unwrap();
+        let held = |by: &NodeId| at.hub.turn_held(&view(), by, &at.thread);
+        assert!(held(&at.caller).is_none(), "none was sent there");
+        let (turn, runtime, _) = at.run_a_turn().await;
+        at.give(at.judged(), &turn, &runtime, &[]);
+        let mut first = held(&at.caller).expect("sent there, given nothing");
+        assert_eq!((first.ahead(), first.started()), (Some(&turn), None));
+        assert!(held(&at.host).is_none(), "another place's");
+
+        written(&at.hub, &at.caller, &at.thread, 1, vec![turn_started()]).await;
+        assert!(first.stands(Some(&view())) && first.is(&held(&at.caller).unwrap()), "its start is that turn's");
+        assert_eq!((first.ahead(), first.started()), (None, Some(1)), "the transcript's to say from then on");
+
+        written(&at.hub, &at.caller, &at.thread, 2, vec![turn_ended_of(&turn)]).await;
+        assert!(!first.stands(Some(&view())) && held(&at.caller).is_none(), "over");
+
+        // The next, sent and not begun, then another in its place: apart by
+        // name alone.
+        let next: TurnId = id("trn_", 8);
+        at.give(at.judged(), &next, &runtime, &[]);
+        let mut second = held(&at.caller).expect("the next, sent there");
+        let other: TurnId = id("trn_", 9);
+        at.give(at.judged(), &other, &runtime, &[]);
+        written(&at.hub, &at.caller, &at.thread, 3, vec![turn_started()]).await;
+        assert!(second.stands(Some(&view())), "the premise: the transcript names no turn begun");
+        assert!(!second.is(&held(&at.caller).unwrap()), "the one begun is the one sent last");
+
+        // Its thread left: nothing is held of a turn sent there.
+        written(&at.hub, &at.caller, &at.thread, 4, vec![turn_ended()]).await;
+        at.give(at.judged(), &turn, &runtime, &[]);
+        assert!(held(&at.caller).is_some(), "the premise");
+        at.hub.give(&at.caller, &at.thread, None, None, &[]);
+        assert!(held(&at.caller).is_none());
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// The turns sent are kept to [`GIVEN_MOST`] too, the oldest going first.
+    #[test]
+    fn the_turns_sent_are_bounded() {
+        let node: NodeId = id("nod_", 1);
+        let key = |n: usize| -> (NodeId, ThreadId) { (node.clone(), format!("thr_01ARZ3NDEKTSV4RRFF{n:08}").parse().unwrap()) };
+        let turn = || Some(GivenTurn { id: id("trn_", 1), mark: CallMark::dispatched(None), ended_seq: 0, cut: false, noted: 0 });
+        let mut state = State::default();
+        for n in (0..GIVEN_MOST).chain([0, GIVEN_MOST]) {
+            state.note_dispatched(&key(n), turn());
+        }
+        assert_eq!((state.dispatched.len(), state.dispatched_order.len()), (GIVEN_MOST, GIVEN_MOST));
+        assert!(state.dispatched.contains_key(&key(0)) && !state.dispatched.contains_key(&key(1)), "sent again: the newest");
+        state.note_dispatched(&key(0), None);
+        assert_eq!((state.dispatched.len(), state.dispatched_order.len()), (GIVEN_MOST - 1, GIVEN_MOST - 1), "its thread left");
     }
 
     /// `itm_01MB3N7YVCMDQZ7TJBFKA3WF7W`: a call taken for a turn, waiting for
@@ -22507,6 +23661,95 @@ mod tests {
             let state = at.hub.state();
             assert_eq!((state.remote_calls.len(), state.waiting_host.len()), (usize::from(ends == "none"), 0), "{ends}");
         }
+    }
+
+    /// `itm_01MAMR931VJ7RVWDP7Y1NZ54AV`: a call the hub makes itself, of
+    /// pill-router's Sound server or a hosted one, taken ahead of its turn's
+    /// start: over with that turn where it came and went while the call was
+    /// checked, the next one open by then or not, and never sent. Its own
+    /// turn open, it is sent, and stopped as that one ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_call_the_hub_makes_itself_is_held_to_its_turn_from_its_check_on() {
+        const NOTION: &str = "notion";
+        let mut at = AwayHost::new("own-calls").await;
+        // Neither ever answers: pill-router takes a connection and no more.
+        let router = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        router.set_nonblocking(true).unwrap();
+        let connect = serde_json::json!({ "url": format!("http://{}/v1", router.local_addr().unwrap()) });
+        at.record.apply(pill_proto::Envelope::new("router".to_owned(), at.me.clone(), pill_proto::Command::PillRouterConnect(serde_json::from_value(connect).unwrap()))).await.unwrap();
+        let status = serde_json::json!({ "ok": true, "checked_at": 0, "capabilities_endpoint": true, "sound": { "version": 1, "mcp": "/v1/mcp/sound", "available": true } });
+        at.record.hub("synced", pill_proto::Command::HubPillRouterSynced(serde_json::from_value(serde_json::json!({ "status": status, "models": [] })).unwrap())).await.unwrap();
+        let hosted = Arc::new(Flaky::default());
+        at.hub.set_remote_transport(hosted.clone());
+        let project = thread_row(&at.record, &at.thread).await.project.expect("a project's");
+        connected(&at.record, &at.me, project.as_str(), &at.host, NOTION, "standard").await;
+        let kept = RemoteMcpTokens { resource: "https://mcp.notion.com/mcp".into(), ..signed_in("at-1") };
+        let profiles = at.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap();
+        for profile in profiles.iter().filter(|p| p.integration_id == NOTION).map(|p| Some(p.id.as_str())).chain([None]) {
+            RemoteMcpTokenStore::new(at.hub.keys.clone()).save(&crate::remote_mcp::token_key(NOTION, profile), &kept, now_ms()).unwrap();
+        }
+
+        let (turn, runtime, servers) = at.run_a_turn().await;
+        let notion = servers.iter().find(|s| s.integration.as_deref() == Some(NOTION)).unwrap_or_else(|| panic!("given: {servers:?}")).id.clone();
+        assert!(servers.iter().any(|s| s.id == sound_mcp::server_id()), "given: {servers:?}");
+        let calls = [
+            ("sound", sound_mcp::server_id(), serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_voices", "arguments": {} } })),
+            ("hosted", notion, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })),
+        ];
+        let ways = [
+            ("over", vec![turn_started(), turn_ended_of(&turn)], false),
+            ("over, the next open", vec![turn_started(), turn_ended(), turn_started()], false),
+            ("its own open", vec![turn_started()], true),
+        ];
+        let over = (Some(MCP_ACCESS_DENIED), Some(TURN_ENDED.to_owned()));
+        // How many calls have come to either, their connections kept.
+        let mut lines = Vec::new();
+        let mut came = || {
+            while let Ok((line, _)) = router.accept() {
+                lines.push(line);
+            }
+            lines.len() + hosted.started("initialize").len()
+        };
+        let (mut sent, mut seq) = (0, 1);
+        for (kind, server, message) in calls {
+            hosted.then("initialize", Step::Hang);
+            for (way, since, goes) in ways.clone() {
+                let what = format!("{kind}, {way}");
+                let (pieces, open) = (since.len() as u64, matches!(since.last(), Some(pill_proto::wire::TurnMark::Started { .. })));
+                at.give(at.judged(), &turn, &runtime, &servers);
+                let (reached, go) = at.hub.outbox.pause_at(ADMITTED);
+                at.hub.take_req(&at.caller, McpProxyReq { call_id: what.clone(), thread: at.thread.clone(), server: server.clone(), session_id: Some(what.clone()), message: message.clone(), expects_reply: true });
+                tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("it is checked");
+                written(&at.hub, &at.caller, &at.thread, seq, since).await;
+                seq += pieces;
+                go.notify_one();
+                if goes {
+                    sent += 1;
+                    let comes = async {
+                        while came() < sent {
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                    };
+                    tokio::time::timeout(Duration::from_secs(10), comes).await.unwrap_or_else(|_| panic!("{what}: never sent"));
+                } else {
+                    assert_eq!(at.told(&what).await, over, "{what}");
+                }
+                assert_eq!(came(), sent, "{what}");
+                let abort = at.hub.state().remote_calls.values().find(|call| call.caller_call == what).map(|call| call.abort.clone());
+                assert_eq!(abort.is_some(), goes, "{what}: under way");
+                // The one open is over before the next round.
+                if open {
+                    written(&at.hub, &at.caller, &at.thread, seq, vec![turn_ended()]).await;
+                    seq += 1;
+                }
+                if let Some(abort) = abort {
+                    at.hub.sweep();
+                    assert!(abort.is_aborted() && at.hub.state().remote_calls.is_empty(), "{what}: stopped");
+                    assert_eq!(at.told(&what).await, over, "{what}: with its turn");
+                }
+            }
+        }
+        assert_eq!(sent, 2, "one of each");
     }
 
     /// A message whose host's line was cut as it was put on it takes its

@@ -520,7 +520,7 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
     let sizes = Sizes { opens_at: req.size, smallest: SMALLEST };
     let (size, smallest) = window_bounds::opening(screen, sizes);
     let at = screen.map(|screen| cascade_position(index, window_bounds::framed(size), screen.work()));
-    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+    let mut builder = crate::script::freeze_main_frame(WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url)))
         .title(&req.title)
         .inner_size(size.0, size.1)
         .min_inner_size(smallest.0, smallest.1)

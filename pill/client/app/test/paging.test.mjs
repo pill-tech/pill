@@ -82,7 +82,7 @@ test("every client starts a working set; reads wait for the engine's own ready e
   assert.match(start, /if \(fresh\(s\)\) resetWriteLanes\(\);/);
   assert.match(start, /watchReady\(pill\);/);
   assert.match(start, /setLineReady\(false\);/, "a new engine's line is not ready yet");
-  assert.match(start, /onLineOpen\(\(\) => \{\s*lines\+\+;\s*setLink\(\(n\) => n \+ 1\);\s*paging\.relink\(\);/);
+  assert.match(start, /onLineOpen\(\(\) => \{\s*lines\+\+;\s*openedAt = Date\.now\(\);\s*setLink\(\(n\) => n \+ 1\);\s*paging\.relink\(\);/);
   // The pages' epoch is a plain count beside `link`, read with no reactive scope (no Solid at import).
   assert.match(sync, /const epochNow = \(\) => lines;/);
   // Ready is the engine's `sync.phase` (welcomed, no catch-up going, caught up), read off `pill.status` and its `until`.

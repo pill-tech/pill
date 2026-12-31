@@ -21,16 +21,27 @@
 //! that changed while it was read is said so in `tar`'s words and exits 1
 //! (the pack is tried again), and anything else that fails exits 2. No
 //! owner, extended attribute, ACL or file flag is sent.
+//!
+//! Told by variables that the hub has an earlier pack of the folder
+//! ([`Ask`]), it looks at each name as it would to pack it and sends only
+//! what is not as it was then: nothing, or a gzipped tar of what changed and
+//! the names that are gone ([`delta`]), or, where most of it changed, the
+//! whole. What it packed it writes down ([`Manifest`]) for the next, never
+//! where a file changed as it was read or a name was left out.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pill_platform::sealed_root::at::{self, Dir, Kind, OpenFile};
 use pill_platform::sealed_root::is_link_or_not_dir;
+use pill_proto::sandbox_jobs::{self as wire, is_pack_sync_id};
+use sha2::Digest;
 
 /// The argument that runs it.
 pub const ARG: &str = pill_proto::sandbox_jobs::SANDBOX_PACKER_ARG;
@@ -73,10 +84,13 @@ pub fn main(args: &[OsString]) -> i32 {
         eprintln!("pill-node: usage: pill-node {ARG} <list>");
         return FAILED;
     };
+    let sync = Ask::asked(|name| std::env::var_os(name));
     let packed = at::open_path(Path::new(".")).and_then(|root| {
         let names = || File::open(list).map(|list| io::BufReader::new(list).split(b'\n'));
-        let level = level_of(root.try_clone()?, names()?)?;
-        pack(root, names()?, level, io::stdout().lock())
+        match &sync {
+            Some(sync) => pack_synced(root, names, sync, io::stdout().lock()),
+            None => pack_whole(root, names, io::stdout().lock()),
+        }
     });
     match packed {
         Ok(packed) if !packed.changed.is_empty() => {
@@ -113,6 +127,8 @@ struct Packed {
     /// The files that changed as they were read: sent, perhaps torn.
     changed: Vec<Vec<u8>>,
     left_out: LeftOut,
+    /// The others, as they are sent, and as each was when it was read.
+    sent: Vec<(Vec<u8>, Seen)>,
 }
 
 /// The names not sent: through a link, out of the folder, or no file. The
@@ -182,7 +198,7 @@ fn is_compressed(name: &OsStr) -> bool {
 /// of the folder. One that cannot be is not counted: what is wrong with it is
 /// `pack`'s to say.
 fn level_of(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<flate2::Compression> {
-    let mut folders = Folders { root, open: Vec::new(), past: None };
+    let mut folders = Folders::of(root);
     let (mut all, mut compressed, mut entries) = (0u64, 0u64, 0u64);
     for name in names {
         let name = name?;
@@ -203,33 +219,416 @@ fn level_of(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::
     Ok(if store { flate2::Compression::none() } else { PACK_LEVEL })
 }
 
+/// Packs all `names` gives, at the level that suits it ([`level_of`]).
+fn pack_whole<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl Fn() -> io::Result<I>, out: impl Write) -> io::Result<Packed> {
+    let level = level_of(root.try_clone()?, names()?)?;
+    pack(root, names()?, level, out)
+}
+
 /// Writes the files and links `names` names in `root` to `out`, a gzipped
-/// tar, each read as its name comes. A name not there, or that cannot be
-/// read, fails the pack.
+/// tar, each read as its name comes, and once: Git lists a file in conflict
+/// once a side. A name not there, or that cannot be read, fails the pack.
 ///
 /// Compressed at `level` ([`level_of`]), which any `gzip` or `tar -xz` reads.
 fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, level: flate2::Compression, out: impl Write) -> io::Result<Packed> {
-    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(out), level));
-    let mut folders = Folders { root, open: Vec::new(), past: None };
-    let mut packed = Packed::default();
+    let mut archive = Archive::new(root, level, out);
+    let mut listed: HashSet<Vec<u8>> = HashSet::new();
     for name in names {
         let name = name?;
-        if name.is_empty() {
-            continue;
-        }
-        match pack_one(&mut tar, &mut folders, &name).map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", shown(&name))))? {
-            Sent::Whole => {}
-            Sent::Changed => packed.changed.push(name),
-            Sent::LeftOut => packed.left_out.add(name),
+        if listed.insert(sent_as(&name).to_vec()) {
+            archive.send(name, b"")?;
         }
     }
-    tar.into_inner()?.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?.flush()?;
+    archive.finish()
+}
+
+/// An archive being written, and what it says of what it holds.
+struct Archive<W: Write> {
+    tar: tar::Builder<flate2::write::GzEncoder<io::BufWriter<W>>>,
+    folders: Folders,
+    packed: Packed,
+}
+
+impl<W: Write> Archive<W> {
+    fn new(root: Dir, level: flate2::Compression, out: W) -> Archive<W> {
+        Archive { tar: tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(out), level)), folders: Folders::of(root), packed: Packed::default() }
+    }
+
+    /// Sends the file or link `name` names, its name after `under` in the
+    /// archive.
+    fn send(&mut self, name: Vec<u8>, under: &[u8]) -> io::Result<()> {
+        if name.is_empty() {
+            return Ok(());
+        }
+        match pack_one(&mut self.tar, &mut self.folders, &name, under).map_err(|err| naming(&name, &err))? {
+            Sent::Whole(seen) => self.packed.sent.push((sent_as(&name).to_vec(), seen)),
+            Sent::Changed => self.packed.changed.push(name),
+            Sent::LeftOut => self.packed.left_out.add(name),
+        }
+        Ok(())
+    }
+
+    /// Writes an entry of the pack's own, no file of the folder's.
+    fn note(&mut self, name: &str, text: &[u8]) -> io::Result<()> {
+        append(&mut self.tar, &mut header(tar::EntryType::Regular, 0o600, 0, text.len() as u64), name.as_bytes(), None, text)
+    }
+
+    fn finish(self) -> io::Result<Packed> {
+        self.tar.into_inner()?.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?.flush()?;
+        Ok(self.packed)
+    }
+}
+
+/// `err`, saying which name it is of.
+fn naming(name: &[u8], err: &io::Error) -> io::Error {
+    io::Error::new(err.kind(), format!("{}: {err}", shown(name)))
+}
+
+/// How much older than the moment it was looked at a file's times must be for
+/// them to tell a later write: one in the same tick of the disk's clock
+/// leaves them as they were. Some disks' ticks are two seconds.
+const SETTLED_AFTER: Duration = Duration::from_secs(2);
+
+/// What a file or link was when it was read: were any of it other now, it
+/// changed.
+///
+/// One change does not show: on Linux, a write through a shared memory map to
+/// a page already written to and not yet on the disk moves no time of the
+/// file, nor does its writing to the disk. The file is taken for the same until
+/// it is next written to after that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    /// A link's target; none for a file.
+    target: Option<Vec<u8>>,
+    mode: u32,
+    len: u64,
+    /// Its times, in seconds and nanoseconds: `changed` moves with any change
+    /// to it but the one above, and no program sets it back.
+    modified: (i64, u32),
+    changed: (i64, u32),
+    /// Its device and inode.
+    id: [u64; 2],
+    /// Whether its times were old enough ([`SETTLED_AFTER`]) to tell that it
+    /// is still what was read. One whose are not is sent again.
+    settled: bool,
+}
+
+impl Seen {
+    fn new(target: Option<Vec<u8>>, mode: u32, len: u64, modified: (i64, u32), changed: (i64, u32), id: [u64; 2], looked_at: SystemTime) -> Seen {
+        let old = |(secs, nanos): (i64, u32)| {
+            let at = u64::try_from(secs).ok().and_then(|secs| UNIX_EPOCH.checked_add(Duration::new(secs, nanos)));
+            at.and_then(|at| at.checked_add(SETTLED_AFTER)).is_some_and(|at| at <= looked_at)
+        };
+        Seen { target, mode: mode & 0o777, len, modified, changed, id, settled: old(modified) && old(changed) }
+    }
+
+    /// A file held open.
+    fn file(meta: &std::fs::Metadata, looked_at: SystemTime) -> Seen {
+        let nanos = |nanos: i64| u32::try_from(nanos).unwrap_or(0);
+        Seen::new(None, meta.mode(), meta.len(), (meta.mtime(), nanos(meta.mtime_nsec())), (meta.ctime(), nanos(meta.ctime_nsec())), [meta.dev(), meta.ino()], looked_at)
+    }
+
+    /// A name in a folder, a link's `target` read.
+    fn named(stat: &at::Stat, target: Option<Vec<u8>>, looked_at: SystemTime) -> Seen {
+        // A time that cannot be told is never old enough.
+        let time = |at: Option<SystemTime>| at.and_then(|at| at.duration_since(UNIX_EPOCH).ok()).and_then(|since| Some((i64::try_from(since.as_secs()).ok()?, since.subsec_nanos()))).unwrap_or((-1, 0));
+        Seen::new(target, stat.mode, stat.len, time(stat.modified), time(stat.changed), stat.id, looked_at)
+    }
+
+    /// Whether what was read when this was seen is what `now` would be read as.
+    fn still(&self, now: &Seen) -> bool {
+        self.settled && Seen { settled: true, ..now.clone() } == *self
+    }
+}
+
+/// What the hub's line tells a pack of the folder's earlier ones
+/// ([`wire::pack_line_with_sync`]).
+struct Ask {
+    /// Where manifests are kept.
+    dir: PathBuf,
+    /// The real path of the folder packed.
+    folder: Vec<u8>,
+    /// The pack the hub has, and what this one is kept under.
+    base: Option<String>,
+    next: String,
+    /// The file it says what it wrote in.
+    result: PathBuf,
+}
+
+impl Ask {
+    /// What `var` says; none where any of it is missing or is not what a hub
+    /// says: the folder is then packed whole and nothing is kept.
+    fn asked(var: impl Fn(&str) -> Option<OsString>) -> Option<Ask> {
+        let id = |name| var(name).and_then(|id| id.into_string().ok()).filter(|id| is_pack_sync_id(id));
+        let path = |name| var(name).map(PathBuf::from).filter(|path| path.is_absolute());
+        Some(Ask {
+            dir: path(wire::PACK_MANIFEST_DIR_VAR)?,
+            folder: path(wire::PACK_FOLDER_REAL_VAR)?.into_os_string().as_bytes().to_vec(),
+            base: id(wire::PACK_BASE_ID_VAR),
+            next: id(wire::PACK_NEXT_ID_VAR)?,
+            result: path(wire::PACK_RESULT_FILE_VAR)?,
+        })
+    }
+
+    fn manifest(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{}{id}.bin", wire::PACK_MANIFEST_PREFIX))
+    }
+
+    /// Says what was written to standard output. What is not whole must be
+    /// said so: where it cannot be, the pack fails.
+    fn say(&self, what: &str) -> io::Result<()> {
+        private_file(&self.result)?.write_all(format!("{what}\n").as_bytes())
+    }
+
+    /// Writes down what the folder was, whole or not at all, and lets go of
+    /// the oldest manifests past [`MANIFESTS_MOST`]. (A pack reads its base's
+    /// whole before it looks at a file, so none is taken from under one.)
+    fn keep(&self, seen: HashMap<Vec<u8>, Seen>) -> io::Result<()> {
+        let to = self.manifest(&self.next);
+        let part = to.with_extension(format!("{}.part", std::process::id()));
+        let written = private_file(&part).and_then(|mut file| file.write_all(&Manifest { folder: self.folder.clone(), seen }.to_bytes())).and_then(|()| std::fs::rename(&part, &to));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&part);
+            return written;
+        }
+        let kept = |entry: std::fs::DirEntry| {
+            let name = entry.file_name();
+            let ours = name.as_bytes().starts_with(wire::PACK_MANIFEST_PREFIX.as_bytes()) && name.as_bytes().ends_with(b".bin");
+            Some((entry.metadata().ok().filter(|_| ours)?.modified().ok()?, entry.path()))
+        };
+        let mut all: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(&self.dir)?.flatten().filter_map(kept).filter(|(_, path)| *path != to).collect();
+        all.sort();
+        for (_, path) in all.iter().rev().skip(MANIFESTS_MOST - 1) {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
+    }
+}
+
+/// The most manifests kept for one thread's folders, the last used first.
+const MANIFESTS_MOST: usize = 8;
+
+/// A file made anew for its owner alone.
+fn private_file(path: &Path) -> io::Result<File> {
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)
+}
+
+/// What a folder was when it was last packed: each file and link sent.
+struct Manifest {
+    folder: Vec<u8>,
+    seen: HashMap<Vec<u8>, Seen>,
+}
+
+impl Manifest {
+    const MAGIC: &[u8] = b"pill-pack-manifest 1\n";
+
+    /// Its fields one after the other, each text's length before it, and the
+    /// SHA-256 of all of it last.
+    fn to_bytes(&self) -> Vec<u8> {
+        fn text(out: &mut Vec<u8>, text: &[u8]) {
+            out.extend((text.len() as u64).to_le_bytes());
+            out.extend(text);
+        }
+        let mut out = Self::MAGIC.to_vec();
+        text(&mut out, &self.folder);
+        out.extend((self.seen.len() as u64).to_le_bytes());
+        for (name, seen) in &self.seen {
+            text(&mut out, name);
+            out.push(u8::from(seen.target.is_some()) | (u8::from(seen.settled) << 1));
+            text(&mut out, seen.target.as_deref().unwrap_or_default());
+            out.extend(seen.mode.to_le_bytes());
+            out.extend(seen.len.to_le_bytes());
+            for (secs, nanos) in [seen.modified, seen.changed] {
+                out.extend(secs.to_le_bytes());
+                out.extend(nanos.to_le_bytes());
+            }
+            out.extend(seen.id.iter().flat_map(|part| part.to_le_bytes()));
+        }
+        let sum = sha2::Sha256::digest(&out);
+        out.extend(sum);
+        out
+    }
+
+    /// As [`Manifest::to_bytes`] wrote it; none for anything else.
+    fn from_bytes(bytes: &[u8]) -> Option<Manifest> {
+        struct Left<'a>(&'a [u8]);
+        impl<'a> Left<'a> {
+            fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+                let (taken, left) = self.0.split_at_checked(len)?;
+                self.0 = left;
+                Some(taken)
+            }
+            fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+                self.take(N)?.try_into().ok()
+            }
+            fn number(&mut self) -> Option<u64> {
+                self.array().map(u64::from_le_bytes)
+            }
+            fn text(&mut self) -> Option<Vec<u8>> {
+                let len = usize::try_from(self.number()?).ok()?;
+                self.take(len).map(<[u8]>::to_vec)
+            }
+            fn time(&mut self) -> Option<(i64, u32)> {
+                Some((i64::from_le_bytes(self.array()?), u32::from_le_bytes(self.array()?)))
+            }
+        }
+        let (all, sum) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
+        if sha2::Sha256::digest(all).as_slice() != sum {
+            return None;
+        }
+        let mut left = Left(all.strip_prefix(Self::MAGIC)?);
+        let folder = left.text()?;
+        let mut seen = HashMap::new();
+        for _ in 0..left.number()? {
+            let name = left.text()?;
+            let [flags] = left.array()?;
+            let target = left.text()?;
+            let one = Seen {
+                target: (flags & 1 != 0).then_some(target),
+                settled: flags & 2 != 0,
+                mode: u32::from_le_bytes(left.array()?),
+                len: left.number()?,
+                modified: left.time()?,
+                changed: left.time()?,
+                id: [left.number()?, left.number()?],
+            };
+            seen.insert(name, one);
+        }
+        left.0.is_empty().then_some(Manifest { folder, seen })
+    }
+}
+
+/// What is not in a folder as it was when it was last packed.
+#[derive(Debug, Default)]
+struct Changes {
+    /// The names to send, as they are listed, and those gone, as they were
+    /// sent.
+    send: Vec<Vec<u8>>,
+    gone: Vec<Vec<u8>>,
+    /// The bytes of the files to send, and of every file listed.
+    bytes: u64,
+    all_bytes: u64,
+    /// How many are as they were.
+    same: usize,
+}
+
+/// The most bytes of changed files that are always sent alone, and the most
+/// names: past them, only where they are at most half of the folder's.
+const DELTA_BYTES: u64 = 8 * 1024 * 1024;
+const DELTA_NAMES: usize = 1000;
+
+impl Changes {
+    /// Whether to send them alone is worth what the hub then does to put the
+    /// folder together.
+    fn worth_it(&self) -> bool {
+        let names = self.send.len() + self.gone.len();
+        (self.bytes <= DELTA_BYTES || self.bytes <= self.all_bytes / 2) && (names <= DELTA_NAMES || names <= (names + self.same) / 2)
+    }
+}
+
+/// What of `names` in `root` is not as `then` says it was. Each is looked at as
+/// [`pack_one`] looks at it, a part at a time from the folder held open and
+/// never through a link; none is taken for the same on less than all of
+/// [`Seen`]. None at all where one is no file or link, or is reached through
+/// a link: what may be left out of a pack is the whole pack's to say. A name
+/// that is not there fails it, as it does a pack.
+fn changes(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, then: &HashMap<Vec<u8>, Seen>) -> io::Result<Option<Changes>> {
+    let mut folders = Folders::of(root);
+    let mut found = Changes::default();
+    // Git lists a file in conflict once a side.
+    let mut listed: HashSet<Vec<u8>> = HashSet::new();
+    for name in names {
+        let name = name?;
+        if name.is_empty() || !listed.insert(sent_as(&name).to_vec()) {
+            continue;
+        }
+        let Some(now) = look(&mut folders, &name).map_err(|err| naming(&name, &err))? else { return Ok(None) };
+        let len = if now.target.is_none() { now.len } else { 0 };
+        found.all_bytes = found.all_bytes.saturating_add(len);
+        if then.get(sent_as(&name)).is_some_and(|then| then.still(&now)) {
+            found.same += 1;
+        } else {
+            found.bytes = found.bytes.saturating_add(len);
+            found.send.push(name);
+        }
+    }
+    found.gone = then.keys().filter(|name| !listed.contains(*name)).cloned().collect();
+    found.gone.sort();
+    Ok(Some(found))
+}
+
+/// What `name` names now; none where [`pack_one`] would leave it out.
+fn look(folders: &mut Folders, name: &[u8]) -> io::Result<Option<Seen>> {
+    let Some((file, above)) = parts_of(name) else { return Ok(None) };
+    let Some(folder) = unless_link(folders.reach(&above))? else { return Ok(None) };
+    let looked_at = SystemTime::now();
+    let now = at::stat(folder, file)?;
+    Ok(match now.kind {
+        Kind::File => Some(Seen::named(&now, None, looked_at)),
+        Kind::Link => Some(Seen::named(&now, Some(at::read_link(folder, file)?.into_os_string().as_bytes().to_vec()), looked_at)),
+        Kind::Dir | Kind::Other => None,
+    })
+}
+
+/// Packs what `names` gives for a hub that may have an earlier pack of it, and
+/// says what it wrote ([`Ask::say`]).
+fn pack_synced<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl Fn() -> io::Result<I>, sync: &Ask, out: impl Write) -> io::Result<Packed> {
+    // One that is not there, not whole or of another folder is none.
+    let base = sync.base.as_ref().and_then(|id| Some((id, std::fs::read(sync.manifest(id)).ok()?)));
+    let base = base.and_then(|(id, bytes)| Some((id, Manifest::from_bytes(&bytes).filter(|then| then.folder == sync.folder)?)));
+    if let Some((id, then)) = base {
+        match changes(root.try_clone()?, names()?, &then.seen)? {
+            Some(found) if found.send.is_empty() && found.gone.is_empty() => {
+                // Used now: not among the oldest, nor swept.
+                let _ = File::open(sync.manifest(id)).and_then(|kept| kept.set_modified(SystemTime::now()));
+                sync.say(&format!("unchanged {id}"))?;
+                return Ok(Packed::default());
+            }
+            Some(found) if found.worth_it() => return delta(root, id, then, found, sync, out),
+            _ => {}
+        }
+    }
+    let mut packed = pack_whole(root, names, out)?;
+    if packed.changed.is_empty() && packed.left_out.count == 0 && sync.keep(std::mem::take(&mut packed.sent).into_iter().collect()).is_ok() {
+        sync.say(&format!("full {}", sync.next))?;
+    }
+    Ok(packed)
+}
+
+/// Writes what changed since the pack `base` alone: which pack that is and the
+/// names that are gone, in entries no file's name can be taken for
+/// ([`wire::PACK_DELTA_FILES`] begins each file's), then each file.
+fn delta(root: Dir, base: &str, then: Manifest, found: Changes, sync: &Ask, out: impl Write) -> io::Result<Packed> {
+    let level = level_of(root.try_clone()?, found.send.iter().cloned().map(Ok))?;
+    let mut archive = Archive::new(root, level, out);
+    archive.note(wire::PACK_DELTA_INFO, format!("v=1\nbase={base}\n").as_bytes())?;
+    let gone: Vec<u8> = found.gone.iter().flat_map(|name| name.iter().copied().chain([0])).collect();
+    archive.note(wire::PACK_DELTA_DELETES, &gone)?;
+    for name in found.send {
+        archive.send(name, wire::PACK_DELTA_FILES.as_bytes())?;
+    }
+    let mut packed = archive.finish()?;
+    // It was a file a moment ago, and what is sent already says nothing of
+    // it: it changed as the folder was read, and is tried again.
+    if packed.left_out.count > 0 {
+        packed.changed.extend(std::mem::take(&mut packed.left_out).first);
+    }
+    if packed.changed.is_empty() {
+        let mut seen = then.seen;
+        for name in &found.gone {
+            seen.remove(name);
+        }
+        seen.extend(std::mem::take(&mut packed.sent));
+        // Not kept, the next pack finds no base, and sends the folder whole.
+        let _ = sync.keep(seen);
+        sync.say(&format!("delta {base} {}", sync.next))?;
+    }
     Ok(packed)
 }
 
 /// How a name was sent.
 enum Sent {
-    Whole,
+    Whole(Seen),
     Changed,
     LeftOut,
 }
@@ -250,18 +649,20 @@ fn parts_of(name: &[u8]) -> Option<(&OsStr, Vec<&OsStr>)> {
     Some((file, parts))
 }
 
-fn pack_one<W: Write>(tar: &mut tar::Builder<W>, folders: &mut Folders, name: &[u8]) -> io::Result<Sent> {
+/// Sends one name, `under` before it in the archive.
+fn pack_one<W: Write>(tar: &mut tar::Builder<W>, folders: &mut Folders, name: &[u8], under: &[u8]) -> io::Result<Sent> {
     let Some((file, above)) = parts_of(name) else { return Ok(Sent::LeftOut) };
-    let name = sent_as(name);
+    let name = &[under, sent_as(name)].concat();
     let Some(folder) = unless_link(folders.reach(&above))? else { return Ok(Sent::LeftOut) };
+    let looked_at = SystemTime::now();
     let now = at::stat(folder, file)?;
     match now.kind {
         Kind::Link => {
             let target = at::read_link(folder, file)?;
-            let modified = now.modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |since| since.as_secs());
+            let modified = now.modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_secs());
             let mut header = header(tar::EntryType::Symlink, 0o777, modified, 0);
             append(tar, &mut header, name, Some(target.as_os_str().as_bytes()), io::empty())?;
-            Ok(Sent::Whole)
+            Ok(Sent::Whole(Seen::named(&now, Some(target.into_os_string().as_bytes().to_vec()), looked_at)))
         }
         Kind::File => {
             // Never waiting, should a pipe have taken its place.
@@ -275,7 +676,8 @@ fn pack_one<W: Write>(tar: &mut tar::Builder<W>, folders: &mut Folders, name: &[
             append(tar, &mut header, name, None, &mut whole)?;
             let after = opened.metadata()?;
             let same = !whole.short && (before.len(), before.mtime(), before.mtime_nsec()) == (after.len(), after.mtime(), after.mtime_nsec());
-            Ok(if same { Sent::Whole } else { Sent::Changed })
+            // As it was before it was read: whatever is done to it since shows.
+            Ok(if same { Sent::Whole(Seen::file(&before, looked_at)) } else { Sent::Changed })
         }
         Kind::Dir | Kind::Other => Ok(Sent::LeftOut),
     }
@@ -348,6 +750,10 @@ struct Folders {
 }
 
 impl Folders {
+    fn of(root: Dir) -> Folders {
+        Folders { root, open: Vec::new(), past: None }
+    }
+
     /// The folder `parts` below the root, each part opened in the one
     /// before it, never through a link.
     fn reach(&mut self, parts: &[&OsStr]) -> io::Result<&Dir> {
@@ -860,7 +1266,7 @@ mod tests {
         assert!(packed.changed.is_empty() && packed.left_out == LeftOut::default(), "{packed:?}");
         assert_eq!(texts(&sent), names.each_ref().map(|name| (name.as_str(), name.as_str())));
 
-        let mut folders = Folders { root: at::open_path(&dir.work()).unwrap(), open: Vec::new(), past: None };
+        let mut folders = Folders::of(at::open_path(&dir.work()).unwrap());
         for name in &names {
             let parts: Vec<&OsStr> = Path::new(name).parent().unwrap().iter().collect();
             folders.reach(&parts).unwrap();
@@ -903,5 +1309,308 @@ mod tests {
     #[test]
     fn a_name_is_shown_on_one_line() {
         assert_eq!(shown(b"./a\r\x1b[2J\xffb"), "./a??[2J\u{fffd}b");
+    }
+
+    /// A folder packed as the hub's line has it packed, over and over: its
+    /// manifests and what each pack says it wrote are kept beside it.
+    struct Syncing<'a> {
+        dir: &'a Scratch,
+        kept: PathBuf,
+    }
+
+    /// What one such pack came to.
+    struct Synced {
+        packed: Packed,
+        sent: Vec<Entry>,
+        /// The bytes written, and what it said they are.
+        bytes: usize,
+        said: Option<String>,
+    }
+
+    impl Synced {
+        fn paths(&self) -> Vec<&str> {
+            self.sent.iter().map(|entry| entry.path.as_str()).collect()
+        }
+
+        /// The names a delta says are gone.
+        fn gone(&self) -> Vec<&str> {
+            assert_eq!(self.paths()[..2], ["m/info", "m/deletes"]);
+            std::str::from_utf8(&self.sent[1].text).unwrap().split_terminator('\0').collect()
+        }
+    }
+
+    impl<'a> Syncing<'a> {
+        fn new(dir: &'a Scratch) -> Syncing<'a> {
+            let kept = dir.0.join("kept");
+            std::fs::create_dir_all(&kept).unwrap();
+            Syncing { dir, kept }
+        }
+
+        fn ask(&self, base: Option<&str>, next: &str) -> Ask {
+            Ask { dir: self.kept.clone(), folder: self.dir.work().into_os_string().as_bytes().to_vec(), base: base.map(str::to_owned), next: next.to_owned(), result: self.kept.join(format!("{next}.mode")) }
+        }
+
+        fn has(&self, id: &str) -> bool {
+            self.kept.join(format!("pack-manifest-{id}.bin")).exists()
+        }
+
+        fn pack(&self, names: &[&str], base: Option<&str>, next: &str) -> Synced {
+            let mut out = Vec::new();
+            let ask = self.ask(base, next);
+            let list = || Ok(names.iter().map(|name| Ok(name.as_bytes().to_vec())));
+            let packed = pack_synced(at::open_path(&self.dir.work()).unwrap(), list, &ask, &mut out).unwrap();
+            Synced { packed, sent: if out.is_empty() { Vec::new() } else { entries(&out) }, bytes: out.len(), said: std::fs::read_to_string(&ask.result).ok() }
+        }
+    }
+
+    /// Long enough that what was written before is told from what is after.
+    fn settle() {
+        std::thread::sleep(SETTLED_AFTER + Duration::from_millis(100));
+    }
+
+    /// A folder packed before is sent as what changed in it since alone: a
+    /// file's bytes, its mode, a link's target, a name new or gone, each as
+    /// it is now; and nothing at all where nothing did.
+    #[test]
+    fn a_pack_after_another_sends_only_what_changed() {
+        let dir = Scratch::new("delta");
+        let work = dir.work();
+        symlink("a.txt", work.join("link")).unwrap();
+        let long = format!("{}/{}", "d".repeat(120), "f".repeat(120));
+        std::fs::create_dir(work.join("d".repeat(120))).unwrap();
+        for name in ["run.sh", "gone.txt", &long] {
+            std::fs::write(work.join(name), name).unwrap();
+        }
+        let sync = Syncing::new(&dir);
+        settle();
+        let all = ["./a.txt", "./sub/f.txt", "./sub/g.txt", "./link", "./run.sh", "./gone.txt", &format!("./{long}")];
+        let whole = sync.pack(&all, None, "p1");
+        assert_eq!(whole.said.as_deref(), Some("full p1\n"));
+        assert_eq!(whole.sent.len(), all.len());
+        assert!(whole.packed.changed.is_empty() && whole.packed.left_out == LeftOut::default());
+        assert_eq!(std::fs::metadata(sync.kept.join("pack-manifest-p1.bin")).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let same = sync.pack(&all, Some("p1"), "p2");
+        assert_eq!((same.bytes, same.said.as_deref()), (0, Some("unchanged p1\n")));
+        assert!(!sync.has("p2"), "nothing new to keep");
+
+        // As long as it was and its time set back: only `ctime` tells.
+        let then = std::fs::metadata(work.join("a.txt")).unwrap().modified().unwrap();
+        std::fs::write(work.join("a.txt"), "b").unwrap();
+        File::options().write(true).open(work.join("a.txt")).unwrap().set_modified(then).unwrap();
+        std::fs::set_permissions(work.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(work.join("link")).unwrap();
+        symlink("run.sh", work.join("link")).unwrap();
+        std::fs::remove_file(work.join("gone.txt")).unwrap();
+        std::fs::write(work.join(&long), "deeper").unwrap();
+        std::fs::write(work.join("new.txt"), "new").unwrap();
+        let now = ["./a.txt", "./sub/f.txt", "./sub/g.txt", "./link", "./run.sh", &format!("./{long}"), "./new.txt", ""];
+        let part = sync.pack(&now, Some("p1"), "p3");
+        assert_eq!(part.said.as_deref(), Some("delta p1 p3\n"));
+        assert_eq!(part.paths(), ["m/info", "m/deletes", "f/a.txt", "f/link", "f/run.sh", &format!("f/{long}"), "f/new.txt"]);
+        assert_eq!((part.sent[0].text.as_slice(), part.gone()), (&b"v=1\nbase=p1\n"[..], vec!["gone.txt"]));
+        assert_eq!((part.sent[2].text.as_slice(), part.sent[4].mode, part.sent[5].text.as_slice()), (&b"b"[..], 0o755, &b"deeper"[..]));
+        assert_eq!((part.sent[3].kind, part.sent[3].link.as_deref()), (tar::EntryType::Symlink, Some(Path::new("run.sh"))));
+
+        // The next starts from there: what was just written is sent once
+        // more, and then no more.
+        settle();
+        let again = sync.pack(&now, Some("p3"), "p4");
+        assert_eq!(again.said.as_deref(), Some("delta p3 p4\n"));
+        assert_eq!(again.gone(), Vec::<&str>::new());
+        assert_eq!(sync.pack(&now, Some("p4"), "p5").said.as_deref(), Some("unchanged p4\n"));
+        // Gone and nothing else is a change too.
+        let less = sync.pack(&now[1..], Some("p4"), "p6");
+        assert_eq!((less.paths().len(), less.gone()), (2, vec!["a.txt"]));
+    }
+
+    /// A file in conflict, which Git lists once a side, is sent once; and gone
+    /// since, or changed, is said so once.
+    #[test]
+    fn a_name_listed_more_than_once_is_sent_once() {
+        for sides in [2, 3] {
+            let dir = Scratch::new("conflict");
+            let sync = Syncing::new(&dir);
+            settle();
+            let listed = [vec!["./a.txt"; sides], vec!["a.txt", "./sub/f.txt"]].concat();
+            let whole = sync.pack(&listed, None, "p1");
+            assert_eq!((whole.paths(), whole.said.as_deref()), (vec!["a.txt", "sub/f.txt"], Some("full p1\n")));
+            let gone = sync.pack(&["./sub/f.txt"], Some("p1"), "p2");
+            assert_eq!((gone.paths(), gone.gone()), (vec!["m/info", "m/deletes"], vec!["a.txt"]));
+            std::fs::write(dir.work().join("a.txt"), "other").unwrap();
+            let changed = sync.pack(&listed, Some("p1"), "p3");
+            assert_eq!((changed.paths(), changed.gone()), (vec!["m/info", "m/deletes", "f/a.txt"], Vec::<&str>::new()));
+        }
+    }
+
+    /// A file written in the last moment before it was read may be written
+    /// again with its times as they were: it is sent again however alike.
+    #[test]
+    fn a_file_just_written_is_never_taken_for_the_same() {
+        let dir = Scratch::new("racy");
+        let sync = Syncing::new(&dir);
+        settle();
+        std::fs::write(dir.work().join("a.txt"), "x").unwrap();
+        let names = ["./a.txt", "./sub/f.txt"];
+        assert_eq!(sync.pack(&names, None, "p1").said.as_deref(), Some("full p1\n"));
+        let again = sync.pack(&names, Some("p1"), "p2");
+        assert_eq!(again.said.as_deref(), Some("delta p1 p2\n"));
+        assert_eq!(again.paths(), ["m/info", "m/deletes", "f/a.txt"]);
+
+        let at = UNIX_EPOCH + Duration::new(1_000, 5);
+        let seen = |changed: i64, looked_at| Seen::new(None, 0o100644, 1, (900, 0), (changed, 5), [1, 2], looked_at);
+        assert!(seen(998, at).settled && !seen(999, at).settled && !seen(2_000, at).settled && !seen(-1, at).settled);
+        let then = seen(998, at);
+        assert!(then.still(&seen(998, at)) && then.still(&seen(998, UNIX_EPOCH)), "what it is now alone is compared");
+        assert!(!then.still(&seen(997, at)) && !seen(999, at).still(&seen(999, at)));
+        for other in [Seen { mode: 0o755, ..then.clone() }, Seen { len: 2, ..then.clone() }, Seen { modified: (900, 1), ..then.clone() }, Seen { changed: (998, 6), ..then.clone() }, Seen { id: [1, 3], ..then.clone() }, Seen { id: [2, 2], ..then.clone() }, Seen { target: Some(Vec::new()), ..then.clone() }] {
+            assert!(!then.still(&other), "{other:?}");
+        }
+    }
+
+    /// A folder swapped for a link since the last pack: nothing is read
+    /// through it, it is packed whole as ever, and that is no base.
+    #[test]
+    fn a_folder_swapped_for_a_link_is_never_read_through_for_what_changed() {
+        let dir = Scratch::new("delta-swap");
+        let sync = Syncing::new(&dir);
+        settle();
+        let names = ["./a.txt", "./sub/f.txt", "./sub/g.txt"];
+        sync.pack(&names, None, "p1");
+        dir.swap();
+        let after = sync.pack(&names, Some("p1"), "p2");
+        assert_eq!(texts(&after.sent), [("a.txt", "a")]);
+        assert_eq!((after.packed.left_out.count, after.said.as_deref()), (2, None));
+        assert!(!sync.has("p2"));
+        for bad in ["./../outside/f.txt", "./sub/../a.txt", "./moved", dir.0.join("outside/f.txt").to_str().unwrap()] {
+            let after = sync.pack(&["./a.txt", bad], Some("p1"), "p3");
+            assert_eq!((after.paths(), after.packed.left_out.count, after.said.as_deref()), (vec!["a.txt"], 1, None), "{bad}");
+        }
+        // Listed itself, the link is sent as the link it is, and what was in
+        // the folder it took the place of is gone.
+        let link = sync.pack(&["./a.txt", "./sub"], Some("p1"), "p5");
+        assert_eq!((link.paths(), link.gone()), (vec!["m/info", "m/deletes", "f/sub"], vec!["sub/f.txt", "sub/g.txt"]));
+        assert_eq!((link.sent[2].kind, link.sent[2].link.as_deref(), link.sent[2].text.len()), (tar::EntryType::Symlink, Some(&*dir.0.join("outside")), 0));
+        // And one that is not there fails it, as a whole pack.
+        let list = || Ok([Ok(b"./no.txt".to_vec())].into_iter());
+        let err = pack_synced(at::open_path(&dir.work()).unwrap(), list, &sync.ask(Some("p1"), "p4"), io::sink()).unwrap_err();
+        assert!(err.kind() == io::ErrorKind::NotFound && err.to_string().starts_with("./no.txt"), "{err}");
+    }
+
+    /// What changes as a delta is written is said to have, and what was
+    /// written is no pack: nothing is kept, nor said of it.
+    #[test]
+    fn a_file_changed_as_a_delta_is_written_is_said_and_nothing_is_kept() {
+        for swapped in [false, true] {
+            let dir = Scratch::new("delta-changing");
+            let sync = Syncing::new(&dir);
+            settle();
+            let names = ["./big", "./sub/f.txt"];
+            let big = dir.work().join("big");
+            std::fs::write(&big, noise(2 << 20)).unwrap();
+            assert_eq!(sync.pack(&names, None, "p1").said.as_deref(), Some("full p1\n"));
+            std::fs::write(dir.work().join("sub/f.txt"), "changed").unwrap();
+            let mut out = Meddling {
+                out: Vec::new(),
+                then: Some(|| {
+                    if swapped {
+                        dir.swap();
+                    } else {
+                        std::fs::OpenOptions::new().append(true).open(&big).unwrap().write_all(b"more").unwrap();
+                    }
+                }),
+            };
+            let ask = sync.ask(Some("p1"), "p2");
+            let list = || Ok(names.iter().map(|name| Ok(name.as_bytes().to_vec())));
+            let packed = pack_synced(at::open_path(&dir.work()).unwrap(), list, &ask, &mut out).unwrap();
+            assert_eq!(packed.changed, [if swapped { b"./sub/f.txt".to_vec() } else { b"./big".to_vec() }]);
+            assert!(entries(&out.out).iter().all(|entry| entry.text != b"OUTSIDE"));
+            assert!(!sync.has("p2") && !ask.result.exists());
+        }
+    }
+
+    /// A base that is not there, is not whole, or is another folder's is no
+    /// base: the folder is sent whole.
+    #[test]
+    fn a_base_that_cannot_be_trusted_is_none() {
+        let dir = Scratch::new("no-base");
+        let sync = Syncing::new(&dir);
+        settle();
+        let names = ["./a.txt", "./sub/f.txt"];
+        sync.pack(&names, None, "p1");
+        let at = sync.kept.join("pack-manifest-p1.bin");
+        let good = std::fs::read(&at).unwrap();
+        let mut flipped = good.clone();
+        flipped[good.len() / 2] ^= 1;
+        let elsewhere = Manifest { folder: b"/elsewhere".to_vec(), ..Manifest::from_bytes(&good).unwrap() }.to_bytes();
+        for (n, bad) in [flipped, good[..good.len() - 1].to_vec(), Vec::new(), elsewhere].iter().enumerate() {
+            std::fs::write(&at, bad).unwrap();
+            let next = format!("n{n}");
+            let whole = sync.pack(&names, Some("p1"), &next);
+            assert_eq!((whole.said.clone(), whole.paths()), (Some(format!("full {next}\n")), vec!["a.txt", "sub/f.txt"]), "{n}");
+        }
+        assert_eq!(sync.pack(&names, Some("never"), "n9").said.as_deref(), Some("full n9\n"));
+        std::fs::write(&at, &good).unwrap();
+        assert_eq!(sync.pack(&names, Some("p1"), "n10").said.as_deref(), Some("unchanged p1\n"));
+    }
+
+    #[test]
+    fn a_folder_mostly_changed_is_sent_whole() {
+        let dir = Scratch::new("mostly");
+        let sync = Syncing::new(&dir);
+        settle();
+        let names = ["./big", "./a.txt"];
+        dir.sized("big", DELTA_BYTES + 1);
+        sync.pack(&names, None, "p1");
+        let whole = sync.pack(&names, Some("p1"), "p2");
+        assert_eq!((whole.said.as_deref(), whole.paths()), (Some("full p2\n"), vec!["big", "a.txt"]));
+        assert!(sync.has("p2"));
+
+        let found = |send, gone, bytes, all_bytes, same| Changes { send: vec![Vec::new(); send], gone: vec![Vec::new(); gone], bytes, all_bytes, same }.worth_it();
+        assert!(found(1, 0, DELTA_BYTES, DELTA_BYTES, 0) && !found(1, 0, DELTA_BYTES + 1, DELTA_BYTES + 1, 0));
+        assert!(found(1, 0, DELTA_BYTES + 1, 2 * DELTA_BYTES + 2, 1) && !found(1, 0, DELTA_BYTES + 2, 2 * DELTA_BYTES + 2, 1));
+        assert!(found(DELTA_NAMES, 0, 0, 0, 0) && !found(DELTA_NAMES, 1, 0, 0, 0) && found(DELTA_NAMES, 1, 0, 0, DELTA_NAMES + 1));
+    }
+
+    /// Manifests come back as they were written, and only the last few used
+    /// are kept; a file of anybody else's is let be.
+    #[test]
+    fn manifests_are_whole_and_few() {
+        let dir = Scratch::new("manifests");
+        let sync = Syncing::new(&dir);
+        let one = Seen::new(None, 0o644, 7, (5, 6), (7, 8), [9, 10], SystemTime::now());
+        let seen = HashMap::from([(b"a".to_vec(), one.clone()), (b"\xff\n".to_vec(), Seen { target: Some(b"\xfe".to_vec()), settled: false, ..one.clone() }), (Vec::new(), Seen { target: Some(Vec::new()), ..one })]);
+        let bytes = Manifest { folder: b"/w \xff".to_vec(), seen: seen.clone() }.to_bytes();
+        let back = Manifest::from_bytes(&bytes).unwrap();
+        assert_eq!((back.folder.as_slice(), back.seen), (&b"/w \xff"[..], seen));
+        // Whole by its sum and still not one: never read past its end.
+        for cut in 0..bytes.len() - 32 {
+            let sum = sha2::Sha256::digest(&bytes[..cut]);
+            assert!(Manifest::from_bytes(&[&bytes[..cut], &sum[..]].concat()).is_none(), "{cut}");
+        }
+        std::fs::write(sync.kept.join("sandbox-job_x.tgz"), "").unwrap();
+        for n in 0..MANIFESTS_MOST + 3 {
+            sync.ask(None, &format!("m{n}")).keep(HashMap::new()).unwrap();
+            let at = File::open(sync.kept.join(format!("pack-manifest-m{n}.bin"))).unwrap();
+            // The first is used again and again.
+            at.set_modified(UNIX_EPOCH + Duration::from_secs(if n == 0 { 9_999 } else { n as u64 })).unwrap();
+        }
+        assert!(sync.has("m0") && !sync.has("m3") && sync.has("m4") && sync.has(&format!("m{}", MANIFESTS_MOST + 2)));
+        assert_eq!(std::fs::read_dir(&sync.kept).unwrap().count(), MANIFESTS_MOST + 1);
+    }
+
+    #[test]
+    fn a_pack_is_told_of_others_whole_or_not_at_all() {
+        let vars = [(wire::PACK_MANIFEST_DIR_VAR, "/o"), (wire::PACK_FOLDER_REAL_VAR, "/w"), (wire::PACK_BASE_ID_VAR, "job_1-1"), (wire::PACK_NEXT_ID_VAR, "job_2-1"), (wire::PACK_RESULT_FILE_VAR, "/o/a.mode")];
+        let asked = |but: &str, is: Option<&str>| Ask::asked(|name| if name == but { is.map(OsString::from) } else { vars.iter().find(|(var, _)| *var == name).map(|(_, is)| OsString::from(is)) });
+        let whole = asked("", None).unwrap();
+        assert_eq!((whole.base.as_deref(), whole.next.as_str(), whole.manifest("x")), (Some("job_1-1"), "job_2-1", PathBuf::from("/o/pack-manifest-x.bin")));
+        for (name, _) in vars {
+            assert_eq!(asked(name, None).is_some(), name == wire::PACK_BASE_ID_VAR, "{name}");
+        }
+        for bad in ["", "../x", "a/b", "a b", ".."] {
+            assert!(asked(wire::PACK_NEXT_ID_VAR, Some(bad)).is_none() && asked(wire::PACK_BASE_ID_VAR, Some(bad)).unwrap().base.is_none(), "{bad}");
+        }
+        assert!(asked(wire::PACK_MANIFEST_DIR_VAR, Some("o")).is_none());
     }
 }

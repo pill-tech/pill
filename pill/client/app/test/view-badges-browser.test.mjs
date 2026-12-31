@@ -13,7 +13,8 @@ import { OWN_PNG, OWN_SVG, seedBadges } from "./view-badges-seed.mjs";
 const J = JSON.stringify;
 const chrome = { skip: process.env.CHROME ? false : "no Chrome (set CHROME)", timeout: 300_000 };
 
-const FIRST = ["Open PRs", "Mentions on X", "Release signing", "Unacknowledged incidents", "Growth"];
+/** The seven seeded, in their order: every one drawn in the sidebar. */
+const FIRST = ["Open PRs", "Mentions on X", "Release signing", "Unacknowledged incidents", "Growth", "Mascot board", "Budget"];
 
 async function open(t, features, opts = {}) {
   const was = process.env.PILL_DEMO_HUB_ENV;
@@ -25,8 +26,10 @@ async function open(t, features, opts = {}) {
     const w = seedBadges(app.hub);
     assert.deepEqual(w.said, []);
     await app.run(`location.hash = ${J(`#/p/${encodeURIComponent(w.project)}/views`)}`);
-    // The five seeded first, in their order: until they are all here the column holds the demo's own.
-    await app.until(`JSON.stringify([...document.querySelectorAll('.col li.vw-li > button.vw-row[data-view] .one')].map((n) => n.textContent)) === ${J(J(FIRST))}`, 30_000);
+    // The seven seeded first, in their order, then any the demo pinned, then All views for the hidden one.
+    await app.until(`JSON.stringify([...document.querySelectorAll('.col li.vw-li > button.vw-row[data-view] .one')].slice(0, ${FIRST.length}).map((n) => n.textContent)) === ${J(J(FIRST))} && !!document.querySelector('.col li.vw-all')`, 30_000);
+    const pinned = rows(app.hub, "sidebar_page").filter((v) => v.project === w.project && v.status === "pinned").length;
+    await app.until(`document.querySelectorAll('.col li.vw-li > button.vw-row[data-view]').length === ${pinned}`, 10_000);
     if (features.split(",").includes("sidebar_view_badges")) {
       await app.until("document.querySelectorAll('.col li.vw-li > button.vw-row[data-view] .vw-emblem').length >= 2", 15_000);
     }
@@ -81,7 +84,7 @@ test("a View's row leads with its icon on the built-in rows' columns and ends wi
   assert.deepEqual([by["Mentions on X"].badge.tone, by["Mentions on X"].badge.text], ["neutral", "12"]);
   assert.deepEqual([by["Release signing"].badge.text, by["Release signing"].badge.icon], ["", true], "an icon alone");
   assert.deepEqual([by["Unacknowledged incidents"].badge.text, by["Unacknowledged incidents"].badge.icon], ["99+", true]);
-  assert.deepEqual(["Open PRs", "Release signing", "Growth"].map((n) => by[n].icon), ["mark", "stroke", "mark"]);
+  assert.deepEqual(["Open PRs", "Release signing", "Growth", "Mascot board", "Budget"].map((n) => by[n].icon), ["mark", "stroke", "mark", "picture", "stroke"]);
   assert.ok(drawn.every((r) => !r.trail), "no icon at the row's end too");
   const all = drawn.find((r) => r.name.startsWith("All views"));
   assert.ok(all && all.icon === "stroke" && all.badge === null, "nothing is summed onto All views");

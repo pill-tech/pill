@@ -13,7 +13,9 @@
 //! - A render is asked for once, whatever becomes of its answer, and one
 //!   whose server is taken away under it is answered at once.
 //! - A task is its own thread's to ask for, one pill-router lost track of
-//!   too, and while no account can take a new render.
+//!   too, and while no account can take a new render. It is still, as is
+//!   the file it was kept as, once the hub starts again, and once
+//!   pill-router no longer has it.
 //!
 //! Run with `cargo test -p pill-hub --test plugins sound_mcp::`.
 
@@ -34,6 +36,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const T0: i64 = 1_900_000_000_000;
 const NODE_KEY: &str = "the-key-of-the-studio";
 const KEY: &str = "sk-router-sound-0123456789";
+const EXPIRED: &str = "No such render, or it is no longer kept.";
+const NOT_FOUND: &str = "sound task not found (only tasks started in this thread can be looked up here, or this task is no longer retained)";
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -193,8 +197,15 @@ fn pending(task: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": said.to_string() }], "structuredContent": said })
 }
 
+/// What pill-router answers of a task it does not have, or no longer.
+fn expired() -> Value {
+    let said = json!({ "error": { "code": "not_found", "message": EXPIRED } });
+    json!({ "content": [{ "type": "text", "text": said.to_string() }], "structuredContent": said, "isError": true })
+}
+
 struct World {
     _scratch: Scratch,
+    clock: Arc<pill_hub::ManualClock>,
     hub: pill_hub::Hub,
     member: Client,
     router: Router,
@@ -226,12 +237,44 @@ async fn world(name: &str) -> World {
     let other = member.created("project.create", json!({ "name": "Other" }));
     let router = router().await;
     member.done("pill_router.connect", json!({ "url": format!("{}/v1", router.url), "key": KEY }));
-    let mut w = World { _scratch: scratch, hub, member, router, node_id: node_id.to_string(), node, film, other, calls: 0 };
+    let mut w = World { _scratch: scratch, clock, hub, member, router, node_id: node_id.to_string(), node, film, other, calls: 0 };
     w.serving(true).await;
     w
 }
 
 impl World {
+    /// The hub stopped and started again on the same folder, its machine
+    /// back with the turns of `live` still under way.
+    async fn restarted(mut self, live: &[ThreadId]) -> World {
+        let config = (*self.hub.config).clone();
+        let owner = self.member_id().await;
+        drop(self.node);
+        self.hub.stop().await;
+        self.hub = pill_hub::Hub::start(config, self.clock.clone()).await.unwrap();
+        self.member = Client::connect(&self.hub.config.socket, json!({ "kind": "member", "member": owner, "key": self.hub.keys.local_key() }));
+        self.node = match StandIn::hello_full(&format!("ws://{}", self.hub.node_address()), &self.node_id, NODE_KEY, Some(live), false, MCP_FEATURES).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        };
+        self.router.asked();
+        self
+    }
+
+    async fn member_id(&self) -> String {
+        self.hub.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap()[0].id.to_string()
+    }
+
+    /// `thread` asks for `task`, which the router answers with `says`.
+    async fn asks(&mut self, thread: &ThreadId, task: &str, says: Value) -> Value {
+        self.router.says(Say::Result(says));
+        self.call(thread, "get_audio_result", json!({ "task_id": task })).await
+    }
+
+    /// How often a file was fetched since last looked at.
+    fn fetched(&self) -> usize {
+        self.router.asked().iter().filter(|seen| seen.method == "GET").count()
+    }
+
     /// Has the router say whether it serves Sound, and waits for the hub to
     /// have heard.
     async fn serving(&mut self, available: bool) {
@@ -340,6 +383,7 @@ async fn a_work_thread_is_given_sounds_five_tools_while_the_router_serves_it() {
         let (name, said) = (tool["name"].as_str().unwrap(), tool["description"].as_str().unwrap());
         assert!(said.starts_with(&format!("{name}, see [address removed]")), "{said}");
         assert_eq!(said.contains("confirm with the user before rendering it again"), pill_hub::sound_mcp::RENDERS.contains(&name), "{said}");
+        assert_eq!(said.ends_with("Only tasks started in this thread can be looked up here; share a finished clip with other threads using its pill-att:// attachment ID."), name == "get_audio_result", "{said}");
         assert_eq!(tool["inputSchema"], json!({ "type": "object", "properties": { "text": { "type": "string", "description": "As [address removed] says" } } }));
         assert_eq!(tool["annotations"], json!({ "title": name }));
     }
@@ -440,7 +484,7 @@ async fn a_task_is_its_own_threads_to_ask_for() {
     w.router.asked();
     for (thread, arguments) in [(&other, json!({ "task_id": "snd_7" })), (&maker, json!({ "task_id": "snd_8" })), (&maker, json!({})), (&maker, json!({ "task_id": 7 }))] {
         let refused = w.call(thread, "get_audio_result", arguments.clone()).await;
-        assert_eq!((error_code(&refused), refused["structuredContent"]["error"]["message"].as_str()), ("not_found", Some("sound task not found")), "{arguments}");
+        assert_eq!((error_code(&refused), refused["structuredContent"]["error"]["message"].as_str()), ("not_found", Some(NOT_FOUND)), "{arguments}");
     }
     assert!(w.router.asked().is_empty(), "never asked of pill-router");
     // Its own: asked for, and kept as it is finished.
@@ -498,6 +542,137 @@ async fn a_render_lost_track_of_can_still_be_asked_for() {
     assert!(done["structuredContent"]["file"]["attachment_id"].is_string(), "{done}");
     let renders = w.router.asked().iter().filter(|seen| seen.body["params"]["name"] == "generate_audio").count();
     assert_eq!(renders, 1);
+    w.hub.stop().await;
+}
+
+/// The hub started again: a finished task is still its own thread's to ask
+/// for, and is given the file it has, not fetched again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_task_is_its_threads_after_a_restart() {
+    let mut w = world("sound-restart-done").await;
+    let film = w.film.clone();
+    let (maker, _) = w.thread(&film).await;
+    let (other, _) = w.thread(&film).await;
+    w.router.says(Say::Result(finished("snd_1", "/v1/sound/files/f1")));
+    let made = w.call(&maker, "generate_audio", json!({})).await;
+    assert!(made["structuredContent"]["file"]["attachment_id"].is_string(), "{made}");
+
+    let mut w = w.restarted(&[maker.clone(), other.clone()]).await;
+    for (thread, task) in [(&other, "snd_1"), (&maker, "snd_2")] {
+        let refused = w.call(thread, "get_audio_result", json!({ "task_id": task })).await;
+        assert_eq!((error_code(&refused), refused["structuredContent"]["error"]["message"].as_str()), ("not_found", Some(NOT_FOUND)), "{task}");
+    }
+    assert!(w.router.asked().is_empty(), "never asked of pill-router");
+    assert_eq!(w.asks(&maker, "snd_1", finished("snd_1", "/v1/sound/files/f1")).await, made);
+    assert_eq!(w.fetched(), 0);
+    // Another thread's answer that names it takes it from no one still.
+    w.router.says(Say::Result(pending("snd_1")));
+    w.call(&other, "generate_audio", json!({})).await;
+    assert_eq!(error_code(&w.call(&other, "get_audio_result", json!({ "task_id": "snd_1" })).await), "not_found");
+    assert_eq!(w.asks(&maker, "snd_1", finished("snd_1", "/v1/sound/files/f1")).await, made);
+    w.hub.stop().await;
+}
+
+/// The hub started again under a render not finished, or lost track of: it
+/// is asked for as before, and kept once it is finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_render_under_way_can_be_asked_for_after_a_restart() {
+    let mut w = world("sound-restart-pending").await;
+    let film = w.film.clone();
+    let (maker, _) = w.thread(&film).await;
+    for answer in [pending("snd_1"), lost("snd_2")] {
+        w.router.says(Say::Result(answer));
+        w.call(&maker, "generate_audio", json!({})).await;
+    }
+    let mut w = w.restarted(std::slice::from_ref(&maker)).await;
+    for task in ["snd_1", "snd_2"] {
+        assert_eq!(w.asks(&maker, task, pending(task)).await["structuredContent"]["status"], "pending", "{task}");
+        let done = w.asks(&maker, task, finished(task, "/v1/sound/files/f")).await;
+        assert!(done["structuredContent"]["file"]["attachment_id"].is_string(), "{task}: {done}");
+        assert_eq!(w.fetched(), 1, "{task}");
+        assert_eq!(w.asks(&maker, task, finished(task, "/v1/sound/files/f")).await, done, "{task}");
+        assert_eq!(w.fetched(), 0, "{task}: not fetched again");
+    }
+    w.hub.stop().await;
+}
+
+/// A finished task pill-router no longer has is answered as it was, before
+/// the hub starts again and after, while its file is there; then, as one
+/// never finished, with pill-router's own words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_task_outlives_pill_routers_keeping_of_it() {
+    let mut w = world("sound-expired").await;
+    let film = w.film.clone();
+    let (maker, _) = w.thread(&film).await;
+    let (other, _) = w.thread(&film).await;
+    w.router.says(Say::Result(finished("snd_1", "/v1/sound/files/f1")));
+    let made = w.call(&maker, "generate_audio", json!({})).await;
+    let id = AttachmentId::parse(made["structuredContent"]["file"]["attachment_id"].as_str().unwrap_or_else(|| panic!("{made}"))).unwrap();
+    w.router.says(Say::Result(pending("snd_2")));
+    w.call(&maker, "generate_audio", json!({})).await;
+    w.router.asked();
+    assert_eq!(w.asks(&maker, "snd_1", expired()).await, made);
+
+    let mut w = w.restarted(&[maker.clone(), other.clone()]).await;
+    assert_eq!(w.asks(&maker, "snd_1", expired()).await, made);
+    assert_eq!((made["isError"].as_bool(), w.fetched()), (Some(false), 0));
+    assert_eq!(error_code(&w.call(&other, "get_audio_result", json!({ "task_id": "snd_1" })).await), "not_found");
+    // Any other failure is said as it is.
+    assert_eq!(error_code(&w.asks(&maker, "snd_1", lost("snd_1")).await), "unknown_outcome");
+
+    let words = |said: &Value| (error_code(said).to_owned(), said["structuredContent"]["error"]["message"].as_str().map(str::to_owned));
+    let gone = ("not_found".to_owned(), Some(EXPIRED.to_owned()));
+    assert_eq!(words(&w.asks(&maker, "snd_2", expired()).await), gone, "never finished");
+    attachments::forget(&w.uploads(), &id);
+    assert_eq!(words(&w.asks(&maker, "snd_1", expired()).await), gone, "its file is gone");
+    w.hub.stop().await;
+}
+
+/// What `keys.db` keeps of an answer is what its thread was given: no
+/// address, key or `_meta`, whatever pill-router said. One too long is not
+/// kept at all, and is made again from its file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_is_kept_with_no_address_or_key_and_only_up_to_its_most() {
+    let mut w = world("sound-stored").await;
+    let film = w.film.clone();
+    let (maker, _) = w.thread(&film).await;
+    let host = w.router.url["http://".len()..].to_owned();
+    let stored = |w: &World, task: &str| -> (Option<String>, Option<String>) {
+        let db = rusqlite::Connection::open_with_flags(w.hub.config.data.join("keys.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        db.query_row("SELECT attachment_id, result_json FROM sound_task WHERE task_id = ?1", [task], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+    };
+    let saying = |w: &World, task: &str, more: Value| {
+        let mut said = finished(task, &format!("{}/v1/sound/files/f1", w.router.url));
+        said["structuredContent"].as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        said["content"][0]["text"] = json!(said["structuredContent"].to_string());
+        said["content"].as_array_mut().unwrap().push(json!({ "type": "text", "text": format!("made at {} ({host}) with {KEY}", w.router.url) }));
+        said
+    };
+    let leaky = json!({ "_meta": { "token": "t" }, "seen": [{ "_meta": 1, "at": format!("{}/v1/mcp/sound", w.router.url), "host": host.clone(), "sent": format!("Bearer {KEY}") }] });
+    let answer = saying(&w, "snd_1", leaky);
+    for leak in [KEY, "_meta", "http://", &host] {
+        assert!(answer.to_string().contains(leak), "the router says {leak}");
+    }
+    w.router.says(Say::Result(answer));
+    let made = w.call(&maker, "generate_audio", json!({})).await;
+    let (file, kept) = stored(&w, "snd_1");
+    let kept = kept.expect("its answer is kept");
+    assert_eq!(file.as_deref(), made["structuredContent"]["file"]["attachment_id"].as_str());
+    assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), made);
+    for leak in [KEY, "Bearer sk-", "_meta", "http", &host] {
+        assert!(!kept.contains(leak), "{leak} is kept: {kept}");
+    }
+
+    let long = saying(&w, "snd_2", json!({ "notes": "x".repeat(64 * 1024) }));
+    w.router.says(Say::Result(long));
+    let made = w.call(&maker, "generate_audio", json!({})).await;
+    let file = &made["structuredContent"]["file"];
+    assert!(made["structuredContent"]["notes"].is_string() && file["attachment_id"].is_string(), "given whole");
+    assert_eq!(stored(&w, "snd_2"), (file["attachment_id"].as_str().map(str::to_owned), None));
+    let again = w.asks(&maker, "snd_2", expired()).await;
+    let said = &again["structuredContent"];
+    assert_eq!((again["isError"].as_bool(), said["task_id"].as_str(), said["status"].as_str()), (Some(false), Some("snd_2"), Some("completed")));
+    assert_eq!((&said["file"], said.get("notes")), (file, None));
     w.hub.stop().await;
 }
 

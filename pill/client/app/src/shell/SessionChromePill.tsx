@@ -211,11 +211,17 @@ export function SessionChromeSlot(props: { at: "side" | "drawer" | "thread"; thr
 /** Every top header a screen can have, as the sync's words find them (`InitialSync.tsx`), never the sidebar's. */
 const HEADS = [".thh", ".u-bar", ".pgh", ".mh", ".ab-bar", ".amh", ".akv-nav", ".ccbar", ".iac-h", ".lns-bar", ".dlv-bar"].map((h) => `.scr.app ${h}`).join(", ");
 
+/**
+ * What no header is looked for in. A thread's head behind the file over it (`thread/besideFocus.ts`) is inert too, but is
+ * the screen's still: the pill stands where it stood before the file came.
+ */
+const NOT_HEADS = ".sh, .sft, .lnp, .srp, [inert]:not(.th:has(> .dlp) > .thh)";
+
 /** The active screen's top header: drawn, in the window's upper half, the topmost (then the widest reaching right). */
 export function activeHeader(): HTMLElement | null {
   let best: { el: HTMLElement; r: DOMRect } | null = null;
   for (const h of document.querySelectorAll<HTMLElement>(HEADS)) {
-    if (h.closest(".sh, .sft, .lnp, .srp, [inert]")) continue;
+    if (h.closest(NOT_HEADS)) continue;
     const r = h.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0 || r.top >= innerHeight / 2 || r.bottom <= 0) continue;
     const see = h.checkVisibility;

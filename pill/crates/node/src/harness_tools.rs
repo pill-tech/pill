@@ -1084,6 +1084,35 @@ pub fn heal_mcp_defaults(table: &HarnessSettings, paths: &Paths) -> Result<bool,
     Ok(true)
 }
 
+/// What names a gateway at the top of Muse's `settings.json`.
+const MUSE_GATEWAY: &str = "endpoint_transport";
+
+/// Muse's `settings.json` at `file`, in the home of `harness`, rid of the
+/// gateway it names ([`MUSE_GATEWAY`]), every other key kept: before Muse
+/// runs there on its own account, which a gateway is never to be sent the
+/// key of. One not there is not made, and one naming none is not written.
+/// Whether it was changed. An error where it cannot be read or written, or is
+/// no JSON object yet speaks of a gateway: Muse might read one there. Written
+/// as [`heal_mcp_defaults`] writes.
+pub(crate) fn drop_muse_gateway(harness: &str, file: &Path, paths: &Paths) -> Result<bool, String> {
+    let path = paths.write_target(harness, &file.to_string_lossy())?;
+    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    };
+    let Ok(Value::Object(mut top)) = serde_json::from_str(&text) else {
+        return if text.contains(MUSE_GATEWAY) { Err(format!("{}: names a gateway ({MUSE_GATEWAY}), and is not JSON it can be taken out of", path.display())) } else { Ok(false) };
+    };
+    if top.remove(MUSE_GATEWAY).is_none() {
+        return Ok(false);
+    }
+    let rid = serde_json::to_string_pretty(&top).map_err(|err| format!("{}: {err}", path.display()))?;
+    write_whole(&paths.data, &path, &(rid + "\n"))?;
+    Ok(true)
+}
+
 /// A skill's name is one folder's name.
 fn plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
@@ -2140,7 +2169,7 @@ fn race_point(_point: &'static str) {
 pub(crate) use pill_platform::sealed_root::at;
 
 /// How deep a folder the node takes away may be.
-const REMOVE_MAX_DEPTH: usize = 2 * COPY_MAX_DEPTH;
+pub(crate) const REMOVE_MAX_DEPTH: usize = 2 * COPY_MAX_DEPTH;
 
 /// A name for a file being written in a folder, then moved onto its own:
 /// no other write uses it, now or at the same moment.
@@ -2769,6 +2798,7 @@ pub fn put_project_skills(
     owners: &[&str],
     project: Option<&ProjectId>,
     paths: &Paths,
+    made: Option<&MadeWorktree>,
 ) -> Result<usize, String> {
     let Some(said) = harness.tools.as_ref().and_then(|tools| tools.project_skills.as_deref()) else { return Ok(0) };
     let relative = project_skills_dir(said)?;
@@ -3112,7 +3142,7 @@ pub fn put_project_skills(
         // Named in the exclude block: what is linked here, and what is named
         // for a project on this node still (another worktree may link it).
         let scoped: BTreeSet<String> = settings.skills.iter().filter(|skill| skill.on && !skill.global()).map(|skill| skill.name.clone()).collect();
-        if let Err(why) = keep_out_of_git(folder, &owned, &relative, &linked, &scoped) {
+        if let Err(why) = keep_out_of_git(folder, &owned, made, &relative, &linked, &scoped) {
             tracing::warn!(folder = %folder.display(), "a project's skills may show in git status: {why}");
         }
     }
@@ -3197,7 +3227,7 @@ const EXCLUDE_MAX_BYTES: u64 = 1 << 20;
 /// Elsewhere (the checkout a worktree was made from) its git folder is
 /// opened as it is, and its `info` made there if it is not (a checkout
 /// made from a template with none, say), never through a link (#1640 R1).
-fn exclude_dir(said: &Path, owned: &Owned) -> Result<(Dir, OsString), String> {
+fn exclude_dir(said: &Path, owned: &Owned, made: Option<&MadeWorktree>) -> Result<(Dir, OsString), String> {
     let (Some(dir), Some(name)) = (said.parent(), said.file_name()) else {
         return Err(format!("git named {} for its exclude file", said.display()));
     };
@@ -3217,7 +3247,7 @@ fn exclude_dir(said: &Path, owned: &Owned) -> Result<(Dir, OsString), String> {
     // there was made from. What runs in the worktree may point its `.git`
     // at a git folder of its own making whose common folder is anywhere
     // (#S2 M4): never written in.
-    if inside.is_none() && !common_dir_vouched(&whole, owned) {
+    if inside.is_none() && !common_dir_vouched(&whole, owned, made) {
         return Err(format!("{}: not the git folder this thread's worktree was made from; left as it is", whole.display()));
     }
     let held = match inside {
@@ -3236,51 +3266,27 @@ fn exclude_dir(said: &Path, owned: &Owned) -> Result<(Dir, OsString), String> {
     Ok((held, name.to_owned()))
 }
 
-/// A small file's text, read where it is (never through a link, never a
-/// FIFO waited on), at most [`MARK_MAX_BYTES`].
-fn small_text(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let file = sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), path, true).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut text = String::new();
-    file.take(MARK_MAX_BYTES).read_to_string(&mut text).ok()?;
-    Some(text)
+/// The worktree the node made for a thread, by the node's own store, where
+/// nothing in a thread writes ([`crate::store::Store::worktree`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MadeWorktree {
+    /// Where the node made it: `{data}/threads/<thread>/tree`.
+    pub tree: PathBuf,
+    /// The root of the repository it was made from.
+    pub repo_root: PathBuf,
 }
 
 /// Whether `info` (a git folder's `info`, outside the thread's own folder)
 /// is that of the git folder the thread's worktree was made from: the
-/// worktree being the nearest folder from the working folder up to the
-/// thread's own with a `.git` file of its own. The node pins that git
-/// folder as it makes the worktree ([`crate::git::worktree_common_pin`]):
-/// it must be that one. A worktree made before it pinned one: git's own
-/// record of the worktree in that git folder (`worktrees/<name>/gitdir`)
-/// must point back at the worktree's `.git`. Anything else: no.
-fn common_dir_vouched(info: &Path, owned: &Owned) -> bool {
-    let Some(common) = info.parent() else { return false };
-    let mut at = owned.folder_real.clone();
-    let root = loop {
-        if !at.starts_with(&owned.top_real) {
-            break None;
-        }
-        if at.join(".git").symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-            break Some(at.clone());
-        }
-        if at == owned.top_real || !at.pop() {
-            break None;
-        }
-    };
-    let Some(root) = root else { return false };
+/// working folder is in the worktree the node made (`made`), and the git
+/// folder is the one every record of that worktree agrees on, the node's
+/// own among them ([`crate::git::vouched_common`]). Neither a `.git` nor a
+/// `.git-common` pin is taken at its word: both are in the thread's own
+/// folder, where what runs there may write them. No worktree noted: no.
+fn common_dir_vouched(info: &Path, owned: &Owned, made: Option<&MadeWorktree>) -> bool {
+    let (Some(common), Some(made)) = (info.parent(), made) else { return false };
     let real = |path: &Path| std::fs::canonicalize(path).ok();
-    let Some(common_real) = real(common) else { return false };
-    let pin = crate::git::worktree_common_pin(&root);
-    if pin.symlink_metadata().is_ok() {
-        return small_text(&pin).and_then(|said| real(Path::new(said.trim()))).is_some_and(|pinned| pinned == common_real);
-    }
-    let Some(dot_git) = real(&root.join(".git")) else { return false };
-    let Ok(entries) = std::fs::read_dir(common_real.join("worktrees")) else { return false };
-    entries.flatten().take(4096).any(|entry| small_text(&entry.path().join("gitdir")).and_then(|said| real(Path::new(said.trim()))).is_some_and(|back| back == dot_git))
+    real(&made.tree).is_some_and(|tree| owned.folder_real.starts_with(tree)) && real(common).is_some_and(|common| crate::git::vouched_common(&made.tree, &made.repo_root) == Some(common))
 }
 
 /// What the exclude file `name` in `dir` says (nothing when it is not
@@ -3326,14 +3332,14 @@ fn read_exclude(dir: &Dir, name: &OsStr, shown: &Path) -> Result<(String, u32), 
 /// make it, or a folder on the way, a link to a file of the node's, or a
 /// FIFO: neither is ever followed nor waited on, so no file of the node's
 /// is read into the folder (Review 2, P1-1b).
-fn keep_out_of_git(folder: &Path, owned: &Owned, relative: &Path, linked: &BTreeSet<String>, scoped: &BTreeSet<String>) -> Result<(), String> {
+fn keep_out_of_git(folder: &Path, owned: &Owned, made: Option<&MadeWorktree>, relative: &Path, linked: &BTreeSet<String>, scoped: &BTreeSet<String>) -> Result<(), String> {
     let Some((exclude, prefix)) = exclude_of(folder)? else { return Ok(()) };
     let relative = relative.to_string_lossy().into_owned();
     if prefix.chars().chain(relative.chars()).any(char::is_control) || linked.iter().any(|name| name.chars().any(char::is_control)) {
         return Err("a folder or skill name with a control character in it is never written in a git exclude file".into());
     }
     let under = |name: &str| format!("/{}{}/{}", gitignore_escaped(&prefix), gitignore_escaped(&relative), gitignore_escaped(name));
-    let (dir, name) = exclude_dir(&exclude, owned)?;
+    let (dir, name) = exclude_dir(&exclude, owned, made)?;
     let exclude = if exclude.is_absolute() { exclude } else { folder.join(exclude) };
     let _one = EXCLUDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (text, mode) = read_exclude(&dir, &name, &exclude)?;
@@ -3505,8 +3511,9 @@ pub fn hub_skill_dirs_apart(settings: &Settings) -> Vec<PathBuf> {
 enum Through {
     /// A link to the same path in the shared home, whatever is there.
     Link,
-    /// A link to a file of the shared home the harness writes anew (a
-    /// sign-in, its settings, its servers): written beside and moved onto
+    /// A link to a file of the shared home the harness writes anew (its
+    /// servers; never a sign-in, which only
+    /// [`crate::settings::adopt_account_token`] keeps): written beside and moved onto
     /// its place, the link is replaced by a file of the overlay's own. That
     /// file, newer than the shared home's, is moved into the shared home
     /// (what the harness would have written there through the link), else
@@ -3527,23 +3534,28 @@ const GEMINI_TOKEN: &str = "antigravity-acp/acp_token.json";
 /// home's, never a file of the thread's (B126 P2-B, [`hub_skills_env`]).
 const GEMINI_SETTINGS: &str = "antigravity-acp/settings.json";
 const GEMINI_LINKS: [(&str, Through); 5] = [
-    (GEMINI_TOKEN, Through::File),
+    (GEMINI_TOKEN, Through::Link),
     (GEMINI_SETTINGS, Through::Link),
     ("antigravity-acp/conversations", Through::Link),
     ("antigravity-cli", Through::Link),
     ("config/mcp_config.json", Through::File),
 ];
-/// Muse's own configuration folder: its skills the thread's; its sign-in
-/// (keys it mints written anew), its settings and git's the shared one's.
-/// Its settings are always a link to the shared one's, never a file of the
-/// thread's moved onto them ([`hub_skills_env`]): one filtered for the
-/// thread's run ([`muse_settings_overlay`]) must never land on the shared
-/// settings every Muse thread of the node reads.
+/// Muse's own configuration folder: its skills the thread's; its sign-in,
+/// its settings and git's the run's mode's home's. Its settings are always
+/// a link to the mode's home's, never a file of the thread's moved onto
+/// them ([`hub_skills_env`]): one filtered for the thread's run
+/// ([`muse_settings_overlay`]) must never land on the settings every Muse
+/// thread of that mode reads.
 const XDG_OWN: [&str; 2] = ["muse", "muse/skills"];
+/// Muse's sign-in and its lock in its configuration folder: linked into a
+/// thread's own only for a run on its own account ([`hub_skills_env`],
+/// [`muse_settings_overlay`]).
+const MUSE_TOKEN: &str = "muse/auth.json";
+const MUSE_LOCK: &str = "muse/.auth.json.lock";
 /// Muse's settings (its host MCP servers among them) in its configuration
 /// folder.
 const MUSE_SETTINGS: &str = "muse/settings.json";
-const XDG_LINKS: [(&str, Through); 4] = [("git", Through::Link), ("muse/auth.json", Through::File), ("muse/.auth.json.lock", Through::File), (MUSE_SETTINGS, Through::Link)];
+const XDG_LINKS: [(&str, Through); 4] = [("git", Through::Link), (MUSE_TOKEN, Through::Link), (MUSE_LOCK, Through::Link), (MUSE_SETTINGS, Through::Link)];
 
 /// `overlay`: a folder of the node's that reads as `shared` but for its
 /// `own` folders (made, `0700`; a link in the place of one, taken away
@@ -3554,7 +3566,7 @@ const XDG_LINKS: [(&str, Through); 4] = [("git", Through::Link), ("muse/auth.jso
 /// again; a file of the overlay's own in the place of a [`Through::File`]
 /// is moved into `shared` or let go, and the link made again; anything
 /// else in a link's place is left alone, warned of. Blocking.
-fn overlay(paths: &Paths, shared: &Path, overlay: &Path, own: &[&str], links: &[(&str, Through)]) -> Result<(), String> {
+fn overlay(shared: &Path, overlay: &Path, own: &[&str], links: &[(&str, Through)]) -> Result<(), String> {
     for dir in std::iter::once("").chain(own.iter().copied()) {
         let at = overlay.join(dir);
         if std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink()) {
@@ -3564,14 +3576,14 @@ fn overlay(paths: &Paths, shared: &Path, overlay: &Path, own: &[&str], links: &[
         sealed_root::set_path_mode(&at, 0o700).map_err(io(&at))?;
     }
     for &(link, through) in links {
-        overlay_link(paths, &overlay.join(link), &shared.join(link), through)?;
+        overlay_link(&overlay.join(link), &shared.join(link), through)?;
     }
     Ok(())
 }
 
 /// One link of [`overlay`]'s: `at`, to `to` in the shared home. Blocking.
 #[cfg(not(windows))]
-fn overlay_link(paths: &Paths, at: &Path, to: &Path, through: Through) -> Result<(), String> {
+fn overlay_link(at: &Path, to: &Path, through: Through) -> Result<(), String> {
     match std::fs::symlink_metadata(at) {
         Ok(meta) if meta.file_type().is_symlink() => {
             if std::fs::read_link(at).is_ok_and(|now| now == to) {
@@ -3579,7 +3591,7 @@ fn overlay_link(paths: &Paths, at: &Path, to: &Path, through: Through) -> Result
             }
             std::fs::remove_file(at).map_err(io(at))?;
         }
-        Ok(meta) if meta.is_file() && matches!(through, Through::File) => adopt(paths, at, to)?,
+        Ok(meta) if meta.is_file() && matches!(through, Through::File) => adopt(at, to)?,
         Ok(_) => {
             warn_not_a_link(at);
             return Ok(());
@@ -3596,10 +3608,10 @@ fn overlay_link(paths: &Paths, at: &Path, to: &Path, through: Through) -> Result
 /// ([`crate::settings::is_own`]). A file not in the shared home yet has no
 /// link until the run after it is written there. Blocking.
 #[cfg(windows)]
-fn overlay_link(paths: &Paths, at: &Path, to: &Path, through: Through) -> Result<(), String> {
+fn overlay_link(at: &Path, to: &Path, through: Through) -> Result<(), String> {
     if crate::settings::is_own(at, to)? {
         match std::fs::symlink_metadata(at) {
-            Ok(meta) if meta.is_file() && matches!(through, Through::File) => adopt(paths, at, to)?,
+            Ok(meta) if meta.is_file() && matches!(through, Through::File) => adopt(at, to)?,
             Ok(_) => {
                 warn_not_a_link(at);
                 return Ok(());
@@ -3621,34 +3633,14 @@ fn warn_not_a_link(at: &Path) {
     }
 }
 
-/// The harness's home that `path` is in, as `path` spells it: Windows opens
-/// one folder by a name in any letters.
-fn home_above(paths: &Paths, path: &Path) -> Option<PathBuf> {
-    let homes = paths.homes();
-    let parts = crate::settings::any_case_parts;
-    let same = |dir: &Path| if cfg!(windows) { parts(dir) == parts(&homes) } else { dir == homes };
-    path.ancestors().find(|at| at.parent().is_some_and(same)).map(Path::to_path_buf)
-}
-
 /// A file the harness wrote anew in an overlay (`at`) where the
 /// node's link to `to` in the shared home was: moved onto `to` when newer
 /// than it (or `to` is not there), as written through the link it would
-/// have been; else let go. A sign-in (Muse's) only as
-/// [`crate::settings::adopt_account_token`] keeps one: never a copy of a
-/// grant of the hub's, held or taken back. Under the grants' write lock.
-/// Looked at again once the lock is held: nothing to do where it is no
-/// longer such a file. Blocking.
-fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
+/// have been; else let go. Never a sign-in ([`Through::File`]). Under the
+/// grants' write lock. Looked at again once the lock is held: nothing to do
+/// where it is no longer such a file. Blocking.
+fn adopt(at: &Path, to: &Path) -> Result<(), String> {
     use pill_platform::storage::{OsStorage, PrivateStorage};
-    let home = home_above(paths, to);
-    // It takes the write lock itself: before this does.
-    if let Some(home) = &home
-        && let Some(sign_in) = crate::settings::sign_in_of(home, to)
-    {
-        let named = |part: Option<&OsStr>| part.and_then(OsStr::to_str).map(str::to_owned).ok_or_else(|| format!("{}: not a harness's sign-in by its name", to.display()));
-        return crate::settings::adopt_account_token(paths, &named(home.file_name())?, &named(Some(sign_in.as_os_str()))?, at).map(drop);
-    }
-    let home = home.unwrap_or_else(|| paths.homes());
     crate::grants::with_write_lock(|| {
         #[cfg(windows)]
         if !crate::settings::mode_links::is_own(at, to)? {
@@ -3675,21 +3667,14 @@ fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
         if let Some(up) = to.parent() {
             std::fs::create_dir_all(up).map_err(io(up))?;
         }
-        let copied = crate::settings::replace_shared(paths, &home, to, || {
-            if std::fs::rename(at, to).is_ok() {
-                return Ok(false);
-            }
+        if std::fs::rename(at, to).is_err() {
             // Another disk: copied beside it, then moved onto it.
             let beside = to.with_file_name(format!(".{}.pill-new.{}", to.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
-            let copied = copy_private(at, &beside).map_err(io(&beside)).and_then(|()| std::fs::rename(&beside, to).map_err(io(to)));
-            if copied.is_err() {
+            copy_private(at, &beside).map_err(io(&beside)).and_then(|()| std::fs::rename(&beside, to).map_err(io(to))).inspect_err(|_| {
                 let _ = std::fs::remove_file(&beside);
-            }
-            copied.map(|()| true)
-        })?;
-        // The shared one is the new one by now, and every home told of it:
-        // on Windows one still open here is let go by a later run.
-        if copied {
+            })?;
+            // The shared one is the new one by now: on Windows one still
+            // open here is let go by a later run.
             match std::fs::remove_file(at) {
                 Err(err) if cfg!(windows) => tracing::info!(at = %at.display(), "a file moved into the shared home is still open in a thread's own: left there for now: {err}"),
                 removed => removed.map_err(io(at))?,
@@ -3737,7 +3722,16 @@ fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
 ///   link to its mode's home's: one agy wrote there is taken away, never
 ///   moved onto the mode's home's (B126 P2-B);
 /// - Muse: `XDG_CONFIG_HOME` a configuration folder of the thread's own,
-///   likewise for `muse/skills`.
+///   likewise for `muse/skills`, all else its run's mode's home's
+///   (`env`'s). Its sign-in and lock (`muse/auth.json`,
+///   `muse/.auth.json.lock`) are linked only for a run on its own account;
+///   through the gateway neither is in the thread's folder, and one there
+///   is taken away. A sign-in Muse wrote of its own over the link is kept as
+///   the grants' shared one ([`crate::settings::adopt_muse_token`]), never
+///   moved onto the mode's home's link to it; a lock is let go
+///   ([`crate::settings::let_go_muse_lock`]). Its `settings.json` is always a link to its mode's
+///   home's: one Muse wrote there is taken away, never moved onto the
+///   mode's home's (as Antigravity's, B126 P2-B and P2-2);
 ///
 /// Even with no skill laid out, so the run never reads the shared home's
 /// skills either. Nothing for another harness. For Antigravity, each of
@@ -3760,7 +3754,7 @@ pub fn hub_skills_env(harness: &str, paths: &Paths, thread: &str, active: &Path,
         std::fs::create_dir_all(&overlays).map_err(io(&overlays))?;
         sealed_root::set_path_mode(&overlays, 0o700).map_err(io(&overlays))?;
         let at = overlays.join(name);
-        overlay(paths, &shared(var)?, &at, own_dirs, links)?;
+        overlay(&shared(var)?, &at, own_dirs, links)?;
         Ok(vec![(var.to_owned(), shown(&at))])
     };
     Ok(match pill_proto::api::harness_id(harness).as_str() {
@@ -3802,7 +3796,7 @@ pub fn hub_skills_env(harness: &str, paths: &Paths, thread: &str, active: &Path,
                     // A file agy writes there after this is left for the next
                     // run to keep as above, never moved onto the mode's
                     // home's link to the shared one.
-                    GEMINI_LINKS.iter().map(|&(link, through)| (link, if link == GEMINI_TOKEN { Through::Link } else { through })).collect()
+                    GEMINI_LINKS.to_vec()
                 }
             };
             let given = home(GEMINI_OVERLAY, "GEMINI_HOME", &GEMINI_OWN, &links)?;
@@ -3814,16 +3808,25 @@ pub fn hub_skills_env(harness: &str, paths: &Paths, thread: &str, active: &Path,
             given
         }
         "muse" => {
-            // A file in the place of its settings' link (one filtered for
-            // a run before, [`muse_settings_overlay`], or one Muse wrote):
-            // taken away, never moved onto the shared settings, so
-            // [`overlay`] links it again. Only in folders of the thread's
-            // own: never through a link to the shared folder.
+            let config = overlays.join(XDG_OVERLAY);
+            // Only in folders of the thread's own: one made before as a link
+            // would lead to the mode's home, or the shared one.
+            // [`overlay`] makes them folders; the next run looks again.
             let own_folders = [XDG_OVERLAY.to_owned(), format!("{XDG_OVERLAY}/muse")].iter().all(|dir| std::fs::symlink_metadata(overlays.join(dir)).ok().is_none_or(|meta| meta.is_dir() && !meta.file_type().is_symlink()));
+            // Its settings are the mode's home's, written from the mode's
+            // own body before every run: a file in the place of their link
+            // (one filtered for a run before, [`muse_settings_overlay`], or
+            // one Muse wrote) is taken away, never moved onto them, so one
+            // of the other mode's never lands on them and [`overlay`] links
+            // them again.
             if own_folders && let Ok(home) = shared("XDG_CONFIG_HOME") {
-                drop_own_file(&overlays.join(XDG_OVERLAY).join(MUSE_SETTINGS), &home.join(MUSE_SETTINGS))?;
+                drop_own_file(&config.join(MUSE_SETTINGS), &home.join(MUSE_SETTINGS))?;
             }
-            home(XDG_OVERLAY, "XDG_CONFIG_HOME", &XDG_OWN, &XDG_LINKS)?
+            // Its sign-in and lock: on its own account alone, a sign-in Muse
+            // wrote there kept as the grants' shared one; a file Muse writes
+            // there after this is left for the next run to settle likewise.
+            settle_muse_sign_in(paths, harness, &config, mode)?;
+            home(XDG_OVERLAY, "XDG_CONFIG_HOME", &XDG_OWN, &muse_links_for(&XDG_LINKS, mode))?
         }
         _ => Vec::new(),
     })
@@ -3841,9 +3844,42 @@ pub fn muse_overlay_dir(paths: &Paths, thread: &str) -> PathBuf {
     paths.data.join(MUSE_OVERLAYS).join(thread)
 }
 
-/// What a configuration folder of [`MUSE_OVERLAYS`] links to the shared
-/// one: all but its settings, which are a file of its own.
-const MUSE_APART_LINKS: [(&str, Through); 4] = [("git", Through::Link), ("muse/skills", Through::Link), ("muse/auth.json", Through::File), ("muse/.auth.json.lock", Through::File)];
+/// What a configuration folder of [`MUSE_OVERLAYS`] links to the run's
+/// mode's one: all but its settings, which are a file of its own; its
+/// sign-in and lock ([`MUSE_TOKEN`], [`MUSE_LOCK`]) on its own account
+/// alone ([`muse_settings_overlay`]).
+const MUSE_APART_LINKS: [(&str, Through); 4] = [("git", Through::Link), ("muse/skills", Through::Link), (MUSE_TOKEN, Through::Link), (MUSE_LOCK, Through::Link)];
+
+/// A sign-in and lock Muse wrote of its own in a configuration folder of a
+/// thread's (`config`: [`HUB_OVERLAYS`]' or [`MUSE_OVERLAYS`]') where the
+/// links to its run's mode's were, for a run in `mode`: on its own account
+/// the sign-in kept as the grants' shared one of `harness` where newer
+/// ([`crate::settings::adopt_muse_token`]), never moved onto the mode's home's
+/// link to it, and the lock let go ([`crate::settings::let_go_muse_lock`]);
+/// through the gateway both taken away, never moved anywhere. Only where `config` and its `muse` are
+/// folders of their own (never through a link). Blocking.
+fn settle_muse_sign_in(paths: &Paths, harness: &str, config: &Path, mode: crate::grants::RunAuth) -> Result<(), String> {
+    let own_folders = [config.to_path_buf(), config.join("muse")].iter().all(|dir| std::fs::symlink_metadata(dir).ok().is_none_or(|meta| meta.is_dir() && !meta.file_type().is_symlink()));
+    if !own_folders {
+        return Ok(());
+    }
+    match mode {
+        crate::grants::RunAuth::Api => {
+            drop_sign_in(&config.join(MUSE_TOKEN))?;
+            drop_sign_in(&config.join(MUSE_LOCK))
+        }
+        crate::grants::RunAuth::Account => {
+            crate::settings::adopt_muse_token(paths, harness, &config.join(MUSE_TOKEN))?;
+            crate::settings::let_go_muse_lock(paths, harness, &config.join(MUSE_LOCK))
+        }
+    }
+}
+
+/// `links` for a run in `mode`: through the gateway, without Muse's sign-in
+/// and lock.
+fn muse_links_for(links: &[(&'static str, Through)], mode: crate::grants::RunAuth) -> Vec<(&'static str, Through)> {
+    links.iter().copied().filter(|(link, _)| mode == crate::grants::RunAuth::Account || (*link != MUSE_TOKEN && *link != MUSE_LOCK)).collect()
+}
 
 /// Muse's settings without the host MCP servers named as a run's
 /// ([`muse_settings_filtered`]).
@@ -3893,9 +3929,11 @@ fn write_muse_settings(base: &Path, relative: &Path, body: &[u8]) -> Result<(), 
 }
 
 /// Takes away `thread`'s configuration folder of [`MUSE_OVERLAYS`], if
-/// any: a sign-in Muse wrote anew in it moved into `shared` first when
-/// newer ([`adopt`]), never through a link; nothing in it followed. Blocking.
-pub fn clear_muse_overlay(paths: &Paths, thread: &str, shared: Option<&Path>) -> Result<(), String> {
+/// any, for a run of `harness` in `mode`: a sign-in Muse wrote anew in it on
+/// its own account kept as the grants' shared one first when newer
+/// ([`settle_muse_sign_in`]), never through a link nor onto a mode's home's
+/// link; nothing in it followed. Blocking.
+pub fn clear_muse_overlay(paths: &Paths, thread: &str, harness: &str, mode: crate::grants::RunAuth) -> Result<(), String> {
     if !plain_name(thread) {
         return Ok(());
     }
@@ -3913,18 +3951,7 @@ pub fn clear_muse_overlay(paths: &Paths, thread: &str, shared: Option<&Path>) ->
         Err(err) => return Err(format!("{}: {err}", root.join(thread).display())),
     }
     let dir = root.join(thread);
-    if let Some(shared) = shared {
-        let muse = dir.join("muse");
-        let real = [&dir, &muse].iter().all(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink()));
-        if real {
-            for sign_in in ["auth.json", ".auth.json.lock"] {
-                let (file, to) = (muse.join(sign_in), shared.join("muse").join(sign_in));
-                if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
-                    adopt(paths, &file, &to)?;
-                }
-            }
-        }
-    }
+    settle_muse_sign_in(paths, harness, &dir, mode)?;
     at::remove_all(&held, name, REMOVE_MAX_DEPTH).map_err(io(&dir))
 }
 
@@ -3947,9 +3974,15 @@ pub fn clear_muse_overlay(paths: &Paths, thread: &str, shared: Option<&Path>) ->
 /// outside the working folder; with none, the shared one, and that folder
 /// taken away ([`clear_muse_overlay`]). Any other: left as it is.
 ///
+/// `shared` is the configuration folder of the run's mode (`mode`,
+/// [`crate::settings::prepare_mode_home`]): a folder apart links its
+/// sign-in and lock on its own account alone, and a sign-in Muse wrote in it
+/// is kept as the grants' shared one of `harness`, never moved onto the mode's
+/// home's link ([`settle_muse_sign_in`]).
+///
 /// Settings not there, or not read as JSON: nothing filtered (said once),
 /// and never an error of the run's. Blocking.
-pub fn muse_settings_overlay(paths: &Paths, thread: &str, shared: &Path, given: &Path, session: &BTreeSet<String>) -> Result<PathBuf, String> {
+pub fn muse_settings_overlay(paths: &Paths, thread: &str, harness: &str, shared: &Path, given: &Path, session: &BTreeSet<String>, mode: crate::grants::RunAuth) -> Result<PathBuf, String> {
     if !plain_name(thread) || !shared.is_absolute() {
         return Ok(given.to_path_buf());
     }
@@ -3985,11 +4018,11 @@ pub fn muse_settings_overlay(paths: &Paths, thread: &str, shared: &Path, given: 
         if let Some(MuseFiltered { body, .. }) = &filtered {
             write_muse_settings(&thread_own(paths, thread), &own_relative, body)?;
         }
-        clear_muse_overlay(paths, thread, Some(shared))?;
+        clear_muse_overlay(paths, thread, harness, mode)?;
         return Ok(given.to_path_buf());
     }
     let Some(MuseFiltered { body, .. }) = filtered else {
-        clear_muse_overlay(paths, thread, Some(shared))?;
+        clear_muse_overlay(paths, thread, harness, mode)?;
         return Ok(shared.to_path_buf());
     };
     let root = paths.data.join(MUSE_OVERLAYS);
@@ -3998,7 +4031,8 @@ pub fn muse_settings_overlay(paths: &Paths, thread: &str, shared: &Path, given: 
         return Err(format!("{}: not a folder of the node's", root.display()));
     }
     let dir = muse_overlay_dir(paths, thread);
-    overlay(paths, shared, &dir, &["muse"], &MUSE_APART_LINKS)?;
+    settle_muse_sign_in(paths, harness, &dir, mode)?;
+    overlay(shared, &dir, &["muse"], &muse_links_for(&MUSE_APART_LINKS, mode))?;
     write_muse_settings(&root, Path::new(thread), &body)?;
     Ok(dir)
 }
@@ -4329,10 +4363,10 @@ pub(crate) fn in_real_folders(folder: PathBuf, link: &Path) -> Result<Option<Pat
 /// [`crate::settings::unlink_shared`]). Under the grants' write lock.
 ///
 /// `sign_in` is its path in `home`. Codex's in each home apart of an
-/// account's run ([`CODEX_OVERLAYS`]) and Muse's in each configuration
-/// folder ([`HUB_OVERLAYS`], [`MUSE_OVERLAYS`]), which links it in either
-/// mode, whether it has the link yet or not. Antigravity's
-/// ([`HUB_OVERLAYS`]) says nothing of the mode it was made for, and one of a
+/// account's run ([`CODEX_OVERLAYS`]), whether it has the link yet or not.
+/// Antigravity's home ([`HUB_OVERLAYS`]) and Muse's configuration folder of
+/// either kind ([`HUB_OVERLAYS`], [`MUSE_OVERLAYS`]) say
+/// nothing of the mode they were made for, and one of a
 /// gateway run must never be given a sign-in: only where the node's link
 /// is, an old one that could not be pointed again among them
 /// ([`crate::settings::mode_links::is_linked`]). Only in folders, never
@@ -4349,7 +4383,7 @@ pub(crate) fn sign_in_links(paths: &Paths, home: &Path, shared: &Path, sign_in: 
         slot.into_iter().map(|slot| (paths.data.join(CODEX_OVERLAYS), Path::new(&slot).join(CODEX_AUTH), false)).collect()
     } else if sign_in == Path::new(crate::grants::MUSE_AUTH) {
         let auth = Path::new("muse").join("auth.json");
-        vec![(threads(), Path::new(HUB_OVERLAYS).join(XDG_OVERLAY).join(&auth), false), (paths.data.join(MUSE_OVERLAYS), auth, false)]
+        vec![(threads(), Path::new(HUB_OVERLAYS).join(XDG_OVERLAY).join(&auth), true), (paths.data.join(MUSE_OVERLAYS), auth, true)]
     } else {
         vec![(threads(), Path::new(HUB_OVERLAYS).join(GEMINI_OVERLAY).join(GEMINI_TOKEN), true)]
     };
@@ -5154,6 +5188,59 @@ fn clone_file(source: &std::fs::File, dir: &Dir, name: &OsStr) -> bool {
     at::clone_file(source, dir, name)
 }
 
+/// Opens the folder held open as `dir`, and all in it at most `depth` folders down, to
+/// everyone to read, and leaves no file in it that its owner may write: what an Isolated
+/// VM is given to read alone, whose file server has no right to pass over a mode and
+/// tells the guest that all of it is root's (`vm::linux`). A link is left as it is, and
+/// what is gone meanwhile is fine. All that can be set is; the first that cannot is the
+/// error.
+#[cfg(unix)]
+pub(crate) fn hold_to_reading(dir: &Dir, depth: usize) -> std::io::Result<()> {
+    let mut first = open_to_all(dir);
+    for name in at::names(dir)? {
+        let held = at::stat(dir, &name).and_then(|now| match now.kind {
+            at::Kind::Dir if depth == 0 => Err(std::io::Error::other("folders in it go too deep")),
+            at::Kind::Dir => hold_to_reading(&at::open_dir(dir, &name)?, depth - 1),
+            at::Kind::File if now.mode != read_alone(now.mode) => {
+                let file = at::open_file(dir, &name, at::OpenFile::read().nonblocking())?;
+                let now = at::fstat(&file)?;
+                if now.kind == at::Kind::File { at::chmod(&file, read_alone(now.mode)) } else { Ok(()) }
+            }
+            _ => Ok(()),
+        });
+        match held {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            held => first = first.and(held),
+        }
+    }
+    first
+}
+
+/// The permissions of a file of `mode` that is only read, and run if it is run now.
+#[cfg(unix)]
+fn read_alone(mode: u32) -> u32 {
+    if mode & 0o111 == 0 { 0o444 } else { 0o555 }
+}
+
+/// Lets everyone into the folder held open as `dir`, whatever this process's mask made
+/// of it.
+#[cfg(unix)]
+fn open_to_all(dir: &Dir) -> std::io::Result<()> {
+    let mode = at::fstat(dir)?.mode;
+    if mode & 0o555 == 0o555 { Ok(()) } else { at::chmod(dir, mode | 0o555) }
+}
+
+/// [`open_to_all`], of each folder on the way from `dir` (not itself) to `relative` in it.
+#[cfg(unix)]
+fn open_way_to_all(dir: &Dir, relative: &Path) -> std::io::Result<()> {
+    let mut here = dir.try_clone()?;
+    for part in relative.components() {
+        here = at::open_dir(&here, part.as_os_str())?;
+        open_to_all(&here)?;
+    }
+    Ok(())
+}
+
 /// Lay out `skill` as `slug` in `dir`, from its bundle in the node's cache
 /// (`cached`), into a folder of its own beside its place ([`HUB_STAGE`]),
 /// the node's mark last, then moved into place whole; gives the folder's
@@ -5163,8 +5250,8 @@ fn clone_file(source: &std::fs::File, dir: &Dir, name: &OsStr) -> bool {
 /// cached bundle that is not what it names is let go, fetched again for the
 /// next turn). Never a hard link to the cache: what runs in the folder
 /// could write through one into every thread's copy. Runnable (`0755`) or
-/// not (`0644`) as the bundle says, or with `read_only` `0555`/`0444`.
-/// Nothing is left on an error.
+/// not (`0644`) as the bundle says, or with `read_only` `0555`/`0444`, the
+/// node's mark too ([`hold_to_reading`]). Nothing is left on an error.
 fn lay_out_hub_skill(dir: &Dir, slug: &str, skill: &pill_proto::ResolvedSkill, cached: &Path, read_only: bool) -> Result<CopyId, String> {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5213,6 +5300,10 @@ fn lay_out_hub_skill(dir: &Dir, slug: &str, skill: &pill_proto::ResolvedSkill, c
             sealed_root::set_mode(&out, mode).map_err(|err| format!("`{}`: {err}", file.path))?;
         }
         write_at(&held, OsStr::new(HUB_SKILL_MARK), hub_mark_of(skill).as_bytes(), 0o644).map_err(|err| format!("its mark: {err}"))?;
+        #[cfg(unix)]
+        if read_only {
+            hold_to_reading(&held, REMOVE_MAX_DEPTH).map_err(|err| format!("it could not be made read only: {err}"))?;
+        }
         at::rename(dir, &stage, OsStr::new(slug)).map_err(|err| format!("it could not be moved into place: {err}"))
     })();
     if let Err(why) = written {
@@ -5247,6 +5338,10 @@ pub struct HubLayout<'a> {
     pub read_only: bool,
     /// Named in the checkout's `info/exclude` ([`keep_hub_skills_out_of_git`]).
     pub exclude: bool,
+    /// The worktree the node made for the thread, if it noted one: the only
+    /// git folder outside the thread's own whose `info/exclude` is written
+    /// is the one that worktree was made from.
+    pub made: Option<&'a MadeWorktree>,
 }
 
 /// What [`put_hub_skills`] came to.
@@ -5508,6 +5603,15 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
                 continue;
             }
         };
+        // Shared into a VM that may be running (never an overlay, which is not).
+        #[cfg(unix)]
+        if active
+            && layout.read_only
+            && dir.starts_with(HUB_SKILLS_OWN)
+            && let Err(err) = open_way_to_all(&owned.folder, dir)
+        {
+            tracing::warn!(at = %shown.display(), "the thread's own folder of skills could not be opened to its VM's guest: {err}");
+        }
         let names = at::names(&held).unwrap_or_default();
         // What the record names that is not there any more: forgotten.
         mine.retain(|slug, _| names.iter().any(|name| name.as_os_str() == OsStr::new(slug)));
@@ -5608,7 +5712,7 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
             seen.get_or_insert_with(HashSet::new).insert(owned.folder_real.clone())
         };
         if (changed || (first && !laid.is_empty()))
-            && let Err(why) = keep_hub_skills_out_of_git(folder, &owned, layout.active, &laid)
+            && let Err(why) = keep_hub_skills_out_of_git(folder, &owned, layout.made, layout.active, &laid)
             && warn_anew(&format!("hub skills exclude:{}", folder.display()), why.clone())
         {
             tracing::warn!(folder = %folder.display(), "the hub's skills may show in git status: {why}");
@@ -5633,7 +5737,7 @@ const HUB_EXCLUDE_END: &str = "# pill: end of the hub's skills";
 /// not: names are only added there. Outside a checkout, nothing. Read and
 /// written only through folders held open, never through a link
 /// ([`exclude_dir`], [`read_exclude`]).
-fn keep_hub_skills_out_of_git(folder: &Path, owned: &Owned, dir: &Path, laid: &BTreeSet<String>) -> Result<(), String> {
+fn keep_hub_skills_out_of_git(folder: &Path, owned: &Owned, made: Option<&MadeWorktree>, dir: &Path, laid: &BTreeSet<String>) -> Result<(), String> {
     let Some((exclude, prefix)) = exclude_of(folder)? else { return Ok(()) };
     let lines: BTreeSet<String> = laid.iter().map(|slug| format!("/{}{}/{}", gitignore_escaped(&prefix), gitignore_escaped(&dir.to_string_lossy()), gitignore_escaped(slug))).collect();
     if lines.iter().any(|line| line.chars().any(char::is_control)) {
@@ -5641,7 +5745,7 @@ fn keep_hub_skills_out_of_git(folder: &Path, owned: &Owned, dir: &Path, laid: &B
     }
     let normal = lexical_from(&owned.folder_real, &exclude);
     let shared = !(normal.starts_with(&owned.top_real) || normal.starts_with(&owned.top_said));
-    let (held, name) = exclude_dir(&exclude, owned)?;
+    let (held, name) = exclude_dir(&exclude, owned, made)?;
     let _one = EXCLUDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (text, mode) = read_exclude(&held, &name, &normal)?;
     let (mut outside, mut had) = (Vec::new(), BTreeSet::new());
@@ -5708,7 +5812,7 @@ fn lexical_from(from: &Path, path: &Path) -> PathBuf {
 /// A hub that does not (an older one, or none yet) gives no turn the hub's
 /// skills: then what the node linked before stays, so no thread is left
 /// with none. Anything that is not the node's is never touched.
-pub fn clear_legacy_skills(settings: &Settings, harness: &HarnessSettings, folder: Option<(&Path, &[&str])>, paths: &Paths, hub_skills: bool) -> Result<(), String> {
+pub fn clear_legacy_skills(settings: &Settings, harness: &HarnessSettings, folder: Option<(&Path, &[&str])>, paths: &Paths, made: Option<&MadeWorktree>, hub_skills: bool) -> Result<(), String> {
     if !hub_skills {
         return Ok(());
     }
@@ -5723,7 +5827,7 @@ pub fn clear_legacy_skills(settings: &Settings, harness: &HarnessSettings, folde
         cleared?;
     }
     if let Some((folder, owners)) = folder {
-        clear_project_skills(settings, harness, folder, owners, paths)?;
+        clear_project_skills(settings, harness, folder, owners, paths, made)?;
     }
     Ok(())
 }
@@ -5767,9 +5871,9 @@ fn absent_or_empty(path: &Path) -> bool {
 /// thread's working `folder`, where `harness` reads a project's skills,
 /// and nothing else ([`clear_legacy_skills`]). A copy changed since the
 /// node made it is the member's and stays ([`put_project_skills`]).
-pub fn clear_project_skills(settings: &Settings, harness: &HarnessSettings, folder: &Path, owners: &[&str], paths: &Paths) -> Result<(), String> {
+pub fn clear_project_skills(settings: &Settings, harness: &HarnessSettings, folder: &Path, owners: &[&str], paths: &Paths, made: Option<&MadeWorktree>) -> Result<(), String> {
     let none = Settings { skills: Vec::new(), ..settings.clone() };
-    put_project_skills(&none, harness, folder, owners, None, paths).map(|_| ())
+    put_project_skills(&none, harness, folder, owners, None, paths, made).map(|_| ())
 }
 
 /// Take away the node's links (and copies) of its own skills from
@@ -7019,26 +7123,26 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let (in_a, in_b, outside) = (thread_folder(&paths, "thr_a"), thread_folder(&paths, "thr_b"), thread_folder(&paths, "thr_none"));
-        assert_eq!(put_project_skills(&settings, &harness_h(), &in_a, &["thr_a"], Some(&project(PRJ_A)), &paths).unwrap(), 1);
-        assert_eq!(put_project_skills(&settings, &harness_h(), &in_b, &["thr_b"], Some(&project(PRJ_B)), &paths).unwrap(), 1);
-        assert_eq!(put_project_skills(&settings, &harness_h(), &outside, &["thr_none"], None, &paths).unwrap(), 0);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &in_a, &["thr_a"], Some(&project(PRJ_A)), &paths, None).unwrap(), 1);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &in_b, &["thr_b"], Some(&project(PRJ_B)), &paths, None).unwrap(), 1);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &outside, &["thr_none"], None, &paths, None).unwrap(), 0);
         assert_eq!(linked(&in_a, ".agents/skills"), ["review-kit"]);
         assert!(in_a.join(".agents/skills/review-kit/SKILL.md").is_file(), "the harness reads the skill through the link");
         assert_eq!(linked(&in_b, ".agents/skills"), ["b-only-kit"]);
         assert!(!outside.join(".agents").exists(), "no folder is made for a thread given none");
         // A helper started from thread A, working in A's folder: its own
         // project's skills, there too.
-        assert_eq!(put_project_skills(&settings, &harness_h(), &in_a, &["thr_helper", "thr_a"], Some(&project(PRJ_A)), &paths).unwrap(), 1);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &in_a, &["thr_helper", "thr_a"], Some(&project(PRJ_A)), &paths, None).unwrap(), 1);
 
         // A skill of the member's own in the same folder stays, and one of
         // the same name is never written over.
         std::fs::create_dir_all(in_a.join(".agents/skills/mine")).unwrap();
         std::os::unix::fs::symlink(&source, in_a.join(".agents/skills/theirs")).unwrap();
         // The thread moves to B: A's link goes, B's comes; the member's stay.
-        assert_eq!(put_project_skills(&settings, &harness_h(), &in_a, &["thr_a"], Some(&project(PRJ_B)), &paths).unwrap(), 1);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &in_a, &["thr_a"], Some(&project(PRJ_B)), &paths, None).unwrap(), 1);
         assert_eq!(linked(&in_a, ".agents/skills"), ["b-only-kit", "mine", "theirs"]);
         // Out of any project: the node's links go, nothing else.
-        assert_eq!(put_project_skills(&settings, &harness_h(), &in_a, &["thr_a"], None, &paths).unwrap(), 0);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &in_a, &["thr_a"], None, &paths, None).unwrap(), 0);
         assert_eq!(linked(&in_a, ".agents/skills"), ["mine", "theirs"]);
 
         // A folder on the way that is a link (to a home's own skills, say)
@@ -7047,16 +7151,16 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         let linked_in = thread_folder(&paths, "thr_linked");
         std::os::unix::fs::symlink(&elsewhere, linked_in.join(".agents")).unwrap();
-        assert!(put_project_skills(&settings, &harness_h(), &linked_in, &["thr_linked"], Some(&project(PRJ_A)), &paths).unwrap_err().contains("is a link"));
+        assert!(put_project_skills(&settings, &harness_h(), &linked_in, &["thr_linked"], Some(&project(PRJ_A)), &paths, None).unwrap_err().contains("is a link"));
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
         // A harness that names no folder for a project's skills: none.
         let plain = HarnessSettings { harness: "h".into(), tools: Some(pill_proto::wire::HarnessTools { skills: None, project_skills: None, mcp: None }), ..HarnessSettings::default() };
-        assert_eq!(put_project_skills(&settings, &plain, &in_b, &["thr_b"], Some(&project(PRJ_A)), &paths).unwrap(), 0);
+        assert_eq!(put_project_skills(&settings, &plain, &in_b, &["thr_b"], Some(&project(PRJ_A)), &paths, None).unwrap(), 0);
         // One that names a folder outside the working folder, or in `.git`: refused.
         for bad in ["../x", "/abs", "", "a/../../b", ".git/skills", "sub/.git", ".GIT/info"] {
             let mut odd = harness_h();
             odd.tools.as_mut().unwrap().project_skills = Some(bad.into());
-            assert!(put_project_skills(&settings, &odd, &in_b, &["thr_b"], Some(&project(PRJ_A)), &paths).is_err(), "{bad:?}");
+            assert!(put_project_skills(&settings, &odd, &in_b, &["thr_b"], Some(&project(PRJ_A)), &paths, None).is_err(), "{bad:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -7091,7 +7195,7 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(paths.data.join(SKILLS).join("anything"), home.join(".agents/skills/anything")).unwrap();
         for (folder, harness) in [(&home, &claude), (&home, &harness_h()), (&shared, &claude), (&shared, &harness_h()), (&other, &harness_h())] {
             for project_now in [Some(project(PRJ_A)), None] {
-                assert_eq!(put_project_skills(&settings, harness, folder, &["thr_a"], project_now.as_ref(), &paths).unwrap(), 0, "{}", folder.display());
+                assert_eq!(put_project_skills(&settings, harness, folder, &["thr_a"], project_now.as_ref(), &paths, None).unwrap(), 0, "{}", folder.display());
             }
         }
         assert!(linked(&home, ".claude/skills").is_empty() && linked(&shared, ".claude/skills").is_empty() && linked(&shared, ".agents/skills").is_empty());
@@ -7124,6 +7228,11 @@ pub(crate) mod tests {
         (repo, tree)
     }
 
+    /// The worktree `tree` of `repo`, as the node notes it when it makes it.
+    fn made_of(repo: &Path, tree: &Path) -> MadeWorktree {
+        MadeWorktree { tree: tree.to_owned(), repo_root: repo.to_owned() }
+    }
+
     /// In a thread's git worktree the links are named in the checkout's
     /// `info/exclude`: `git status` is as clean after as before, in the
     /// worktree and in the checkout it was made from. A name no longer named
@@ -7137,9 +7246,10 @@ pub(crate) mod tests {
         let skill = |name: &str, projects: Vec<ProjectId>| NodeSkill { name: name.into(), from: skill_folder(&source, name), on: true, projects };
         let both = Settings { skills: vec![skill("review-kit", vec![project(PRJ_A)]), skill("deploy-kit", vec![project(PRJ_A)])], harnesses: vec![harness_h()], ..Default::default() };
         let (repo, tree) = repo_and_tree(&dir, &paths, "thr_t");
+        let made = made_of(&repo, &tree);
         let member = "# the member's own\n*.log\n";
 
-        assert_eq!(put_project_skills(&both, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap(), 2);
+        assert_eq!(put_project_skills(&both, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap(), 2);
         assert!(tree.join(".agents/skills/review-kit/SKILL.md").is_file());
         assert_eq!(git(&tree, &["status", "--porcelain", "--untracked-files=all"]), "", "the worktree stays clean");
         assert_eq!(git(&repo, &["status", "--porcelain", "--untracked-files=all"]), "", "and the checkout");
@@ -7147,7 +7257,7 @@ pub(crate) mod tests {
         assert!(exclude.starts_with(member), "the member's lines stay: {exclude}");
         assert!(exclude.contains("/.agents/skills/review-kit\n") && exclude.contains("/.agents/skills/deploy-kit\n"), "{exclude}");
         // Again: nothing more is written.
-        put_project_skills(&both, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap();
+        put_project_skills(&both, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap();
         assert_eq!(std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap(), exclude);
         // A file of the member's own beside them still shows.
         std::fs::write(tree.join(".agents/skills/new.md"), "mine").unwrap();
@@ -7156,7 +7266,7 @@ pub(crate) mod tests {
 
         // deploy-kit is every thread's now: its link and its line go.
         let one = Settings { skills: vec![skill("review-kit", vec![project(PRJ_A)]), skill("deploy-kit", Vec::new())], harnesses: vec![harness_h()], ..Default::default() };
-        assert_eq!(put_project_skills(&one, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap(), 1);
+        assert_eq!(put_project_skills(&one, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap(), 1);
         let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
         assert!(exclude.contains("/.agents/skills/review-kit\n") && !exclude.contains("deploy-kit"), "{exclude}");
         // A member's untracked folder of that name shows again.
@@ -7168,7 +7278,7 @@ pub(crate) mod tests {
         // None named for a project any more: the links go, and the block
         // with them; the member's lines are as they were.
         let none = Settings { skills: vec![skill("review-kit", Vec::new())], harnesses: vec![harness_h()], ..Default::default() };
-        put_project_skills(&none, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap();
+        put_project_skills(&none, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap();
         assert!(!tree.join(".agents/skills/review-kit").is_symlink());
         assert_eq!(std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap(), member);
         assert_eq!(git(&tree, &["status", "--porcelain", "--untracked-files=all"]), "");
@@ -7177,7 +7287,7 @@ pub(crate) mod tests {
         // its top.
         let sub = tree.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
-        put_project_skills(&both, &harness_h(), &sub, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap();
+        put_project_skills(&both, &harness_h(), &sub, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap();
         assert!(std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap().contains("/sub/.agents/skills/review-kit\n"));
         assert_eq!(git(&tree, &["status", "--porcelain", "--untracked-files=all"]), "");
         let _ = std::fs::remove_dir_all(&dir);
@@ -7193,9 +7303,10 @@ pub(crate) mod tests {
         let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
         let source = dir.join("src");
         let (repo, tree) = repo_and_tree(&dir, &paths, "thr_t");
+        let made = made_of(&repo, &tree);
         let skill = |name: &str| NodeSkill { name: name.into(), from: skill_folder(&source, &name.replace('\n', "_")), on: true, projects: vec![project(PRJ_A)] };
         let odd = Settings { skills: vec![skill("a*b[1]"), skill("#hash"), skill("!bang"), skill("two\nlines")], harnesses: vec![harness_h()], ..Default::default() };
-        assert_eq!(put_project_skills(&odd, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap(), 3, "the one with a new line is not linked");
+        assert_eq!(put_project_skills(&odd, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap(), 3, "the one with a new line is not linked");
         let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
         for line in ["/.agents/skills/a\\*b\\[1\\]\n", "/.agents/skills/\\#hash\n", "/.agents/skills/\\!bang\n"] {
             assert!(exclude.contains(line), "{line:?} in {exclude}");
@@ -7209,17 +7320,17 @@ pub(crate) mod tests {
         // Read as it was written.
         assert_eq!(named_in("/sub/.agents/skills/a\\*b\\[1\\]").as_deref(), Some("a*b[1]"));
         // A control character is never written, whatever asks.
-        let refused = keep_out_of_git(&tree, &open_owned(&paths, &tree, &["thr_t"]).unwrap(), Path::new(".agents/skills"), &BTreeSet::from(["x\ny".to_owned()]), &BTreeSet::new()).unwrap_err();
+        let refused = keep_out_of_git(&tree, &open_owned(&paths, &tree, &["thr_t"]).unwrap(), Some(&made), Path::new(".agents/skills"), &BTreeSet::from(["x\ny".to_owned()]), &BTreeSet::new()).unwrap_err();
         assert!(refused.contains("control character"), "{refused}");
 
         // An exclude file that is not text: left byte for byte, and said.
         let bytes = b"# the member's own\n\xff\xfe not text\n*.log\n".to_vec();
         std::fs::write(repo.join(".git/info/exclude"), &bytes).unwrap();
         let more = Settings { skills: vec![skill("a*b[1]"), skill("later-kit")], harnesses: vec![harness_h()], ..Default::default() };
-        put_project_skills(&more, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap();
+        put_project_skills(&more, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap();
         assert!(tree.join(".agents/skills/later-kit").is_symlink(), "linked all the same");
         assert_eq!(std::fs::read(repo.join(".git/info/exclude")).unwrap(), bytes, "not rewritten");
-        assert!(keep_out_of_git(&tree, &open_owned(&paths, &tree, &["thr_t"]).unwrap(), Path::new(".agents/skills"), &BTreeSet::from(["later-kit".to_owned()]), &BTreeSet::new()).unwrap_err().contains("left as it is"));
+        assert!(keep_out_of_git(&tree, &open_owned(&paths, &tree, &["thr_t"]).unwrap(), Some(&made), Path::new(".agents/skills"), &BTreeSet::from(["later-kit".to_owned()]), &BTreeSet::new()).unwrap_err().contains("left as it is"));
         // Outside a checkout: nothing to do, and no error; a folder git
         // cannot read is said.
         assert_eq!(exclude_of(&dir.join("src")).unwrap(), None);
@@ -8290,7 +8401,7 @@ pub(crate) mod tests {
         let skills = folder.join(".agents/skills");
         let entry = paths.data.join(SKILLS).join("review-kit");
         let put = |settings: &Settings, harness: &HarnessSettings, prj: Option<&str>| {
-            put_project_skills(settings, harness, &folder, &["thr_a"], prj.map(project).as_ref(), &paths).unwrap()
+            put_project_skills(settings, harness, &folder, &["thr_a"], prj.map(project).as_ref(), &paths, None).unwrap()
         };
 
         // No harness that copies: the node's link, as before B55.
@@ -8399,7 +8510,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         let linked_in = thread_folder(&paths, "thr_linked");
         std::os::unix::fs::symlink(&elsewhere, linked_in.join(".agents")).unwrap();
-        assert!(put_project_skills(&settings, &ag, &linked_in, &["thr_linked"], Some(&project(PRJ_A)), &paths).unwrap_err().contains("is a link"));
+        assert!(put_project_skills(&settings, &ag, &linked_in, &["thr_linked"], Some(&project(PRJ_A)), &paths, None).unwrap_err().contains("is a link"));
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -8500,7 +8611,7 @@ pub(crate) mod tests {
         let folder = thread_folder(&paths, "thr_r");
         let (skills, claude) = (folder.join(".agents/skills"), folder.join(".claude/skills"));
         let put = |harness: &HarnessSettings, at: &Path, prj: Option<&str>| {
-            put_project_skills(&settings, harness, at, &["thr_r"], prj.map(project).as_ref(), &paths).unwrap()
+            put_project_skills(&settings, harness, at, &["thr_r"], prj.map(project).as_ref(), &paths, None).unwrap()
         };
         let untouched = |victim: &Path, names: &[&str]| {
             for name in names {
@@ -8641,7 +8752,7 @@ pub(crate) mod tests {
             harnesses: vec![harness_h()],
             ..Default::default()
         };
-        let put = |at: &Path, thread: &str| put_project_skills(&settings, &harness_h(), at, &[thread], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = |at: &Path, thread: &str| put_project_skills(&settings, &harness_h(), at, &[thread], Some(&project(PRJ_A)), &paths, None).unwrap();
         let outside = dir.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         let secret = outside.join("id_ed25519");
@@ -8684,7 +8795,7 @@ pub(crate) mod tests {
         {
             let (settings, paths, folder) = (settings.clone(), Paths::with_home(&dir.join("data"), dir.join("home")), folder.clone());
             std::thread::spawn(move || {
-                let _ = tx.send(put_project_skills(&settings, &harness_h(), &folder, &["thr_fifo"], Some(&project(PRJ_A)), &paths));
+                let _ = tx.send(put_project_skills(&settings, &harness_h(), &folder, &["thr_fifo"], Some(&project(PRJ_A)), &paths, None));
             });
         }
         let got = rx.recv_timeout(Duration::from_secs(30)).expect("a FIFO is never waited on");
@@ -8693,9 +8804,10 @@ pub(crate) mod tests {
 
         // A worktree: its checkout's exclude file a link is left as it is.
         let (repo, tree) = repo_and_tree(&dir, &paths, "thr_t");
+        let made = made_of(&repo, &tree);
         std::fs::remove_file(repo.join(".git/info/exclude")).unwrap();
         std::os::unix::fs::symlink(&secret, repo.join(".git/info/exclude")).unwrap();
-        assert_eq!(put(&tree, "thr_t"), 1);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap(), 1);
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "SECRET-KEY\n");
         assert_eq!(std::fs::read_link(repo.join(".git/info/exclude")).unwrap(), secret);
         let _ = std::fs::remove_dir_all(&dir);
@@ -8712,15 +8824,16 @@ pub(crate) mod tests {
         let skill = |projects: Vec<ProjectId>| NodeSkill { name: "review-kit".into(), from: skill_folder(&src, "review-kit"), on: true, projects };
         let scoped = Settings { skills: vec![skill(vec![project(PRJ_A)])], harnesses: vec![harness_ag_project()], ..Default::default() };
         let (repo, tree) = repo_and_tree(&dir, &paths, "thr_t");
+        let made = made_of(&repo, &tree);
 
-        assert_eq!(put_project_skills(&scoped, &harness_ag_project(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap(), 1);
+        assert_eq!(put_project_skills(&scoped, &harness_ag_project(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap(), 1);
         really_inside(&tree.join(".agents/skills/review-kit"), &tree);
         assert_eq!(git(&tree, &["status", "--porcelain", "--untracked-files=all"]), "", "the worktree stays clean");
         assert_eq!(git(&repo, &["status", "--porcelain", "--untracked-files=all"]), "", "and the checkout");
         assert!(std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap().contains("/.agents/skills/review-kit\n"));
 
         let every = Settings { skills: vec![skill(Vec::new())], harnesses: vec![harness_ag_project()], ..Default::default() };
-        assert_eq!(put_project_skills(&every, &harness_ag_project(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap(), 0);
+        assert_eq!(put_project_skills(&every, &harness_ag_project(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap(), 0);
         assert!(tree.join(".agents/skills/review-kit").symlink_metadata().is_err(), "the copy goes");
         assert_eq!(std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap(), "# the member's own\n*.log\n");
         assert_eq!(git(&tree, &["status", "--porcelain", "--untracked-files=all"]), "");
@@ -8743,7 +8856,8 @@ pub(crate) mod tests {
         let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
         let settings = Settings { skills: vec![for_a("review-kit", skill_folder(&dir.join("src"), "review-kit"))], harnesses: vec![harness_h()], ..Default::default() };
         let (repo, tree) = repo_and_tree(&dir, &paths, "thr_t");
-        let put = || put_project_skills(&settings, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths).unwrap();
+        let made = made_of(&repo, &tree);
+        let put = || put_project_skills(&settings, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap();
         std::fs::remove_dir_all(repo.join(".git/info")).unwrap();
         assert_eq!(put(), 1);
         let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
@@ -8780,7 +8894,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         assert_eq!(exclude_of(&sub).unwrap(), Some((std::fs::canonicalize(&top).unwrap().join(".git/info/exclude"), "sub/".to_owned())), "below its top");
 
-        assert_eq!(put_project_skills(&settings, &harness_h(), &sub, &["thr_up"], Some(&project(PRJ_A)), &paths).unwrap(), 1);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &sub, &["thr_up"], Some(&project(PRJ_A)), &paths, None).unwrap(), 1);
         let exclude = std::fs::read_to_string(top.join(".git/info/exclude")).unwrap();
         assert!(exclude.ends_with(&format!("{EXCLUDE_START}\n/sub/.agents/skills/review-kit\n{EXCLUDE_END}\n")), "{exclude}");
         assert!(sub.join(".git").symlink_metadata().is_err(), "nothing made below the working folder");
@@ -8815,7 +8929,7 @@ pub(crate) mod tests {
         let folder = thread_folder(&paths, "thr_f");
         let skills = folder.join(".agents/skills");
         let entry = |name: &str| paths.data.join(SKILLS).join(name);
-        let put = |harness: &HarnessSettings| put_project_skills(&settings, harness, &folder, &["thr_f"], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = |harness: &HarnessSettings| put_project_skills(&settings, harness, &folder, &["thr_f"], Some(&project(PRJ_A)), &paths, None).unwrap();
 
         // Codex: the skill too deep to copy is linked; the other copied.
         assert_eq!(put(&harness_h()), 2);
@@ -8868,7 +8982,7 @@ pub(crate) mod tests {
         let review = PathBuf::from(skill_folder(&dir.join("src"), "review-kit"));
         let settings = Settings { skills: vec![for_a("review-kit", review.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
         let put = |folder: &Path, thread: &str, prj: Option<&str>| {
-            put_project_skills(&settings, &harness_ag_project(), folder, &[thread], prj.map(project).as_ref(), &paths).unwrap()
+            put_project_skills(&settings, &harness_ag_project(), folder, &[thread], prj.map(project).as_ref(), &paths, None).unwrap()
         };
         let (made, other) = (thread_folder(&paths, "thr_made"), thread_folder(&paths, "thr_other"));
         let entry = paths.data.join(SKILLS).join("review-kit");
@@ -8947,7 +9061,8 @@ pub(crate) mod tests {
         std::fs::write(source.join("__pycache__/m.pyc"), "compiled").unwrap();
         let settings = Settings { skills: vec![for_a("sync-kit", source.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
         let (repo, tree) = repo_and_tree(&dir, &paths, "thr_z");
-        let put = || put_project_skills(&settings, &harness_ag_project(), &tree, &["thr_z"], Some(&project(PRJ_A)), &paths).unwrap();
+        let made = made_of(&repo, &tree);
+        let put = || put_project_skills(&settings, &harness_ag_project(), &tree, &["thr_z"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap();
         let warned = project_warned();
 
         assert_eq!(put(), 1);
@@ -8997,7 +9112,7 @@ pub(crate) mod tests {
         // A working folder.
         let settings = Settings { skills: vec![for_a("swap-kit", source.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
         let folder = thread_folder(&paths, "thr_s");
-        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_s"], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_s"], Some(&project(PRJ_A)), &paths, None).unwrap();
         assert_eq!(put(), 1);
         let copy = folder.join(".agents/skills/swap-kit");
         let outside = dir.join("outside-ref");
@@ -9084,7 +9199,7 @@ pub(crate) mod tests {
         std::fs::write(source.join("ref.md"), "one").unwrap();
         let settings = Settings { skills: vec![for_a("warned-kit", source.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
         let folder = thread_folder(&paths, "thr_w");
-        let put = |prj: Option<&str>| put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_w"], prj.map(project).as_ref(), &paths).unwrap();
+        let put = |prj: Option<&str>| put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_w"], prj.map(project).as_ref(), &paths, None).unwrap();
         let copy = folder.join(".agents/skills/warned-kit");
         let warned = project_warned();
 
@@ -9123,7 +9238,7 @@ pub(crate) mod tests {
         let other = thread_folder(&paths, "thr_v");
         std::fs::create_dir_all(other.join(".agents/skills/warned-kit")).unwrap();
         for _ in 0..3 {
-            assert_eq!(put_project_skills(&settings, &harness_ag_project(), &other, &["thr_v"], Some(&project(PRJ_A)), &paths).unwrap(), 0);
+            assert_eq!(put_project_skills(&settings, &harness_ag_project(), &other, &["thr_v"], Some(&project(PRJ_A)), &paths, None).unwrap(), 0);
         }
         assert_eq!(project_warned(), warned + 5, "not the node's, in another folder: warned of once");
 
@@ -9148,7 +9263,7 @@ pub(crate) mod tests {
         std::fs::write(review.join("ref.md"), "one").unwrap();
         let settings = Settings { skills: vec![for_a("review-kit", review.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
         let folder = thread_folder(&paths, "thr_e");
-        let put = |prj: Option<&str>| put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_e"], prj.map(project).as_ref(), &paths).unwrap();
+        let put = |prj: Option<&str>| put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_e"], prj.map(project).as_ref(), &paths, None).unwrap();
         let copy = folder.join(".agents/skills/review-kit");
         let said = |at: &Path| std::fs::read_to_string(at.join("ref.md")).unwrap();
 
@@ -9216,7 +9331,7 @@ pub(crate) mod tests {
             let (at, outside) = (review.join("ref"), outside.clone());
             move || swap_for_link(&at, &outside)
         });
-        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_s"], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_s"], Some(&project(PRJ_A)), &paths, None).unwrap();
         // The file swapped out of reach as it is copied: no copy at all, not
         // one part way (B55 follow-up, M7).
         assert_eq!(put(), 0);
@@ -9299,7 +9414,7 @@ pub(crate) mod tests {
             harnesses: vec![harness_ag_project()],
             ..Default::default()
         };
-        let put = |folder: &Path, thread: &str| put_project_skills(&on(true), &harness_ag_project(), folder, &[thread], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = |folder: &Path, thread: &str| put_project_skills(&on(true), &harness_ag_project(), folder, &[thread], Some(&project(PRJ_A)), &paths, None).unwrap();
         let leaked = |folder: &Path| files_under(folder).into_iter().filter(|(_, bytes)| bytes.windows(6).any(|w| w == b"SECRET")).map(|(path, _)| path).collect::<Vec<_>>();
         let first = thread_folder(&paths, "thr_first");
         assert_eq!(put(&first, "thr_first"), 1);
@@ -9348,7 +9463,7 @@ pub(crate) mod tests {
         std::fs::write(review.join("scripts/util.py"), "x = 1\n").unwrap();
         let settings = Settings { skills: vec![for_a("review-kit", review.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
         let folder = thread_folder(&paths, "thr_py");
-        let put = |prj: Option<&str>| put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_py"], prj.map(project).as_ref(), &paths).unwrap();
+        let put = |prj: Option<&str>| put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_py"], prj.map(project).as_ref(), &paths, None).unwrap();
         let copy = folder.join(".agents/skills/review-kit");
         let run_it = || {
             std::fs::create_dir_all(copy.join("scripts/__pycache__")).unwrap();
@@ -9384,7 +9499,7 @@ pub(crate) mod tests {
         std::fs::write(review.join("b.md"), "one").unwrap();
         let settings = Settings { skills: vec![for_a("review-kit", review.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
         let folder = thread_folder(&paths, "thr_cut");
-        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_cut"], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_cut"], Some(&project(PRJ_A)), &paths, None).unwrap();
         let copy = folder.join(".agents/skills/review-kit");
         assert_eq!(put(), 1);
 
@@ -9431,7 +9546,7 @@ pub(crate) mod tests {
         std::fs::write(review.join("c.md"), "one").unwrap();
         let settings = Settings { skills: vec![for_a("review-kit", review.to_string_lossy().into_owned())], harnesses: vec![harness_ag_project()], ..Default::default() };
         let folder = thread_folder(&paths, "thr_rb");
-        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_rb"], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_rb"], Some(&project(PRJ_A)), &paths, None).unwrap();
         let copy = folder.join(".agents/skills/review-kit");
         assert_eq!(put(), 1);
         let (tree_before, files_before, id_before) = (tree(&copy), files_under(&copy), id_of(&copy));
@@ -9673,7 +9788,7 @@ pub(crate) mod tests {
         let secret = dir.join("ssh");
         std::fs::create_dir_all(&secret).unwrap();
         std::fs::write(secret.join("id_ed25519"), "SECRET-KEY\n").unwrap();
-        let put = |thread: &str| put_project_skills(&settings, &harness_ag_project(), &thread_folder(&paths, thread), &[thread], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = |thread: &str| put_project_skills(&settings, &harness_ag_project(), &thread_folder(&paths, thread), &[thread], Some(&project(PRJ_A)), &paths, None).unwrap();
         let entry = paths.data.join(SKILLS).join("foo");
 
         assert_eq!(put("thr_0"), 1);
@@ -9717,7 +9832,7 @@ pub(crate) mod tests {
         let outside = PathBuf::from(skill_folder(&dir.join("elsewhere"), "kit"));
         std::fs::write(outside.join("id_ed25519"), "SECRET-KEY\n").unwrap();
         let folder = thread_folder(&paths, "thr_one");
-        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_one"], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = || put_project_skills(&settings, &harness_ag_project(), &folder, &["thr_one"], Some(&project(PRJ_A)), &paths, None).unwrap();
 
         assert_eq!(put(), 1);
         let noted = pin_of(&paths, "foo").unwrap();
@@ -9747,7 +9862,7 @@ pub(crate) mod tests {
         let secret = PathBuf::from(skill_folder(&dir.join("ssh"), "keys"));
         std::fs::write(secret.join("id_ed25519"), "SECRET-KEY\n").unwrap();
         let folder = thread_folder(&paths, "thr_refused");
-        let put = |settings: &Settings| put_project_skills(settings, &harness_ag_project(), &folder, &["thr_refused"], Some(&project(PRJ_A)), &paths).unwrap();
+        let put = |settings: &Settings| put_project_skills(settings, &harness_ag_project(), &folder, &["thr_refused"], Some(&project(PRJ_A)), &paths, None).unwrap();
         std::fs::set_permissions(&foo, std::fs::Permissions::from_mode(0o100)).unwrap();
         if std::fs::read_dir(&foo).is_ok() {
             std::fs::set_permissions(&foo, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -9815,7 +9930,13 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     fn layout<'a>(skills: &'a [(pill_proto::ResolvedSkill, Option<PathBuf>)], active: &'a Path, known: &'a [PathBuf]) -> HubLayout<'a> {
-        HubLayout { skills, active, known, read_only: false, exclude: true }
+        HubLayout { skills, active, known, read_only: false, exclude: true, made: None }
+    }
+
+    /// What the node noted as it made the worktree at `folder`, if it is one.
+    #[cfg(unix)]
+    fn noted_of(folder: &Path) -> Option<MadeWorktree> {
+        crate::git::repo_root_of_worktree(folder).map(|root| made_of(&root, folder))
     }
 
     /// A skill of the hub's laid out for `thread`, as its turn has it, in
@@ -9824,7 +9945,8 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) fn lay_hub_skill(data: &Path, thread: &str, folder: &Path, dir: &str, slug: &str) -> PathBuf {
         let given = [hub_skill(&data.join("made-for-tests"), slug, "v1")];
-        let laid = put_hub_skills(&layout(&given, Path::new(dir), &[]), folder, &[thread], false, &Paths::with_home(data, data.join("home"))).unwrap();
+        let made = noted_of(folder);
+        let laid = put_hub_skills(&HubLayout { made: made.as_ref(), ..layout(&given, Path::new(dir), &[]) }, folder, &[thread], false, &Paths::with_home(data, data.join("home"))).unwrap();
         assert_eq!(laid.slugs, [slug]);
         folder.join(dir).join(slug)
     }
@@ -9836,7 +9958,7 @@ pub(crate) mod tests {
     pub(crate) fn put_project_skill(data: &Path, thread: &str, folder: &Path, name: &str, copied: bool) -> PathBuf {
         let harness = if copied { harness_ag_project() } else { harness_h() };
         let settings = Settings { skills: vec![for_a(name, skill_folder(&data.join("made-for-tests/src"), name))], harnesses: vec![harness.clone()], ..Default::default() };
-        assert_eq!(put_project_skills(&settings, &harness, folder, &[thread], Some(&project(PRJ_A)), &Paths::with_home(data, data.join("home"))).unwrap(), 1);
+        assert_eq!(put_project_skills(&settings, &harness, folder, &[thread], Some(&project(PRJ_A)), &Paths::with_home(data, data.join("home")), noted_of(folder).as_ref()).unwrap(), 1);
         let at = folder.join(".agents/skills").join(name);
         assert_eq!(copied_here(&at), copied);
         at
@@ -9989,6 +10111,61 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What an Isolated VM is given of a thread's own skills is open to everyone to read,
+    /// and to nobody to write, whatever the node's mask made of it, and whichever node laid
+    /// it out; and the node still replaces it and takes it away. A link in it is left, and
+    /// what it leads to.
+    #[cfg(unix)]
+    #[test]
+    fn a_threads_own_skills_are_only_ever_read_and_still_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("hub-skills-held");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let own = thread_own(&paths, "thr_h");
+        let active = Path::new(HUB_SKILLS_OWN).join(".agents/skills");
+        let known = [active.clone()];
+        let set = |at: &Path, mode: u32| std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        // As a mask of 077 makes them.
+        std::fs::create_dir_all(own.join(&active)).unwrap();
+        let way = [own.join(HUB_SKILLS_OWN), own.join(HUB_SKILLS_OWN).join(".agents"), own.join(&active)];
+        for at in way.iter().chain([&own]) {
+            set(at, 0o700);
+        }
+        let layout = |skills| HubLayout { skills, active: &active, known: &known, read_only: true, exclude: false, made: None };
+        let notes = own.join(&active).join("notes");
+        let (v1, v2) = (hub_skill(&dir, "notes", "v1"), hub_skill(&dir, "notes", "v2"));
+        put_hub_skills(&layout(std::slice::from_ref(&v1)), &own, &["thr_h"], false, &paths).unwrap();
+        for at in &way {
+            assert_eq!(file_mode(at), 0o755, "{}", at.display());
+        }
+        assert_eq!(file_mode(&own), 0o700, "the thread's folder itself is not opened");
+        // As an earlier node left it, or one with that mask; and a link out of it.
+        let outside = dir.join("outside");
+        std::fs::write(&outside, "the member's").unwrap();
+        set(&outside, 0o600);
+        std::os::unix::fs::symlink(&outside, notes.join("link")).unwrap();
+        for (at, mode) in [(notes.clone(), 0o700), (notes.join("scripts"), 0o700), (notes.join(HUB_SKILL_MARK), 0o644), (notes.join("SKILL.md"), 0o600), (notes.join("scripts/run.sh"), 0o700)] {
+            set(&at, mode);
+        }
+        hold_to_reading(&at::open_path(&own.join(HUB_SKILLS_OWN)).unwrap(), REMOVE_MAX_DEPTH).unwrap();
+        for (at, mode) in [("", 0o755), ("scripts", 0o755), (HUB_SKILL_MARK, 0o444), ("SKILL.md", 0o444), ("scripts/run.sh", 0o555)] {
+            assert_eq!(file_mode(&notes.join(at)), mode, "{at}");
+        }
+        assert_eq!(file_mode(&outside), 0o600);
+        // Too deep to be looked through whole: said, never passed over.
+        assert!(hold_to_reading(&at::open_path(&own.join(HUB_SKILLS_OWN)).unwrap(), 1).is_err());
+        std::fs::remove_file(notes.join("link")).unwrap();
+        // The next version in its place, and then none.
+        let was = std::fs::read(notes.join("SKILL.md")).unwrap();
+        assert!(put_hub_skills(&layout(std::slice::from_ref(&v2)), &own, &["thr_h"], false, &paths).unwrap().changed);
+        assert_ne!(std::fs::read(notes.join("SKILL.md")).unwrap(), was);
+        assert!(put_hub_skills(&layout(&[]), &own, &["thr_h"], false, &paths).unwrap().changed && !notes.exists());
+        // And the thread's folder goes whole with one in it.
+        put_hub_skills(&layout(std::slice::from_ref(&v1)), &own, &["thr_h"], false, &paths).unwrap();
+        std::fs::remove_dir_all(&own).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A thread's own folder of skills, beside a working folder it shares,
     /// is read only, and each of the six harnesses is pointed at it and
     /// nowhere else, even with none laid out (#S2 addendum): Claude Code the
@@ -10042,10 +10219,11 @@ pub(crate) mod tests {
             assert!(known.contains(&active), "{harness}: pruned when no longer given");
             // Even with none laid out yet: never the shared home's skills.
             assert_eq!(hub_skills_env(harness, &paths, "thr_o", &active, &env, &[], crate::grants::RunAuth::Account).unwrap(), given, "{harness}");
-            let read_only = HubLayout { skills: std::slice::from_ref(&notes), active: &active, known: &known, read_only: true, exclude: false };
+            let read_only = HubLayout { skills: std::slice::from_ref(&notes), active: &active, known: &known, read_only: true, exclude: false, made: None };
             let laid = put_hub_skills(&read_only, &own, &["thr_o"], false, &paths).unwrap();
             assert_eq!(laid.slugs, ["notes"], "{harness}");
             assert_eq!((file_mode(&own.join(&active).join("notes/SKILL.md")), file_mode(&own.join(&active).join("notes/scripts/run.sh"))), (0o444, 0o555), "{harness}");
+            assert_eq!(file_mode(&own.join(&active).join("notes").join(HUB_SKILL_MARK)), 0o444, "{harness}: the node's mark in it too");
         }
         assert!(hub_skills_env("some-other", &paths, "thr_o", Path::new(".pill-skills/.agents/skills"), &env, &[], crate::grants::RunAuth::Account).unwrap().is_empty(), "nothing for a harness it knows no way to point");
         // What Claude Code is given (`--add-dir`) holds folders of skills
@@ -10060,7 +10238,7 @@ pub(crate) mod tests {
         // the shared home's through links.
         let home = overlays.join("gemini-home");
         let antigravity = hub_skill_dir_apart(&settings, "antigravity");
-        put_hub_skills(&HubLayout { skills: std::slice::from_ref(&notes), active: &antigravity, known: &known, read_only: true, exclude: false }, &own, &["thr_o"], false, &paths).unwrap();
+        put_hub_skills(&HubLayout { skills: std::slice::from_ref(&notes), active: &antigravity, known: &known, read_only: true, exclude: false, made: None }, &own, &["thr_o"], false, &paths).unwrap();
         assert!(!overlays.join("xdg-config/muse/skills/notes").exists(), "only the running harness's");
         assert!(home.join("config/skills/notes/SKILL.md").symlink_metadata().unwrap().is_file());
         for own_dir in ["config", "config/skills", "antigravity-acp", "antigravity-acp/brain"] {
@@ -10248,7 +10426,7 @@ pub(crate) mod tests {
         for round in 0..3 {
             hub_skills_env("muse", &paths, "thr_a", skills, &env, &[], crate::grants::RunAuth::Account).unwrap();
             assert_eq!(std::fs::read_link(&settings).unwrap(), xdg.join(MUSE_SETTINGS), "round {round}: linked again first");
-            assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &overlay_at, &session).unwrap(), overlay_at);
+            assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &overlay_at, &session, crate::grants::RunAuth::Account).unwrap(), overlay_at);
             let meta = settings.symlink_metadata().unwrap();
             assert!(meta.is_file() && !meta.file_type().is_symlink(), "round {round}");
             assert_eq!(file_mode(&settings), 0o600);
@@ -10270,7 +10448,7 @@ pub(crate) mod tests {
         }
         // The hub's `perplexity` revoked: the shared settings, linked.
         hub_skills_env("muse", &paths, "thr_a", skills, &env, &[], crate::grants::RunAuth::Account).unwrap();
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &overlay_at, &lower(&["pill", "zeron"])).unwrap(), overlay_at);
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &overlay_at, &lower(&["pill", "zeron"]), crate::grants::RunAuth::Account).unwrap(), overlay_at);
         assert_eq!(std::fs::read_link(&settings).unwrap(), xdg.join(MUSE_SETTINGS));
         assert_eq!(std::fs::read(&settings).unwrap(), body, "read through the link: the legacy server is back");
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body);
@@ -10295,8 +10473,8 @@ pub(crate) mod tests {
         let with_hub = lower(&["pill", "zeron", "Perplexity"]);
         let without = lower(&["pill", "zeron"]);
         let apart = muse_overlay_dir(&paths, "thr_a");
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &xdg, &with_hub).unwrap(), apart);
-        assert_eq!(muse_settings_overlay(&paths, "thr_b", &xdg, &xdg, &without).unwrap(), xdg, "another thread, no clash: the shared folder");
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &xdg, &with_hub, crate::grants::RunAuth::Account).unwrap(), apart);
+        assert_eq!(muse_settings_overlay(&paths, "thr_b", "muse", &xdg, &xdg, &without, crate::grants::RunAuth::Account).unwrap(), xdg, "another thread, no clash: the shared folder");
         assert!(!muse_overlay_dir(&paths, "thr_b").exists());
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body, "the shared settings untouched, the legacy server in them");
         assert_eq!(file_mode(&paths.data.join(MUSE_OVERLAYS)), 0o700);
@@ -10311,8 +10489,8 @@ pub(crate) mod tests {
         let doc: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
         assert!(doc["mcpServers"].get("Perplexity").is_none() && doc["mcpServers"].get("notes").is_some());
         // Made again: the same, nothing of the shared folder touched.
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &apart, &with_hub).unwrap(), apart, "any other folder given: left as it is");
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &xdg, &with_hub).unwrap(), apart);
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &apart, &with_hub, crate::grants::RunAuth::Account).unwrap(), apart, "any other folder given: left as it is");
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &xdg, &with_hub, crate::grants::RunAuth::Account).unwrap(), apart);
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body);
         // Muse mints a key in the folder apart, over the link.
         let auth = apart.join("muse/auth.json");
@@ -10320,7 +10498,7 @@ pub(crate) mod tests {
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&auth, "minted").unwrap();
         // The clash gone: the shared folder again, the key kept.
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &xdg, &without).unwrap(), xdg);
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &xdg, &without, crate::grants::RunAuth::Account).unwrap(), xdg);
         assert!(!apart.exists());
         assert_eq!(std::fs::read_to_string(xdg.join("muse/auth.json")).unwrap(), "minted");
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body);
@@ -10544,22 +10722,6 @@ model = "gpt-5.6-terra"
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn a_harnesss_home_is_found_above_what_is_in_it() {
-        let paths = Paths::with_home(Path::new("/data"), PathBuf::from("/home"));
-        let homes = paths.homes();
-        assert_eq!(home_above(&paths, &homes.join("muse").join("xdg").join("auth.json")), Some(homes.join("muse")));
-        assert_eq!(home_above(&paths, &homes.join("muse")), Some(homes.join("muse")));
-        assert_eq!(home_above(&paths, &homes), None);
-        assert_eq!(home_above(&paths, Path::new("/elsewhere/muse/auth.json")), None);
-        // In other letters: Windows' same folder, another one elsewhere.
-        let shouted = PathBuf::from(homes.to_string_lossy().to_ascii_uppercase()).join("muse");
-        assert_eq!(home_above(&paths, &shouted.join("auth.json")), cfg!(windows).then_some(shouted));
-        // By its parts, however they are set apart.
-        let apart = PathBuf::from(format!("{}//muse/auth.json", homes.to_string_lossy().replace('\\', "/")));
-        assert_eq!(home_above(&paths, &apart), Some(homes.join("muse")));
-    }
-
     /// A file a harness wrote in a thread's own home for others to read is
     /// this person's alone once it is moved into the shared home.
     #[cfg(unix)]
@@ -10568,19 +10730,28 @@ model = "gpt-5.6-terra"
         use pill_platform::storage::{OsStorage, PrivateStorage};
         let dir = scratch("adopt-private");
         let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
-        let (at, to) = (dir.join("data/own/auth.json"), paths.harness_home("muse").unwrap().join(crate::grants::MUSE_AUTH));
+        let (at, to) = (dir.join("data/own/mcp_config.json"), paths.harness_home("antigravity").unwrap().join(".gemini/config/mcp_config.json"));
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(&at, "a made-up key").unwrap();
         std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
-        adopt(&paths, &at, &to).unwrap();
+        adopt(&at, &to).unwrap();
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "a made-up key");
         OsStorage.check_private(&to).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A sign-in is never [`Through::File`], which would move one the harness
+    /// wrote onto its mode's home's link without a look at the hub's grants.
+    #[test]
+    fn no_sign_in_is_moved_as_a_file_is() {
+        for (link, through) in GEMINI_LINKS.iter().chain(&XDG_LINKS).chain(&MUSE_APART_LINKS) {
+            assert!(![GEMINI_TOKEN, MUSE_TOKEN, MUSE_LOCK].contains(link) || matches!(through, Through::Link), "{link}");
+        }
+    }
+
     /// A key Muse wrote in a thread's own folder is never kept as the shared
     /// one while a grant of the hub's is held, nor is it moved there as the
-    /// folder is taken away; its lock is no sign-in, and is moved as before.
+    /// folder is taken away; its lock is let go, never made the shared one.
     #[test]
     fn a_muse_key_in_a_threads_folder_is_never_kept_over_the_hubs() {
         use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant};
@@ -10603,14 +10774,14 @@ model = "gpt-5.6-terra"
         for name in ["auth.json", ".auth.json.lock"] {
             std::fs::write(apart.join(name), "a made-up key").unwrap();
         }
-        clear_muse_overlay(&paths, "thr_a", Some(&xdg)).unwrap();
+        clear_muse_overlay(&paths, "thr_a", "muse", crate::grants::RunAuth::Account).unwrap();
         assert_eq!(std::fs::read_to_string(shared.join("auth.json")).unwrap(), hubs);
-        assert_eq!(std::fs::read_to_string(shared.join(".auth.json.lock")).unwrap(), "a made-up key");
+        assert!(!apart.exists() && !shared.join(".auth.json.lock").exists());
         // Taken back: none is held, and one Muse writes is its own again.
         crate::grants::apply(&paths, &Settings::default(), &grant(true)).unwrap();
         std::fs::create_dir_all(&apart).unwrap();
         std::fs::write(apart.join("auth.json"), "a made-up key").unwrap();
-        clear_muse_overlay(&paths, "thr_a", Some(&xdg)).unwrap();
+        clear_muse_overlay(&paths, "thr_a", "muse", crate::grants::RunAuth::Account).unwrap();
         assert_eq!(std::fs::read_to_string(shared.join("auth.json")).unwrap(), "a made-up key");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10709,10 +10880,22 @@ model = "gpt-5.6-terra"
             }
             std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        // Muse's: its thread's configuration folder of either kind.
+        // Muse's: its thread's configuration folder of either kind, where
+        // its link is, and its account's mode home's, linked yet or not. A
+        // gateway run's has none.
         let muses = [paths.data.join(MUSE_OVERLAYS).join("thr_b/muse"), paths.data.join(THREADS).join("thr_a").join(HUB_OVERLAYS).join(XDG_OVERLAY).join("muse")];
         muses.iter().for_each(|dir| std::fs::create_dir_all(dir).unwrap());
-        assert_eq!(found(&muse, &muse_auth), muses.map(|dir| dir.join("auth.json")));
+        assert!(found(&muse, &muse_auth).is_empty(), "none linked: they may be a gateway run's");
+        std::fs::create_dir_all(muse_auth.parent().unwrap()).unwrap();
+        std::fs::write(&muse_auth, "shared").unwrap();
+        muses.iter().for_each(|dir| std::fs::hard_link(&muse_auth, dir.join("auth.json")).unwrap());
+        for mode in ["account", "api"] {
+            std::fs::create_dir_all(muse.join(crate::settings::MODE_HOMES).join(mode).join("xdg/config/muse")).unwrap();
+        }
+        let account = muse.join(crate::settings::MODE_HOMES).join("account").join(crate::grants::MUSE_AUTH);
+        let mut all: Vec<PathBuf> = muses.iter().map(|dir| dir.join("auth.json")).chain([account]).collect();
+        all.sort();
+        assert_eq!(found(&muse, &muse_auth), all);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11011,7 +11194,7 @@ NOTES = "1"
         let body = muse_shared_settings(&xdg);
         let overlay_at = own.join(HUB_OVERLAYS).join(XDG_OVERLAY);
         std::os::unix::fs::symlink(&xdg, &overlay_at).unwrap();
-        let said = muse_settings_overlay(&paths, "thr_l", &xdg, &overlay_at, &lower(&["perplexity"])).unwrap_err();
+        let said = muse_settings_overlay(&paths, "thr_l", "muse", &xdg, &overlay_at, &lower(&["perplexity"]), crate::grants::RunAuth::Account).unwrap_err();
         assert!(said.contains("settings.json"), "{said}");
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body, "the shared settings untouched");
         assert!(xdg.join(MUSE_SETTINGS).symlink_metadata().unwrap().is_file());
@@ -11029,9 +11212,9 @@ NOTES = "1"
         let xdg = paths.harness_home("muse").unwrap().join("xdg/config");
         std::fs::create_dir_all(xdg.join("muse")).unwrap();
         let session = lower(&["perplexity"]);
-        assert_eq!(muse_settings_overlay(&paths, "thr_m", &xdg, &xdg, &session).unwrap(), xdg, "no settings");
+        assert_eq!(muse_settings_overlay(&paths, "thr_m", "muse", &xdg, &xdg, &session, crate::grants::RunAuth::Account).unwrap(), xdg, "no settings");
         std::fs::write(xdg.join(MUSE_SETTINGS), "{ not json").unwrap();
-        assert_eq!(muse_settings_overlay(&paths, "thr_m", &xdg, &xdg, &session).unwrap(), xdg, "malformed");
+        assert_eq!(muse_settings_overlay(&paths, "thr_m", "muse", &xdg, &xdg, &session, crate::grants::RunAuth::Account).unwrap(), xdg, "malformed");
         assert_eq!(std::fs::read_to_string(xdg.join(MUSE_SETTINGS)).unwrap(), "{ not json");
         // A link put where the folder apart would be: taken away itself.
         let away = dir.join("away");
@@ -11039,11 +11222,11 @@ NOTES = "1"
         std::fs::write(away.join("muse/auth.json"), "elsewhere").unwrap();
         std::fs::create_dir_all(paths.data.join(MUSE_OVERLAYS)).unwrap();
         std::os::unix::fs::symlink(&away, muse_overlay_dir(&paths, "thr_m")).unwrap();
-        assert_eq!(muse_settings_overlay(&paths, "thr_m", &xdg, &xdg, &session).unwrap(), xdg);
+        assert_eq!(muse_settings_overlay(&paths, "thr_m", "muse", &xdg, &xdg, &session, crate::grants::RunAuth::Account).unwrap(), xdg);
         assert!(muse_overlay_dir(&paths, "thr_m").symlink_metadata().is_err());
         assert_eq!(std::fs::read_to_string(away.join("muse/auth.json")).unwrap(), "elsewhere", "never followed");
         // A name that is no thread's: left as given.
-        assert_eq!(muse_settings_overlay(&paths, "../x", &xdg, &xdg, &session).unwrap(), xdg);
+        assert_eq!(muse_settings_overlay(&paths, "../x", "muse", &xdg, &xdg, &session, crate::grants::RunAuth::Account).unwrap(), xdg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11459,6 +11642,164 @@ NOTES = "1"
         }
     }
 
+    /// B126-FU2: Muse's own configuration folder for a thread whose working
+    /// folder is shared reads its run's mode's home (`XDG_CONFIG_HOME`,
+    /// `.modes/<mode>/xdg/config`), never the shared one's straight. On its
+    /// own account its sign-in and lock are links; one Muse wrote over the
+    /// link is promoted to the grants' shared one (never moved onto the
+    /// account's mode home's link, which still leads there) where it is the
+    /// newer, else let go. Through the gateway neither is there, and one
+    /// there is taken away, never moved anywhere. Its `settings.json` is
+    /// always a link to its mode's home's: one Muse wrote there is taken
+    /// away, never moved onto either mode's home's (B126 P2-B and P2-2, as
+    /// Antigravity's).
+    #[test]
+    fn a_threads_own_muse_config_follows_its_runs_mode_and_never_writes_a_modes_home() {
+        use crate::grants::RunAuth;
+        let dir = scratch("hub-skills-muse-modes");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/muse.json");
+        let table: HarnessSettings = serde_json::from_str(&std::fs::read_to_string(&shipped).unwrap()).unwrap();
+        let settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![table.clone()], ..Default::default() };
+        crate::settings::prepare_home(&table, &paths).unwrap();
+        let canonical = paths.harness_home("muse").unwrap().join("xdg/config/muse");
+        std::fs::write(canonical.join("auth.json"), "granted").unwrap();
+        let account = crate::settings::prepare_mode_home(&settings, &table, RunAuth::Account, &paths).unwrap().join("xdg/config");
+        let api = crate::settings::prepare_mode_home(&settings, &table, RunAuth::Api, &paths).unwrap().join("xdg/config");
+        let env_of = |mode: RunAuth| crate::settings::env_for(&settings, &table, Some("tok"), None, mode, &paths).unwrap();
+        assert_eq!(PathBuf::from(&env_of(RunAuth::Account)["XDG_CONFIG_HOME"]), account);
+        assert_eq!(PathBuf::from(&env_of(RunAuth::Api)["XDG_CONFIG_HOME"]), api);
+        let own = thread_own(&paths, "thr_mu");
+        std::fs::create_dir_all(&own).unwrap();
+        let active = Path::new(".pill-overlays/xdg-config/muse/skills");
+        let config = own.join(".pill-overlays/xdg-config");
+        let run = |mode: RunAuth| {
+            let given = hub_skills_env("muse", &paths, "thr_mu", active, &env_of(mode), &[], mode).unwrap();
+            assert_eq!(given, vec![("XDG_CONFIG_HOME".to_owned(), config.to_string_lossy().into_owned())]);
+        };
+        let read = |at: &Path| std::fs::read_to_string(at).unwrap();
+        let is_link = |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink());
+        let older = |at: &Path| std::fs::File::options().write(true).open(at).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(600)).unwrap();
+
+        // On its own account: every link its mode's home's.
+        run(RunAuth::Account);
+        for link in [MUSE_TOKEN, MUSE_LOCK, MUSE_SETTINGS, "git"] {
+            assert_eq!(std::fs::read_link(config.join(link)).unwrap(), account.join(link), "{link}");
+        }
+        assert_eq!(read(&config.join(MUSE_TOKEN)), "granted");
+        // Muse mints a sign-in over the link: promoted to the shared one,
+        // the account's mode home's link kept and reading it.
+        std::fs::remove_file(config.join(MUSE_TOKEN)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(config.join(MUSE_TOKEN), "minted").unwrap();
+        run(RunAuth::Account);
+        assert_eq!(read(&canonical.join("auth.json")), "minted");
+        assert!(is_link(&account.join(MUSE_TOKEN)), "the mode's home's link never written over");
+        assert_eq!(read(&account.join(MUSE_TOKEN)), "minted");
+        assert_eq!(std::fs::read_link(config.join(MUSE_TOKEN)).unwrap(), account.join(MUSE_TOKEN));
+        // An older one: let go, the shared one kept.
+        std::fs::remove_file(config.join(MUSE_TOKEN)).unwrap();
+        std::fs::write(config.join(MUSE_TOKEN), "stale").unwrap();
+        older(&config.join(MUSE_TOKEN));
+        run(RunAuth::Account);
+        assert_eq!(read(&canonical.join("auth.json")), "minted");
+        assert!(is_link(&config.join(MUSE_TOKEN)));
+        // A lock Muse made in the thread's folder: let go and linked again,
+        // the shared home still with none.
+        let lock = canonical.join(".auth.json.lock");
+        std::fs::remove_file(config.join(MUSE_LOCK)).unwrap();
+        std::fs::write(config.join(MUSE_LOCK), "").unwrap();
+        run(RunAuth::Account);
+        assert!(!lock.exists() && is_link(&account.join(MUSE_LOCK)));
+        assert_eq!(std::fs::read_link(config.join(MUSE_LOCK)).unwrap(), account.join(MUSE_LOCK));
+        // Both links lead nowhere yet: Muse taking its lock through them
+        // makes the shared one, the one every other run of the account takes,
+        // and the next run leaves it and the links as they are.
+        let open = |at: &Path| std::fs::File::options().read(true).write(true).create(true).truncate(false).open(at).unwrap();
+        let held = open(&config.join(MUSE_LOCK));
+        held.lock().unwrap();
+        assert!(is_link(&config.join(MUSE_LOCK)) && is_link(&account.join(MUSE_LOCK)) && lock.is_file() && !is_link(&lock));
+        run(RunAuth::Account);
+        for at in [&lock, &account.join(MUSE_LOCK), &config.join(MUSE_LOCK)] {
+            assert!(matches!(open(at).try_lock(), Err(std::fs::TryLockError::WouldBlock)), "{}: another lock", at.display());
+        }
+        drop(held);
+
+        // Its settings written in the thread's folder on its account, then a
+        // run through the gateway: taken away, never on either mode's home.
+        let (account_body, api_body) = (read(&account.join(MUSE_SETTINGS)), read(&api.join(MUSE_SETTINGS)));
+        std::fs::remove_file(config.join(MUSE_SETTINGS)).unwrap();
+        std::fs::write(config.join(MUSE_SETTINGS), "{\"schema_version\":1,\"leaked\":true}").unwrap();
+        run(RunAuth::Api);
+        assert_eq!(std::fs::read_link(config.join(MUSE_SETTINGS)).unwrap(), api.join(MUSE_SETTINGS));
+        assert_eq!(read(&api.join(MUSE_SETTINGS)), api_body);
+        assert_eq!(read(&account.join(MUSE_SETTINGS)), account_body);
+        assert!(!canonical.join("settings.json").exists(), "nor the shared home's");
+        // Through the gateway: no sign-in, nor its lock.
+        for link in [MUSE_TOKEN, MUSE_LOCK] {
+            assert!(std::fs::symlink_metadata(config.join(link)).is_err(), "{link}");
+        }
+        assert_eq!(std::fs::read_link(config.join("git")).unwrap(), api.join("git"));
+        // One put there: taken away, never moved anywhere.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(config.join(MUSE_TOKEN), "stray").unwrap();
+        std::fs::write(config.join(MUSE_LOCK), "stray").unwrap();
+        run(RunAuth::Api);
+        for link in [MUSE_TOKEN, MUSE_LOCK] {
+            assert!(std::fs::symlink_metadata(config.join(link)).is_err(), "{link}");
+        }
+        assert_eq!(read(&canonical.join("auth.json")), "minted");
+        assert_eq!(read(&canonical.join(".auth.json.lock")), "");
+        assert!(std::fs::symlink_metadata(api.join(MUSE_TOKEN)).is_err());
+        // Back on its own account: linked again.
+        run(RunAuth::Account);
+        assert_eq!(read(&config.join(MUSE_TOKEN)), "minted");
+        assert_eq!(std::fs::read_link(config.join(MUSE_SETTINGS)).unwrap(), account.join(MUSE_SETTINGS));
+
+        // A thread whose folder is its own, its run's session server named
+        // as one of its mode's settings' (#25933): a folder apart over its
+        // mode's home, likewise mode-aware.
+        let clash = |home: &Path| {
+            std::fs::write(home.join(MUSE_SETTINGS), r#"{"schema_version":1,"mcpServers":{"Perplexity":{"command":"legacy"},"notes":{"command":"notes"}}}"#).unwrap();
+        };
+        let session: BTreeSet<String> = ["perplexity".to_owned()].into();
+        let apart = muse_overlay_dir(&paths, "thr_ap");
+        let filtered = |mode: RunAuth, home: &Path| muse_settings_overlay(&paths, "thr_ap", "muse", home, home, &session, mode).unwrap();
+        clash(&api);
+        assert_eq!(filtered(RunAuth::Api, &api), apart);
+        for link in [MUSE_TOKEN, MUSE_LOCK] {
+            assert!(std::fs::symlink_metadata(apart.join(link)).is_err(), "{link}: no sign-in through the gateway");
+        }
+        assert_eq!(std::fs::read_link(apart.join("muse/skills")).unwrap(), api.join("muse/skills"));
+        // A sign-in put in it through the gateway: taken away, never moved.
+        std::fs::write(apart.join(MUSE_TOKEN), "stray").unwrap();
+        assert_eq!(filtered(RunAuth::Api, &api), apart);
+        assert!(std::fs::symlink_metadata(apart.join(MUSE_TOKEN)).is_err());
+        assert_eq!(read(&canonical.join("auth.json")), "minted");
+        // On its own account: linked to its mode's home's, one Muse wrote
+        // there promoted to the shared one, the mode's home's link kept.
+        clash(&account);
+        assert_eq!(filtered(RunAuth::Account, &account), apart);
+        assert_eq!(std::fs::read_link(apart.join(MUSE_TOKEN)).unwrap(), account.join(MUSE_TOKEN));
+        std::fs::remove_file(apart.join(MUSE_TOKEN)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(apart.join(MUSE_TOKEN), "minted apart").unwrap();
+        assert_eq!(filtered(RunAuth::Account, &account), apart);
+        assert_eq!(read(&canonical.join("auth.json")), "minted apart");
+        assert!(is_link(&account.join(MUSE_TOKEN)) && read(&account.join(MUSE_TOKEN)) == "minted apart");
+        // Once the clash is gone: the folder apart taken away, a sign-in
+        // minted in it kept as the shared one first, never onto the link.
+        std::fs::remove_file(apart.join(MUSE_TOKEN)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(apart.join(MUSE_TOKEN), "minted last").unwrap();
+        std::fs::write(account.join(MUSE_SETTINGS), r#"{"schema_version":1}"#).unwrap();
+        assert_eq!(filtered(RunAuth::Account, &account), account);
+        assert!(!apart.exists());
+        assert_eq!(read(&canonical.join("auth.json")), "minted last");
+        assert!(is_link(&account.join(MUSE_TOKEN)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A home the node made whose brains cannot be handed back now (no
     /// shared home named, or the thread's sessions unread) is kept, its
     /// note with it, and handed back once they can be.
@@ -11495,7 +11836,7 @@ NOTES = "1"
         std::fs::create_dir_all(&folder).unwrap();
         let notes = hub_skill(&dir, "notes", "v1");
         let (active, known) = (PathBuf::from(".claude/skills"), vec![PathBuf::from(".agents/skills"), PathBuf::from(".claude/skills")]);
-        let given = HubLayout { skills: std::slice::from_ref(&notes), active: &active, known: &known, read_only: false, exclude: false };
+        let given = HubLayout { skills: std::slice::from_ref(&notes), active: &active, known: &known, read_only: false, exclude: false, made: None };
         assert_eq!(put_hub_skills(&given, &folder, &["thr_r"], false, &paths).unwrap().slugs, ["notes"]);
         assert!(!paths.data.join(RECORD).exists(), "the node's harness-tools.json is never written");
         let record = read_hub_record(&paths, "thr_r");
@@ -11505,7 +11846,7 @@ NOTES = "1"
         let noted = std::fs::read_to_string(own.join(HUB_RECORD)).unwrap();
         // Kept as it is: the next turn takes it for the node's, and takes
         // it away once no longer given; the record goes with the last.
-        let none = HubLayout { skills: &[], active: &active, known: &known, read_only: false, exclude: false };
+        let none = HubLayout { skills: &[], active: &active, known: &known, read_only: false, exclude: false, made: None };
         assert!(put_hub_skills(&none, &folder, &["thr_r"], false, &paths).unwrap().changed);
         assert!(!folder.join(".claude/skills/notes").exists());
         assert!(!own.join(HUB_RECORD).exists());
@@ -11642,10 +11983,11 @@ NOTES = "1"
 
         // A worktree of the member's checkout: the shared exclude only grows.
         let (repo, tree) = repo_and_tree(&dir, &paths, "thr_w");
-        put_hub_skills(&layout(&both, &active, &known), &tree, &["thr_w"], false, &paths).unwrap();
+        let made = made_of(&repo, &tree);
+        put_hub_skills(&HubLayout { made: Some(&made), ..layout(&both, &active, &known) }, &tree, &["thr_w"], false, &paths).unwrap();
         assert_eq!(status(&tree), "", "the worktree stays clean");
         assert_eq!(status(&repo), "", "and the checkout");
-        put_hub_skills(&layout(&both[..1], &active, &known), &tree, &["thr_w"], false, &paths).unwrap();
+        put_hub_skills(&HubLayout { made: Some(&made), ..layout(&both[..1], &active, &known) }, &tree, &["thr_w"], false, &paths).unwrap();
         assert!(!tree.join(".claude/skills/kit").exists());
         let shared = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
         assert!(shared.starts_with("# the member's own\n*.log\n") && shared.contains("/.claude/skills/kit"), "another worktree may lay it out still: {shared}");
@@ -11654,11 +11996,10 @@ NOTES = "1"
     }
 
     /// What runs in a worktree may point its `.git` at a git folder of its
-    /// own making whose common folder is anywhere: the node never writes an
-    /// `info/exclude` there. Only the git folder the worktree was made from
-    /// is written in: the one pinned beside it as the node made it, or, for
-    /// one made before, the one whose record of it points back at it
-    /// (#S2 M4).
+    /// own making whose common folder is anywhere, and write a pin beside
+    /// it that says so: the node never writes an `info/exclude` there. Only
+    /// the git folder the node's own store says the thread's worktree was
+    /// made from is written in (#S2 M4).
     #[cfg(unix)]
     #[test]
     fn an_exclude_file_outside_the_thread_is_written_only_in_the_git_folder_its_worktree_was_made_from() {
@@ -11667,32 +12008,72 @@ NOTES = "1"
         let known = shipped_dirs();
         let active = PathBuf::from(".claude/skills");
         let notes = hub_skill(&dir, "notes", "v1");
-        // A git folder anywhere, and a worktree whose `.git` points at a
-        // git folder whose common folder is that one.
-        let victim = dir.join("victim.git");
+        let put = |folder: &Path, thread: &str, made: Option<&MadeWorktree>| {
+            let laid = put_hub_skills(&HubLayout { made, ..layout(std::slice::from_ref(&notes), &active, &known) }, folder, &[thread], false, &paths).unwrap();
+            assert_eq!(laid.slugs, ["notes"], "laid out all the same");
+        };
+        // A repository anywhere, and a worktree whose `.git` points at a
+        // git folder whose common folder is that one's.
+        let victim = dir.join("victim");
         std::fs::create_dir_all(&victim).unwrap();
-        git(&victim, &["init", "--quiet", "--bare"]);
+        git(&victim, &["init", "--quiet"]);
+        git(&victim, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        let victims = std::fs::canonicalize(victim.join(".git")).unwrap();
+        let _ = std::fs::remove_file(victims.join("info/exclude"));
+        std::fs::create_dir_all(victims.join("info")).unwrap();
+        let untouched = || assert!(!victims.join("info/exclude").exists(), "never written in a git folder the worktree was not made from");
         let forged = dir.join("forged-gitdir");
         std::fs::create_dir_all(&forged).unwrap();
         std::fs::write(forged.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(forged.join("commondir"), format!("{}\n", victim.display())).unwrap();
+        std::fs::write(forged.join("commondir"), format!("{}\n", victims.display())).unwrap();
         let tree = thread_folder(&paths, "thr_f").join("tree");
         std::fs::create_dir_all(&tree).unwrap();
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", forged.display())).unwrap();
-        let _ = std::fs::remove_file(victim.join("info/exclude"));
-        put_hub_skills(&layout(std::slice::from_ref(&notes), &active, &known), &tree, &["thr_f"], false, &paths).unwrap();
-        assert!(tree.join(".claude/skills/notes/SKILL.md").is_file(), "laid out all the same");
-        assert!(!victim.join("info/exclude").exists(), "never written in a git folder the worktree was not made from");
+        put(&tree, "thr_f", None);
+        untouched();
 
-        // A worktree the node made pins where it was made from: a `.git`
-        // pointed elsewhere since is refused, its own still written.
+        // A worktree the node made, and noted: the repository's is written.
         let (repo, real) = repo_and_tree(&dir, &paths, "thr_p");
-        std::fs::write(crate::git::worktree_common_pin(&real), format!("{}\n", std::fs::canonicalize(repo.join(".git")).unwrap().display())).unwrap();
-        put_hub_skills(&layout(std::slice::from_ref(&notes), &active, &known), &real, &["thr_p"], false, &paths).unwrap();
+        let made = made_of(&repo, &real);
+        let pin = crate::git::worktree_common_pin(&real);
+        let common = std::fs::canonicalize(repo.join(".git")).unwrap();
+        std::fs::write(&pin, format!("{}\n", common.display())).unwrap();
+        put(&real, "thr_p", Some(&made));
         assert!(std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap().contains("/.claude/skills/notes"));
-        std::fs::write(crate::git::worktree_common_pin(&real), format!("{}\n", victim.display())).unwrap();
-        let wrong = Owned { folder: at::open_path(&real).unwrap(), folder_real: std::fs::canonicalize(&real).unwrap(), top: at::open_path(&thread_folder(&paths, "thr_p")).unwrap(), top_said: thread_folder(&paths, "thr_p"), top_real: std::fs::canonicalize(thread_folder(&paths, "thr_p")).unwrap() };
-        assert!(!common_dir_vouched(&std::fs::canonicalize(repo.join(".git/info")).unwrap(), &wrong), "pinned elsewhere: not this one");
+        let vouched = |common: &Path, folder: &Path, made: Option<&MadeWorktree>| common_dir_vouched(&common.join("info"), &open_owned(&paths, folder, &["thr_p"]).unwrap(), made);
+        assert!(vouched(&common, &real, Some(&made)));
+        assert!(!vouched(&common, &real, None), "not noted, whatever the pin and git say");
+        assert!(!vouched(&common, &thread_folder(&paths, "thr_p"), Some(&made)), "a working folder outside the worktree");
+        assert!(!vouched(&common, &real, Some(&made_of(&victim, &real))), "noted as made from another");
+
+        // A folder in it whose `.git`, and the pin beside that, what runs
+        // there wrote.
+        let sub = real.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(".git"), format!("gitdir: {}\n", forged.display())).unwrap();
+        std::fs::write(crate::git::worktree_common_pin(&sub), format!("{}\n", victims.display())).unwrap();
+        assert!(!vouched(&victims, &sub, Some(&made)), "a pin in the worktree says nothing");
+        put(&sub, "thr_p", Some(&made));
+        untouched();
+
+        // One that git itself says is a worktree of the other repository,
+        // with a pin that agrees: not the one the node made.
+        let other = real.join("other");
+        git(&victim, &["worktree", "add", "--quiet", "-b", "other", other.to_str().unwrap()]);
+        std::fs::write(crate::git::worktree_common_pin(&other), format!("{}\n", victims.display())).unwrap();
+        assert!(exclude_of(&other).unwrap().is_some_and(|(at, _)| at == victims.join("info/exclude")), "git's own records agree");
+        put(&other, "thr_p", Some(&made));
+        untouched();
+
+        // The worktree's own `.git` and pin both pointed at the other.
+        std::fs::write(real.join(".git"), std::fs::read(other.join(".git")).unwrap()).unwrap();
+        std::fs::write(victims.join("worktrees/other/gitdir"), format!("{}\n", real.join(".git").display())).unwrap();
+        std::fs::write(&pin, format!("{}\n", victims.display())).unwrap();
+        assert!(exclude_of(&real).unwrap().is_some_and(|(at, _)| at == victims.join("info/exclude")), "git's own records agree");
+        assert!(!vouched(&victims, &real, Some(&made)) && !vouched(&common, &real, Some(&made)));
+        std::fs::remove_dir_all(real.join(".claude")).unwrap();
+        put(&real, "thr_p", Some(&made));
+        untouched();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11714,7 +12095,7 @@ NOTES = "1"
         let home = paths.write_target("h", "{home}/skills").unwrap();
         assert!(home.join("clean-copy").is_symlink());
         let folder = thread_folder(&paths, "thr_c");
-        assert_eq!(put_project_skills(&settings, &harness_h(), &folder, &["thr_c"], Some(&project(PRJ_A)), &paths).unwrap(), 1);
+        assert_eq!(put_project_skills(&settings, &harness_h(), &folder, &["thr_c"], Some(&project(PRJ_A)), &paths, None).unwrap(), 1);
         assert!(folder.join(".agents/skills/review-kit").is_symlink());
         std::os::unix::fs::symlink(paths.data.join(SKILLS).join("review-kit"), home.join("unrecorded")).unwrap();
         std::fs::create_dir_all(home.join("theirs")).unwrap();
@@ -11723,12 +12104,12 @@ NOTES = "1"
         // Settings written (`apply`), and a run on a hub that gives no
         // turn the hub's skills: everything stays.
         apply(&settings, &harness_h(), &[], &paths, true);
-        clear_legacy_skills(&settings, &harness_h(), Some((folder.as_path(), &["thr_c"][..])), &paths, false).unwrap();
+        clear_legacy_skills(&settings, &harness_h(), Some((folder.as_path(), &["thr_c"][..])), &paths, None, false).unwrap();
         assert!(home.join("clean-copy").is_symlink() && home.join("unrecorded").is_symlink(), "kept on a hub that gives none");
         assert!(folder.join(".agents/skills/review-kit").is_symlink());
 
         // A hub that does: taken away.
-        clear_legacy_skills(&settings, &harness_h(), Some((folder.as_path(), &["thr_c"][..])), &paths, true).unwrap();
+        clear_legacy_skills(&settings, &harness_h(), Some((folder.as_path(), &["thr_c"][..])), &paths, None, true).unwrap();
         assert!(home.join("clean-copy").symlink_metadata().is_err(), "the node's link goes");
         assert!(home.join("unrecorded").symlink_metadata().is_err(), "any link into the node's skills goes");
         assert!(home.join("theirs").is_dir() && home.join("their-link").is_symlink(), "the member's stay");

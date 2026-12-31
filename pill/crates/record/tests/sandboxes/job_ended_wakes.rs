@@ -64,6 +64,24 @@ fn members_job(w: &mut World, thread: &ThreadId, notify_on_end: Option<bool>) ->
     made(&w.ok(w.member(), start(thread, "ls", None, notify_on_end)))
 }
 
+/// A job `asker` asks the member for on another thread: his yes starts it,
+/// and its end wakes the asker.
+fn asked_for(w: &mut World, asker: &ThreadId, on: &ThreadId) -> JobId {
+    let raised = w.ok(World::agent(asker), start(on, "cargo test", None, None));
+    let Output::Raised { ask } = &raised.output else { panic!("asked of the member: {:?}", raised.output) };
+    let ask = (**ask).clone();
+    w.ok(w.member(), Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None }));
+    let kept = match &w.ask(&ask.id).parts[0].spec {
+        PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => match &**command {
+            Command::JobStart(job) => job.clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    let envelope = Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), w.member(), Command::JobStart(kept));
+    made(&w.store.apply(&envelope, w.now).unwrap())
+}
+
 fn set(job: &JobId, state: JobState, exit_code: Option<i32>, reason: Option<&str>, output_bytes: u64, output_tail: Option<&str>) -> Command {
     Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code, reason: reason.map(str::to_owned), placement: None, output_bytes, output_tail: output_tail.map(str::to_owned), sandbox_id: None, sandbox_destroyed: false })
 }
@@ -385,6 +403,154 @@ fn an_item_moved_on_from_a_removed_owner_waits_on_its_workers_job() {
     assert_eq!(w.item(&item).state, ItemState::Open, "back as the job ends");
 }
 
+/// An item its owner filed for itself, in the project, under no outcome.
+fn owed_by(w: &mut World, owner: &ThreadId, title: &str) -> ItemId {
+    let project = thread_row(w, owner).project.expect("the premise: in a project");
+    let outcome = w.outcome(&project, &format!("{title} outcome"));
+    let (item, _) = w.file(w.member(), ItemFile { outcome: None, thread: Some(owner.clone()), ..item_under(&outcome, title) });
+    item
+}
+
+fn removed(w: &mut World, thread: &ThreadId) {
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: thread.clone() }.into()));
+    assert!(w.store.find::<Thread>(thread.as_str()).unwrap().is_none(), "the premise: gone");
+}
+
+fn wait_on(item: &ItemId, event: &str) -> Command {
+    Command::WaitAdd(WaitAdd { retention_sources: Default::default(), waiter: Waiter::Item { item: item.clone() }, on: WaitOn::Event { pattern: event.into() }, why: String::new(), stuck_after: None })
+}
+
+/// An item whose owner is removed is its project's where it stands, moved or
+/// not: its wake and its wait on a job of the project, one set before the
+/// owner went and one after, fire as the job ends. Claimed, it waits on any
+/// job of the worker that claims it (the bare `job.ended`), which parks it on
+/// one it names.
+#[test]
+fn an_item_whose_owner_is_gone_waits_on_its_projects_jobs() {
+    let mut w = World::new();
+    let (p, worker) = project(&mut w, "Web");
+    let owner = w.discussion(&p, "Planning");
+    let [waits, claimed] = ["Cut the build", "Tag the build"].map(|title| owed_by(&mut w, &owner, title));
+    let build = own_job(&mut w, &worker, Some(false));
+    w.ok(w.member(), wait_on(&waits, &named(&build)));
+    removed(&mut w, &owner);
+    assert_eq!(w.item(&waits).thread.as_ref(), Some(&owner), "the premise: still named by its row");
+
+    let after: WakeId = made(&w.ok(w.member(), wake_set(on_item(&waits), &named(&build))));
+    ends(&mut w, &build, JobState::Done, Some(0), None, 0, None);
+    assert_eq!(wake(&w, &after).state, WakeState::Fired);
+    assert!(w.item(&waits).waits_on.iter().all(|wait| !wait.open()), "the wait set before it went resolved");
+
+    w.claim(&worker, &claimed, 60 * MINUTE).unwrap();
+    w.ok(w.member(), wait_on(&claimed, "job.ended"));
+    let bare = own_job(&mut w, &worker, Some(false));
+    ends(&mut w, &bare, JobState::Done, Some(0), None, 0, None);
+    assert!(w.item(&claimed).waits_on.iter().all(|wait| !wait.open()), "a job of the thread that claimed it is its own");
+    let job = own_job(&mut w, &worker, Some(false));
+    w.ok(World::agent(&worker), Command::ItemPark(ItemPark { item: claimed.clone(), until: None, event: Some(named(&job)), epoch: None }));
+    assert_eq!(w.item(&claimed).state, ItemState::Later, "the premise: parked");
+    ends(&mut w, &job, JobState::Done, Some(0), None, 0, None);
+    assert_eq!(w.item(&claimed).state, ItemState::Open, "back as the job ends");
+}
+
+/// The bare `job.ended` is of the item's own jobs, and a thread that is gone
+/// owes it none: a job it asked for in another thread, still running as it
+/// went, is no more the item's than any of the project's.
+#[test]
+fn a_gone_owners_job_is_not_its_items_own() {
+    for goes in [false, true] {
+        let mut w = World::new();
+        let (p, _) = project(&mut w, "Web");
+        let owner = w.discussion(&p, "Planning");
+        let mut create = new_thread(Some(&p), "Builds");
+        create.parent = Some(ThreadParent { thread: owner.clone(), parent_as: ParentAs::Handoff });
+        let handed: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+        let item = owed_by(&mut w, &owner, "Cut the build");
+        let build = asked_for(&mut w, &owner, &handed);
+        assert_eq!((job(&w, &build).thread, job(&w, &build).notify_thread), (handed.clone(), Some(owner.clone())), "the premise: its end wakes the owner");
+        w.ok(w.member(), wait_on(&item, "job.ended"));
+        if goes {
+            removed(&mut w, &owner);
+            assert!(w.store.find::<Thread>(handed.as_str()).unwrap().is_some(), "the premise: the thread it runs in stays");
+        }
+        ends(&mut w, &build, JobState::Done, Some(0), None, 0, None);
+        assert_eq!(w.item(&item).waits_on.iter().any(|wait| wait.open()), goes, "its owner gone: {goes}");
+    }
+}
+
+/// One moved into a sealed project goes on naming its open owner
+/// (`setting::removed_owner_keeps`), and is that project's all the same: the
+/// jobs there reach it, and none from outside the wall does, its old
+/// project's included.
+#[test]
+fn an_item_of_a_removed_owner_moved_behind_a_wall_waits_on_the_jobs_there_alone() {
+    let mut w = World::new();
+    let (p, worker) = project(&mut w, "Web");
+    let owner = w.discussion(&p, "Planning");
+    let item = owed_by(&mut w, &owner, "Cut the build");
+    let vault = sealed_project(&mut w, "Vault");
+    w.hive(&vault);
+    let insider = w.thread(Some(&vault), "Insider");
+    removed(&mut w, &owner);
+    w.ok(w.member(), Command::ItemMove(ItemMove { item: item.clone(), outcome: None, project: Some(vault), rank: None }));
+    assert_eq!(w.item(&item).thread.as_ref(), Some(&owner), "the premise: kept");
+
+    let outside = own_job(&mut w, &worker, Some(false));
+    let unknown: JobId = "job_01M9ZZZZZZZZZZZZZZZZZZZZZZ".parse().unwrap();
+    let words = |w: &mut World, job: &JobId| invalid_reason(&w.refused(w.member(), wake_set(on_item(&item), &named(job)))).replace(job.as_str(), "<job>");
+    assert_eq!(words(&mut w, &outside), words(&mut w, &unknown), "a job across the wall reads as none");
+
+    let inside = own_job(&mut w, &insider, Some(false));
+    let set: WakeId = made(&w.ok(w.member(), wake_set(on_item(&item), &named(&inside))));
+    ends(&mut w, &inside, JobState::Done, Some(0), None, 0, None);
+    assert_eq!(wake(&w, &set).state, WakeState::Fired);
+}
+
+/// Left to its open project, an item of a removed owner is reached no further
+/// than any other there: not by another project's job, nor by a sealed one's,
+/// though the owner was behind that very wall as it went.
+#[test]
+fn an_item_whose_owner_is_gone_is_reached_by_no_job_out_of_its_projects_sight() {
+    let mut w = World::new();
+    let (p, _) = project(&mut w, "Web");
+    let (_, other) = project(&mut w, "Ops");
+    let vault = sealed_project(&mut w, "Vault");
+    w.hive(&vault);
+    let insider = w.thread(Some(&vault), "Insider");
+    let owner = w.discussion(&p, "Planning");
+    let item = owed_by(&mut w, &owner, "Cut the build");
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: owner.clone(), project: Some(vault) }));
+    removed(&mut w, &owner);
+    assert_eq!(w.item(&item).project.as_ref(), Some(&p), "the premise: its project's still");
+
+    let unknown: JobId = "job_01M9ZZZZZZZZZZZZZZZZZZZZZZ".parse().unwrap();
+    let words = |w: &mut World, job: &JobId| invalid_reason(&w.refused(w.member(), wake_set(on_item(&item), &named(job)))).replace(job.as_str(), "<job>");
+    let none = words(&mut w, &unknown);
+    for (whose, thread) in [("another project's", &other), ("the sealed project's", &insider)] {
+        let job = own_job(&mut w, thread, Some(false));
+        assert_eq!(words(&mut w, &job), none, "{whose} job reads as none");
+    }
+}
+
+/// In no project, one whose owner is gone is nobody's: not even a job of the
+/// thread that has it claimed reaches it.
+#[test]
+fn an_item_in_no_project_whose_owner_is_gone_is_reached_by_no_job() {
+    let mut w = World::new();
+    let (p, _) = project(&mut w, "Web");
+    let outcome = w.outcome(&p, "The build");
+    let [owner, worker] = ["Errands", "More errands"].map(|title| w.thread(None, title));
+    let (item, _) = w.file(w.member(), ItemFile { outcome: None, thread: Some(owner.clone()), ..item_under(&outcome, "Cut the build") });
+    w.claim(&worker, &item, 60 * MINUTE).unwrap();
+    let job = own_job(&mut w, &worker, Some(false));
+    let set: WakeId = made(&w.ok(w.member(), wake_set(on_item(&item), &named(&job))));
+    removed(&mut w, &owner);
+    let row = w.item(&item);
+    assert_eq!((row.project.as_ref(), row.thread.as_ref(), row.claim.map(|claim| claim.thread)), (None, Some(&owner), Some(worker)), "the premise: claimed still");
+    ends(&mut w, &job, JobState::Done, Some(0), None, 0, None);
+    assert_eq!(wake(&w, &set).state, WakeState::Pending);
+}
+
 /// Told once per job however it is reached: its own end wake and an
 /// explicit `job.ended:<job>` wake (and the bare `job.ended`), a replay,
 /// and the tick.
@@ -612,24 +778,8 @@ fn the_thread_a_job_wakes_is_not_told_across_a_sealed_wall_it_moved_behind() {
         made(&w.ok(w.member(), Command::ThreadCreate(create)))
     };
     let (moves, stays) = (helper(&mut w, "Moves"), helper(&mut w, "Stays"));
-    // The parent asks the member for a job on each helper; his yes starts it.
-    let asked_for = |w: &mut World, on: &ThreadId| -> JobId {
-        let raised = w.ok(World::agent(&parent), start(on, "cargo test", None, None));
-        let Output::Raised { ask } = &raised.output else { panic!("asked of the member: {:?}", raised.output) };
-        let ask = (**ask).clone();
-        w.ok(w.member(), Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None }));
-        let kept = match &w.ask(&ask.id).parts[0].spec {
-            PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => match &**command {
-                Command::JobStart(job) => job.clone(),
-                other => panic!("{other:?}"),
-            },
-            other => panic!("{other:?}"),
-        };
-        let envelope = Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), w.member(), Command::JobStart(kept));
-        made(&w.store.apply(&envelope, w.now).unwrap())
-    };
-    let moved_job = asked_for(&mut w, &moves);
-    let kept_job = asked_for(&mut w, &stays);
+    let moved_job = asked_for(&mut w, &parent, &moves);
+    let kept_job = asked_for(&mut w, &parent, &stays);
     assert_eq!(job(&w, &moved_job).notify_thread.as_ref(), Some(&parent), "its end wakes the thread that asked");
     assert_eq!(job(&w, &moved_job).thread, moves);
 
@@ -1260,6 +1410,30 @@ fn a_stop_by_the_jobs_thread_is_named_when_its_end_wakes_another() {
     let own = own_job(&mut w, &worker, None);
     w.ok(World::agent(&worker), Command::JobStop(OnJob { job: own.clone() }));
     assert_eq!(job(&w, &own).log.as_deref(), Some("stopped before it started by its own thread"));
+}
+
+/// A thread waits (`thread_live_wait`) on a job it started on another
+/// thread, whose end wakes it, as on one of its own: queued, running and
+/// while it stops it itself, until it ends. So does the thread it runs in,
+/// and no other.
+#[test]
+fn a_thread_waits_on_a_job_of_anothers_whose_end_wakes_it() {
+    let mut w = World::new();
+    let (p, worker) = project(&mut w, "Web");
+    let (hive, other) = (w.hive(&p), w.thread(Some(&p), "Other"));
+    let waits = |w: &World, thread: &ThreadId| w.store.thread_live_wait(thread, None).unwrap();
+    assert_eq!((waits(&w, &hive), waits(&w, &worker)), (None, None), "the premise: nothing to wait on");
+    let started: JobId = made(&w.ok(World::agent(&hive), start(&worker, "cargo test --locked", Some(JobSandbox::default()), None)));
+    let row = job(&w, &started);
+    assert_eq!((&row.thread, row.notify_thread.as_ref()), (&worker, Some(&hive)), "the premise: it wakes Hive");
+    assert_eq!((waits(&w, &hive), waits(&w, &worker), waits(&w, &other)), (Some("a job"), Some("a job"), None), "queued");
+    runs(&mut w, &started);
+    assert_eq!((waits(&w, &hive), waits(&w, &worker), waits(&w, &other)), (Some("a job"), Some("a job"), None), "running");
+    w.ok(World::agent(&hive), Command::JobStop(OnJob { job: started.clone() }));
+    assert!(job(&w, &started).self_stopped && job(&w, &started).state == JobState::Running, "the premise: its stop on its way");
+    assert_eq!(waits(&w, &hive), Some("a job"), "it may yet end first, and wake it");
+    ends(&mut w, &started, JobState::Stopped, None, Some("Stopped"), 0, None);
+    assert_eq!((waits(&w, &hive), waits(&w, &worker)), (None, None), "ended");
 }
 
 /// The hub, an outside caller and a routine are each said plainly; a

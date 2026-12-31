@@ -22,10 +22,10 @@ export function useViewsLoaded(): { views: Accessor<ViewRow[]>; loaded: Accessor
   return { views: createMemo(() => viewsOf(rows())), loaded };
 }
 
-/** The place a View or a pin opens at: its own sidebar's scope, by its slug. */
-export const viewPlace = (v: Pick<ViewRow, "project" | "slug">, params?: Record<string, string>): Place => ({
+/** The place a View or a pin opens at: its own sidebar's scope, by its slug; `customize`, its panel open beside it. */
+export const viewPlace = (v: Pick<ViewRow, "project" | "slug">, params?: Record<string, string>, customize = false): Place => ({
   project: v.project ?? null,
-  screen: { kind: "view", slug: v.slug, ...(params && Object.keys(params).length ? { params } : {}) },
+  screen: { kind: "view", slug: v.slug, ...(params && Object.keys(params).length ? { params } : {}), ...(customize ? { customize: true as const } : {}) },
 });
 
 /** A sidebar's `All views`. */
@@ -76,7 +76,7 @@ export function openView(v: Pick<ViewRow, "project" | "slug"> & Partial<Pick<Vie
 export const openViews = (project: string | null): void => go(viewsPlace(project));
 
 /**
- * The View or pin open now, by its id: the sidebar keeps it in sight past the fold. A pinned Wiki doc is open while its
+ * The View or pin open now, by its id: the sidebar marks its row. A pinned Wiki doc is open while its
  * doc is, in its own project's Wiki (`slugs`, its project's docs).
  */
 export function useOpenView(views: Accessor<ViewRow[]>, slugs?: Accessor<WikiSlugs>): Accessor<string | null> {

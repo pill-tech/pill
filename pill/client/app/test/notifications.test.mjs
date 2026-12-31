@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
@@ -16,6 +17,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // A screen of Settings is read as the English it says; the shell is read with its keys.
 const source = (path) => ((text) => (path.startsWith("settings/") ? asEnglish(text) : text))(readFileSync(resolve(SRC, path), "utf8"));
 const [rt, model, qr] = await loadMany(["platform/bridgeRuntime", "settings/notificationsModel", "platform/quickReply"]);
+const offer = await load("shell/mobilePushPromptLogic");
 const foreground = await load("platform/foreground", { "../platform": "const getPlatform = () => null;" });
 const chat = await load("chat/inApp", { "../times": "const hm = () => '';" });
 const [{ shell: SHELL_WORDS }] = await loadMany(["i18n/catalogs/en/shell"]);
@@ -296,6 +298,10 @@ test("notify: shown by the desktop only while it is not in front, never twice wh
   s.fire.dismiss({ collapse_id: "ask:ask_1", badge: 0 });
   assert.deepEqual(s.said.dismissed, ["ask:ask_1"]);
   assert.equal(s.said.badges.at(-1), 0);
+  // One that names nothing sets the badge alone.
+  s.fire.dismiss({ collapse_id: "", badge: 4 });
+  assert.deepEqual(s.said.dismissed, ["ask:ask_1"]);
+  assert.equal(s.said.badges.at(-1), 4);
 });
 
 test("notify: a phone shows none of the line's (its pushes are the OS's), however it stands", async () => {
@@ -1347,6 +1353,176 @@ test("IM-3 replies: only to the hub each was typed for; none while unpaired", as
   assert.equal(asked.at(-1), "b".repeat(32));
 });
 
+// ------------------------------------------------------------------ the hub's id for a device paired directly
+
+const RELAY_PAIRED = JSON.stringify({ url: "wss://pill.link/x", mode: "relay", hubId: HUB, device: "dev_1" });
+const DIRECT_PAIRED = JSON.stringify({ v: 2, url: "wss://pill.tail/", device: "dev_1" });
+/** The workspace's row as the hub keeps it: its id is said whether or not the relay is on. */
+const workspaceOf = (hub_id, on = false) => ({ id: "workspace", connection: { relay: { on, ...(hub_id === undefined ? {} : { hub_id }) } } });
+
+test("push ids: the pairing's own hub id first, else the workspace row's, relay on or off", () => {
+  const B = "b".repeat(32);
+  assert.deepEqual(rt.pushIdsFrom(RELAY_PAIRED, "dev_1", undefined), { hub: HUB, device: "dev_1" }, "pill.link: known at once");
+  assert.deepEqual(rt.pushIdsFrom(RELAY_PAIRED, "dev_1", workspaceOf(B)), { hub: HUB, device: "dev_1" }, "the pairing's own first");
+  for (const on of [false, true]) assert.deepEqual(rt.pushIdsFrom(DIRECT_PAIRED, "dev_1", workspaceOf(B, on)), { hub: B, device: "dev_1" }, `relay on: ${on}`);
+  assert.deepEqual(rt.pushIdsFrom(DIRECT_PAIRED, "dev_1", workspaceOf(` ${B}\n`)), { hub: B, device: "dev_1" }, "trimmed");
+  assert.deepEqual(rt.pushIdsFrom(JSON.stringify({ hubId: "  " }), "dev_1", workspaceOf(B)), { hub: B, device: "dev_1" }, "a blank one is none");
+});
+
+test("push ids: none with no id said, no device, or no pairing kept, whatever workspace row is still in memory", () => {
+  const row = workspaceOf(HUB);
+  for (const ws of [undefined, null, {}, { connection: null }, { connection: {} }, { connection: { relay: null } }, workspaceOf(undefined), workspaceOf(null), workspaceOf(""), workspaceOf("  "), workspaceOf(7), workspaceOf("a b"), workspaceOf("h".repeat(129))]) {
+    assert.equal(rt.pushIdsFrom(DIRECT_PAIRED, "dev_1", ws), null, JSON.stringify(ws));
+    assert.equal(rt.workspaceHubId(ws), null, JSON.stringify(ws));
+  }
+  assert.equal(rt.pushIdsFrom(DIRECT_PAIRED, "", row), null, "no device");
+  for (const held of [null, "", "null", "{", "[]", "7", '"x"']) {
+    assert.equal(rt.pushIdsFrom(held, "dev_1", row), null, `signed out or no pairing: ${held}`);
+    assert.equal(rt.pushIdsPending(held, undefined), false, `nothing to wait for: ${held}`);
+  }
+});
+
+test("push ids: waited for only by a pairing without one, until the workspace row comes (null is a copy without it yet)", () => {
+  assert.equal(rt.pushIdsPending(DIRECT_PAIRED, undefined), true);
+  assert.equal(rt.pushIdsPending(DIRECT_PAIRED, null), true);
+  assert.equal(rt.pushIdsPending(DIRECT_PAIRED, workspaceOf(HUB)), false);
+  assert.equal(rt.pushIdsPending(DIRECT_PAIRED, workspaceOf(undefined)), false, "come, and it says none");
+  assert.equal(rt.pushIdsPending(RELAY_PAIRED, undefined), false);
+});
+
+/** The shell's own `pushIds` and `pushWanted` (`shell/pushRegistration.ts`) and its watch of the workspace row (`shell/BridgeRuntime.tsx`), over the pairing and rows here. */
+function shellPush(s, { held = DIRECT_PAIRED, rows = {} } = {}) {
+  const reads = source("shell/pushRegistration.ts").match(/\n(const workspaceRow = [^]*?\nexport function pushWanted\(\)[^]*?\n\}\n)/)?.[1]?.replace(/^export /gm, "");
+  const watch = source("shell/BridgeRuntime.tsx").match(/\n( {4}let offWorkspace = [^]*?\n {4}\}\n)/)?.[1];
+  assert.ok(reads && watch, "the shell's lines are found");
+  const watched = new Map();
+  const at = { held, rows: { "member/mem_1": {}, "device/dev_1": {}, ...rows }, heldReads: 0 };
+  const p = {
+    // A row is read only while watched; the member's and the device's are here all along.
+    row: (kind, key) => (kind !== "workspace" || watched.has(`${kind}/${key}`) ? at.rows[`${kind}/${key}`] : undefined),
+    watchRow(kind, key, fn) {
+      const place = `${kind}/${key}`;
+      watched.set(place, fn);
+      if (place in at.rows) fn(at.rows[place]);
+      return () => watched.delete(place);
+    },
+  };
+  const js = ts.transpileModule(`${reads}\nfunction follow(platform, p, runtime) {\n${watch}\nreturn () => offWorkspace();\n}`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
+  const names = { the: () => p, heldHub: () => (at.heldReads++, at.held), selfDevice: () => "dev_1", status: () => ({ member: "mem_1" }), mobileKind: (k) => k === "ios" || k === "android", pushIdsFrom: rt.pushIdsFrom, pushIdsPending: rt.pushIdsPending, pushWantedFrom: rt.pushWantedFrom };
+  const shell = new Function(...Object.keys(names), `${js}\nreturn { pushIds, pushWanted, follow };`)(...Object.values(names));
+  Object.assign(s.deps, { ids: shell.pushIds, pushWanted: shell.pushWanted });
+  const r = rt.startBridgeRuntime(s.deps);
+  const off = shell.follow(s.deps.platform, p, r);
+  return {
+    r,
+    at,
+    off,
+    shell,
+    watching: () => watched.has("workspace/workspace"),
+    /** The workspace row as the copy says it now (null: not held yet). */
+    async come(row) {
+      at.rows["workspace/workspace"] = row;
+      watched.get("workspace/workspace")?.(row);
+      await settle();
+    },
+  };
+}
+
+test("push: a phone paired directly registers once the workspace row says the hub's id, once, and never lets go meanwhile", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = standIn(kind);
+    const asked = [];
+    const register = s.deps.platform.push.register;
+    s.deps.platform.push.register = (hub, device) => (asked.push([hub, device]), register(hub, device));
+    const sh = shellPush(s);
+    await settle();
+    s.fire.resume();
+    s.fire.caught();
+    await sh.come(null);
+    assert.deepEqual([asked, s.said.unregister, s.said.unregisteredDevice], [[], 0, 0], `${kind}: nothing on a guess`);
+    await sh.come(workspaceOf(HUB));
+    assert.deepEqual(asked, [[HUB, "dev_1"]], kind);
+    assert.equal(s.said.register.length, 1);
+    assert.equal(sh.r.registered(), true);
+    // The row changes otherwise, or the copy loses it a moment (loaded anew): it stands as it is.
+    await sh.come({ ...workspaceOf(HUB, true), name: "Home" });
+    await sh.come(undefined);
+    await sh.come(null);
+    await sh.come(workspaceOf(HUB));
+    assert.equal(asked.length, 1, `${kind}: registered once`);
+    assert.deepEqual([s.said.unregister, s.said.unregisteredDevice, sh.r.registered()], [0, 0, true], `${kind}: never let go`);
+    // Turned off while the row is away: let go of, with no hub's id needed to.
+    await sh.come(null);
+    sh.at.rows["member/mem_1"] = { notification_prefs: { enabled: false } };
+    await sh.r.refreshPush();
+    assert.deepEqual([s.said.unregister, s.said.unregisteredDevice], [1, 1], `${kind}: off`);
+  }
+});
+
+test("push: signed out, a device paired directly is let go of though the workspace row is still in memory", async () => {
+  const s = standIn("ios");
+  const sh = shellPush(s, { rows: { "workspace/workspace": workspaceOf(HUB) } });
+  await settle();
+  assert.equal(s.said.register.length, 1);
+  sh.at.held = null;
+  await sh.r.refreshPush();
+  assert.deepEqual([s.said.unregister, s.said.unregisteredDevice, sh.r.registered()], [1, 1, false]);
+  await sh.come(workspaceOf(HUB));
+  assert.equal(s.said.register.length, 1, "nor registered again by the row");
+});
+
+test("the phone's one offer waits for the hub's id: a workspace row still coming, or one that says none, offers nothing", async () => {
+  const s = standIn("ios");
+  const sh = shellPush(s);
+  const may = () => offer.mayOffer({ settled: () => true, guideDecided: () => true, onboarding: () => false, wanted: sh.shell.pushWanted, registers: () => sh.shell.pushIds() !== null });
+  await settle();
+  assert.deepEqual([sh.shell.pushWanted(), may()], [null, false], "not come yet");
+  await sh.come(workspaceOf(undefined));
+  assert.deepEqual([sh.shell.pushWanted(), may()], [true, false], "come, and it says none");
+  await sh.come(workspaceOf(HUB));
+  assert.equal(may(), true);
+  sh.at.rows["member/mem_1"] = { notification_prefs: { enabled: false } };
+  assert.equal(may(), false, "notifications off");
+});
+
+test("push: a pill.link pairing registers with its own id at once, the workspace row not come", async () => {
+  const s = standIn("ios");
+  shellPush(s, { held: RELAY_PAIRED });
+  await settle();
+  assert.equal(s.said.register.length, 1);
+});
+
+test("IM-3 replies: a device paired directly hands them on as the workspace row says the hub's id, read again only for another", async () => {
+  const s = standIn("ios");
+  const q = withReplies(s, [reply("a")]);
+  let reads = 0;
+  const read = s.deps.platform.push.quickReplies;
+  s.deps.platform.push.quickReplies = (hub) => (reads++, read(hub));
+  const sh = shellPush(s);
+  await settle();
+  assert.deepEqual([reads, q.handed], [0, []], "no hub known: none read");
+  await sh.come(workspaceOf(HUB));
+  assert.deepEqual([reads, q.handed], [1, [reply("a").clientMsgId]]);
+  await sh.come({ ...workspaceOf(HUB), name: "Home" });
+  assert.equal(reads, 1, "the same hub: not read again");
+});
+
+test("push: the shell watches the workspace row only where a hub's id is used, and lets it go with the screen", async () => {
+  // Reading the kept pairing takes it as this screen's (`heldHub`): never in a browser tab.
+  const web = shellPush(standIn("web"), { rows: { "workspace/workspace": workspaceOf(HUB) } });
+  await settle();
+  assert.deepEqual([web.watching(), web.at.heldReads], [false, 0]);
+  const desk = standIn("desktop");
+  withReplies(desk);
+  const sh = shellPush(desk, { rows: { "workspace/workspace": workspaceOf(HUB) } });
+  await settle();
+  assert.equal(sh.watching(), true);
+  assert.deepEqual(desk.said.register, [], "a desktop registers for no pushes");
+  sh.off();
+  assert.equal(sh.watching(), false);
+  assert.match(source("shell/BridgeRuntime.tsx"), /return \(\) => \{\s*rt = null;[^]*?\n {6}offWorkspace\(\);\n/, "let go with the runtime");
+});
+
 test("IM-3 replies: a refusal for good is told apart from one that may pass; the chat is read up to the hub's time", () => {
   for (const why of ["invalid", "not_found", "not_allowed", "members_only", "id_reused", "too_large"]) assert.equal(qr.replyRefusedForGood(why), true, why);
   for (const why of ["failed", "full", "conflict", "signed_out", "expect", undefined, null, 7]) assert.equal(qr.replyRefusedForGood(why), false, String(why));
@@ -1434,6 +1610,33 @@ test("IM-3 desktop: the assistant's In-app message shows with its reply field an
   await settle();
   old.fire.notify({ v: 1, id: "ntf_7", kind: "in_app_assistant", title: "Robin", quick_reply: quick });
   assert.equal(old.said.shown.at(-1).quickReply, undefined);
+});
+
+test("a browser's notification never reads the pairing: a tab left behind never forgets the one another tab made since", async () => {
+  const link = await load("shell/link");
+  const kept = new Map();
+  const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v), removeItem: (k) => void kept.delete(k) };
+  const pairing = (token, device) => JSON.stringify({ url: "wss://pill.link/x", mode: "relay", hubId: HUB, device, token });
+  const s = standIn("web");
+  s.doc.hasFocus = () => false;
+  s.deps.reply = async () => ({ ok: true });
+  // As the shell's `ids()` reads it: through `heldHub`, which remembers the pairing as this screen's.
+  let reads = 0;
+  s.deps.ids = () => (reads++, rt.pushIdsFrom(link.heldHub(store), "dev_1"));
+  store.setItem(link.HUB_KEY, pairing("tok-old", "dev_1"));
+  link.heldHub(store);
+  const r = rt.startBridgeRuntime(s.deps);
+  await settle();
+  // Another tab pairs anew; a message with a reply field then comes to this one, not in front.
+  const newer = pairing("tok-new", "dev_2");
+  store.setItem(link.HUB_KEY, newer);
+  s.fire.notify({ v: 1, id: "ntf_1", kind: "in_app_assistant", title: "Robin", body: "New message", quick_reply: { channel: "In-app", reply_label: "Reply", placeholder: "Message" } });
+  assert.deepEqual(s.said.shown, [{ title: "Robin", body: "New message", id: "ntf_1" }], "shown, with no reply field");
+  // Signing out of this tab leaves the other's pairing.
+  assert.equal(link.forgetHub(store), false);
+  assert.equal(store.getItem(link.HUB_KEY), newer, "the other tab's pairing is still kept");
+  assert.equal(reads, 0);
+  r.stop();
 });
 
 test("IM-3 soundOf and replyOf: the device asked for none or subtle, else its own; a reply field only where one may be", () => {

@@ -1283,6 +1283,30 @@ pub fn quarantine_value(secs: u64) -> String {
     format!("0081;{secs:08x};Pill;")
 }
 
+/// Whether a quarantine mark's value (`flags;when;app;id`) says Pill saved the file. The flags are not read: macOS sets
+/// more of them once the person has opened the file.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn names_pill(value: &[u8]) -> bool {
+    value.split(|b| *b == b';').nth(2) == Some(b"Pill")
+}
+
+/// Whether the quarantine mark on what is at `path` (never what a link there points to) is Pill's own; None with no
+/// mark, or none that can be read.
+#[cfg(target_os = "macos")]
+pub fn marked_by_pill(path: &Path) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let file = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut value = [0u8; 1024];
+    // SAFETY: two NUL-terminated strings and a buffer of the size given, all alive for the call.
+    let len = unsafe { libc::getxattr(file.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_mut_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW) };
+    usize::try_from(len).ok().map(|len| names_pill(&value[..len.min(value.len())]))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn marked_by_pill(_path: &Path) -> Option<bool> {
+    None
+}
+
 /// Copies the hub's stream into `file`, at most `MAX_STAGE_STREAM_BYTES`, never held whole.
 fn fetch_into(url: &str, file: &mut std::fs::File) -> Result<u64, String> {
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout_read(Duration::from_secs(60)).redirects(0).build();
@@ -1616,6 +1640,8 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::update::ThisProcess;
+    #[cfg(windows)]
+    use crate::win_os::needs_real_windows;
 
     /// [`host_env_of`] a process with these variables, that runs `exe`.
     #[cfg(unix)]
@@ -3065,6 +3091,40 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_is_pills_by_the_app_it_names_alone() {
+        assert!(names_pill(quarantine_value(1).as_bytes()));
+        // Opened, or let through by the person: macOS changes the flags and adds an id.
+        assert!(names_pill(b"01c1;6b2fe6fe;Pill;0F6A1C2E-1111-4A3B-9C2D-123456789ABC"));
+        for other in ["0081;6b2fe6fe;;", "0081;6b2fe6fe;Safari;", "0081;Pill;;", "0081;6b2fe6fe;Pillow;", "0081;6b2fe6fe;pill;", "0081;6b2fe6fe;;Pill", "Pill", ""] {
+            assert!(!names_pill(other.as_bytes()), "{other:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_files_own_mark_is_read_and_a_links_target_never() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("whose-mark");
+        let file = dir.join("page.html");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(marked_by_pill(&file), None, "no mark");
+        assert_eq!(marked_by_pill(&dir.join("gone.html")), None);
+        quarantine(&file);
+        assert_eq!(marked_by_pill(&file), Some(true));
+        let link = dir.join("link.html");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(marked_by_pill(&link), None, "the link's own, and it has none");
+        // What WebKit leaves when a download ends.
+        let (path, value) = (std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap(), b"0081;6b2fe6fe;;");
+        // SAFETY: two NUL-terminated strings and a buffer of the length given.
+        assert_eq!(unsafe { libc::setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) }, 0);
+        assert_eq!(marked_by_pill(&file), Some(false));
+        quarantine(&file);
+        assert_eq!(marked_by_pill(&file), Some(true), "Pill's goes over it");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_staged_file_is_marked_as_from_elsewhere_and_a_failed_one_leaves_nothing() {
         assert_eq!(quarantine_value(0x65f0_0000), "0081;65f00000;Pill;");
         assert_eq!(quarantine_value(1), "0081;00000001;Pill;");
@@ -3203,13 +3263,6 @@ mod tests {
         assert!(ensure_private_dir(&link).is_err(), "a junction in its place");
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Whether this run must be on a real Windows (`windows-smoke.yml` says so): what a stand-in (Wine) or a person's
-    /// own machine may lack is then a failure, never a skip.
-    #[cfg(windows)]
-    fn needs_real_windows() -> bool {
-        std::env::var_os("PILL_REQUIRE_REAL_WINDOWS").is_some_and(|said| said == "1")
     }
 
     #[cfg(windows)]

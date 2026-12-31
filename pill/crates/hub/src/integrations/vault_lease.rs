@@ -1316,6 +1316,11 @@ pub(crate) mod lent {
             let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
             let mut config = crate::Config::at(&dir);
             config.features_override = (!offered).then(|| format!("-{FEATURE}"));
+            // The member's yes below wakes the thread, on his direct word.
+            // That turn gathers for a day, so it never begins in a test, and
+            // what a test does next never depends on whether it has. Longer
+            // than any test moves the clock.
+            config.gather_ms = 86_400_000;
             let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
             let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
             let way = hub.way.clone();
@@ -2195,15 +2200,24 @@ mod tests {
                 other => panic!("{other:?}"),
             };
             let turn = w.way.secret_leases.turn(&VaultScope::of("openbao", Some(&profile)));
-            let remove = async || {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            // Removed only once the unlock, or the read, waits for the turn
+            // `held` holds: it has found the profile by then. The registry
+            // and `held` have the turn too.
+            let remove = async |held: &tokio::sync::OwnedMutexGuard<()>| {
+                for _ in 0..400 {
+                    if Arc::strong_count(tokio::sync::OwnedMutexGuard::mutex(held)) > 2 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                assert!(Arc::strong_count(tokio::sync::OwnedMutexGuard::mutex(held)) > 2, "named {named}: it never waited its turn");
                 w.way.send(w.member.clone(), None, "integration.profile_remove", json!({ "profile": profile }), vec![]).await.unwrap();
             };
             if reads {
                 unlock.await.unwrap();
                 let held = turn.lock_owned().await;
                 w.way.send(w.member.clone(), None, "ask.answer", json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
-                remove().await;
+                remove(&held).await;
                 assert!(!w.ops().contains(&"fetch"), "named {named}: it waits its turn");
                 drop(held);
                 for _ in 0..200 {
@@ -2217,7 +2231,7 @@ mod tests {
             } else {
                 let held = turn.lock_owned().await;
                 let opening = tokio::spawn(unlock);
-                remove().await;
+                remove(&held).await;
                 assert!(!opening.is_finished(), "named {named}: it waits its turn");
                 drop(held);
                 let refused = opening.await.unwrap().unwrap_err().to_string();
@@ -2412,15 +2426,6 @@ mod tests {
             self.way.send(self.member.clone(), None, "sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "None", "fields": {}, "use_for_heavy_jobs": true }), vec![]).await.unwrap();
         }
 
-        /// Has its thread ask before every command, so a job that keeps its
-        /// sandbox is asked of the member however late it comes. His yes to
-        /// the lease wakes the thread, and from then on, under *Accept
-        /// everything*, that yes is his direct word and the job starts
-        /// unasked (`walls::direct_authority` in pill-record holds that).
-        async fn asks_first(&self) {
-            self.way.send(self.member.clone(), None, "workspace.set_asks_first", json!({ "asks_first": "commands" }), vec![]).await.unwrap();
-        }
-
         fn holds(&self) -> bool {
             self.way.files().unwrap().jobs().unwrap().holds_lease(&self.leases[0].lease_id)
         }
@@ -2446,7 +2451,6 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("sent-again", &thread, &["app-key-value-0"]).await;
         w.provider().await;
-        w.asks_first().await;
         // One that keeps its sandbox is asked of the member, its lease held.
         let args = json!({ "sandbox": { "upload": false, "keep": true }, "idempotency_key": "deploy-1" });
         let first = w.start("c0", args.clone()).await.unwrap();
@@ -2477,7 +2481,6 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("if-allowed", &thread, &["app-key-value-0"]).await;
         w.provider().await;
-        w.asks_first().await;
         let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("if-allowed") }), vec![]).await.unwrap();
         let Output::Created { row } = paired.output else { panic!() };
         let node = NodeId::parse(&row.id).unwrap();
@@ -2517,7 +2520,6 @@ mod tests {
     async fn a_job_start_only_if_allowed_never_waits_nor_spends_its_key_when_refused() {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("if-allowed-wait", &thread, &["app-key-value-0"]).await;
-        w.asks_first().await;
         let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("if-allowed-wait") }), vec![]).await.unwrap();
         let Output::Created { row } = paired.output else { panic!() };
         let node = NodeId::parse(&row.id).unwrap();
@@ -2565,7 +2567,6 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("begun-held", &thread, &["app-key-value-0"]).await;
         w.provider().await;
-        w.asks_first().await;
         // Its thread runs on a node, whose call this is.
         let node = NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let piece = EntryFrame { thread: thread.clone(), seq: 1, at: 1, block: 1, open: false, entry: Some(EntryBody::Text { text: "hi".into() }), detail: None, turn: None, ask: None, retract: false };
@@ -2613,7 +2614,6 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("declined", &thread, &["app-key-value-0"]).await;
         w.provider().await;
-        w.asks_first().await;
         let asked = json!({ "sandbox": { "upload": false, "keep": true } });
         for (call, withdraw) in [("c1", false), ("c2", true)] {
             let raised = w.start(call, asked.clone()).await.unwrap();

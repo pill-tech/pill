@@ -116,6 +116,12 @@ test("a file nothing draws is said by its bytes, then its ending, with a print o
   assert.equal(N.formatOf("bin", bytes("SQLite format 3\0")), "SQLite database");
   assert.equal(N.formatOf("dwg", bytes("AC1032")), "AutoCAD drawing");
   assert.equal(N.formatOf("pillpack", bytes("PILLPACK\0")), "Binary file");
+  // An ending that is a name every object has says nothing of itself.
+  for (const ext of ["constructor", "__proto__"]) {
+    assert.equal(N.formatOf(ext), "", ext);
+    assert.equal(N.formatOf(ext, bytes("words")), "Text file", ext);
+    assert.equal(C.readCode("let a = 1;", `foo.${ext}`).lang, ext.toUpperCase());
+  }
   const [a, b] = [N.printOf(bytes("one build of it ".repeat(90))), N.printOf(bytes("two build of it ".repeat(90)))];
   assert.equal(a.length, N.PRINT_CELLS);
   assert.ok(a.every((v) => v >= 0 && v <= 1));

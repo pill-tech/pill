@@ -844,8 +844,10 @@ pub struct SandboxPreview {
     /// own jobs', or as its project's Hive one of the project's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    /// That sandbox's provider. Left out: the one its job ran on.
+    /// That sandbox's provider id (`sbx_…`) or name. Left out: the one its job ran on.
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
 }
 
@@ -932,8 +934,10 @@ impl DownloadLinkArgs {
 pub struct SandboxDestroy {
     /// Its id: as its job said (`kept <id>`), or as `sandboxes.list` shows one a job left.
     pub sandbox: String,
-    /// Its provider. Left out: the one its job ran on; for one a job left, the default (name any other).
+    /// Its provider id (`sbx_…`) or name. Left out: the one its job ran on; for one a job left, the default (name any other).
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
 }
 
@@ -943,10 +947,12 @@ pub struct SandboxDestroy {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxesList {
-    /// Its `sbx_` id (`places_targets` shows `sandbox:<id>`). Left out:
-    /// `live` asks every one; `warm` the default (the only one, else heavy
+    /// Its `sbx_` id or name (`places_targets` shows `sandbox:<id>`). Left
+    /// out: `live` asks all; `warm` the default (the only, else heavy
     /// jobs', else the target's).
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
     #[serde(default)]
     pub list: SandboxList,
@@ -1930,6 +1936,7 @@ pub const PARITY_READS: &[&str] = &[
     "channels.catalog",
     "harness.versions",
     "node.capacity",
+    NODE_DIAGNOSTICS_READ,
     "settings.defaults",
     "plugins.available",
     "entities.resolve",
@@ -2181,6 +2188,22 @@ pub struct NodeCapacityArgs {
     pub node: Option<NodeId>,
 }
 
+/// The read of each node's own look at its disk, logs and stores
+/// ([`crate::node_diag`]) with how its link stands: read only, from what
+/// the hub already holds, never asked of the node. The last look is kept
+/// in the hub's memory while the node is away, and gone when the hub
+/// restarts. The workspace machines the reader's work reaches (the member
+/// every one) and the Agent-Managed servers the reader sees; never a
+/// sandbox.
+pub const NODE_DIAGNOSTICS_READ: &str = "node.diagnostics";
+
+/// `node.diagnostics`: one node, or every paired one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeDiagnosticsArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+}
+
 /// What a pause, a stop, an archive or a removal would stop, before it is
 /// done: the confirm lists it. Settling a thread (`thread.archive`) ends
 /// only its board schedules and watches; snoozing it or an outcome is not
@@ -2272,6 +2295,32 @@ pub struct RequestAttachmentArgs {
 /// capability (a one-shot link anyone holding it may fetch).
 pub const READS_THAT_WRITE: &[&str] = &["render.image", "fleet.check", "sandbox.destroy", "sandbox.preview_revoke", DOWNLOAD_LINK_READ, "memory.import_sessions", "sidebar_page.call", "sidebar_page.action_run", CONTRACT_STORE_UPSERT_READ];
 
+/// The hub's own tools that only read, by the names they are offered under:
+/// none but `integration_catalog` is in the list of reads ([`reads`]), so a
+/// node told of one its thread's list leaves out (the tiered surface) knows
+/// by this that a retry is safe. `git_fetch` is not among them: offered to a
+/// thread that only reads, yet it moves refs.
+pub const HUB_TOOL_READS: &[&str] = &[
+    "op_wait",
+    "integration_catalog",
+    "integration_suggest",
+    "integration_plugin_check",
+    "integration_owner_step_poll",
+    "integration_subscriptions",
+    "integration_appdrop_drops",
+    "integration_appdrop_crashes",
+    "media_render_estimate",
+    "media_render_status",
+    "deliverable_inspect",
+    "deliverable_diff",
+    "deliverable_provider_status",
+    "card_list",
+    "branch_list",
+    "git_remote_refs",
+    "workflow_guide",
+    "workflow_match",
+];
+
 /// Reads the member's app makes over its line, outside the list of reads
 /// ([`reads`]): never a tool, never in a thread's list, refused to a
 /// thread. `files.stream_ticket` makes a short-lived ticket for
@@ -2300,8 +2349,10 @@ pub const READS_THAT_WRITE: &[&str] = &["render.image", "fleet.check", "sandbox.
 /// `view_offer.*` are a View offer's (Foundations F4-A,
 /// [`VIEW_OFFER_READS`]): evaluated, shown, answered and previewed by the
 /// host chrome alone for the member it runs for; and a built-in View's
-/// newer version, listed (`view_offer.updates`) and taken by the member's
-/// own press (`view_offer.update`, which publishes it).
+/// newer version, listed (`view_offer.updates`), looked at
+/// (`view_offer.update_check`) and taken by the member's own press
+/// (`view_offer.update`, which publishes it), or one put back as shipped
+/// (`view_offer.reset`, which does too).
 pub const APP_ONLY_READS: &[&str] = &[
     "files.stream_ticket",
     "files.upload_ticket",
@@ -2331,6 +2382,8 @@ pub const APP_ONLY_READS: &[&str] = &[
     "view_offer.preview_bundle",
     "view_offer.updates",
     "view_offer.update",
+    "view_offer.update_check",
+    "view_offer.reset",
     // Metered media renders (NI-W7): the thread card and the Tray read
     // them; a thread reads its own with `media_render_status`.
     "media_renders.list",
@@ -2362,9 +2415,9 @@ pub const SECRET_HISTORY_READ: &str = "secret.history";
 /// member's app asks whether a reviewed stock View was earned for a scope,
 /// shows its one card and answers it, its state kept in the hub's private
 /// `view_offers.db` ([`crate::view_offers`]); and reads which built-in
-/// Views have a newer version, and takes one. Never a tool, never in a
+/// Views have a newer version, takes one, and puts one back as shipped. Never a tool, never in a
 /// thread's list, never carried by a View's generic bridge.
-pub const VIEW_OFFER_READS: &[&str] = &["view_offer.evaluate", "view_offer.current", "view_offer.respond", "view_offer.preview_bundle", "view_offer.updates", "view_offer.update"];
+pub const VIEW_OFFER_READS: &[&str] = &["view_offer.evaluate", "view_offer.current", "view_offer.respond", "view_offer.preview_bundle", "view_offer.updates", "view_offer.update", "view_offer.update_check", "view_offer.reset"];
 /// pill.link cards' reads, among [`APP_ONLY_READS`] (PC-3): a card as the
 /// In-app chat draws it (`cards.get`), a project's or the Assistant's
 /// shared links (`cards.list`), and the member's own *Share as pill.link*,
@@ -3085,6 +3138,11 @@ pub fn reads() -> Vec<ReadSpec> {
             name: "node.capacity",
             description: "Read each node's machine as it said it (its memory and CPUs), how its Isolated VM is capped (on or off, VMs at once, memory and CPUs each), and the most its caps may be: the memory and CPUs VMs may take together with room left for the machine, and the most VMs at the current caps. Caps past these are refused by `node_vm_configure` with the reason.",
             args: schema_of::<NodeCapacityArgs>(),
+        },
+        ReadSpec {
+            name: NODE_DIAGNOSTICS_READ,
+            description: "Read each node's health without touching it: its link to the hub, and its last look at itself (free disk, log and store sizes with free pages, the last retention sweep's `over_cap`) with triage `flags`. The look stays in hub memory while the node is away, gone on hub restart. Sizes and counts only: no contents, no paths outside its folder, no secrets. Nothing is asked of the node.",
+            args: schema_of::<NodeDiagnosticsArgs>(),
         },
         ReadSpec {
             name: "settings.defaults",

@@ -37,6 +37,9 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("device.pair", DeviceOnly),
     ("device.revoke", DeviceOnly),
     ("dictation.set_transcription", DeviceOnly),
+    ("fleet.desktop_cancel_restart", DeviceOnly),
+    ("fleet.desktop_restart", DeviceOnly),
+    ("fleet.desktop_update", DeviceOnly),
     ("git_account.remove", DeviceOnly),
     ("integration.disconnect", DeviceOnly),
     ("integration.extension_pair", DeviceOnly),
@@ -158,7 +161,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "harness.remove", "harness.set_auth", "harness.set_icon", "harness.set_model", "harness.set_models", "harness.set_sources",
     "hold.set",
     "integration.revoke_once", "integration.session_stop",
-    "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck",
+    "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck", "item.update",
     "job.stop",
     "mcp_server.remove",
     "member.mark_in_app_read", "member.rename", "member.seen", "member.set_notification_prefs", "member.set_ui_prefs", "member.whats_new_seen",
@@ -187,7 +190,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "sandbox_provider.remove", "sandbox_provider.reorder",
     "secret.store",
     "settings.propose",
-    "sidebar_page.archive", "sidebar_page.auth_disconnect", "sidebar_page.badge_set", "sidebar_page.dataset_put", "sidebar_page.delete", "sidebar_page.ready_ack", "sidebar_page.report_error", "sidebar_page.revert", "sidebar_page.store_set", "sidebar_page.unarchive", "sidebar_page.update_meta",
+    "sidebar_page.archive", "sidebar_page.auth_disconnect", "sidebar_page.badge_set", "sidebar_page.customize", "sidebar_page.dataset_put", "sidebar_page.delete", "sidebar_page.ready_ack", "sidebar_page.report_error", "sidebar_page.revert", "sidebar_page.store_set", "sidebar_page.unarchive", "sidebar_page.update_meta",
     "skill.delete",
     "snippet.remove",
     "source.remove",
@@ -239,7 +242,7 @@ const READS_OPEN: &[&str] = &[
     "job.find_verified", "job.output",
     "lifecycle.preflight",
     "media_renders.get", "media_renders.list",
-    "node.capacity",
+    "node.capacity", "node.diagnostics",
     "memory.import_sessions",
     "models.search",
     "outward.list",
@@ -265,7 +268,7 @@ const READS_OPEN: &[&str] = &[
     "threads.index", "threads.search",
     "usage.dashboard", "usage.settings", "usage.thread",
     "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
-    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.respond", "view_offer.update", "view_offer.updates",
+    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.reset", "view_offer.respond", "view_offer.update", "view_offer.update_check", "view_offer.updates",
     "wiki.asset_list", "wiki.asset_read", "wiki.history", "wiki.index", "wiki.read", "wiki.search",
 ];
 
@@ -417,7 +420,7 @@ const NO_SCHEMA: &[&str] = &[
     "media_renders.get", "media_renders.list",
     "secret.history",
     "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
-    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.respond", "view_offer.update", "view_offer.updates",
+    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.reset", "view_offer.respond", "view_offer.update", "view_offer.update_check", "view_offer.updates",
 ];
 
 /// Every command but those the hub alone sends: the record's, and the hub's

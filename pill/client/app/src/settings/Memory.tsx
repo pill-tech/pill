@@ -31,6 +31,9 @@ import { LActs, LDanger, LEmpty, LModel, LPage, LRow, LRows, LSection } from "./
 import { toast } from "../kit/Toast";
 import { BATCH_BYTES_MOST, FILES_MOST, FILE_BYTES_MOST, agentPrompt, batches, codeRuns, sessionChecker, sessionFilesOf, tooBig } from "./sessionFormat";
 import type { Checked, FormatInfo } from "./sessionFormat";
+import { machineAwayWord } from "./nodeStorageModel";
+import { awaySaid, awayWord, machineHealth } from "./placesWords";
+import type { Away } from "./placesWords";
 import "../design/memory.css";
 import "../design/r5b-ops.css";
 import { notFound } from "./shared";
@@ -46,17 +49,18 @@ type Detected = { machines?: Machine[]; uploaded?: number; format?: FormatInfo }
 
 const count = (n: number, one: string) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : `${one}s`}`;
 const REACH = /no answer from the hub|not reached|unreachable|timed? ?out|network|offline|not connected|closed/i;
-const SOURCE_STATE: Record<string, string> = { get indexing() { return t("memory.memory.reading"); }, get offline() { return t("memory.memory.offline"); }, get failed() { return t("memory.memory.notRead"); } };
+const SOURCE_STATE: Record<string, string> = { get indexing() { return t("memory.memory.reading"); }, get failed() { return t("memory.memory.notRead"); } };
 
-function stateOf(s: Row) {
+/** How a source stands. `away`: why its machine is away while it is, said with the machine named ("Machine updating"): the row is the folder's. */
+function stateOf(s: Row, away: Away) {
   const st = (s.state ?? {}) as Row;
   const k = typeof s.state === "string" ? s.state : str(st.kind);
-  return { kind: k, word: SOURCE_STATE[k] ?? "", bad: k === "failed" };
+  return { kind: k, word: k === "offline" ? machineAwayWord(away) : (SOURCE_STATE[k] ?? ""), bad: k === "failed" };
 }
 
 /** How far a folder read in place has come, in a few words. */
-function progress(s: Row): string {
-  const st = stateOf(s);
+function progress(s: Row, away: Away): string {
+  const st = stateOf(s, away);
   const n = Number(s.sessions ?? 0);
   const done = Number(s.indexed ?? 0);
   if (st.kind === "indexing") return n ? t("memory.memory.reading2", { done: done.toLocaleString("en-GB"), n: n.toLocaleString("en-GB") }) : t("memory.memory.reading");
@@ -733,6 +737,8 @@ function MemoryPage(props: { go: GoTo }): JSX.Element {
   const found = createMemo(() => all().map((r) => ({ r, now: rowNow(r, sources(), extra()) })).filter((x) => x.now.state === "new"));
   const unseen = createMemo(() => (d.detected()?.machines ?? []).filter((m) => m.error && !(m.harnesses ?? []).length));
   const many = createMemo(() => severalMachines((d.detected()?.machines ?? []) as Row[]));
+  const health = useHealth();
+  const away = (node: unknown, name?: unknown) => awayWord(machineHealth(health(), { id: node, name }));
   const listed = () => found().length > 0 || unseen().length > 0;
   const uploaded = () => Number(d.detected()?.uploaded ?? 0);
   createEffect(sources, (list) => {
@@ -762,7 +768,7 @@ function MemoryPage(props: { go: GoTo }): JSX.Element {
             <For each={found()} keyed={(f) => f.r.key}>
               {(f) => <FoundRow r={f().r} now={f().now} many={many()} extra={extra()} go={props.go} />}
             </For>
-            <For each={unseen()}>{(m) => <LRow name={str(m.name)} value={m.connected === false ? t("memory.memory.offline") : t("memory.memory.notChecked")} onOpen={() => props.go("places", [str(m.node)])} />}</For>
+            <For each={unseen()}>{(m) => <LRow name={str(m.name)} value={m.connected === false ? awaySaid(away(m.node, m.name)) : t("memory.memory.notChecked")} onOpen={() => props.go("places", [str(m.node)])} />}</For>
           </LRows>
         </Show>
       </LSection>
@@ -770,7 +776,7 @@ function MemoryPage(props: { go: GoTo }): JSX.Element {
         <Show when={sources().length || uploaded() || notSent()} fallback={<LEmpty text={t("memory.memory.nothingImportedYet")} />}>
           <LRows>
             <For each={sources()} keyed={(s) => sourceKey(s)}>
-              {(s) => <LRow name={str(s().name) || str(s().path)} value={progress(s())} fault={stateOf(s()).bad} onOpen={() => props.go("memory", ["source", sourceKey(s())])} detailKey={`memory:${sourceKey(s())}`} />}
+              {(s) => <LRow name={str(s().name) || str(s().path)} value={progress(s(), away(s().node))} fault={stateOf(s(), away(s().node)).bad} onOpen={() => props.go("memory", ["source", sourceKey(s())])} detailKey={`memory:${sourceKey(s())}`} />}
             </For>
             <Show when={uploaded() || notSent()}>
               <LRow find="Uploaded" name={t("memory.memory.uploaded")} value={notSent() ? t("memory.memory.notSent2", { notSent: notSent() }) : t(uploaded() === 1 ? "memory.count.moreSessions.noOne" : "memory.count.moreSessions.noMany", { n: uploaded() })} fault={notSent() > 0} onOpen={() => props.go("memory", ["upload"])} />
@@ -787,6 +793,7 @@ function SourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const sources = useRows("source", () => ({ kind: "source", order: [{ field: "name" }] }));
   const nodes = useRows("node", () => ({ kind: "node", order: [{ field: "name" }] }));
   const projects = useRows("project", () => ({ kind: "project", order: [{ field: "name" }] }));
+  const health = useHealth();
   const s = () => sources().find((x) => sourceKey(x) === props.id) ?? null;
   // Its name for the bar, when it is opened by its address before Memory's page was.
   createEffect(sources, (list) => {
@@ -799,7 +806,8 @@ function SourcePage(props: { id: string; go: GoTo }): JSX.Element {
       {(src) => {
         const name = () => str(src().name) || str(src().path);
         const machine = () => str(nodes().find((n) => n.id === src().node)?.name) || str(src().node);
-        const st = () => stateOf(src());
+        const machineAway = () => awayWord(machineHealth(health(), { id: src().node, name: machine() }));
+        const st = () => stateOf(src(), machineAway());
         const reason = () => str(((src().state ?? {}) as Row).reason);
         const format = () => {
           const f = (src().format ?? {}) as Row;
@@ -820,7 +828,7 @@ function SourcePage(props: { id: string; go: GoTo }): JSX.Element {
           <LPage>
             <LRows>
               <Show when={st().word}>
-                <LRow find="Status" name={t("memory.memory.status")} line={st().bad ? reason() || undefined : undefined} value={progress(src())} fault={st().bad} />
+                <LRow find="Status" name={t("memory.memory.status")} line={st().bad ? reason() || undefined : undefined} value={progress(src(), machineAway())} fault={st().bad} />
               </Show>
               <Show when={sessions() > 0 && st().kind !== "indexing"}>
                 <LRow find="Sessions" name={t("memory.memory.sessions")} value={num(sessions())} />

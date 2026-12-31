@@ -490,7 +490,12 @@ fn muse_event(line: &[u8], state: &mut FileState) -> Option<ImportedUsage> {
     if tokens.is_empty() {
         return None;
     }
-    let model = event.get("model").and_then(|m| m.as_str()).filter(|m| !m.is_empty()).map(str::to_owned).or_else(|| state.model.clone()).unwrap_or_else(|| "unknown".into());
+    let model = event
+        .get("model")
+        .and_then(|m| m.as_str())
+        .and_then(crate::run_usage::real_model)
+        .or_else(|| state.model.as_deref().and_then(crate::run_usage::real_model))
+        .map_or_else(|| "unknown".into(), str::to_owned);
     let session = state.session.clone().unwrap_or_default();
     let key = match parsed.id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => format!("imp:muse:{session}:{id}"),
@@ -518,9 +523,10 @@ fn muse_context(line: &[u8], state: &mut FileState) {
     let Ok(parsed) = serde_json::from_slice::<MuseLine>(line) else { return };
     let Some(record) = parsed.payload.as_ref().and_then(|payload| payload.get("record")) else { return };
     let text = |key: &str| record.get(key).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_owned);
+    let model_id = || record.get("model_id").and_then(|v| v.as_str()).and_then(crate::run_usage::real_model).map(str::to_owned);
     match parsed.payload_type.as_deref() {
         Some("run.model.configured") => {
-            if let Some(model) = text("model_id") {
+            if let Some(model) = model_id() {
                 state.model = Some(model);
             }
             if let Some(provider) = text("provider_id") {
@@ -538,7 +544,7 @@ fn muse_context(line: &[u8], state: &mut FileState) {
             }
             // The run's own model, where no line set it.
             if state.model.is_none() {
-                state.model = text("model_id");
+                state.model = model_id();
             }
         }
         _ => {}
@@ -3692,6 +3698,35 @@ mod tests {
         let event = muse_event(line.trim_end().as_bytes(), &mut state).unwrap();
         assert_eq!(event.tokens, Tokens { input: 100, output: 50, reasoning: 10, cache_read: 600, cache_write_short: 300, cache_write_long: 0 });
         assert_eq!(event.tokens.total(), 1050, "the prompt and the output, once each");
+    }
+
+    /// Muse's own `default` names no model: a line setting it leaves the
+    /// model set before, and a request naming it takes that model.
+    #[test]
+    fn a_muse_default_model_never_takes_the_place_of_a_real_one() {
+        let mut state = FileState::default();
+        let configured = |model: &str| muse_line(1, "run.model.configured", serde_json::json!({ "kind": "run_model", "record": { "provider_id": "meta", "model_id": model } }));
+        let metadata = |model: &str| muse_line(1, "runtime.session.metadata", serde_json::json!({ "kind": "metadata", "record": { "model_id": model } }));
+        muse_context(metadata("default").trim_end().as_bytes(), &mut state);
+        assert_eq!(state.model, None, "no model from metadata naming the default");
+        muse_context(configured("muse-wonder-1.0-contributor").trim_end().as_bytes(), &mut state);
+        for model in ["default", "DEFAULT", " Default ", ""] {
+            muse_context(configured(model).trim_end().as_bytes(), &mut state);
+            assert_eq!(state.model.as_deref(), Some("muse-wonder-1.0-contributor"), "{model:?}");
+            muse_context(metadata(model).trim_end().as_bytes(), &mut state);
+            assert_eq!(state.model.as_deref(), Some("muse-wonder-1.0-contributor"), "{model:?}");
+        }
+        let completed = |model: &str| {
+            muse_line(2, "runtime.session", serde_json::json!({ "kind": "run", "event": { "kind": "model_completed", "usage": { "input_tokens": 30, "output_tokens": 3 }, "model": model } }))
+        };
+        for model in ["default", "Default", ""] {
+            let event = muse_event(completed(model).trim_end().as_bytes(), &mut state).unwrap();
+            assert_eq!(event.model.as_deref(), Some("muse-wonder-1.0-contributor"), "{model:?}");
+        }
+        assert_eq!(muse_event(completed("muse-spark-1.3").trim_end().as_bytes(), &mut state).unwrap().model.as_deref(), Some("muse-spark-1.3"));
+        // A `default` kept by an older reader is passed over too.
+        let mut kept = FileState { model: Some("default".into()), ..FileState::default() };
+        assert_eq!(muse_event(completed("default").trim_end().as_bytes(), &mut kept).unwrap().model.as_deref(), Some("unknown"));
     }
 
     /// A newer Muse run names its folders as a list, and its model only in

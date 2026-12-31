@@ -23,6 +23,8 @@ test("each state is said in plain words, and a signed-in row says who", () => {
   assert.equal(N.stateWords(row("n1", "Laptop", "waiting")), "Waiting for approval");
   assert.equal(N.stateWords(row("n1", "Laptop", "not_installed")), "Not installed");
   assert.equal(N.stateWords(row("n1", "Laptop", "offline")), "Offline");
+  assert.equal(N.stateWords(row("n1", "Laptop", "offline"), "Updating"), "Updating", "why it is away, as its State on Places says it");
+  assert.equal(N.stateWords(row("n1", "Laptop", "signed_out"), "Offline"), "Not signed in", "only of one that is away");
   assert.equal(N.stateWords(row("n1", "Laptop", "unsupported")), "Needs a Pill update");
   assert.equal(N.stateWords(row("n1", "Laptop", "error")), "Couldn't check");
   assert.equal(N.stateWords(row("n1", "Laptop", "from_a_newer_node")), "Unknown");

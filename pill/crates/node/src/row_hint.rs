@@ -28,7 +28,7 @@ const TARGET_CHARS: usize = 40;
 
 /// The most bytes of an answer read for its count. A longer one says none:
 /// its drawer counts it when it is opened.
-const ANSWER_BYTES: usize = 1024 * 1024;
+pub(crate) const ANSWER_BYTES: usize = 1024 * 1024;
 
 /// How an answer is counted, kept from a call to its return.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +94,18 @@ pub fn settled(hint: Option<&ActionRowHint>, tally: Option<&Tally>, output: Opti
         hint.unit = Some(unit.to_owned());
     }
     Some(hint).filter(|hint| !hint.is_empty())
+}
+
+/// Whether an integration's program did not end well though its call did: it
+/// exited with an error of its own, or was stopped before it ended. What it
+/// was run to do cannot be said to be done.
+pub fn ended_badly(tally: Option<&Tally>, output: Option<&str>, exit_code: Option<i32>) -> bool {
+    if !matches!(tally, Some(Tally::Run { .. })) {
+        return false;
+    }
+    let output = output.filter(|output| output.len() <= ANSWER_BYTES).unwrap_or_default();
+    let ran = Ran::read(unboxed(output).as_deref().unwrap_or(output));
+    ran.map_or(exit_code.is_some_and(|code| code != 0), |ran| ran.exit_code != Some(0))
 }
 
 /// What came back, and one of what: a list's records, or the number a unit of
@@ -455,7 +467,7 @@ fn change(before: &str, after: &str) -> Plan {
 /// An answer out of the envelope a tool server puts it in
 /// (`{"content": [{"type": "text", "text": …}]}`), or that list alone. None
 /// for one in none.
-fn unboxed(text: &str) -> Option<String> {
+pub(crate) fn unboxed(text: &str) -> Option<String> {
     if !text.contains("\"text\"") {
         return None;
     }
@@ -645,14 +657,21 @@ fn matches(text: &str) -> Option<u64> {
     (!is_cut(text) && !lines.is_empty() && lines.iter().all(|line| one(line))).then_some(lines.len() as u64)
 }
 
+/// Whether an address is one the drawer links to, as the client tells
+/// (`httpsHref`): `https:` with a host, and no name or password before it
+/// (`https://github.com@evil.example` is another's page). Both read it by the
+/// one standard browsers do.
+fn is_page(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).is_ok_and(|url| url.scheme() == "https" && url.has_host() && url.username().is_empty() && url.password().unwrap_or_default().is_empty())
+}
+
 /// How many pages with an `https` address a search of the web found.
 fn pages(text: &str) -> Option<u64> {
-    let https = |url: &str| url.trim().strip_prefix("https://").is_some_and(|rest| rest.starts_with(|c: char| c.is_alphanumeric()));
     let said = text.trim();
     if said.starts_with(['[', '{']) {
         let json: Value = serde_json::from_str(said).ok()?;
         let list = json.as_array().or_else(|| ENVELOPES.iter().find_map(|key| json.get(*key)?.as_array()))?;
-        let found = list.iter().filter(|page| ["url", "link"].iter().find_map(|key| page.get(*key)?.as_str()).is_some_and(https)).count();
+        let found = list.iter().filter(|page| ["url", "link"].iter().find_map(|key| page.get(*key)?.as_str().filter(|url| !url.is_empty())).is_some_and(is_page)).count();
         return Some(found as u64);
     }
     if is_cut(text) {
@@ -666,7 +685,7 @@ fn pages(text: &str) -> Option<u64> {
             open = true;
         } else if open && let Some(url) = line.strip_prefix("URL: ") {
             open = false;
-            found += u64::from(https(url));
+            found += u64::from(is_page(url));
         }
     }
     Some(found)
@@ -792,6 +811,51 @@ mod tests {
         let found = "a.rs:7:x\n".repeat(most / 9 + 1);
         assert_eq!(matches(&found[found.len() - most..]), None);
         assert_eq!(matches("a.rs:7:x\na.rs:8:x"), Some(2));
+    }
+
+    /// A page is counted where the drawer links to it, and only there: no name
+    /// before its host, no address that is none, and a host that is a number.
+    #[test]
+    fn a_page_is_counted_where_the_drawer_links_to_it() {
+        for (url, linked) in [
+            ("https://one.example/a", true), (" https://one.example ", true), ("HTTPS://One.example/a b", true), ("https://[::1]/", true), ("https://[::1]:8443/x", true), ("https://\u{4f8b}.example/", true),
+            ("https://github.com@evil.example/", false), ("https://user:pw@one.example/", false), ("https://:pw@one.example/", false), ("https://a b", false), ("https://a b.example/", false), ("https://[::1", false),
+            ("https://", false), ("https:///", false), ("http://one.example/", false), ("javascript:alert(1)", false), ("one.example", false), ("", false),
+        ] {
+            assert_eq!(is_page(url), linked, "{url:?}");
+            assert_eq!(pages(&json!([{ "url": url }, { "url": "", "link": "https://two.example/" }]).to_string()), Some(1 + u64::from(linked)), "{url:?}");
+            assert_eq!(pages(&format!("Title: One\nURL: {url}\n\nTitle: Two\nURL: https://two.example/")), Some(1 + u64::from(linked)), "{url:?}");
+        }
+    }
+
+    /// A web search of Claude Code's own, as its adapter keeps it, is counted by
+    /// its pages, and its note that an answer was too long counts nothing.
+    #[test]
+    fn a_search_of_claude_codes_own_is_counted_by_its_pages() {
+        let pages: Vec<Value> = (0..10).map(|n| json!({ "title": format!("Page {n}: what it is"), "url": format!("https://www.one.example/a-{n}?gi=8239a6f9225d") })).collect();
+        let call = json!({ "kind": "webSearch", "query": "half to even" });
+        let said = hint(call.clone(), None, &json!({ "results": pages }).to_string(), None).unwrap();
+        assert_eq!((said.count, said.unit.as_deref()), (Some(10), Some("result")));
+        let long = "Error: result (780,643 characters across 1 line) exceeds maximum allowed tokens\n\u{2026} [truncated]";
+        assert!(is_cut(long));
+        assert_eq!(hint(call, None, long, None), None);
+        assert_eq!(exec_of("aws", &["zones", "list"], long), None);
+    }
+
+    /// A program that ended with an error, or was stopped, did not do what it
+    /// was run for, whole or cut; any other answer says nothing of it.
+    #[test]
+    fn a_run_that_did_not_end_well_is_told_from_one_that_did() {
+        let run = Tally::Run { of: None };
+        let said = |code: Value| json!({ "duration_ms": 4, "exit_code": code, "stderr": "", "stdout": "x", "truncated": false }).to_string();
+        for (output, exit_code, badly) in [
+            (said(json!(0)), None, false), (said(json!(1)), None, true), (said(json!(-1)), None, true), (said(Value::Null), None, true),
+            (said(json!(2))[..50].to_owned(), None, true), (said(json!(0))[..50].to_owned(), None, false), (json!([{ "type": "text", "text": said(json!(1)) }]).to_string(), None, true),
+            ("HTTP 404".to_owned(), Some(1), true), ("ok".to_owned(), Some(0), false), ("ok".to_owned(), None, false), (String::new(), None, false),
+        ] {
+            assert_eq!(ended_badly(Some(&run), Some(&output), exit_code), badly, "{output}");
+            assert!(!ended_badly(Some(&Tally::Exit), Some(&output), exit_code) && !ended_badly(None, Some(&output), exit_code));
+        }
     }
 
     /// Kept from a call to its return as it is written, over a restart.

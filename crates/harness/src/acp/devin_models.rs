@@ -167,20 +167,20 @@ impl Catalog {
         Ok(models)
     }
 
-    /// Resolve `model` to its group, refreshing the catalog when this
-    /// process has none yet. `None` when the catalog does not know the id —
+    /// Resolve `model` to its group, refreshing the catalog (through `exe`, if
+    /// one may be run) when this process has none yet. `None` when the catalog does not know the id —
     /// or, for [`FUSION`], when it offers no pair for the chosen lead and
     /// sidekick (`options`, falling back to the catalog's first pair).
     pub(super) async fn selection(
         &self,
-        exe: &Path,
+        exe: Option<&Path>,
         timeout: Duration,
         model: &str,
         options: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<Selection> {
         let known = self.latest.lock().await.is_some();
         if !known {
-            self.refresh(exe, timeout).await.ok()?;
+            self.refresh(exe?, timeout).await.ok()?;
         }
         let latest = self.latest.lock().await;
         let (_, _, groups) = latest.as_ref()?;
@@ -664,7 +664,7 @@ mod tests {
             let catalog = &catalog;
             async move {
                 catalog
-                    .selection(exe, Duration::from_secs(1), FUSION, &opts)
+                    .selection(Some(exe), Duration::from_secs(1), FUSION, &opts)
                     .await
             }
         };
@@ -692,7 +692,7 @@ mod tests {
         let exe = Path::new("/nonexistent/devin");
         let swe = catalog
             .selection(
-                exe,
+                Some(exe),
                 Duration::from_secs(1),
                 "swe-2-medium",
                 &Default::default(),
@@ -706,7 +706,7 @@ mod tests {
         );
         let fast = catalog
             .selection(
-                exe,
+                Some(exe),
                 Duration::from_secs(1),
                 "gpt-6-sol-high-priority",
                 &Default::default(),
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!((fast.effort, fast.fast), (Some(ReasoningLevel::High), true));
         assert!(
             catalog
-                .selection(exe, Duration::from_secs(1), "unknown", &Default::default())
+                .selection(Some(exe), Duration::from_secs(1), "unknown", &Default::default())
                 .await
                 .is_none()
         );

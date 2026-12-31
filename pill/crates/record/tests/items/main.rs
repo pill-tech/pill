@@ -18,6 +18,7 @@ mod item_move_cross_project;
 mod item_own_project_guard;
 mod item_paused_kept_outcomes;
 mod item_resume;
+mod item_update;
 mod outcome_park;
 mod outside_wakes;
 mod phase32_deterministic_chaining;

@@ -37,6 +37,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::node::{Node, now_ms};
 use crate::past::{self, Head, Kind};
+use crate::session_roots::Lost;
 use crate::watch::{self, Change};
 
 mod listed;
@@ -1498,6 +1499,18 @@ pub(crate) struct Extra {
     guard: crate::session_roots::Guard,
 }
 
+/// Whether a file in a folder besides a harness's own is read there
+/// ([`Extra::takes`]).
+#[derive(Debug)]
+enum Taken {
+    Yes,
+    /// Left out: what the index has of it goes.
+    No,
+    /// A link whose target could not be read just now, and why: not seen, not
+    /// gone, so what the index has of it stays.
+    Unread(std::io::Error),
+}
+
 impl Extra {
     /// The rules for `harness`'s folder `root` (an `archive`, or not), its own
     /// being the first of `folders` that is here. Reads the disk.
@@ -1533,36 +1546,44 @@ impl Extra {
 
     /// Whether the file at `path` under `root` is read here. A name that is
     /// no session's is left to the reader.
-    fn takes(&self, kind: Kind, root: &Path, path: &Path) -> bool {
-        let Some(relative) = relative_of(root, path) else { return false };
-        let Some(id) = past::file_id(kind, &relative) else { return true };
+    fn takes(&self, kind: Kind, root: &Path, path: &Path) -> Taken {
+        let Some(relative) = relative_of(root, path) else { return Taken::No };
+        let Some(id) = past::file_id(kind, &relative) else { return Taken::Yes };
         if self.uuid && !id.as_deref().is_some_and(|id| id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()) {
-            return false;
+            return Taken::No;
         }
         if self.own_has(&relative) {
-            return false;
+            return Taken::No;
         }
-        // A link is not followed where macOS would ask about what it names.
+        // A link is not followed where macOS would ask about what it names. One
+        // that could not be followed is not looked at again without the guard:
+        // it may open meanwhile, and lead there.
         match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() => self.guard.resolve(path).is_some(),
-            _ => true,
+            Ok(meta) if meta.file_type().is_symlink() => match self.guard.follow(path) {
+                Ok(_) => Taken::Yes,
+                Err(Lost::Out) => Taken::No,
+                Err(Lost::Unread(err)) => Taken::Unread(err),
+            },
+            _ => Taken::Yes,
         }
     }
 }
 
+/// Why a walk told to stop ([`walk_in`]) found nothing.
+const STOPPED: &str = "the folder was not gone through in time";
+
 /// How many sessions a folder besides a harness's own holds, their bytes and
 /// when the newest was written, by the files' names and sizes alone: no file
-/// is opened. No folder is listed past `until`.
+/// is opened. No folder is listed and no file looked at past `until`: whoever
+/// asked has gone, and the thread it runs on is one of a few
+/// ([`crate::fs_probe::MAX_HELD`]).
 pub(crate) fn count_extra(shape: &SessionShape, root: &Path, placed: &HashSet<PathBuf>, extra: Option<&Extra>, until: std::time::Instant) -> anyhow::Result<(u64, u64, Option<i64>)> {
-    let lister = |dir: &Path| {
-        if std::time::Instant::now() >= until {
-            return Err(std::io::ErrorKind::TimedOut.into());
-        }
-        crate::folders::system(dir)
-    };
-    let walked = walk_in(Kind::Shape(shape), root, placed, extra, &lister, sized_at)?;
+    let late = || std::time::Instant::now() >= until;
+    // Asked here too: an interrupted listing is tried again, not past `until`.
+    let lister = |dir: &Path| if late() { Err(std::io::ErrorKind::TimedOut.into()) } else { crate::folders::system(dir) };
+    let walked = walk_in(Kind::Shape(shape), root, placed, extra, &lister, sized_at, &late)?;
     // One not gone through whole is not counted by half.
-    anyhow::ensure!(std::time::Instant::now() < until, "the folder was not counted in time");
+    anyhow::ensure!(!late(), STOPPED);
     let newest = walked.found.iter().map(|file| file.mtime / 1_000_000).max();
     Ok((walked.found.len() as u64, walked.found.iter().map(|file| file.size).sum(), newest))
 }
@@ -1653,11 +1674,12 @@ fn walk(kind: Kind, root: &Path, placed: &HashSet<PathBuf>) -> anyhow::Result<Wa
 }
 
 fn walk_with(kind: Kind, root: &Path, placed: &HashSet<PathBuf>, lister: crate::folders::Lister) -> anyhow::Result<Walked> {
-    walk_in(kind, root, placed, None, lister, found_at)
+    walk_in(kind, root, placed, None, lister, found_at, &|| false)
 }
 
 /// [`walk_with`], in a folder besides a harness's own by its rules
-/// (`extra`), each file looked at by `look`.
+/// (`extra`), each file looked at by `look`, until `stop` says so: from then
+/// on no folder is listed and no file looked at, and it is an error.
 fn walk_in(
     kind: Kind,
     root: &Path,
@@ -1665,11 +1687,26 @@ fn walk_in(
     extra: Option<&Extra>,
     lister: crate::folders::Lister,
     look: fn(Kind, &Path, &Path) -> Option<Found>,
+    stop: crate::folders::Stop,
 ) -> anyhow::Result<Walked> {
-    let walked = crate::folders::walk(root, lister).map_err(|err| anyhow::anyhow!(unreadable_reason(root, &err, cfg!(target_os = "macos"))))?;
+    let walked = crate::folders::walk_until(root, lister, stop).map_err(|err| {
+        if stop() {
+            return anyhow::anyhow!(STOPPED);
+        }
+        anyhow::anyhow!(unreadable_reason(root, &err, cfg!(target_os = "macos")))
+    })?;
     let mut unreadable: Vec<(String, String)> = walked.unreadable.into_iter().map(|(dir, why)| (relative_of(root, &dir).unwrap_or_else(|| ".".to_owned()), why)).collect();
     let mut found = Vec::new();
-    for entry in walked.entries.iter().filter(|entry| !placed.contains(&entry.path) && extra.is_none_or(|extra| extra.takes(kind, root, &entry.path))) {
+    for entry in walked.entries.iter().filter(|entry| !placed.contains(&entry.path)) {
+        anyhow::ensure!(!stop(), STOPPED);
+        match extra.map_or(Taken::Yes, |extra| extra.takes(kind, root, &entry.path)) {
+            Taken::Yes => {}
+            Taken::No => continue,
+            Taken::Unread(err) => {
+                unreadable.extend(relative_of(root, &entry.path).map(|relative| (relative, err.to_string())));
+                continue;
+            }
+        }
         match look(kind, root, &entry.path) {
             Some(file) => found.push(file),
             // A session file listed whose own look is refused (`EACCES`/
@@ -1830,7 +1867,7 @@ struct Indexed {
 fn index_all(sessions: &Sessions, source: &str, kind: Kind, root: &Path) -> anyhow::Result<Indexed> {
     let known = sessions.known(source)?;
     let extra = sessions.extra_of(source)?;
-    let Walked { found: on_disk, unreadable } = walk_in(kind, root, &sessions.placed(), extra.as_ref(), &crate::folders::system, found_at)?;
+    let Walked { found: on_disk, unreadable } = walk_in(kind, root, &sessions.placed(), extra.as_ref(), &crate::folders::system, found_at, &|| false)?;
     if !unreadable.is_empty() {
         let first = unreadable.first().map(|(path, why)| format!("{path}: {why}")).unwrap_or_default();
         tracing::warn!(source = %source, unreadable = unreadable.len(), first = %first, "folders or entries under a source could not be read: the sessions in them are not read");
@@ -1870,14 +1907,22 @@ fn index_files(sessions: &Sessions, source: &str, kind: Kind, root: &Path, paths
     let placed = sessions.placed();
     let extra = sessions.extra_of(source)?;
     // Not a session of this source's, whatever is there.
-    let left_out = |path: &Path| placed.contains(path) || extra.as_ref().is_some_and(|extra| !extra.takes(kind, root, path));
+    let taken = |path: &Path| if placed.contains(path) { Taken::No } else { extra.as_ref().map_or(Taken::Yes, |extra| extra.takes(kind, root, path)) };
     let mut changed = Vec::new();
     let mut gone = Vec::new();
     for path in paths {
         let Some(relative) = relative_of(root, &path) else {
             continue;
         };
-        let out = left_out(&path);
+        let out = match taken(&path) {
+            Taken::Yes => false,
+            Taken::No => true,
+            // Not seen, not gone: its row stays, as [`index_all`] keeps it.
+            Taken::Unread(err) => {
+                tracing::debug!(path = %path.display(), error = %err, "a linked session file could not be looked at: it is kept");
+                continue;
+            }
+        };
         let found = if out { None } else { found_at(kind, root, &path) };
         match found {
             Some(found) => match known.get(&found.path) {
@@ -3074,6 +3119,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A session in an offered folder that is a link keeps its row while what
+    /// it leads to cannot be read, by a whole look and by a batch, and is
+    /// counted unreadable. Gone for good, or led where macOS would ask, it
+    /// leaves. The read fails as "not a directory", which holds for root too,
+    /// as a refusal does not.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_in_an_offered_folder_is_kept_while_its_target_cannot_be_read() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("extra-link");
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = Some(dir.clone()));
+        let sessions = Sessions::open(&dir).unwrap();
+        let shape: SessionShape = serde_json::from_value(serde_json::json!({
+            "folder": "~/own", "files": "*/{id}.jsonl", "lines": [{ "when": { "/type": "user" }, "entry": { "from": "person", "text": "/text" } }]
+        }))
+        .unwrap();
+        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "claude-code".into(), sessions: Some(shape.clone()), ..Default::default() }]);
+        let (source, root) = ("~/other", dir.join("other"));
+        let (disk, away) = (dir.join("disk"), dir.join("disk-away"));
+        let line = "{\"type\":\"user\",\"text\":\"hello\"}\n";
+        let id = "0199a213-81a0-7800-8aa0-000000000001";
+        let (link, relative) = (root.join("-work").join(format!("{id}.jsonl")), format!("-work/{id}.jsonl"));
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&disk).unwrap();
+        std::fs::write(disk.join("a.jsonl"), line).unwrap();
+        symlink(disk.join("a.jsonl"), &link).unwrap();
+        sessions.offered(&root).unwrap();
+        sessions.add_source(source, &SourceFormat::Harness { harness: "claude-code".into() }).unwrap();
+        let kind = Kind::Shape(&shape);
+        let whole = || index_all(&sessions, source, kind, &root).map(|did| (did.found, did.changed, did.unreadable)).unwrap();
+        let batch = || index_files(&sessions, source, kind, &root, HashSet::from([link.clone()])).unwrap();
+        let has = || sessions.known(source).unwrap().contains_key(&relative);
+        assert_eq!(whole(), (1, 1, 0));
+
+        // What it leads to cannot be read: neither look takes it as gone.
+        std::fs::rename(&disk, &away).unwrap();
+        std::fs::write(&disk, "").unwrap();
+        assert_ne!(std::fs::metadata(&link).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(batch(), 0);
+        assert!(has(), "a batch keeps it");
+        assert_eq!(whole(), (0, 0, 1));
+        assert!(has(), "a whole look keeps it");
+
+        // Read again: as it was, nothing read anew.
+        std::fs::remove_file(&disk).unwrap();
+        std::fs::rename(&away, &disk).unwrap();
+        assert_eq!((batch(), whole()), (0, (1, 0, 0)));
+
+        // Its target gone for good: so is its row.
+        std::fs::remove_file(disk.join("a.jsonl")).unwrap();
+        assert_eq!(batch(), 1);
+        assert!(!has(), "a dangling link leaves");
+        std::fs::write(disk.join("a.jsonl"), line).unwrap();
+        assert_eq!(whole(), (1, 1, 0));
+        std::fs::remove_file(disk.join("a.jsonl")).unwrap();
+        assert_eq!(whole(), (0, 1, 0));
+        assert!(!has(), "by a whole look too");
+
+        // Led where macOS would ask: left out, as ever.
+        std::fs::write(disk.join("a.jsonl"), line).unwrap();
+        assert_eq!(whole(), (1, 1, 0));
+        std::fs::create_dir_all(dir.join("Documents")).unwrap();
+        std::fs::write(dir.join("Documents/a.jsonl"), line).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        symlink(dir.join("Documents/a.jsonl"), &link).unwrap();
+        assert_eq!(whole(), (0, 1, 0));
+        assert!(!has(), "a guarded target is not followed");
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = None);
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// `known_under` reads `[folder/, folder0)` off the index: siblings whose
     /// names only start the same (`proj0/`, `proj_x/`, `proj-other/`, a file
     /// `proj0.session.jsonl`) sort outside it, so they never go with it.
@@ -3573,6 +3690,36 @@ mod tests {
         assert_eq!(walked.unreadable[0].0, "a");
         let _ = EntryKind::File;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A walk told to stop while it looks at the files it listed looks at no
+    /// more of them, and is an error rather than the part it found.
+    #[test]
+    fn a_walk_told_to_stop_looks_at_no_more_files() {
+        thread_local!(static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        fn look(kind: Kind, root: &Path, path: &Path) -> Option<Found> {
+            LOOKED.set(LOOKED.get() + 1);
+            sized_at(kind, root, path)
+        }
+        let dir = scratch("stopped");
+        let root = dir.join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        for n in 0..5 {
+            std::fs::write(root.join(format!("s-{n}.session.jsonl")), "{}\n").unwrap();
+        }
+        let walk = |stop: crate::folders::Stop| {
+            LOOKED.set(0);
+            walk_in(Kind::Open, &root, &HashSet::new(), None, &crate::folders::system, look, stop)
+        };
+        assert_eq!(walk(&|| false).unwrap().found.len(), 5);
+        assert_eq!(LOOKED.get(), 5);
+        let stopped = walk(&|| LOOKED.get() == 2).err().unwrap().to_string();
+        assert_eq!(stopped, STOPPED);
+        assert_eq!(LOOKED.get(), 2);
+        // Before it listed anything: said so, not as a folder macOS refuses.
+        assert_eq!(walk(&|| true).err().unwrap().to_string(), STOPPED);
+        assert_eq!(LOOKED.get(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A folder under a source that does not open is counted and passed

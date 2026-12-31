@@ -4,6 +4,8 @@
 //! ([`unrecorded`]); and the same setup run for the owner by a thread
 //! (Wave 1 parity, [`run_setup_step`]).
 
+use super::custom_plugins::{open_privacy_pane_by, setup_command_by, SetupPin};
+use super::extension_pair::{client_extension_pair_by, pair_command_by, weigh_for_thread};
 use super::*;
 
 /// Whether `args` name `what` among what their screen `draws`.
@@ -384,7 +386,8 @@ pub(super) async fn target_for(way: &WayIn, thread: &ThreadId, args: &Value, req
     target_in(way, args, required, Some(thread)).await
 }
 
-async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&ThreadId>) -> Result<Target, pill_proto::Rejected> {
+/// [`target_for`] where a thread asks (`by`), else [`target_of`].
+pub(super) async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&ThreadId>) -> Result<Target, pill_proto::Rejected> {
     use pill_proto::Rejected;
     let integration = opt_text(args, "integration_id")?.ok_or_else(|| Rejected::invalid("name the `integration_id`"))?.to_lowercase();
     // The owner's own setup: the built-ins and every plugin of the owner's,
@@ -399,7 +402,7 @@ async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&Thread
         None => None,
     };
     let key = entry.id.clone();
-    let by = by.cloned();
+    let (asked_by, by) = (by, by.cloned());
     let (row, connection) = way
         .record
         .read(move |store| {
@@ -419,7 +422,7 @@ async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&Thread
         .map_err(|err| Rejected::Failed { error: err.to_string() })?;
     let row = match row {
         Some(Some(row)) => Some(row),
-        Some(None) => return Err(Rejected::invalid(format!("{} has no profile {:?}", entry.name(), opt_text(args, "profile_id")?.unwrap_or_default()))),
+        Some(None) => return Err(crate::remote_mcp_key::no_profile(entry.name(), &opt_text(args, "profile_id")?.unwrap_or_default(), asked_by)),
         None => None,
     };
     let kept = pair_node(connection.as_ref(), row.as_ref());
@@ -503,11 +506,23 @@ pub(super) fn slug_of(row: Option<&IntegrationProfileRow>) -> String {
 /// secret the profile's way in asks for, read from its machine; never a
 /// value.
 pub async fn client_secrets_status(way: &WayIn, actor: &Actor, args: &Value) -> Result<Value, String> {
+    client_secrets_status_by(way, actor, None, args).await
+}
+
+/// [`client_secrets_status`] for a thread (`by`), the profile looked up as
+/// the thread sees it and its machine weighed for it, or the owner's own
+/// screen's (none).
+pub(super) async fn client_secrets_status_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<Value, String> {
     owner_only(way, actor, SECRETS_STATUS_READ).await.map_err(|why| why.to_string())?;
-    if let Some(status) = crate::remote_mcp_key::secrets_status(way, args).await? {
+    if let Some(status) = crate::remote_mcp_key::secrets_status_by(way, by, args).await? {
         return Ok(status);
     }
-    let target = target_of(way, args, true).await.map_err(|why| why.to_string())?;
+    let target = target_in(way, args, true, by).await.map_err(|why| why.to_string())?;
+    // One whose key the hub was to keep names no machine weighed: should it
+    // be a machine's by now, that one is weighed here.
+    if let Some(thread) = by {
+        node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
+    }
     let names = secret_names(&target.entry, target.entry.provider_of(target.row.as_ref()));
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::ProfileSecretsStatus { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()) };
@@ -606,32 +621,65 @@ fn bin_names(manifest: &IntegrationManifest) -> BTreeSet<String> {
 /// the other's profile and secrets. `others` are the built-ins, or the
 /// owner's other plugins; one of the same id is the plugin itself. None:
 /// it links nothing, or nothing another runs.
+///
+/// A plugin for the very tool another installs cannot rename it, so what is
+/// said names the other ways to run it first: that integration (where the
+/// name is its own program's, not a helper's), or a `system_binary`.
 pub fn bin_collision<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
-    let (program, other) = bin_taken_by(manifest, others)?;
-    Some(format!("{program} is a program {} looks for in Pill's installs: {BIN_COLLISION_FIX}", other.name()))
+    let (program, other, its_own) = bin_taken_by(manifest, others)?;
+    Some(bin_refused(&program, other.name(), its_own))
 }
 
 /// [`bin_collision`] among the owner's own plugins, where what is said may
 /// reach a thread: that another of them has the name, never which.
 pub fn bin_collision_unnamed<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
-    let (program, _) = bin_taken_by(manifest, others)?;
-    Some(format!("{program} is a program another of the owner's plugins looks for in Pill's installs: {BIN_COLLISION_FIX}"))
+    let (program, ..) = bin_taken_by(manifest, others)?;
+    Some(bin_refused(&program, "another of the owner's plugins", false))
 }
 
-/// The program `manifest`'s install links that one of `others` runs, and
-/// that one ([`bin_collision`]).
-fn bin_taken_by<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<(String, &'a Entry)> {
+/// The most characters [`bin_refused`] says: what Settings shows of a
+/// sentence before it cuts the end (`SAID_MOST`, `pluginFault.ts`), which
+/// here is the fix.
+const BIN_REFUSED_MOST: usize = 320;
+
+/// What [`bin_collision`] says: `program` is one `whose` looks for, how to
+/// run it without installing it (with `its_own`, by `whose` itself), and,
+/// last, [`BIN_COLLISION_FIX`]. An owner's plugin may have a name of any
+/// length: one too long for [`BIN_REFUSED_MOST`] is cut, never the fix.
+fn bin_refused(program: &str, whose: &str, its_own: bool) -> String {
+    let said = |whose: &str| {
+        let instead = if its_own { format!("{whose} or ") } else { String::new() };
+        format!("{program} is a program {whose} looks for in Pill's installs. To run it, use {instead}a copy the machine already has (install.strategy system_binary). To install another: {BIN_COLLISION_FIX}")
+    };
+    let room = BIN_REFUSED_MOST.saturating_sub(said("").chars().count()) / if its_own { 2 } else { 1 };
+    said(&crate::projection::truncate_utf8_chars(whose, room.saturating_sub("...".len())).0)
+}
+
+/// The program `manifest`'s install links that one of `others` runs, that
+/// one, and whether it is that one's own ([`install_program`]) rather than
+/// a helper's or an interpreter's ([`bin_collision`]). One whose own it is
+/// comes before any that only calls it: `trivy` is Trivy's, though Prowler,
+/// whose helper it is, is listed first.
+fn bin_taken_by<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<(String, &'a Entry, bool)> {
     if !links_into_bin(manifest) {
         return None;
     }
     let program = install_program(manifest)?;
     let mine = bin_key(&program);
     let own = manifest.id.trim().to_ascii_lowercase();
-    others
-        .into_iter()
-        .filter(|other| other.manifest.id.trim().to_ascii_lowercase() != own && other.id.trim().to_ascii_lowercase() != own)
-        .find(|other| bin_names(&other.manifest).contains(&mine))
-        .map(|other| (program, other))
+    let mut calls_it = None;
+    for other in others {
+        if other.manifest.id.trim().to_ascii_lowercase() == own || other.id.trim().to_ascii_lowercase() == own {
+            continue;
+        }
+        if install_program(&other.manifest).is_some_and(|theirs| bin_key(&theirs) == mine) {
+            return Some((program, other, true));
+        }
+        if calls_it.is_none() && bin_names(&other.manifest).contains(&mine) {
+            calls_it = Some(other);
+        }
+    }
+    calls_it.map(|other| (program, other, false))
 }
 
 /// Where `entry`'s pinned install goes on a machine, as
@@ -862,6 +910,12 @@ pub(super) fn named_secrets(entry: &Entry, provider: Option<&str>, keys: impl In
 /// arguments: a secret given goes to the profile's machine once, over its
 /// line, and nowhere else.
 pub async fn unrecorded(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Option<Result<pill_proto::Applied, pill_proto::Rejected>> {
+    unrecorded_pinned(way, actor, &SetupPin::None, name, args).await
+}
+
+/// [`unrecorded`], held to where a profile's secrets were as a thread asked
+/// for the step (`pin`), if one did ([`run_setup_step`]).
+async fn unrecorded_pinned(way: &WayIn, actor: &Actor, pin: &SetupPin, name: &str, args: &Value) -> Option<Result<pill_proto::Applied, pill_proto::Rejected>> {
     // A profile's secrets cleared, a plugin removed or a profile signed out,
     // by whichever way it came (his own screen's call by name, his yes to a
     // thread's ask, his direct word): what it bounds of its data goes once
@@ -883,7 +937,7 @@ pub async fn unrecorded(way: &WayIn, actor: &Actor, name: &str, args: &Value) ->
         },
         None => None,
     };
-    let done = built_on_heap(|| unrecorded_step(way, actor, name, args)).await?;
+    let done = built_on_heap(|| unrecorded_step(way, actor, pin, name, args)).await?;
     if let (Ok(applied), Some(bound)) = (&done, letting_go) {
         if crate::retention::setup_let_go(&applied.output) {
             let (scope, entry) = *bound;
@@ -893,10 +947,10 @@ pub async fn unrecorded(way: &WayIn, actor: &Actor, name: &str, args: &Value) ->
     Some(done)
 }
 
-pub(super) async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Option<Result<pill_proto::Applied, pill_proto::Rejected>> {
+pub(super) async fn unrecorded_step(way: &WayIn, actor: &Actor, pin: &SetupPin, name: &str, args: &Value) -> Option<Result<pill_proto::Applied, pill_proto::Rejected>> {
     let done = match name {
         PAIR_COMMAND => built_on_heap(|| pair_command(way, actor, args)).await,
-        INSTALL_COMMAND | SECRET_SET_COMMAND | SECRET_CLEAR_COMMAND | SECRET_IMPORT_COMMAND | TEST_COMMAND | OWNER_STEP_COMMAND => built_on_heap(|| setup_command(way, actor, name, args)).await,
+        INSTALL_COMMAND | SECRET_SET_COMMAND | SECRET_CLEAR_COMMAND | SECRET_IMPORT_COMMAND | TEST_COMMAND | OWNER_STEP_COMMAND => built_on_heap(|| setup_command(way, actor, pin, name, args)).await,
         LOCAL_SIGNIN_DETECT_COMMAND | LOCAL_SIGNIN_ADOPT_COMMAND | LOCAL_SIGNIN_CANCEL_COMMAND => built_on_heap(|| local_signin::command(way, actor, name, args)).await,
         OPEN_PRIVACY_PANE_COMMAND => built_on_heap(|| open_privacy_pane(way, actor, args)).await,
         // A profile's secrets set up from another built-in's profile.
@@ -1133,9 +1187,36 @@ pub(super) fn machines_for(capabilities: serde_json::Map<String, Value>, found: 
 /// the owner for a thread [`setup_thread_owner`] lets through.
 pub async fn secrets_status_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
     let owner = setup_thread_owner(way, thread).await?;
-    let target = target_for(way, thread, args, true).await.map_err(|why| why.to_string())?;
-    node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
-    client_secrets_status(way, &owner, args).await
+    let args = secrets_status_weighed(way, thread, args).await.map_err(|why| why.to_string())?;
+    client_secrets_status_by(way, &owner, Some(thread), &args).await
+}
+
+/// `args` of a thread's [`secrets_status_for_thread`] as they are sent on:
+/// the very profile it named, by its id, and the machine weighed for it, as
+/// [`on_weighed_machine`] names them. A hosted server's API-key profile has
+/// none ([`hub_keyed_for`]).
+pub(super) async fn secrets_status_weighed(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Rejected> {
+    if let Some(args) = on_hub_key(way, thread, args).await? {
+        return Ok(args);
+    }
+    let target = target_for(way, thread, args, true).await?;
+    node_for_thread(way, thread, &target.node).await?;
+    let mut args = args.clone();
+    args["node_id"] = json!(target.node);
+    if let Some(row) = &target.row {
+        args["profile_id"] = json!(row.id.as_str());
+    }
+    Ok(args)
+}
+
+/// `args` with a hosted server's API-key profile ([`hub_keyed_for`]) named by
+/// its id: another given its slug since is never the one tested or told of.
+/// `None`: any other.
+pub(super) async fn on_hub_key(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Option<Value>, Rejected> {
+    let Some(target) = hub_keyed_for(way, thread, args).await? else { return Ok(None) };
+    let mut args = args.clone();
+    args["profile_id"] = json!(target.row.id.as_str());
+    Ok(Some(args))
 }
 
 /// A hosted server's API-key profile a thread's setup names
@@ -1143,15 +1224,8 @@ pub async fn secrets_status_for_thread(way: &WayIn, thread: &ThreadId, args: &Va
 /// test, so no machine is needed. One the thread does not see
 /// ([`crate::reads::thread_sees_integration_profile`]) is told as one that is
 /// not there, as [`target_for`] tells it. `None`: any other.
-async fn hub_keyed_for(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Option<crate::remote_mcp_key::KeyTarget>, pill_proto::Rejected> {
-    use pill_proto::Rejected;
-    let Some(target) = crate::remote_mcp_key::key_target(way, args, Some(thread)).await? else { return Ok(None) };
-    let (row, by) = (target.row.clone(), thread.clone());
-    let sees = way.record.read(move |store| crate::reads::thread_sees_integration_profile(store, &by, &row)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-    if !sees {
-        return Err(Rejected::invalid(format!("{} has no profile {:?}", target.entry.name(), opt_text(args, "profile_id")?.unwrap_or_default())));
-    }
-    Ok(Some(target))
+async fn hub_keyed_for(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Option<crate::remote_mcp_key::KeyTarget>, Rejected> {
+    crate::remote_mcp_key::key_target(way, args, Some(thread)).await
 }
 
 /// Why a thread is refused signing a profile out or ending an extension's
@@ -1190,26 +1264,26 @@ pub(super) async fn broken_seen(way: &WayIn, thread: &ThreadId, id: &str) -> Res
 /// [`setup_thread_owner`] was asked.
 pub(super) async fn node_visible_to_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Result<bool, Rejected> {
     let (id, of) = (node.clone(), thread.clone());
-    way.record
-        .read(move |store| {
-            let Some(caller) = store.find::<Thread>(of.as_str())? else { return Ok(false) };
-            if caller.local_key || crate::file_write::runs_in_vm(store, &caller)? || store.thread_kept_with_helped(&caller)? == Some(pill_record::Kept::Vm) {
-                return Ok(false);
-            }
-            let Some(row) = store.find::<pill_proto::Node>(id.as_str())? else { return Ok(false) };
-            if row.revoked || row.sandbox.is_some() {
-                return Ok(false);
-            }
-            let actor = Actor::Thread { thread: of };
-            for place in store.all::<pill_proto::Place>()?.into_iter().filter(|place| place.node.as_ref() == Some(&id)) {
-                if !crate::files::place_seen_in(store, &actor, &place)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        })
-        .await
-        .map_err(|err| Rejected::Failed { error: err.to_string() })
+    way.record.read(move |store| node_visible_to_thread_in(store, &of, &id)).await.map_err(|err| Rejected::Failed { error: err.to_string() })
+}
+
+/// [`node_visible_to_thread`], in a read already open.
+pub(super) fn node_visible_to_thread_in(store: &SqliteStore, thread: &ThreadId, node: &NodeId) -> Result<bool, pill_record::StoreError> {
+    let Some(caller) = store.find::<Thread>(thread.as_str())? else { return Ok(false) };
+    if caller.local_key || crate::file_write::runs_in_vm(store, &caller)? || store.thread_kept_with_helped(&caller)? == Some(pill_record::Kept::Vm) {
+        return Ok(false);
+    }
+    let Some(row) = store.find::<pill_proto::Node>(node.as_str())? else { return Ok(false) };
+    if row.revoked || row.sandbox.is_some() {
+        return Ok(false);
+    }
+    let actor = Actor::Thread { thread: thread.clone() };
+    for place in store.all::<pill_proto::Place>()?.into_iter().filter(|place| place.node.as_ref() == Some(node)) {
+        if !crate::files::place_seen_in(store, &actor, &place)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A profile's secret staged for an ask ([`crate::way_in::staged_setup_secret`])
@@ -1264,6 +1338,36 @@ pub async fn drop_ended_staged_secrets_in(record: &crate::record::Record, keys: 
     }
 }
 
+/// `args` of a test or an owner's step (`tool`, its `step`) as they are sent
+/// on once the machine it acts on is one `thread` may set an integration up
+/// on ([`node_for_thread`]): that very machine named (`node_id`), whether the
+/// thread named one or not. The command looks its target up again, as the
+/// thread sees it, and a profile moved since, or a `default` one kept since
+/// on another machine, would else take the step to one never weighed: named,
+/// the first is refused ([`target_in`]) and the second is a setup of its own
+/// on the machine weighed ([`owner_target_in`]). A profile is named by its
+/// id, so another given its slug since is never taken for it.
+pub(super) async fn on_weighed_machine(way: &WayIn, thread: &ThreadId, tool: &str, step: &str, mut args: Value) -> Result<Value, String> {
+    // An owner's step naming no profile is a kept `default` profile's
+    // ([`owner_target_in`]): its machine is the one weighed, and the step is
+    // sent on with that very profile named, never looked up again by its
+    // slug. A pane is opened for a machine, not a profile.
+    let of_a_step = tool != PROFILE_TEST_TOOL && step != "open_privacy_pane";
+    let target = if of_a_step { owner_target_in(way, &args, Some(thread)).await } else { target_for(way, thread, &args, tool == PROFILE_TEST_TOOL).await }.map_err(|why| why.to_string())?;
+    node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
+    let signs_in = tool == OWNER_STEP_START_TOOL || (tool == OWNER_STEP_TOOL && step == "login");
+    if signs_in && signing_way(&target.entry, target.row.as_ref(), text_arg(&args, "provider")).is_some_and(|auth_way| auth_way.pastes_code()) {
+        return Err(PASTED_CODE_IS_THE_OWNERS.to_owned());
+    }
+    if let Some(map) = args.as_object_mut() {
+        map.insert("node_id".into(), json!(target.node));
+        if let Some(row) = &target.row {
+            map.insert("profile_id".into(), json!(row.id.as_str()));
+        }
+    }
+    Ok(args)
+}
+
 /// One of [`SETUP_TOOLS`] called by `thread`: run as the owner, its answer
 /// as a command's. An extension's pairing link is never made from a
 /// thread's call: that needs the owner's screen on its machine (a
@@ -1295,6 +1399,15 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
     if (tool == OWNER_STEP_TOOL && step == "logout") || (tool == EXTENSION_PAIR_TOOL && matches!(step.as_str(), "revoke" | "cancel")) {
         return Err(DESTRUCTIVE_SETUP_REFUSED.to_owned());
     }
+    // A hosted server's API-key profile is tested by the hub itself: no
+    // machine is asked for, or needed online.
+    let keyed = match tool {
+        PROFILE_TEST_TOOL => built_on_heap(|| on_hub_key(way, thread, &args)).await.map_err(|why| why.to_string())?,
+        _ => None,
+    };
+    let hub_keyed = keyed.is_some();
+    args = keyed.unwrap_or(args);
+    let mut pinned = None;
     // The machine each acts on is one this thread may set an integration
     // up on ([`node_for_thread`]); a live session's is bound when started.
     match tool {
@@ -1303,9 +1416,7 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
             let node = node.parse::<NodeId>().map_err(|_| format!("{INVALID_ARG}: `node` is not a machine's id"))?;
             node_for_thread(way, thread, &node).await.map_err(|why| why.to_string())?;
         }
-        // A hosted server's API-key profile is tested by the hub itself: no
-        // machine is asked for, or needed online.
-        PROFILE_TEST_TOOL if hub_keyed_for(way, thread, &args).await.map_err(|why| why.to_string())?.is_some() => {}
+        PROFILE_TEST_TOOL if hub_keyed => {}
         PROFILE_TEST_TOOL | OWNER_STEP_TOOL | OWNER_STEP_START_TOOL => {
             // A hosted server's profile is checked by the hub itself, as
             // the member's test checks it: no machine keeps it, so none is
@@ -1316,30 +1427,12 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
                     return Ok(crate::tools::command_answer(&applied));
                 }
             }
-            // An owner's step naming no profile is a kept `default`
-            // profile's ([`owner_target_in`]): its machine is the one
-            // weighed, and the step is sent on with that very profile
-            // named, never looked up again by its slug. A pane is opened
-            // for a machine, not a profile.
-            let of_a_step = tool != PROFILE_TEST_TOOL && step != "open_privacy_pane";
-            let target = if of_a_step { owner_target_in(way, &args, Some(thread)).await } else { target_for(way, thread, &args, tool == PROFILE_TEST_TOOL).await }.map_err(|why| why.to_string())?;
-            node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
-            if let (true, Some(row), Some(map)) = (of_a_step, &target.row, args.as_object_mut()) {
-                map.insert("profile_id".into(), json!(row.id.as_str()));
-            }
-            let signs_in = tool == OWNER_STEP_START_TOOL || (tool == OWNER_STEP_TOOL && step == "login");
-            if signs_in && signing_way(&target.entry, target.row.as_ref(), text_arg(&args, "provider")).is_some_and(|auth_way| auth_way.pastes_code()) {
-                return Err(PASTED_CODE_IS_THE_OWNERS.to_owned());
-            }
-            // The machine weighed is the one a pane is opened on.
-            if step == "open_privacy_pane" {
-                args["node_id"] = json!(target.node);
-            }
+            args = built_on_heap(|| on_weighed_machine(way, thread, tool, &step, args)).await?;
         }
         EXTENSION_PAIR_TOOL => {
-            let named = json!({ "integration_id": text_arg(&args, "integration"), "profile_id": text_arg(&args, "profile") });
-            let target = target_for(way, thread, &named, false).await.map_err(|why| why.to_string())?;
-            node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
+            // Held to the profile and the machine weighed, as it is run.
+            let integration = text_arg(&args, "integration").ok_or("name the `integration`")?;
+            pinned = Some(built_on_heap(|| weigh_for_thread(way, thread, integration, text_arg(&args, "profile"))).await.map_err(|why| why.to_string())?);
         }
         _ => {}
     }
@@ -1349,22 +1442,27 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
         // A sign-in the hub runs itself, bound to this thread and weighed
         // there, a program's machine too (`remote_mcp_oauth::for_thread`).
         REMOTE_MCP_OAUTH_START_TOOL | REMOTE_MCP_OAUTH_POLL_TOOL | REMOTE_MCP_OAUTH_CANCEL_TOOL => built_on_heap(|| crate::remote_mcp_oauth::for_thread(way, &owner, thread, &name, &args)).await,
-        // A thread reads the checklist of the machine its setup is bound
-        // to, never one it names.
-        EXTENSION_PAIR_TOOL if step == "poll" => {
-            let mut args = args.clone();
-            if let Some(map) = args.as_object_mut() {
-                map.remove("node");
-                map.remove("node_id");
+        EXTENSION_PAIR_TOOL => {
+            // Weighed above, always: with nothing to hold it to, it would run
+            // as the owner's own step, so it is not run at all.
+            let pinned = pinned.as_ref().ok_or("that extension's setup step was not checked for this thread")?;
+            // A thread reads the checklist of the machine its setup is bound
+            // to, never one it names.
+            if step == "poll" {
+                let mut args = args.clone();
+                if let Some(map) = args.as_object_mut() {
+                    map.remove("node");
+                    map.remove("node_id");
+                }
+                return built_on_heap(|| client_extension_pair_by(way, &owner, Some(pinned), &args)).await;
             }
-            return built_on_heap(|| client_extension_pair(way, &owner, &args)).await;
+            built_on_heap(|| pair_command_by(way, &owner, Some(pinned), &args)).await
         }
-        EXTENSION_PAIR_TOOL => built_on_heap(|| pair_command(way, &owner, &args)).await,
         // Bound to this thread: it polls or calls off only what it started.
         OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => built_on_heap(|| owner_step::command_by(way, &owner, Some(thread), &name, &args)).await,
         PLUGIN_CHECK_TOOL => built_on_heap(|| plugin_checked(way, &args, Some(thread))).await.map(|output| pill_proto::Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false }),
-        OWNER_STEP_TOOL if step == "open_privacy_pane" => built_on_heap(|| open_privacy_pane(way, &owner, &args)).await,
-        PROFILE_TEST_TOOL | OWNER_STEP_TOOL => built_on_heap(|| setup_command(way, &owner, &name, &args)).await,
+        OWNER_STEP_TOOL if step == "open_privacy_pane" => built_on_heap(|| open_privacy_pane_by(way, &owner, Some(thread), &args)).await,
+        PROFILE_TEST_TOOL | OWNER_STEP_TOOL => built_on_heap(|| setup_command_by(way, &owner, Some(thread), &name, &args)).await,
         other => return Err(format!("`{other}` is not an integration setup tool")),
     };
     applied.map(|applied| crate::tools::command_answer(&applied)).map_err(|why| why.to_string())
@@ -1377,8 +1475,8 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
 fn setup_args(command: &Command) -> Option<(&'static str, Value)> {
     Some(match command {
         Command::IntegrationInstall(a) => (INSTALL_COMMAND, json!({ "integration_id": a.integration_id, "node_id": a.node_id, "profile_id": a.profile_id })),
-        Command::IntegrationProfileSecretSet(a) => (SECRET_SET_COMMAND, json!({ "integration_id": a.integration_id, "profile_id": a.profile_id })),
-        Command::IntegrationProfileSecretClear(a) => (SECRET_CLEAR_COMMAND, json!({ "integration_id": a.integration_id, "profile_id": a.profile_id, "keys": a.keys })),
+        Command::IntegrationProfileSecretSet(a) => (SECRET_SET_COMMAND, json!({ "integration_id": a.integration_id, "profile_id": a.profile_id, "node_id": a.node_id })),
+        Command::IntegrationProfileSecretClear(a) => (SECRET_CLEAR_COMMAND, json!({ "integration_id": a.integration_id, "profile_id": a.profile_id, "node_id": a.node_id, "keys": a.keys })),
         // Held to what the member's ask showed, where a thread asked (the
         // hash the caller checked was held to it then).
         Command::IntegrationPluginAdd(a) => {
@@ -1391,16 +1489,37 @@ fn setup_args(command: &Command) -> Option<(&'static str, Value)> {
     })
 }
 
+/// Where a profile's secrets step was pinned as a thread asked for it
+/// ([`check_thread_setup_step`]); [`SetupPin::None`] for the owner's own typed
+/// call, one asked before a pin was kept, or any other step. Pinned both
+/// ways, which the hub never does, it is refused.
+fn setup_pin(command: &Command) -> Result<SetupPin, Rejected> {
+    let (hub_keyed, node) = match command {
+        Command::IntegrationProfileSecretSet(a) => (a.hub_keyed, &a.node_id),
+        Command::IntegrationProfileSecretClear(a) => (a.hub_keyed, &a.node_id),
+        _ => return Ok(SetupPin::None),
+    };
+    match (hub_keyed, node) {
+        (true, Some(_)) => Err(Rejected::invalid("a profile's secrets are kept by the hub or on one machine, never both: ask again")),
+        (true, None) => Ok(SetupPin::HubKeyed),
+        (false, Some(node)) => Ok(SetupPin::Machine(node.clone())),
+        (false, None) => Ok(SetupPin::None),
+    }
+}
+
 /// An owner's setup step a thread asked for, run as `actor` (the member
 /// whose yes sends it again, or his own typed call): the same step his own
 /// screen's call by name runs ([`unrecorded`]), held to him being the
 /// owner there. A profile's secret is read from the key store by the name
 /// the thread gave or the member's answer kept it under, never one the hub
-/// keeps for itself or a sign-in, and sent to the profile's machine alone.
+/// keeps for itself or a sign-in, and sent to the profile's machine alone:
+/// the one weighed as the thread asked ([`setup_pin`]), or kept by the hub
+/// where the hub kept it then, else refused.
 pub async fn run_setup_step(way: &WayIn, actor: &Actor, command: &Command) -> Result<pill_proto::Applied, Rejected> {
     let Some((name, mut args)) = setup_args(command) else {
         return Err(Rejected::invalid(format!("`{}` is not an integration setup step", command.name())));
     };
+    let pin = setup_pin(command)?;
     if let Command::IntegrationProfileSecretSet(set) = command {
         let kept = set.secret_ref.trim();
         if kept.is_empty() {
@@ -1425,7 +1544,7 @@ pub async fn run_setup_step(way: &WayIn, actor: &Actor, command: &Command) -> Re
         secrets.insert(set.field.trim().to_owned(), Value::String(value));
         args["secrets"] = Value::Object(secrets);
     }
-    match unrecorded(way, actor, name, &args).await {
+    match unrecorded_pinned(way, actor, &pin, name, &args).await {
         Some(done) => done,
         None => Err(Rejected::invalid(format!("`{name}` is not an integration setup step"))),
     }
@@ -1443,57 +1562,61 @@ pub async fn run_setup_step(way: &WayIn, actor: &Actor, command: &Command) -> Re
 /// ([`PluginAskPreview`](pill_proto::PluginAskPreview)), its manifest's hash
 /// and where it is, so the ask says what it runs and a yes holds for that
 /// alone. One already added or connected, or on a machine this thread may
-/// not see, is refused.
+/// not see, is refused. An install or a profile's secrets carry the very
+/// profile weighed, by its id, and its secrets the machine that keeps it or
+/// that the hub does ([`setup_pin`]): a slug given to another since, a
+/// profile moved or signed in another way, is never taken for it on a yes.
 pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &mut Command) -> Result<(), Rejected> {
     use crate::custom_plugins::{ask_preview, custom_entry_as, pin_matches, sha256_of, CustomPluginState, Leniency};
     use pill_proto::{PLUGIN_CLAIM, PLUGIN_CLAIM_NONE};
     setup_thread_owner(way, thread).await.map_err(Rejected::not_allowed)?;
     // What only the hub fills in is never read from the thread's call.
-    if let Command::IntegrationPluginAdd(add) = command {
-        (add.canonical_file, add.pinned_sha256, add.preview) = (None, None, None);
+    match command {
+        Command::IntegrationPluginAdd(add) => (add.canonical_file, add.pinned_sha256, add.preview) = (None, None, None),
+        Command::IntegrationProfileSecretSet(set) => (set.node_id, set.hub_keyed) = (None, false),
+        Command::IntegrationProfileSecretClear(clear) => (clear.node_id, clear.hub_keyed) = (None, false),
+        _ => {}
     }
     let Some((_, args)) = setup_args(command) else { return Ok(()) };
     match command {
-        Command::IntegrationInstall(_) => {
+        Command::IntegrationInstall(install) => {
             let target = target_for(way, thread, &args, false).await?;
             node_for_thread(way, thread, &target.node).await?;
             plan_install(&target.entry).map_err(Rejected::invalid)?;
-        }
-        // A hosted server's API key is kept by the hub alone: no machine is
-        // asked for, only the profile the thread may see and its one key.
-        Command::IntegrationProfileSecretClear(clear) if hub_keyed_for(way, thread, &args).await?.is_some() => {
-            let Some(target) = hub_keyed_for(way, thread, &args).await? else { return Ok(()) };
-            if let Some(other) = clear.keys.iter().find(|key| **key != target.key.secret) {
-                return Err(Rejected::invalid(format!("{other:?} is not a secret {} signs in with", target.entry.name())));
-            }
-        }
-        Command::IntegrationProfileSecretSet(set) if hub_keyed_for(way, thread, &args).await?.is_some() => {
-            let Some(target) = hub_keyed_for(way, thread, &args).await? else { return Ok(()) };
-            if set.field.trim() != target.key.secret {
-                return Err(Rejected::invalid(format!("{:?} is not a secret {} signs in with", set.field.trim(), target.entry.name())));
-            }
-            let kept = set.secret_ref.trim().to_owned();
-            if !kept.is_empty() {
-                secret_ref_reachable(way, thread, &kept).await?;
+            if let Some(row) = &target.row {
+                install.profile_id = Some(row.id.as_str().to_owned());
             }
         }
         Command::IntegrationProfileSecretClear(clear) => {
-            let target = target_for(way, thread, &args, true).await?;
-            let provider = target.entry.provider_of(target.row.as_ref());
-            chosen_way(&target.entry, provider)?;
-            named_secrets(&target.entry, provider, clear.keys.iter().cloned())?;
-            node_for_thread(way, thread, &target.node).await?;
+            // A hosted server's API key is kept by the hub alone: no machine
+            // is asked for, only the profile the thread may see and its one
+            // key.
+            if let Some(target) = hub_keyed_for(way, thread, &args).await? {
+                if let Some(other) = clear.keys.iter().find(|key| **key != target.key.secret) {
+                    return Err(Rejected::invalid(format!("{other:?} is not a secret {} signs in with", target.entry.name())));
+                }
+                (clear.profile_id, clear.node_id, clear.hub_keyed) = (target.row.id.as_str().to_owned(), None, true);
+            } else {
+                let (profile, node) = secrets_weighed(way, thread, &args, clear.keys.iter().cloned()).await?;
+                (clear.profile_id, clear.node_id, clear.hub_keyed) = (profile, Some(node), false);
+            }
         }
         Command::IntegrationProfileSecretSet(set) => {
-            let target = target_for(way, thread, &args, true).await?;
-            let provider = target.entry.provider_of(target.row.as_ref());
-            chosen_way(&target.entry, provider)?;
-            named_secrets(&target.entry, provider, [set.field.trim().to_owned()])?;
-            node_for_thread(way, thread, &target.node).await?;
+            let field = set.field.trim().to_owned();
+            let (profile, node) = if let Some(target) = hub_keyed_for(way, thread, &args).await? {
+                if field != target.key.secret {
+                    return Err(Rejected::invalid(format!("{field:?} is not a secret {} signs in with", target.entry.name())));
+                }
+                (target.row.id.as_str().to_owned(), None)
+            } else {
+                let (profile, node) = secrets_weighed(way, thread, &args, [field]).await?;
+                (profile, Some(node))
+            };
             let kept = set.secret_ref.trim().to_owned();
             if !kept.is_empty() {
                 secret_ref_reachable(way, thread, &kept).await?;
             }
+            (set.profile_id, set.hub_keyed, set.node_id) = (profile, node.is_none(), node);
         }
         Command::IntegrationPluginAdd(add) => {
             pill_proto::integrations_exec::plugin_path_check(&add.file).map_err(Rejected::invalid)?;
@@ -1553,6 +1676,20 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
         _ => {}
     }
     Ok(())
+}
+
+/// The profile whose secrets `keys` a thread asks to keep or forget on its
+/// machine, by its id, and that machine, each weighed for the thread: what
+/// its ask is pinned to.
+async fn secrets_weighed(way: &WayIn, thread: &ThreadId, args: &Value, keys: impl IntoIterator<Item = String>) -> Result<(String, NodeId), Rejected> {
+    let target = target_for(way, thread, args, true).await?;
+    // Named, so there: refused if it ever were not, never pinned to none.
+    let row = target.row.as_ref().ok_or_else(|| Rejected::invalid("name the `profile_id`"))?;
+    let provider = target.entry.provider_of(Some(row));
+    chosen_way(&target.entry, provider)?;
+    named_secrets(&target.entry, provider, keys)?;
+    node_for_thread(way, thread, &target.node).await?;
+    Ok((row.id.as_str().to_owned(), target.node.clone()))
 }
 
 /// Whether `thread` may name the secret kept under `name` for a profile,

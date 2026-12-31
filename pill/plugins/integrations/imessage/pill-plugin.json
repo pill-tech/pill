@@ -40,14 +40,14 @@
   "binary_name": "imsg",
   "install": {
     "strategy": "github_release",
-    "version": "v0.22.0",
+    "version": "v0.22.3",
     "download_urls": {
-      "darwin_arm64": "https://github.com/openclaw/imsg/releases/download/v0.22.0/imsg-macos.zip",
-      "darwin_x86_64": "https://github.com/openclaw/imsg/releases/download/v0.22.0/imsg-macos.zip"
+      "darwin_arm64": "https://github.com/openclaw/imsg/releases/download/v0.22.3/imsg-macos.zip",
+      "darwin_x86_64": "https://github.com/openclaw/imsg/releases/download/v0.22.3/imsg-macos.zip"
     },
     "sha256": {
-      "darwin_arm64": "45dd38290a956e208cb5a4031fca172c550297a29d9704179e00f2263a5211bb",
-      "darwin_x86_64": "45dd38290a956e208cb5a4031fca172c550297a29d9704179e00f2263a5211bb"
+      "darwin_arm64": "cf86f2f56e1c5a16579718ae56d9b5837c801ea1ee6bb149557705dfdddb2af1",
+      "darwin_x86_64": "cf86f2f56e1c5a16579718ae56d9b5837c801ea1ee6bb149557705dfdddb2af1"
     },
     "asset_pattern": "imsg",
     "no_auto_update": true
@@ -175,6 +175,7 @@
       "Standard: send and reply as the member, after the member approves each send. Show the recipient and the exact text or file first.",
       "Read-only reads, searches and watches chats; `send` is refused there.",
       "SIP-on standard mode only: launch, rpc and every command that needs System Integrity Protection off are blocked. Never pass watch --bb-events, which needs the blocked helper.",
+      "Leave out an option you have no value for: imsg refuses an empty one, `--participants` included.",
       "Runs only on the macOS node where Messages is signed in; other nodes reach it through the hub.",
       "react is blocked: it drives the Messages window through System Events, needs Accessibility, and cannot target a specific message reliably."
     ]

@@ -400,9 +400,9 @@ fn added_harnesses(setting: &JobSetting) -> Vec<&pill_proto::rows::Harness> {
 /// but for one that runs on an API provider that does not serve it (as the
 /// record holds it, `could_run`): its maker's own harness first, then one
 /// on an API provider that serves it, then the rest, each earliest added
-/// first. Only harnesses on this hub, each once. Antigravity on pill-router
-/// also runs a model its grant broker leases it, whatever maker's
-/// ([`pill_proto::api::pill_router_grants`]), as the record has it.
+/// first. Only harnesses on this hub, each once. One whose source gives it
+/// the model runs it too, whatever maker's
+/// ([`pill_proto::api::source_grants`]), as the record has it.
 pub fn harnesses_for(model: &str, named: Option<&str>, first: Option<&str>, setting: &JobSetting) -> Result<Vec<String>, String> {
     let added = added_harnesses(setting);
     let on_hub = |name: &str| added.iter().find(|h| harness_id(&h.name) == harness_id(name)).map(|h| h.name.clone());
@@ -429,10 +429,10 @@ pub fn harnesses_for(model: &str, named: Option<&str>, first: Option<&str>, sett
         return Ok(vec![on]);
     }
     // Where the record has the model: the harnesses that have names for
-    // it, else any but another maker's, and Antigravity on pill-router where
-    // the grant broker leases it ([`pill_proto::api::model_runs_in_on`]).
-    // Where it has none: by the family its name says, never a guess for a
-    // name of no maker's family; Antigravity on pill-router, leased it, too.
+    // it, else any but another maker's, and one its source gives it
+    // ([`pill_proto::api::model_runs_in_on`]). Where it has none: by the
+    // family its name says, never a guess for a name of no maker's family;
+    // one its source gives it, too.
     let family = match row {
         Some(row) => pill_proto::api::family_of(row, &setting.accounts),
         None => pill_proto::catalog::model_family(model),
@@ -440,7 +440,7 @@ pub fn harnesses_for(model: &str, named: Option<&str>, first: Option<&str>, sett
     let runs = |harness: &str| match row {
         Some(row) => pill_proto::api::model_runs_in_on(row, harness, &routing, &setting.accounts, pill_router),
         None => {
-            ((family.is_some() && pill_proto::api::runs_family(&harness_id(harness), family)) || pill_proto::api::pill_router_grants(harness, model, &routing, &setting.accounts, pill_router))
+            ((family.is_some() && pill_proto::api::runs_family(&harness_id(harness), family)) || pill_proto::api::source_grants(harness, model, &routing, &setting.accounts, pill_router))
                 && pill_proto::api::harness_allows_model_on_source(harness, model, &routing, &setting.accounts, pill_router)
         }
     };
@@ -2693,6 +2693,36 @@ mod tests {
         setting.workspace = Some(on_pill_router(&native, routed));
         assert!(of("claude-sonnet-4-6", Some("antigravity"), &setting).is_err());
         assert_eq!(of("claude-sonnet-4-6", None, &setting).unwrap(), ["claude-code"]);
+    }
+
+    /// Muse Code is weighed for another maker's model where its source gives
+    /// it that ([`pill_proto::api::source_grants`]), with a row in the record
+    /// or none, and held to Meta's on its own account. It runs no system job
+    /// itself (`runs_bare`), so it is refused as that, not as a model it
+    /// does not run.
+    #[test]
+    fn harnesses_for_weighs_muse_code_for_what_its_source_gives_it() {
+        let responses: &[&str] = &["openai_responses"];
+        let mut on_router = on_pill_router(&[("muse", "pill_router")], &[("gpt-6-sol", responses), ("glm-5", responses)]);
+        for m in on_router.pill_router.as_mut().unwrap().models.values_mut() {
+            m.harnesses = vec![if m.id == "gpt-6-sol" { "muse".into() } else { "opencode".into() }];
+        }
+        let mut setting = JobSetting { harnesses: vec![harness("muse", 1)], models: vec![model("gpt-6-sol", &[], &[]), model("glm-5", &[], &[])], workspace: Some(on_router), ..JobSetting::default() };
+        let why = |model: &str, setting: &JobSetting| harnesses_for(model, None, None, setting).unwrap_err();
+        let (weighed, none) = ("cannot run system jobs", "no harness added on this hub runs the model");
+        for rows in [setting.models.clone(), Vec::new()] {
+            setting.models = rows;
+            assert!(why("gpt-6-sol", &setting).contains(weighed), "{}", why("gpt-6-sol", &setting));
+            assert!(why("glm-5", &setting).contains(none), "not named for it: {}", why("glm-5", &setting));
+        }
+        // On an API provider: what it serves, whatever maker's.
+        setting.accounts = vec![provider("router", "responses", &[("claude-opus-5-5", "")])];
+        setting.workspace = Some(workspace(&[("muse", "router")], None));
+        assert!(why("claude-opus-5-5", &setting).contains(weighed), "{}", why("claude-opus-5-5", &setting));
+        assert!(why("gpt-6-sol", &setting).contains(none), "one it does not serve");
+        // Its own account: Meta's alone.
+        setting.workspace = Some(on_pill_router(&[("muse", "account")], &[("gpt-6-sol", responses)]));
+        assert!(why("gpt-6-sol", &setting).contains(none));
     }
 
     /// The owner's report at the hub: Muse Code on its own sign-in at the hub,

@@ -146,7 +146,7 @@ export function toneLine(text: string, style: Style, open: Open = null): { runs:
   return { runs, open: null };
 }
 
-const styleOf = (ext: string): [string, Style] => LANGS[ext] ?? [ext ? ext.toUpperCase() : "Text", "c"];
+const styleOf = (ext: string): [string, Style] => (Object.hasOwn(LANGS, ext) ? LANGS[ext]! : [ext ? ext.toUpperCase() : "Text", "c"]);
 
 /** The first line of the file's own: past a shebang, a licence, a module's opening comment only when it is one, and its imports. */
 function openingLine(lines: readonly string[], style: Style): number {

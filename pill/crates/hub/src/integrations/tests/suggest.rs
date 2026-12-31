@@ -101,6 +101,45 @@ fn a_task_names_its_places_as_written() {
     assert!(places("POLISH IT UP").is_empty());
     assert!(places("give the draft a polish").is_empty());
     assert!(places("polishes the draft").is_empty());
+    // Joined to a law of no place the table names, still Poland's.
+    for task in [
+        "Polish and English contract law",
+        "polish and English contract law",
+        "POLISH AND ENGLISH CONTRACT LAW",
+        "Polish and international tax law",
+        "compare Polish and foreign statutes on inheritance",
+        "Polish or New York contract law",
+        "Polish and Belarusian statutes on inheritance",
+    ] {
+        assert_eq!(places(task), ["eu", "pl"], "{task}");
+    }
+    // Before a noun: a law's is Poland's, a text's one polishes; inside
+    // a sentence a capital is a name's.
+    for task in ["polish employment law", "polish personal data protection act", "Polish tenancy rules", "Polish draft law on AI", "translate this Polish legal brief", "polish my brief on Polish employment law"] {
+        assert_eq!(places(task), ["eu", "pl"], "{task}");
+    }
+    // A text of a statute is a statute's place's, and "the" or "this"
+    // right before it makes it no verb.
+    for task in ["Polish law summary", "polish statutes report", "Polish employment act summary", "summarize the polish law report", "translate this polish brief"] {
+        assert_eq!(places(task), ["eu", "pl"], "{task}");
+    }
+    // But not before a noun of neither: "the polish pass" is the verb's.
+    for task in ["tighten this, polish wording in my summary", "give the draft a polish now", "polish and local copy in my summary", "do the polish pass on my case law summary", "run the polish round on the court opinion brief"] {
+        assert!(places(task).is_empty(), "{task}");
+    }
+    assert!(places("my American Express bill").is_empty());
+    for task in [
+        "polish legal brief citing court opinions on fair use",
+        "Polish legal brief citing court opinions on fair use",
+        "POLISH LEGAL BRIEF CITING COURT OPINIONS",
+        "polish wording in my summary of court opinions",
+        "polish slides citing court opinions",
+        "polish court opinion summary",
+        "Polish and Slack my summary",
+        "Two steps. Polish wording, then send it",
+    ] {
+        assert!(places(task).is_empty(), "{task}");
+    }
     for task in ["Bureau of Indian Affairs regulations", "Indian Health Service court cases", "Indian Civil Rights Act", "Indian Reorganization Act of 1934", "Indian Self-Determination Act", "Indian Removal Act", "Indian Claims Commission", "Indian tribes"] {
         assert_eq!(places(task), ["us"], "{task}");
     }
@@ -115,6 +154,59 @@ fn a_task_names_its_places_as_written() {
     }
     for word in ["court", "opinions", "labour", "employment", "public"] {
         assert!(!generic_law(&stem(word)), "{word}");
+    }
+}
+
+/// A bill for money, by what it is of or whose it is, is no bill in
+/// Congress; one beside a word of law, or a legislature's, is none.
+#[test]
+fn a_household_bill_is_a_bill_for_money_and_no_law() {
+    for task in [
+        "research why my gas bill went up",
+        "cable bill",
+        "the notice about the overdue water bills",
+        "the credit card bill",
+        "our last energy bill",
+        "research the bill from the electric company",
+        "find the rule for splitting the water bill",
+        "in case my phone bill is late",
+        "in any case, research my gas bill",
+        "research why my gas bill went up in this case",
+        "research the court fee on my parking bill",
+        "the court costs and court fines on my towing bill",
+        "our childcare bill",
+    ] {
+        assert!(Asked::new(task).household_bill, "{task}");
+    }
+    for task in [
+        "federal regulations on my medical bills",
+        "my court case over an unpaid water bill",
+        "case law on hospital bills",
+        "take me to court over an unpaid water bill",
+        "research cases on unpaid medical bills",
+        "the case about my hospital bill",
+        "search PACER for suits over unpaid medical bills",
+        "the us code on medical bills",
+        "42 USC 1395 on my hospital bill",
+        "42 U.S.C. § 1395 on my hospital bill",
+        "45 C.F.R. 149 on my hospital bill",
+        "regulatory compliance for hospital bills",
+        "compliance rules for our medical bills",
+        "the regulatory notice on our medical bills",
+        "FCC rules on phone bills",
+        "the bipartisan dental bill",
+        "research the childcare bill",
+        "research the infrastructure bill",
+        "research the right to repair bill",
+        "research the water infrastructure bill",
+        "research my senator's bill on crypto",
+        "my notes on the bill",
+        "email my congressional representative about a bill",
+        "look up the statute cited in my court case",
+        "AWS billing alerts",
+        "bill",
+    ] {
+        assert!(!Asked::new(task).household_bill, "{task}");
     }
 }
 

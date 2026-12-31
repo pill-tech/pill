@@ -92,12 +92,19 @@ export function secretRefusal(
     if (ctx.picked) return { ...base, words: t("asks.no.nameOther", { name }), unpick: true, block: true };
     return { ...base, words: t("asks.no.nameWork", { name, who: ctx.who }), keep: false, block: true };
   }
-  // A login over a locked login: refused the same until it is changed in Settings, and still there to pick.
+  // Over a locked secret with something the ask does not show (a login, a card, a custom secret's or a one-time code's
+  // other fields): refused the same until it is changed in Settings, and still there to pick.
   if (r.includes("locked by the vault password")) return { ...base, words: t("asks.no.nameLocked", { name }), keep: false };
   if (r.includes("could not be read")) return { ...base, words: t("asks.no.nameUnread", { name, who: ctx.who }), keep: false };
   // A login with every website it can hold takes no other: the same answer is refused again until its website is blank.
   const full = /at most (\d+) urls, and this one has them already/.exec(r);
   if (full) return { ...base, words: t("asks.no.nameFull", { name, n: full[1]! }) };
+  // With what is kept under the name, past what one secret holds: the same again never fits. A shorter value may, so that
+  // stays to be changed; its fields are the asker's.
+  // "has 1 to" is an older hub's, over a secret kept already; with none kept it is only an answer with no field filled.
+  const fields = /at most (\d+) fields/.exec(r) ?? (ctx.exists ? /has 1 to (\d+) fields/.exec(r) : null);
+  if (fields) return { ...base, words: t("asks.no.nameFields", { name, n: fields[1]!, who: ctx.who }), keep: false };
+  if (/at most \d+ kib, and with what is kept/.test(r)) return { ...base, words: t("asks.no.nameBig", { name }) };
   if (/at most \d+ kib/.test(r)) return { ...base, words: t("asks.secret.tooBig") };
   if (r.includes("messaging channel")) return { ...base, words: t("asks.no.chatApp", { who: ctx.who }), keep: false };
   if (r.includes("pasted by the member alone")) return { ...base, words: t("inbox.no.onlyYou"), keep: false };

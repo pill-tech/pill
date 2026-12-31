@@ -55,9 +55,9 @@
 //!   history of what each save replaced.
 //! - `coalition`: on macOS, agents started by launchd workers in coalitions
 //!   of their own (`pill-node coalition-worker`), not in the node's.
-//! - `systemd_scope`: on Linux, a thread's run started in a systemd scope of
-//!   its own where the node runs as a service, so what it leaves running
-//!   outlives a restart of the node's unit.
+//! - `systemd_scope`: on Linux, a thread's run, and a job, started in a
+//!   systemd scope of its own where the node runs as a service, so what it
+//!   leaves running outlives a restart of the node's unit.
 
 pub mod action_label;
 pub mod antigravity_ccpa_proxy;
@@ -72,6 +72,7 @@ pub mod codex_security_scan;
 pub mod connections;
 pub mod cua;
 pub mod data_walls;
+pub mod diagnostics;
 pub mod drive;
 pub mod engine;
 pub mod entries;
@@ -124,6 +125,7 @@ pub mod signin;
 pub mod skill_sync;
 pub mod spotlight;
 pub mod staging;
+pub mod stderr_log;
 pub mod stdio_log;
 pub mod stop;
 pub mod stop_watchdog;
@@ -143,3 +145,5 @@ pub mod watch;
 pub mod watchdog;
 #[cfg(test)]
 pub(crate) mod test_files;
+#[cfg(test)]
+pub(crate) mod test_log;

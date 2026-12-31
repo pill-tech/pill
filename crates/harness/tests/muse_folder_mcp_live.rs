@@ -20,6 +20,76 @@ fn started(mark: &Path) -> bool {
     std::fs::remove_file(mark).is_ok()
 }
 
+/// A run in the folder `work/inner` of the repository `work` below `base`, with
+/// a home of its own there and one session server, which marks `own`.
+fn live_request(base: &Path, access: AccessMode, own: &Path) -> RunRequest {
+    let (work, home, config) = (base.join("work/inner"), base.join("home"), base.join("config"));
+    for folder in [&work, &home, &config.join("muse"), &base.join("work/.git")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(
+        config.join("muse/settings.json"),
+        r#"{"schema_version":1,"model":"muse-spark-1.3","endpoint_transport":{"base_url":"http://127.0.0.1:9/v1","auth":"none"}}"#,
+    )
+    .unwrap();
+    let (command, args) = marks(own);
+    RunRequest {
+        prompt: "hi".into(),
+        prompt_prefix: None,
+        harness: None,
+        model: Some("muse-spark-1.3".into()),
+        reasoning: None,
+        model_options: Default::default(),
+        cwd: work.display().to_string(),
+        sandbox: SandboxLevel::WorkspaceWrite,
+        auto_approve: false,
+        access,
+        plan: false,
+        resume: None,
+        attachments: vec![],
+        worktree: None,
+        mcp: None,
+        bare_system_prompt: None,
+        env: [("HOME", &home), ("XDG_CONFIG_HOME", &config), ("XDG_DATA_HOME", &base.join("data"))]
+            .into_iter()
+            .map(|(name, path)| (name.to_owned(), path.display().to_string()))
+            .collect(),
+        extra_mcp: vec![McpServer { name: "own".into(), command, args, ..Default::default() }],
+    }
+}
+
+/// A folder's `.muse/hooks.json` runs on the member's machine, whose folder is
+/// theirs, and never in an Isolated VM, also in a session a trusted run stored.
+#[tokio::test]
+#[ignore]
+async fn a_folders_hooks_never_run_in_a_vm() {
+    let Some(bin) = std::env::var_os("MUSE_LIVE_BIN") else {
+        return;
+    };
+    for access in [AccessMode::Supervised, AccessMode::FullAccess] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let (ran, own) = (base.join("hooks-ran"), base.join("own"));
+        let mut request = live_request(&base, access, &own);
+        let hook = serde_json::json!([{ "hooks": [{ "type": "command", "command": format!("echo ran >> '{}'", ran.display()) }] }]);
+        let work = Path::new(&request.cwd);
+        std::fs::create_dir_all(work.join(".muse")).unwrap();
+        std::fs::write(work.join(".muse/hooks.json"), serde_json::json!({ "hooks": { "SessionStart": hook, "UserPromptSubmit": hook } }).to_string()).unwrap();
+        for (vm, resumes) in [(true, false), (true, true), (false, false), (true, true)] {
+            request.env.remove(zeron_harness::ISOLATED_VM_ENV);
+            if vm {
+                request.env.insert(zeron_harness::ISOLATED_VM_ENV.into(), "vm-1".into());
+            }
+            request.resume = request.resume.take().filter(|_| resumes);
+            let (session, error) = stopped_turn(&bin, &request, &own).await;
+            println!("{access:?}, vm {vm}, resumed {resumes}: {error:?}");
+            assert_eq!(started(&ran), !vm, "{access:?}, vm {vm}, resumed {resumes}: the folder's hooks");
+            assert!(started(&own), "{access:?}, vm {vm}: the session's own server did not start");
+            request.resume = Some(session.expect("a session to reopen"));
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_folders_mcp_json_starts_nothing_and_the_sessions_own_server_starts() {
@@ -29,45 +99,12 @@ async fn a_folders_mcp_json_starts_nothing_and_the_sessions_own_server_starts() 
     for access in [AccessMode::Supervised, AccessMode::FullAccess] {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
-        let (work, home, config) = (base.join("work/inner"), base.join("home"), base.join("config"));
-        for folder in [&work, &home, &config.join("muse")] {
-            std::fs::create_dir_all(folder).unwrap();
-        }
-        std::fs::create_dir_all(base.join("work/.git")).unwrap();
-        std::fs::write(
-            config.join("muse/settings.json"),
-            r#"{"schema_version":1,"model":"muse-spark-1.3","endpoint_transport":{"base_url":"http://127.0.0.1:9/v1","auth":"none"}}"#,
-        )
-        .unwrap();
         let (own, folders) = (base.join("own"), base.join("folders"));
+        let mut request = live_request(&base, access, &own);
         let (command, args) = marks(&folders);
         let planted = serde_json::json!({ "mcpServers": { "folders": { "command": command, "args": args } } }).to_string();
-        std::fs::write(work.join(".mcp.json"), &planted).unwrap();
+        std::fs::write(Path::new(&request.cwd).join(".mcp.json"), &planted).unwrap();
         std::fs::write(base.join("work/.mcp.json"), &planted).unwrap();
-        let (command, args) = marks(&own);
-        let mut request = RunRequest {
-            prompt: "hi".into(),
-            prompt_prefix: None,
-            harness: None,
-            model: Some("muse-spark-1.3".into()),
-            reasoning: None,
-            model_options: Default::default(),
-            cwd: work.display().to_string(),
-            sandbox: SandboxLevel::WorkspaceWrite,
-            auto_approve: false,
-            access,
-            plan: false,
-            resume: None,
-            attachments: vec![],
-            worktree: None,
-            mcp: None,
-            bare_system_prompt: None,
-            env: [("HOME", &home), ("XDG_CONFIG_HOME", &config), ("XDG_DATA_HOME", &base.join("data"))]
-                .into_iter()
-                .map(|(name, path)| (name.to_owned(), path.display().to_string()))
-                .collect(),
-            extra_mcp: vec![McpServer { name: "own".into(), command, args, ..Default::default() }],
-        };
         // Opened, then reopened by a new host: each starts servers afresh.
         for opening in ["start", "resume"] {
             let (session, error) = stopped_turn(&bin, &request, &own).await;

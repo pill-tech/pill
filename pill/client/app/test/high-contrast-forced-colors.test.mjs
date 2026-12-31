@@ -34,6 +34,7 @@ import { HC, contrast as ratio, near, pixels, rgb, typed } from "./forced-colors
 import * as wave3 from "./high-contrast-wave3-shots.mjs";
 import { DONE, GONE, KINDS, MAIN, RECORDERS, SIZES, THICK, day, openWave, phaseOf, quiet, record, seen, unrecord, waves } from "./high-contrast-wave3-shots.mjs";
 import { fours, openFour } from "./high-contrast-wave4-shots.mjs";
+import { ENDS, ROUND } from "./pill-ends.mjs";
 import * as finds from "./high-contrast-followup-shots.mjs";
 import { BLOCK, CURRENT, FILE_CURRENT, FILE_FIND, accent, draft, followups, openFollowup } from "./high-contrast-followup-shots.mjs";
 
@@ -256,8 +257,7 @@ test("a finger's clear border on a code block's buttons, the composer's, a task'
     assert.equal(all.length, count, file);
     assert.match(block, /forced-color-adjust: ?none/, file);
     assert.match(block, /inset 0 0 0 (?:1px|var\(--_fw,1px\)) (?:ButtonBorder|var\(--_line\)|var\(--_fl,ButtonBorder\))/, file);
-    // The one corner said is the redline's thumb's, inside its clear edge: it turns the fill's corners and moves nothing.
-    assert.doesNotMatch(block.replace("{border-radius:calc(22px - var(--_in))/22px}", ""), /[\s;{](?:border|height|width|padding|margin|inset|min-|max-)[\w-]*:/, `${file}: nothing moves, and the border is never painted the page's colour`);
+    assert.doesNotMatch(block, /[\s;{](?:border|height|width|padding|margin|inset|min-|max-)[\w-]*:/, `${file}: nothing moves, and the border is never painted the page's colour`);
     assert.doesNotMatch(block, /outline(?!-offset)|\bCanvas\b/, `${file}: an outline goes with the focus`);
     assert.doesNotMatch(block, /#[0-9a-f]{3,8}\b|rgba?\(/i, `${file}: the system's colours alone`);
     assert.doesNotMatch(rest.replace(/@media \(forced-colors: ?active\)[\s\S]*?\n\}/g, ""), /forced-color-adjust|\bButton(?:Face|Text|Border)\b/, file);
@@ -470,7 +470,7 @@ test("the viewer's other sheets say the system's colours in High Contrast alone,
     ["deliverables/pdf/pdf-editor.css", /\.pdfe-seg/, 1, 'content:"";position:absolute;z-index:-1;inset-inline:var(--_in,0px);top:50%;height:min(100%,32px);transform:translateY(-50%);border-radius:var(--u-r-pill);'],
     ["deliverables/adapters/adapters.css", /\.dla input\[type="search"\]/, 1],
     ["deliverables/office/slides-parity.css", /\.dlv-sp-new/, 1],
-    ["design/canvas.css", /^\s*\.vsg\{/, 1, "border-radius:calc(var(--vt-h)/2 - 2px + var(--vt-bx))/calc(var(--u-tap,32px)/2);"],
+    ["design/canvas.css", /^\s*\.vsg\{/, 1],
     ["design/canvas.css", /\.vhv \.vta/, 1],
     ["thread/discussions.css", /\.rdk\[data-on\]/, 1, "height:calc(100% + 4px);"],
   ]) {
@@ -2863,6 +2863,59 @@ for (const v of [...VIEWS, SIZES.find((x) => x.side)])
               }
             }
           }
+      assert.deepEqual(wrong, []);
+    } finally {
+      await app.close();
+    }
+  });
+
+/** A web page's own bars, and how many of each pill stand in them: full screen's, a view's where it stands, an ask's page header. */
+const BARS = (f) => [
+  [f.pageFull(), { Note: [".vhv.vfull .vta .lk", 1], Done: [".vhv.vfull .vhv-close", 1], "a track's part": [".vhv.vfull .vsg > [data-slot=segmented-control-item]", 4] }],
+  [f.pageInline(), { "Full screen": [".rvpw .vhv:not(.vfull) > .vh .vta > .ib:last-child", 1], "a track's part": [".rvpw .vhv:not(.vfull) .vsg > [data-slot=segmented-control-item]", 4] }],
+  [
+    { ...f.pageFull(), name: "page-ask", act: (a) => a.until(`!!document.querySelector('.pgr-a.is-view > .pgr-note') && !!document.querySelector('.pgr-a.is-view > .pgr-full')`, 30_000) },
+    { "an ask's Note and Full screen": [".pgr-a.is-view > .btn", 2], "a track's part": [".pgr-a.is-view .vsg > [data-slot=segmented-control-item]", 4] },
+  ],
+];
+/** A device's own Appearance, kept as Settings keeps it and read as the app next loads. */
+const DENSE = (density) => `(localStorage.setItem('pill.appearance.device', ${J(J({ density }))}), true)`;
+for (const v of [...VIEWS, { ...VIEWS[0], density: "compact" }])
+  test(`in the app, ${v.view}${v.density ? " at Compact density" : ""}: a web page's Note, Done, Full screen and tracks are painted with half circles for ends, whatever a finger's target adds round them, either way the page is read, High Contrast or not; High Contrast gives an ask's Full screen its Note's edge`, { skip: !live && "CHROME is not set" }, async (t) => {
+    const app = await openFour({ ...v, signal: t.signal });
+    try {
+      // What is painted is never taller than what is pressed: Compact's 28px with a mouse.
+      const wrong = [], face = v.density ? 28 : v.view === "phone" ? 44 : 32;
+      if (v.density) await app.run(DENSE(v.density));
+      for (const forced of [false, true])
+        for (const [scene, pills] of BARS(fours(app))) {
+          await stand(app, { ...v, mode: "ink", forced }, scene);
+          // Drawn at it, not only kept: a hub that offers no Appearance leaves every density at its default.
+          assert.equal(await app.run(`document.documentElement.getAttribute('data-u-density')`), v.density ?? null);
+          if (forced && scene.name === "page-ask") {
+            // At rest: a mouse over one gives it an edge of its own.
+            if (!v.finger) await away(app);
+            await fadesOver(app, 300);
+            const sys = await app.run(PROBE);
+            for (const is of ["pgr-note", "pgr-full"]) {
+              const got = J(paint(await read(app, `.pgr-a.is-view > .${is}`)));
+              if (got !== J(FACED(sys))) wrong.push(`${v.view} forced: an ask's .${is} at rest: ${got}`);
+            }
+          }
+          for (const dir of ["ltr", "rtl"]) {
+            await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+            await still(app);
+            for (const [name, [sel, count]] of Object.entries(pills)) {
+              const said = `${v.view}${v.density ? ` ${v.density}` : ""} ${forced ? "forced" : "normal"} ${dir} ${scene.name}: ${name}`;
+              const got = await app.run(`[...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).map(${ENDS})`);
+              console.log(`${said} ${J(got)}`);
+              if (got.length !== count) wrong.push(`${said}: ${got.length} of them, not ${count}`);
+              // A track's part is a face 4px less than its track.
+              const tall = name === "a track's part" ? face - 4 : face;
+              for (const e of got) if (e.off > ROUND || Math.abs(e.h - tall) > ROUND) wrong.push(`${said}: ${J(e)}`);
+            }
+          }
+        }
       assert.deepEqual(wrong, []);
     } finally {
       await app.close();

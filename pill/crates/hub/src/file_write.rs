@@ -65,7 +65,12 @@ mod send;
 /// How long a node has to say a file's version (it may hash up to 512 MiB).
 const STAT_WAIT: Duration = Duration::from_secs(120);
 /// How long a node has to stage a chunk.
-const STAGE_WAIT: Duration = Duration::from_secs(60);
+pub(crate) const STAGE_WAIT: Duration = Duration::from_secs(60);
+/// How many times, [`STAGE_WAIT`] apart, a save given up on is asked to be
+/// dropped again ([`Writes::drop_late_stages`]): about as long as a node
+/// keeps one left idle (its `file_write::STAGE_IDLE`), which then drops it
+/// itself.
+pub(crate) const LATE_DROPS_MOST: usize = 30;
 /// How long a node has to commit or restore (it may copy a version aside).
 const COMMIT_WAIT: Duration = Duration::from_secs(300);
 /// How long the member's lease may be used after it was minted.
@@ -1343,6 +1348,29 @@ impl Writes<'_> {
             }
         }
         dropped
+    }
+
+    /// What `session` of `actor`'s staged on `node` dropped, once a save
+    /// was given up on part way with a chunk of it perhaps still on its way
+    /// or being written there: a node leaves a save it is writing to finish,
+    /// so it is asked at once and again [`STAGE_WAIT`] later, when that
+    /// chunk is in. A node that is away, or says nothing, is asked again
+    /// every [`STAGE_WAIT`], up to [`LATE_DROPS_MOST`] times: counted from
+    /// one ask to the next, the wait for its answer within it.
+    pub(crate) async fn drop_late_stages(&self, node: &NodeId, actor: &Actor, session: &str) {
+        let Ok(Some(key)) = session_actor_key(actor, Some(session)) else { return };
+        let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + STAGE_WAIT, STAGE_WAIT);
+        let mut dropped = self.release_on(node, &key, None).await;
+        for _ in 0..LATE_DROPS_MOST {
+            pace.tick().await;
+            dropped = self.release_on(node, &key, None).await;
+            if dropped.is_ok() {
+                return;
+            }
+        }
+        if let Err(err) = dropped {
+            eprintln!("pill-hub: the saves of {key} on {node} could not be dropped: {}", err.message);
+        }
     }
 }
 

@@ -8,8 +8,9 @@
 //! token is the key and which never renews. Nothing reaches a machine.
 //! From there it is used as any sign-in is ([`crate::mcp_proxy`]): sent in
 //! its manifest's allowlisted header ([`crate::remote_mcp::McpAuth`]) over
-//! public HTTPS to the profile's own server alone, never across a
-//! redirect, scrubbed from whatever the server says, and let go with its
+//! public HTTPS to the profile's own server alone (and, to check it, to its
+//! service's own fixed address where the hub knows one, [`site_check`]),
+//! never across a redirect, scrubbed from whatever the server says, and let go with its
 //! profile or connection ([`crate::remote_mcp_oauth::sign_in_keys`]).
 //!
 //! The owner's setup commands for such a profile are answered here, never
@@ -21,7 +22,11 @@
 //! - `integration.profile_test`: the server called with it, `initialize`,
 //!   `tools/list` and the manifest's one read-only `test_mcp_tool`
 //!   ([`crate::remote_mcp_oauth::probe_session`]), since a server may list
-//!   its tools to anyone. A key the server refuses outright (`401`) is let
+//!   its tools to anyone; then its service's own check, where it has one
+//!   (RentCast's: no free tool of its server reads the key). Where nothing
+//!   read the key (`auth.remote_mcp_api_key.test_reaches_only`), the answer
+//!   says the server was reached, never that it took the key
+//!   ([`Tested::Reached`]). A key the server refuses outright (`401`) is let
 //!   go at once, if it is still the one kept, and the profile signed out
 //!   (the health check tells of it), so no thread is ever offered it. Any
 //!   other failure says nothing sure of the key, so it is kept and a thread
@@ -33,11 +38,12 @@
 use std::time::Duration;
 
 use pill_plugin::integration::{AuthFlow, RemoteMcpApiKey, RuntimeMode};
-use pill_proto::{Actor, CapabilityTier, IntegrationProfileRow, Output, Rejected};
+use pill_proto::integrations_exec::{http_probe_check, http_probe_said, HttpProbe, HTTP_PROBE_BODY_MOST};
+use pill_proto::{Actor, CapabilityTier, IntegrationProfileId, IntegrationProfileRow, Output, Rejected};
 use serde_json::{json, Value};
 
 use crate::integrations::{Entry, SECRET_CLEAR_COMMAND, SECRET_SET_COMMAND, TEST_COMMAND};
-use crate::remote_mcp::{canonical_resource, scrub_text, KeptGrant, McpAuth, PostFailure, RemoteMcpTokenStore, RemoteMcpTokens, ToolPolicy};
+use crate::remote_mcp::{canonical_resource, failure, scrub_text, shown, HttpRequest, KeptGrant, McpAuth, PostFailure, RemoteMcpTokenStore, RemoteMcpTokens, ToolPolicy, Transport};
 use crate::way_in::WayIn;
 
 /// The longest key kept, in bytes.
@@ -100,11 +106,30 @@ pub fn kept_key(key: &str, url: &str) -> Result<RemoteMcpTokens, String> {
     })
 }
 
+/// The owner's refusal of a step on a profile named by its id, as a thread's
+/// ask is pinned to it, that is there no more. "no profile" is what the app
+/// reads as nothing left to forget (`NOTHING_KEPT` in its integrations'
+/// `api.ts`, those already installed too): keep those words in it.
+pub(crate) const PROFILE_REMOVED: &str = "that profile was removed, so there is no profile to use: ask again";
+
+/// What an owner's setup step on a profile that is not there is told: `named`
+/// not found, or, for a thread (`by`), not seen by it either, told alike. Named
+/// by its id it was there once, so the owner is told it was removed: an id is
+/// never said to him, and without it the rest says there is none at all.
+pub(crate) fn no_profile(integration: &str, named: &str, by: Option<&pill_proto::ThreadId>) -> Rejected {
+    if by.is_none() && named.parse::<IntegrationProfileId>().is_ok() {
+        return Rejected::invalid(PROFILE_REMOVED);
+    }
+    Rejected::invalid(format!("{integration} has no profile {named:?}"))
+}
+
 /// The profile `args` names (`integration_id`, `profile_id`), where its
 /// integration is a hosted server and its way in an API key: `None` for any
 /// other, left to the machine that keeps it. Asked for a thread (`by`), a
 /// plugin still in test is told as one that is not there
-/// ([`crate::remote_mcp_oauth::known_to`]).
+/// ([`crate::remote_mcp_oauth::known_to`]), and so is a profile the thread
+/// does not see ([`crate::reads::thread_sees_integration_profile`]), looked
+/// at in the read that finds it, before anything of its way in is told.
 pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::ThreadId>) -> Result<Option<KeyTarget>, Rejected> {
     let Some(integration) = crate::integrations::opt_text(args, "integration_id")?.map(|id| id.to_lowercase()) else { return Ok(None) };
     let Some(entry) = crate::remote_mcp_oauth::known_to(way, by).get(&integration).cloned() else { return Ok(None) };
@@ -112,17 +137,22 @@ pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::Threa
         return Ok(None);
     }
     let Some(named) = crate::integrations::opt_text(args, "profile_id")? else { return Err(Rejected::invalid("name the `profile_id`")) };
-    let key = entry.id.clone();
+    let (key, thread) = (entry.id.clone(), by.cloned());
     let (row, at) = way
         .record
         .read(move |store| {
             let Some(row) = store.integration_profiles_of(&key)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named) else { return Ok(None) };
+            if let Some(thread) = &thread {
+                if !crate::reads::thread_sees_integration_profile(store, thread, &row)? {
+                    return Ok(None);
+                }
+            }
             let at = crate::integrations::health::checked_at(store, &row)?;
             Ok(Some((row, at)))
         })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })?
-        .ok_or_else(|| Rejected::invalid(format!("{} has no profile {:?}", entry.name(), crate::integrations::opt_text(args, "profile_id").ok().flatten().unwrap_or_default())))?;
+        .ok_or_else(|| no_profile(entry.name(), &crate::integrations::opt_text(args, "profile_id").ok().flatten().unwrap_or_default(), by))?;
     let way_in = entry.manifest.way(row.provider.as_deref()).map_err(Rejected::invalid)?;
     if way_in.flow != AuthFlow::ApiKeyGuided {
         return Ok(None);
@@ -142,11 +172,17 @@ fn sign_in_key(target: &KeyTarget) -> String {
 /// The owner's setup command `name` for a hosted server's API-key profile,
 /// answered at the hub; `None` for any other profile, left to its machine.
 /// The owner alone (checked by the caller).
-pub async fn setup(way: &WayIn, _actor: &Actor, name: &str, args: &Value) -> Result<Option<Output>, Rejected> {
+pub async fn setup(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<Option<Output>, Rejected> {
+    setup_by(way, actor, None, name, args).await
+}
+
+/// [`setup`] for a thread's step run for the owner (`by`), the profile looked
+/// up as the thread sees it ([`key_target`]), or his own screen's (none).
+pub async fn setup_by(way: &WayIn, _actor: &Actor, by: Option<&pill_proto::ThreadId>, name: &str, args: &Value) -> Result<Option<Output>, Rejected> {
     if ![SECRET_SET_COMMAND, SECRET_CLEAR_COMMAND, TEST_COMMAND].contains(&name) {
         return Ok(None);
     }
-    let Some(target) = key_target(way, args, None).await? else { return Ok(None) };
+    let Some(target) = key_target(way, args, by).await? else { return Ok(None) };
     let output = match name {
         SECRET_SET_COMMAND => {
             let Some(Value::Object(given)) = args.get("secrets") else { return Err(Rejected::invalid("`secrets` is an object of each secret's name to its value")) };
@@ -227,6 +263,9 @@ fn sessions_ended(way: &WayIn, key: &str) {
 pub enum Tested {
     /// The server took it and listed this many tools.
     Passed(usize),
+    /// The server answered and listed this many tools, and nothing read the
+    /// key: nothing is said of it.
+    Reached(usize),
     /// The server refused the key itself (`401`): it is not good, and is
     /// let go if what is kept is still `version`, the one tested.
     Refused { why: String, version: u64 },
@@ -238,6 +277,9 @@ pub enum Tested {
     /// in its own words (a JSON-RPC error, `isError`, no answer, its
     /// session gone). The key is kept; a passing failure, as an outage.
     Unproven(String),
+    /// The service's own check went through where only a refusal proves the
+    /// key ([`BILLED`]): nothing sure of the key, which is kept.
+    Billed(String),
     /// The server could not be reached or answered with an error of its own
     /// (an outage, a `5xx`, a timeout): nothing is said of the key.
     Unreachable(String),
@@ -259,7 +301,8 @@ fn forbidden(why: &str) -> bool {
 
 /// [`setup`]'s `integration.profile_test`: the profile's own server called
 /// with its kept key, and kept as the health check keeps a check
-/// ([`crate::integrations::health::Found`]). Passed: signed in. Refused: the
+/// ([`crate::integrations::health::Found`]). Passed, or reached with nothing
+/// that reads the key: signed in. Refused: the
 /// key let go if it is still the one tested, and the profile signed out
 /// with why, a sign-in that ended (not the member's own doing: the health
 /// check tells of it); a newer key kept meanwhile is left as it is, and so
@@ -273,7 +316,7 @@ async fn test(way: &WayIn, target: &KeyTarget) -> Output {
     // A newer key kept in the tested one's place while it was tested.
     let mut superseded = false;
     let found = match &result {
-        Tested::Passed(_) => Some(Found::Ok),
+        Tested::Passed(_) | Tested::Reached(_) => Some(Found::Ok),
         Tested::Refused { why, version } => match let_go_if(way, &sign_in_key(target), *version) {
             Ok(true) => Some(Found::Broken { state: ProfileAuthState::Expired, transient: false, reason: why.clone() }),
             // Not the one kept now: another key was kept in its place while
@@ -290,6 +333,7 @@ async fn test(way: &WayIn, target: &KeyTarget) -> Output {
             }
         },
         Tested::NotKept(why) => Some(Found::Broken { state: ProfileAuthState::Expired, transient: false, reason: why.clone() }),
+        Tested::Billed(_) => Some(billed_found(&target.entry, &target.row)),
         Tested::Unproven(why) | Tested::Unreachable(why) => Some(Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason: why.clone() }),
     };
     if let Some(checked) = found.as_ref().and_then(|found| found.command_at(&target.row.id, target.at.clone())) {
@@ -300,9 +344,16 @@ async fn test(way: &WayIn, target: &KeyTarget) -> Output {
     }
     match result {
         Tested::Passed(count) => Output::IntegrationTested { ok: true, summary: Some(format!("{} took the key and listed {count} tools", target.entry.name())), error: None },
+        Tested::Reached(count) => Output::IntegrationTested { ok: true, summary: Some(reached_words(target.entry.name(), count)), error: None },
         Tested::Refused { .. } if superseded => Output::IntegrationTested { ok: false, summary: None, error: Some(format!("{} refused the key tested, but a new one was kept meanwhile: it is kept. Test again.", target.entry.name())) },
-        Tested::Refused { why, .. } | Tested::NotKept(why) | Tested::Unproven(why) | Tested::Unreachable(why) => Output::IntegrationTested { ok: false, summary: None, error: Some(why) },
+        Tested::Refused { why, .. } | Tested::NotKept(why) | Tested::Billed(why) | Tested::Unproven(why) | Tested::Unreachable(why) => Output::IntegrationTested { ok: false, summary: None, error: Some(why) },
     }
+}
+
+/// What is said of a test that reached `name`'s server with nothing there
+/// to read the key ([`Tested::Reached`]).
+fn reached_words(name: &str, count: usize) -> String {
+    format!("{name} answered and listed {count} tools, but this test can't check the key: a wrong one fails when it is first used")
 }
 
 /// What the member is told of a key `name`'s server refused (`401`): the
@@ -318,6 +369,76 @@ pub fn not_kept_words(name: &str) -> String {
 
 /// What the member is told of a key kept for another server address.
 pub const KEPT_ELSEWHERE: &str = "The key was kept for another server address: paste it again.";
+
+/// A service's own check of its hosted server's key ([`site_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KeySite {
+    pub(crate) http: HttpProbe,
+    /// A 2xx is a billed call, never a pass ([`BILLED`]).
+    pub(crate) billed_2xx: bool,
+}
+
+/// What [`site_check`] says of a 2xx where one is billed ([`KeySite`]), and
+/// what [`billed_words`] hold: a profile whose last check met one is known
+/// by it, and is not checked in the background again ([`billed_last`]).
+pub(crate) const BILLED: &str = "its key check went through as a call that may be billed";
+
+/// What the member is told of a check of `name`'s key that met [`BILLED`].
+pub(crate) fn billed_words(name: &str) -> String {
+    format!("{name} could not check this API key: {BILLED}. The key is kept, and Pill stopped checking it in the background until a test passes.")
+}
+
+/// Whether the last check of `row` met [`BILLED`]: kept from the first one
+/// on, whatever it left the profile's state as, until a check passes.
+pub(crate) fn billed_last(row: &IntegrationProfileRow) -> bool {
+    row.last_health_error.as_deref().is_some_and(|why| why.contains(BILLED))
+}
+
+/// What a check that met [`BILLED`] finds of `row`. Confirmed at once where
+/// the profile reads as connected, since no second check follows to confirm
+/// it; else a passing failure, so one not checked yet, or signed out, never
+/// turns `unreachable`, which is usable.
+pub(crate) fn billed_found(entry: &Entry, row: &IntegrationProfileRow) -> crate::integrations::health::Found {
+    crate::integrations::health::Found::Broken { state: pill_proto::ProfileAuthState::Unreachable, transient: !row.auth_state.usable(), reason: billed_words(entry.name()) }
+}
+
+/// The service's own check of `key`, where the hub knows one
+/// ([`crate::integrations::site_probe`]): never of another secret than the
+/// one its server is sent.
+pub(crate) fn site_of(entry: &Entry, row: &IntegrationProfileRow, key: &RemoteMcpApiKey) -> Result<Option<KeySite>, String> {
+    let Some(http) = crate::integrations::site_probe(entry, Some(row))? else { return Ok(None) };
+    if http.password_env != key.env {
+        return Err(format!("{}'s own check reads another secret than its API key", entry.name()));
+    }
+    Ok(Some(KeySite { http, billed_2xx: crate::integrations::site_bills_2xx(entry, row) }))
+}
+
+/// A key checked at its service's own address, for a hosted server none of
+/// whose free tools reads it: one `GET`, the key in the check's header,
+/// over the hub's public HTTPS client, no redirect followed. Passed as
+/// [`http_probe_said`] reads it. A failure is in [`probe_session`]'s words,
+/// so [`judge`] and [`forbidden`] read it as they read the server's own: a
+/// `401` refused the key, a `403` says nothing sure of it. A 2xx where one
+/// is billed is [`BILLED`]. Never the key, whatever the client's own error
+/// holds, nor what the service said, nor its address's query.
+///
+/// [`probe_session`]: crate::remote_mcp_oauth::probe_session
+pub(crate) async fn site_check<T: Transport + Sync>(transport: &T, site: &KeySite, key: &str) -> Result<(), String> {
+    let KeySite { http: site, billed_2xx } = site;
+    http_probe_check(site)?;
+    let Some(header) = site.header.as_ref().filter(|_| site.method.is_get()) else { return Err("a hosted server's key is checked by a GET with the key in a header".into()) };
+    let value = if header.bearer { format!("Bearer {key}") } else { key.to_owned() };
+    let request = HttpRequest { method: site.method.as_str(), url: site.url.clone(), headers: vec![("accept".into(), "application/json".into()), (header.name.to_ascii_lowercase(), value)], body: Vec::new() };
+    let answer = transport.send(request).await.map_err(|why| scrub_text(&why, &[key.to_owned()]))?;
+    if *billed_2xx && (200..=299).contains(&answer.status) {
+        return Err(BILLED.into());
+    }
+    let body = String::from_utf8_lossy(&answer.body[..answer.body.len().min(HTTP_PROBE_BODY_MOST)]);
+    if http_probe_said(site, answer.status, &body).is_ok() {
+        return Ok(());
+    }
+    Err(if answer.status == 401 { "it refused the key".into() } else { failure::answered(&shown(&site.url), answer.status) })
+}
 
 /// The test's calls ([`Tested`]): never the key in what it says.
 async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
@@ -341,11 +462,24 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
     // (`runtime.tier_tools`).
     let policy = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, target.key.read_only_tools.as_deref()).with_tier_tools(None, target.entry.mcp_tier_tools(CapabilityTier::ReadOnly).1);
     let auth = McpAuth::api_key(target.key.header, &kept.access_token);
-    let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, Some(auth), &headers, target.key.test_tool.as_ref().map(|tool| (tool, &policy)));
+    let site = match site_of(&target.entry, &target.row, &target.key) {
+        Ok(site) => site,
+        Err(why) => return Tested::Unreachable(why),
+    };
+    let proves = site.is_some() || (target.key.test_tool.is_some() && !target.key.test_reaches_only);
+    let probe = async {
+        let tools = crate::remote_mcp_oauth::probe_session(&transport, &url, Some(auth), &headers, target.key.test_tool.as_ref().map(|tool| (tool, &policy))).await?;
+        if let Some(site) = &site {
+            site_check(&transport, site, &kept.access_token).await?;
+        }
+        Ok::<usize, String>(tools.len())
+    };
     let hidden = [kept.access_token.clone()];
     match tokio::time::timeout(TEST_WITHIN, probe).await {
-        Ok(Ok(tools)) => Tested::Passed(tools.len()),
+        Ok(Ok(count)) if proves => Tested::Passed(count),
+        Ok(Ok(count)) => Tested::Reached(count),
         Ok(Err(why)) if judge(&why) => Tested::Refused { why: refused_words(name), version },
+        Ok(Err(why)) if why == BILLED => Tested::Billed(billed_words(name)),
         // The server no longer lists its check tool for reading: the server
         // changed, not the key.
         Ok(Err(why)) if why.starts_with("its check tool") => Tested::Unreachable(format!("{name} no longer offers its check tool ({why}). The key is kept.")),
@@ -360,13 +494,19 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
 /// profile: `{ "keys": { <name>: <kept> } }`, never a value; `None` for any
 /// other.
 pub async fn secrets_status(way: &WayIn, args: &Value) -> Result<Option<Value>, String> {
-    let Some(target) = key_target(way, args, None).await.map_err(|why| why.to_string())? else { return Ok(None) };
+    secrets_status_by(way, None, args).await
+}
+
+/// [`secrets_status`] for a thread (`by`), the profile looked up as the
+/// thread sees it ([`key_target`]), or the owner's own screen's (none).
+pub async fn secrets_status_by(way: &WayIn, by: Option<&pill_proto::ThreadId>, args: &Value) -> Result<Option<Value>, String> {
+    let Some(target) = key_target(way, args, by).await.map_err(|why| why.to_string())? else { return Ok(None) };
     let held = store(way).holds(&sign_in_key(&target));
     Ok(Some(json!({ "keys": { target.key.secret.clone(): held } })))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -435,11 +575,151 @@ mod tests {
         let mut target = key_target(&hub.way, &named, None).await.unwrap().expect("a hosted server's key");
         // Its list alone: the check's one call is proved elsewhere.
         target.key.test_tool = None;
-        assert_eq!(tested(&hub.way, &target).await, Tested::Passed(2));
+        assert_eq!(tested(&hub.way, &target).await, Tested::Reached(2), "a list alone proves no key");
         assert!(tokens.seen().is_empty(), "{:?}", tokens.seen());
         assert!(probe.seen().iter().any(|what| what == "tools/list"), "{:?}", probe.seen());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hosted server that takes any key (its check tool reads none) and
+    /// its service's own address, which answers as scripted.
+    pub(crate) struct Service {
+        pub(crate) site: std::sync::Mutex<Result<(u16, &'static str), String>>,
+        pub(crate) asked: std::sync::Mutex<Vec<HttpRequest>>,
+    }
+
+    /// `entry`, Browser Use's, standing in for RentCast's: its id, and its
+    /// own address named in the manifest.
+    pub(crate) fn as_rentcast(entry: &mut Entry) {
+        entry.id = "rentcast".into();
+        entry.manifest.name = "RentCast".into();
+        entry.manifest.permissions.network.push("api.rentcast.io".into());
+    }
+
+    impl Transport for Service {
+        async fn send(&self, request: HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            use crate::remote_mcp::HttpResponse;
+            if !request.url.starts_with("https://api.browser-use.com/") {
+                self.asked.lock().unwrap().push(request);
+                return self.site.lock().unwrap().clone().map(|(status, body)| HttpResponse { status, headers: vec![], body: body.into() });
+            }
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let result = match message["method"].as_str() {
+                Some("initialize") => json!({ "protocolVersion": "2025-06-18", "capabilities": {} }),
+                Some("tools/list") => json!({ "tools": [{ "name": "list_browser_profiles" }, { "name": "run_session" }] }),
+                Some("tools/call") => json!({ "content": [] }),
+                _ => return Ok(HttpResponse { status: 202, ..HttpResponse::default() }),
+            };
+            let body = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string().into_bytes();
+            Ok(HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body })
+        }
+    }
+
+    /// RentCast's key is proved by RentCast itself, since no free tool of
+    /// its server reads it: each answer as its live API gave it. Only a
+    /// `401` lets the key go. A server with no such check, whose check tool
+    /// is said to read no key, is never said to have taken it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_no_free_tool_reads_is_proved_by_its_service_or_never_said_taken() {
+        const KEY: &str = "rc_0123456789abcdef";
+        let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub("mcp-key-site", None).await;
+        let service = std::sync::Arc::new(Service { site: std::sync::Mutex::new(Ok((200, ""))), asked: Default::default() });
+        hub.way.remote_mcp_oauth.set_transport(service.clone());
+        let send = |name: &'static str, args: Value| hub.way.send(owner.clone(), None, name, args, vec![]);
+        send("integration.connect", json!({ "integration_id": "browser-use-cloud" })).await.expect("connected");
+        send("integration.profile_add", json!({ "integration_id": "browser-use-cloud", "name": "Work", "slug": "work", "capability_tier": "read_only" })).await.expect("added");
+        let plain = key_target(&hub.way, &json!({ "integration_id": "browser-use-cloud", "profile_id": "work" }), None).await.unwrap().expect("a hosted server's key");
+        let url = plain.entry.remote_mcp_url(None, &Default::default()).unwrap();
+        let keep = |target: &KeyTarget| store(&hub.way).save(&sign_in_key(target), &kept_key(KEY, &url).unwrap(), 1).unwrap();
+        let said = |output: Output| match output {
+            Output::IntegrationTested { ok, summary, error } => (ok, summary.or(error).unwrap_or_default()),
+            other => panic!("{other:?}"),
+        };
+
+        // Browser Use's server, standing in for RentCast's.
+        let mut rentcast = key_target(&hub.way, &json!({ "integration_id": "browser-use-cloud", "profile_id": "work" }), None).await.unwrap().unwrap();
+        as_rentcast(&mut rentcast.entry);
+        rentcast.key.header = "x-api-key";
+        for (site, ok, words, kept) in [
+            (Ok((400, r#"{"status":400,"error":"resource/bad-request","message":"The required query parameters 'address' or 'latitude'/'longitude' were not provided"}"#)), true, "RentCast took the key and listed 2 tools", true),
+            (Ok((403, r#"{"status":403,"error":"auth/api-key-access-denied"}"#)), true, "RentCast took the key and listed 2 tools", true),
+            (Ok((403, r#"{"status":403,"error":"billing/subscription-inactive"}"#)), false, "the account's plan or its billing", true),
+            (Ok((400, r#"{"error":"something else"}"#)), false, "could not be reached to check the key", true),
+            (Ok((200, r#"{"price":221000}"#)), false, BILLED, true),
+            (Ok((302, "")), false, "could not be reached to check the key", true),
+            (Ok((503, "")), false, "could not be reached to check the key", true),
+            (Err(format!("could not send {KEY}")), false, "could not be reached to check the key", true),
+            (Ok((401, r#"{"status":401,"error":"auth/api-key-invalid"}"#)), false, "RentCast refused this API key", false),
+        ] {
+            keep(&rentcast);
+            *service.site.lock().unwrap() = site.clone();
+            let (passed, told) = said(test(&hub.way, &rentcast).await);
+            assert!(passed == ok && told.contains(words), "{site:?}: {told}");
+            assert!(!told.contains(KEY), "{site:?}: {told}");
+            assert_eq!(store(&hub.way).holds(&sign_in_key(&rentcast)), kept, "{site:?}");
+        }
+        for asked in service.asked.lock().unwrap().drain(..) {
+            assert_eq!((asked.method, asked.url.as_str(), asked.header("x-api-key"), asked.header("authorization")), ("GET", "https://api.rentcast.io/v1/avm/value", Some(KEY), None));
+        }
+
+        // A plugin of the owner's own by that id, or one run from a folder:
+        // its key is its server's alone, whatever the table says of the id.
+        for (built_in, folder) in [(false, None), (true, Some("/home/me/rentcast".to_owned())), (false, Some("/home/me/rentcast".to_owned()))] {
+            let mut own = key_target(&hub.way, &json!({ "integration_id": "browser-use-cloud", "profile_id": "work" }), None).await.unwrap().unwrap();
+            as_rentcast(&mut own.entry);
+            (own.entry.manifest.built_in, own.entry.package_dir) = (built_in, folder);
+            keep(&own);
+            assert_eq!(site_of(&own.entry, &own.row, &own.key), Ok(None));
+            assert_eq!(said(test(&hub.way, &own).await), (true, "RentCast took the key and listed 2 tools".into()));
+            assert!(service.asked.lock().unwrap().is_empty(), "built in: {built_in}: its key went to RentCast");
+        }
+        // A built-in that does not name the host: refused, and nothing sent.
+        rentcast.entry.manifest.permissions.network.retain(|host| host != "api.rentcast.io");
+        keep(&rentcast);
+        let (passed, told) = said(test(&hub.way, &rentcast).await);
+        assert!(!passed && told.contains("does not name in permissions.network"), "{told}");
+        assert!(service.asked.lock().unwrap().is_empty() && store(&hub.way).holds(&sign_in_key(&rentcast)));
+
+        // No check of its service's: taken only where its tool reads the key.
+        let mut unread = plain;
+        keep(&unread);
+        assert_eq!(said(test(&hub.way, &unread).await), (true, "Browser Use Cloud took the key and listed 2 tools".into()));
+        unread.key.test_reaches_only = true;
+        let (passed, told) = said(test(&hub.way, &unread).await);
+        assert!(passed && told.contains("answered and listed 2 tools") && told.contains("can't check the key") && !told.contains("took the key"), "{told}");
+        assert!(service.asked.lock().unwrap().is_empty(), "its key goes to its own server alone");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the check itself says of a failure, whoever asked: never the
+    /// key, though the client's error holds it, nor its address's query.
+    #[tokio::test]
+    async fn a_services_check_never_says_the_key_or_its_addresss_query() {
+        use pill_proto::integrations_exec::HttpProbeHeader;
+        const KEY: &str = "rc_0123456789abcdef";
+        let http = HttpProbe { url: "https://api.example.com/v1/value?account=7#top".into(), password_env: "EXAMPLE_API_KEY".into(), header: Some(HttpProbeHeader { name: "Authorization".into(), bearer: true }), ..HttpProbe::default() };
+        let mut site = KeySite { http, billed_2xx: false };
+        let service = Service { site: std::sync::Mutex::new(Err(format!("could not send Bearer {KEY}"))), asked: Default::default() };
+        assert_eq!(site_check(&service, &site, KEY).await, Err("could not send Bearer [redacted]".into()));
+        for (status, judged, forbade) in [(503, false, false), (403, false, true)] {
+            *service.site.lock().unwrap() = Ok((status, ""));
+            let why = site_check(&service, &site, KEY).await.unwrap_err();
+            assert_eq!(why, format!("https://api.example.com/v1/value answered {status}"));
+            assert_eq!((judge(&why), forbidden(&why)), (judged, forbade), "{why}");
+        }
+        assert!(service.asked.lock().unwrap().iter().all(|asked| asked.url == site.http.url), "asked whole");
+        // A 2xx passes, but where one is billed: then it says nothing of the key.
+        for status in [200, 204, 299] {
+            *service.site.lock().unwrap() = Ok((status, ""));
+            site.billed_2xx = false;
+            assert_eq!(site_check(&service, &site, KEY).await, Ok(()), "{status}");
+            site.billed_2xx = true;
+            let why = site_check(&service, &site, KEY).await.unwrap_err();
+            assert_eq!(why, BILLED, "{status}");
+            assert!(!judge(&why) && !forbidden(&why));
+        }
     }
 
     /// A hosted server's API key is cleared past another integration's profile

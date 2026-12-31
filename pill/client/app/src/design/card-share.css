@@ -26,23 +26,60 @@
   overflow-wrap: anywhere;
   text-wrap: pretty;
 }
+/* The terms, and under them unseen what they would be with a password typed or without: room for the longer is kept below
+   them, never in a row, so the field and the answers stay where they are as one takes the other's place. */
+.cs-terms {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+.cs-terms > .cs-kv {
+  grid-area: 1 / 1;
+}
+.cs-terms > .cs-kv[aria-hidden] {
+  visibility: hidden;
+}
 .cs > .vf-t > span {
   min-width: 0;
   text-wrap: pretty;
 }
-/* What is wrong, with the password or with an answer, has its line kept under the field: it comes as an answer is pressed,
-   or is about to be pressed again, and an answer that moved then would miss the press. */
+/* What is wrong, with the password or with an answer, has its line kept between the field and the answers: it comes as an
+   answer is pressed, or is about to be pressed again, and an answer that moved then would miss the press. Scrolled past, it
+   stays at the top of the view, over the answers: a column, as a grid would hold it to its own row. */
 .cs-form {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
-/* Nearer the field it is about than the answer under it. */
-.cs-pw > .vpf-why {
+/* Nearer the field it is about than the answer under it. Its ground is the card's, 8 over and under its words, and takes
+   no room: the field is drawn over it. */
+.cs-form > .vpf-why {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  align-items: start;
   min-height: 16px;
-  margin-top: -4px;
+  margin-block: -12px -8px;
+  padding-block: 8px;
+  background: var(--u-panel);
 }
-.cs-pw > .vpf-why[hidden] {
+.cs-form > .vpf-why[hidden] {
   display: flex;
   visibility: hidden;
+}
+.cs-form > .vpf-why > .u-ic {
+  margin-top: 1px;
+}
+.cs-form > .vpf-why > span {
+  text-wrap: balance;
+}
+/* The page's own padding is no part of its view. */
+.vf-page.phn .cs-form > .vpf-why {
+  top: -16px;
+}
+.cs-pw {
+  position: relative;
+  z-index: 2;
 }
 /* The password's own line: its name, and at its end that it may be left. */
 .cs-pw > .cs-opt {
@@ -67,6 +104,10 @@
 }
 .cs .cs-acts > .u-btn.wide {
   height: 44px;
+}
+/* The keyboard on an answer brings it clear of the line kept over them: the line's height, and the answers' gap. */
+.cs-acts > .u-btn {
+  scroll-margin-top: 40px;
 }
 .cs .cs-acts > .u-btn.cs-act {
   justify-content: space-between;
@@ -112,5 +153,20 @@
     margin-inline-end: 0;
     padding: 4px;
     background-clip: content-box;
+  }
+}
+/* Under 360 wide a line of what is wrong takes two, and an answer's name and what it does do not fit beside each other. */
+@media (max-width: 359px) {
+  .cs-form > .vpf-why {
+    min-height: 32px;
+  }
+  .cs-acts > .u-btn {
+    scroll-margin-top: 56px;
+  }
+  .vf-page.phn .cs .cs-acts > .cs-act {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 0;
   }
 }

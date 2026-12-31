@@ -401,6 +401,9 @@ pub(crate) const WEIGHED: &[&str] = &[
 /// removed. (A thread's own call of one it may ask for is the typed command,
 /// asked of the owner: `pill_proto::INTEGRATION_SETUP_ASKED`.)
 ///
+/// The desktop app updated or restarted into its update, which stops this hub
+/// and every turn on its machine, or held back from it.
+///
 /// And the Vault's, which the hub answers before the record is asked
 /// (`WayIn::vault`): what changes a secret or who may use it, the Vault
 /// password and what it unlocks (a no to an unlock too), a password
@@ -412,6 +415,9 @@ pub(crate) const HELD_BY_NAME: &[&str] = &[
     pill_proto::integrations_exec::PR_ACTION_COMMAND,
     pill_proto::SESSION_TAKEOVER_COMMAND,
     pill_proto::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND,
+    crate::desktop_control::RESTART_COMMAND,
+    crate::desktop_control::UPDATE_COMMAND,
+    crate::desktop_control::CANCEL_COMMAND,
     pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND,
     crate::integrations::PLUGIN_APPROVE_COMMAND,
     crate::integrations::PLUGIN_UPDATE_COMMAND,
@@ -1428,7 +1434,7 @@ impl Socket {
 
     /// A row as a reader is to see it.
     fn current(&self, row: AnyRow) -> AnyRow {
-        match self.way.lines.current(self.transcripts.current(row)) {
+        match crate::desktop_control::laid_over(&self.way.places, self.way.lines.current(self.transcripts.current(row))) {
             AnyRow::Workspace(mut workspace) if !workspace.vault_policies.is_empty() => {
                 self.names_told().hold_policies(&mut workspace);
                 AnyRow::Workspace(workspace)
@@ -1553,8 +1559,9 @@ impl Socket {
             Command::HubAskSpendStatus(said) => {
                 let id = said.ask.clone();
                 let ask = self.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.ok().flatten();
+                // Their no in words too, as the hub takes it: any answer of theirs but a yes.
                 let denied = ask.as_ref().filter(|ask| ask.provider_spend()).is_some_and(|ask| {
-                    ask.parts.iter().filter(|part| matches!(part.spec, pill_proto::PartSpec::Spend { .. })).all(|part| part.answer.as_ref().is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::No) && given.by.is_some()))
+                    ask.parts.iter().filter(|part| matches!(part.spec, pill_proto::PartSpec::Spend { .. })).all(|part| part.answer.as_ref().is_some_and(|given| given.value != pill_proto::AnswerValue::Yes && given.through != pill_proto::SPEND_PROVIDER_THROUGH && given.by.is_some()))
                 });
                 if !denied || pill_proto::spend_settles(&said.approval_status) == Some(true) {
                     return Err(Rejected::not_allowed("the hub's seat says only what became of a payment the member said no to, never that it was approved"));

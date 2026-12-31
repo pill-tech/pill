@@ -36,6 +36,35 @@ test("the desktop app still freezes the prototype", () => {
   assert.equal(conf.app.security.freezePrototype, true);
 });
 
+// On Windows a script meant for the page runs in every frame inside it too, so the shell freezes the page itself
+// (pill/desktop/src/script.rs, `freeze_main_frame`) and Tauri's own freeze is off.
+const DESKTOP = resolve(APP, "../../desktop");
+const FREEZE_MAIN_FRAME = readFileSync(resolve(DESKTOP, "src/script.rs"), "utf8").match(/const FREEZE_MAIN_FRAME: &str = r#"([\s\S]*?)"#;/)?.[1];
+
+/** A realm whose `window.top` is what `top` (an expression) gives, after `script` ran in it: is its prototype frozen, and
+ *  what does a class that assigns its own `toString`, as Closure's `SafeUrl` in Google Docs does, say as a string? */
+function realm(top, script) {
+  const context = vm.createContext({});
+  vm.runInContext(`globalThis.window = globalThis; Object.defineProperty(window, "top", { get() { return ${top}; } });`, context);
+  vm.runInContext(script, context);
+  return JSON.parse(vm.runInContext(`function SafeUrl(v) { this.v = v; }
+SafeUrl.prototype.toString = function () { return this.v; };
+JSON.stringify({ frozen: Object.isFrozen(Object.prototype), url: String(new SafeUrl("https://example.com/a")) });`, context));
+}
+
+test("on Windows the shell freezes the page, and leaves every frame inside it as it was", () => {
+  const conf = JSON.parse(readFileSync(resolve(DESKTOP, "tauri.windows.conf.json"), "utf8"));
+  assert.equal(conf.app.security.freezePrototype, false);
+  assert.ok(FREEZE_MAIN_FRAME, "the shell's script");
+  const broken = { frozen: true, url: "[object Object]" };
+  const whole = { frozen: false, url: "https://example.com/a" };
+  assert.deepEqual(realm("window", FREEZE_MAIN_FRAME), broken, "the page");
+  assert.deepEqual(realm("({})", FREEZE_MAIN_FRAME), whole, "a frame");
+  assert.deepEqual(realm('(() => { throw new Error("SecurityError"); })()', FREEZE_MAIN_FRAME), whole, "a frame that may not read `top`");
+  // Tauri's own, which does not look: what a framed site was given.
+  assert.deepEqual(realm("({})", "Object.freeze(Object.prototype)"), broken);
+});
+
 test("the freeze is the one that breaks a plain assignment", () => {
   assert.equal(run(`let said = null; try { const o = {}; o["constructor"] = 1; } catch (e) { said = e.name; } say(said);`), "TypeError");
 });

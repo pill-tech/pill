@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { LIVE } from "./pillpal.mjs";
 import { MEASURE, SHEET, VIEWS, layoutFaults } from "./new-project-layout.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const args = process.argv.slice(2);
 const di = args.indexOf("--dist");
@@ -63,7 +64,7 @@ for (const v of VIEWS) {
         check(`${name}: the workspace's model set`, set?.ok === true, set);
         notes.push(`${name}: default model set: ${J(set)}`);
         await app.run(`location.hash = '#/settings/projects/add', true`);
-        await app.until(`${SHEET}?.querySelectorAll('.np-role .nst').length === 2`, 20_000);
+        await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role .nst').length === 2`, 20_000);
         const live = await app.until(IDLE, 60_000).then(() => true, () => false);
         check(`${name}: both pals drawn live and at rest`, live, await app.run(`${PALS}.length`));
         if (filled) {

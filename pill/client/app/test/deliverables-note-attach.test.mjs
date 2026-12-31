@@ -54,6 +54,11 @@ test("references: each once, at most NOTE_REFS_MOST, the file's own thread refus
   assert.deepEqual(S.attachedNow(slot), { files: [], refs: [] });
 });
 
+test("a file shows itself as its preview only when it is a raster picture: never an SVG, nor a CAD drawing typed as a picture", () => {
+  assert.deepEqual([S.previewsItself("image/png", 10), S.previewsItself("image/jpeg", S.THUMB_MOST), S.previewsItself("image/png", S.THUMB_MOST + 1)], [true, true, false]);
+  for (const mime of ["image/svg+xml", "image/svg+xml; charset=utf-8", "image/vnd.dxf", "Image/X-DWG", "image/dwg", "application/pdf", ""]) assert.equal(S.previewsItself(mime, 10), false, mime);
+});
+
 test("files: going with progress, landed as a chip; failed with why, tried again; stopped; the limit said, never cut silently", async () => {
   const u = fakeUploads();
   S.setNoteUploader(u.up);

@@ -18,7 +18,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::SqliteStore;
+use pill_record::{ReadGate, SqliteStore, BESIDE_LINE};
 use serde_json::{json, Value};
 
 const TITLE: &str = "The caterer's quote";
@@ -300,6 +300,71 @@ fn a_wake_set_on_an_open_outside_item_wakes_hive_at_its_time() {
     wakes_hive(&w, &ticked, &item, "an open item");
 }
 
+/// The hidden worker a wake opened for its item is no work the project's
+/// schedule goes by, told, waiting for room or at work: a quiet project
+/// whose beat is long due opens no check-in beside it, nor says one would
+/// open. What that worker starts, or files for an agent, is: then one opens.
+#[test]
+fn an_outside_items_worker_never_wakes_the_projects_check_in_but_what_it_leaves_does() {
+    for leaves in ["a worker at work", "an item for an agent"] {
+        let mut w = World::new();
+        let project = w.project("Spring launch");
+        w.hive(&project);
+        // Open, it would have a Horizon check said due a day on, were a
+        // check-in to open then.
+        w.outcome(&project, "Someday");
+        let row = w.store.find::<Project>(project.as_str()).unwrap().unwrap();
+        assert!(row.settings.hive_check_in_skip_when_inactive && row.settings.hive_heartbeat_mins.is_none(), "the premise: as every project starts");
+        assert_eq!((row.hive_beat_at, row.last_check_in_at), (Some(START), None), "the premise");
+        let horizon = |w: &World| w.store.check_in_digest(&project, w.now, None, Some(&ReadGate::open())).unwrap().0.horizon_check;
+        let beats = |events: &[Event]| -> Vec<Value> { events_of(events, EventKind::ProjectHiveCheckedIn).into_iter().map(|e| e.detail.clone()).collect() };
+
+        let items = [held(&mut w, Some(&project), caterer()), held(&mut w, Some(&project), caterer())];
+        for item in &items {
+            w.ok(w.member(), park(item, Some(START + DAY - HOUR), None));
+        }
+        w.now = START + DAY - HOUR;
+        let ticked = w.tick();
+        let [first, second] = items.each_ref().map(|item| wakes_hive(&w, &ticked, item, leaves));
+        assert_ne!(first, second, "{leaves}: the premise: a worker each");
+        assert_eq!(beats(&ticked), Vec::<Value>::new(), "{leaves}: only told");
+
+        // One at work, one waiting for room.
+        let role = w.project_role(&project, ProjectRole::Hive);
+        w.ok(w.member(), command("role.update", json!({ "role": role, "at_once": 1 })));
+        begin(&mut w, &first);
+        let waits = w.hub(Command::HubTurnWanted(TurnWanted { thread: second.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        assert!(matches!(waits.output, Output::Queued { .. }), "{leaves}: the premise: {:?}", waits.output);
+        let threads = w.store.all::<Thread>().unwrap().len();
+        for _ in 0..3 {
+            w.pass(10 * MINUTE);
+            let ticked = w.tick();
+            assert_eq!(beats(&ticked), Vec::<Value>::new(), "{leaves}: at work and waiting");
+        }
+        assert_eq!(w.store.all::<Thread>().unwrap().len(), threads, "{leaves}: nothing opened");
+        assert_eq!((thread_row(&w, &first).state, thread_row(&w, &second).state), (ThreadState::Running, ThreadState::Queued), "{leaves}: the premise");
+        w.now = START + DAY;
+        assert_eq!(horizon(&w), None, "{leaves}: no check-in would open");
+
+        let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+        if leaves == "a worker at work" {
+            let mut create = new_thread(Some(&project), "Chase the caterer");
+            create.role = Some(workhorse);
+            let started: ThreadId = made(&w.ok(World::agent(&first), Command::ThreadCreate(create)));
+            assert!(!thread_row(&w, &started).origin.is_hidden_hub(), "the premise");
+            begin(&mut w, &started);
+        } else {
+            let file = json!({ "project": project, "title": "Chase the caterer", "holder": { "kind": "agent", "role": workhorse }, "auto_dispatch": false });
+            w.ok(World::agent(&first), command("item.file", file));
+        }
+        assert_eq!(horizon(&w), Some(DAY), "{leaves}: one would open now");
+        let ticked = w.tick();
+        let beat = beats(&ticked);
+        assert_eq!(beat.len(), 1, "{leaves}: {ticked:?}");
+        assert_eq!(beat[0]["opened"], true, "{leaves}: {beat:?}");
+    }
+}
+
 // ------------------------------------------------------------ an event
 
 /// An event arrived, whether the item was parked on it, had a wake set on
@@ -518,10 +583,11 @@ fn an_outside_item_its_own_worker_wakes_goes_to_a_fresh_worker() {
 }
 
 /// With no room for a worker of the item's own, its news goes to the
-/// project's check-in: woken by that check-in's own act, it goes to a fresh
-/// one, never told to nobody.
+/// project's check-in: woken by that check-in's own act, it goes to a side
+/// worker told to act on that alone, never told to nobody. The check-in
+/// under way stays the project's (#27655).
 #[test]
-fn an_outside_item_the_projects_check_in_wakes_goes_to_a_fresh_check_in() {
+fn an_outside_item_the_projects_check_in_wakes_goes_to_a_side_worker() {
     let mut w = World::new();
     let (project, _) = quiet(&mut w);
     let role = w.project_role(&project, ProjectRole::Hive);
@@ -564,9 +630,11 @@ fn an_outside_item_the_projects_check_in_wakes_goes_to_a_fresh_check_in() {
     assert_ne!(fresh, acting);
     assert_eq!(
         check_in(&w).as_ref(),
-        Some(&fresh),
-        "the project's check-in now"
+        Some(&acting),
+        "still the project's check-in"
     );
+    let said = &thread_row(&w, &fresh).queued;
+    assert!(said.iter().any(|m| m.text.contains(BESIDE_LINE)), "that alone: {said:?}");
 
     let mut after = end(&mut w, &acting);
     begin(&mut w, &fresh);
@@ -574,6 +642,48 @@ fn an_outside_item_the_projects_check_in_wakes_goes_to_a_fresh_check_in() {
     after.extend(w.tick());
     assert!(told_of(&after, &item).is_empty(), "{after:?}");
     assert_eq!(w.item(&item).placing, None);
+}
+
+/// The side worker told of it fails its turn before it took the word (a
+/// provider's limit): the word goes on with the project's next check-in, at
+/// once, not when the failed one is swept away hours later.
+#[test]
+fn what_a_failed_side_worker_was_told_goes_on_with_the_next_check_in() {
+    let mut w = World::new();
+    let (project, _) = quiet(&mut w);
+    let role = w.project_role(&project, ProjectRole::Hive);
+    w.ok(w.member(), command("role.update", json!({ "role": role, "at_once": 1 })));
+    let item = held(&mut w, Some(&project), caterer());
+    let other = menus(&mut w, &project);
+    w.ok(w.member(), park(&item, None, Some(&closed(&other))));
+    let another = |w: &mut World, title: &str| {
+        let file = json!({ "project": project, "title": title, "holder": caterer() });
+        let Output::Filed { item: more, .. } = w.ok(w.member(), command("item.file", file)).output else { panic!("nothing filed") };
+        w.ok(w.member(), park(&more, Some(w.now + DAY), None));
+        w.ok(w.member(), resume(&more));
+    };
+    another(&mut w, "The caterer's van");
+    another(&mut w, "The caterer's staff");
+    let check_in = |w: &World| w.store.find::<Project>(project.as_str()).unwrap().unwrap().check_in;
+    let acting = check_in(&w).expect("the premise: a check-in of the project's");
+    begin(&mut w, &acting);
+    let acted = w.ok(World::agent(&acting), close(&other));
+    let side = wakes_hive(&w, &acted.events, &item, "no room");
+    assert_ne!(side, acting);
+    end(&mut w, &acting);
+
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: side.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "the premise");
+    let turn = thread_row(&w, &side).turn;
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: side.clone(), turn, how: HowEnded::Failed, reason: Some("usage limit reached".into()) })).unwrap();
+    let holds = |w: &World, thread: &ThreadId| thread_row(w, thread).queued.iter().filter(|m| m.text.contains(WOKEN)).count();
+    assert_eq!(holds(&w, &side), 1, "the premise: it waits there still");
+
+    another(&mut w, "The caterer's cake");
+    let next = check_in(&w).unwrap();
+    assert!(next != acting && next != side, "the premise: a fresh check-in");
+    assert_eq!(holds(&w, &next), 1, "told on to it, once: {:?}", thread_row(&w, &next).queued);
+    assert_eq!(thread_row(&w, &side).state, ThreadState::Archived, "the failed one is retired");
 }
 
 /// The Hive thread that owns the item hears that it woke, but not of its own

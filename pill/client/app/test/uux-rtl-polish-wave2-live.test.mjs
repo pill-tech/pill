@@ -19,6 +19,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { cmd, rows, seedDeliverables } from "./deliverables-seed.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const J = JSON.stringify;
 const SHOTS = process.env.RTL_WAVE2_SHOTS ? resolve(process.env.RTL_WAVE2_SHOTS) : null;
@@ -345,7 +346,7 @@ for (const v of VIEWS) test(`right to left and left to right, every surface of t
         await both("new-project-sheet", async () => {
           await go({ project: null, screen: { kind: "overview" } });
           await app.run(`(document.querySelector('.rail button.npr') ? document.querySelector('.rail button.npr').click() : window.__pillNewProject?.open(), true)`);
-          await app.until(`!!document.querySelector('.u-sheet.np-sh .u-sheet-x')`, 15_000);
+          await app.until(`${TEAM} && document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2`, 15_000);
         }, async (tag) => {
           const head = await app.run(HEAD(".u-sheet.np-sh"));
           need(J(head.room) === J(phone ? [16, 4] : [20, 12]), `${tag}: the head's room`, head);

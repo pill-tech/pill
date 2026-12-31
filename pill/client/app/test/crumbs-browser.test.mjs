@@ -269,6 +269,30 @@ test("inline: one row with the title, which keeps half of it; long names are cut
   await t.close();
 });
 
+test("inline, the title is the trail's size, told by its weight and tone; over it, with no trail, and in a page a trail stands over, its own", async () => {
+  const type = (page, sel) => page.$eval(sel, (e) => { const s = getComputedStyle(e); return [s.fontSize, s.lineHeight, s.fontWeight, s.color]; });
+  for (const at of [{}, { width: 834, height: 1194, hasTouch: true }, { width: 390, height: 844, ...FINGER }]) {
+    const t = await open("#/p/prj_x/t/b", { query: { shape: "inline" }, ...at });
+    const [crumb, title] = [await type(t.page, "nav.u-cr"), await type(t.page, "#lab-t")];
+    assert.deepEqual([crumb.slice(0, 3), title.slice(0, 3)], [["13px", "20px", "500"], ["13px", "20px", "600"]], `${at.width ?? 1440} wide`);
+    assert.notEqual(crumb[3], title[3], "the name in the first tone, the trail in the second");
+    // Settings hosted in a tab: the trail's mark is on what holds the page, whose own bar has none.
+    const hosted = await t.page.evaluate(() => {
+      const e = document.createElement("div");
+      e.innerHTML = `<div class="uap-host" data-trail="inline"><header class="u-bar"><div class="u-bar-who"><h1 class="u-bar-t">Skills</h1></div></header></div>`;
+      document.querySelector(".pd").append(e);
+      const size = getComputedStyle(e.querySelector("h1")).fontSize;
+      e.remove();
+      return size;
+    });
+    assert.equal(hosted, "18px", "a hosted page's name");
+    await t.close();
+  }
+  const over = await open("#/p/prj_x/t/b");
+  assert.equal((await type(over.page, "#lab-t"))[0], "18px", "under its trail");
+  await over.close();
+});
+
 test("stacked: long names never cut the root's: it is whole to 160px, those between give way first, then the parent", async () => {
   const long = (id) => `The title of thread ${id}, long enough to run past any header it is ever drawn in, whatever the width of it`;
   const rows = { ...CHAIN, "project prj_x": { ...CHAIN["project prj_x"], name: "Cobalt" }, ...Object.fromEntries(["a", "b", "c", "d"].map((id) => [`thread ${id}`, { ...CHAIN[`thread ${id}`], title: long(id) }])) };

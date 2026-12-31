@@ -682,6 +682,25 @@ test("a check's Last error drops a conditional lead-in to a docs link, never kee
   assert.equal(checkFailureWords("Iffy token, see https://docs.x.com/a", fallback), "Iffy token");
 });
 
+/**
+ * What `words` reads `raw` as, its quickest read under 100 ms: read again until one is, or until two seconds have gone
+ * in reading. A busy machine holds up a few reads, however many land in one stall; a slow (quadratic) one is slow every time.
+ */
+function readFast(words, raw, fallback) {
+  let said;
+  let quickest = Infinity;
+  let spent = 0;
+  while (quickest >= 100 && spent < 2_000) {
+    const started = performance.now();
+    said = words(raw, fallback);
+    const took = performance.now() - started;
+    quickest = Math.min(quickest, took);
+    spent += took;
+  }
+  assert.ok(quickest < 100, `${raw.length} characters read in ${quickest}ms at best`);
+  return said;
+}
+
 test("a check's Last error reads a huge failure as fast as any (itm_01MAF0X14E9XQ02CP05X66W03K R2)", async () => {
   const { checkFailureWords } = await load("shell/refusals");
   const fallback = "Check did not pass";
@@ -692,9 +711,7 @@ test("a check's Last error reads a huge failure as fast as any (itm_01MAF0X14E9X
     `${"if x, ".repeat(20_000)}please see https://docs.x.com/a`,
     "x {".repeat(40_000),
   ]) {
-    const started = performance.now();
-    const said = checkFailureWords(raw, fallback);
-    assert.ok(performance.now() - started < 100, `${raw.length} characters read in ${performance.now() - started}ms`);
+    const said = readFast(checkFailureWords, raw, fallback);
     assert.ok(said.length <= 220, said);
     assert.doesNotMatch(said, /https?:|docs\.|[{}]/, said);
   }
@@ -734,9 +751,7 @@ test("a check's Last error: a JSON body past the read cap still goes, its senten
   assert.equal(checkFailureWords(`its test failed:${big}`, fallback), fallback);
   // Read once however long: never slower on `{` after `{`, with or without the `}` it would end on.
   for (const raw of ["x {".repeat(40_000), `${"x {".repeat(40_000)}}`, `${" ".repeat(100_000)}{}`, `a${" {".repeat(40_000)} }`]) {
-    const started = performance.now();
-    const said = checkFailureWords(raw, fallback);
-    assert.ok(performance.now() - started < 100, `${raw.length} characters read in ${performance.now() - started}ms`);
+    const said = readFast(checkFailureWords, raw, fallback);
     assert.doesNotMatch(said, /[{}]/, said);
   }
   // M1: an HTTP header's name is the reason's own, never an `If` lead-in.

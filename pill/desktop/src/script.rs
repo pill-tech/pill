@@ -19,6 +19,7 @@
 
 use crate::i18n::{DesktopLocale, T};
 use crate::workspace::{Mode, Page};
+use tauri::{Manager, Runtime, WebviewWindowBuilder};
 
 /// The hub's origin as the page sees it.
 pub fn origin(port: u16) -> String {
@@ -34,6 +35,29 @@ pub fn hub_entry(port: u16) -> String {
 /// (`main.rs`, `put_back`): it reads its token from there, and writes it
 /// there only when nothing is.
 pub const FORGET_HUB: &str = r#"try { window.localStorage.removeItem("pill.hub"); } catch (e) {}"#;
+
+/// Freezes `Object.prototype` in a window's own page, and in no frame inside it. A `top` that cannot be read freezes
+/// nothing.
+const FREEZE_MAIN_FRAME: &str = r#"(function () {
+  try { if (window.top !== window) return; Object.freeze(Object.prototype); } catch (e) {}
+})();
+"#;
+
+/// Has a new window's page run with `Object.prototype` frozen, on Windows. Put on every window as it is made, before
+/// any other script of ours.
+///
+/// Elsewhere Tauri does it (`freezePrototype`, tauri.conf.json), with a script for the main frame only. WebView2 knows
+/// no such script: wry adds each with `AddScriptToExecuteOnDocumentCreated`, which runs it in every frame, whatever was
+/// asked. Tauri's own does not look where it runs, so it froze the sites framed in the page too, and a site that
+/// assigns `toString` on a prototype of its own, as Google Docs does, came out blank. So tauri.windows.conf.json turns
+/// Tauri's off, and this one looks first.
+pub fn freeze_main_frame<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
+    if cfg!(windows) {
+        builder.initialization_script(FREEZE_MAIN_FRAME)
+    } else {
+        builder
+    }
+}
 
 /// `page`: where it is, its device token (None while it has none, and the
 /// app opens at its sign-in page) and the mode it is in. `here_machine`: the
@@ -386,9 +410,10 @@ const BRIDGE: &str = r##"  var tauri = function () {
     version: 1,
     getState: function () { return call("pill_updater_get_state"); },
     checkNow: function (req) { return call("pill_updater_check", { channel: channelOf(req && req.channel) }); },
-    download: function () { return call("pill_updater_download"); },
+    download: function (req) { return call("pill_updater_download", { autoRestart: !!req && req.autoRestart === true }); },
     cancel: function () { return call("pill_updater_cancel"); },
     restartToUpdate: function () { return call("pill_updater_restart"); },
+    cancelRestart: function () { return call("pill_updater_cancel_restart"); },
     setChannel: function (channel) { return call("pill_updater_set_channel", { channel: String(channel).slice(0, 32) }); },
     onState: function (cb) { return listen("pill://updater-state", cb); }
   });
@@ -591,6 +616,26 @@ mod tests {
     }
 
     #[test]
+    fn every_window_freezes_its_main_frame() {
+        let count = |src: &str, what: &str| src.matches(what).count();
+        for (name, src, windows) in [("main.rs", include_str!("main.rs"), 2), ("windows.rs", include_str!("windows.rs"), 1), ("tray.rs", include_str!("tray.rs"), 1)] {
+            assert_eq!(count(src, "WebviewWindowBuilder::new("), windows, "{name}");
+            // Around the new window itself: no script of ours can come before it.
+            assert_eq!(count(src, "script::freeze_main_frame(WebviewWindowBuilder::new("), windows, "{name}: a window that is not frozen");
+        }
+    }
+
+    /// What it does in a page and in a frame: client/app/test/freeze-prototype.test.mjs.
+    #[test]
+    fn the_freeze_looks_which_frame_it_is_in_first() {
+        let at = |what: &str| FREEZE_MAIN_FRAME.find(what).unwrap_or_else(|| panic!("no {what}"));
+        assert!(at("try {") < at("if (window.top !== window) return;"));
+        assert!(at("if (window.top !== window) return;") < at("Object.freeze(Object.prototype);"));
+        assert!(at("Object.freeze(Object.prototype);") < at("} catch (e) {}"));
+        assert_eq!(FREEZE_MAIN_FRAME.matches("Object.freeze").count(), 1);
+    }
+
+    #[test]
     fn a_page_with_no_hub_here_is_told_its_mode_and_never_that_it_is_the_hubs() {
         let s = super::init_script(&page(7640, Some("abc123"), connected()), Some(ID));
         assert!(!s.contains("__pillHere") && !s.contains("host_proof"), "this machine is not the hub's");
@@ -759,7 +804,7 @@ mod tests {
         let end = BRIDGE[start..].find("\n  });\n").unwrap() + start;
         let updater = &BRIDGE[start..end];
         assert!(updater.contains("    version: 1,"));
-        let methods = ["getState", "checkNow", "download", "cancel", "restartToUpdate", "setChannel", "onState"];
+        let methods = ["getState", "checkNow", "download", "cancel", "restartToUpdate", "cancelRestart", "setChannel", "onState"];
         for m in methods {
             assert_eq!(updater.matches(&format!("    {m}: function (")).count(), 1, "{m}");
         }
@@ -1284,12 +1329,16 @@ const resolvesTo = async (w, want, what) => {
   await up.checkNow({ channel: "redpill", url: "https://evil.example/" });
   await up.checkNow();
   await up.download();
+  await up.download({ autoRestart: true, url: "https://evil.example/" });
+  await up.download({ autoRestart: "yes" });
   await up.cancel();
   await up.restartToUpdate();
+  await up.cancelRestart();
   await up.setChannel("stable");
   check(JSON.stringify(w.calls.map((c) => [c.cmd, c.args])) === JSON.stringify([
-    ["pill_updater_get_state", {}], ["pill_updater_check", { channel: "redpill" }], ["pill_updater_check", { channel: null }], ["pill_updater_download", {}],
-    ["pill_updater_cancel", {}], ["pill_updater_restart", {}], ["pill_updater_set_channel", { channel: "stable" }],
+    ["pill_updater_get_state", {}], ["pill_updater_check", { channel: "redpill" }], ["pill_updater_check", { channel: null }], ["pill_updater_download", { autoRestart: false }],
+    ["pill_updater_download", { autoRestart: true }], ["pill_updater_download", { autoRestart: false }], ["pill_updater_cancel", {}], ["pill_updater_restart", {}],
+    ["pill_updater_cancel_restart", {}], ["pill_updater_set_channel", { channel: "stable" }],
   ]), "the updater's commands: " + JSON.stringify(w.calls));
   // The applications menu: there in the AppImage's main window alone, each its own command, no path given.
   for (const other of [s.some, s.none, s.popover, s.connected]) check(!("appimage" in run(other, page()).__PILL_DESKTOP__), "no applications menu elsewhere");

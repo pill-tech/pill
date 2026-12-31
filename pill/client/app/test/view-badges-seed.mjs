@@ -1,7 +1,7 @@
 // Views with badges and icons of their own in the demo hub, for the browser test and the pictures of them
 // (`view-badges-browser.test.mjs`, `view-badges-shots.mjs`): each kind of badge and each kind of icon, on one project's
-// sidebar in an order that puts a phone's three and a desktop's five to use. The first says it has one fewer to decide
-// each time it is opened, through `pill.badge` as a View does.
+// sidebar, first there in this order, and one hidden View. The first says it has one fewer to decide each time it is
+// opened, through `pill.badge` as a View does.
 
 import { cmd, rows } from "./deliverables-seed.mjs";
 
@@ -53,5 +53,10 @@ export function seedBadges(hub, { project: name = "Cobalt" } = {}) {
     const mine = row(v.slug);
     if (first && mine && first.id !== mine.id) step(`order ${v.slug}`, () => cmd(hub, "sidebar_page.update_meta", { page: mine.id, before: first.id }));
   }
+  // One hidden: with it `All views (N)` is drawn, after every pinned row.
+  step("hide old-reports", () => {
+    cmd(hub, "sidebar_page.upsert", { project, slug: "old-reports", title: "Old reports", icon: "file-text", html: page([["Q1", "Sent"]]) });
+    cmd(hub, "sidebar_page.archive", { page: row("old-reports").id });
+  });
   return { project, said, at, id: (slug) => row(slug)?.id ?? null, row };
 }

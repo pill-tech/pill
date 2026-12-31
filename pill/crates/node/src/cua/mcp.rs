@@ -56,7 +56,13 @@ struct Lines<R> {
 
 impl<R: AsyncRead + Unpin> Lines<R> {
     fn new(read: R) -> Self {
-        Self { read, chunk: Zeroizing::new(vec![0; 16 * 1024]), at: 0, end: 0, line: Zeroizing::default() }
+        Self {
+            read,
+            chunk: Zeroizing::new(vec![0; 16 * 1024]),
+            at: 0,
+            end: 0,
+            line: Zeroizing::default(),
+        }
     }
 
     /// The next one, without its newline; none once the server's side ended.
@@ -75,7 +81,9 @@ impl<R: AsyncRead + Unpin> Lines<R> {
             let more = &unread[..ends.unwrap_or(unread.len())];
             if self.line.capacity() - self.line.len() < more.len() {
                 // Into a wider one, for what a buffer grows out of is not wiped.
-                let mut wider = Zeroizing::new(Vec::with_capacity((self.line.len() + more.len()).max(self.line.capacity() * 2)));
+                let mut wider = Zeroizing::new(Vec::with_capacity(
+                    (self.line.len() + more.len()).max(self.line.capacity() * 2),
+                ));
                 wider.extend_from_slice(&self.line);
                 self.line = wider;
             }
@@ -93,7 +101,10 @@ impl<R: AsyncRead + Unpin> Lines<R> {
 pub enum McpError {
     /// The server answered with an error. Its words may repeat what it was
     /// given ([`McpClient::request_secret`]): wiped when dropped.
-    Server { code: i64, message: Zeroizing<String> },
+    Server {
+        code: i64,
+        message: Zeroizing<String>,
+    },
     /// No answer: the server went away, or the wait was cancelled.
     Transport(String),
     /// No answer to `method` within `wait`: the server may still be at it.
@@ -107,8 +118,15 @@ impl std::fmt::Display for McpError {
         match self {
             McpError::Server { message, .. } => f.write_str(message),
             McpError::Transport(why) => f.write_str(why),
-            McpError::Timeout { method, wait } => write!(f, "the computer-use driver did not answer {method} within {} seconds", wait.as_secs().max(1)),
-            McpError::TooLong { bytes, most } => write!(f, "the call is {bytes} bytes, and one call may be {most} at most"),
+            McpError::Timeout { method, wait } => write!(
+                f,
+                "the computer-use driver did not answer {method} within {} seconds",
+                wait.as_secs().max(1)
+            ),
+            McpError::TooLong { bytes, most } => write!(
+                f,
+                "the call is {bytes} bytes, and one call may be {most} at most"
+            ),
         }
     }
 }
@@ -144,7 +162,10 @@ impl Drop for Forget<'_> {
             return;
         }
         if locked(&self.client.pending).remove(&self.id).is_some() || self.reason != "cancelled" {
-            self.client.notify("notifications/cancelled", json!({ "requestId": self.id, "reason": self.reason }));
+            self.client.notify(
+                "notifications/cancelled",
+                json!({ "requestId": self.id, "reason": self.reason }),
+            );
         }
     }
 }
@@ -172,7 +193,13 @@ impl McpClient {
         let (out, mut outgoing) = mpsc::unbounded_channel::<Zeroizing<String>>();
         let pending: Arc<Mutex<HashMap<u64, Reply>>> = Arc::default();
         let closed = Arc::new(AtomicBool::new(false));
-        let client = Arc::new(Self { out, pending: pending.clone(), next: AtomicU64::new(1), closed: closed.clone(), line_most });
+        let client = Arc::new(Self {
+            out,
+            pending: pending.clone(),
+            next: AtomicU64::new(1),
+            closed: closed.clone(),
+            line_most,
+        });
 
         let close = {
             let (pending, closed) = (pending.clone(), closed.clone());
@@ -187,7 +214,10 @@ impl McpClient {
         let mut write = write;
         tokio::spawn(async move {
             while let Some(line) = outgoing.recv().await {
-                if write.write_all(line.as_bytes()).await.is_err() || write.write_all(b"\n").await.is_err() || write.flush().await.is_err() {
+                if write.write_all(line.as_bytes()).await.is_err()
+                    || write.write_all(b"\n").await.is_err()
+                    || write.flush().await.is_err()
+                {
                     break;
                 }
             }
@@ -213,17 +243,28 @@ impl McpClient {
                     if message.get("method").is_some() {
                         continue;
                     }
-                    let Some(id) = message.get("id").and_then(Value::as_u64) else { continue };
-                    let Some(reply) = locked(&pending).remove(&id) else { continue };
+                    let Some(id) = message.get("id").and_then(Value::as_u64) else {
+                        continue;
+                    };
+                    let Some(reply) = locked(&pending).remove(&id) else {
+                        continue;
+                    };
                     let answer = match message.get_mut("error") {
                         Some(error) => Err(McpError::Server {
                             code: error.get("code").and_then(Value::as_i64).unwrap_or(-32000),
-                            message: Zeroizing::new(match error.get_mut("message").map(Value::take) {
-                                Some(Value::String(said)) => said,
-                                _ => "the driver refused the call".to_owned(),
-                            }),
+                            message: Zeroizing::new(
+                                match error.get_mut("message").map(Value::take) {
+                                    Some(Value::String(said)) => said,
+                                    _ => "the driver refused the call".to_owned(),
+                                },
+                            ),
                         }),
-                        None => Ok(Said(message.get_mut("result").map(Value::take).unwrap_or(Value::Null))),
+                        None => Ok(Said(
+                            message
+                                .get_mut("result")
+                                .map(Value::take)
+                                .unwrap_or(Value::Null),
+                        )),
                     };
                     let _ = reply.send(answer);
                 }
@@ -240,19 +281,38 @@ impl McpClient {
 
     /// A notice to the server: no answer.
     pub fn notify(&self, method: &str, params: Value) {
-        let _ = self.out.send(Zeroizing::new(json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string()));
+        let _ = self.out.send(Zeroizing::new(
+            json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string(),
+        ));
     }
 
     /// One request, answered within `wait`.
-    pub async fn request(&self, method: &str, params: Value, wait: Duration) -> Result<Value, McpError> {
-        self.request_until(method, params, wait, std::future::pending::<()>()).await
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        wait: Duration,
+    ) -> Result<Value, McpError> {
+        self.request_until(method, params, wait, std::future::pending::<()>())
+            .await
     }
 
     /// One request, answered within `wait` unless `cancel` ends first: then
     /// the server is told the request is cancelled and the caller reads
     /// that it was.
-    pub async fn request_until(&self, method: &str, params: Value, wait: Duration, cancel: impl Future<Output = ()>) -> Result<Value, McpError> {
-        let line = |id: u64| Zeroizing::new(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string());
+    pub async fn request_until(
+        &self,
+        method: &str,
+        params: Value,
+        wait: Duration,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<Value, McpError> {
+        let line = |id: u64| {
+            Zeroizing::new(
+                json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+                    .to_string(),
+            )
+        };
         self.request_line(method, line, wait, cancel).await
     }
 
@@ -261,7 +321,13 @@ impl McpClient {
     /// never into a [`Value`], a log or an error of this client's. What the
     /// server says back is its own and may repeat it: an answer is its
     /// caller's to wipe.
-    pub async fn request_secret(&self, method: &str, params: &str, wait: Duration, cancel: impl Future<Output = ()>) -> Result<Value, McpError> {
+    pub async fn request_secret(
+        &self,
+        method: &str,
+        params: &str,
+        wait: Duration,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<Value, McpError> {
         let line = |id: u64| {
             let method = Value::from(method).to_string();
             // Room for all of it, so it is never copied out of a smaller one.
@@ -278,8 +344,28 @@ impl McpClient {
         self.request_line(method, line, wait, cancel).await
     }
 
-    /// One request, written as `line` has it under the id it is given.
-    async fn request_line(&self, method: &str, line: impl FnOnce(u64) -> Zeroizing<String>, wait: Duration, cancel: impl Future<Output = ()>) -> Result<Value, McpError> {
+    /// One request let run until it is answered, or the server goes away: the
+    /// server is never told it is cancelled, not even once nobody waits for
+    /// it any more.
+    pub async fn request_to_end(&self, method: &str, params: Value) -> Result<Value, McpError> {
+        let (_, answered) = self.send(|id| {
+            Zeroizing::new(
+                json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+                    .to_string(),
+            )
+        })?;
+        answered
+            .await
+            .unwrap_or_else(|_| Err(McpError::Transport(GONE.into())))
+            .map(Said::taken)
+    }
+
+    /// Sends one request, written as `line` has it under the id it is given:
+    /// that id, and where its answer comes.
+    fn send(
+        &self,
+        line: impl FnOnce(u64) -> Zeroizing<String>,
+    ) -> Result<(u64, oneshot::Receiver<Result<Said, McpError>>), McpError> {
         if self.closed() {
             return Err(McpError::Transport(GONE.into()));
         }
@@ -288,7 +374,10 @@ impl McpClient {
         // As the writer sends it: these bytes, then one for the newline.
         let bytes = line.len() + 1;
         if bytes > self.line_most {
-            return Err(McpError::TooLong { bytes, most: self.line_most });
+            return Err(McpError::TooLong {
+                bytes,
+                most: self.line_most,
+            });
         }
         let (reply, answered) = oneshot::channel();
         locked(&self.pending).insert(id, reply);
@@ -300,10 +389,26 @@ impl McpClient {
         if self.closed() && locked(&self.pending).remove(&id).is_some() {
             return Err(McpError::Transport(GONE.into()));
         }
+        Ok((id, answered))
+    }
+
+    /// One request, written as `line` has it under the id it is given.
+    async fn request_line(
+        &self,
+        method: &str,
+        line: impl FnOnce(u64) -> Zeroizing<String>,
+        wait: Duration,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<Value, McpError> {
+        let (id, answered) = self.send(line)?;
         // However the wait ends without an answer (its time up, stopped, or
         // the caller gone: the harness cancelled the call), the request is
         // forgotten and the driver told, so it does not go on acting.
-        let mut forget = Forget { client: self, id, reason: "cancelled" };
+        let mut forget = Forget {
+            client: self,
+            id,
+            reason: "cancelled",
+        };
         let result = tokio::select! {
             answer = answered => {
                 forget.reason = "";
@@ -343,7 +448,9 @@ pub(crate) mod tests {
 
     /// A server over a duplex pipe that answers with `answer(method,
     /// params)`; `None` leaves the request unanswered.
-    pub(crate) fn fake_server(answer: impl Fn(&str, &Value) -> Option<Result<Value, (i64, String)>> + Send + 'static) -> Arc<McpClient> {
+    pub(crate) fn fake_server(
+        answer: impl Fn(&str, &Value) -> Option<Result<Value, (i64, String)>> + Send + 'static,
+    ) -> Arc<McpClient> {
         let (client_side, server_side) = tokio::io::duplex(1 << 20);
         let (client_read, client_write) = tokio::io::split(client_side);
         let (server_read, mut server_write) = tokio::io::split(server_side);
@@ -351,13 +458,24 @@ pub(crate) mod tests {
             let mut lines = BufReader::new(server_read).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let message: Value = serde_json::from_str(&line).unwrap();
-                let (Some(id), Some(method)) = (message.get("id").cloned(), message.get("method").and_then(Value::as_str)) else { continue };
+                let (Some(id), Some(method)) = (
+                    message.get("id").cloned(),
+                    message.get("method").and_then(Value::as_str),
+                ) else {
+                    continue;
+                };
                 let reply = match answer(method, &message["params"]) {
                     Some(Ok(result)) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    Some(Err((code, text))) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": text } }),
+                    Some(Err((code, text))) => {
+                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": text } })
+                    }
                     None => continue,
                 };
-                if server_write.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                if server_write
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -370,27 +488,57 @@ pub(crate) mod tests {
         let client = fake_server(|method, params| match method {
             "initialize" => Some(Ok(json!({ "serverInfo": { "name": "cua-driver" } }))),
             "tools/call" if params["name"] == "boom" => Some(Err((-32602, "bad arguments".into()))),
-            "tools/call" => Some(Ok(json!({ "content": [{ "type": "text", "text": params["name"] }] }))),
+            "tools/call" => Some(Ok(
+                json!({ "content": [{ "type": "text", "text": params["name"] }] }),
+            )),
             _ => None,
         });
-        assert_eq!(client.initialize(Duration::from_secs(5)).await.unwrap()["serverInfo"]["name"], "cua-driver");
+        assert_eq!(
+            client.initialize(Duration::from_secs(5)).await.unwrap()["serverInfo"]["name"],
+            "cua-driver"
+        );
         let (a, b) = tokio::join!(
             client.request("tools/call", json!({ "name": "a" }), Duration::from_secs(5)),
             client.request("tools/call", json!({ "name": "b" }), Duration::from_secs(5)),
         );
         assert_eq!(a.unwrap()["content"][0]["text"], "a");
         assert_eq!(b.unwrap()["content"][0]["text"], "b");
-        assert_eq!(client.request("tools/call", json!({ "name": "boom" }), Duration::from_secs(5)).await, Err(McpError::Server { code: -32602, message: Zeroizing::new("bad arguments".into()) }));
+        assert_eq!(
+            client
+                .request(
+                    "tools/call",
+                    json!({ "name": "boom" }),
+                    Duration::from_secs(5)
+                )
+                .await,
+            Err(McpError::Server {
+                code: -32602,
+                message: Zeroizing::new("bad arguments".into())
+            })
+        );
     }
 
     #[tokio::test]
     async fn a_request_times_out_or_is_cancelled() {
         let client = fake_server(|_, _| None);
-        let late = client.request("tools/call", json!({}), Duration::from_millis(50)).await;
+        let late = client
+            .request("tools/call", json!({}), Duration::from_millis(50))
+            .await;
         let late = late.unwrap_err();
-        assert_eq!(late, McpError::Timeout { method: "tools/call".into(), wait: Duration::from_millis(50) });
-        assert_eq!(late.to_string(), "the computer-use driver did not answer tools/call within 1 seconds");
-        let cancelled = client.request_until("tools/call", json!({}), Duration::from_secs(5), async {}).await;
+        assert_eq!(
+            late,
+            McpError::Timeout {
+                method: "tools/call".into(),
+                wait: Duration::from_millis(50)
+            }
+        );
+        assert_eq!(
+            late.to_string(),
+            "the computer-use driver did not answer tools/call within 1 seconds"
+        );
+        let cancelled = client
+            .request_until("tools/call", json!({}), Duration::from_secs(5), async {})
+            .await;
         assert_eq!(cancelled, Err(McpError::Transport("cancelled".into())));
     }
 
@@ -406,12 +554,29 @@ pub(crate) mod tests {
         let (server_read, mut server_write) = tokio::io::split(server_side);
         let mut server = BufReader::new(server_read);
         // What the line holds beside its text, under an id of one digit.
-        let bare = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "text": "" } }).to_string().len() + 1;
-        for (text, sent) in [("a".repeat(MOST - bare), true), ("a".repeat(MOST - bare + 1), false), ("é".repeat((MOST - bare) / 2 + 1), false), ("\n".repeat((MOST - bare) / 2 + 1), false), ("short".to_owned(), true)] {
-            let asked = client.request("tools/call", json!({ "text": text }), Duration::from_secs(5));
+        let bare =
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "text": "" } })
+                .to_string()
+                .len()
+                + 1;
+        for (text, sent) in [
+            ("a".repeat(MOST - bare), true),
+            ("a".repeat(MOST - bare + 1), false),
+            ("é".repeat((MOST - bare) / 2 + 1), false),
+            ("\n".repeat((MOST - bare) / 2 + 1), false),
+            ("short".to_owned(), true),
+        ] {
+            let asked = client.request(
+                "tools/call",
+                json!({ "text": text }),
+                Duration::from_secs(5),
+            );
             if !sent {
                 let refused = asked.await.unwrap_err();
-                assert!(matches!(refused, McpError::TooLong { bytes, most: MOST } if bytes > MOST && bytes <= MOST + 2), "{refused:?}");
+                assert!(
+                    matches!(refused, McpError::TooLong { bytes, most: MOST } if bytes > MOST && bytes <= MOST + 2),
+                    "{refused:?}"
+                );
                 assert!(locked(&client.pending).is_empty(), "nothing is waited for");
                 continue;
             }
@@ -419,8 +584,21 @@ pub(crate) mod tests {
                 let mut line = Vec::new();
                 server.read_until(b'\n', &mut line).await.unwrap();
                 let got: Value = serde_json::from_slice(&line).unwrap();
-                assert_eq!(got["params"]["text"], json!(text), "whole, and with nothing refused before it");
-                server_write.write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": got["id"], "result": line.len() })).as_bytes()).await.unwrap();
+                assert_eq!(
+                    got["params"]["text"],
+                    json!(text),
+                    "whole, and with nothing refused before it"
+                );
+                server_write
+                    .write_all(
+                        format!(
+                            "{}\n",
+                            json!({ "jsonrpc": "2.0", "id": got["id"], "result": line.len() })
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
             };
             let (answered, ()) = tokio::join!(asked, answer);
             let bytes = answered.unwrap();
@@ -433,14 +611,43 @@ pub(crate) mod tests {
     /// none of it is in what this client says when it goes unanswered.
     #[tokio::test]
     async fn a_secrets_request_is_written_as_it_is_and_never_said_back() {
-        let client = fake_server(|method, params| (params["name"] != "slow").then(|| Ok(json!({ "method": method, "params": params }))));
+        let client = fake_server(|method, params| {
+            (params["name"] != "slow").then(|| Ok(json!({ "method": method, "params": params })))
+        });
         let text = "a \"quoted\" \\ secret\n\u{1f511}";
         let params = json!({ "name": "type_text", "arguments": { "text": text, "literal": true } });
-        let answer = client.request_secret("tools/call", &params.to_string(), Duration::from_secs(5), std::future::pending()).await.unwrap();
+        let answer = client
+            .request_secret(
+                "tools/call",
+                &params.to_string(),
+                Duration::from_secs(5),
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
         assert_eq!(answer, json!({ "method": "tools/call", "params": params }));
-        let late = client.request_secret("tools/call", r#"{"name":"slow","text":"hunter2"}"#, Duration::from_millis(50), std::future::pending()).await.unwrap_err();
-        assert!(matches!(late, McpError::Timeout { .. }) && !format!("{late:?} {late}").contains("hunter2"), "{late}");
-        let stopped = client.request_secret("tools/call", r#"{"name":"slow","text":"hunter2"}"#, Duration::from_secs(5), async {}).await;
+        let late = client
+            .request_secret(
+                "tools/call",
+                r#"{"name":"slow","text":"hunter2"}"#,
+                Duration::from_millis(50),
+                std::future::pending(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(late, McpError::Timeout { .. })
+                && !format!("{late:?} {late}").contains("hunter2"),
+            "{late}"
+        );
+        let stopped = client
+            .request_secret(
+                "tools/call",
+                r#"{"name":"slow","text":"hunter2"}"#,
+                Duration::from_secs(5),
+                async {},
+            )
+            .await;
         assert_eq!(stopped, Err(McpError::Transport("cancelled".into())));
         assert!(locked(&client.pending).is_empty(), "nothing left waiting");
     }
@@ -458,7 +665,10 @@ pub(crate) mod tests {
         });
         let mut lines = Lines::new(client);
         for want in ["one", "", "two", long.as_str(), "last"] {
-            assert_eq!(lines.next().await.map(<[u8]>::to_vec), Some(want.as_bytes().to_vec()));
+            assert_eq!(
+                lines.next().await.map(<[u8]>::to_vec),
+                Some(want.as_bytes().to_vec())
+            );
         }
         assert!(lines.next().await.is_none() && lines.line.is_empty());
         let mut whole = Lines::new(&b"a\nb\n"[..]);
@@ -476,9 +686,18 @@ pub(crate) mod tests {
         let mut lines = BufReader::new(server_read).lines();
         let waiting = {
             let client = client.clone();
-            tokio::spawn(async move { client.request("tools/call", json!({ "name": "slow" }), Duration::from_secs(30)).await })
+            tokio::spawn(async move {
+                client
+                    .request(
+                        "tools/call",
+                        json!({ "name": "slow" }),
+                        Duration::from_secs(30),
+                    )
+                    .await
+            })
         };
-        let asked: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let asked: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         waiting.abort();
         let _ = waiting.await;
         let told: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
@@ -494,12 +713,24 @@ pub(crate) mod tests {
         let client = McpClient::over(read, write);
         let waiting = {
             let client = client.clone();
-            tokio::spawn(async move { client.request("tools/list", json!({}), Duration::from_secs(5)).await })
+            tokio::spawn(async move {
+                client
+                    .request("tools/list", json!({}), Duration::from_secs(5))
+                    .await
+            })
         };
         tokio::task::yield_now().await;
         drop(server_side);
-        assert_eq!(waiting.await.unwrap(), Err(McpError::Transport(GONE.into())));
+        assert_eq!(
+            waiting.await.unwrap(),
+            Err(McpError::Transport(GONE.into()))
+        );
         assert!(client.closed());
-        assert_eq!(client.request("tools/list", json!({}), Duration::from_secs(5)).await, Err(McpError::Transport(GONE.into())));
+        assert_eq!(
+            client
+                .request("tools/list", json!({}), Duration::from_secs(5))
+                .await,
+            Err(McpError::Transport(GONE.into()))
+        );
     }
 }

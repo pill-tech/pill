@@ -4,7 +4,7 @@
 // ask keeps (the press guard, an update not yet looked at, a secret, a pinned file's Compare) holds as it does by hand.
 //
 // What lives here: the session (where it started, what was answered, snoozed or dismissed in it, and whether it is
-// cleared), the queue's ids and count for the Inbox and for the command bar (`startReviewQueue` from any screen), the
+// cleared), the queue's ids for the Inbox and for the command bar (`startReviewQueue` from any screen), the
 // counter's arithmetic, the next ask after one leaves, and the pure reading of a key (`classifyReviewQueueKey`).
 
 import { createSignal } from "solid-js";
@@ -72,8 +72,8 @@ export function registerReviewQueueSource(fn: (project?: string | null) => strin
 
 /**
  * Starts a session over `ids` (else the registered source's asks for `project`) and opens the first, as one opened from
- * the list. False, and nothing started, when no ask waits. From the command bar on any screen, pass the ids
- * (`waitingQueueIds` over the model) and the project: the ask opens in that place's Inbox.
+ * the list. False, and nothing started, when no ask waits. From the command bar on any screen, pass the project and its
+ * ids less those just acted on (`quickReviewTarget`): the ask opens in that place's Inbox.
  */
 export function startReviewQueue(project?: string | null, ids?: readonly string[]): boolean {
   // The Inbox it runs over, decided once: the one named, else the place shown now. Its source, its session and the
@@ -370,7 +370,7 @@ export function rqMatters(m: Pick<MutationRecord, "target">, root?: Node | null)
  * The ask's filled answer, the one Enter (and A) presses: never What changes?'s send while it is open (`.is-req`,
  * bugs/triage #41004), wherever it is drawn: the foot a pinned file's answers stand in (`.akb-slot`) says nothing of what is
  * open in it, so the answers in it say it themselves. The view's keys (`AskView.tsx`) and the queue's Enter hint (`ReviewQueueKeys`) read this one, so
- * the hint says what Enter does.
+ * the hint names the button Enter would press.
  */
 export const RQ_PRIMARY = ":is(.akb:not(.is-req, .akb-slot), .akp-answers:not(.is-req)) .btn.pri";
 
@@ -385,10 +385,11 @@ export function openRequestField(root: ParentNode | null | undefined): HTMLTextA
 }
 
 /**
- * What the queue's Enter hint says on `root` (the ask as drawn), as the view's Enter decides it: nothing while What
- * changes? is open (Enter puts the caret there) or with no filled button Enter can press now (a held one, a file still
- * going up), Compare while a pinned file has changed, a bundle's own words while it approves every change ("Approve all
- * 14"), else Answer.
+ * What the queue's Enter hint says on `root`, read from the ask as drawn: nothing while What changes? is open (Enter
+ * puts the caret there) or with no filled button Enter can press now (a held one, a file still going up), Compare while
+ * a pinned file has changed, a bundle's own words while it approves every change ("Approve all 14"), else Answer. Not
+ * every branch of the view's Enter (`pressPrimary`, `AskView.tsx`) is here: while its asker's update waits to be looked
+ * at, the hint still names the filled button, though Enter then shows the changes and sends nothing.
  */
 export function rqEnterHint(root: ParentNode): string | null {
   if (openRequestField(root)) return null;

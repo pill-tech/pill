@@ -50,14 +50,14 @@
   "binary_name": "remindctl",
   "install": {
     "strategy": "github_release",
-    "version": "v0.4.0",
+    "version": "v0.4.2",
     "download_urls": {
-      "darwin_arm64": "https://github.com/openclaw/remindctl/releases/download/v0.4.0/remindctl-macos.zip",
-      "darwin_x86_64": "https://github.com/openclaw/remindctl/releases/download/v0.4.0/remindctl-macos.zip"
+      "darwin_arm64": "https://github.com/openclaw/remindctl/releases/download/v0.4.2/remindctl-macos.zip",
+      "darwin_x86_64": "https://github.com/openclaw/remindctl/releases/download/v0.4.2/remindctl-macos.zip"
     },
     "sha256": {
-      "darwin_arm64": "d6c9119ac002e65acc24446f17e3ab125357ec8c5c44a5f0c23a3208608396e4",
-      "darwin_x86_64": "d6c9119ac002e65acc24446f17e3ab125357ec8c5c44a5f0c23a3208608396e4"
+      "darwin_arm64": "e8cd200f00670b01aaa72ae63018a4c7bffdd27eb884ee50e418bd3b128b331e",
+      "darwin_x86_64": "e8cd200f00670b01aaa72ae63018a4c7bffdd27eb884ee50e418bd3b128b331e"
     },
     "asset_pattern": "remindctl",
     "no_auto_update": true
@@ -432,6 +432,7 @@
     "safety_notes": [
       "Standard adds, edits, completes and deletes the member's real reminders, synced to every device. Show what changes first.",
       "delete and list --delete ask for confirmation, which an agent can't give: they need --force, so confirm with the member before passing it.",
+      "Leave out --list and --list-id for every list: remindctl refuses an empty one, and an empty title.",
       "Numbers like 1 come from the last default listing and can move; prefer the ID prefix that --json shows.",
       "Blocked: authorize (macOS asks itself on first use), open (opens Reminders.app) and completion. To see open reminders, run show open."
     ]

@@ -442,6 +442,43 @@ async fn a_kept_inline_patch_that_does_not_read_is_said_short_and_plain() {
     w.hub.stop().await;
 }
 
+/// A kept inline patch that reads but does not apply says why in one short
+/// line, however long the words it expected (a patch may hold up to 256 KiB
+/// of them), whatever they hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kept_inline_patch_that_no_longer_applies_is_said_short_and_plain() {
+    let mut w = world("inline-patch-unapplied").await;
+    let (writer, member) = (w.writer.clone(), w.member.clone());
+    let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    let paragraph = |text: &str| {
+        let patches = serde_json::from_value::<Vec<pill_office::OfficePatch>>(json!([{ "op": "docx_insert_paragraph_after", "text": text }])).unwrap();
+        pill_office::apply_patches(&pill_office::blank_docx(), &patches).unwrap().bytes
+    };
+    let long = "y".repeat(100_000);
+    for (at, (holds, expects)) in [("Pay within 30 days.", "x".repeat(100_000)), ("Pay within 30 days.", "`\n\u{1b}\u{2028}".repeat(1_000)), (long.as_str(), "Pay".to_owned())].into_iter().enumerate() {
+        let (deal, r1) = w.register(&format!("Deal {at}.docx"), docx, &format!("/work/deal-{at}.docx"), Some(&writer), paragraph(holds)).await;
+        let patches = json!([{ "op": "docx_replace_paragraph", "block_index": 0, "expect_text": expects, "new_text": "Pay now." }]);
+        let patch_json = json!({ "format": "pill-office-patch/1", "base_revision": r1, "patches": patches }).to_string();
+        let args = json!({
+            "deliverable": deal, "state": "proposed", "parents": [r1],
+            "content_ref": { "kind": "inline_patch", "patch_json": patch_json },
+            "sha256": "a".repeat(64), "byte_size": 10, "summary": "A patch that does not apply",
+        });
+        let bad = match w.done(&member, "deliverable.commit_revision", args).await.output {
+            Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } => revision,
+            other => panic!("{other:?}"),
+        };
+        let refused = w.call(&writer, "deliverable_diff", json!({ "deliverable": deal, "from_revision": r1, "to_revision": bad })).await.unwrap_err();
+        assert_eq!(refused["code"], "bytes_unavailable", "{refused}");
+        let why = refused["message"].as_str().unwrap_or_else(|| panic!("no message: {refused}"));
+        let said = why.strip_prefix(&format!("revision {bad}'s inline patch no longer applies: ")).unwrap_or_else(|| panic!("{why}"));
+        assert!(said.starts_with("patch 0: precondition failed: block 0 reads \"") && said.ends_with('…'), "{said}");
+        assert_eq!(said.chars().count(), 257, "256 characters and the `…`: {said}");
+        assert!(!said.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')), "{said}");
+    }
+    w.hub.stop().await;
+}
+
 /// A contract redlined end to end: an edit written as tracked changes, a
 /// comment and its thread, read back with their places, then settled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -939,6 +976,8 @@ enum Step {
 struct Scripted {
     inner: Arc<MemoryByteSource>,
     steps: Mutex<VecDeque<Step>>,
+    /// By when the last write-back was told to have it staged.
+    until: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Scripted {
@@ -957,13 +996,14 @@ impl DeliverableByteSource for Scripted {
     fn can_write(&self, deliverable: &Deliverable) -> bool {
         self.inner.can_write(deliverable)
     }
-    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>, until: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+        *self.until.lock().unwrap() = Some(until);
         let step = self.steps.lock().unwrap().pop_front().unwrap_or(Step::Write);
         Box::pin(async move {
             match step {
-                Step::Write => self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version).await,
+                Step::Write => self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version, until).await,
                 Step::After(first) => {
-                    let written = self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version).await;
+                    let written = self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version, until).await;
                     first().await;
                     written
                 }
@@ -978,7 +1018,7 @@ impl DeliverableByteSource for Scripted {
 }
 
 fn scripted(w: &World) -> Arc<Scripted> {
-    let scripted = Arc::new(Scripted { inner: w.bytes.clone(), steps: Mutex::new(VecDeque::new()) });
+    let scripted = Arc::new(Scripted { inner: w.bytes.clone(), steps: Mutex::new(VecDeque::new()), until: Mutex::new(None) });
     w.hub.tools.deliverables().set_byte_source(scripted.clone());
     w.bytes.set_writable(true);
     scripted
@@ -1046,6 +1086,18 @@ async fn the_write_seam_rolls_back_proposes_under_a_late_lease_and_never_loops_o
     script.then(Step::Refuse(ByteSourceError::WriteBackendUnavailable));
     let unwired = w.call(&writer, "deliverable_patch", json!({ "deliverable": plan, "base_revision": r3, "patches": set_b2(5.0, 100.0), "summary": "Five" })).await.unwrap();
     assert_eq!((&unwired["outcome"], &unwired["reason"]), (&json!("proposed"), &json!("source_not_writable")), "{unwired}");
+
+    // Its machine too slow to take it: told by when, counted from the
+    // call's start, then nothing written or proposed, and to try again.
+    script.then(Step::Refuse(ByteSourceError::Late));
+    let (count, began) = (w.deliverable(&plan).await.revision_count, tokio::time::Instant::now());
+    let late = w.call(&writer, "deliverable_patch", json!({ "deliverable": plan, "base_revision": r3, "patches": set_b2(5.0, 100.0), "summary": "Five" })).await.unwrap_err();
+    assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
+    assert!(late["message"].as_str().is_some_and(|why| why.contains("this try wrote nothing") && why.contains("deliverable_propose")), "{late}");
+    let until = script.until.lock().unwrap().expect("a write-back");
+    let within = pill_hub::deliverables::STAGED_WITHIN;
+    assert!(until >= began + within && until <= tokio::time::Instant::now() + within, "counted from the call's start");
+    assert_eq!((w.deliverable(&plan).await.revision_count, w.bytes.writes()), (count, writes));
 
     // And a clean write: committed over the base.
     let committed = w.call(&writer, "deliverable_patch", json!({ "deliverable": plan, "base_revision": r3, "patches": set_b2(5.0, 100.0), "summary": "Five" })).await.unwrap();
@@ -1600,8 +1652,8 @@ impl DeliverableByteSource for GatedByteSource {
     fn can_write(&self, deliverable: &Deliverable) -> bool {
         self.inner.can_write(deliverable)
     }
-    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
-        self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version)
+    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>, until: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+        self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version, until)
     }
     fn undo_write<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, written: &'a WrittenBack, before: &'a [u8]) -> BoxFut<'a, Result<String, ByteSourceError>> {
         self.inner.undo_write(actor, deliverable, written, before)

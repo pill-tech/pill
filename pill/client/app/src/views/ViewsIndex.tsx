@@ -1,6 +1,6 @@
 // All views (Sidebar Pages S4, Surface 2), at `#/views` (Home's) and `#/p/<project>/views`: every View, pinned
 // Deliverable and pinned Wiki doc of one sidebar as a flat ledger, each row opening it, with its actions in its own menu.
-// Its groups say what the sidebar draws: the rows on it, the ones pinned past its fold, suggested by an agent, hidden. A
+// Its groups say what the sidebar draws: the rows on it (every pinned one), suggested by an agent, hidden. A
 // pinned row moves by its menu or Alt+Arrow, and one off the sidebar is pinned by one press. A row dragged is a reference
 // (`viewDrag.ts`): dropped on a composer, a project or Home it is attached there; it is never put in order here.
 // Past a handful of rows there is a field to find one and a switch by kind. New view offers a few shapes to start from;
@@ -35,13 +35,14 @@ import { deleteView, hideView, pinView, reorderView, unpinDeliverable } from "./
 import type { Done } from "./commands";
 import { openView, useViewsLoaded, useWikiDocState, useWikiSlugs, viewPlace, wikiDocBlocksPin } from "./data";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
-import { allIn, freshnessOf, groupsOf, iconOf, isPin, isWikiPin, kindOf, kindWord, pinnedIn, reorderOf, stepOf, titleOf, viewCap, viewMatches, wikiPinMenu, type ViewGroup, type ViewKind, type ViewRow } from "./model";
+import { openCustomize } from "./openCustomize";
+import { allIn, canCustomize, freshnessOf, groupsOf, iconOf, isPin, isWikiPin, kindOf, kindWord, pinnedIn, reorderOf, stepOf, titleOf, viewMatches, wikiPinMenu, type ViewGroup, type ViewKind, type ViewRow } from "./model";
 import "../i18n/catalogs/en/views";
 import "../i18n/catalogs/en/viewRows";
 import { t } from "../i18n/t";
 import "./icon-choice.css";
 
-const GROUP_TITLE: Record<ViewGroup, string> = { get sidebar() { return t("views.list.onTheSidebar"); }, get more() { return t("views.list.morePinned"); }, get draft() { return t("viewRows.list.suggested"); }, get archived() { return t("viewRows.list.hidden"); } };
+const GROUP_TITLE: Record<ViewGroup, string> = { get sidebar() { return t("views.list.onTheSidebar"); }, get draft() { return t("viewRows.list.suggested"); }, get archived() { return t("viewRows.list.hidden"); } };
 const KINDS: ReadonlyArray<{ value: ViewKind; name: string }> = [
   { value: "view", get name() { return t("views.list.views"); } },
   { value: "deliverable", get name() { return t("views.list.deliverables"); } },
@@ -108,7 +109,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   const kindNow = () => (finding() && kinds().length > 1 && kinds().some((k) => k.value === kind()) ? kind() : "all");
   // The groups are the sidebar's own (which rows it draws never changes with what is typed), then narrowed.
   const groups = createMemo(() =>
-    groupsOf(rows(), props.project, viewCap(phone()))
+    groupsOf(rows(), props.project)
       .map((g) => ({ ...g, rows: g.rows.filter((v) => viewMatches(v, typedNow(), kindNow())) }))
       .filter((g) => g.rows.length),
   );
@@ -127,12 +128,15 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   };
   /** Whether a row off the sidebar may be pinned now: a Wiki doc only once known live. */
   const canPin = (v: ViewRow) => v.status !== "pinned" && !(isWikiPin(v) && wikiDocBlocksPin(docs(), v.wiki_page));
-  /** A pinned row's ways to move: a step at a time on the sidebar, straight to its top from past the fold. */
+  /** A pinned row's ways to move: straight to the sidebar's top (where a step up is not the same), or a step at a time. */
   const moves = (v: ViewRow): MenuLine[] => {
     const at = order().indexOf(v.id);
     if (v.status !== "pinned" || at < 0) return [];
-    if (at >= viewCap(phone())) return [{ value: "top", label: t("views.list.moveToTop"), icon: "i-up" }];
-    return [...(at > 0 ? [{ value: "up", label: t("views.list.moveUp"), icon: "i-up" }] : []), ...(at < order().length - 1 ? [{ value: "down", label: t("views.list.moveDown"), icon: "i-arrow-d" }] : [])];
+    return [
+      ...(at > 1 ? [{ value: "top", label: t("views.list.moveToTop"), icon: "i-v-top" }] : []),
+      ...(at > 0 ? [{ value: "up", label: t("views.list.moveUp"), icon: "i-up" }] : []),
+      ...(at < order().length - 1 ? [{ value: "down", label: t("views.list.moveDown"), icon: "i-arrow-d" }] : []),
+    ];
   };
 
   const items = (v: ViewRow): MenuLine[] => (isWikiPin(v) ? wikiItems(v) : viewItems(v));
@@ -150,6 +154,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   };
   const viewItems = (v: ViewRow): MenuLine[] => [
     { value: "open", label: t("views.draft.open"), icon: "i-open" },
+    ...(hasFeature("view_customize") && canCustomize(v) ? [{ value: "customize", label: t("views.customize.customize"), icon: "i-edit" }] : []),
     ...(updates(v) ? [{ value: "update", label: t("views.screen.updateTo", { version: updates(v)!.to }), icon: "i-up" }] : []),
     ...moves(v),
     v.status === "pinned" ? { value: "hide", label: t("views.screen.hideFromSidebar"), icon: "i-minus" } : { value: "pin", label: t("views.draft.pinToSidebar"), icon: "i-pin" },
@@ -162,6 +167,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   ];
   const onItem = async (v: ViewRow, value: string) => {
     if (value === "open") return open(v);
+    if (value === "customize") return openCustomize(v);
     if (value === "update") {
       const to = updates(v);
       if (!to) return;

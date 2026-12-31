@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 import { LAYER, leasedAntigravity } from "./account-layer.mjs";
@@ -258,6 +259,62 @@ test("a press by the pointer after one by a key: nothing takes the focus into a 
     await app.close();
   }
 });
+
+/** A pill-router on this machine, serving Pi, stopped with the test. */
+async function router(t) {
+  const says = J({ service: "pill-router", version: "0.2.0", auth: { data_plane_protected: false }, grant_brokers: { antigravity: { available: false } }, models: [{ id: "gpt-6-sol", wires: ["openai_responses", "openai_chat"], recommended_harnesses: ["codex", "opencode", "pi"] }] });
+  const server = createServer((req, res) => (res.writeHead(req.url === "/v1/capabilities" ? 200 : 404, { "content-type": "application/json" }), res.end(req.url === "/v1/capabilities" ? says : "{}")));
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  return `http://127.0.0.1:${server.address().port}`;
+}
+/** Pi's providers wholly in sight, between the bar over them and the buttons at the foot. */
+const IN_SIGHT = `(() => { const top = document.querySelector('.ofl-bar').getBoundingClientRect().bottom, foot = document.querySelector('.ofl-acts').getBoundingClientRect().top; return [...${rowOf("pi")}.querySelectorAll('.acx-preset')].filter((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= top - 0.5 && r.bottom <= foot + 0.5; }).length; })()`;
+
+for (const on of [false, true])
+  test(`Bring an API key with pill-router connected, Pi ${on ? "on it" : "not added"}: its providers, never pill-router's side`, async (t) => {
+    const app = await open(t, NEW);
+    try {
+      const url = await router(t);
+      assert.ok(cmd(app.hub, "pill_router.connect", { url }).ok);
+      await hubSays("pill-router", () => !!workspace(app).pill_router?.status);
+      if (on) {
+        add(app, "pi");
+        assert.ok(cmd(app.hub, "harness.set_auth", { harness: "pi", mode: "pill_router" }).ok);
+        await hubSays("Pi on pill-router", () => workspace(app).routing?.harnesses?.pi?.mode === "pill_router");
+      }
+      await app.run(`__pill.onboarding.open('harnesses')`);
+      await at(app, "harnesses");
+      await app.until(`!!document.querySelector('.ofl .ofl-router [data-router]')`, 10_000);
+      if (on) await app.until(`!!${rowOf("pi")}?.querySelector('.ok')`, 10_000);
+      await press(app, "Bring an API key");
+      await app.until(`${rowOf("pi")}?.querySelectorAll('.acx-preset').length > 1`, 10_000);
+      await app.until(`!${button("Bring an API key")}`, 5_000);
+      // Cancel: not set up, still its API side, with pill-router one press away; on pill-router, it is ready and folds.
+      await press(app, "Cancel");
+      await app.until(on ? `!${rowOf("pi")}.classList.contains('open') && !!${rowOf("pi")}.querySelector('.ok')` : `!${rowOf("pi")}.querySelector('.acx-preset') && ${pressable("pi")}.includes('Use pill-router')`, 10_000);
+      if (on) assert.equal(workspace(app).routing.harnesses.pi.mode, "pill_router", "nothing told to the hub yet");
+    } finally {
+      await app.close();
+    }
+  });
+
+for (const [view, width, height] of [["a phone", 390, 844], ["the desktop", 1440, 900]])
+  test(`Bring an API key on ${view}: at least six providers in sight, the focus on Pi`, async (t) => {
+    const app = await open(t, NEW, { width, height });
+    try {
+      if (width < 500) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await app.run(`__pill.onboarding.open('harnesses')`);
+      await at(app, "harnesses");
+      await app.until(`!!${rowOf("codex")}`, 10_000);
+      await byKey(app, "Bring an API key");
+      await app.until(`${rowOf("pi")}?.querySelectorAll('.acx-preset').length > 1`, 10_000);
+      await app.until(`${IN_SIGHT} >= 6`, 5_000).catch(async () => assert.fail(`in sight: ${await app.run(IN_SIGHT)}`));
+      assert.equal(await app.run(`document.activeElement === ${rowOf("pi")}.querySelector('.onb-hb')`), true);
+    } finally {
+      await app.close();
+    }
+  });
 
 test("a leased account: its row and switch, and the other ways in are under it", async (t) => {
   const app = await open(t, NEW);

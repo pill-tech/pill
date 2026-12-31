@@ -56,8 +56,8 @@ export const panels = english("panels", {
   // Home's first steps.
   "steps.title": "Set up Pill",
   "steps.guide": "Setup guide",
-  "steps.connect": "Connect a harness",
-  "steps.setUp": "Set up a harness",
+  "steps.connect": "Choose an AI",
+  "steps.setUp": "Connect AI",
   "steps.ready": "Ready",
   "steps.notAdded": "Couldn't add {name}",
   // The kit's parts that come later: the context menu, a sealed field, a stepper.
@@ -197,6 +197,11 @@ export const panels = english("panels", {
   "ota.rolledBack": "Rolled back",
   "ota.notChecked": "Not checked",
   "ota.upToDate": "Up to date",
+  // The phone app's one offer to turn on notifications.
+  "push.title": "Turn on notifications",
+  "push.why": "Approvals, assistant replies, and finished work.",
+  "push.notNow": "Not now",
+  "push.turnOn": "Turn on",
   // What's New.
   "whatsNew.title": "What's new",
   "whatsNew.seeAll": "See all changes",

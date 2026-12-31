@@ -250,6 +250,31 @@ async function suite(label, frameScript) {
     assert.throws(() => w.pill.store.subscribe("nope"), /callback/);
   });
 
+  test(`${label}: a setting changed is put in the page's own block and told as \`pill:customize\`, over the port alone`, async () => {
+    const w = boot(cfg, ({ doc }) => {
+      doc.getElementById = (id) => doc.documentElement.querySelectorAll("script").find((el) => el.getAttribute("id") === id) ?? null;
+    });
+    const heard = [];
+    w.doc.addEventListener("pill:customize", () => heard.push(JSON.parse(w.doc.getElementById("pill-customize").textContent).values));
+    // Before the page has its block: nothing to put it in, and nothing told.
+    await w.fromApp({ t: "customize", text: '{"values":{}}' });
+    const block = w.doc.createElement("script");
+    block.setAttribute("id", "pill-customize");
+    block.setAttribute("type", "application/json");
+    block.textContent = '{"values":{}}';
+    w.doc.body.append(block);
+    await w.fromApp({ t: "customize", text: '{"values":{"start":"proof"}}' });
+    assert.deepEqual(heard, [{ start: "proof" }]);
+    await w.fromApp({ t: "customize", text: 7 });
+    w.fire("message", { source: w.parent, data: { pill: TOKEN, t: "customize", text: "{}" } });
+    assert.equal(heard.length, 1, "text alone, and never from the window");
+    // One the page made something else is left alone.
+    block.setAttribute("type", "module");
+    await w.fromApp({ t: "customize", text: '{"values":{"start":"all"}}' });
+    assert.equal(heard.length, 1);
+    assert.equal(block.textContent, '{"values":{"start":"proof"}}');
+  });
+
   test(`${label}: tokens pushed by the app apply live, and only --u-* values that cannot break out`, async () => {
     const w = boot();
     const root = w.doc.documentElement;

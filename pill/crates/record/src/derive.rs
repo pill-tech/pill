@@ -1423,9 +1423,11 @@ pub(crate) fn accounts(conn: &Connection) -> R<Vec<AccountView>> {
                 AccountKind::Key => {
                     view.harnesses = pill_proto::api::served_by(&account.name, &harnesses, &routing, &rows);
                     for harness in &view.harnesses {
-                        // The harness's own list, worked out once for all
-                        // the provider's models.
-                        let native = pill_proto::api::harness_native_models(harness, &models, &rows);
+                        // The harness's own list, where it bounds what it
+                        // runs here, worked out once for all the provider's
+                        // models.
+                        let on_it = pill_proto::api::EffectiveAuth::Api { provider: Some(account.name.clone()) };
+                        let native = pill_proto::api::native_bound_applies(harness, &on_it).then(|| pill_proto::api::harness_native_models(harness, &models, &rows)).flatten();
                         let listed = |model: &str, id: &str| native.as_ref().is_none_or(|native| pill_proto::api::native_allows_in(harness, native, model, Some(id), models.iter().find(|row| row.name == model)));
                         let withheld: Vec<String> = account
                             .models
@@ -1468,13 +1470,14 @@ pub(crate) fn accounts(conn: &Connection) -> R<Vec<AccountView>> {
         shown.models.retain(|id, _| rows_of.get(id.as_str()).is_none_or(|row| row.state != ModelState::Off || pill_router_raises(row, Some(pr), &on_pr, &routing)));
         let on_it: Vec<String> = on_pr.iter().filter(|id| id.as_str() != "antigravity").cloned().collect();
         // An AI lab's harness on pill-router is sent only what the harness
-        // itself lists ([`pill_proto::api::harness_native_models`]).
+        // itself lists ([`pill_proto::api::harness_native_models`]), where
+        // that bounds it there.
         let natives: BTreeMap<String, std::collections::BTreeSet<String>> = on_it
             .iter()
-            .filter(|h| pill_proto::api::is_ai_lab_harness(h))
+            .filter(|h| pill_proto::api::native_bound_applies(h, &pill_proto::api::EffectiveAuth::PillRouter))
             .filter_map(|h| pill_proto::api::harness_native_models(h, &models, &rows).map(|set| (h.clone(), set)))
             .collect();
-        views.extend(pill_router_views_bounded(&shown, &on_it, &routing, &natives, &rows_of, |name| bound.get(name).copied().unwrap_or(0)));
+        views.extend(pill_router_views_bounded(&shown, pr, &on_it, &routing, &natives, &rows_of, |name| bound.get(name).copied().unwrap_or(0)));
         if on_pr.iter().any(|id| id == "antigravity") {
             views.extend(pill_router_antigravity_view(&shown, &routing, |name| bound.get(name).copied().unwrap_or(0)));
         }
@@ -1619,10 +1622,11 @@ pub(crate) fn pill_router_wanted(m: &PillRouterModel, on_pr: &[String], routing:
     m.enabled || on_pr.iter().any(|harness| pill_proto::api::harness_model_override(routing, harness, pill_proto::api::SOURCE_PILL_ROUTER, &m.id) == Some(true))
 }
 
-/// Whether `harness` on pill-router has `m` on: its own word, else the
-/// member's switch of it there.
-fn pill_router_on_for(m: &PillRouterModel, harness: &str, routing: &Routing) -> bool {
-    pill_proto::api::harness_model_override(routing, harness, pill_proto::api::SOURCE_PILL_ROUTER, &m.id).unwrap_or(m.enabled)
+/// Whether `harness` on the pill-router `pr` (all it routes) has `m` on: its
+/// own word, else what is on for it there by default
+/// ([`pill_proto::api::pill_router_model_default_for`]).
+fn pill_router_on_for(pr: &PillRouter, m: &PillRouterModel, harness: &str, routing: &Routing) -> bool {
+    pill_proto::api::harness_model_override(routing, harness, pill_proto::api::SOURCE_PILL_ROUTER, &m.id).unwrap_or_else(|| pill_proto::api::pill_router_model_default_for(pr, harness, m))
 }
 
 /// Whether pill-router brings the model row `row` back up, were it off: it
@@ -1654,7 +1658,7 @@ pub fn pill_router_antigravity_view(pr: &PillRouter, routing: &Routing, threads:
     if !pr.enabled {
         return None;
     }
-    let models: BTreeMap<String, String> = pr.models.values().filter(|m| pill_router_on_for(m, "antigravity", routing) && m.wires.contains(&PillRouterWire::AntigravityGrant)).map(|m| (m.id.clone(), m.id.clone())).collect();
+    let models: BTreeMap<String, String> = pr.models.values().filter(|m| pill_router_on_for(pr, m, "antigravity", routing) && m.wires.contains(&PillRouterWire::AntigravityGrant)).map(|m| (m.id.clone(), m.id.clone())).collect();
     if models.is_empty() {
         return None;
     }
@@ -1708,14 +1712,17 @@ type ViewOf = (&'static str, &'static str, KeyIn, fn(&PillRouterModel) -> bool);
 /// turned it on for itself alone ([`Routing::harness_models`]); each
 /// harness that has it off is kept from it (`withheld`).
 pub fn pill_router_views(pr: &PillRouter, on_it: &[String], routing: &Routing, threads: impl Fn(&str) -> u32) -> Vec<AccountView> {
-    pill_router_views_bounded(pr, on_it, routing, &BTreeMap::new(), &HashMap::new(), threads)
+    pill_router_views_bounded(pr, pr, on_it, routing, &BTreeMap::new(), &HashMap::new(), threads)
 }
 
 /// [`pill_router_views`], each AI lab's harness among `on_it` withheld every
 /// model its own list (`natives`, by harness id:
 /// [`pill_proto::api::harness_native_models`]) leaves out. `rows` are the
-/// model rows by name, for the harness's own names of each.
-pub fn pill_router_views_bounded(pr: &PillRouter, on_it: &[String], routing: &Routing, natives: &BTreeMap<String, std::collections::BTreeSet<String>>, rows: &HashMap<&str, &Model>, threads: impl Fn(&str) -> u32) -> Vec<AccountView> {
+/// model rows by name, for the harness's own names of each. `whole` is
+/// pill-router with every model it routes, where `pr` leaves some out: what
+/// is on for a harness by default is read across them all
+/// ([`pill_proto::api::pill_router_model_default_for`]).
+pub fn pill_router_views_bounded(pr: &PillRouter, whole: &PillRouter, on_it: &[String], routing: &Routing, natives: &BTreeMap<String, std::collections::BTreeSet<String>>, rows: &HashMap<&str, &Model>, threads: impl Fn(&str) -> u32) -> Vec<AccountView> {
     use pill_proto::api::{PILL_ROUTER_GATEWAY_ANTHROPIC, PILL_ROUTER_GATEWAY_OPENAI_CHAT, PILL_ROUTER_GATEWAY_OPENAI_RESPONSES, PILL_ROUTER_PROVIDER, PILL_ROUTER_SECRET_NAME};
     if !pr.enabled || on_it.is_empty() {
         return Vec::new();
@@ -1763,7 +1770,7 @@ pub fn pill_router_views_bounded(pr: &PillRouter, on_it: &[String], routing: &Ro
                 .filter(|m| {
                     let named = |name: &str| pill_proto::api::native_allows_in(harness, native_of(harness), name, None, rows.get(name).copied());
                     let off_list = natives.contains_key(harness) && !(named(&m.id) || m.aliases.iter().any(|alias| named(alias)));
-                    !pill_proto::api::pill_router_model_runs_in(harness, m) || !m.speaks_with(harness) || !pill_router_on_for(m, harness, routing) || off_list
+                    !pill_proto::api::pill_router_model_runs_in(harness, m) || !m.speaks_with(harness) || !pill_router_on_for(whole, m, harness, routing) || off_list
                 })
                 .map(|m| m.id.clone())
                 .collect();

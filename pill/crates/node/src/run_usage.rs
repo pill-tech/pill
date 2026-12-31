@@ -459,11 +459,22 @@ pub fn journal_event(node: &Node, row: &ThreadRow, seen: &mut Seen, seq: u64, ev
     }
 }
 
+/// A model's id as a harness wrote it, if it names one: neither empty nor
+/// the harness's own `default`.
+pub(crate) fn real_model(raw: &str) -> Option<&str> {
+    let model = raw.trim();
+    (!model.is_empty() && !model.eq_ignore_ascii_case("default")).then_some(model)
+}
+
 /// Takes the session a journal event names, if it names one.
 fn take_session(seen: &mut Seen, event: &Value) -> Option<String> {
     let kind = event.get("type").and_then(Value::as_str)?;
-    if kind == "sessionStarted" {
-        seen.model = event.get("model").and_then(Value::as_str).filter(|model| !model.trim().is_empty()).map(str::to_owned);
+    // A session started on the harness's own default names no model: the
+    // one known before stays.
+    if kind == "sessionStarted"
+        && let Some(model) = event.get("model").and_then(Value::as_str).and_then(real_model)
+    {
+        seen.model = Some(model.to_owned());
     }
     if !matches!(kind, "sessionStarted" | "done") {
         return None;
@@ -509,7 +520,7 @@ pub fn run_usage(harness: &str, thread: &str, seen: &Seen, model: Option<&str>, 
         at,
         harness: harness.to_owned(),
         provider: Some(harness.to_owned()),
-        model: seen.model.clone().or_else(|| model.map(str::to_owned)),
+        model: seen.model.as_deref().and_then(real_model).or_else(|| model.and_then(real_model)).map(str::to_owned),
         session,
         project: None,
         tokens,
@@ -1125,5 +1136,43 @@ mod tests {
         assert_eq!(run_usage("muse", "thr_m", &seen, None, 9, &json!({ "type": "usage", "inputTokens": 0, "outputTokens": 0 }), Some(&own), T0), None);
         // A session the turn ends with is the thread's too.
         assert_eq!(take_session(&mut seen, &json!({ "type": "done", "status": "completed", "sessionId": "ms-2" })).as_deref(), Some("ms-2"));
+    }
+
+    /// A Muse wake starts its session again on the harness's own `default`:
+    /// the model known before stays, and `default` is never counted as a
+    /// model.
+    #[test]
+    fn a_wake_started_on_default_keeps_the_model_seen_before() {
+        let own = RunMode { harness: "muse".into(), thread: "thr_m".into(), at: T0, gateway: false, account: None };
+        let usage = json!({ "type": "usage", "inputTokens": 403, "outputTokens": 129 });
+        let started = |model: &str| json!({ "type": "sessionStarted", "harness": "muse", "model": model, "sessionId": "ms-1", "cwd": "/w", "tools": [], "assistantMessageId": "a" });
+        let mut seen = Seen::default();
+        take_session(&mut seen, &started("muse-wonder-1.0-contributor"));
+        for wake in ["default", "DEFAULT", " Default ", ""] {
+            assert_eq!(take_session(&mut seen, &started(wake)).as_deref(), Some("ms-1"), "{wake:?}");
+            assert_eq!(seen.model.as_deref(), Some("muse-wonder-1.0-contributor"), "{wake:?}");
+        }
+        take_session(&mut seen, &json!({ "type": "sessionStarted", "harness": "muse", "sessionId": "ms-1" }));
+        assert_eq!(seen.model.as_deref(), Some("muse-wonder-1.0-contributor"), "no model named");
+        let used = run_usage("muse", "thr_m", &seen, Some("muse-spark-1.3"), 3, &usage, Some(&own), T0).unwrap();
+        assert_eq!(used.model.as_deref(), Some("muse-wonder-1.0-contributor"), "the session's model before the thread's");
+        // A real model named after it is taken.
+        take_session(&mut seen, &started("muse-spark-1.3"));
+        assert_eq!(seen.model.as_deref(), Some("muse-spark-1.3"));
+
+        // Only ever `default`: the thread's own model, else none.
+        let mut seen = Seen::default();
+        take_session(&mut seen, &started("default"));
+        assert_eq!(seen.model, None);
+        let used = run_usage("muse", "thr_m", &seen, Some("muse-spark-1.3"), 4, &usage, Some(&own), T0).unwrap();
+        assert_eq!(used.model.as_deref(), Some("muse-spark-1.3"));
+        for row in [None, Some("default"), Some("Default"), Some("  ")] {
+            let used = run_usage("muse", "thr_m", &seen, row, 5, &usage, Some(&own), T0).unwrap();
+            assert_eq!(used.model, None, "{row:?}");
+        }
+        // A `default` kept by an older follower is passed over too.
+        let kept = Seen { model: Some("default".into()), ..Seen::default() };
+        assert_eq!(run_usage("muse", "thr_m", &kept, Some("muse-spark-1.3"), 6, &usage, Some(&own), T0).unwrap().model.as_deref(), Some("muse-spark-1.3"));
+        assert_eq!(run_usage("muse", "thr_m", &kept, None, 7, &usage, Some(&own), T0).unwrap().model, None);
     }
 }

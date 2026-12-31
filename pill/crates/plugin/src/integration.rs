@@ -1705,7 +1705,9 @@ pub struct IntegrationRuntime {
     /// (FFmpeg's protocols, ImageMagick's coders). Proxied runs alone, on
     /// the hub and the node; elsewhere a search's `path:/src` passes. Left
     /// out: `false`. Any `:` or quote before a host path is refused too
-    /// (`subfile,|start|0||:/x`, `filename='/x'`). Never with `triggers`
+    /// (`subfile,|start|0||:/x`, `filename='/x'`), and so is a host path
+    /// spelled with percent-escapes (`%2Fetc%2Fpasswd`, `%2E%2E/x`: Pandoc
+    /// decodes a file's name before it opens it). Never with `triggers`
     /// ([`TRIGGERS_WITH_CODER_PATHS`]). See
     /// [`pill_proto::integrations_exec::escapes_with`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3483,6 +3485,12 @@ pub struct RemoteMcpApiKeySpec {
     /// Left out: the address is pinned by the manifest (`select`s alone).
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_custom_host: bool,
+    /// The way's `test_mcp_tool` never reads the key (the server answers it
+    /// for anyone, and its only call that does read one is billed or
+    /// changes something): a test that passes says the server was reached,
+    /// never that it took the key.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub test_reaches_only: bool,
 }
 
 impl RemoteMcpApiKeySpec {
@@ -3519,8 +3527,12 @@ pub struct RemoteMcpApiKey {
     /// way's `tool_allowlist`, else the manifest's
     /// `runtime.tier_tools.read_only`). `None`: tool annotations hold it.
     pub read_only_tools: Option<Vec<String>>,
-    /// The read-only call that proves the key (`auth.test_mcp_tool`).
+    /// The read-only call that proves the key (`auth.test_mcp_tool`), or
+    /// only that the server answers ([`Self::test_reaches_only`]).
     pub test_tool: Option<McpTestTool>,
+    /// `test_tool` never reads the key
+    /// ([`RemoteMcpApiKeySpec::test_reaches_only`]).
+    pub test_reaches_only: bool,
 }
 
 /// Whether `name` may be a tool's name in `read_only_tools`: 1 to 128
@@ -4936,6 +4948,30 @@ pub struct PlaceCapabilities {
     /// How a sandbox created with `inbound` refuses the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_inbound: Option<String>,
+    /// v1.2: its edge reaches only a server that listens on every interface.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bind_all_interfaces: bool,
+    /// v1.4: it takes `endpoint-revoke`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub endpoint_revoke: bool,
+    /// v1.5: `resume` moves a running sandbox's end on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub renew: bool,
+    /// v1.6: its sandboxes have a screen pill may show and drive.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen: bool,
+    /// v1.6: it takes `screen-stream`; nothing without `screen`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_stream: bool,
+    /// v1.6: it takes `screen-vnc`; nothing without `screen`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_vnc: bool,
+    /// v1.7: it takes `daemon`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub daemon: bool,
+    /// v1.7: it takes `upload-tar`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub upload_tar: bool,
 }
 
 /// How a place's sign-in field is kept. No webhook secret.
@@ -7137,7 +7173,7 @@ impl IntegrationManifest {
             }
             for higher in listed.iter().filter(|higher| *higher > tier) {
                 let above = levels.given(*higher).unwrap_or_default();
-                for prefix in prefixes.iter().filter(|prefix| !above.contains(prefix)) {
+                for prefix in prefixes.iter().filter(|prefix| !pill_proto::integrations_exec::allowlisted(above, prefix)) {
                     wrong.push(format!("{field} allows {prefix:?} and runtime.tier_subcommands.{} does not: a higher level may do all a lower one may", higher.as_str()));
                 }
             }
@@ -8386,7 +8422,7 @@ impl IntegrationManifest {
         } else {
             self.runtime.tier_tools.as_ref().and_then(|levels| levels.read_only.clone())
         };
-        Ok(RemoteMcpApiKey { secret: secret.name.clone(), env: secret.env.clone(), header, read_only_tools, test_tool: way.test_mcp_tool.cloned() })
+        Ok(RemoteMcpApiKey { secret: secret.name.clone(), env: secret.env.clone(), header, read_only_tools, test_tool: way.test_mcp_tool.cloned(), test_reaches_only: spec.test_reaches_only })
     }
 
     /// One profile's remote-MCP OAuth client: `auth.remote_mcp_oauth` with
@@ -11550,14 +11586,30 @@ impl IntegrationManifest {
     }
 }
 
+/// The manifest of a built-in the tests below name.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+#[cfg(test)]
+fn shipped_manifest(id: &str) -> std::path::PathBuf {
+    match id {
+        "alpha-vantage" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/alpha-vantage/pill-plugin.json"),
+        "buildkite" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/buildkite/pill-plugin.json"),
+        "docker" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/docker/pill-plugin.json"),
+        "github" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/github/pill-plugin.json"),
+        "linear" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/linear/pill-plugin.json"),
+        "sentry" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/sentry/pill-plugin.json"),
+        "trivy" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/trivy/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 #[cfg(test)]
 mod non_path_flag_tests {
     use super::*;
     use serde_json::json;
 
     fn read(folder: &str) -> Value {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(&std::fs::read_to_string(shipped_manifest(folder)).unwrap()).unwrap()
     }
 
     fn wrong(value: Value) -> Vec<String> {
@@ -11653,8 +11705,7 @@ mod non_path_positional_tests {
     use serde_json::json;
 
     fn read(folder: &str) -> Value {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(&std::fs::read_to_string(shipped_manifest(folder)).unwrap()).unwrap()
     }
 
     fn words(line: &str) -> Vec<String> {
@@ -12011,8 +12062,7 @@ mod adapter_tests {
     /// A provider's manifest as written: a [`fixture`], else a built-in's.
     fn raw(name: &str) -> Value {
         fixture(name).unwrap_or_else(|| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(name).join("pill-plugin.json");
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+            serde_json::from_str(&std::fs::read_to_string(shipped_manifest(name)).unwrap()).unwrap()
         })
     }
 
@@ -12101,7 +12151,8 @@ mod adapter_tests {
         refused("a null default on a required field", "monitor", &|m| m["adapters"]["security.findings@1"]["ops"]["list"]["result"]["fields"]["state"] = json!({ "pointer": "/s", "default": null }));
         refused("a list that asks first", "monitor", &|m| m["adapters"]["security.findings@1"]["ops"]["list"]["requires_ask"] = json!(true));
         refused("a blocked subcommand", "monitor", &|m| m["adapters"]["security.findings@1"]["ops"]["list"]["argv"] = json!(["auth", "login"]));
-        refused("a subcommand not allowed read-only", "github", &|m| m["adapters"]["work.items@1"]["ops"]["list"]["argv"][0] = json!("api"));
+        let off_the_list = with("github", |m| m["adapters"]["work.items@1"]["ops"]["list"]["argv"] = json!(["issue", "close", "7"]));
+        assert!(off_the_list.is_err_and(|wrong| wrong.iter().any(|w| w.contains("is not allowed at read_only"))), "a subcommand not allowed read-only was taken");
         // A null default is kept as one where the field is nullable.
         assert_eq!(with("monitor", |m| m["adapters"]["security.findings@1"]["ops"]["list"]["result"]["fields"]["evidence_ref"] = json!({ "pointer": "/shortId", "default": null })), Ok(()));
         // A write tightened to ask first stays valid.

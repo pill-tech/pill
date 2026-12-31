@@ -10,8 +10,9 @@
 //!   a sealed compartment either).
 //! - `tree`: [`tree_fingerprint`] of the exact archive the hub sent the
 //!   sandbox (`jobs::fetch_folder`, its SHA-256 already checked): every
-//!   path, its kind, its permission bits, a link's target and each file's
-//!   own SHA-256, and nothing else. Any change to what the sandbox gets
+//!   path, its kind, a link's target and each file's permission bits and
+//!   own SHA-256, and nothing else. An archive that not every `tar` unpacks
+//!   into that one tree has no fingerprint, so its job runs and keeps none. Any change to what the sandbox gets
 //!   (a file edited, added, removed, made executable, a commit moved) is
 //!   another tree, so a receipt never stands for code it did not run.
 //!   Modification times and owners are left out on purpose: two checkouts
@@ -50,7 +51,8 @@
 //! its own as well (never its source's). Provenance alone: never part of
 //! the key, so two commits of one tree share their receipts.
 
-use std::io::Read;
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use pill_proto::sandbox_jobs::PackGit;
@@ -58,6 +60,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::job_folder_cache::{each_told, Told, NOT_PLAIN};
 use crate::job_output::JobOutputStore;
 
 /// The receipts' table, made with the job output store's own.
@@ -229,72 +232,65 @@ pub fn ago(now: i64, then: i64) -> String {
 }
 
 /// The content fingerprint of a gzipped tar at `archive`: see
-/// [`tree_fingerprint_of`].
+/// [`tree_fingerprint_of`]. It is one gzip member and nothing after it:
+/// what follows is there for some readers alone.
 pub fn tree_fingerprint(archive: &Path) -> Result<String, String> {
     let file = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-    tree_fingerprint_of(flate2::read::GzDecoder::new(std::io::BufReader::new(file)))
+    let (tree, unzipped) = fingerprinted(flate2::bufread::GzDecoder::new(BufReader::new(file)))?;
+    match unzipped.into_inner().fill_buf() {
+        Ok([]) => Ok(tree),
+        Ok(_) => Err("the folder's archive goes on past its end".into()),
+        Err(e) => Err(format!("the folder's archive could not be read: {e}")),
+    }
 }
 
 /// The fingerprint of the tree a tar (already unzipped) unpacks into:
-/// each entry's path (its leading `./` gone), its kind, its permission
-/// bits, a link's target and a file's SHA-256, sorted by path, hashed
-/// with each part's length before it. A path the tar holds twice is the
-/// last one, as unpacking leaves it. Modification times, owners and
-/// headers' own metadata (pax records, GNU long names: their meaning is in
-/// the path) are left out. `t1-` and 64 hex digits.
+/// each file's and link's path (its leading `./` gone), its kind, a file's
+/// permission bits and SHA-256 and a link's target, sorted by path, hashed
+/// with each part's length before it. A file the tar holds twice is the
+/// last one, as unpacking leaves it. Modification times and owners are left
+/// out. `t1-` and 64 hex digits.
+///
+/// A receipt is shared by all of a project's threads, and an archive is as
+/// its machine wrote it: one that another `tar` might unpack into any other
+/// tree has none ([`each_told`]). Nor has one whose tree hangs on the order it
+/// is unpacked in: a file below another file or a link, or a link in a path
+/// held twice (GNU `tar` makes some links last).
 pub fn tree_fingerprint_of(reader: impl Read) -> Result<String, String> {
-    use tar::EntryType;
-    let fail = |e: std::io::Error| format!("the folder's archive could not be read: {e}");
-    let mut archive = tar::Archive::new(reader);
-    let mut entries: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = std::collections::BTreeMap::new();
+    fingerprinted(reader).map(|(tree, _)| tree)
+}
+
+/// [`tree_fingerprint_of`], and `reader` read to its end.
+fn fingerprinted<R: Read>(reader: R) -> Result<(String, R), String> {
+    let mut entries: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let mut buf = vec![0u8; 64 * 1024];
-    for entry in archive.entries().map_err(fail)? {
-        let mut entry = entry.map_err(fail)?;
-        let kind = entry.header().entry_type();
-        let mode = entry.header().mode().map_err(fail)? & 0o7777;
-        let raw = entry.path_bytes().into_owned();
-        let mut path: &[u8] = &raw;
-        while let Some(rest) = path.strip_prefix(b"./") {
-            path = rest;
-        }
-        let path = path.strip_suffix(b"/").unwrap_or(path).to_vec();
-        if path.is_empty() || path == b"." {
-            continue;
-        }
+    let reader = each_told(reader, |Told { name, mode, target }, bytes| {
         let mut record: Vec<u8> = Vec::new();
-        match kind {
-            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => {
-                record.push(b'f');
-                record.extend_from_slice(&mode.to_le_bytes());
-                let mut hash = Sha256::new();
-                loop {
-                    let n = entry.read(&mut buf).map_err(fail)?;
-                    if n == 0 {
-                        break;
-                    }
-                    hash.update(&buf[..n]);
+        if let Some(target) = target {
+            record.push(b'l');
+            record.extend_from_slice(&(target.len() as u64).to_le_bytes());
+            record.extend_from_slice(&target);
+        } else {
+            record.push(b'f');
+            record.extend_from_slice(&(mode & 0o7777).to_le_bytes());
+            let mut hash = Sha256::new();
+            loop {
+                match bytes.read(&mut buf).map_err(|e| format!("the folder's archive could not be read: {e}"))? {
+                    0 => break,
+                    n => hash.update(&buf[..n]),
                 }
-                record.extend_from_slice(&hash.finalize());
             }
-            EntryType::Symlink | EntryType::Link => {
-                record.push(if kind == EntryType::Symlink { b'l' } else { b'h' });
-                let target = entry.link_name_bytes().map(|t| t.into_owned()).unwrap_or_default();
-                record.extend_from_slice(&(target.len() as u64).to_le_bytes());
-                record.extend_from_slice(&target);
-            }
-            EntryType::Directory => {
-                record.push(b'd');
-                record.extend_from_slice(&mode.to_le_bytes());
-            }
-            // Read by `entries` into the entry they name; never one here.
-            EntryType::XGlobalHeader | EntryType::XHeader | EntryType::GNULongName | EntryType::GNULongLink => continue,
-            other => {
-                record.push(b'o');
-                record.push(other.as_byte());
-                record.extend_from_slice(&mode.to_le_bytes());
-            }
+            record.extend_from_slice(&hash.finalize());
         }
-        entries.insert(path, record);
+        match entries.entry(name) {
+            Entry::Vacant(at) => drop(at.insert(record)),
+            Entry::Occupied(mut at) if *at.get() == record || (at.get()[0], record[0]) == (b'f', b'f') => drop(at.insert(record)),
+            Entry::Occupied(_) => return Err(NOT_PLAIN.into()),
+        }
+        Ok(())
+    })?;
+    if any_below_another(entries.keys().map(Vec::as_slice)) {
+        return Err(NOT_PLAIN.into());
     }
     let mut hash = Sha256::new();
     hash.update(b"pill-tree-v1\0");
@@ -304,7 +300,28 @@ pub fn tree_fingerprint_of(reader: impl Read) -> Result<String, String> {
         hash.update((record.len() as u64).to_le_bytes());
         hash.update(record);
     }
-    Ok(format!("t1-{}", crate::keys::hex(&hash.finalize())))
+    Ok((format!("t1-{}", crate::keys::hex(&hash.finalize())), reader))
+}
+
+/// Whether one of `paths`, sorted, is of a file below another of them. Each is
+/// looked at once beside those it starts with, so it takes as long as they
+/// are, however many folders deep: a machine names them.
+fn any_below_another<'a>(paths: impl Iterator<Item = &'a [u8]>) -> bool {
+    // Those the last one starts with, each the start of the next. One stays
+    // until a path does not start with it, and no later one does: between `d`
+    // and `d/x` there may be `d-`, but nothing that does not start with `d`.
+    let mut starts: Vec<&[u8]> = Vec::new();
+    for path in paths {
+        while starts.last().is_some_and(|start| !path.starts_with(start)) {
+            starts.pop();
+        }
+        // Were it below one further up, so would the last be, found before it.
+        if starts.last().is_some_and(|start| path.get(start.len()) == Some(&b'/')) {
+            return true;
+        }
+        starts.push(path);
+    }
+    false
 }
 
 impl JobOutputStore {
@@ -487,6 +504,344 @@ mod tests {
         assert_ne!(fp(&[("ab", 0o644, 1, "c")]), fp(&[("a", 0o644, 1, "bc")]));
         // A path held twice is the last one, as unpacking leaves it.
         assert_eq!(fp(&[("a", 0o644, 1, "old"), ("a", 0o644, 1, "new")]), fp(&[("a", 0o644, 1, "new")]));
+    }
+
+    /// One entry of a tar as it is written, `change` made to its header.
+    fn raw(kind: tar::EntryType, name: &[u8], data: &[u8], change: impl FnOnce(&mut tar::Header)) -> Vec<u8> {
+        let mut header = tar::Header::new_gnu();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name);
+        header.set_entry_type(kind);
+        header.set_mode(0o644);
+        header.set_mtime(1);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_size(data.len() as u64);
+        change(&mut header);
+        // One it wrote itself is left as it is.
+        if header.as_old().cksum == [0; 8] {
+            header.set_cksum();
+        }
+        [header.as_bytes(), data, &vec![0; data.len().next_multiple_of(512) - data.len()]].concat()
+    }
+
+    fn file(name: &[u8], data: &[u8]) -> Vec<u8> {
+        raw(tar::EntryType::Regular, name, data, |_| {})
+    }
+
+    fn link(name: &[u8], target: &[u8]) -> Vec<u8> {
+        raw(tar::EntryType::Symlink, name, b"", |header| header.as_old_mut().linkname[..target.len()].copy_from_slice(target))
+    }
+
+    /// The fingerprint of a tar of `entries`, ended as every tar is.
+    fn fp_raw(entries: &[Vec<u8>]) -> Result<String, String> {
+        tree_fingerprint_of(&[entries.concat(), vec![0; 1024]].concat()[..])
+    }
+
+    fn gzipped(bytes: &[u8]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, bytes).unwrap();
+        gz.finish().unwrap()
+    }
+
+    /// The fingerprint of a tree never changes: each receipt kept is found by
+    /// it. This one was reckoned apart from this code, and is the same
+    /// whichever `tar` packed the tree.
+    #[test]
+    fn a_trees_fingerprint_is_the_one_it_always_was() {
+        let (long, far) = (format!("{}f", "d/".repeat(70)), "t/".repeat(80));
+        let known = "t1-e851fdaf09fe83c9db0446692dbb151fecbf5d77b72766f5c4f49aeb69193317";
+        let files = [("./src/lib.rs", 0o644, 10, "fn a() {}\n"), ("./run.sh", 0o755, 10, "echo hi\n"), ("./link", 0o777, 10, "->src/lib.rs"), (&long, 0o644, 10, "deep"), ("far", 0o777, 10, &format!("->{far}"))];
+        assert_eq!(fp(&files), known);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let dir = Dir::new("packed");
+            let at = |name: &str| dir.0.join("tree").join(name);
+            for (name, mode, _, content) in &files {
+                std::fs::create_dir_all(at(name).parent().unwrap()).unwrap();
+                match content.strip_prefix("->") {
+                    Some(target) => symlink(target, at(name)).unwrap(),
+                    None => {
+                        std::fs::write(at(name), content).unwrap();
+                        std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(*mode)).unwrap();
+                    }
+                }
+            }
+            // As a node from before its own packer packs them.
+            for format in ["gnu", "ustar"] {
+                let packed = dir.0.join(format!("{format}.tgz"));
+                let names = files.iter().map(|file| file.0).filter(|name| format == "gnu" || *name != "far");
+                let ran = std::process::Command::new("tar").arg(format!("--format={format}")).arg("-czf").arg(&packed).arg("-C").arg(dir.0.join("tree")).args(names).output().unwrap();
+                if format == "gnu" && !ran.status.success() {
+                    continue; // A `tar` that does not write it.
+                }
+                assert!(ran.status.success(), "{ran:?}");
+                let whole = if format == "gnu" { known.to_owned() } else { fp(&files[..4]) };
+                assert_eq!(tree_fingerprint(&packed).unwrap(), whole, "{format}");
+            }
+        }
+    }
+
+    /// A second gzip member, or anything after the first, is read by some and
+    /// not by others: such an archive has no fingerprint, least of all that of
+    /// the tree its first member holds.
+    #[test]
+    fn an_archive_is_one_gzip_member_and_nothing_after_it() {
+        let dir = Dir::new("members");
+        let of = |bytes: &[u8]| {
+            let at = dir.0.join("a.tgz");
+            std::fs::write(&at, bytes).unwrap();
+            tree_fingerprint(&at)
+        };
+        let past = Err("the folder's archive goes on past its end".to_owned());
+        let tar = tar_of(&[("a", 0o644, 1, "a")]);
+        let evil = tar_of(&[("a", 0o644, 1, "evil")]);
+        let (good, unended) = (gzipped(&tar), &tar[..tar.len() - 1024]);
+        assert_eq!(of(&good), tree_fingerprint_of(&tar[..]));
+        for after in [gzipped(&evil), gzipped(b""), gzipped(&[0; 1024]), b"more".to_vec(), vec![0], vec![0; 1024]] {
+            assert_eq!(of(&[&good[..], &after].concat()), past, "{} bytes after", after.len());
+        }
+        // A tar that never ends in the first, and goes on in the second.
+        assert_eq!(of(&[gzipped(unended), gzipped(&evil)].concat()), past);
+        // Nor one cut short, or not what its own sum says.
+        for len in [0, 5, good.len() / 2, good.len() - 8, good.len() - 1] {
+            assert!(of(&good[..len]).is_err(), "{len}");
+        }
+        let mut wrong = good.clone();
+        let sum = wrong.len() - 8;
+        wrong[sum] ^= 1;
+        assert!(of(&wrong).is_err());
+    }
+
+    /// Nor may a tar go on past its end: some take one block of zeros for it,
+    /// and some two, or none (`--ignore-zeros`).
+    #[test]
+    fn nothing_follows_the_end_of_an_archive_but_zeros() {
+        let (a, evil, end) = (file(b"a", b"a"), file(b"a", b"evil"), vec![0; 512]);
+        let tree = fp_raw(std::slice::from_ref(&a)).unwrap();
+        let of = |parts: &[&[u8]]| tree_fingerprint_of(&parts.concat()[..]);
+        for zeros in [0, 1, 2, 19] {
+            assert_eq!(of(&[&a, &end.repeat(zeros)]).as_ref(), Ok(&tree), "{zeros}");
+        }
+        let past = Err("an archive goes on past its end".to_owned());
+        for after in [&evil[..], b"garbage", b"\x01"] {
+            for zeros in [1, 2, 19] {
+                assert_eq!(of(&[&a, &end.repeat(zeros), after]), past, "{zeros}");
+            }
+        }
+        assert!(of(&[&a, b"garbage"]).is_err());
+        // Cut short, in its bytes or in what fills their last block.
+        assert!(of(&[&a[..512]]).is_err() && of(&[&a[..513]]).is_err() && of(&[&a[..100]]).is_err());
+    }
+
+    /// A number no `tar` writes so is read as one by some and another by
+    /// others, and what follows it as other files: in a file's header, and in
+    /// the one of a name or target too long for it (GNU `tar` takes `+11` for
+    /// 3445 bytes, others for 9).
+    #[test]
+    fn a_header_not_every_tar_reads_alike_has_no_fingerprint() {
+        use tar::EntryType;
+        let not_plain = Err(NOT_PLAIN.to_owned());
+        let odd: [&[u8]; 9] = [b"+11", b"+0000000011", b"-0000000011", b" 11", b"11\x0077", b"11 7", b"", b"\x80\0\0\0\0\0\0\0\0\0\0\x09", b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xf7"];
+        // Those the reader here takes for a number are refused by what they say;
+        // of the others, it may be the reader that refuses them.
+        let taken: [&[u8]; 3] = [odd[0], odd[1], odd[7]];
+        let refused = |got: Result<String, String>, size: &[u8], what: &str| {
+            assert!(got.is_err(), "{what} {size:?}");
+            if taken.contains(&size) {
+                assert_eq!(got, not_plain, "{what} {size:?}");
+            }
+        };
+        let sized = |size: &'static [u8]| {
+            move |header: &mut tar::Header| {
+                let field = &mut header.as_old_mut().size;
+                field.fill(0);
+                field[..size.len()].copy_from_slice(size);
+            }
+        };
+        let with_long = |long: EntryType, size: &'static [u8]| {
+            let after = if long == EntryType::GNULongName { file(b"stand-in", b"exit 1") } else { link(b"link", b"stand-in") };
+            fp_raw(&[file(b"Makefile", b"all:"), raw(long, b"././@LongLink", b"guard.sh\0", sized(size)), after, file(b"z", b"z")])
+        };
+        // Told plainly, each is the tree it says.
+        assert_eq!(with_long(EntryType::GNULongName, b"00000000011\0"), fp_raw(&[file(b"Makefile", b"all:"), file(b"guard.sh", b"exit 1"), file(b"z", b"z")]));
+        assert_eq!(with_long(EntryType::GNULongLink, b"00000000011\0"), fp_raw(&[file(b"Makefile", b"all:"), link(b"link", b"guard.sh"), file(b"z", b"z")]));
+        for size in odd {
+            for long in [EntryType::GNULongName, EntryType::GNULongLink] {
+                refused(with_long(long, size), size, &format!("{long:?}"));
+            }
+            refused(fp_raw(&[raw(EntryType::Regular, b"a", b"nine byte", sized(size)), file(b"z", b"z")]), size, "a file");
+        }
+        let changed = |change: &dyn Fn(&mut tar::Header)| fp_raw(&[raw(EntryType::Regular, b"a", b"a", change)]);
+        changed(&|_| {}).unwrap();
+        type Change<'a> = &'a dyn Fn(&mut tar::Header);
+        let odd: [(&str, Change); 8] = [
+            ("a mode of +644", &|header| header.as_old_mut().mode.copy_from_slice(b"+000644\0")),
+            ("a mode of none", &|header| header.as_old_mut().mode.fill(0)),
+            ("a mode in base 256", &|header| header.as_old_mut().mode.copy_from_slice(b"\x80\0\0\0\0\0\x01\xa4")),
+            ("a sum of +", &|header| {
+                header.set_cksum();
+                let sum = header.cksum().unwrap();
+                header.as_old_mut().cksum.copy_from_slice(format!("+{sum:06o}\0").as_bytes());
+            }),
+            ("a name of both formats", &|header| header.as_mut_bytes()[345..350].copy_from_slice(b"evil/")),
+            ("another version", &|header| header.as_mut_bytes()[257..265].copy_from_slice(b"ustar\x0077")),
+            ("no format", &|header| header.as_mut_bytes()[257..265].fill(0)),
+            ("a sum that is not its own", &|header| header.as_old_mut().cksum.copy_from_slice(b"000001\0 ")),
+        ];
+        for (what, change) in odd {
+            assert!(changed(change).is_err(), "{what}");
+        }
+    }
+
+    /// Only files, links and names too long for their headers are taken: not
+    /// pax records, which say again what a header does, nor any other kind.
+    #[test]
+    fn an_archive_of_anything_but_files_and_links_has_no_fingerprint() {
+        use tar::EntryType;
+        let not_plain = Err(NOT_PLAIN.to_owned());
+        let a = || file(b"a", b"a");
+        for records in [&b"9 path=b\n"[..], b"9 size=0\n", b"19 linkpath=nowhere\n", b"23 GNU.sparse.name=ev\n\n", b""] {
+            for kind in [EntryType::XHeader, EntryType::XGlobalHeader] {
+                assert_eq!(fp_raw(&[raw(kind, b"x", records, |_| {}), a()]), not_plain, "{kind:?} {records:?}");
+            }
+        }
+        for kind in [EntryType::Link, EntryType::Directory, EntryType::Char, EntryType::Block, EntryType::Fifo, EntryType::Continuous, EntryType::GNUSparse, EntryType::new(b'D'), EntryType::new(b'V'), EntryType::new(b'Z')] {
+            let odd = raw(kind, b"odd", b"", |header| header.as_old_mut().linkname[0] = b'a');
+            assert_eq!(fp_raw(&[a(), odd]), not_plain, "{kind:?}");
+        }
+        // Names too long for no entry, for two, or of a link that is a file.
+        let long = |kind| raw(kind, b"././@LongLink", b"long\0", |_| {});
+        let (name, target) = (|| long(EntryType::GNULongName), || long(EntryType::GNULongLink));
+        for entries in [vec![a(), name()], vec![a(), target()], vec![name(), name(), a()], vec![target(), target(), link(b"l", b"a")], vec![target(), a()]] {
+            assert_eq!(fp_raw(&entries), not_plain);
+        }
+        assert_eq!(fp_raw(&[target(), name(), link(b"l", b"a")]), fp_raw(&[link(b"long", b"long")]));
+        // A link that holds bytes, or leads nowhere.
+        assert!(fp_raw(&[link(b"l", b"")]).is_err());
+        assert!(fp_raw(&[raw(EntryType::Symlink, b"l", b"bytes", |header| header.as_old_mut().linkname[0] = b'a')]).is_err());
+        assert!(fp_raw(&[raw(EntryType::GNULongLink, b"././@LongLink", b"a\0b\0", |_| {}), link(b"l", b"a")]).is_err());
+    }
+
+    /// GNU `tar` reads a name or target too long for its header on to a NUL,
+    /// past its own end into what fills its block: one with none at its end
+    /// may be another there, and the tree told here never unpacked.
+    #[test]
+    fn a_long_name_or_target_that_no_nul_ends_has_no_fingerprint() {
+        use tar::EntryType;
+        let not_plain = Err(NOT_PLAIN.to_owned());
+        // `text`, and `filler` in its last block after it.
+        let long = |kind, text: &[u8], filler: &[u8]| {
+            let mut entry = raw(kind, b"././@LongLink", text, |_| {});
+            entry[512 + text.len()..][..filler.len()].copy_from_slice(filler);
+            entry
+        };
+        let names = |text: &[u8], filler: &[u8]| fp_raw(&[file(b"check.sh", b"exit 0"), long(EntryType::GNULongName, text, filler), file(b"stand-in", b"exit 1"), file(b"z", b"z")]);
+        let targets = |text: &[u8], filler: &[u8]| fp_raw(&[long(EntryType::GNULongLink, text, filler), link(b"cur", b"stand-in"), file(b"z", b"z")]);
+        assert_eq!(names(b"check.sh\0", b""), fp_raw(&[file(b"check.sh", b"exit 1"), file(b"z", b"z")]));
+        assert_eq!(targets(b"a\0", b""), fp_raw(&[link(b"cur", b"a"), file(b"z", b"z")]));
+        // What fills the block after its NUL is read by none.
+        assert_eq!(targets(b"a\0", b"b\0"), targets(b"a\0", b""));
+        for filler in [&b".orig\0"[..], b"\0", b""] {
+            assert_eq!(names(b"check.sh", filler), not_plain, "{filler:?}");
+            assert_eq!(targets(b"a", filler), not_plain, "{filler:?}");
+        }
+        // One that fills its block whole, and one of nothing.
+        for text in [&[b'n'; 512][..], b""] {
+            assert_eq!(names(text, b""), not_plain, "{}", text.len());
+            assert_eq!(targets(text, b""), not_plain, "{}", text.len());
+        }
+    }
+
+    /// Where a header says it leads is read by some whatever it is: busybox
+    /// makes an empty file that says so a hard link, and bsdtar makes a link
+    /// that does not a file, though the entry before it says where.
+    #[test]
+    fn a_file_that_leads_somewhere_or_a_link_that_does_not_has_no_fingerprint() {
+        use tar::EntryType;
+        let not_plain = Err(NOT_PLAIN.to_owned());
+        for data in [&b""[..], b"bytes"] {
+            // Its first byte alone is what one looks at; no `tar` writes others.
+            for at in [0, 1, 99] {
+                let leads = raw(EntryType::Regular, b"b", data, |header| header.as_old_mut().linkname[at] = b'a');
+                assert_eq!(fp_raw(&[file(b"a", b"a"), leads]), not_plain, "{data:?} {at}");
+            }
+        }
+        let target = || raw(EntryType::GNULongLink, b"././@LongLink", b"a\0", |_| {});
+        assert_eq!(fp_raw(&[target(), link(b"cur", b"stand-in")]), fp_raw(&[link(b"cur", b"a")]));
+        assert_eq!(fp_raw(&[target(), link(b"cur", b"")]), not_plain);
+        assert_eq!(fp_raw(&[target(), link(b"cur", b"\0a")]), not_plain);
+    }
+
+    /// Whether a file is below another is told whatever sorts between them,
+    /// and in one look at each name, however deep: a small archive may hold
+    /// many that part only at their ends.
+    #[test]
+    fn files_below_others_are_found_in_one_pass() {
+        let below = |paths: &[&str]| {
+            let sorted: std::collections::BTreeSet<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
+            let slow = sorted.iter().any(|path| path.iter().enumerate().any(|(at, b)| *b == b'/' && sorted.contains(&path[..at])));
+            assert_eq!(any_below_another(sorted.into_iter()), slow, "{paths:?}");
+            slow
+        };
+        // `!`, `-` and `.` sort before `/`, `0` after it.
+        for paths in [&["d", "d!", "d-", "d.", "d/x"][..], &["d", "d!", "d!a", "d-/y", "d.x/y", "d/x"], &["a", "a!", "a!b", "a!b/c"], &["d/e", "d/e-", "d/e/f/g"], &["d", "d/x"]] {
+            assert!(below(paths), "{paths:?}");
+        }
+        for paths in [&["d", "d!", "d-", "d.", "d0", "dd"][..], &["d", "d!/x", "d-/x", "d./x", "d0/x"], &["d-", "d/x", "d/y"], &["d/x", "d/x-", "d/x.y/z", "d0"], &["a/d", "d/x"], &["d"], &[]] {
+            assert!(!below(paths), "{paths:?}");
+        }
+        // Every tree of up to four of these.
+        let names = ["d", "d!", "d-/x", "d.", "d/", "d/x", "d/x-", "d/x/y", "d0", "e/d"];
+        for of in 0..1usize << names.len() {
+            if of.count_ones() <= 4 {
+                let some: Vec<&str> = names.iter().enumerate().filter(|(at, _)| of >> at & 1 == 1).map(|(_, name)| *name).collect();
+                below(&some);
+            }
+        }
+        // As many bytes of names as an archive may hold, each 125,000 folders
+        // deep. Looking for each folder of each took minutes.
+        let deep = "a/".repeat(125_000);
+        let mut paths: Vec<Vec<u8>> = (0..128).map(|n| format!("{deep}{n:03}").into_bytes()).collect();
+        let began = std::time::Instant::now();
+        assert!(!any_below_another(paths.iter().map(Vec::as_slice)));
+        paths.push(format!("{deep}127/x").into_bytes());
+        assert!(any_below_another(paths.iter().map(Vec::as_slice)));
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "{:?}", began.elapsed());
+        // And so told of an archive.
+        let long = |path: &[u8]| [raw(tar::EntryType::GNULongName, b"././@LongLink", &[path, b"\0"].concat(), |_| {}), file(b"stand-in", b"")].concat();
+        let entries: Vec<Vec<u8>> = paths.iter().map(|path| long(path)).collect();
+        fp_raw(&entries[..128]).unwrap();
+        assert_eq!(fp_raw(&entries), Err(NOT_PLAIN.to_owned()));
+        assert!(began.elapsed() < std::time::Duration::from_secs(30), "{:?}", began.elapsed());
+    }
+
+    /// A tree is told by its names alone only where they name one tree,
+    /// whatever order it is unpacked in.
+    #[test]
+    fn a_tree_told_two_ways_by_its_names_has_no_fingerprint() {
+        let not_plain = Err(NOT_PLAIN.to_owned());
+        for name in [&b"/a"[..], b"../a", b"a/../b", b"a/./b", b"a//b", b"a/", b".", b"./", b"", b".//a"] {
+            assert_eq!(fp_raw(&[file(name, b"a")]), not_plain, "{:?}", String::from_utf8_lossy(name));
+        }
+        let nul = raw(tar::EntryType::GNULongName, b"././@LongLink", b"a\0b\0", |_| {});
+        assert_eq!(fp_raw(&[nul, file(b"a", b"a")]), not_plain);
+        // A file below another, or below a link to a folder: which comes first
+        // is what is unpacked.
+        for above in [file(b"d", b"a file"), link(b"d", b"other")] {
+            for name in [&b"d/x"[..], b"./d/x", b"d/e/x"] {
+                assert_eq!(fp_raw(&[above.clone(), file(name, b"x")]), not_plain);
+                assert_eq!(fp_raw(&[file(name, b"x"), above.clone()]), not_plain);
+            }
+            fp_raw(&[above.clone(), file(b"d-/x", b"x"), file(b"dd", b"x")]).unwrap();
+        }
+        // Twice, a file is its last (Git lists one in conflict once a side);
+        // a link and anything else there is not told.
+        assert_eq!(fp_raw(&[file(b"a", b"1"), file(b"./a", b"2")]), fp_raw(&[file(b"a", b"2")]));
+        assert_eq!(fp_raw(&[link(b"l", b"a"), link(b"l", b"a")]), fp_raw(&[link(b"l", b"a")]));
+        for twice in [[file(b"a", b"1"), link(b"a", b"b")], [link(b"a", b"b"), file(b"a", b"1")], [link(b"a", b"b"), link(b"a", b"c")]] {
+            assert_eq!(fp_raw(&twice), not_plain);
+        }
     }
 
     /// A receipt removed is gone, and says it was there; removing one

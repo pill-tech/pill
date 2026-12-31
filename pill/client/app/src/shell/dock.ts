@@ -54,7 +54,7 @@ export function dockTab(p: Place): DockTab {
   // A project's Routines are a row of its own list, as its Wiki and Roles are.
   if (k === "runs" || k === "settings") return p.project ? "home" : "more";
   // Home's All views opens from More on the phone; a project's from its sidebar's `All views (N)` (drawn when it holds a
-  // hidden, suggested or past-the-cap row) or from Search, under Home.
+  // hidden or suggested row) or from Search, under Home.
   if (k === "views") return p.project ? "home" : "more";
   // Settings as a place is under More; a project's own page stands under Home (7.12).
   if (k === "settings-page") return p.screen.kind === "settings-page" && p.screen.area === "projects" ? "home" : "more";
@@ -150,7 +150,7 @@ export const MORE_PLACES: readonly MorePlace[] = [
   { get label() { return t("common.usage"); }, icon: "i-chart", to: { project: null, screen: { kind: "usage" } } },
   // Home's All views (Sidebar Pages S4, Hive #22269): the phone's Home column draws no list until a View is pinned, so
   // a hidden or suggested Home View is reached from here (or Search), as a project's is from its sidebar's
-  // `All views (N)`, drawn when the project holds a hidden, suggested or past-the-cap row.
+  // `All views (N)`, drawn when the project holds a hidden or suggested row.
   { get label() { return t("common.views"); }, icon: "i-layers", to: { project: null, screen: { kind: "views" } } },
   { get label() { return t("common.settings"); }, icon: "i-gear", to: "settings" },
 ];

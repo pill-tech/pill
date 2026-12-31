@@ -105,6 +105,7 @@ pub mod link_queue;
 pub mod link_tokens;
 pub mod media_render;
 pub mod mention;
+pub mod node_diag;
 pub mod node_files;
 pub mod oauth_page;
 pub mod outward;

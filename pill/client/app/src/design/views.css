@@ -233,9 +233,14 @@ button.vw-lrow.danger {
 .vw-ov-menu .vw-le {
   display: contents;
 }
-/* Where a menu is in groups, the lines between them are the only ones. */
-.vw-ov-menu [role="group"][data-grouped] .vw-ledger > li + li {
+/* The lines between a menu's groups are the only ones. */
+.vw-ov-menu [role="group"] .vw-ledger > li + li {
   border-top: 0;
+}
+/* What cannot be chosen now is dim, as in the menu under a button (`.cxm-i`). */
+.vw-ov-menu button.vw-lrow:disabled {
+  opacity: var(--u-dim, 0.45);
+  cursor: default;
 }
 .vw-ov-menu .vw-le > .u-ic {
   flex: none;

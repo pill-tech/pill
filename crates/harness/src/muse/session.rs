@@ -367,8 +367,12 @@ pub(super) struct Runner {
     /// The resumed session said it has no standing effort (its snapshot
     /// carries none): nothing to reset.
     standing_unset: bool,
-    /// The session's model as Muse last said it.
+    /// The session's model as Muse last said it, its own `default` too: what
+    /// a prompt's model is checked against.
     session_model: Option<String>,
+    /// The last model known by name, never Muse's `default`: what a turn
+    /// Muse starts itself is said to run on.
+    named_model: Option<String>,
     /// The catalog's default efforts, read when a standing effort must go
     /// back to the model's own.
     efforts: Option<ModelEfforts>,
@@ -436,6 +440,7 @@ impl Runner {
             published_tools: Vec::new(),
             standing_unset: false,
             session_model: None,
+            named_model: None,
             efforts: None,
             watchdog: TurnWatchdog::new(WatchdogConfig::default()),
             waits: crate::watchdog::HumanWaits::default(),
@@ -507,11 +512,14 @@ impl Runner {
     }
 
     fn model(&self) -> Option<&str> {
-        self.request
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty() && *m != "default")
+        self.request.model.as_deref().and_then(real_model)
+    }
+
+    /// Keep `said` as the session's model by name, if it names one.
+    fn name_model(&mut self, said: Option<&str>) {
+        if let Some(model) = said.and_then(real_model) {
+            self.named_model = Some(model.to_owned());
+        }
     }
 
     fn approval_mode(&self) -> &'static str {
@@ -1064,6 +1072,7 @@ impl Runner {
             model = Some(wanted);
         }
         self.session_model = model.clone();
+        self.name_model(model.as_deref());
         // The session's standing effort, so the turns Muse starts itself
         // (wakes) think as hard as the ones this run sends. A run with no
         // effort leaves Muse's default, also on a resumed session that may
@@ -1348,6 +1357,7 @@ impl Runner {
         backlog.retain(|frame| model_changed(std::slice::from_ref(frame), &self.session).is_none());
         if actual.is_none() && reason.is_none() {
             self.session_model = Some(wanted.to_owned());
+            self.name_model(Some(wanted));
             return Ok(Ok(()));
         }
         let reason = reason.unwrap_or_default();
@@ -1360,6 +1370,7 @@ impl Runner {
             "the session is not on the run's model; the prompt is not sent: {reason}"
         );
         let error = model_refused(wanted, actual.as_deref(), &reason, &self.session);
+        self.name_model(actual.as_deref());
         self.session_model = actual;
         Ok(Err(error))
     }
@@ -1859,13 +1870,14 @@ impl Runner {
                     self.turn.note_wake();
                     self.begin(turn);
                     self.assistant = uuid::Uuid::new_v4().to_string();
-                    self.started(
-                        self.request
-                            .model
-                            .clone()
-                            .unwrap_or_else(|| "default".into()),
-                    )
-                    .await?;
+                    // The session's model by name, never Muse's `default`
+                    // when one is known.
+                    let wake_model = self
+                        .named_model
+                        .clone()
+                        .or_else(|| self.model().map(str::to_owned))
+                        .unwrap_or_else(|| "default".into());
+                    self.started(wake_model).await?;
                 }
             }
             "item/started" | "item/updated" | "item/completed" => {
@@ -2066,6 +2078,7 @@ impl Runner {
             "session/modelChanged" => {
                 if let Some(model) = params["modelId"].as_str().filter(|m| !m.is_empty()) {
                     self.session_model = Some(model.to_owned());
+                    self.name_model(Some(model));
                 }
             }
             "turn/completed" => {
@@ -2096,6 +2109,7 @@ impl Runner {
                 if self.active.is_some()
                     || turn.as_ref().is_some_and(|turn| self.ended.contains(turn)) =>
             {
+                self.name_model(params["modelId"].as_str().or_else(|| params["model"].as_str()));
                 self.emit(token_usage(&params)).await?;
             }
             "session/contextUsage" => {
@@ -2409,6 +2423,13 @@ fn answer(question: &UserInputQuestion, labels: &[String]) -> Value {
     answer
 }
 
+/// A model's id as Muse or the request says it, if it names one: neither
+/// empty nor Muse's own `default`, which names no model.
+fn real_model(raw: &str) -> Option<&str> {
+    let model = raw.trim();
+    (!model.is_empty() && !model.eq_ignore_ascii_case("default")).then_some(model)
+}
+
 /// One request's `session/tokenUsage` as the turn's usage. Muse's prompt
 /// (`promptTokens`, `usage.inputTokens`) holds what the cache served and
 /// took, and its output the reasoning: the cache is said apart, and the
@@ -2581,6 +2602,18 @@ mod tests {
         assert!(!muse_pre_approved(&json!({ "toolName": "mcp__pill_cua_muse_test__click", "subject": { "kind": "shell", "command": "ls" } })));
         assert!(!muse_pre_approved(&json!({ "toolName": "mcp__pill_cua_muse_test__click", "subject": { "path": "a.txt" } })));
         assert!(!muse_pre_approved(&json!({ "toolName": "mcp__other__click", "subject": { "kind": "tool" } })));
+    }
+
+    /// Muse's own `default`, in any case, and an empty id name no model;
+    /// any other id is the model, trimmed.
+    #[test]
+    fn muse_default_names_no_model() {
+        for raw in ["default", "DEFAULT", " Default ", "", "   "] {
+            assert_eq!(real_model(raw), None, "{raw:?}");
+        }
+        assert_eq!(real_model(" muse-wonder-1.0-contributor "), Some("muse-wonder-1.0-contributor"));
+        assert_eq!(real_model("muse-spark-1.3"), Some("muse-spark-1.3"));
+        assert_eq!(real_model("default-2"), Some("default-2"), "only the word itself");
     }
 
     #[test]
@@ -3134,7 +3167,7 @@ mod default_tier_tests {
         let host = Host::spawn(
             &silent_host(),
             dir.path(),
-            Mode::Session { sandbox: true },
+            Mode::Session { sandbox: true, trusted: true },
             &Default::default(),
         )
         .unwrap();
@@ -3194,7 +3227,7 @@ mod drain_tests {
         let host = Host::spawn(
             &silent_host(),
             dir,
-            Mode::Session { sandbox: true },
+            Mode::Session { sandbox: true, trusted: true },
             &Default::default(),
         )
         .unwrap();

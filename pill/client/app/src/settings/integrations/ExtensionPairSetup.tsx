@@ -60,6 +60,20 @@ export const awaySays = (machine: string, browser: string): string => t("setting
  */
 export const appSays = (machine: string, browser: string): string => t("settingsInline.extensionPairSetup.pairPillsDesktopApp", { browser, machine });
 
+/**
+ * Whether the hub turned a step away because this screen is not on the machine (Ruling 44: its own sentence, or the
+ * machine's `not_on_host`). Of a step's failures only that one is said as where to finish: the rows are drawn at the
+ * machine alone, so any other is said as the step that did not work.
+ */
+export const refusedElsewhere = (reason: string): boolean => /^\s*(?:not_on_host\b|open pill on .+ to connect its browser\b)/i.test(reason);
+
+/**
+ * The machine's own words for a store page or a pairing link that did not come, saying no more than that: the row says
+ * it in the app's language instead, and to try again. One that says why (`the helper could not make a pairing link:
+ * <why>`) is said as it is.
+ */
+export const saysNoWhy = (reason: string): boolean => /^\s*(?:\S+ did not open the store page|the store page did not open|the helper (?:printed no|could not make a) pairing link)\.?\s*$/i.test(reason);
+
 /** The fields a paired browser's profile keeps, and only those (Track 1's `BOUND_BROWSER_FIELDS`). */
 export function boundFields(b: { browser_id?: string; app?: string; name?: string }): Record<string, string> {
   return { ...(b.browser_id ? { browser_id: b.browser_id } : {}), ...(b.app ? { browser_app: b.app } : {}), ...(b.name ? { browser_name: b.name } : {}) };
@@ -255,6 +269,16 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     dropPairLink();
   };
   const rowsOn = () => x.stage() === "working";
+  /** Whether the note over the rows is the store's: it goes with the store's button, once the extension answers. */
+  let storeWhy = false;
+  /** A step that failed: its line over the rows, and said aloud, as one that worked is (`step`). */
+  const rowFailed = (line: string, ofStore = false) => {
+    storeWhy = ofStore;
+    setRowWhy(line);
+    x.say(line);
+  };
+  /** A refused step's line: where to finish (Ruling 44), the hub's or the machine's own why, else `line`. */
+  const stepSays = (reason: string, line: string): string => (refusedElsewhere(reason) ? elsewhere() : saysNoWhy(reason) ? line : x.words(reason, line));
   const secs = () => Math.max(0, Math.round((until() - x.now()) / 1000));
 
   /**
@@ -315,6 +339,8 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     // taken at its word.
     if (!seen() && (b || (s.extension_connected && !s.browsers?.length))) {
       setSeen(true);
+      // "Try again" never outlives its button. A link's note stays: Copy link is still there.
+      if (storeWhy) setRowWhy("");
       step(t("settingsInline.extensionPairSetup.connectedPairingNext", { name: name() }));
     }
     const nowPaired = b ? b.paired : s.paired && !s.browsers?.length && !known().length && !left.length;
@@ -467,7 +493,8 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     setBusy("open");
     const a = await pairStep(e.id, "open_store", { browser: s.browser, ...named() }).finally(() => setBusy(""));
     if (!x.live(gen)) return;
-    if (!a.ok) return void setRowWhy(x.words(a.reason, elsewhere()));
+    // The extension answered while this was on its way: its button is gone, and there is nothing to try again.
+    if (!a.ok) return seen() ? undefined : rowFailed(stepSays(a.reason, t("settingsInline.extensionPairSetup.storeCouldNotOpened", { label: s.label })), true);
     setOpened(true);
     step(t("settingsInline.extensionPairSetup.waiting", { name: name() }));
   };
@@ -483,12 +510,12 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     if (!x.live(gen)) return void setBusy("");
     if (!clear) {
       setBusy("");
-      return void setRowWhy(t("settingsInline.extensionPairSetup.earlierPairingCouldNotRemoved", { hostName: x.hostName() }));
+      return rowFailed(t("settingsInline.extensionPairSetup.earlierPairingCouldNotRemoved", { hostName: x.hostName() }));
     }
     linked = true;
     const a = await pairStep(e.id, "start", { ...(s ? { browser: s.browser } : {}), ...(replacing ? { replace_browser_id: replacing } : {}), ...named() }).finally(() => setBusy(""));
     if (!x.live(gen)) return;
-    if (!a.ok) return void setRowWhy(x.words(a.reason, elsewhere()));
+    if (!a.ok) return rowFailed(stepSays(a.reason, t("settingsInline.extensionPairSetup.linkCouldNotMade")));
     setUntil(a.expiresAt ?? Date.now() + ttl * 1000);
     setOver(false);
     const mins = t(Math.round(ttl / 60) === 1 ? "settingsInline.detail.minutes.one" : "settingsInline.detail.minutes.many", { n: Math.round(ttl / 60) });
@@ -511,7 +538,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
         step(t(Math.round(ttl / 60) === 1 ? "settingsInline.extensionPairSetup.linkCopiedWorksOnceMinutes.one" : "settingsInline.extensionPairSetup.linkCopiedWorksOnceMinutes.many", { n: Math.round(ttl / 60) }));
       } else {
         setUntil(0);
-        setRowWhy(t("settingsInline.extensionPairSetup.linkCouldNotCopiedMake"));
+        rowFailed(t("settingsInline.extensionPairSetup.linkCouldNotCopiedMake"));
       }
     });
   };
@@ -530,7 +557,9 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".um-int-sheet .u-sheet-f .u-btn.pri:not(:disabled)")?.focus({ preventScroll: true }));
     } else {
       setTest("bad");
-      setTestWhy(x.words(a.reason, t("settingsInline.extensionPairSetup.didNotOpenWindowCheck", { name: name(), hostName: x.hostName() })));
+      const why = x.words(a.reason, t("settingsInline.extensionPairSetup.didNotOpenWindowCheck", { name: name(), hostName: x.hostName() }));
+      setTestWhy(why);
+      x.say(why);
     }
   };
   /** "Connect": the profile made at "Continue" (or the one paired again), bound to the browser that answered. */

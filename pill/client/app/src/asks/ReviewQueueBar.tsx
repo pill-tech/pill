@@ -149,8 +149,8 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
       frame = 0;
       setSeen({
         options: Math.min(9, rqOptionInputs(root.querySelector("[data-rq-opt-target] fieldset.aop")).length),
-        // What Enter does now, as the view's Enter decides it: nothing with What changes? open (the caret goes there) or
-        // a held button (a file still going up).
+        // The filled button Enter would press: nothing with What changes? open (the caret goes there) or a held button (a
+        // file still going up). An asker's update not looked at yet is not said here (`rqEnterHint`).
         enter: rqEnterHint(root),
         // A comment's field, never a secret's own (the value pasted, or said in words).
         note: [...root.querySelectorAll(".akb textarea, .akq textarea")].some((f) => !f.closest(".um-secret-wrap, .um-secret-wf")),

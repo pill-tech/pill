@@ -7,10 +7,10 @@
 //! allows anyway (the iframe's CSP refuses inline handlers, `eval` and
 //! every connection; the linter says so before the page ever runs):
 //!
-//! The rule ids are the canonical twenty-five ([`RULES`]), the same as the
+//! The rule ids are the canonical twenty-six ([`RULES`]), the same as the
 //! app's own linter's: the core twelve, six on the page's structure, one on
 //! the SDK, then Kit 2's six (the SDK's surface, its typed ports, and what
-//! a person needs to use the page).
+//! a person needs to use the page), and last the one on a View's settings.
 //!
 //! - `raw-color`: a hex color, `rgb()`/`hsl()` and kin, or a named CSS
 //!   color (a `var(--x, …)` fallback and an SVG paint attribute, quoted or
@@ -67,6 +67,11 @@
 //!   `aria-keyshortcuts` on it, and no move or reorder control or
 //!   `pill.menu` in the page), or a `dragstart` listener with no `keydown`
 //!   one.
+//! - `customize`: a `pill-customize` block that declares no settings Pill
+//!   can draw: not in its own tag to the letter, after another script, a
+//!   second one, or not as [`crate::sidebar_page_customize`] reads it. On
+//!   either kit, and whether or not the hub offers settings, so a View made
+//!   now has them when it does.
 //!
 //! Comments are not looked at. The scanner reads HTML, CSS and script as
 //! text, never runs anything, and is linear in the page's size.
@@ -119,6 +124,7 @@ pub fn fix_of(rule: &str, kit: u32) -> &'static str {
         "unlabelled-control" => "name every control: an icon-only button or link takes `aria-label` (or `title`), and an input, select or textarea takes `aria-label`, a `placeholder`, or a `<label>` round it or `for` its `id`",
         "status-dot" if kit >= 3 => "no status dots: say the state with a `<pill-icon data-tone>` and its label, or in words with `.u-chip`",
         "status-dot" => "no status dots: say the state in words with `.u-chip` (and `data-tone`), so it reads without colour",
+        "customize" => "a View's settings are one `<script type=\"application/json\" id=\"pill-customize\">`, to the letter, before the page's first script, with no `<` in it: `{\"v\":1,\"live\":true,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"]],\"default\":\"all\"}]}`. At most 12 controls and 16 KiB; `id` and each earlier id in `was` once; `at` show, layout or badge; `type` choice, set, toggle, number or text; `label` of at most 40 characters; a choice or a set has `options` (24 at most) or `from` ({slot, field} or {dataset, field}); a set may have `order`, a number `min`, `max` and `unit`; every control has a `default` it takes. `live` is the block's, for a page that listens for `pill:customize`",
         "drag-only" => "dragging needs a keyboard way too: give the draggable `aria-keyshortcuts` and handle `keydown`, or add a Move control (`data-move`, an `aria-label` that says move or reorder, or `pill.menu`); `pill.ui.kanban` does both",
         _ => "see `sidebar_page_guide`",
     }
@@ -126,8 +132,8 @@ pub fn fix_of(rule: &str, kit: u32) -> &'static str {
 
 /// The canonical rule ids, shared with the app's own linter (S3,
 /// `client/app/src/sidebar-pages/lint.ts` `RULE_IDS`, in the same order):
-/// the core twelve, the six on the page's structure, `clipboard-api`, then
-/// Kit 2's six.
+/// the core twelve, the six on the page's structure, `clipboard-api`, Kit
+/// 2's six, then `customize`.
 pub const RULES: &[&str] = &[
     "raw-color",
     "shadow",
@@ -154,6 +160,7 @@ pub const RULES: &[&str] = &[
     "unlabelled-control",
     "status-dot",
     "drag-only",
+    "customize",
 ];
 
 /// `window.pill` as the frame makes it (`client/app/src/sidebar-pages/frame.ts`,
@@ -295,9 +302,14 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
                     script(&mut found, text, region.start, own);
                     kit2.script(&mut found, text, region.start, declared_slots);
                 }
+                Kind::Text => {
+                    emoji(&mut found, text, region.start);
+                    kit2.text(&mut found, text);
+                }
             }
         }
         kit2.finish(&mut found);
+        customize(&mut found, html);
     }
     let starts: Vec<usize> = std::iter::once(0).chain(html.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(at, _)| at + 1)).collect();
     let mut issues: Vec<Issue> = found
@@ -315,6 +327,8 @@ pub fn report(linted: &Linted, kit: u32) -> Option<String> {
     if linted.total == 0 {
         return None;
     }
+    // How to fix a rule's problems is said once, at the first of them.
+    let mut fixes = std::collections::HashSet::new();
     let told: Vec<String> = linted
         .issues
         .iter()
@@ -324,12 +338,13 @@ pub fn report(linted: &Linted, kit: u32) -> Option<String> {
             let whole = matches!(issue.rule, "empty" | "size");
             let at = if issue.line > 0 && !whole { format!("line {}", issue.line) } else { "the page".to_owned() };
             let found = if issue.found.is_empty() { String::new() } else { format!(" `{}`", issue.found) };
-            format!("- {at} [{}]{found}: {}", issue.rule, fix_of(issue.rule, kit))
+            let fix = if fixes.insert(issue.rule) { format!(": {}", fix_of(issue.rule, kit)) } else { String::new() };
+            format!("- {at} [{}]{found}{fix}", issue.rule)
         })
         .collect();
     let more = linted.total.saturating_sub(told.len());
     let mut text = format!(
-        "the page was not published: {} lint problem{} (fix each and publish again; `sidebar_page_guide` has every rule)\n{}",
+        "the page was not published: {} lint problem{} (fix each and publish again; a rule's fix is said once; `sidebar_page_guide` has every rule)\n{}",
         linted.total,
         if linted.total == 1 { "" } else { "s" },
         told.join("\n")
@@ -371,17 +386,20 @@ impl Found {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Markup,
     Comment,
     Style,
     Script,
+    /// What a `<title>` or a `<textarea>` holds: words, whatever they look
+    /// like.
+    Text,
 }
 
-struct Region {
-    kind: Kind,
-    start: usize,
-    end: usize,
+pub(crate) struct Region {
+    pub(crate) kind: Kind,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// Where `needle` (ASCII, lowercase) is in `hay` from `from`, any case.
@@ -397,7 +415,7 @@ fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
 /// Where a comment whose body starts at `from` (just past `<!--`) ends, as
 /// HTML ends it: an abrupt `<!-->` or `<!--->`, else the first `-->` or
 /// `--!>`, else the end of the page.
-fn comment_end(html: &str, from: usize) -> usize {
+pub(crate) fn comment_end(html: &str, from: usize) -> usize {
     let rest = &html[from..];
     if rest.starts_with('>') {
         return from + 1;
@@ -405,19 +423,28 @@ fn comment_end(html: &str, from: usize) -> usize {
     if rest.starts_with("->") {
         return from + 2;
     }
-    let closed = rest.find("-->").map(|e| from + e + 3);
-    let banged = rest.find("--!>").map(|e| from + e + 4);
-    match (closed, banged) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => html.len(),
+    // Each `--` looked at once, and none past the one that ends it: a page of
+    // many comments is read in one pass.
+    let mut at = from;
+    while let Some(found) = html[at..].find("--") {
+        let dashes = at + found;
+        let after = &html[dashes + 2..];
+        if after.starts_with('>') {
+            return dashes + 3;
+        }
+        if after.starts_with("!>") {
+            return dashes + 4;
+        }
+        at = dashes + 1;
     }
+    html.len()
 }
 
-/// Where a raw-text element's end tag (`</script`, `</style`) is from
+/// Where the end tag of an element whose body is no markup (`</script`,
+/// `</style`, `</title`, `</textarea`) is from
 /// `from`, as HTML finds it: the name whole, then whitespace, `/` or `>`
 /// (`</scriptx>` ends nothing).
-fn end_tag(html: &str, close: &str, from: usize) -> Option<usize> {
+pub(crate) fn end_tag(html: &str, close: &str, from: usize) -> Option<usize> {
     let bytes = html.as_bytes();
     let mut at = from;
     while let Some(found) = find_ci(html, close, at) {
@@ -430,29 +457,65 @@ fn end_tag(html: &str, close: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// The end of a tag that starts at `at` (`<`): just past its `>`, quotes
-/// kept whole.
-fn tag_end(html: &str, at: usize) -> usize {
+/// Where the name of a tag that starts at `at` (`<`) ends, as HTML ends it:
+/// at whitespace, `/` or `>`.
+pub(crate) fn tag_name_end(bytes: &[u8], at: usize) -> usize {
+    bytes[at + 1..].iter().position(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>')).map_or(bytes.len(), |end| at + 1 + end)
+}
+
+/// The end of a start tag at `at` (`<`), as HTML ends it: just past the
+/// first `>` that is in no attribute's quoted value. A quote opens a value
+/// only right after `=`, so a stray one (`<p it's>`) hides nothing of the
+/// page after it; a value left open runs to the page's end. The app's
+/// `tagEnd` ends it alike, and the smoke check stamps scripts by it.
+pub(crate) fn tag_end(html: &str, at: usize) -> usize {
     let bytes = html.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = at + 1;
+    let space = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_whitespace);
+    let mut i = tag_name_end(bytes, at);
     while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return i + 1,
-            None => {}
+        if bytes[i] == b'>' {
+            return i + 1;
         }
+        if space(i) || bytes[i] == b'/' {
+            i += 1;
+            continue;
+        }
+        // An attribute's name, whose first character may be anything.
         i += 1;
+        while i < bytes.len() && !space(i) && !matches!(bytes[i], b'/' | b'>' | b'=') {
+            i += 1;
+        }
+        let mut j = i;
+        while space(j) {
+            j += 1;
+        }
+        if bytes.get(j) != Some(&b'=') {
+            continue;
+        }
+        j += 1;
+        while space(j) {
+            j += 1;
+        }
+        i = match bytes.get(j).copied() {
+            Some(quote @ (b'"' | b'\'')) => match bytes[j + 1..].iter().position(|b| *b == quote) {
+                Some(close) => j + 1 + close + 1,
+                None => return bytes.len(),
+            },
+            _ => {
+                while j < bytes.len() && !space(j) && bytes[j] != b'>' {
+                    j += 1;
+                }
+                j
+            }
+        };
     }
     bytes.len()
 }
 
-/// The page split into markup, comments, and the inside of its `<style>`
-/// and `<script>` elements.
-fn regions(html: &str) -> Vec<Region> {
+/// The page split into markup, comments, the inside of its `<style>` and
+/// `<script>` elements, and that of its `<title>`s and `<textarea>`s. A tag
+/// is passed over whole: a `<script>` in an attribute's value opens nothing.
+pub(crate) fn regions(html: &str) -> Vec<Region> {
     let mut out = Vec::new();
     let bytes = html.as_bytes();
     let mut markup_from = 0;
@@ -475,27 +538,27 @@ fn regions(html: &str) -> Vec<Region> {
             i = end;
             continue;
         }
-        let rest = &bytes[i + 1..];
-        let opens = |name: &str| {
-            rest.len() > name.len() && rest[..name.len()].eq_ignore_ascii_case(name.as_bytes()) && !rest[name.len()].is_ascii_alphanumeric()
-        };
-        let element = if opens("script") {
-            Some(("</script", Kind::Script))
-        } else if opens("style") {
-            Some(("</style", Kind::Style))
-        } else {
-            None
-        };
-        if let Some((close, kind)) = element {
-            let open_end = tag_end(html, i);
-            push(&mut out, Kind::Markup, markup_from, open_end);
-            let body_end = end_tag(html, close, open_end).unwrap_or(bytes.len());
-            push(&mut out, kind, open_end, body_end);
-            markup_from = body_end;
-            i = body_end.max(i + 1);
+        if !bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+            i += 1;
             continue;
         }
-        i += 1;
+        // By its whole name: a `<script-box>` is no script.
+        let name = &bytes[i + 1..tag_name_end(bytes, i)];
+        let open_end = tag_end(html, i);
+        let element = [("</script", Kind::Script), ("</style", Kind::Style), ("</title", Kind::Text), ("</textarea", Kind::Text)]
+            .into_iter()
+            .find(|(close, _)| name.eq_ignore_ascii_case(&close.as_bytes()[2..]))
+            // An SVG's `<title/>` holds nothing, and what follows is markup.
+            .filter(|(_, kind)| *kind != Kind::Text || !html[..open_end].ends_with("/>"));
+        let Some((close, kind)) = element else {
+            i = open_end;
+            continue;
+        };
+        push(&mut out, Kind::Markup, markup_from, open_end);
+        let body_end = end_tag(html, close, open_end).unwrap_or(bytes.len());
+        push(&mut out, kind, open_end, body_end);
+        markup_from = body_end;
+        i = body_end;
     }
     push(&mut out, Kind::Markup, markup_from, bytes.len());
     out
@@ -543,7 +606,7 @@ fn script_url(url: &str) -> bool {
 /// HTML's character references in an attribute's value, decoded: numeric
 /// (`&#35;`, `&#x23;`, with or without `;`) and the named ones that can
 /// spell a scheme, a colour or a path.
-fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
     if !value.contains('&') {
         return std::borrow::Cow::Borrowed(value);
     }
@@ -613,8 +676,9 @@ fn markup(found: &mut Found, text: &str, base: usize) {
 /// reads it (its character references decoded).
 fn tag(found: &mut Found, tag: &str, base: usize) {
     let inner = tag.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/');
-    // A name ends at whitespace or `/`: `<script/src=…>` is a script.
-    let name_end = inner.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(inner.len());
+    // A name ends at ASCII whitespace or `/`: `<script/src=…>` is a script,
+    // and one with a no-break space after its name is none.
+    let name_end = inner.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(inner.len());
     let name = inner[..name_end].to_ascii_lowercase();
     match name.as_str() {
         "h1" => found.at("h1", base, "<h1>"),
@@ -676,7 +740,7 @@ fn tag(found: &mut Found, tag: &str, base: usize) {
 
 /// A tag's attributes after its name: each name, its value when it has one
 /// (quotes off), and the offset of its name.
-fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, usize)> {
+pub(crate) fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, usize)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -707,7 +771,7 @@ fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, usize)> {
                 let close = text[j + 1..].find(q as char).map_or(bytes.len(), |e| j + 1 + e);
                 (&text[(j + 1).min(close)..close], (close + 1).min(bytes.len()))
             } else {
-                let end = text[j..].find(|c: char| c.is_whitespace()).map_or(bytes.len(), |e| j + e);
+                let end = text[j..].find(|c: char| c.is_ascii_whitespace()).map_or(bytes.len(), |e| j + e);
                 (&text[j..end], end)
             };
             out.push((name, Some(value), base + start));
@@ -719,8 +783,66 @@ fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, usize)> {
     out
 }
 
+/// Each element of a page that has the settings block's `id`, by where its
+/// tag starts, and whether a script comes before it. Its `id` is read as the
+/// browser reads it; what is in a comment, a style, a script, a `<title>` or
+/// a `<textarea>` is none.
+fn customize_tags(html: &str) -> Vec<(usize, bool)> {
+    let mut out = Vec::new();
+    let mut script_seen = false;
+    for region in regions(html).into_iter().filter(|region| region.kind == Kind::Markup) {
+        let text = &html[region.start..region.end];
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'<' || !bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+                i += 1;
+                continue;
+            }
+            let end = tag_end(text, i).min(bytes.len());
+            let inner = text[i + 1..end].trim_end_matches('>');
+            let name_end = inner.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(inner.len());
+            let id = attributes(&inner[name_end..], 0).into_iter().find(|(name, ..)| name.eq_ignore_ascii_case("id")).and_then(|(_, value, _)| value);
+            if id.is_some_and(|id| html_unescape(id) == crate::sidebar_page_customize::BLOCK_ID) {
+                out.push((region.start + i, script_seen));
+            }
+            script_seen |= inner[..name_end].eq_ignore_ascii_case("script");
+            i = end.max(i + 1);
+        }
+    }
+    out
+}
+
+/// The text of a page's settings block, when it has one a publish takes: one
+/// alone, in its own tag, before every other script. None for a page with
+/// none, and for one published before the rule with one that breaks it.
+pub fn customize_text(html: &str) -> Option<&str> {
+    match customize_tags(html).as_slice() {
+        [(at, false)] => crate::sidebar_page_customize::text_at(html, *at).ok(),
+        _ => None,
+    }
+}
+
+/// The settings block (`customize`): each problem told at its tag.
+fn customize(found: &mut Found, html: &str) {
+    for (n, (at, after_script)) in customize_tags(html).into_iter().enumerate() {
+        if n > 0 {
+            found.at("customize", at, "a second block");
+            continue;
+        }
+        if after_script {
+            found.at("customize", at, "after the page's first script");
+            continue;
+        }
+        match crate::sidebar_page_customize::text_at(html, at).map_err(|why| vec![why]).and_then(crate::sidebar_page_customize::parse) {
+            Ok(_) => {}
+            Err(problems) => problems.iter().for_each(|why| found.at("customize", at, why)),
+        }
+    }
+}
+
 /// Text with every CSS comment blanked, offsets kept.
-fn without_css_comments(text: &str) -> String {
+pub(crate) fn without_css_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find("/*") {
@@ -2684,7 +2806,7 @@ impl Kit2 {
                     self.text(found, &text[text_from..i]);
                     let end = tag_end(text, i).min(bytes.len());
                     let inner = text[i..end].trim_start_matches('<').trim_end_matches('>').trim_end_matches('/');
-                    let name_end = inner.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(inner.len());
+                    let name_end = inner.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(inner.len());
                     let name = inner[..name_end].to_ascii_lowercase();
                     let attrs = attributes(&inner[name_end..], 0).into_iter().map(|(attr, value, _)| (attr.to_ascii_lowercase(), value.map(html_unescape))).collect();
                     self.event(found, Event::Start { name, attrs, at: base + i });
@@ -2693,7 +2815,7 @@ impl Kit2 {
                 Some(b'/') if bytes.get(i + 2).is_some_and(u8::is_ascii_alphabetic) => {
                     self.text(found, &text[text_from..i]);
                     let end = text[i..].find('>').map_or(bytes.len(), |e| i + e + 1);
-                    let name_end = text[i + 2..end].find(|c: char| c.is_whitespace() || c == '/' || c == '>').map_or(end, |e| i + 2 + e);
+                    let name_end = text[i + 2..end].find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>').map_or(end, |e| i + 2 + e);
                     self.event(found, Event::End { name: text[i + 2..name_end].to_ascii_lowercase() });
                     end
                 }
@@ -3086,15 +3208,16 @@ mod tests {
             ("<script>await window.navigator.clipboard.readText();</script>", "clipboard-api"),
             ("<script>navigator.clipboard?.writeText(url).catch(() => {});</script>", "clipboard-api"),
             ("<script>navigator . clipboard\n  .write([item]);</script>", "clipboard-api"),
+            ("<script type=\"application/json\" id=\"pill-customize\">{}</script>", "customize"),
             ("", "empty"),
         ];
         let huge = format!("<main>{}</main>", "x".repeat(pill_proto::SIDEBAR_PAGE_BUNDLE_MOST));
         assert_eq!(rules(&huge), vec!["size"]);
-        // Every rule a page can break is one of the canonical twenty-five.
+        // Every rule a page can break is one of the canonical twenty-six.
         for (_, rule) in cases {
             assert!(RULES.contains(rule), "{rule}");
         }
-        assert_eq!(RULES.len(), 25);
+        assert_eq!(RULES.len(), 26);
         for rule in RULES {
             for kit in [2, 3] {
                 assert_ne!(fix_of(rule, kit), fix_of("no-such-rule", kit), "{rule} says its own fix");
@@ -3184,6 +3307,18 @@ mod tests {
         for whole in [String::new(), format!("<main>{}</main>", "x".repeat(pill_proto::SIDEBAR_PAGE_BUNDLE_MOST))] {
             let told = report(&check(&whole), 3).unwrap();
             assert!(told.contains("- the page [") && !told.contains("line 1"), "{}", &told[..told.len().min(300)]);
+        }
+    }
+
+    /// A comment ends at the first of its two ends, however many dashes come
+    /// before it, and nowhere else.
+    #[test]
+    fn a_comment_ends_at_its_first_end() {
+        for (comment, rest) in [
+            ("<!-->", "-->"), ("<!--->", "-->"), ("<!---->", "x"), ("<!--a-->", "--!>"), ("<!--a--!>", "-->"), ("<!--a--->", "x"), ("<!--a---!>", "x"),
+            ("<!--a--!b-->", "x"), ("<!--a--b--c->d-->", "-->"), ("<!--é--é-->", "é"), ("<!-->", ""), ("<!--a--!", ""), ("<!--a--", ""), ("<!--a-", ""), ("<!--", ""),
+        ] {
+            assert_eq!(comment_end(&format!("{comment}{rest}"), 4), comment.len(), "{comment}{rest}");
         }
     }
 
@@ -3289,7 +3424,7 @@ mod tests {
         let fixtures: serde_json::Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
         let ids: Vec<&str> = fixtures["rules"].as_array().unwrap().iter().map(|rule| rule.as_str().unwrap()).collect();
         assert_eq!(ids, RULES, "the shared fixtures name the same ids, in order");
-        let kit2 = &RULES[19..];
+        let kit2 = &RULES[19..25];
         assert_eq!(kit2, ["kit-api", "undeclared-port", "port-escape", "unlabelled-control", "status-dot", "drag-only"]);
         let slots_of = |case: &serde_json::Value| -> Option<Vec<String>> { case["declaredSlots"].as_array().map(|slots| slots.iter().map(|slot| slot.as_str().unwrap().to_owned()).collect()) };
         let lint_case = |case: &serde_json::Value| {
@@ -3361,6 +3496,80 @@ mod tests {
         }
     }
 
+    /// A View's settings (`customize`), as the app's linter finds them: each
+    /// bad block's problems at its line and in the same words, and each good
+    /// one passed, on either kit, needing no newer one for it.
+    #[test]
+    fn sidebar_page_customize_fixtures_are_found_alike_under_either_kit() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
+        let list = |name: &str| fixtures[name].as_array().unwrap().clone();
+        assert!(list("customize").len() >= 30 && list("customize_ok").len() >= 4);
+        for case in list("customize") {
+            let (page, name) = (case["html"].as_str().unwrap(), &case["name"]);
+            let wanted: Vec<(&str, usize, &str)> = case["found"].as_array().unwrap().iter().map(|found| ("customize", case["line"].as_u64().unwrap() as usize, found.as_str().unwrap())).collect();
+            for kit in [2, 3] {
+                let linted = check_with_slots(page, None, kit);
+                assert_eq!(linted.issues.iter().map(|issue| (issue.rule, issue.line, issue.found.as_str())).collect::<Vec<_>>(), wanted, "{name} under kit {kit}");
+                assert!(report(&linted, kit).unwrap().contains(fix_of("customize", kit)), "{name}");
+            }
+            assert_eq!(kit_needed(page, 3), 2, "{name}");
+        }
+        for case in list("customize_ok") {
+            let (page, name) = (case["html"].as_str().unwrap(), &case["name"]);
+            let needs = case["needs"].as_u64().unwrap() as u32;
+            assert_eq!(kit_needed(page, 3), needs, "{name}");
+            for kit in needs..=3 {
+                assert_eq!(check_with_slots(page, None, kit), Linted::default(), "{name} under kit {kit}");
+            }
+            // What the lint takes is what the hub reads.
+            let read = customize_text(page).map(|text| crate::sidebar_page_customize::parse(text).unwrap().controls().len());
+            assert_eq!(read, case["controls"].as_u64().map(|n| n as usize), "{name}");
+        }
+    }
+
+    /// A tag ends where HTML ends it, so nothing an earlier one says hides
+    /// what follows from the rules on scripts.
+    #[test]
+    fn a_tag_ends_where_html_ends_it_and_hides_no_script() {
+        for (tag, rest) in [
+            ("<p>", ">"), ("<p a='>' b=\">\">", ">"), ("<p a = '>'>", ">"), ("<p it's>", "'>"), ("<p a=b\"c>", "\">"), ("<p a==\"b>", "\">"), ("<p =\"b>", "\">"),
+            ("<p a/=\"b>", "\">"), ("<p a=>", ">"), ("<p\"a>", "\">"), ("<p/a='>'/>", ">"),
+        ] {
+            assert_eq!(tag_end(&format!("{tag}{rest}"), 0), tag.len(), "{tag}");
+        }
+        for open in ["<p a=\"b>c", "<p a='", "<p a=", "<p a", "<p", "<"] {
+            assert_eq!(tag_end(open, 0), open.len(), "{open}");
+        }
+        let eval = "<script>eval(\"1\"); pill.ready();</script>";
+        for before in ["<p it's>x</p>", "<div title=\"<script>\"></div>", "<script-box></script-box>", "<textarea aria-label=\"a\">'</textarea>", "<svg><title/></svg>", "<title>a</title>"] {
+            let linted = check(&format!("{before}{eval}"));
+            assert_eq!(linted.issues.iter().map(|issue| issue.rule).collect::<Vec<_>>(), ["eval"], "{before}");
+        }
+        // What a title or a textarea holds is words: no tag, and still held
+        // to those on words.
+        let linted = check("<textarea aria-label=\"a\"><h1>\u{1F680}</h1></textarea><script>pill.ready();</script>");
+        assert_eq!(linted.issues.iter().map(|issue| issue.rule).collect::<Vec<_>>(), ["emoji"]);
+    }
+
+    /// A rule's fix is said once however many break it; and a bad block is
+    /// told however much else is wrong (the app's `lint: a bad settings block
+    /// is told however much else is wrong before it`).
+    #[test]
+    fn a_bad_settings_block_is_told_however_much_else_is_wrong() {
+        let block = |controls: &str| format!("{}{{\"v\":1,\"controls\":[{controls}]}}</script>\n<script>pill.ready();</script>", crate::sidebar_page_customize::BLOCK_OPEN);
+        let linted = check(&block("{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}"));
+        let told = report(&linted, 3).unwrap();
+        assert_eq!((linted.total, told.matches("[customize]").count(), told.matches(fix_of("customize", 3)).count()), (3, 3, 1), "{told}");
+        assert!(told.lines().last().unwrap().ends_with("[customize] `c: `at` is show, layout or badge`"), "{told}");
+        // Each rule has its own.
+        let two = report(&check("<h1>A</h1><h1>B</h1><iframe></iframe><script>pill.ready();</script>"), 3).unwrap();
+        assert_eq!((two.matches(fix_of("h1", 3)).count(), two.matches(fix_of("embed", 3)).count()), (1, 1), "{two}");
+        let more = "<h1>A</h1><iframe></iframe><p onclick=\"a()\" style=\"box-shadow: 0 0 1px; border-radius: 3px; position: fixed\">x</p><a href=\"https://a.example\">x</a><button><svg></svg></button>\n".repeat(6);
+        let linted = check(&format!("{more}{}", block("1")));
+        assert!(linted.total > TOLD_MOST);
+        assert_eq!(linted.issues.iter().filter(|issue| issue.rule == "customize").map(|issue| issue.found.as_str()).collect::<Vec<_>>(), ["control 1: not an object"]);
+    }
+
     /// Kit 3's names, each enough by itself; and the words of a rule name
     /// none of them where the hub offers kit 2.
     #[test]
@@ -3383,14 +3592,17 @@ mod tests {
         assert!(!fix_of("icon", 2).contains("kit_icons") && !fix_of("status-dot", 2).contains("pill-icon data-tone"));
     }
 
-    /// Every stock View this release ships needs kit 2, so an app one
-    /// release behind opens each, and passes under either kit.
+    /// Every stock View this release ships needs the kit its manifest says,
+    /// no newer and no older, so an app that has that kit opens it, and passes
+    /// under that one and each after it.
     #[test]
-    fn sidebar_page_stock_views_need_kit_2_and_pass_under_either() {
+    fn sidebar_page_stock_views_need_the_kit_they_say_and_pass_under_it_and_later() {
+        let newest = pill_proto::SIDEBAR_PAGE_KIT_VERSION;
         assert_eq!(crate::stock_views::STOCK_VIEWS.len(), 56);
         for spec in crate::stock_views::STOCK_VIEWS {
-            assert_eq!(kit3_sign(spec.html), None, "{}", spec.template_id);
-            for kit in [2, 3] {
+            assert!((pill_proto::SIDEBAR_PAGE_KIT_LEAST..=newest).contains(&spec.kit), "{}: kit {}", spec.template_id, spec.kit);
+            assert_eq!(kit_needed(spec.html, newest), spec.kit, "{}: {:?}", spec.template_id, kit3_sign(spec.html));
+            for kit in spec.kit..=newest {
                 assert_eq!(check_with_slots(spec.html, None, kit), Linted::default(), "{} under kit {kit}", spec.template_id);
             }
         }
@@ -3409,7 +3621,7 @@ mod tests {
         let script = "pill.fetch(); pill.contract.call('Bad', 'list'); parent.postMessage(1, '*');\n";
         let html = format!("<main class=\"u-page\">{}</main><script>{}</script>", row.repeat(20), script.repeat(20));
         let linted = check(&html);
-        for rule in &RULES[19..] {
+        for rule in &RULES[19..25] {
             let kept = linted.issues.iter().filter(|issue| issue.rule == *rule).count();
             assert!(kept <= PER_RULE_MOST, "{rule}: {kept}");
         }
@@ -3477,6 +3689,8 @@ mod tests {
             ("opens before comments", format!("<script>pill;{}</script>", "open/*\"https:\"".repeat((most - 48) / 14))),
             ("opens over lines", format!("<script>pill;{}</script>", "with open/**/(\n\"//\"".repeat((most - 48) / 19))),
             ("spaces before an address", format!("<script>pill.open({}\"https:\"{}</script>", " ".repeat(most / 2), "\"https:\" ".repeat(most / 20))),
+            ("settings blocks", "<i id=\"pill-customize\">".repeat(most / 23)),
+            ("a settings block with no end", format!("<script type=\"application/json\" id=\"pill-customize\">{}", "[".repeat(most - 64))),
             ("ui aliases and helpers", format!("<script>{}</script>", (0..most / 22).map(|n| format!("a{n}=b.ui;z.tabs;")).collect::<String>())),
         ];
         for (what, html) in &cases {

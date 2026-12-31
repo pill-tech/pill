@@ -136,8 +136,7 @@
         "label": "Server address",
         "type": "url",
         "env": "BAO_ADDR",
-        "placeholder": "https://bao.example.com:8200",
-        "hint": "Your OpenBao server's https:// address."
+        "placeholder": "https://bao.example.com:8200"
       },
       {
         "name": "namespace",

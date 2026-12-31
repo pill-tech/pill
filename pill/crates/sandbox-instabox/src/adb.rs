@@ -29,11 +29,11 @@ pub fn booted_within(api: &Api, env: &Env, id: &str, deadline: &Deadline) -> Res
             Ok(done) if done.get("stdout").and_then(Value::as_str).is_some_and(|out| out.lines().any(|l| l.trim() == "1")) => return Ok(true),
             // Its container is not up yet, or it has not booted.
             Ok(_) => {}
-            // No key, no sandbox, no such right: no wait mends it.
-            Err(fail) if matches!(fail.code.as_str(), codes::UNAUTHORIZED | codes::NOT_FOUND | codes::PAYMENT_REQUIRED) => return Err(fail),
+            // No key, no sandbox, no such right, or let go of: no wait mends it.
+            Err(fail) if matches!(fail.code.as_str(), codes::UNAUTHORIZED | codes::NOT_FOUND | codes::PAYMENT_REQUIRED | codes::CANCELLED) => return Err(fail),
             Err(_) => {}
         }
-        std::thread::sleep(env.poll.min(deadline.left()));
+        api.pause(env.poll.min(deadline.left()));
     }
 }
 

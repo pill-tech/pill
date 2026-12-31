@@ -416,7 +416,7 @@ fn only_the_newest_past_claims_are_kept_and_all_are_counted() {
     let thread = w.thread_in(&launch, &writer, "Writer one");
     let mut item = w.item(&text);
     for n in 0..(PAST_CLAIMS_KEPT as u32 + 5) {
-        item.push_past_claim(PastClaim { thread: thread.clone(), role: "Writer".into(), ended_how: ClaimEndReason::HandedBack, ended_at: n.into(), round: n });
+        item.push_past_claim(PastClaim { thread: thread.clone(), role: "Writer".into(), ended_how: ClaimEndReason::HandedBack, ended_at: n.into(), round: n, claimed_at: None });
     }
     assert_eq!(item.past_claims.len(), PAST_CLAIMS_KEPT);
     assert_eq!(item.past_count, PAST_CLAIMS_KEPT as u32 + 5);

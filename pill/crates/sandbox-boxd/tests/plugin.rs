@@ -97,8 +97,13 @@ struct World {
     made_becomes: String,
     /// The first `CreateVm` makes its machine and its answer is lost.
     lose_first_create: bool,
-    /// `GetVm` of the made machine is refused (`permission_denied`).
+    /// Every `CreateVm`'s answer is lost, the machine made by the first.
+    lose_creates: bool,
+    /// `GetVm` of the made machine, by id or name, is refused
+    /// (`permission_denied`).
     deny_new: bool,
+    /// `DestroyVm` is refused (`permission_denied`).
+    deny_destroy: bool,
     /// How many `Exec`s are refused `unavailable` first.
     exec_unavailable: u32,
     /// How many key exchanges are answered 429 first.
@@ -172,22 +177,25 @@ fn boxd(world: Arc<Mutex<World>>) -> impl Fn(&Seen) -> Reply + Send + Sync + 'st
             "CreateVm" => {
                 let name = text(&first, 1).unwrap();
                 let labels: BTreeMap<String, String> = raw(&first, 14).iter().map(|e| (text(e, 1).unwrap(), text(e, 2).unwrap_or_default())).collect();
+                if w.lose_creates && w.vms.contains_key("vm_new") {
+                    return Reply::fault(Fault::Close);
+                }
                 if w.vms.values().any(|m| m.name == name) {
                     return grpc(&[], 6, "name%20taken");
                 }
                 w.vms.insert("vm_new".into(), Machine { status: "starting".into(), name: name.clone(), labels, after_wake: None });
-                if std::mem::take(&mut w.lose_first_create) {
+                if std::mem::take(&mut w.lose_first_create) || w.lose_creates {
                     return Reply::fault(Fault::Close);
                 }
                 ok(Msg::new().string(1, "vm_new").string(2, &name).string(6, "starting"))
             }
             "GetVm" => {
                 let becomes = w.made_becomes.clone();
+                // A machine by its id, or by its name.
+                let id = if w.vms.contains_key(&id) { id } else { w.vms.iter().find(|(_, m)| m.name == id).map(|(k, _)| k.clone()).unwrap_or(id) };
                 if id == "vm_new" && w.deny_new {
                     return grpc(&[], 7, "not%20yours");
                 }
-                // A machine by its id, or by its name.
-                let id = if w.vms.contains_key(&id) { id } else { w.vms.iter().find(|(_, m)| m.name == id).map(|(k, _)| k.clone()).unwrap_or(id) };
                 let Some(m) = w.vms.get_mut(&id) else { return not_found() };
                 let shown = vm_msg(&id, m);
                 if id == "vm_new" || m.status == "starting" {
@@ -201,6 +209,7 @@ fn boxd(world: Arc<Mutex<World>>) -> impl Fn(&Seen) -> Reply + Send + Sync + 'st
                 let all = w.vms.iter().fold(Msg::new(), |acc, (id, m)| acc.message(1, vm_msg(id, m)));
                 ok(all)
             }
+            "DestroyVm" if w.deny_destroy => grpc(&[], 7, "not%20now"),
             "DestroyVm" => match w.vms.remove(&id).or_else(|| w.vms.iter().find(|(_, m)| m.name == id).map(|(k, _)| k.clone()).and_then(|k| w.vms.remove(&k))) {
                 Some(_) => ok(Msg::new()),
                 None => not_found(),
@@ -627,10 +636,15 @@ fn boxd_passes_the_sdk_conformance_checks() {
     // The JWT echoed back by the API: never shown either.
     let echo = MockApi::start(|req| if req.path() == "/api/v1/auth/token" { Reply::json(200, json!({ "token": JWT })) } else { Reply::fault(Fault::EchoRequest) });
     let plugin = isolated().env("BOXD_URL", &echo.url).secret("BOXD_API_KEY", KEY).never_print(JWT);
-    for args in [vec!["status", "--", "vm_run"], vec!["exec", "--", "vm_run", "true"], vec!["create", "--image", "default", "--thread", "t"]] {
+    for args in [vec!["status", "--", "vm_run"], vec!["exec", "--", "vm_run", "true"]] {
         let out = plugin.run(&args);
         assert!(out.code != 0 && out.error_code().is_some(), "{args:?}: {}", out.stdout);
     }
+    // Its `CreateVm` may have been taken and its `DestroyVm` failed too: the
+    // machine is `starting`, and the reasons on stderr show no secret.
+    let out = plugin.run(&["create", "--image", "default", "--thread", "t"]);
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("starting")), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted"), "{}", out.stderr);
 }
 
 #[test]
@@ -654,6 +668,67 @@ fn a_lost_create_answer_is_asked_again_and_its_machine_adopted() {
     assert_eq!(names[0], names[1], "the same name, asked again");
     assert!(w.vms.contains_key("vm_new"), "adopted, not destroyed");
     assert!(!w.calls.iter().any(|(m, _)| m == "DestroyVm"));
+}
+
+/// The names `method` was asked with.
+fn asked(f: &Fixture, method: &str) -> Vec<String> {
+    f.world.lock().unwrap().calls.iter().filter(|(m, _)| m == method).map(|(_, msgs)| text(&msgs[0], 1).unwrap()).collect()
+}
+
+#[test]
+fn a_machine_whose_create_answer_was_lost_is_starting_when_it_cannot_be_destroyed() {
+    let create = ["create", "--image", "default", "--thread", "t"];
+    // Destroyed by its name: `create` fails, and nothing is left behind.
+    let f = fixture();
+    f.world.lock().unwrap().lose_creates = true;
+    let out = f.plugin.run(&create);
+    assert_eq!((out.code, out.error_code()), (1, Some("network")), "{}", out.stdout);
+    assert!(!f.world.lock().unwrap().vms.contains_key("vm_new"), "no machine left behind");
+    // Not destroyed: `starting`, by the name pill then destroys it with.
+    let f = fixture();
+    {
+        let mut w = f.world.lock().unwrap();
+        (w.lose_creates, w.deny_destroy) = (true, true);
+    }
+    let out = f.plugin.run(&create);
+    let name = f.world.lock().unwrap().vms["vm_new"].name.clone();
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": name, "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    assert_eq!((asked(&f, "CreateVm"), asked(&f, "DestroyVm")), (vec![name.clone(); 3], vec![name.clone()]));
+    f.world.lock().unwrap().deny_destroy = false;
+    assert_eq!(f.plugin.run(&["destroy", "--", &name]).json["state"], "destroyed");
+    assert!(!f.world.lock().unwrap().vms.contains_key("vm_new"));
+}
+
+#[test]
+fn a_machine_whose_create_answer_was_lost_is_starting_when_it_cannot_be_looked_at() {
+    let f = fixture();
+    {
+        let mut w = f.world.lock().unwrap();
+        (w.lose_first_create, w.deny_new) = (true, true);
+    }
+    let out = f.plugin.run(&["create", "--image", "default", "--thread", "t"]);
+    let name = f.world.lock().unwrap().vms["vm_new"].name.clone();
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": name, "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be looked at, and is said to be starting"), "{}", out.stderr);
+    assert_eq!((asked(&f, "CreateVm"), asked(&f, "GetVm"), asked(&f, "DestroyVm")), (vec![name.clone(); 2], vec![name.clone()], Vec::<String>::new()));
+    // Seen again, it is a machine like any other.
+    f.world.lock().unwrap().deny_new = false;
+    f.plugin.run(&["status", "--", &name]);
+    assert_eq!(f.plugin.run(&["status", "--", &name]).json, json!({ "id": name, "state": "running" }));
+}
+
+#[test]
+fn a_create_boxd_never_took_fails_and_is_never_starting() {
+    // The key is never exchanged, or a web page refuses every RPC (the
+    // wrong URL): no machine can have been made.
+    for exchanged in [false, true] {
+        let mock = MockApi::start(move |req| if req.path() != "/api/v1/auth/token" { Reply::raw(404, "<html>Not Found</html>") } else if exchanged { Reply::json(200, json!({ "token": JWT })) } else { Reply::raw(503, "<html>busy</html>") });
+        let plugin = isolated().env("BOXD_URL", &mock.url).env("PILL_SANDBOX_BOXD_POLL_MS", "20").secret("BOXD_API_KEY", KEY).never_print(JWT);
+        let out = plugin.run(&["create", "--image", "default", "--thread", "t"]);
+        assert!(out.code == 1 && out.error_code().is_some(), "{exchanged}: {}", out.stdout);
+        assert!(!mock.seen().iter().any(|r| r.path().ends_with("/DestroyVm")), "{exchanged}: nothing to destroy");
+    }
 }
 
 #[test]
@@ -773,7 +848,12 @@ fn a_wake_refused_again_and_again_is_resume_failed() {
 
 #[test]
 fn a_boxd_that_keeps_failing_create_is_told_at_once() {
-    let mock = MockApi::start(|req| if req.path() == "/api/v1/auth/token" { Reply::json(200, json!({ "token": JWT })) } else { Reply::raw(500, "<html>oops</html>") });
+    // Its `DestroyVm` says that no such machine was made.
+    let mock = MockApi::start(|req| match req.path() {
+        "/api/v1/auth/token" => Reply::json(200, json!({ "token": JWT })),
+        path if path.ends_with("/DestroyVm") => grpc(&[], 5, "machine%20not%20found"),
+        _ => Reply::raw(500, "<html>oops</html>"),
+    });
     let plugin = isolated().env("BOXD_URL", &mock.url).env("PILL_SANDBOX_BOXD_POLL_MS", "20").secret("BOXD_API_KEY", KEY).never_print(JWT);
     let out = plugin.run(&["create", "--image", "default", "--thread", "t"]);
     assert_eq!(out.error_code(), Some("network"), "{}", out.stdout);
@@ -810,4 +890,17 @@ fn a_freshly_exchanged_jwt_refused_is_not_asked_again() {
     assert_eq!((w.exchanges, w.calls.len()), (1, 1), "one exchange, one RPC: {:?}", w.calls.iter().map(|(m, _)| m.clone()).collect::<Vec<_>>());
     drop(w);
     assert!(kept(&f.jwt_dir).is_empty(), "a refused JWT is not kept");
+}
+
+#[test]
+fn a_failed_machine_that_cannot_be_destroyed_is_starting() {
+    let f = fixture();
+    {
+        let mut w = f.world.lock().unwrap();
+        (w.made_becomes, w.deny_destroy) = ("failed".into(), true);
+    }
+    let out = f.plugin.run(&["create", "--image", "default", "--thread", "t"]);
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": "vm_new", "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    assert!(calls(&f).contains(&"DestroyVm".to_owned()));
 }

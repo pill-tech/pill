@@ -39,6 +39,9 @@ struct State {
     /// A resume still reads `paused` for this many looks.
     slow_resume: u32,
     paused_looks: u32,
+    /// Instance deletes, and an instance's reads, are refused with this status.
+    delete_refused: Option<u16>,
+    read_refused: Option<u16>,
 }
 
 fn not_found(leaky: bool) -> Reply {
@@ -80,6 +83,8 @@ fn answer(state: &Mutex<State>, req: &Seen) -> Reply {
             assert_eq!(req.query(), "metadata%5Bpill%5D=1", "the list asks for pill's own");
             Reply::json(200, json!({ "object": "list", "data": st.instances.values().cloned().collect::<Vec<_>>() }))
         }
+        ("GET", ["instance", _]) if st.read_refused.is_some() => Reply::json(st.read_refused.unwrap(), json!({ "detail": "no" })),
+        ("DELETE", ["instance", _]) if st.delete_refused.is_some() => Reply::json(st.delete_refused.unwrap(), json!({ "detail": format!("not now (key {KEY})") })),
         ("GET", ["instance", id]) => {
             let (leaky, breaks, mut looks) = (st.leaky, st.resume_breaks, st.paused_looks);
             let Some(i) = st.instances.get_mut(*id) else { return not_found(leaky) };
@@ -468,4 +473,31 @@ fn a_command_stopped_by_timeout_passes_what_it_wrote_and_says_so() {
     assert_eq!(out.stderr.len(), 4 * 1024 * 1024);
     let tail = &out.stderr[out.stderr.len() - 200..];
     assert!(tail.contains("pill-sandbox-morph: the command ran past ") && tail.ends_with(" s and was stopped\n"), "{tail}");
+}
+
+#[test]
+fn a_failed_instance_that_cannot_be_deleted_is_starting() {
+    let m = morph();
+    let create = ["create", "--image", "default", "--thread", "t"];
+    // It fell into `error`, could not make its work folder, or could not be
+    // looked at.
+    for (breaks, exit, read_refused, code) in [(true, 0, None, "create_failed"), (false, 1, None, "create_failed"), (false, 0, Some(403), "unauthorized")] {
+        {
+            let mut st = m.state.lock().unwrap();
+            (st.resume_breaks, st.exit, st.read_refused, st.delete_refused) = (breaks, exit, read_refused, Some(503));
+            st.instances.clear();
+        }
+        let out = m.plugin.run(&create);
+        let id = m.state.lock().unwrap().instances.keys().next().unwrap().clone();
+        assert_eq!((out.code, &out.json), (0, &json!({ "id": id, "state": "starting", "image": "morphvm-minimal" })), "{}", out.stdout);
+        assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+        {
+            let mut st = m.state.lock().unwrap();
+            st.delete_refused = None;
+            st.instances.clear();
+        }
+        let out = m.plugin.run(&create);
+        assert_eq!((out.code, out.error_code()), (1, Some(code)), "{}", out.stdout);
+        assert!(m.state.lock().unwrap().instances.is_empty(), "never left behind");
+    }
 }

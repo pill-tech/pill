@@ -199,12 +199,79 @@ test("N1/N2: a marker and a list button sharing a corner split their touch areas
   assert.ok(at(`${buttonSel}{inset-inline:-1.5px -14px;inline-size:auto;transform:translateY(-50%)}`) >= 0, "the button's from the midpoint (1.5px past its own edge) out to 11px past the cell");
 });
 
-test("N3: under a finger the fill handle's area leaves the cell's own quarter to a marker or a list button in its corner", () => {
-  const coarse = coarseBlock(source("deliverables/office/css/sheet-po2b.css"), ".dlv-fill-handle::after{");
-  // A number's marker is at its left: in the handle's corner right to left alone. By the attribute: the build's `:dir()` matches nothing.
-  const cells = ".dlv-grid td:is(.has-list,.has-note:not(.is-num),[dir=rtl].has-note,[dir=rtl] .has-note)>.dlv-fill-handle";
-  assert.ok(coarse.includes(`${cells}::after{inset:50% auto auto calc(50% - 22px);block-size:22px;transform:none}`), "below the cell's foot");
-  assert.ok(coarse.includes(`${cells}::before{content:"";position:absolute;inset-block-start:calc(50% - 22px);inset-inline-start:50%;inline-size:22px;block-size:44px}`), "past the cell's end");
+/** A function of the editor's own, by its name, lifted out of the source as it stands. */
+const lifted = async (name) => {
+  const src = source("deliverables/office/SpreadsheetEditor.tsx"), from = src.indexOf(`\nfunction ${name}(`), to = src.indexOf("\n}\n", from);
+  assert.ok(from > 0 && to > from, name);
+  const ts = (await import("typescript")).default;
+  return ts.transpileModule(src.slice(from, to + 3), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+};
+
+test("N3: what a finger takes the fill handle by leaves every badge and list button in sight to itself", async () => {
+  const fillReach = new Function(`const FILL_REACH = 22;${await lifted("fillReach")}\nreturn fillReach;`)();
+  const box = (left, top, w, h) => ({ left, top, right: left + w, bottom: top + h });
+  const [cell, room] = [box(100, 100, 80, 36), box(0, 0, 400, 400)];
+  // The handle's middle at the cell's corner, its square 13px; and in the panes, 6px and its rim, inside it.
+  const at = (o = {}) => fillReach({ x: 180, y: 136, z: 1, square: box(173.5, 129.5, 13, 13), cell, room, own: [], others: [], ...o });
+  const area = (got) => got.rects.reduce((n, r) => n + (r.right - r.left) * (r.bottom - r.top), 0);
+  const has = (got, x, y) => got.rects.some((r) => x > r.left && x < r.right && y > r.top && y < r.bottom);
+  assert.equal(area(at()), 44 * 44, "nothing by it: all 44 by 44");
+  // Its own cell's badge, 28px at its end: that quarter is the cell's, but for the handle's square.
+  const mine = at({ own: [box(149, 104, 28, 28)] });
+  assert.equal(area(mine), 44 * 44 - 22 * 22 + 6.5 * 6.5);
+  assert.deepEqual([has(mine, 160, 118), has(mine, 176, 132), has(mine, 160, 150), has(mine, 195, 120)], [false, true, true, true]);
+  // At the cell's other end (a number's; right to left, a word's that stands left): the handle keeps all of it (M1).
+  assert.equal(area(at({ own: [box(103, 104, 28, 28)] })), 44 * 44);
+  const rtl = { x: 100, square: box(93.5, 129.5, 13, 13) };
+  assert.equal(area(at({ ...rtl, own: [box(149, 104, 28, 28)] })), 44 * 44);
+  assert.deepEqual([has(at({ ...rtl, own: [box(103, 104, 28, 28)] }), 112, 118), has(at({ ...rtl, own: [box(103, 104, 28, 28)] }), 88, 118)], [false, true], "right to left the cell's quarter is at the handle's right");
+  // Badges of the cells below, beside and across the corner (A, B and C): each its own, but where
+  // the handle's square is drawn over it; the rest the handle's.
+  const others = [box(149, 140, 28, 28), box(183, 104, 28, 28), box(183, 140, 28, 28)];
+  for (const [name, o] of [["over the corner", {}], ["in the panes", { x: 177, y: 133, square: box(173, 129, 8, 8) }]]) {
+    const got = at({ ...o, own: [box(149, 104, 28, 28)], others }), by = o.x ?? 180, sq = o.square ?? box(173.5, 129.5, 13, 13);
+    for (const b of others) for (let x = b.left + 0.5; x < b.right; x++) for (let y = b.top + 0.5; y < b.bottom; y++) assert.equal(has(got, x, y), x > sq.left && x < sq.right && y > sq.top && y < sq.bottom, `${name}: ${x},${y}`);
+    assert.ok(has(got, by + 0.5, (o.y ?? 136) + 0.5) && has(got, by + 1, 150) && has(got, 195, 138), `${name}: its middle, down and across between them`);
+    assert.ok(area(got) > 380, `${name}: ${area(got)}px²`);
+  }
+  for (const got of [at({ others: [others[0], box(160, 150, 28, 28)] }), mine]) for (const r of got.rects) for (const q of got.rects) assert.ok(r === q || r.right <= q.left || q.right <= r.left || r.bottom <= q.top || q.bottom <= r.top, "never one over another");
+  // Cut off at the room's edge, and none where the handle has scrolled out of it.
+  assert.deepEqual(at({ room: box(0, 0, 190, 400) }).box, { left: 158, top: 114, right: 190, bottom: 158 });
+  assert.equal(at({ room: box(182, 0, 200, 400) }), null);
+  assert.equal(area(at({ z: 0.5 })), 22 * 22, "at the zoom the cells are drawn at");
+  // A layer over the grid, by touch alone; the handle in the cell has no area of its own there.
+  const css = source("deliverables/office/css/sheet-po2b.css"), coarse = coarseBlock(css, ".dlv-fill-area:not([hidden]){");
+  assert.match(coarse, /\.dlv-fill-area:not\(\[hidden\]\)\{display:block;position:absolute;z-index:3;cursor:crosshair;touch-action:none;/);
+  assert.match(css, /\n\.dlv-fill-area\{display:none\}/);
+  assert.doesNotMatch(css, /\.dlv-fill-handle::(?:after|before)/);
+  assert.match(source("deliverables/office/SpreadsheetEditor.tsx"), /class="dlv-fill-area" hidden aria-hidden="true" data-no-swipe-back/, "a drag on it is never the swipe back's (kit/pullAway.ts)");
+  assert.match(source("deliverables/office/SpreadsheetEditor.tsx"), /<Show when=\{tooled\(\)\}>\s*<div class="dlv-fill-area"/, "kept through an edit's save: each time it came or went, every cell was styled and laid out again");
+});
+
+test("the panes' lines are measured again on a display of another density, each change asked for anew, until the grid goes", async () => {
+  const watchDensity = new Function("window", `${await lifted("watchDensity")}\nreturn watchDensity;`);
+  const asked = [], heard = new Set();
+  const window = {
+    devicePixelRatio: 2,
+    matchMedia: (media) => {
+      const q = { media, addEventListener: (_, f) => heard.add((q.f = f)), removeEventListener: (_, f) => (assert.equal(f, q.f), heard.delete(f), (q.gone = true)) };
+      asked.push(q);
+      return q;
+    },
+  };
+  const seen = [];
+  const end = watchDensity(window)(() => seen.push(window.devicePixelRatio));
+  assert.deepEqual([asked.map((q) => q.media), seen], [["(resolution: 2dppx)"], []], "asked, and nothing measured yet");
+  for (const dpr of [1, 1.5]) {
+    window.devicePixelRatio = dpr;
+    asked.at(-1).f();
+  }
+  assert.deepEqual(asked.map((q) => [q.media, !!q.gone]), [["(resolution: 2dppx)", true], ["(resolution: 1dppx)", true], ["(resolution: 1.5dppx)", false]]);
+  assert.deepEqual([seen, heard.size], [[1, 1.5], 1], "measured at each, one listener at a time");
+  end();
+  assert.deepEqual([heard.size, asked.at(-1).gone], [0, true], "none left");
+  assert.doesNotThrow(() => watchDensity({ devicePixelRatio: 1 })(() => assert.fail("never"))(), "no matchMedia");
+  assert.match(source("deliverables/office/SpreadsheetEditor.tsx"), /\(\) => gridEl\(\),\s*\(el\) => \(el \? watchDensity\(measureFreeze\) : undefined\),/, "the grid's own measure, ended with it");
 });
 
 test("M2: column A's number under a finger: its marker's touch area starts at the cell's own edge", () => {

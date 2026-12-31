@@ -1,18 +1,36 @@
 //! A provider's REST API, called one request at a time: rustls with `ring`
 //! (never the system's OpenSSL) over hyper, on a single-threaded runtime.
+//!
+//! A command run by itself asks one thing after another. A daemon's requests
+//! share one client ([`Api::for_daemon`]), each with its own [`Ticket`]: one
+//! pool of connections, kept open from one request to the next.
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper::{Request, Uri};
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioTimer};
 use serde_json::Value;
+use std::future::Future;
+use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
+
+use crate::fail::{codes, Fail};
+use crate::ticket::Ticket;
 
 pub use hyper::Method;
 
 /// The most of an answer read: a synced work tree arrives in one.
 pub const ANSWER_MOST: usize = 96 * 1024 * 1024;
+
+/// How long a connection nothing is asked on is kept: less than the minute
+/// a gateway commonly keeps one, so a request is seldom sent on one the
+/// other side is just closing.
+const IDLE_MOST: Duration = Duration::from_secs(50);
+/// The most a daemon's first look at its key may take: it is to say it is
+/// ready within 5 seconds, whatever the network does.
+const KEY_LOOK: Duration = Duration::from_secs(2);
 
 /// Who a client calls, as its errors say it, and how its refusals map to
 /// the spec's codes (`From<ApiError> for Fail`).
@@ -41,19 +59,22 @@ pub enum ApiError {
     /// (a path that does not start with `/`): a plugin's own mistake, never
     /// worth asking again.
     Refused { provider: &'static Provider, why: String },
+    /// Its request was cancelled ([`Ticket::cancel`]): not asked, or no
+    /// longer waited for. Never worth asking again.
+    Cancelled { provider: &'static Provider },
 }
 
 impl ApiError {
     pub fn provider(&self) -> &'static Provider {
         match self {
-            ApiError::Status { provider, .. } | ApiError::Network { provider, .. } | ApiError::Refused { provider, .. } => provider,
+            ApiError::Status { provider, .. } | ApiError::Network { provider, .. } | ApiError::Refused { provider, .. } | ApiError::Cancelled { provider } => provider,
         }
     }
 
     pub fn status(&self) -> Option<u16> {
         match self {
             ApiError::Status { status, .. } => Some(*status),
-            ApiError::Network { .. } | ApiError::Refused { .. } => None,
+            ApiError::Network { .. } | ApiError::Refused { .. } | ApiError::Cancelled { .. } => None,
         }
     }
 
@@ -61,7 +82,7 @@ impl ApiError {
     pub fn body(&self) -> Option<&Value> {
         match self {
             ApiError::Status { body, .. } => Some(body),
-            ApiError::Network { .. } | ApiError::Refused { .. } => None,
+            ApiError::Network { .. } | ApiError::Refused { .. } | ApiError::Cancelled { .. } => None,
         }
     }
 
@@ -70,11 +91,16 @@ impl ApiError {
             ApiError::Status { code, .. } => code,
             ApiError::Network { .. } => "network",
             ApiError::Refused { .. } => "refused",
+            ApiError::Cancelled { .. } => codes::CANCELLED,
         }
     }
 
     pub fn is_network(&self) -> bool {
         matches!(self, ApiError::Network { .. })
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, ApiError::Cancelled { .. })
     }
 
     /// A request that may be asked again safely if it is idempotent: no
@@ -91,6 +117,7 @@ impl std::fmt::Display for ApiError {
             ApiError::Status { provider, status, code, message, .. } => write!(f, "{} answered {status} ({code}): {message}", provider.name),
             ApiError::Network { provider, why } => write!(f, "{} could not be reached: {why}", provider.name),
             ApiError::Refused { provider, why } => write!(f, "{} was not asked: {why}", provider.name),
+            ApiError::Cancelled { .. } => f.write_str("cancelled"),
         }
     }
 }
@@ -146,7 +173,8 @@ pub fn tls() -> Result<rustls::ClientConfig, String> {
         .with_no_client_auth())
 }
 
-/// One client, with its key and its address.
+/// One client, with its key and its address. A clone shares its connections.
+#[derive(Clone)]
 pub struct Api {
     provider: &'static Provider,
     base: String,
@@ -155,8 +183,21 @@ pub struct Api {
     /// an error is cut ([`Api::with_extra_secrets`]).
     extra_secrets: Vec<String>,
     user_agent: String,
-    runtime: tokio::runtime::Runtime,
+    runtime: Arc<tokio::runtime::Runtime>,
     client: Client<Connector, Full<Bytes>>,
+    /// Whose request it asks for ([`Api::with_ticket`]).
+    ticket: Ticket,
+    /// Set by [`Api::for_daemon`].
+    minded: Option<Arc<Minded>>,
+}
+
+/// The thread that minds a daemon's connections, ended as this is dropped.
+struct Minded(Ticket);
+
+impl Drop for Minded {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 impl Api {
@@ -170,9 +211,62 @@ impl Api {
         let connector = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(tls()?).https_or_http().enable_http1().build();
         let client = {
             let _inside = runtime.enter();
-            Client::builder(TokioExecutor::new()).build(connector)
+            Client::builder(TokioExecutor::new()).pool_timer(TokioTimer::new()).pool_idle_timeout(IDLE_MOST).build(connector)
         };
-        Ok(Api { provider, base: base.trim_end_matches('/').to_owned(), auth, extra_secrets: Vec::new(), user_agent: user_agent.to_owned(), runtime, client })
+        Ok(Api { provider, base: base.trim_end_matches('/').to_owned(), auth, extra_secrets: Vec::new(), user_agent: user_agent.to_owned(), runtime: Arc::new(runtime), client, ticket: Ticket::default(), minded: None })
+    }
+
+    /// This client as a daemon keeps it, for many requests at once
+    /// ([`Api::with_ticket`]), checked first: a key no header can carry, or
+    /// one the API answers `401` to at `path` (a cheap read), is
+    /// `unauthorized`. Any other answer, or none in [`KEY_LOOK`], says nothing
+    /// against the key. The look's connection is there for the first request.
+    ///
+    /// Its connections have a thread of their own: one the other side closes
+    /// between two requests is dropped as it closes, never asked on after.
+    pub fn for_daemon(mut self, path: &str) -> Result<Api, Fail> {
+        if self.auth.secret().is_some_and(|key| !key.bytes().all(|b| b.is_ascii_graphic())) {
+            return Err(Fail::new(1, codes::UNAUTHORIZED, format!("{}'s key holds a space, a line break or a character no key has", self.provider.name)));
+        }
+        let minded = Minded(Ticket::default());
+        let (runtime, ended) = (self.runtime.clone(), minded.0.clone());
+        let minds = move || runtime.block_on(std::future::poll_fn(|cx| if ended.cancelled_or_wakes(cx.waker()) { Poll::Ready(()) } else { Poll::Pending }));
+        std::thread::Builder::new().name("api".into()).spawn(minds).map_err(|err| Fail::new(1, codes::INTERNAL, format!("could not start: {err}")))?;
+        self.minded = Some(Arc::new(minded));
+        match self.call(Method::GET, path, None, &[], KEY_LOOK) {
+            Err(err) if err.status() == Some(401) => Err(err.into()),
+            _ => Ok(self),
+        }
+    }
+
+    /// This client, asking for the request `ticket` is of: a call ends as it
+    /// is cancelled ([`ApiError::Cancelled`]), and in time for its answer.
+    pub fn with_ticket(&self, ticket: Ticket) -> Api {
+        Api { ticket, ..self.clone() }
+    }
+
+    /// This client for what must be answered whatever becomes of its request:
+    /// making a sandbox, whose id only its answer says, or deleting one.
+    pub fn detached(&self) -> Api {
+        self.with_ticket(Ticket::default())
+    }
+
+    pub fn ticket(&self) -> &Ticket {
+        &self.ticket
+    }
+
+    /// Whether its request goes on: an error once it is cancelled.
+    pub fn go_on(&self) -> Result<(), ApiError> {
+        if self.ticket.is_cancelled() {
+            return Err(ApiError::Cancelled { provider: self.provider });
+        }
+        Ok(())
+    }
+
+    /// Waits `most` before asking again, or until its request is cancelled:
+    /// the next [`Api::call`] says so.
+    pub fn pause(&self, most: Duration) {
+        self.ticket.sleep(most);
     }
 
     /// The same client, hiding `secrets` too in every error it gives, before
@@ -229,6 +323,21 @@ impl Api {
         crate::redact_secrets(text, &self.secrets())
     }
 
+    /// `text` as a note says it: on one line, no secret or address's key in
+    /// it, and then cut to `most` characters.
+    pub fn brief(&self, text: &str, most: usize) -> String {
+        let hidden = crate::redact_url_tokens(&self.redact(text));
+        hidden.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
+    }
+
+    /// Says `what` on stderr as a warning, [`Api::brief`] and in one line of
+    /// its own: a daemon's requests share one stderr, so it names what it is
+    /// about. A stderr nobody reads any more is no reason to fail.
+    pub fn warn(&self, what: &str) {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(format!("warning: {}\n", self.brief(what, 1000)).as_bytes());
+    }
+
     /// An answer's JSON, or its error with every secret hidden.
     fn read(&self, status: u16, body: &[u8]) -> Result<Value, ApiError> {
         answer_hiding(self.provider, status, body, &self.secrets())
@@ -238,6 +347,11 @@ impl Api {
     fn ask(&self, method: Method, path: &str, body: Option<&Value>, headers: &[(&str, &str)], accept: &str, within: Duration) -> Result<(u16, String, Bytes), ApiError> {
         if !path.starts_with('/') {
             return Err(ApiError::Refused { provider: self.provider, why: format!("a request's path starts with `/`, not `{}`", crate::redact_url_tokens(&path.chars().take(40).collect::<String>())) });
+        }
+        self.go_on()?;
+        let within = self.ticket.answer_left().map_or(within, |left| within.min(left));
+        if within.is_zero() {
+            return Err(self.network("no time was left to ask".into()));
         }
         let uri: Uri = format!("{}{}", self.base, path).parse().map_err(|err| self.network(format!("not an address: {err}")))?;
         // A bodyless POST, PUT or PATCH says its length is 0: hyper sends no
@@ -275,7 +389,16 @@ impl Api {
                 .to_bytes();
             Ok::<_, ApiError>((status, kind, body))
         };
-        self.runtime.block_on(async { tokio::time::timeout(within, asked).await }).map_err(|_| self.network(format!("no answer within {} s", within.as_secs())))?
+        self.runtime.block_on(async {
+            let mut asked = std::pin::pin!(tokio::time::timeout(within, asked));
+            std::future::poll_fn(|cx| {
+                if self.ticket.cancelled_or_wakes(cx.waker()) {
+                    return Poll::Ready(Err(ApiError::Cancelled { provider }));
+                }
+                asked.as_mut().poll(cx).map(|came| came.unwrap_or_else(|_| Err(self.network(format!("no answer within {} s", within.as_secs())))))
+            })
+            .await
+        })
     }
 }
 
@@ -581,6 +704,13 @@ mod tests {
     }
 
     #[test]
+    fn a_note_is_one_line_with_no_secret_cut_or_whole() {
+        let api = Api::new(&ACME, "http://127.0.0.1:9", Auth::Bearer(KEY.into()), "a").unwrap();
+        assert_eq!(api.brief(&format!("a\r\n  b\t{KEY} at https://x.example/?_token=s3cr3t\n"), 100), "a b [redacted] at https://x.example/?_token=[redacted]");
+        assert_eq!(api.brief(&format!("a {KEY}"), 5), "a [re", "hidden before it is cut");
+    }
+
+    #[test]
     fn a_path_that_could_name_another_host_is_never_sent() {
         let mock = MockApi::start(|_| Reply::json(200, json!({})));
         let api = client(&mock);
@@ -612,5 +742,107 @@ mod tests {
         assert!(err.is_network() && started.elapsed() < Duration::from_secs(3), "{err}");
         let closed = MockApi::start(|_| Reply::fault(Fault::Close));
         assert!(client(&closed).call(Method::GET, "/x", None, &[], Duration::from_secs(5)).unwrap_err().is_network());
+    }
+
+    /// One client for every thread that asks: at once, and on connections
+    /// kept from one request to the next.
+    #[test]
+    fn a_daemon_s_requests_share_its_connections() {
+        let mock = MockApi::start_kept(Duration::from_secs(20), |req| {
+            std::thread::sleep(Duration::from_millis(if req.path() == "/slow" { 300 } else { 0 }));
+            Reply::json(200, json!({ "path": req.path() }))
+        });
+        let api = client(&mock).for_daemon("/key").unwrap();
+        let within = Duration::from_secs(20);
+        for n in 0..5 {
+            // Time for the connection to be free again.
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(api.with_ticket(Ticket::default()).call(Method::GET, &format!("/{n}"), None, &[], within).unwrap()["path"], format!("/{n}"));
+        }
+        assert!(mock.connections() <= 2, "one after another, on the connection its key was looked at on");
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| api.with_ticket(Ticket::default()).call(Method::GET, "/slow", None, &[], within).unwrap());
+            }
+        });
+        assert!(started.elapsed() < Duration::from_millis(8 * 300), "one waited for another: {:?}", started.elapsed());
+        assert!((2..=10).contains(&mock.connections()), "{}", mock.connections());
+    }
+
+    /// A connection closed between two requests is not asked on again.
+    #[test]
+    fn a_connection_closed_meanwhile_is_let_go_of() {
+        let mock = MockApi::start_kept(Duration::from_millis(50), |_| Reply::json(200, json!({})));
+        let api = client(&mock).for_daemon("/key").unwrap();
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(250));
+            api.call(Method::POST, "/x", Some(&json!({})), &[], Duration::from_secs(20)).unwrap();
+        }
+        assert_eq!((mock.seen().len(), mock.connections()), (5, 5));
+    }
+
+    #[test]
+    fn a_key_refused_or_that_none_is_starts_no_daemon() {
+        let mock = MockApi::start(|_| Reply::error(401, "unauthorized", &format!("no such key: {KEY}")));
+        let refused = client(&mock).for_daemon("/key").err().unwrap();
+        assert_eq!(refused.code, "unauthorized");
+        assert!(!refused.message.contains(KEY), "{}", refused.message);
+        for bad in ["acme key", "acme\nkey", "acm\u{e9}key", ""] {
+            let api = Api::new(&ACME, "http://127.0.0.1:9", Auth::Bearer(bad.into()), "a").unwrap();
+            if let Some(fail) = api.for_daemon("/key").err() {
+                assert_eq!(fail.code, "unauthorized", "{bad:?}");
+            } else {
+                assert!(bad.is_empty(), "{bad:?} was taken");
+            }
+        }
+        // Trouble that says nothing of the key is no reason not to start.
+        for reply in [Reply::error(403, "forbidden", "not this one"), Reply::error(500, "oops", "later"), Reply::fault(Fault::Close)] {
+            mock.always(reply);
+            assert!(client(&mock).for_daemon("/key").is_ok());
+        }
+    }
+
+    #[test]
+    fn a_cancelled_request_s_call_ends_at_once_but_for_one_that_must_be_answered() {
+        let mock = MockApi::start(|req| {
+            std::thread::sleep(Duration::from_millis(if req.path() == "/made" { 200 } else { 20_000 }));
+            Reply::json(200, json!({ "id": "sb-1" }))
+        });
+        let ticket = Ticket::default();
+        let api = client(&mock).with_ticket(ticket.clone());
+        let started = std::time::Instant::now();
+        let within = Duration::from_secs(20);
+        let (hangs, made) = std::thread::scope(|scope| {
+            let hangs = scope.spawn(|| api.call(Method::GET, "/hangs", None, &[], within));
+            let made = scope.spawn(|| api.detached().call(Method::POST, "/made", None, &[], within));
+            while mock.seen().len() < 2 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ticket.cancel();
+            (hangs.join().unwrap(), made.join().unwrap())
+        });
+        let err = hangs.unwrap_err();
+        assert!(err.is_cancelled() && !err.is_network() && !err.is_transient() && err.status().is_none(), "{err:?}");
+        assert_eq!(Fail::from(err).code, "cancelled");
+        assert_eq!(made.unwrap()["id"], "sb-1");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // From then on nothing is asked, and no wait is waited out.
+        let asked = mock.seen().len();
+        api.pause(within);
+        assert!(api.go_on().is_err() && api.call(Method::GET, "/x", None, &[], within).unwrap_err().is_cancelled());
+        assert_eq!(mock.seen().len(), asked);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_call_ends_in_time_for_its_request_s_answer() {
+        let mock = MockApi::start(|_| Reply::fault(Fault::Stall(Duration::from_secs(20))));
+        let api = client(&mock).with_ticket(Ticket::new(Some(Duration::from_millis(3500))));
+        let started = std::time::Instant::now();
+        assert!(api.call(Method::GET, "/x", None, &[], Duration::from_secs(25)).unwrap_err().is_network());
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(api.call(Method::GET, "/x", None, &[], Duration::from_secs(25)).unwrap_err().to_string().contains("no time was left"));
+        assert_eq!(mock.seen().len(), 1);
     }
 }

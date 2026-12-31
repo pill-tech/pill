@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { chipOf, openPicker } from "./model-picker-ui.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -161,7 +162,7 @@ for (const [device, width, height, finger] of [
         await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
         const plus = await app.until(`!!document.querySelector('.rail button.npr')`, 8_000).catch(() => false);
         await app.run(plus ? `document.querySelector('.rail button.npr').click()` : `window.__pillNewProject?.open(); true`);
-        await app.until(`document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2 && !!document.querySelector('.u-sheet.np-sh .np-name')`, 15_000);
+        await app.until(`${TEAM} && document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2 && !!document.querySelector('.u-sheet.np-sh .np-name')`, 15_000);
       };
       const openThread = async () => {
         await app.run(`__pill.go({ project: __pill.the().row('thread', ${J(threadId)})?.project ?? ${J(project)}, screen: { kind: "thread", id: ${J(threadId)} } })`);

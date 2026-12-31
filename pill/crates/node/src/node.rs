@@ -660,6 +660,21 @@ impl Shared {
         }
     }
 
+    /// The worktree the node made for `thread`, by its own store alone; none
+    /// where none is noted, or where that cannot be read (warned of).
+    pub(crate) fn made_worktree(&self, thread: &ThreadId) -> Option<crate::harness_tools::MadeWorktree> {
+        match self.store.worktree(thread) {
+            Ok(noted) => noted.map(|noted| crate::harness_tools::MadeWorktree {
+                tree: self.config.data.join("threads").join(thread.as_str()).join("tree"),
+                repo_root: crate::sessions::expand(&noted.repo_root),
+            }),
+            Err(err) => {
+                tracing::warn!(%thread, error = %err, "where the thread's worktree was made from could not be read");
+                None
+            }
+        }
+    }
+
     /// Vouches to Codex for the git folder of the worktree its run works in,
     /// which is outside that worktree: `git status` there reads it, and is
     /// asked about unless the node says whose it is
@@ -1313,7 +1328,7 @@ impl RunHook for Shared {
         // never every request refused with nothing of why.
         settings::check_pi_extension_wire(&settings, table, model.as_deref(), mode)?;
         settings::prepare_home(table, &paths)?;
-        // Antigravity's, Codex's and OpenCode's home of the mode with it
+        // Antigravity's, Codex's, OpenCode's and Muse's home of the mode with it
         // ([`settings::prepare_mode_home`]).
         settings::write_files(&settings, Some((harness, mode)), &paths)?;
         // The hub keeps the skills (Slice 2): once its hub gives turns
@@ -1324,7 +1339,8 @@ impl RunHook for Shared {
         // ([`crate::skill_sync::lay_out`]).
         let folder = own.as_ref().map(|row| std::path::PathBuf::from(&row.folder));
         let owners: Vec<&str> = own.iter().map(|row| row.thread.as_str()).collect();
-        if let Err(why) = crate::harness_tools::clear_legacy_skills(&settings, table, folder.as_deref().map(|folder| (folder, owners.as_slice())), &paths, self.hub_skills()) {
+        let made = own.as_ref().and_then(|row| self.made_worktree(&row.thread));
+        if let Err(why) = crate::harness_tools::clear_legacy_skills(&settings, table, folder.as_deref().map(|folder| (folder, owners.as_slice())), &paths, made.as_ref(), self.hub_skills()) {
             tracing::warn!(harness = %harness, "the node's own skills linked before could not all be taken away: {why}");
         }
         let run = settings::RunValues {
@@ -1364,8 +1380,9 @@ impl RunHook for Shared {
                 Err(err) => tracing::warn!(thread = %row.thread, "the thread's sessions could not be read: none from the person's own home is carried over: {err}"),
             }
         }
-        // Muse's shared configuration folder, as its settings name it,
-        // before a thread's own is put in its place below.
+        // Muse's configuration folder of the run's mode, as its settings
+        // name it (B126-FU2), before a thread's own is put in its place
+        // below.
         let shared_xdg = extras.env.get(MUSE_CONFIG_VAR).cloned();
         // A thread whose working folder is not its alone (a member's
         // checkout, the folder of the thread that started it): its skills
@@ -1401,7 +1418,7 @@ impl RunHook for Shared {
         if pill_proto::api::harness_id(harness) == "muse"
             && let (Some(row), Some(shared_xdg)) = (&own, shared_xdg.as_deref())
         {
-            muse_session_settings(&paths, row.thread.as_str(), std::path::Path::new(shared_xdg), &mut extras);
+            muse_session_settings(&paths, row.thread.as_str(), harness, std::path::Path::new(shared_xdg), mode, &mut extras);
         }
         // Codex (and Codex Security, run on its app-server) refuses a whole
         // thread, started or resumed, whose MCP server has the name of one
@@ -1449,14 +1466,15 @@ const MUSE_CONFIG_VAR: &str = "XDG_CONFIG_HOME";
 /// Points a Muse run of `thread` (`extras`, its session servers all named)
 /// at a configuration folder whose settings have no host MCP server named
 /// as one of its session servers, in any case
-/// ([`crate::harness_tools::muse_settings_overlay`]); `shared`: the shared
-/// configuration folder its settings name. What cannot be done is warned
+/// ([`crate::harness_tools::muse_settings_overlay`]); `shared`: the
+/// configuration folder its settings name for its run's `mode` (its mode's
+/// home's, [`settings::prepare_mode_home`]). What cannot be done is warned
 /// of, the run left as it was.
-fn muse_session_settings(paths: &crate::harness_tools::Paths, thread: &str, shared: &std::path::Path, extras: &mut RunExtras) {
+fn muse_session_settings(paths: &crate::harness_tools::Paths, thread: &str, harness: &str, shared: &std::path::Path, mode: crate::grants::RunAuth, extras: &mut RunExtras) {
     let mut session: std::collections::BTreeSet<String> = extras.tool_servers.iter().map(|server| server.name.to_ascii_lowercase()).collect();
     session.extend(crate::harness_tools::RESERVED_SERVER_NAMES.iter().map(|name| name.to_ascii_lowercase()));
     let given = extras.env.get(MUSE_CONFIG_VAR).map(std::path::PathBuf::from).unwrap_or_else(|| shared.to_path_buf());
-    match crate::harness_tools::muse_settings_overlay(paths, thread, shared, &given, &session) {
+    match crate::harness_tools::muse_settings_overlay(paths, thread, harness, shared, &given, &session, mode) {
         Ok(config) => {
             extras.env.insert(MUSE_CONFIG_VAR.to_owned(), config.to_string_lossy().into_owned());
         }
@@ -1918,7 +1936,8 @@ fn guard_http_servers(extras: &mut RunExtras) {
 ///
 /// Isolated or not, no setting names its harness's program: on Windows, where
 /// what starts it in the VM is this process's own variable, one that did would
-/// run on the machine in its place ([`crate::vm::exec::without_programs`]).
+/// run on the machine in its place ([`crate::vm::exec::without_programs`], which
+/// takes out where Codex Security is in a VM too).
 /// Nor does one say which servers `vm-exec` adds for Muse Code
 /// ([`name_guest_servers`]): they are named here, once every setting is in.
 fn isolate(harness: &str, vm_env: Option<std::collections::BTreeMap<String, String>>, extras: &mut RunExtras) {
@@ -1934,12 +1953,6 @@ fn isolate(harness: &str, vm_env: Option<std::collections::BTreeMap<String, Stri
 
 #[async_trait::async_trait]
 impl StartGate for Shared {
-    fn ready(&self, asker: &str, chat: &str) -> bool {
-        let Ok(Some(asker)) = self.store.thread_id_of_chat(asker) else { return false };
-        let Ok(Some(row)) = self.store.thread_of_chat(chat) else { return false };
-        row.token.is_some() && self.start_refusal(&asker, Some(&row.thread)).is_none()
-    }
-
     async fn may_start(&self, ask: StartAsk) -> Result<(), NotStarted> {
         let stopping = || NotStarted { reason: "this machine's node is stopping".into(), leave_nothing: false };
         let (reply, answer) = tokio::sync::oneshot::channel();
@@ -3316,7 +3329,10 @@ mod tests {
             ..Default::default()
         };
         let shared = Shared::open(config, store, settings).unwrap();
-        let xdg = paths.harness_home("muse").unwrap().join("xdg/config");
+        // The configuration folder of the runs' mode (through the gateway,
+        // none named): Muse reads its settings there (B126-FU2).
+        let canonical = paths.harness_home("muse").unwrap().join("xdg/config");
+        let xdg = crate::settings::mode_home(&paths, "muse", crate::grants::RunAuth::Api).unwrap().join("xdg/config");
         std::fs::create_dir_all(xdg.join("muse")).unwrap();
         let body = serde_json::to_vec_pretty(&json!({
             "schema_version": 1,
@@ -3340,7 +3356,7 @@ mod tests {
         // folder Muse's, a clash in it: nothing of Muse's settings.
         let other = shared.before_run("codex", Some(&format!("chat-{}", apart.as_str()))).unwrap();
         assert_eq!(hub_servers(&other), 1, "the hub's perplexity is the codex run's too");
-        assert_eq!(config_of(&other), xdg, "its own configuration folder, as its settings name it");
+        assert_eq!(config_of(&other), canonical, "its own configuration folder, as its settings name it");
         assert!(!dir.join(MUSE_OVERLAYS).join(apart.as_str()).exists());
         assert_eq!(std::fs::read(xdg.join("muse/settings.json")).unwrap(), body);
 
@@ -4059,9 +4075,11 @@ mod tests {
         let at = |row: &crate::store::ThreadRow, folder: &std::path::Path| crate::store::ThreadRow { folder: folder.to_string_lossy().into_owned(), ..row.clone() };
         let own = at(&row, &tree);
         assert_eq!(vouched("codex", &own, false), None, "not noted where it was made from");
+        assert_eq!(shared.made_worktree(&row.thread), None, "nor told of as made");
         let noted = |root: &std::path::Path| crate::store::ThreadWorktree { source: repo.to_string_lossy().into_owned(), repo_root: root.to_string_lossy().into_owned(), branch: None };
         shared.store.set_worktree(&row.thread, &noted(&repo)).unwrap();
         assert_eq!(vouched("codex", &own, false), Some(common.clone()));
+        assert_eq!(shared.made_worktree(&row.thread), Some(crate::harness_tools::MadeWorktree { tree: tree.clone(), repo_root: repo.clone() }));
         assert_eq!(vouched("claude-code", &own, false), None, "Codex's alone");
         assert_eq!(vouched("codex", &own, true), None, "in an Isolated VM");
         assert_eq!(vouched("codex", &at(&row, &dir), false), None, "working elsewhere");
@@ -4291,7 +4309,7 @@ mod tests {
             assert!(shared.isolated_or_under_isolated(&row.thread).is_err(), "{what}");
             assert!(shared.before_run("mock", Some(&row.chat)).is_err(), "{what}: it ran on the machine");
             assert!(shared.thread_desktop_refusal(&row.thread).is_some(), "{what}: it drives the desktop");
-            assert!(!shared.ready(&row.chat, &row.chat), "{what}");
+            assert!(shared.start_refusal(&row.thread, Some(&row.thread)).is_some(), "{what}: it starts runs");
         };
         let set_parent = |row: &crate::store::ThreadRow, parent: &str| {
             assert_eq!(shared.store.hold_db_for_test().execute("UPDATE threads SET parent = ?2 WHERE thread = ?1", [row.thread.as_str(), parent]).unwrap(), 1);
@@ -4547,9 +4565,9 @@ mod tests {
         assert!(shared.isolated_among(&lines).is_err());
     }
 
-    /// The engine's door is let past at once only where the thread asked for
-    /// holds its token and neither it nor the one that asks is kept off this
-    /// machine: a token held already is no way round.
+    /// No run starts where the thread asked for or the one that asks is kept
+    /// off this machine, though the first holds its token: what else is asked
+    /// of it (`helpers::check`) comes after.
     #[test]
     fn a_token_held_is_no_way_past_an_isolated_vm() {
         let place = test_node::Place::new("ready");
@@ -4557,14 +4575,9 @@ mod tests {
         let parent = place.thread(&shared.store, "parent", None);
         let helper = place.thread(&shared.store, "helper", Some(&parent));
         let other = place.thread(&shared.store, "other", None);
-        let unleft = crate::store::ThreadRow { thread: IdGen::new().id(now_ms()), chat: "chat-unleft".into(), token: None, ..other.clone() };
-        shared.store.add_thread(&unleft).unwrap();
-        let ready = |asker: &crate::store::ThreadRow, target: &crate::store::ThreadRow| shared.ready(&asker.chat, &target.chat);
+        let ready = |asker: &crate::store::ThreadRow, target: &crate::store::ThreadRow| shared.start_refusal(&asker.thread, Some(&target.thread)).is_none();
 
         assert!(ready(&parent, &helper) && ready(&helper, &other) && ready(&other, &helper));
-        assert!(!ready(&parent, &unleft), "it holds no token");
-        assert!(!shared.ready("chat-of-no-thread", &other.chat), "nobody knows who asks");
-        assert!(!shared.ready(&parent.chat, "chat-of-no-thread"));
 
         shared.vm.keep_in(parent.thread.as_str()).unwrap();
         assert!(!ready(&parent, &other), "asked from an Isolated VM");
@@ -4622,6 +4635,23 @@ mod tests {
         };
         assert_eq!(named("muse", true).as_deref(), Some(r#"["pill"]"#));
         assert_eq!((named("muse", false), named("codex", true)), (None, None));
+    }
+
+    /// Where Codex Security is in a VM is the node's to name, over any a setting
+    /// does in any case, and to a run in one alone: where the node names none,
+    /// none is named.
+    #[test]
+    fn a_setting_never_names_where_codex_security_is_in_a_vm() {
+        use zeron_harness::codex_security::GUEST_INSTALL_ENV;
+        let named = |vm_env: Option<&[(&str, &str)]>| {
+            let env = [GUEST_INSTALL_ENV, "zeron_codex_security_guest"].map(|name| (name.to_owned(), "/a/settings\n/opt/x".to_owned()));
+            let mut extras = RunExtras { env: env.into(), ..RunExtras::default() };
+            isolate("codex-security", vm_env.map(|env| env.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()), &mut extras);
+            extras.env.into_iter().filter(|(name, _)| name.eq_ignore_ascii_case(GUEST_INSTALL_ENV)).collect::<Vec<_>>()
+        };
+        assert_eq!(named(None), []);
+        assert_eq!(named(Some(&[("PILL_VM", "vm-1")])), []);
+        assert_eq!(named(Some(&[("PILL_VM", "vm-1"), (GUEST_INSTALL_ENV, "/data/x\n/opt/x")])), [(GUEST_INSTALL_ENV.to_owned(), "/data/x\n/opt/x".to_owned())]);
     }
 
     /// An Antigravity lease of `account` at `version`, as a turn hands it.

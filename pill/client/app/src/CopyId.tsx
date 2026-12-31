@@ -48,6 +48,8 @@ export function CopyIdButton(props: {
   class?: string;
   small?: boolean;
   tile?: boolean;
+  /** -1 in a list the keyboard moves through by its rows, for all but the row it is on. */
+  tabindex?: number;
   onDone?: () => void;
 }): JSX.Element {
   const [copied, setCopied] = createSignal(false);
@@ -65,6 +67,7 @@ export function CopyIdButton(props: {
     <button
       type="button"
       class={`${props.class ?? "ib"} cpi`}
+      tabindex={props.tabindex}
       aria-label={props.label ?? name()}
       title={copied() ? t("common.copied") : name()}
       data-copied={copied() ? "true" : undefined}

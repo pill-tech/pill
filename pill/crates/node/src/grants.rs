@@ -2197,16 +2197,16 @@ fn sweep_copies(paths: &Paths, copied: Copied, harnesses: &[String], which: Swee
             let slots = [RunAuth::Account, RunAuth::Api].into_iter().filter_map(|mode| codex_overlay_slot(harness, mode));
             places.extend(slots.map(|slot| (paths.data.join(CODEX_OVERLAYS), "", Path::new(&slot).join(CODEX_SIGN_IN))));
         }
-        // Folders alone, never a link: one could lead anywhere. Muse has no
-        // home of a mode's, but clean config roots beside its own.
-        let (root, starts, sign_in) = match copied {
-            Copied::Muse => (home.join("xdg"), CLEAN_PREFIX, muse_auth.clone()),
-            _ => (home.join(crate::settings::MODE_HOMES), "", PathBuf::from(copied.sign_in())),
-        };
-        match is_real_folder(&home).and_then(|real| Ok(real && is_real_folder(&root)?)) {
-            Ok(true) => places.push((root, starts, sign_in)),
-            Ok(false) => {}
-            Err(why) => failed.push(why),
+        // Folders alone, never a link: one could lead anywhere. Muse has
+        // clean config roots beside its own too.
+        let modes = (home.join(crate::settings::MODE_HOMES), "", PathBuf::from(copied.sign_in()));
+        let clean = (copied == Copied::Muse).then(|| (home.join("xdg"), CLEAN_PREFIX, muse_auth.clone()));
+        for (root, starts, sign_in) in std::iter::once(modes).chain(clean) {
+            match is_real_folder(&home).and_then(|real| Ok(real && is_real_folder(&root)?)) {
+                Ok(true) => places.push((root, starts, sign_in)),
+                Ok(false) => {}
+                Err(why) => failed.push(why),
+            }
         }
     }
     let threads = || paths.data.join(THREADS);
@@ -4639,6 +4639,24 @@ mod tests {
         apply(&paths, &settings, &HarnessGrant { harness: "codex".into(), ..taken_back(1, "") }).unwrap();
         assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("other")]))), Some(stamped)).outcome, Ok(RunAuth::Account));
         assert_eq!(claude_token(&paths).as_deref(), Some("other"));
+    }
+
+    /// A desktop node's turn is not numbered: one that waited on its thread's
+    /// line as its grant was taken back writes it all the same, and it stays
+    /// until the hub takes it back again, as it does before every turn off a
+    /// grant on a node it ever granted the harness (`pill-hub`'s
+    /// `Grants::take_back_once`), of any account and at version 0.
+    #[test]
+    fn a_grant_written_behind_its_take_back_goes_at_the_next() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        assert!(!apply(&paths, &settings, &taken_back(6, "Claude Max")).unwrap(), "nothing held yet");
+        assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("late")]))), None).outcome, Ok(RunAuth::Account));
+        assert_eq!(claude_token(&paths).as_deref(), Some("late"), "written behind the take-back");
+        assert!(apply(&paths, &settings, &taken_back(0, "")).unwrap(), "taken back");
+        assert_eq!(claude_token(&paths), None);
+        assert!(!held_path(&paths, "claude-code").unwrap().exists());
+        assert!(!apply(&paths, &settings, &taken_back(0, "")).unwrap(), "nothing left of it");
     }
 
     /// A sign-in the hub keeps is numbered by token refreshes alone: on one
@@ -8127,7 +8145,12 @@ mod copies_tests {
     /// sign-in in, made.
     fn homes(paths: &Paths, harness: &str) -> Vec<PathBuf> {
         let dirs = match harness {
-            "muse" => vec![paths.data.join("threads/thr_a/.pill-overlays/xdg-config/muse"), paths.data.join("muse-overlays/thr_b/muse")],
+            "muse" => vec![
+                paths.data.join("threads/thr_a/.pill-overlays/xdg-config/muse"),
+                paths.data.join("muse-overlays/thr_b/muse"),
+                paths.harness_home(harness).unwrap().join(".modes/account/xdg/config/muse"),
+                paths.harness_home(harness).unwrap().join(".modes/api/xdg/config/muse"),
+            ],
             _ => {
                 let overlays = paths.data.join("codex-overlays/thr_a");
                 vec![paths.harness_home(harness).unwrap().join(".modes/account"), overlays.join(format!("{harness}-account")), overlays.join(format!("{harness}-api"))]

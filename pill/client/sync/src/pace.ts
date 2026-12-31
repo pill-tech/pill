@@ -209,8 +209,11 @@ export class Pacer<T> {
   private readonly narrow: { most: number; messageMost: number };
 
   constructor(
-    /** Sends a turn whose room came: false when it could not go (the line closed), and then nothing is held for it. */
-    private readonly go: (turn: Turn<T>) => boolean,
+    /**
+     * Sends a turn whose room came: false when it could not go (the line closed), `"dropped"` when it is not to go any
+     * more. Nothing is held for either.
+     */
+    private readonly go: (turn: Turn<T>) => boolean | "dropped",
     public most: number = RELAY_IN_FLIGHT,
     public messageMost: number = RELAY_MESSAGE_MOST,
     readonly small: number = RELAY_SMALL,
@@ -268,6 +271,19 @@ export class Pacer<T> {
     if (h === undefined) return;
     this.held.delete(key);
     this.bytes -= h.cost;
+  }
+
+  /** `key`, still waiting its turn, is not to go any more: whether it was waiting. What it held back goes as room allows. */
+  withdraw(key: string): boolean {
+    for (const lane of [this.quick, this.bulk]) {
+      const at = lane.findIndex((q) => q.turn.key === key);
+      if (at < 0) continue;
+      lane.splice(at, 1);
+      if (lane === this.bulk && at === 0) this.passed = { n: 0, cost: 0 };
+      this.next();
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -375,12 +391,20 @@ export class Pacer<T> {
     this.bytes += cost;
   }
 
-  /** Sends what waits while it fits. One that cannot go (the line closed) stays first in its lane, for the next line. */
+  /**
+   * Sends what waits while it fits. One that cannot go (the line closed) stays first in its lane, for the next line; one
+   * dropped is out of it, and the next goes.
+   */
   private next() {
     for (let lane = this.nextLane(); lane; lane = this.nextLane()) {
       const passed = { ...this.passed };
       const q = this.take(lane);
-      if (!this.go(q.turn)) {
+      const went = this.go(q.turn);
+      if (went === "dropped") {
+        this.unsent(q.turn.key);
+        // It passed nothing.
+        if (lane === this.quick) this.passed = passed;
+      } else if (!went) {
         this.unsent(q.turn.key);
         lane.unshift(q);
         this.passed = passed;

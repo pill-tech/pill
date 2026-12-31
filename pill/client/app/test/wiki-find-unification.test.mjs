@@ -152,6 +152,10 @@ class El {
     for (let n = this; n; n = n.parentElement) if (n.matches(sel)) return n;
     return null;
   }
+  querySelector(sel) {
+    for (const e of this.walk()) if (e.matches(sel)) return e;
+    return null;
+  }
   *walk() {
     for (const c of this.children) {
       yield c;
@@ -240,6 +244,25 @@ describe("which screen takes ⌘F (ownsFindKey)", () => {
       file.attrs["data-find-active"] = undefined;
       delete file.attrs["data-find-active"];
       assert.equal(k.findKeyOwner(input, w.doc), file, "the nearest that can");
+    } finally {
+      globalThis.Element = was;
+    }
+  });
+  test("the focus on a file's frame in the thread: that file, not the thread round it; the thread's own words stay the thread's", () => {
+    globalThis.Element = El;
+    try {
+      const w = world();
+      const words = new El({ class: "cmp" });
+      const file = new El({ class: "dlv", "data-find-host": "" });
+      const frame = new El({ class: "dlp" }, [new El({ class: "dlv-host-slot" }, [file])]);
+      w.thread.append(words);
+      w.thread.append(frame);
+      assert.equal(k.ownsFindKey(file, frame), true);
+      assert.equal(k.ownsFindKey(w.thread, frame), false);
+      assert.equal(k.ownsFindKey(w.thread, words), true);
+      assert.equal(k.ownsFindKey(file, words), false);
+      file.attrs["data-find-active"] = "false";
+      assert.equal(k.findKeyOwner(frame, w.doc), w.thread, "a file that cannot be searched takes nothing");
     } finally {
       globalThis.Element = was;
     }

@@ -39,6 +39,9 @@ export type Faces = Partial<Pick<FontFaceSet, "ready" | "load" | "addEventListen
  * after the page's first faces are in finds `ready` long settled while its own face has yet to start (#51924 m1). So
  * `face` (`CODE_FACE`), when given, is asked for outright (`fonts.load`, which waits for it, or starts it), and every
  * face that loads later (`loadingdone`) reads it again too. `again` may so run more than once: it is a read.
+ * WebKit was never seen to fire `loadingdone` (17.4, 18.2, 26.0): there `face` alone hears of one `ready` did not wait for.
+ * `text`: the words drawn in it, where a sign of theirs may come from a file of its own (`unicode-range`); a space's
+ * file alone is asked for without it.
  *
  * The returned call lets it go (the block left, or a new `pre` came): `again` never runs after it, and the listener
  * goes with it. A read that finds `el` gone from the page, once it has been seen in it, lets go by itself; one that
@@ -53,6 +56,7 @@ export function afterFonts(
   again: () => void,
   fonts: Faces | null | undefined = typeof document === "undefined" ? undefined : document.fonts,
   face?: string,
+  text?: string,
 ): () => void {
   let gone = false;
   let seen = false;
@@ -74,7 +78,7 @@ export function afterFonts(
   void fonts?.ready?.then(read, quiet);
   if (face && typeof fonts?.load === "function") {
     try {
-      void fonts.load(face).then(read, quiet);
+      void fonts.load(face, text).then(read, quiet);
     } catch {
       // A face it cannot parse: `ready` and `loadingdone` still read it.
     }

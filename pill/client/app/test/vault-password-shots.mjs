@@ -198,9 +198,13 @@ for (const finger of [false, true]) {
       await app.until("document.querySelector('.vf-card .vpf-why')?.innerText.includes('left')", 40_000);
       await save("link-unlock-wrong", f, mode);
       await type_(".vf-card .vpf-in", PASSWORD);
-      // The hub's chip is drawn for a link through a relay alone, and these go straight to the hub: stood in, as the
-      // form draws it (SecretForm.tsx, `.vf-hub`).
-      await app.run(`(document.querySelector(".vf-top-e").insertAdjacentHTML("afterbegin", '<span class="u-chip vf-hub" title="Hub"><svg class="u-ic" aria-hidden="true"><use href="#i-server"/></svg><code>k7m2qx9d</code></span>'), true)`);
+      // The band names the hub, and says the line is sealed, for a link through a relay alone, and these go straight to
+      // the hub: both chips are stood in, as the form draws them (SecretForm.tsx, `.vf-band-c`).
+      await app.run(`((c) => {
+        c.querySelector(".vf-self").innerHTML = '<span class="vf-hub" title="k7m2qx9d">Hub <code>k7m2qx9d</code></span>';
+        c.insertAdjacentHTML("beforeend", '<span class="u-chip"><svg class="u-ic" aria-hidden="true"><use href="#i-shield"/></svg>End-to-end encrypted</span>');
+        return true;
+      })(document.querySelector(".vf-band-c"))`);
       await save("link-unlock-typed", f, mode);
       await app.run(press(".vf-card", "Unlock & Allow"));
       await app.until("document.querySelector('.vf-card')?.dataset.state === 'done'", 40_000);

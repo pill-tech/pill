@@ -576,7 +576,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
    the bar's own actions. Under a narrower bar, and in a phone's bottom bar, they are one line the surface's width: the
    tracks from its start, under the bar's own first mark (the file's name, Back's arrow or the sidebar's toggle), and
    Full screen at its end, under the bar's last action. Never a second line: where their words do not fit, Preview and
-   Source are their glyphs, and where the zoom does not fit either it leaves the line (`.dla-zoom-over`). Each width below
+   Source are their glyphs, and where the zoom does not fit either it takes the line under the page (`.dla-zoom-foot`). Each width below
    is what the line then needs: 496px and 414px for 32px targets, 568px and 504px for 44px ones (a finger, or the phone's
    frame whatever points at it); 40px and 52px less without Full screen, which the panel has not. */
 .dla-page-tools{display:flex;flex:1 1 auto;align-items:center;gap:8px;min-width:0}
@@ -590,6 +590,15 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dlv .vsg{--vt-h:min(36px,var(--u-tap,32px))}
 .dlv .dlv-tools .dla-page-tools>.dla-page-full{border-radius:var(--u-r-pill,999px)}
 .dlv-tool-row:has(.dla-page-tools),.dlv-bottom:has(.dla-page-tools){padding-inline:var(--u-gutter)}
+/* Up to 440px under a finger a phone's bar ends 8px from the edge, More's clear edge counted (deliverables.css): the line
+   under it ends there too, so Full screen stays under the bar's last action. A file sent to sign is left out: its bar
+   ends on the gutter, as this line does. With steps to the files beside it (`[data-steps]`) that bar ends at 8px too,
+   and this line, still on the gutter, 8px before it: only where a web page is sent to sign and stepped to. */
+@media (pointer:coarse){
+  @container dlv (max-width:440px){
+    .dlv[data-placement=mobile]:not(:has(>.dlv-bar .dlv-sig-btn))>.dlv-bottom:has(.dla-page-tools){padding-inline-end:8px}
+  }
+}
 /* Expanded under 880px, its bar starts with the sidebar's toggle, a glyph inside its box (8px in with a mouse, 13px in
    under a finger): the line starts under that glyph, where the bar's own first mark is, never 8px or 13px before it.
    Under 600px the bar draws the toggle only while the sidebar is out (deliverables.css). */
@@ -639,51 +648,58 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-zoomer-n:disabled{cursor:default}
 .dla-zoomer-n:active:not(:disabled){background-color:var(--dlv-over)}
 .dlv .dla-zoomer>:disabled{opacity:var(--u-dim,.45)}
-/* Where the keys are is a tone, never a ring (no-focus-outline.css), as a press and a pointer are: a step off the track and
-   off the floating capsule both, which `--dlv-over` alone is not in Dark, nor enough of one in Light. */
+/* Where the keys are is a tone, never a ring (no-focus-outline.css), as a press and a pointer are: a step off the
+   track, which `--dlv-over` alone is not in Dark, nor enough of one in Light. */
 .dla-zoomer{--dlv-over:color-mix(in srgb,var(--u-text) 10%,var(--u-control))}
 html[data-mode="paper"] .dla-zoomer{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
-/* Over the page its ground is a step deeper in Light, so the keys' tone is too. */
-html[data-mode="paper"] .dla-zoom-over{--dlv-over:color-mix(in srgb,var(--u-text) 20%,var(--u-ground))}
 .dlv .dla-zoomer>:is(.dlv-tool.is-icon,.dla-zoomer-n):focus-visible:not(:disabled){background-color:var(--dlv-over);color:var(--u-text)}
 /* The keys on the page itself, which covers the box they are on: the capsule they work, whole. */
 .dlv .dla-zoomer.has-keys::before{background:var(--dlv-over)}
 @media (hover:hover){.dlv .dla-zoomer>.dlv-tool.is-icon:hover:not(:disabled){color:var(--u-text)}.dla-zoomer-n:hover:not(:disabled){background-color:var(--dlv-over)}}
-/* Where the line of tools has no room for it (a phone, a narrow Side Panel) the capsule stands over the page's foot
-   instead: flat, on the tone of what floats, painted as tall as the tracks and clear of the bar that pans a zoomed page. */
-.dla-zoomer.dla-zoom-over{display:none;position:absolute;z-index:1;inset-block-end:calc(20px - (var(--u-tap,32px) - var(--_h)) / 2);inset-inline-end:16px}
-.dla-zoomer.dla-zoom-over::before{background:var(--u-float)}
+/* The line under a page (`PageFoot`): a row of its own, so the page's frame ends where it starts and nothing of the app's
+   ever lies over the page. Drawn only where the line of tools has no room for the zoom (a phone, a narrow Side Panel).
+   Its rule is the bar's own, at the page's other end: a page in the app's own tone ends somewhere. */
+.dla-page-foot{display:none;flex:none;align-items:center;justify-content:flex-end;box-sizing:border-box;min-width:0;min-height:calc(44px + 1px);padding:0 var(--u-gutter);border-top:1px solid var(--u-rule);background:var(--u-ground)}
+/* In Compare, beside its thread or its folder, and Expanded in a narrow window, it is the last line: clear of the home
+   bar. (A phone's own surface keeps clear of it itself, and a file in an ask or a notice ends in the middle of the page.)
+   On an Android tablet the page around an Expanded file already is. */
+.dlv:is([data-placement=fullpage],[data-placement=compare],[data-placement=panel]:not([data-context=ask],[data-context=notice])):not(:has(>.dlv-foot)) .dla-page-foot{min-height:calc(44px + 1px + var(--u-safe-b,0px));padding-bottom:var(--u-safe-b,0px)}
+html[data-u-platform="android"] .app:not(.phn)>.main.dlv-page .dla-page-foot{min-height:calc(44px + 1px);padding-bottom:0}
+.dla-zoomer.dla-zoom-foot{display:none}
+/* A phone's two lines, this one and its tools', are one block: the rule over it, 10px, 8px between, 10px under. */
+.dlv[data-placement=mobile]:has(>.dlv-bottom .dla-page-tools) .dla-page-foot{min-height:calc(50px + 1px);padding-top:6px}
+@container dlv (max-width:503.98px){.dlv[data-placement=mobile]:has(.dla-page-foot)>.dlv-bottom:has(.dla-page-tools){padding-top:0;border-top:0}}
 @container dlv (max-width:413.98px){
   .dlv:not([data-placement=panel]) .dla-page-tools>.dla-zoomer{display:none}
-  .dlv:not([data-placement=panel]) .dla-zoomer.dla-zoom-over{display:inline-flex}
+  .dlv:not([data-placement=panel]) :is(.dla-page-foot,.dla-zoomer.dla-zoom-foot){display:flex}
 }
 @container dlv (max-width:373.98px){
   .dlv .dla-page-tools>.dla-zoomer{display:none}
-  .dlv .dla-zoomer.dla-zoom-over{display:inline-flex}
+  .dlv :is(.dla-page-foot,.dla-zoomer.dla-zoom-foot){display:flex}
 }
 @media (pointer:coarse){
   @container dlv (max-width:503.98px){
     .dlv:not([data-placement=panel]) .dla-page-tools>.dla-zoomer{display:none}
-    .dlv:not([data-placement=panel]) .dla-zoomer.dla-zoom-over{display:inline-flex}
+    .dlv:not([data-placement=panel]) :is(.dla-page-foot,.dla-zoomer.dla-zoom-foot){display:flex}
   }
   @container dlv (max-width:451.98px){
     .dlv .dla-page-tools>.dla-zoomer{display:none}
-    .dlv .dla-zoomer.dla-zoom-over{display:inline-flex}
+    .dlv :is(.dla-page-foot,.dla-zoomer.dla-zoom-foot){display:flex}
   }
 }
 @container dlv (max-width:503.98px){
   html[data-u-at="phone"] .dlv:not([data-placement=panel]) .dla-page-tools>.dla-zoomer{display:none}
-  html[data-u-at="phone"] .dlv:not([data-placement=panel]) .dla-zoomer.dla-zoom-over{display:inline-flex}
+  html[data-u-at="phone"] .dlv:not([data-placement=panel]) :is(.dla-page-foot,.dla-zoomer.dla-zoom-foot){display:flex}
 }
 @container dlv (max-width:451.98px){
   html[data-u-at="phone"] .dlv .dla-page-tools>.dla-zoomer{display:none}
-  html[data-u-at="phone"] .dlv .dla-zoomer.dla-zoom-over{display:inline-flex}
+  html[data-u-at="phone"] .dlv :is(.dla-page-foot,.dla-zoomer.dla-zoom-foot){display:flex}
 }
 /* A phone on its side (`data-short-wide`) has its tools in the one bar, beside the name and the file's own actions: the
-   zoom stands over the page there at any width, so Full screen is never scrolled out of the bar, and Preview and Source
+   zoom stands in the line under the page there at any width, so Full screen is never scrolled out of the bar, and Preview and Source
    are their glyphs until the bar holds their words too. */
 .dlv[data-placement=mobile][data-short-wide=true] .dla-page-tools>.dla-zoomer{display:none}
-.dlv[data-placement=mobile][data-short-wide=true] .dla-zoomer.dla-zoom-over{display:inline-flex}
+.dlv[data-placement=mobile][data-short-wide=true] :is(.dla-page-foot,.dla-zoomer.dla-zoom-foot){display:flex}
 @container dlv (max-width:799.98px){
   .dlv[data-placement=mobile][data-short-wide=true] .dla-page-tools>.vsg.vsg-w>[data-slot=segmented-control-item]{padding:0}
   .dlv[data-placement=mobile][data-short-wide=true] .dla-page-tools>.vsg.vsg-w .ic{display:block}

@@ -77,7 +77,7 @@ export function faultOf(e: unknown): Fault {
     if (no.why === "app") return wrong(no.words);
     // Too many tries from here, none of them this link's: it is as good as it was.
     if (no.why === "wait") return wrong(no.words, true);
-    // Not read just then, and nothing tried: it is as good as it was too.
+    // Not read just then, too many forms open, or sent too slowly, and nothing tried: it is as good as it was too.
     if (no.why === "unread") return wrong(say("fault.notRead"), true);
     // The hub says one thing of both (`secret_intake.rs`, `EXPIRED`): a link pressed again once answered never reads as late.
     if (/expired or was used/.test(m)) return over("expiredOrUsed");
@@ -88,6 +88,21 @@ export function faultOf(e: unknown): Fault {
     return wrong(say("fault.refused"));
   }
   return wrong(say("fault.unreachable"), true);
+}
+
+/**
+ * Whether the window is a phone's width, now and whenever it crosses it: a page turned, resized or zoomed after it opened is
+ * laid out as one opened so. `told` hears it at once and at each turn. For the page's whole life: never let go of.
+ */
+export function narrowWindow(told?: (narrow: boolean) => void): () => boolean {
+  const query = matchMedia("(max-width: 600px)");
+  const [narrow, setNarrow] = createSignal(query.matches);
+  told?.(query.matches);
+  query.addEventListener("change", (e) => {
+    setNarrow(e.matches);
+    told?.(e.matches);
+  });
+  return narrow;
 }
 
 export interface SecretFormProps {
@@ -198,8 +213,11 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   const send = async () => {
     const s = state();
     if (s.at !== "form" || busy()) return;
-    setErr("");
     const built = buildPayload(kindNow(), fields?.read() ?? {}, customFields());
+    // A custom secret whose fields are all optional has none missing to name, and blank it is still nothing to send: the
+    // press goes to its first field, and what was said of the last one stays.
+    if (built.ok && !filled()) return fields?.focus();
+    setErr("");
     if (!built.ok) {
       fields?.show(built.problems);
       return;

@@ -9,6 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -917,6 +918,13 @@ const ACTS = `(() => {
   };
 })()`;
 
+/** A machine paired and never connected: offered where work runs, and unavailable. */
+const addOffline = (app, name) => {
+  const paired = JSON.parse(execFileSync(resolve(HERE, "../../../target/release/pill-hub"), ["pair", name, "--data", app.hub], { encoding: "utf8" }));
+  assert.ok(paired.node, J(paired));
+  return paired.node;
+};
+
 /** What `seen` reads once it has stopped moving: a row's chips are fitted a frame or two after its pane's width changes. */
 async function unmoved(app, seen) {
   let was = "";
@@ -1391,7 +1399,7 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
     assert.deepEqual(stayed, [], "still open on another address");
     await app.run(`__keep(${J(work)}, ${J(last)})`);
 
-    step("the address changed under what /model opened, the composer in sight: closed, and the words not given the focus");
+    step("the address changed under what /model opened, the composer in sight, a keyboard at hand: closed, and the words keep the focus they had");
     for (const [what, id, of] of [["the model picker", home, null], ["the list", work, project]]) {
       await lineage(id, false, of);
       await app.until(`location.hash.includes(${J(id)}) && !!${M}`, 10_000);
@@ -1399,7 +1407,7 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       await lineage(id, true, of);
       await gone(`${what}, on another address`);
       await sleep(400);
-      assert.deepEqual(await app.run(`[${M}.getClientRects().length > 0, ${inWords}]`), [true, false], `${what}: the words took the focus`);
+      assert.deepEqual(await app.run(`[${M}.getClientRects().length > 0, ${inWords}]`), [true, true], `${what}: the words lost the focus to ${await app.run("document.activeElement?.outerHTML.slice(0, 120)")}`);
       await lineage(id, false, of);
     }
 
@@ -1575,6 +1583,266 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
     await chipHolds("960, a mouse, the task in a narrow pane", true);
   } finally {
     chain?.done();
+    await app.close();
+  }
+});
+
+/**
+ * An open list of names (Where it runs, a task's holders) as it is laid out: for each row its name and the word beside it,
+ * how many lines each is on, whether any word of them is broken over two, and what is past the list's end, over the other or
+ * outside its row's round corners.
+ */
+const NAMES = `(() => {
+  const p = document.querySelector('.pkp.plp[data-open]');
+  if (!p) return null;
+  const list = p.querySelector('.pkl'), L = list.getBoundingClientRect();
+  const read = (e) => {
+    if (!e) return null;
+    const all = [];
+    for (const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); walk.nextNode(); )
+      for (const w of walk.currentNode.data.matchAll(/\\S+/g)) {
+        const r = document.createRange();
+        r.setStart(walk.currentNode, w.index), r.setEnd(walk.currentNode, w.index + w[0].length);
+        const at = [...r.getClientRects()];
+        all.push({ w: w[0], on: new Set(at.map((b) => Math.round(b.top))).size, t: Math.round(at[0].top), l: Math.round(at[0].left), r: Math.max(...at.map((b) => b.right)), b: Math.max(...at.map((b) => b.bottom)) });
+      }
+    return { says: all.map((w) => w.w).join(' '), lines: new Set(all.map((w) => w.t)).size, broken: all.filter((w) => w.on > 1).map((w) => w.w), l: Math.min(...all.map((w) => w.l)), r: Math.max(...all.map((w) => w.r)), t: Math.min(...all.map((w) => w.t)), b: Math.max(...all.map((w) => w.b)) };
+  };
+  const rows = [...list.querySelectorAll('[role=option]:not(.pkfr)')].map((o) => {
+    const b = o.getBoundingClientRect(), name = read(o.querySelector('.pkn')), word = read(o.querySelector('.pka')), parts = [name, word].filter(Boolean);
+    // How far in the row's painted edge is, at the height of the first and the last line.
+    const round = parseFloat(getComputedStyle(o).borderTopLeftRadius), c = Math.min(round, b.height / 2);
+    const edge = (y) => (y >= c ? 0 : c - Math.sqrt(c * c - (c - Math.max(0, y)) ** 2));
+    return { name: name.says, lines: name.lines, word: word?.says ?? null, wordLines: word?.lines ?? 0, on: o.getAttribute('aria-selected') === 'true', h: Math.round(b.height * 10) / 10, broken: parts.flatMap((x) => x.broken), over: !!word && name.r > word.l, past: parts.some((x) => x.r > L.right - 8), spilt: parts.some((x) => x.t < b.top || x.b > b.bottom), pill: round >= Math.min(24, b.height / 2), cut: parts.some((x) => Math.min(x.l - b.left, b.right - x.r) < Math.max(edge(x.t - b.top), edge(b.bottom - x.b))) };
+  });
+  return { rows, wrong: rows.filter((r) => r.broken.length || r.over || r.past || r.spilt || r.cut || !r.pill), least: Math.min(...rows.map((r) => r.h)), sideways: [list.scrollWidth - list.clientWidth, p.scrollWidth - p.clientWidth, document.documentElement.scrollWidth - innerWidth] };
+})()`;
+
+test("names longer than their list: a task's holder who is not in it stands first, chosen and whole; a machine's wraps beside its word, neither broken inside a word nor past the list", { timeout: 300_000 }, async (t) => {
+  const app = await appOn("none,composer_superpowers,composer_ux_v2", { signal: t.signal });
+  try {
+    await app.until(offered, 30_000);
+    const project = app.world.projects[0];
+    const size = async (touch, width, height) => {
+      if (touch) return finger(app, width, height);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+      await app.until(`innerWidth === ${width}`, 10_000);
+    };
+    const shut = async () => {
+      await key(app, "Escape");
+      await app.until(`!document.querySelector('.pkp.plp')`, 5_000);
+    };
+    // A mouse first: a Chrome that had touch loses the mouse its launch flags gave it.
+    const SIZES = [[false, 1440, 900], [true, 834, 1194], [true, 390, 844], [true, 320, 700]];
+    const whole = (m, where, touch) => {
+      assert.ok(m, `${where}: open`);
+      assert.deepEqual([m.wrong, m.sideways], [[], [0, 0, 0]], `${where}: each word whole, in its row and the list: ${J(m)}`);
+      assert.ok(m.least >= (touch ? 44 : 32), `${where}: its rows' height: ${J(m)}`);
+    };
+
+    const BROKER = "The customs broker handling the March furniture shipment through Rotterdam", WATCHER = "Nightly delivery tracker that reports each container as it clears the port";
+    const task = rows(app.hub, "item").find((i) => i.title === "Restart the dashboard proxy on dev"), outcome = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1");
+    const role = made(app, "role.create", { scope: { kind: "project", project }, name: "Release changelog writer", harness: "claude-code" });
+    const held = () => rows(app.hub, "item").find((i) => i.id === task.id).holder;
+    const open = async (says) => {
+      await app.until(`!!document.querySelector('.itm .chip')?.textContent.includes(${J(says)})`, 20_000).catch(say(app, `document.querySelector('.itm')?.textContent`));
+      await app.run(`(document.querySelector('.itm .chip').click(), true)`);
+      await app.until(`[...document.querySelectorAll('.hdp[data-open] [role=option]')].some((r) => r.textContent.includes('Release changelog writer'))`, 10_000);
+      return unmoved(app, NAMES);
+    };
+    const STARTS = "Workshop render machine in the back room by the north window, kept for the long overnight exports and nothing else", AWAY = "Travelling edit suite that comes along to every client visit";
+    const studio = rows(app.hub, "node").find((n) => n.name === "Studio server").id;
+    made(app, "node.rename", { node: studio, name: STARTS });
+    made(app, "workspace.set_target", { target: `node:${studio}` });
+    addOffline(app, AWAY);
+    const thread = made(app, "thread.create", { title: "Where the renders run", project, harness: "claude-code" });
+
+    for (const [touch, width, height] of SIZES) {
+      await size(touch, width, height);
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "outcome", id: outcome.id, item: task.id } })}), true)`);
+      for (const [holder, says] of [[{ kind: "outside", who: BROKER }, BROKER], [{ kind: "system", name: WATCHER }, WATCHER]]) {
+        const where = `${width}, held by ${holder.kind}`;
+        step(`a task's holders: ${where}`);
+        made(app, "item.hold", { item: task.id, holder });
+        const m = await open(says);
+        whole(m, where, touch);
+        assert.deepEqual([m.rows[0].name, m.rows.map((r) => r.on).indexOf(true), m.rows.filter((r) => r.on).length], [says, 0, 1], `${where}: first, and the one chosen: ${J(m)}`);
+        assert.equal(await app.run(`document.querySelectorAll('.hdp [title], .itm .chip[title]').length`), 0, `${where}: said by its row, never by a tooltip`);
+        // Its own row picked: it is the holder already, so nothing is asked for, and the list stays, as on any row chosen.
+        const before = held();
+        await app.run(`(document.querySelector('.hdp[data-open] [role=option]').click(), true)`);
+        await sleep(300);
+        assert.deepEqual(held(), before, `${where}: still held by it`);
+        await shut();
+        if (width === 1440) {
+          // Its groups are folded when the list was drawn before the task came to wait on this holder: opened, as by a press.
+          const HELD = `[...document.querySelectorAll('.s10e .ar.ot > .l2 > .ho')].find((e) => e.textContent === ${J(says)})`;
+          await app.until(`(() => { for (const id of ['og-waiting-b', 'ow-outside-b']) document.querySelector('#' + id + '[aria-expanded=false]')?.click(); return !!${HELD}; })()`, 10_000).catch(say(app, `[document.querySelector('.s10e')?.textContent, [...document.querySelectorAll('.s10e [aria-expanded]')].map((e) => [e.id, e.ariaExpanded])]`));
+          const line = await app.run(`(() => { const e = ${HELD}; return { cut: e.scrollWidth > e.clientWidth, as: [getComputedStyle(e).display, getComputedStyle(e).textOverflow], past: e.getBoundingClientRect().right > e.parentElement.getBoundingClientRect().right + 0.5 }; })()`);
+          assert.deepEqual(line, { cut: true, as: ["block", "ellipsis"], past: false }, `${where}: its line in the outcome's list ends in an ellipsis`);
+        }
+      }
+
+      const where = `${width}, where it runs`;
+      step(where);
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id: thread } })}), true)`);
+      await app.until(`location.hash.includes(${J(thread)}) && !!document.querySelector('.th:not(.fresh,.home-th) > .cmp #msg')`, 20_000);
+      // A phone's composer rests as one line, its chips drawn once it is written in.
+      if (width < 600) await app.run(`(${M}.focus(), true)`);
+      await app.until(`!!document.querySelector('.cmp .comp-r > .u-mp-place')?.getClientRects().length`, 10_000);
+      await app.run(`(document.querySelector('.cmp .comp-r > .u-mp-place').click(), true)`);
+      await app.until(`!!(${NAMES})?.rows.some((r) => r.name === ${J(AWAY)} && r.word === 'Unavailable')`, 15_000).catch(say(app, NAMES));
+      const m = await unmoved(app, NAMES), first = m.rows[0], off = m.rows.find((r) => r.name === AWAY && r.word);
+      whole(m, where, touch);
+      assert.deepEqual([first.name, first.word, off.word], [STARTS, "Where new runs start", "Unavailable"], `${where}: ${J(m)}`);
+      assert.ok(first.wordLines <= 2 && off.wordLines === 1 && first.lines > 1, `${where}: the word keeps room for two of its own to a line: ${J(m)}`);
+      await shut();
+    }
+
+    step("given to a role: the row that was the holder's alone goes");
+    await app.run(`(__pill.go(${J({ project, screen: { kind: "outcome", id: outcome.id, item: task.id } })}), true)`);
+    await open(WATCHER);
+    await app.run(`([...document.querySelectorAll('.hdp[data-open] [role=option]')].find((r) => r.textContent.includes('Release changelog writer')).click(), true)`);
+    await hubSays("held by the role", () => held().role === role);
+    const given = await open("Release changelog writer");
+    assert.ok(!given.rows.some((r) => r.name === WATCHER) && given.rows.find((r) => r.on)?.name === "Release changelog writer", J(given));
+    await shut();
+  } finally {
+    await app.close();
+  }
+});
+
+test("a picker the composer opened, closed: the words have the focus again, but not from another field gone to, nor a phone's as the address changes; a finger's within its press", { timeout: 300_000 }, async (t) => {
+  const app = await appOn("none,composer_superpowers,composer_ux_v2", { signal: t.signal });
+  try {
+    await app.until(offered, 30_000);
+    await holdThreads(app);
+    const project = app.world.projects[0], studio = `node:${rows(app.hub, "node").find((n) => n.name === "Studio server").id}`;
+    const astra = { model: "GPT 6.3 Astra", effort: "high", harness: "codex", state: "asleep" }, WORDS = "Leave out the excess, I know it already";
+    const OPEN = `document.querySelector('.u-mp[data-open], .pkp.plp[data-open]')`, inWords = `document.activeElement === ${M}`, has = "document.activeElement?.outerHTML.slice(0, 160)";
+    const thread = (title, of) => {
+      const id = made(app, "thread.create", { title, project: of, harness: "claude-code" });
+      made(app, "thread.set_target", { thread: id, target: studio });
+      return id;
+    };
+    const HOME = ["the model picker", thread("Home's own", null), null, astra], WORK = ["Where it runs", thread("A project's own", project), project, { state: "asleep" }];
+    const show = async (id, of, as) => {
+      await app.run(`(__pill.go(${J({ project: of, screen: { kind: "thread", id } })}), true)`);
+      await app.until(`location.hash.includes(${J(id)}) && !location.hash.includes('lineage') && !!document.querySelector('.th:not(.fresh,.home-th) > .cmp #msg') && !!__pill.the().row('thread', ${J(id)})`, 20_000);
+      await app.run(`__keep(${J(id)}, ${J(as)})`);
+      await sleep(600);
+    };
+    const elsewhere = async (id, of, what) => {
+      await app.run(`(__pill.go(${J({ project: of, screen: { kind: "thread", id, lineage: true } })}), true)`);
+      await gone(`${what}, on another address`);
+      await sleep(400);
+    };
+    const gone = (why) => app.until(`!${OPEN}`, 3_000).catch(async () => assert.fail(`still open ${why}: ${J(await app.run(PICKER))}`));
+    const opened = (what) => app.until(`!!${OPEN}`, 5_000).then(() => unmoved(app, PICKER)).catch(async () => assert.fail(`${what} did not open, the focus on ${await app.run(has)}`));
+    const slash = async (what) => {
+      await words(app, "");
+      await app.run(`(${M}.focus(), true)`);
+      await app.send("Input.insertText", { text: "/mod" });
+      await app.until(`${listOpen} && (${names}).length > 0`, 10_000).catch(say(app, `${M}.value`));
+      await key(app, "Enter");
+      return opened(what);
+    };
+    // A thread that names no model, on a harness that runs nothing without one: sending asks for one, with the picker opened
+    // from the words. Sent as Enter sends, the focus in the words, as an iPhone leaves it there under a press on Send.
+    const gones = { ...astra, model: "", role: null, follows_assistant: false };
+    await app.run(`(() => { const p = __pill.the(), read = p.read.bind(p); p.read = (name, ...a) => (name === 'settings.defaults' ? read(name, ...a).then((d) => ({ ...d, own_harness: false, harnesses_needing_a_model: ['codex'] })) : read(name, ...a)); return true; })()`);
+    // The page asks for its defaults again once there is another model.
+    made(app, "model.add", { name: "One more model", names: { harnesses: [{ harness: "codex", name: "one-more-model" }] } });
+    await sleep(1_000);
+    const send = async (what) => {
+      await words(app, WORDS);
+      await app.run(`(${M}.focus(), document.querySelector('.cmp > form.comp').requestSubmit(), true)`);
+      return opened(what);
+    };
+    /** Another field of the page's, clear of the composer and what opens over it. */
+    const field = () => app.run(`(() => { document.querySelector('#elsewhere')?.remove(); const f = document.createElement('input'); f.id = 'elsewhere'; f.style.cssText = 'position:fixed;top:4px;right:4px;width:120px;height:44px;z-index:99999'; document.body.append(f); return true; })()`);
+    const pressed = async (what, press) => {
+      await field();
+      await press(app, "#elsewhere");
+      await gone(`${what}, another field pressed`);
+      await sleep(400);
+      assert.equal(await app.run("document.activeElement?.id"), "elsewhere", `${what}: the field pressed lost the focus to ${await app.run(has)}`);
+      await app.run(`(document.querySelector('#elsewhere').remove(), true)`);
+    };
+
+    step("a mouse and a keyboard: another field pressed keeps the focus; the address changed, the words keep theirs");
+    for (const [what, id, of, as] of [HOME, WORK]) {
+      await show(id, of, as);
+      await slash(what);
+      await pressed(what, click);
+      await slash(what);
+      await key(app, "Escape");
+      await gone(`${what}, Escape`);
+      await app.until(inWords, 3_000).catch(say(app, has));
+    }
+    // In a thread of its own: its lineage stays open for the visit, and on a tablet would lie over the composer.
+    const apart = thread("Home's other", null);
+    await show(apart, null, gones);
+    await send("the model picker, asked for by a send");
+    await elsewhere(apart, null, "asked for by a send");
+    assert.ok(await app.run(inWords), `asked for by a send: the words lost the focus to ${await app.run(has)}`);
+
+    step("a tablet's finger: another field tapped keeps the focus");
+    await finger(app, 834, 1194);
+    for (const [what, id, of, as] of [HOME, WORK]) {
+      await show(id, of, as);
+      await slash(what);
+      await pressed(`${what}, a finger`, tap);
+    }
+
+    step("a phone: closed by a press, the words have the focus within that press, the one time it brings an iPhone's keyboard up");
+    await finger(app, 390, 844);
+    await app.run(`(() => {
+      const raf = window.requestAnimationFrame.bind(window);
+      let press = false, frame = false;
+      window.requestAnimationFrame = (f) => raf((at) => { frame = true; try { f(at); } finally { frame = false; } });
+      window.addEventListener('click', () => { press = true; setTimeout(() => (press = false)); }, true);
+      window.__given = [];
+      document.addEventListener('focusin', (e) => { if (e.target === ${M}) window.__given.push(press && !frame ? 'press' : 'later'); }, true);
+      return true;
+    })()`);
+    const at = async (x, y) => {
+      await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    for (const [how, close] of [["its Close", () => tap(app, ".u-mp [aria-label=Close]")], ["a press on the page over it", () => at(195, 12)]]) {
+      for (const [from, as, open] of [["/model", astra, slash], ["a send", gones, send]]) {
+        const what = `the model picker, opened by ${from}, closed by ${how}`;
+        await show(HOME[1], null, as);
+        await open(what);
+        await app.run(`(window.__given = [], true)`);
+        await close();
+        await gone(what);
+        await sleep(400);
+        assert.deepEqual(await app.run(`[${inWords}, window.__given[0] ?? null]`), [true, "press"], `${what}: ${await app.run(has)}`);
+      }
+    }
+
+    step("a phone: Add models pressed, which goes to Settings: the words are not given the focus on the way out");
+    for (const [from, as, open] of [["/model", astra, slash], ["a send", gones, send]]) {
+      const what = `the model picker, opened by ${from}, left by Add models`;
+      await show(HOME[1], null, as);
+      await open(what);
+      await app.run(`(window.__given = [], true)`);
+      await tap(app, ".u-mp-add");
+      await gone(what);
+      await app.until(`!location.hash.includes(${J(HOME[1])})`, 10_000).catch(say(app, "location.hash"));
+      await sleep(400);
+      assert.deepEqual(await app.run("window.__given"), [], `${what}: ${await app.run(has)}`);
+    }
+
+    step("a phone: asked for by a send, then the address changed: the words are not given the focus, nor the keyboard with it");
+    await show(HOME[1], null, gones);
+    await send("asked for by a send");
+    await app.run(`(window.__given = [], true)`);
+    await elsewhere(HOME[1], null, "asked for by a send, a phone");
+    assert.deepEqual(await app.run(`[${inWords}, window.__given]`), [false, []], await app.run(has));
+  } finally {
     await app.close();
   }
 });

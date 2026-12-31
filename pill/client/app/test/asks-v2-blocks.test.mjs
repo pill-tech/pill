@@ -15,7 +15,9 @@ import { fileURLToPath } from "node:url";
 import { deflateSync as zlibDeflate } from "node:zlib";
 import { openApp } from "./browser.mjs";
 import { bareControls } from "./controls.mjs";
+import { ENDS, ROUND } from "./pill-ends.mjs";
 import { load } from "./ts.mjs";
+import { inViewFrames as askViewFrames } from "./view-frames.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -78,6 +80,7 @@ test("media and places in words, as pure functions: what may be shown, what it i
   assert.equal(M.mediaKindOf({ src: "a/b.bin", media_kind: "audio" }), "audio", "as it says first");
   assert.equal(M.mediaKindOf({ src: `sha256:${"ab".repeat(32)}` }), "image");
   assert.equal(M.mediaKindOf({ src: "a/b.bin" }), null);
+  for (const src of ["a/plan.dxf", `sha256:${"ab".repeat(32)}`]) assert.equal(M.mediaKindOf({ src, mime: "image/vnd.dxf" }), null, `a drawing no browser draws: ${src}`);
   assert.equal(M.mediaName({ src: `sha256:${"ab".repeat(32)}` }), "Picture", "never a hash");
   assert.equal(M.mediaName({ src: "pill-att://att_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "Clip"), "Clip", "never an attachment's id");
   assert.equal(M.mediaName({ src: "shots/hero.png" }), "hero.png");
@@ -129,21 +132,40 @@ test("media and places in words, as pure functions: what may be shown, what it i
   assert.equal(where({ on: "element", name: "view rd-ask-bk-2", selector: "h1", quote: "Hello" }), "View, “Hello”", "a view without a title never by its id");
 });
 
+/**
+ * What `read` returns, its quickest run under 50 ms: run again until one is, or until two seconds have gone in running.
+ * A busy machine holds up a few runs; a slow (quadratic) one is slow every time.
+ */
+function readFast(read, what) {
+  let said;
+  let quickest = Infinity;
+  let spent = 0;
+  while (quickest >= 50 && spent < 2_000) {
+    const started = performance.now();
+    said = read();
+    const took = performance.now() - started;
+    quickest = Math.min(quickest, took);
+    spent += took;
+  }
+  assert.ok(quickest < 50, `${what}: ${quickest}ms at best`);
+  return said;
+}
+
 test("a view's page: a whole document or a fragment, told apart in linear time", async () => {
   const V = await load("viz/view");
   // Many comments before a fragment, or one never closed: a lazy match inside a repeated group tried every way of
   // splitting them (exponential); read one way only, it is linear.
   for (const html of ["<!---->".repeat(50) + "<div>ok</div>", "<!---->".repeat(20_000) + "<div>ok</div>", "<!--".repeat(20_000), "<!-- -".repeat(20_000) + "<p>x</p>"]) {
-    const t0 = performance.now();
-    assert.equal(V.isWholeDoc(html), false, html.slice(0, 40));
-    V.viewPage({ id: "v", html, height: 100 }, null, "tok", true);
-    assert.ok(performance.now() - t0 < 50, `linear: ${html.slice(0, 20)}… ${Math.round(performance.now() - t0)}ms`);
+    const whole = readFast(() => {
+      const is = V.isWholeDoc(html);
+      V.viewPage({ id: "v", html, height: 100 }, null, "tok", true);
+      return is;
+    }, `linear: ${html.slice(0, 20)}…`);
+    assert.equal(whole, false, html.slice(0, 40));
   }
   const doc = '<!-- a -->\n<!-- b --->\n<!DOCTYPE html><html data-mode="dark" class="x"><head><title>T</title></head><body>hi</body></html>';
-  const t0 = performance.now();
-  assert.equal(V.isWholeDoc(doc), true);
-  const page = V.viewPage({ id: "v", html: doc, height: 100 }, null, "tok", false);
-  assert.ok(performance.now() - t0 < 50, "a whole document, read at once");
+  const [whole, page] = readFast(() => [V.isWholeDoc(doc), V.viewPage({ id: "v", html: doc, height: 100 }, null, "tok", false)], "a whole document, read at once");
+  assert.equal(whole, true);
   assert.ok(page.startsWith('<!doctype html><html data-mode="light"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"'), "the app's policy first, in the app's theme");
   assert.equal((page.match(/<!doctype/gi) ?? []).length, 1, "its own doctype taken off");
   for (const yes of ["<html>", "<HTML lang=en>", "  <body class=x>", "<head/>", "<!doctype html>", "<!---->\n<html>"]) assert.equal(V.isWholeDoc(yes), true, yes);
@@ -175,24 +197,9 @@ const fullGeometry = (full) => `(() => {
     inside: !!f.closest('.sheet, .rbk-ci, .akv-a, .rbk-html'), overflowX: document.documentElement.scrollWidth > innerWidth + 1 };
 })()`;
 
-/** Runs `expression` in every sandboxed view page open now: Chrome draws each in a process of its own, a target apart. */
-const viewSessions = new Map();
+/** What every view's frame open now said of `expression`: at least one took it. */
 async function inViewFrames(app, expression) {
-  const out = [];
-  const { targetInfos } = await app.cdp("Target.getTargets", {});
-  for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
-    try {
-      let session = viewSessions.get(t.targetId);
-      if (!session) {
-        ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
-        viewSessions.set(t.targetId, session);
-      }
-      const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-      out.push(r.result?.value);
-    } catch {
-      // A page that has gone since it was listed.
-    }
-  }
+  const out = await askViewFrames(app, expression);
   assert.ok(out.some(Boolean), `no view page took it: ${J(out)}`);
   return out;
 }
@@ -666,7 +673,7 @@ for (const d of [
           return {
             edge: s.borderTopWidth, corner: s.borderTopLeftRadius, mat: [Math.round(r.left - o.left), Math.round(o.right - r.right), Math.round(o.bottom - r.bottom)], sheet: getComputedStyle(p).borderTopLeftRadius,
             line: getComputedStyle(v.querySelector(':scope > .vh')).borderBottomWidth, rings: [...parts, ...tools].map((b) => getComputedStyle(b).boxShadow).filter((x) => x !== 'none'),
-            pills: [...parts, ...v.querySelectorAll('.vh .vta .lk, .vh .vta > .ib')].every((b) => parseFloat(getComputedStyle(b).borderTopLeftRadius) >= 16),
+            pills: [...parts, ...v.querySelectorAll('.vh .vta .lk, .vh .vta > .ib')].every((b) => ${ENDS}(b).off <= ${ROUND}),
             toned: !clear(s.backgroundColor), faces: [...v.querySelectorAll('.vh .vta .lk, .vh .vta > .ib')].every((b) => !clear(getComputedStyle(b).backgroundColor)),
             name: Math.round(v.querySelector('.vh .vzt').getBoundingClientRect().left - r.left),
             bar: [Math.round(Math.min(...tools.map((t) => face(t)[0])) - r.left), Math.round(r.right - Math.max(...tools.map((t) => face(t)[1])))],

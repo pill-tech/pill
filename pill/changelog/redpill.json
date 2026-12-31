@@ -3,6 +3,431 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.5-redpill.5",
+      "released_at": "2026-12-31",
+      "title": "Redesigned Project Overview, 12 Upgraded Built-In Views, and Faster Cloud Transfers",
+      "summary": "Introduces the redesigned Project Overview with a unified top band for waiting asks, active work, and notices above priority-ordered outcomes; upgrades 12 more built-in Views across Accounting, Support, Security, and DevOps; and speeds up cloud sandbox seeding and heavy-job uploads with single-call archive transfers and delta-only folder sync. Also adds an instant-warm isolated Parakeet voice dictation helper on macOS, browser-only live screen frames, verified Hub welcome handshakes before sending credentials, hook-free Muse inside Isolated VMs, upgraded WhatsApp, iMessage, Apple Reminders, and Telegram integrations, in-place task editing, sharper Memory search, and detached-job survival across Pill Node restarts.",
+      "highlights": [
+        {
+          "id": "redesigned-project-overview-priority-outcomes",
+          "title": "Redesigned Project Overview with priority-ordered outcomes",
+          "description": "Every project's Overview now gathers what is waiting on you, what is actively running, and recent notices into a single tabbed band at the top so your outcomes always begin at the same height no matter how busy a project gets. Open outcomes move out of the sidebar onto Overview in priority order — click a project's name in the sidebar to jump straight there — and you can reorder outcomes by mouse drag from anywhere on a row, by touch from the drag handle (including Later outcomes), by keyboard, or from the Move menu, or drag an outcome directly onto the Composer to drop it in as a reference. Stuck, on-you, and notice counts wait for live Hub sync instead of guessing from partial local state, with clear keyboard focus tones and High Contrast rings."
+        },
+        {
+          "id": "twelve-upgraded-built-in-views",
+          "title": "12 more built-in Views upgraded across Accounting, Support, Security, and DevOps",
+          "description": "Twelve additional built-in Views now ship on the refreshed workbench layout: Books, Cash Planner, Close Board, and Reconcile in Accounting; Account Review, Answer Gaps, Customer Issues, and Escalations in Customer Support; Asset Inventory and Findings in Cybersecurity; and Release Readiness and Service Catalog in Software & DevOps. Across all of them, fact lines keep each item whole without wrapping onto a leading dot, phone and narrow panes give names and charts room to breathe, Release Readiness folds passed checks onto a single clean row, Findings names its open group accurately, and Close Board keeps linked step labels clear of titles."
+        },
+        {
+          "id": "faster-sandbox-seeding-and-delta-job-uploads",
+          "title": "Faster cloud sandbox seeding and delta-only heavy-job folder transfers",
+          "description": "Cloud sandbox threads now transfer Pill Node and project repositories in a single archive upload where providers support it, retry cleanly on leftovers, and avoid saving incomplete warm bases when repositories were skipped. Heavy jobs skip re-packing unchanged folders entirely, send only changed files and deletions for small edits, share Hub-verified clean-tree archives across threads in the same project, and pull up to 16 chunks at once while recovering full speed after packet loss. Agents can also select cloud sandbox providers by readable name, and sandbox creation handles hung connections, lost creation replies, and waking states reliably."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-documents-and-settings",
+          "title": "Interface, Documents & Settings",
+          "items": [
+            {
+              "id": "file-overlay-focus-and-find",
+              "title": "Keyboard focus and Find stay inside files opened over a thread",
+              "description": "When a file covers its thread — on phones, narrow panes, or Expanded view — focus now stays inside the file and returns cleanly to what opened it whenever you close it with the close button, Escape, or backdrop tap. Pressing Ctrl+F or Cmd+F searches inside the open file instead of the hidden thread behind it, and pane-switching shortcuts land directly in the open file or lineage panel."
+            },
+            {
+              "id": "places-loading-theme-builder-and-command-footers",
+              "title": "Flash-free Places loading, calmer Theme Builder scrolling, and steady command footers",
+              "description": "Paired Machines no longer flash briefly under Other machines while Settings > Places loads, away-machine views across Settings consistently show Updating or Reconnecting before Offline, and search inputs follow right-to-left reading order. In the Theme Builder, the pinned preview covers hovered row edges cleanly and scrolls fields into view only on explicit Tab navigation — measured to the live preview height so Safari inputs and folded row labels stay clear. Command output footers now render Copy from the start so Stop never jumps aside, wrap long failure reasons cleanly in replies, and use proper High Contrast disabled styling."
+            },
+            {
+              "id": "word-tracked-table-cells-and-pdf-tool-strip",
+              "title": "Accurate multi-line Word tracked cells and steadier PDF edit tools",
+              "description": "Typing inside multi-line Word table cells that contain symbols under Track Changes now keeps new text on the exact side of the symbol or line end where you typed it instead of landing past the symbol. In the PDF editor, picking another tool in the active group keeps the tool strip anchored to the selected tool, and selecting, releasing, or deleting a markup no longer shifts the strip."
+            },
+            {
+              "id": "vault-billing-retention-secret-forms-and-asks",
+              "title": "Preserved Vault card billing details, responsive secret links, and clearer ask updates",
+              "description": "Replacing a payment card in Settings now keeps its billing details and notes intact, replacing a one-time code from an ask preserves existing issuer or account fields left blank, oversize secret answers explain the exact field or size limit clearly, and blank optional custom secrets are never submitted. Secret and unlock links now switch to phone layout dynamically when resized or rotated, refresh renamed or updated item details after a retryable refusal, and never show a Vault password refusal beside a login's own password field. When an Inbox ask changes while your answer is saving, Pill tells you which part changed and confirms your answer was not sent yet; outward draft fields also re-measure cleanly once web fonts load in Safari."
+            },
+            {
+              "id": "accurate-notification-badges-and-push-pairings",
+              "title": "Accurate unread badges after edits or unsends and safer multi-tab push pairings",
+              "description": "Editing or unsending a message now updates unread badges silently across your devices and clears the chat notification once nothing remains unread, while empty deliveries no longer trigger blank New message pushes. Directly paired phones register with the right Hub identity for push notifications, and background browser tabs no longer overwrite or clear another tab's pairing when displaying notifications."
+            }
+          ]
+        },
+        {
+          "id": "voice-harnesses-and-agent-workflows",
+          "title": "Voice Dictation, Harnesses & Agent Workflows",
+          "items": [
+            {
+              "id": "resident-macos-parakeet-dictation-worker",
+              "title": "Instant-warm local Parakeet voice dictation on macOS",
+              "description": "Local Parakeet voice dictation on macOS now runs in its own isolated, network-free resident helper that verifies its pinned runtime libraries by SHA-256 at their real path before loading. Parakeet stays warm between recordings instead of reloading on every dictation while Pill Hub keeps its full macOS hardened runtime."
+            },
+            {
+              "id": "browser-only-live-frames-and-session-updates",
+              "title": "Browser-only live screen frames and real-time integration session updates",
+              "description": "When an agent works solely inside its browser, live screen frames now capture the agent's browser window rather than your whole desktop, keep the browser session alive during window lookups, and recover frames automatically on Linux and Windows if the browser restarts. Active integration sessions also broadcast updates immediately to every open screen so live views, Take over, and Hand back stay responsive."
+            },
+            {
+              "id": "harnesses-pricing-skills-and-stream-reliability",
+              "title": "Steadier Claude streams, updated model pricing, Antigravity & image fixes, and full skill downloads",
+              "description": "Extended Claude thinking pauses no longer hold back responses or trigger duplicate retries, and Antigravity automatically retries prompts interrupted by a stray cancel echo from a just-finished turn. Usage pricing now covers Gemini 4 Neon Control, Meta Muse models, and GLM 5.3 without logging Muse's default fallback as a model name. Tool images (including truncated JPEGs) are decoded before reaching harnesses so a damaged image never aborts a turn, long edited-message replays preserve their opening instructions, cloud sandboxes keep downloading large turn skills as long as chunks keep arriving, and warm cloud consult sessions stay alive when no account grant needs revoking."
+            },
+            {
+              "id": "in-place-task-edits-memory-search-and-recovery",
+              "title": "In-place task editing, sharper Memory search, and cleaner restart recovery",
+              "description": "Authorized agents and members can now edit an open or parked task's title and description in place while enforcing sealed compartment walls and active claim checks. Memory search now finds full web addresses with ports or paths, matches short line numbers strictly beside filenames, and searches .rs, .ts, and .js file names without stripping trailing letters. After a Hub restart, threads are notified to register completed media renders left behind, early peer answers settle in place without duplicates, automatic Hub titles stay distinct from chosen titles, busy project check-ins page through ready tasks accurately, disconnected Terminal lines drop stale status ticks, and Git attribution rewrites anchor cleanly to the nearest upstream branch."
+            }
+          ]
+        },
+        {
+          "id": "integrations-and-channels",
+          "title": "Integrations & Channels",
+          "items": [
+            {
+              "id": "messaging-and-reminders-integration-upgrades",
+              "title": "Upgraded WhatsApp, iMessage, Apple Reminders, and Telegram integrations",
+              "description": "Updated the built-in WhatsApp, iMessage, Apple Reminders, and Telegram integrations to newer verified releases fixing data-loss and exposure issues, adding 12 new Telegram tools alongside WhatsApp message pinning and group-admin moderation while blocking unsafe webhook flags. Proxied WhatsApp commands now speak directly to their running background sync on macOS and pause background sync cleanly on Linux so they no longer fail with store-lock errors."
+            },
+            {
+              "id": "hosted-api-key-checks-setup-errors-and-guides",
+              "title": "Live hosted API key verification, clearer setup errors, Agent Browser guides, and Azure log hosts",
+              "description": "Hosted integration checks whose free tools ignore credentials now verify API keys directly against the service for built-in integrations at their declared hosts, and clearly report reachability-only checks instead of claiming an untested key was accepted. Failed browser-extension pairing steps now describe the actual error instead of telling you to open Pill on the machine you are already using, expired sign-ins and locked vaults report their real cause instead of access denied, Agent Browser now bundles its built-in guides out of the box, Azure Container Apps log streaming reaches regional log hosts across machines, and stopping an integration run never signals an unrelated reused process group."
+            },
+            {
+              "id": "channel-fault-recovery-and-live-status",
+              "title": "Faster channel fault recovery and live fault counts",
+              "description": "Open channel settings pages now stay current with the Hub's latest fault counts, distinguish recurring faults from resolved ones without re-checking every five minutes, immediately re-verify channels that start cleanly with older blocking faults so they recover in seconds, and apply refused-key caps to pushed channel auth failures."
+            }
+          ]
+        },
+        {
+          "id": "security-node-and-reliability",
+          "title": "Security, Node & Reliability",
+          "items": [
+            {
+              "id": "verified-hub-welcome-and-hook-free-vm-muse",
+              "title": "Verified Hub welcome before sending credentials and hook-free Muse in Isolated VMs",
+              "description": "Reconnecting sessions and Views now wait for the Hub's verified welcome handshake before sending push registrations or View sign-in credentials. Inside Isolated VMs, Muse runs under a read-only policy that blocks automatic folder hook scripts while keeping project rules, skills, and subagents working. Nodes now confirm authorization with the Hub before reusing a warm thread token for delegated runs, and cloud sandbox warm runs stay strictly scoped to the requesting thread's own helpers."
+            },
+            {
+              "id": "git-confinement-hard-links-and-atomic-snapshots",
+              "title": "Hard-link Git confinement guards and crash-safe attachments & snapshots",
+              "description": "Confined Git writes now refuse hard-linked repository metadata files so fetches cannot alter files outside a thread's folder, and Git folder inspections share a single 30-second budget to prevent symlink-chain stalls. Attachment saves write atomically so concurrent uploads never expose half-written files, Hub backup snapshots cleanly skip temporary in-progress copy and upload-index files, and the Isolated VM helper updates its JSON parser to fix a deep-nesting crash vulnerability."
+            },
+            {
+              "id": "detached-job-survival-and-node-redaction",
+              "title": "Detached jobs survive Pill Node restarts, cleaner cut-job cleanup, and tighter output redaction",
+              "description": "Processes intentionally detached from a job (such as with setsid or nohup) now keep running across Pill Node restarts, while stopped or timed-out jobs that moved children into separate process groups (such as timeout) are cleanly terminated via recorded session tracking, including fast-exiting shells on macOS. Truncated command outputs now scrub payment card numbers before security codes and cleanly handle split terminal escape sequences and JSON line breaks so partial card digits never slip past redaction."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.0.5-redpill.4",
+      "released_at": "2026-12-31",
+      "title": "Source-Aware Muse Code Models, Unlimited Pinned Views, and Streamlined Setup",
+      "summary": "Muse Code now adapts its available models to each source — Meta models on its own account, subscription and API models on pill-router, and any maker on API providers — while OpenCode and Pi speak native Chat Completions directly to chat-only pill-router upstreams. Pinned Views now appear in the sidebar without a cap across desktop, iPad, and phone alongside upgraded Incident Room, Bills & Invoices, and Coverage built-in Views, and onboarding plus New project setup are cleaner with immediate remote sign-in link pasting. Also keeps command sheet status and Copy in sight, attributes multi-agent queued messages clearly per sender, speeds up Boat and InstaBox sandboxes with persistent helpers, tightens media render quotes and per-kind approval gates, and improves Document Viewer toolbars, Memory pagination, sandbox routing, and check-ins.",
+      "highlights": [
+        {
+          "id": "muse-code-source-scoped-models-and-chat-format",
+          "title": "Source-aware Muse Code models and direct Chat format on pill-router",
+          "description": "Muse Code is no longer limited to Meta models outside its own sign-in. On a Muse account it continues running Meta models, on pill-router it runs any maker's models exposed over the Responses API — enabling subscription-backed and Meta models by default while keeping other API-key-only models off until you turn them on, with clear billing labels when models differ — and on direct API providers it runs any model the provider serves, including the OpenAI preset, catalog search, and custom model IDs. When a pill-router sync restores a lapsed subscription or updates model routing, held turns resume automatically; Add models appears only when there are models to add; and OpenCode and Pi now send native Chat Completions directly to chat-only pill-router upstreams without extra translation."
+        },
+        {
+          "id": "unlimited-pinned-views-and-upgraded-stock-views",
+          "title": "Unlimited pinned Views in the sidebar and upgraded built-in Views",
+          "description": "Every View you pin now shows in the sidebar across desktop, iPad, and phone with no cap. Reordering pinned Views with Alt + Arrow keys scrolls the sidebar just enough to keep the focused row in sight without jumping, and Move to top in a View's menu gets its own icon. Built-in Incident Room, Bills & Invoices, and Coverage Views now use the refreshed workbench layout with unified metadata formatting, smoother Back, Tab, and keyboard navigation, balanced multi-column aging totals on landscape iPads and narrow panes, whole-fact summary lines that never clip mid-item, and automatic cleanup when a bill or item disappears at its source. Across Views, pressed buttons tint cleanly inside their edge, disabled menu rows dim clearly, and High Contrast marks hovered and pressed buttons distinctly."
+        },
+        {
+          "id": "plainer-connect-flow-remote-oauth-paste-and-new-project",
+          "title": "Plainer Connect choices, immediate remote sign-in paste, and streamlined New project",
+          "description": "First-time setup and Connect screens now use clearer language throughout — pairing Connect your AI and a direct Bring an API key option (opening straight to API key providers) with a single-line privacy note explaining that files stay on your computer and go only to your chosen AI, plus clear Installs on first use status. When signing in from a remote browser outside localhost, Paste the link instead appears right away with calm reassurance that a localhost page failing to load is expected. New project folds Team & models directly beneath the project name without extra intent pills, fitting comfortably on phones without scrolling."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-threads-and-viewer",
+          "title": "Interface, Threads & Document Viewer",
+          "items": [
+            {
+              "id": "command-sheet-footer-and-show-all",
+              "title": "Command sheets keep status, failure reason, and Copy visible above the fold",
+              "description": "Long command outputs now scroll inside the remaining height of the command sheet so exit status, failure reason, and Copy always stay in sight on desktop, tablet, and phone. Long commands scroll inside their own block — cutting cleanly on a half-line so hidden continuation is obvious even when scrollbars auto-hide — while Show all and Show less now expand and collapse commands past 24 lines properly, small phones preserve readable output height, and High Contrast keeps scrollbar corners intact."
+            },
+            {
+              "id": "queued-multi-agent-message-attribution",
+              "title": "Clear per-agent attribution for queued multi-agent messages",
+              "description": "When messages from multiple agents return to a thread's queue together, the Queued row now shows Agent messages with the total count and senders instead of attributing everything to one agent. Expanding the row lists each message under its own clickable sender chip and local timestamp, stops duplicate pending rows from lingering across devices, clarifies that Remove clears the whole batch, and adds subtle scroll-edge fades to queued and background lists."
+            },
+            {
+              "id": "document-viewer-touch-bars-rounded-controls-and-thread-polish",
+              "title": "Touch-friendly Document Viewer bars, true pill web controls, and thread polish",
+              "description": "Document Viewer toolbars across 600–1099px touch and narrow widths no longer overlap Read-only, Edit Rev, Compare, or Review proposal; Previous and Next file steppers stay visible alongside uploads and failed saves, Edit Rev keeps its label wherever room allows (with overflow actions in Version history), and Tracked changes tabs keep clean pill corners under touch and High Contrast. Web page Note, Done, Full screen, and switch controls now render with true rounded pill ends at both standard and Compact densities and in High Contrast. Helper names no longer clip descenders at larger text sizes, Vault login-replacement refusals after turning off the Vault password now report clearly with a crisp High Contrast focus ring, and thread hover tracking updates inline during rendering to avoid redundant restyling."
+            }
+          ]
+        },
+        {
+          "id": "sandboxes-and-media-renders",
+          "title": "Cloud Sandboxes & Media Renders",
+          "items": [
+            {
+              "id": "persistent-boat-and-instabox-sandbox-helpers",
+              "title": "Faster, more resilient Boat and InstaBox cloud sandboxes",
+              "description": "Boat and InstaBox cloud sandbox helpers now run as persistent supervised processes that handle concurrent requests over a single connection and return sandbox endpoints right during creation. If creation fails or a response drops mid-flight, Pill keeps the created sandbox ID so it is never leaked or orphaned (retrying idempotently on InstaBox), and command output scrubs secrets before measuring or truncating."
+            },
+            {
+              "id": "media-render-provider-quotes-and-kind-gates",
+              "title": "Exact provider pricing and stricter per-kind approval gates for media renders",
+              "description": "Hosted ElevenLabs and Runway renders are now priced strictly from provider quotes or catalog rates instead of fallback guesses — pausing for approval whenever a rate is unlisted and displaying Runway credit estimates in dollars. Each approved render unlocks only matching tools of its own kind (separating video generation, lipsync, video upscale, sound effects, audio effects, composition, reframe, flows, apps, and sandbox runs), expires after 30 minutes without a progress update until reported on again, restricts pre-approved renders strictly to owner-started threads, and blocks Views from invoking credit-spending tools."
+            }
+          ]
+        },
+        {
+          "id": "reliability-memory-and-security",
+          "title": "Reliability, Memory & Security",
+          "items": [
+            {
+              "id": "automatic-sandbox-routing-and-check-in-deduplication",
+              "title": "Accurate multi-provider sandbox routing and duplicate-free check-ins",
+              "description": "Threads and routines configured for automatic sandbox selection now evaluate every sandbox provider their work is allowed to use — on both first and follow-up turns rather than sticking to an earlier turn's provider — and wiki review logs no longer carry unrelated reasons from older cut turns. Project check-ins also skip outside items while a wake-triggered worker is already handling them, and background check-in workers no longer falsely mark quiet projects as active."
+            },
+            {
+              "id": "fuller-memory-pagination-and-delimiter-hardening",
+              "title": "Fuller Memory pagination past filtered entries and forged-delimiter hardening",
+              "description": "Memory search, catalogues, and turn-time ask recall now paginate past entries hidden by compartment walls or damaged index rows so queries return the full requested count, while dropping stale replacement pointers when no replacement is visible to the reader. Combined multi-agent messages also harden separator quoting against lookalike Unicode dashes, invisible tag characters, case variations, and inline formatting so one agent's content can never masquerade as a Pill separator line."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.0.5-redpill.3",
+      "released_at": "2026-12-31",
+      "title": "Live Cloud Sandbox Screens & Takeover, Project Warm Bases, and Faster Settings Lists",
+      "summary": "Introduces live Cloud Sandbox Screens across Linux, Windows, macOS, and Android right inside threads with instant Take over and Hand back controls plus an Allow Windows toggle and capability chips in Settings; speeds up sandbox startups and Hub boots with project-repository warm bases, incremental Git mirrors, non-blocking folder packing, and incremental startup job scans; and virtualizes long model lists in Settings alongside cleaner button hover fills and steadier phone Composer layouts. Also refines the PDF toolbar, Word table cells with symbols, live Settings and update-channel sync, Chinese provider reasons, nine security-updated built-in integrations, Conftest config pinning, hosted media-render approval gates, shared MCP tool catalogs, OpenCode config checks, repository-scoped wiki watch paths, and stricter agent run isolation.",
+      "highlights": [
+        {
+          "id": "cloud-sandbox-screens-and-live-takeover",
+          "title": "Live cloud sandbox screens with instant Take over and Hand back",
+          "description": "Agents can now start and drive live graphical screens on cloud sandboxes across Linux, Windows, macOS, and Android while you watch live right inside the thread over VNC, a provider's signed viewer, or fallback screenshots. Press Take over (or tap directly on the screen) to drive the machine yourself with OS-aware keyboard, touch, paste, and mobile Keyboard controls, then press Hand back when finished; while you are in control, only one person drives at a time, agent inputs wait while visual reads continue, app shortcuts step aside, and neither a failed turn nor a thread cleanup shuts down your screen. Screens resize cleanly in the same frame when expanded or zoomed so every press lands accurately, screen-only sandboxes launch without extra approval prompts and clean up automatically when stopped, and Settings > Sandboxes adds Screens and OS capability chips alongside an Allow Windows switch."
+        },
+        {
+          "id": "project-warm-bases-and-faster-sandbox-startups",
+          "title": "Project-repository warm bases, non-blocking folder packing, and faster Hub startups",
+          "description": "Cloud sandbox threads can now boot from background-built project warm bases that already carry your project's repositories, backed by an incrementally updated Hub Git mirror so new sandboxes transfer only recent changes instead of full re-clones while verifying every checkout so stale working trees are never handed over. Packing and reading a thread's folder no longer blocks active thread work, sandbox server connections cap unsent socket buffers so interactive turns never stall behind bulk traffic, and Hub startups scan only new job records since the last start instead of re-reading full job history."
+        },
+        {
+          "id": "virtualized-settings-model-lists-and-phone-composer",
+          "title": "Virtualized Settings model lists, crisp hover fills, and steadier phone Composer layout",
+          "description": "Long model lists in Settings (including providers with hundreds of models) now render only rows near the viewport, keeping scrolling, searching, and toggling switches smooth across Chrome and WebKit without losing keyboard focus, scroll position, or mid-fling momentum on iPhone and iPad. On phones with the keyboard open, the Composer stays whole above the keys while Queued and background lists fold cleanly to the space available — opening in a dedicated sheet when room is tight and closing it before opening any attached file or paste. Hovering buttons and chips across Pill now steps their background fill instead of fading text (preserving contrast in Light, Dark, and High Contrast without sticky touch taps), and inline breadcrumb titles now align evenly with their trail."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-documents-and-localization",
+          "title": "Interface, Documents & Localization",
+          "items": [
+            {
+              "id": "pdf-toolbar-stability-and-word-symbol-cells",
+              "title": "Steadier PDF edit toolbar and reliable Word table cells with symbols",
+              "description": "In the PDF editor, rotating a phone or resizing the window keeps your active edit tool scrolled into view while leaving the toolbar exactly where you dragged it during edits and saves. In Word documents, typing inside table cells that contain Insert Symbol characters now keeps those symbols in place — including during Track Changes edits made across pauses."
+            },
+            {
+              "id": "settings-reconnect-stability-and-update-channel-sync",
+              "title": "Uninterrupted Settings views during reconnects and live release-channel sync",
+              "description": "Adding a harness provider or pairing a new Machine no longer flashes or resets open Settings > Harnesses or Isolated VMs pages during reconnect catch-up. Switching release channels, advancing update rollouts, and running update checks now push live updates immediately to every open screen."
+            },
+            {
+              "id": "chinese-provider-reasons-and-punctuation",
+              "title": "Cleaner Chinese provider reasons, action labels, and English punctuation",
+              "description": "Chinese localization now accurately translates Machine and sandbox provider reasons even when names include colons or nested brackets, keeps English punctuation intact on English-only lines, avoids errors on short integration verbs, and adds localized labels for clearing wiki review marks."
+            }
+          ]
+        },
+        {
+          "id": "integrations-media-and-views",
+          "title": "Integrations, Media & Views",
+          "items": [
+            {
+              "id": "built-in-integration-advisories-and-conftest-config-pin",
+              "title": "Security updates for nine built-in integrations and pinned Conftest config",
+              "description": "Updated nine built-in integrations to advisory-fixing releases — GitHub CLI (with non-expiring token sign-in), Vercel, qpdf, OPA, OpenBao, OpenTofu, Quarto, and Nextcloud Files & Talk — while blocking unsafe new subcommands. Conftest now runs against a clean Pill-managed empty config file so a repository's local config cannot silently fetch and execute remote policies during read-only checks."
+            },
+            {
+              "id": "hosted-media-render-approval-gates",
+              "title": "Approval gates for hosted ElevenLabs and Runway credit-spending tools",
+              "description": "Hosted ElevenLabs and Runway MCP tools that spend credits — including image and video generation, workflow runs, voice design, and Runway analysis tools — now require an active approved media render on the thread before running, while price estimates and dry runs remain open. Hub-managed media renders also allow more time to finish registering their final outputs."
+            },
+            {
+              "id": "integration-suggestion-accuracy-and-view-call-timing",
+              "title": "Smarter integration suggestions and accurate View call timeouts",
+              "description": "Integration suggestions no longer recommend legal tools for everyday household bills and rank US federal law integrations more accurately when no jurisdiction is named. File-backed dataset updates, file-referencing messages, and waiting board reads triggered through Views now use accurate folder-read and remaining-wait timeouts, and blank file or attachment paths are cleanly ignored."
+            }
+          ]
+        },
+        {
+          "id": "harnesses-mcp-and-wiki",
+          "title": "Harnesses, MCP & Wiki",
+          "items": [
+            {
+              "id": "shared-mcp-tool-lists-and-strict-turn-binding",
+              "title": "Shared MCP tool lists, idle session caps, and stricter turn binding",
+              "description": "Hosted MCP servers now share a single in-memory copy of identical tool catalogs across harness sessions, cap idle sessions at 512 without evicting active calls, keep paginated tool lists matched strictly to the Hub's catalog, and hold early or bursty MCP calls to the exact turn that issued them across disconnects and restarts."
+            },
+            {
+              "id": "opencode-config-checks-and-queued-message-delivery",
+              "title": "Stricter OpenCode config checks and reliable queued message delivery",
+              "description": "Saving OpenCode settings now validates every matching config file spelling (including JSONC) and confirms policy fields are valid lists upfront so invalid configs never fail at run time. Switching a thread back across chats holds queued messages safely until the previous chat finishes draining, retries unread held messages with capped backoff instead of tight loops, and stops in-flight releases cleanly if a thread leaves."
+            },
+            {
+              "id": "repo-scoped-wiki-watch-paths-and-review-clearing",
+              "title": "Repository-scoped wiki watch paths and targeted review-mark clearing",
+              "description": "Multi-repository projects can now scope wiki watched paths to a specific repository so edits in one repo never falsely flag unrelated docs, and agents can withdraw mistaken review marks by short or full commit reference without disturbing other repositories' marks."
+            }
+          ]
+        },
+        {
+          "id": "security-and-reliability",
+          "title": "Security & Reliability",
+          "items": [
+            {
+              "id": "agent-run-isolation-and-host-file-quoting",
+              "title": "Stricter agent run isolation and host-file reference quoting",
+              "description": "Agent-triggered runs can no longer supply custom worktrees, session overrides, or raw host file attachments, and pending file-reference lines inside agent steers or queued messages are automatically quoted so agents cannot trigger unintended host-file reads or wait loops."
+            },
+            {
+              "id": "card-redaction-composer-secret-guard-and-profile-pinning",
+              "title": "Tighter card redaction, broader Composer secret guard, and Machine-pinned setup steps",
+              "description": "Output redaction now scrubs column-aligned payment-card fields, JSON-escaped terminal sequences, and sensitive keys near truncation edges before trimming output. Integration setup steps and profile checks stay pinned to their resolved Machine and visible profile, and the Composer secret guard catches more short camelCase, all-caps, and JSON-quoted credential patterns while keeping unsaved drafts cleanly synced across tabs."
+            },
+            {
+              "id": "clean-worker-titles-idempotent-job-retries-and-memory-recovery",
+              "title": "Cleaner worker titles, idempotent job retries, and resilient Memory indexes",
+              "description": "Automatic thread registration and worker titles no longer echo Hub ask summaries (while preserving user-typed messages verbatim and skipping full-thread startup scans), and timed-out job launch retries match their original job before counting against standing-approval limits. The Memory curated index now stays active beside set-aside tables during recovery, reports index health in Hub status, and falls back safely to verified SQLite backups if compaction encounters damaged set-aside tables."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.0.5-redpill.2",
+      "released_at": "2026-12-31",
+      "title": "Separate In-App & Push Controls, Faster Cloud Sandboxes, and Complete High Contrast File Viewer",
+      "summary": "Lets you control In-app toasts and Push notifications independently — globally and per device — with swipe-up toast dismissal on every screen; cuts cloud sandbox startup and heavy-job upload time with concurrent seeding, delta Git transfers, background warm-base builds, and parallel chunk uploads; and finishes Windows High Contrast across the entire file viewer alongside accurate author-attributed Word tracked symbols. Also upgrades touch targets, menus, and chevrons across every View; steadies secret links, card shares, Inbox refusals, and role pickers; raises Deliverable file commits to 64 MiB and adds file-backed View datasets; hardens Muse model adherence, large MCP tool lists, and npm harness installs; and strengthens sealed Memory filtering, Isolated VM disk recovery, and turn isolation.",
+      "highlights": [
+        {
+          "id": "separate-in-app-and-push-notification-controls",
+          "title": "Independent In-app and Push notification controls, Off device preset, and swipe-up toasts",
+          "description": "In Settings > Notifications, In-app toasts and Push alerts now have separate master switches — both for your account and for each paired device — plus independent category toggles organized under a Push and In-app switcher so you can silence on-screen toasts without missing phone pushes (or vice versa). Paired devices also gain a fourth Off preset, update alerts stay Push-only so they never duplicate the app's own update banner, and you can dismiss any toast with an upward swipe using touch, mouse, or trackpad on every screen."
+        },
+        {
+          "id": "faster-cloud-sandbox-startup-and-uploads",
+          "title": "Faster cloud sandbox startup with concurrent seeding, warm-base pre-warming, and parallel uploads",
+          "description": "Cloud sandboxes now dial their server while your workspace is seeded in parallel and transfer only changed Git history instead of re-sending full checkouts — while verifying every checkout's commit and automatically falling back to a clean clone if an update is interrupted. The Hub now begins warming sandbox bases in the background at startup and right after a release moves forward so slow providers never delay faster ones, and heavy-job folders pack faster and upload in concurrent chunks with clean short-transfer retries."
+        },
+        {
+          "id": "high-contrast-file-viewer-and-word-tracked-symbols",
+          "title": "Complete Windows High Contrast across the file viewer and faithful Word tracked symbols",
+          "description": "Windows High Contrast now covers every button, tab, control, dialog, Find bar, and image toolbar across the entire file viewer — PDF editor, Notes, archives, web pages, documents, spreadsheets, and slides — with crisp borders, active page and slide marks that stay visible after a tap or click, clear keyboard rings on Redact previews, and a blank-page fix on Chrome phones. In Word documents, All markup now draws struck and moved Insert Symbol characters attributed to each author, aligns strikethrough lines cleanly with adjacent words across any font, zoom level, and High Contrast theme, and marks tracked edits and comments accurately inside multi-paragraph table cells and cells beside merges or content controls."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-views-and-secret-forms",
+          "title": "Interface, Views & Secret Forms",
+          "items": [
+            {
+              "id": "views-touch-targets-menus-and-chevrons",
+              "title": "44-pixel touch buttons, anchored desktop menus, and Pill chevrons across every View",
+              "description": "Every sidebar View — including all 56 built-in Views — now gives touch screens at least 44-pixel button targets while keeping desktop mouse density intact, displays clear pressed states even over custom hover styles, anchors desktop action menus directly to the button that opened them, and centers Pill's own chevrons cleanly inside list rows on Chrome and WebKit. Closing the app window with a View open also no longer logs a false navigation diagnostic."
+            },
+            {
+              "id": "secret-links-card-shares-and-ask-refusals",
+              "title": "Retryable secret links, steady card-share forms, and consistent Inbox refusal layout",
+              "description": "Opening a valid secret link while the Hub temporarily cannot read the request now keeps the form open with a Retry button instead of closing with Link refused. Card-share prompts report submission errors in a reserved slot above the action buttons so tapping twice never shifts buttons under your finger, and Inbox secret asks place refusal messages and hints consistently above the buttons across both secret and plain-text answers with balanced spacing and cleaner line wraps."
+            },
+            {
+              "id": "role-names-composer-pickers-and-provider-pages",
+              "title": "Cleaner long role names, steadier Composer pickers, and uninterrupted provider settings",
+              "description": "Long role names now wrap cleanly inside task-holder lists while keeping adjacent harness labels intact, and truncate neatly inside task chips right to the row edge on phones and narrow panes. Closing the /model picker by chip or navigation no longer pops up the phone keyboard, Composer pickers snap cleanly back into place when a queued-message banner clears, and provider and account settings pages stay steady without resetting in-progress model edits when accounts refresh or reconnect."
+            },
+            {
+              "id": "pill-typeface-arrows-in-prose-and-code",
+              "title": "Arrows drawn in Pill's own typefaces across prose, code, Terminal, and model pickers",
+              "description": "Directional arrows across messages, code blocks, Terminal, and model pickers now render in Pill's own Instrument Sans and JetBrains Mono typefaces instead of falling back to mismatched system symbols."
+            }
+          ]
+        },
+        {
+          "id": "deliverables-media-and-view-data",
+          "title": "Deliverables, Media & View Data",
+          "items": [
+            {
+              "id": "larger-deliverable-commits-and-media-render-recovery",
+              "title": "64 MiB Deliverable file commits, shared memory budgets, and cleaner media render recovery",
+              "description": "Committing a Deliverable from a local file or media render now supports files up to 64 MiB — matching every other Deliverable file path — while validating file paths upfront and sharing a 256 MiB commit memory budget that reserves 16 MiB so small commits never stall behind large ones. When a media render succeeds on a retry, Pill clears the earlier unregistered-output notice while keeping any thread-reported errors and extra Deliverables intact, and slower retries never overwrite a registered output."
+            },
+            {
+              "id": "file-and-attachment-backed-view-datasets",
+              "title": "Fill View datasets directly from files or saved attachments with strict project walls",
+              "description": "Agents and Views can now populate a View's dataset directly from a local file or kept attachment instead of passing large payloads inline. Pill enforces sealed-project walls so files from a sealed project can never fill an open project's View, and refuses empty exports containing only null so a failed export never wipes a View's last good dataset."
+            }
+          ]
+        },
+        {
+          "id": "harnesses-mcp-and-sandboxes",
+          "title": "Harnesses, MCP & Cloud Sandboxes",
+          "items": [
+            {
+              "id": "strict-muse-model-adherence-and-refusal-handling",
+              "title": "Strict Muse model adherence and clean handling of refused queued prompts",
+              "description": "Muse now always receives the thread's selected model across new, resumed, and upgraded sessions and waits for any model switch before sending a prompt — refusing clearly with both the expected and active model names if a session cannot switch instead of silently running on another model. If Muse refuses the model for a prompt queued behind an active turn, Pill settles and reports that refusal once the running turn finishes instead of leaving the thread stuck in Working."
+            },
+            {
+              "id": "large-mcp-tool-lists-router-errors-and-npm-installs",
+              "title": "Full 8 MiB MCP tool lists, immediate router refusals, OpenCode validation, and npm cutoff installs",
+              "description": "MCP servers with very large tool catalogs (such as ElevenLabs) now keep tool listings up to 8 MiB while ensuring every advertised tool is actually callable. Non-retryable pill-router subscription, OAuth, client-tool, and invalid-request refusals now stop immediately with their exact HTTP status instead of retrying blindly; OpenCode config files with comments are validated in a single pass when saved; and pinned npm harness installs now succeed regardless of personal npm release-age or date cutoffs while preserving your registry and proxy settings."
+            },
+            {
+              "id": "ordered-sandbox-providers-and-ask-free-jobs",
+              "title": "Ordered heavy-job sandbox provider lists and ask-free conditional Machine jobs",
+              "description": "Heavy jobs can now target an ordered list of preferred sandbox providers so work falls through only across the providers you chose. Agents running jobs with a built-in fallback can also request a conditional Machine job that executes only when no approval ask is needed — respecting every compartment wall without creating and withdrawing unnecessary Inbox asks."
+            },
+            {
+              "id": "deeper-sandbox-git-handoffs-and-skill-sync-fallback",
+              "title": "50,000-commit unshallowed sandbox Git handoffs and smarter skill-bundle fallback",
+              "description": "Unshallowed sandbox checkouts can now bridge up to 50,000 commits on follow-up Git fetches instead of stopping at the 1,000-commit shallow limit. Hub skill syncing now falls back to file-by-file transfers only when a compressed bundle is genuinely slow over a live connection, rather than permanently downgrading after a brief disconnect."
+            }
+          ]
+        },
+        {
+          "id": "reliability-isolation-and-security",
+          "title": "Reliability, Isolation & Security",
+          "items": [
+            {
+              "id": "sealed-memory-search-and-named-agent-requests",
+              "title": "Sealed-wall Memory and thread search filtering, plus strict named-field agent requests",
+              "description": "Memory recall, background sweeps, and thread search now filter answered asks, pages, and superseded records strictly against each reading thread's sealed compartment walls so threads never see work moved behind a wall or to the owner's assistant. Agent requests, commands, and answers also require explicit named fields rather than positional arrays so read-only or supervised agents can never bypass permission gates."
+            },
+            {
+              "id": "isolated-vm-away-disk-settlement-and-thread-removal",
+              "title": "Automatic Isolated VM disk cleanup on return and safer removed-thread worktree sweeps",
+              "description": "When an Isolated VM thread is removed while its external VM disk is disconnected, Pill now records the pending cleanup on disk, rescues harness sessions cleanly, and finishes settling and removing the isolated folders automatically as soon as the disk reconnects or the Machine restarts. Removed threads also wait before releasing their worktree for cleanup until every VM that could still write to it is stopped and verified."
+            },
+            {
+              "id": "turn-bound-tool-calls-check-in-reads-and-windows-self-check",
+              "title": "Turn-bound tool calls, complete busy-project check-in reads, and crisp Windows Hub self-checks",
+              "description": "Tool calls are now bound strictly to the exact turn that started them so a slow or late call never leaks into the next turn. Agents checking in on busy projects can now read individual check-in sections whole without losing queue counts, stalled claims, or role slots to summary size limits; thread-level Places lists are slimmer so they fit comfortably in a single read; and Windows Hub self-checks now report their full output immediately without waiting out a two-second hang."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.5-redpill.1",
       "released_at": "2026-12-30T21:20:00Z",
       "title": "Pinned-Only Sandbox Routing, Faster Cloud Boots & Skill Sync, and Steadier Inbox & Vault Flows",

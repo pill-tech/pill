@@ -28,6 +28,9 @@ impl Probe {
 pub struct Share {
     pub tag: String,
     pub path: PathBuf,
+    /// Held to reading by whoever serves it. Only of files pill lays out itself, open to
+    /// everyone to read and to nobody to write: on Linux they are served with no right
+    /// to pass over their modes (`linux`), and the guest sees them as root's.
     pub read_only: bool,
 }
 
@@ -101,6 +104,21 @@ impl BootSpec {
     }
 }
 
+/// `work` on a VM's folder, which may be long over it (gigabytes of saved memory,
+/// a slow disk), with the runtime's other tasks taken off this thread first: they,
+/// its timers and its sockets go on meanwhile.
+///
+/// It is done when this returns, whatever becomes of the task that called: work
+/// given to another thread (`spawn_blocking`) would go on after a wake that is
+/// given up, and take from a VM's folder what the next one puts there. On a runtime
+/// of one thread, or outside any, it is only done.
+pub fn aside<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
 /// The most a state cleared under a VMM that may run can hold: a save writes a
 /// handful of files.
 const STATE_MOST: usize = 64;
@@ -134,7 +152,25 @@ fn discarded(state: &Path, emptied: std::io::Result<()>) {
     }
 }
 
+/// Takes the [`SAVED`] mark off a VM's state, which is then no state: never through
+/// a link, whatever a VMM has put in the folder's place. One with none is fine.
+pub fn unmark(state: &Path) -> std::io::Result<()> {
+    use pill_platform::sealed_root::at;
+    let (Some(instance), Some(name)) = (state.parent(), state.file_name()) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is no folder of a VM's"));
+    };
+    match at::open_path(instance).and_then(|instance| at::open_dir(&instance, name)) {
+        Ok(held) => remove_once(&held, SAVED.as_ref()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 fn empty(state: &Path, running: bool) -> std::io::Result<()> {
+    aside(|| empty_here(state, running))
+}
+
+fn empty_here(state: &Path, running: bool) -> std::io::Result<()> {
     use pill_platform::sealed_root::at;
     let not_there = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     let (Some(instance), Some(name)) = (state.parent(), state.file_name()) else {
@@ -195,7 +231,12 @@ impl std::error::Error for NothingRan {}
 
 /// What a save, or a crash during one, left without its [`SAVED`] mark is
 /// no state: it is removed, so the VM boots cold on a clean folder. Whether
-/// anything was. Before the VM boots, while no VMM of it runs.
+/// anything was. Before the VM boots, and as the node starts.
+///
+/// No VMM of it is to run by then, but one that would not end, or that hid from
+/// `reap_stale`, may: so no more goes than a save leaves ([`discard_state`]), and
+/// neither is held up by one that goes on making files. What stays is no state either;
+/// the next save, which fails on it, has it removed once its own VMM has ended.
 pub fn discard_partial_state(state: &Path) -> bool {
     if state.join(SAVED).exists() {
         return false;
@@ -203,7 +244,7 @@ pub fn discard_partial_state(state: &Path) -> bool {
     let left = std::fs::read_dir(state).map(|mut entries| entries.next().is_some()).unwrap_or(false);
     if left {
         tracing::warn!(state = %state.display(), "a VM's state was left half-saved: it is removed and the VM boots cold");
-        clear_state(state);
+        discard_state(state);
     }
     left
 }
@@ -674,7 +715,7 @@ mod tests {
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("nested")).unwrap();
         std::fs::write(state.join("memory-ranges"), b"half").unwrap();
-        std::fs::write(state.join("nested").join("x"), b"half").unwrap();
+        std::fs::write(state.join("state.json"), b"half").unwrap();
         // No mark: what is there is a save cut short, and goes.
         assert!(discard_partial_state(&state));
         assert!(state.is_dir() && std::fs::read_dir(&state).unwrap().next().is_none());
@@ -770,6 +811,53 @@ mod tests {
         assert!(mark_saved(&linked).is_err());
         assert!(!elsewhere.join(SAVED).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Its mark goes where the state is a folder, and nothing goes where a link
+    /// put in its place, or in the mark's, leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_mark_is_taken_off_a_state_and_never_off_what_a_link_leads_to() {
+        let dir = scratch();
+        let (state, outside) = (dir.join("state"), dir.join("outside"));
+        unmark(&state).expect("no state, no mark");
+        for folder in [&state, &outside] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        unmark(&state).expect("no mark");
+        std::fs::write(outside.join(SAVED), "").unwrap();
+        std::fs::write(state.join("memory-ranges"), "").unwrap();
+        std::os::unix::fs::symlink(outside.join(SAVED), state.join(SAVED)).unwrap();
+        unmark(&state).unwrap();
+        assert!(std::fs::symlink_metadata(state.join(SAVED)).is_err() && state.join("memory-ranges").exists());
+        std::fs::remove_dir_all(&state).unwrap();
+        std::os::unix::fs::symlink(&outside, &state).unwrap();
+        assert!(unmark(&state).is_err());
+        assert!(outside.join(SAVED).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is long over a VM's folder holds up nothing else of the runtime's, not
+    /// even where it has one worker: the work here ends only once another task ran.
+    /// Where there is no other worker to be had, it is done all the same.
+    #[test]
+    fn long_work_on_a_folder_holds_no_other_task_up() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let heard = runtime.block_on(async {
+            tokio::spawn(async move {
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    let _ = tell.send(());
+                });
+                aside(|| told.recv_timeout(std::time::Duration::from_secs(20)).is_ok())
+            })
+            .await
+            .unwrap()
+        });
+        assert!(heard, "another task waited for it");
+        assert_eq!(tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async { aside(|| 7) }), 7);
+        assert_eq!(aside(|| 7), 7);
     }
 
     /// The state is emptied while the VMM that writes it may run: one that swaps

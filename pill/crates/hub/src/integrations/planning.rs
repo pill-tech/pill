@@ -95,6 +95,41 @@ fn flags_allowed_at(entry: &Entry, held: CapabilityTier, fixed: &[String], after
         .find(|tier| flags_pass_at(entry, *tier, fixed, after, argv) && tier_allows_offered(&rules, &offered, *tier, CapabilityTier::Admin, argv).is_ok())
 }
 
+/// Why no level runs `argv`, by a rule none may set of its own: it names a
+/// config file in place of the run's, or holds a word, a flag's value or a
+/// dotted flag the manifest blocks outright. [`flags_pass_at`] reads the rest.
+fn refused_at_every_level(entry: &Entry, spec: &ProfileSpec, prefix_args: &[String], argv: &[String]) -> Option<String> {
+    let runtime = &entry.manifest.runtime;
+    // A run's own config file, secret or pinned, is pill's to name: no call
+    // points the tool at another, whatever the manifest's blocked flags say.
+    let config_flags = spec.secret_config_file.iter().map(|config| &config.flag).chain(spec.pinned_config_file.iter().map(|config| &config.flag));
+    for config_flag in config_flags {
+        if let Some(rule) = config_flag_override(config_flag, prefix_args, &runtime.args, argv) {
+            return Some(blocked_flag_reason(&rule, entry.name()));
+        }
+        if runtime.normalize_blocked_flags() {
+            if let Some(rule) = config_flag_override_normalized(config_flag, prefix_args, &runtime.args, argv) {
+                return Some(blocked_flag_reason(&rule, entry.name()));
+            }
+        }
+        if runtime.argparse_clusters() {
+            if let Some(rule) = config_flag_override_argparse(config_flag, prefix_args, &runtime.args, argv) {
+                return Some(argparse_blocked_flag_reason(&rule, entry.name()));
+            }
+        }
+    }
+    if let Some((sub, _)) = blocked_arg_substring(&runtime.blocked_arg_substrings, argv) {
+        return Some(blocked_arg_substring_reason(sub, entry.name()));
+    }
+    // A flag value ending in a blocked suffix (`runtime.blocked_flag_value_suffixes`:
+    // Pandoc's `-t ./wlua`), the plugin runner's and the node's one rule.
+    let value_suffixes: Vec<_> = runtime.blocked_flag_value_suffixes.iter().map(pill_plugin::integration::BlockedFlagValueSuffix::rule).collect();
+    if let Some(hit) = blocked_flag_value_suffix(&value_suffixes, argv) {
+        return Some(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, entry.name()));
+    }
+    (runtime.block_dotted_flags() && dotted_flag(argv).is_some()).then(|| dotted_flag_reason(entry.name()))
+}
+
 /// A flag and its value, as one word when the flag ends in `=`.
 fn flag(words: &mut Vec<String>, flag: &str, value: &str) {
     if flag.ends_with('=') {
@@ -297,10 +332,14 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     }
     let blocked_flags = entry.blocked_flags_for(tier);
     // A flag blocked at the caller's level alone names the level that
-    // allows it; one blocked at every level, or its level unknown, none.
+    // allows it; one blocked at every level, or its level unknown, none,
+    // nor does a call another rule refuses at every level.
     // `--profile` refused where Pill keeps the profiles says where one is
     // named; never where there is only one to name.
-    let allowed_above = || tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?)));
+    let allowed_above = || {
+        let held = tier.filter(|_| refused_at_every_level(entry, &spec, &prefix_args, argv).is_none())?;
+        Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))
+    };
     let refused = |why: String| match allowed_above() {
         Some((held, allowed_at)) => allowed_above_reason(&why, held, allowed_at),
         None => why,
@@ -334,23 +373,8 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
             return Err(argparse_tail_reason(&flag_refused(rule)));
         }
     }
-    // A run's own config file, secret or pinned, is pill's to name: no call
-    // points the tool at another, whatever the manifest's blocked flags say.
-    let config_flags = spec.secret_config_file.iter().map(|config| &config.flag).chain(spec.pinned_config_file.iter().map(|config| &config.flag));
-    for config_flag in config_flags {
-        if let Some(rule) = config_flag_override(config_flag, &prefix_args, &manifest.runtime.args, argv) {
-            return Err(blocked_flag_reason(&rule, entry.name()));
-        }
-        if normalize {
-            if let Some(rule) = config_flag_override_normalized(config_flag, &prefix_args, &manifest.runtime.args, argv) {
-                return Err(blocked_flag_reason(&rule, entry.name()));
-            }
-        }
-        if argparse {
-            if let Some(rule) = config_flag_override_argparse(config_flag, &prefix_args, &manifest.runtime.args, argv) {
-                return Err(argparse_blocked_flag_reason(&rule, entry.name()));
-            }
-        }
+    if let Some(why) = refused_at_every_level(entry, &spec, &prefix_args, argv) {
+        return Err(why);
     }
     // The prefixes of every level and of the caller's own
     // (`runtime.tier_blocked_arg_prefixes`), sent to the node as one list, so
@@ -359,15 +383,6 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let blocked_arg_prefixes = manifest.runtime.arg_prefixes_blocked_at(level);
     if let Some((prefix, _)) = blocked_arg_prefix(&blocked_arg_prefixes, argv) {
         return Err(refused(blocked_arg_prefix_reason(prefix, entry.name())));
-    }
-    if let Some((sub, _)) = blocked_arg_substring(&manifest.runtime.blocked_arg_substrings, argv) {
-        return Err(blocked_arg_substring_reason(sub, entry.name()));
-    }
-    // A flag value ending in a blocked suffix (`runtime.blocked_flag_value_suffixes`:
-    // Pandoc's `-t ./wlua`), the plugin runner's and the node's one rule.
-    let value_suffixes: Vec<_> = manifest.runtime.blocked_flag_value_suffixes.iter().map(pill_plugin::integration::BlockedFlagValueSuffix::rule).collect();
-    if let Some(hit) = blocked_flag_value_suffix(&value_suffixes, argv) {
-        return Err(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, entry.name()));
     }
     // A flag value holding what the manifest blocks for it
     // (`runtime.blocked_flag_value_substrings`: a `/` in Azure's `ad user show
@@ -381,9 +396,6 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let value_hosts = manifest.runtime.flag_value_hosts_at(level);
     if let Some(rule) = flag_value_off_hosts(&value_hosts, &fixed, after, argv) {
         return Err(refused(flag_value_off_hosts_reason(rule, entry.name())));
-    }
-    if manifest.runtime.block_dotted_flags() && dotted_flag(argv).is_some() {
-        return Err(dotted_flag_reason(entry.name()));
     }
     // The opt-outs: the baseline is forced on the node anyway, and a
     // switch of it said the tool's own equal way (`DISABLE_TELEMETRY=true`)
@@ -422,7 +434,7 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         blocked_flags,
         blocked_arg_prefixes,
         blocked_arg_substrings: manifest.runtime.blocked_arg_substrings.clone(),
-        blocked_flag_value_suffixes: value_suffixes,
+        blocked_flag_value_suffixes: manifest.runtime.blocked_flag_value_suffixes.iter().map(pill_plugin::integration::BlockedFlagValueSuffix::rule).collect(),
         blocked_flag_value_substrings: value_substrings,
         flag_value_hosts: value_hosts,
         block_dotted_flags: manifest.runtime.block_dotted_flags(),
@@ -878,7 +890,7 @@ fn plan_telegram_auth(entry: &Entry, provider: Option<&str>, run: &mut Integrati
 /// Where a [`SiteProbe`] goes: under the address a profile's value gives
 /// (its own `site` or `server`, or a way's preset `caldav_url`), at a path;
 /// or a service's own fixed address.
-enum SiteAt {
+pub(super) enum SiteAt {
     Value { key: &'static str, path: &'static str },
     Fixed(&'static str),
 }
@@ -887,13 +899,15 @@ enum SiteAt {
 /// service's own read of who the secret signs in as. The site's check
 /// takes the place of `auth.test_args` where a way gives both (Resend's
 /// `whoami` never leaves the machine; Figma's, Zotero's and vdirsyncer's
-/// prove only the install).
+/// prove only the install). A hosted MCP server's API key is checked by the
+/// hub, beside its `auth.test_mcp_tool` ([`crate::remote_mcp_key::site_check`]):
+/// its secret goes in a header, by `GET`.
 pub(super) struct SiteProbe {
     /// The catalog id.
     pub(super) id: &'static str,
     /// The way in it proves: none for an integration of one way.
     pub(super) provider: Option<&'static str>,
-    at: SiteAt,
+    pub(super) at: SiteAt,
     /// The profile value holding Basic auth's user: none where the secret
     /// goes in [`SiteProbe::header`].
     user: Option<&'static str>,
@@ -905,15 +919,20 @@ pub(super) struct SiteProbe {
     /// Refusals that prove the secret all the same: status, and the words
     /// the body holds.
     also_ok: &'static [(u16, &'static str)],
+    /// Whether a 2xx here is a billed call: it never proves the secret, and
+    /// a background check that met one asks no more
+    /// ([`crate::remote_mcp_key::BILLED`]). Only for a hosted server's key,
+    /// which the hub checks: a machine's check takes any 2xx.
+    billed_2xx: bool,
 }
 
 impl SiteProbe {
     const fn basic(id: &'static str, provider: Option<&'static str>, key: &'static str, path: &'static str, user: &'static str, secret: &'static str) -> Self {
-        Self { id, provider, at: SiteAt::Value { key, path }, user: Some(user), secret, header: None, method: HttpProbeMethod::Get, also_ok: &[] }
+        Self { id, provider, at: SiteAt::Value { key, path }, user: Some(user), secret, header: None, method: HttpProbeMethod::Get, also_ok: &[], billed_2xx: false }
     }
 
     const fn keyed(id: &'static str, url: &'static str, secret: &'static str, header: &'static str, bearer: bool) -> Self {
-        Self { id, provider: None, at: SiteAt::Fixed(url), user: None, secret, header: Some((header, bearer)), method: HttpProbeMethod::Get, also_ok: &[] }
+        Self { id, provider: None, at: SiteAt::Fixed(url), user: None, secret, header: Some((header, bearer)), method: HttpProbeMethod::Get, also_ok: &[], billed_2xx: false }
     }
 
     /// A CalDAV server's own check: `PROPFIND` of its root, Basic auth.
@@ -934,12 +953,36 @@ pub(super) const SITE_CHECKS: &[SiteProbe] = &[
     SiteProbe { also_ok: &[(403, "scope")], ..SiteProbe::keyed("figma", "https://api.figma.com/v1/me", "api_key", "X-Figma-Token", false) },
     SiteProbe { also_ok: &[(403, "scope")], ..SiteProbe::keyed("figma-code-connect", "https://api.figma.com/v1/me", "access_token", "X-Figma-Token", false) },
     SiteProbe::keyed("zotero", "https://api.zotero.org/keys/current", "api_key", "Zotero-API-Key", false),
+    // A hosted server's key, checked by the hub itself
+    // ([`crate::remote_mcp_key`]): its tools that read no key are free, and
+    // the one that does is billed. This read names no address, so a live key
+    // gets 400 `resource/bad-request`, or 403 `auth/api-key-access-denied`
+    // where it is kept to other endpoints; a dead one gets 401. None of them
+    // is billed. Never a read that could answer 2xx: RentCast bills those.
+    SiteProbe { also_ok: &[(400, "bad-request"), (403, "api-key-access-denied")], billed_2xx: true, ..SiteProbe::keyed("rentcast", "https://api.rentcast.io/v1/avm/value", "api_key", "X-Api-Key", false) },
     SiteProbe::dav("icloud", "caldav_url", "/", "email"),
     // Fastmail's root answers 404; its calendars answer 401 or 207.
     SiteProbe::dav("fastmail", "caldav_url", "/dav/calendars", "email"),
     SiteProbe::dav("nextcloud", "server", "/remote.php/dav/", "username"),
     SiteProbe::dav("custom", "caldav_url", "/", "username"),
 ];
+
+/// `entry`'s row of [`SITE_CHECKS`] under the way in `provider` names. Only
+/// ever a built-in's own: a plugin of the owner's, or one run from a
+/// folder, may go by any id no built-in has, and its secret is never sent
+/// where Pill's table says another's goes.
+pub(super) fn site_row(entry: &Entry, provider: Option<&str>) -> Option<&'static SiteProbe> {
+    if !entry.manifest.built_in || entry.package_dir.is_some() {
+        return None;
+    }
+    SITE_CHECKS.iter().find(|probe| probe.id == entry.id && probe.provider == provider)
+}
+
+/// Whether a 2xx from the site's own check of `row`'s sign-in is a billed
+/// call, never a pass ([`SiteProbe::billed_2xx`]).
+pub(crate) fn site_bills_2xx(entry: &Entry, row: &IntegrationProfileRow) -> bool {
+    site_row(entry, entry.provider_of(Some(row))).is_some_and(|probe| probe.billed_2xx)
+}
 
 /// The site's own check of a profile's sign-in ([`SITE_CHECKS`]), where its
 /// way in has one: the address its profile gives (or the service's own),
@@ -953,9 +996,11 @@ pub fn site_probe(entry: &Entry, row: Option<&IntegrationProfileRow>) -> Result<
 /// [`site_probe`] under the way in `provider` names: a profile's own, or,
 /// for a check named by its way in alone, the one the owner picked. A way
 /// in proved by a profile's site checks that site: with no profile named,
-/// it is refused, never passed for want of a test.
+/// it is refused, never passed for want of a test. A service's own fixed
+/// address is one its manifest names in `permissions.network`, or refused:
+/// a secret never goes to a host the integration does not say it reaches.
 fn site_probe_for(entry: &Entry, row: Option<&IntegrationProfileRow>, provider: Option<&str>) -> Result<Option<HttpProbe>, String> {
-    let Some(probe) = SITE_CHECKS.iter().find(|probe| probe.id == entry.id && probe.provider == provider) else { return Ok(None) };
+    let Some(probe) = site_row(entry, provider) else { return Ok(None) };
     let name = entry.name();
     let way = entry.manifest.way(provider)?;
     let empty = BTreeMap::new();
@@ -963,7 +1008,13 @@ fn site_probe_for(entry: &Entry, row: Option<&IntegrationProfileRow>, provider: 
     let values = entry.manifest.profile_values(provider, fields).map_err(|why| format!("{name}'s profile: {why}"))?;
     let value = |key: &str| values.get(key).map(|value| value.trim()).filter(|value| !value.is_empty()).map(str::to_owned).ok_or_else(|| format!("{name}'s profile gives no {key}"));
     let url = match probe.at {
-        SiteAt::Fixed(url) => url.to_owned(),
+        SiteAt::Fixed(url) => {
+            let (host, _) = http_probe_url_check(url)?;
+            if !host_matches_allowlist(&host, &manifest_hosts(&entry.manifest)) {
+                return Err(format!("{name}'s sign-in is checked at {host}, which its manifest does not name in permissions.network"));
+            }
+            url.to_owned()
+        }
         SiteAt::Value { key, path } => {
             if row.is_none() {
                 return Err(format!("{name}'s {} way in is checked against a profile's site: name the profile to check", provider.unwrap_or("only")));

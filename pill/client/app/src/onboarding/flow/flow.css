@@ -134,7 +134,7 @@
 .ofl .onb-hr .ok{height:36px;padding:0 8px;font:600 13px/20px var(--u-sans)}
 .ofl .onb-hr .onb-hx{margin-top:18px;padding-inline-end:6px}
 /* a form's end and the card's own buttons, brought into sight, stand clear of the bar over them and the button at the foot */
-.ofl .onb-hx :is(.stfa,.onb-pick){scroll-margin-block:calc(var(--ofl-bar) + 16px) 132px}
+.ofl .onb-hx :is(.stfa,.onb-pick),.ofl .ofl-list>.onb-hr{scroll-margin-block:calc(var(--ofl-bar) + 16px) 132px}
 .ofl .ofl-more>.onb-lk{justify-self:start;font:500 14px/20px var(--u-sans)}
 .ofl .ofl-more [data-slot=collapsible-panel],.ofl .ofl-more>div{display:grid;gap:6px}
 

@@ -15,6 +15,7 @@ import { openApp, openAppWithRoom, openComposer } from "./browser.mjs";
 import { addChain } from "./failover-world.mjs";
 import { MP, closePicker, isOpen, openPicker, pickRow, pickWithEffort, rowOf, rowWords, search } from "./model-picker-ui.mjs";
 import { EIGHT, HARNESS, SEVEN, cmd, routeSpeeds, rows, stageModels } from "./speed-seed.mjs";
+import { TEAM } from "./np-team.mjs";
 
 // Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
 // told to leave that out.
@@ -509,7 +510,7 @@ test("no speed where the hub takes none (Naming threads, Memory, Dictation); a n
     const dm = () => rows(app.hub, "workspace")[0]?.default_model;
     assert.equal(dm()?.speed, "fast", J(dm()));
     await app.run(`window.__pillNewProject?.open(); true`);
-    await app.until(`document.querySelectorAll('.np-role .u-mp-chip').length >= 2`, 20_000);
+    await app.until(`${TEAM} && document.querySelectorAll('.np-role .u-mp-chip').length >= 2`, 20_000);
     const plinths = await app.run(`[...document.querySelectorAll('.np-role .u-mp-chip')].map((c) => [c.querySelector('.u-mp-chip-n')?.textContent, !!c.querySelector('.u-mp-chip-s'), c.getAttribute('aria-label')])`);
     // The default model's name in words, as its row in the first role's picker says it.
     await openPicker(app, `document.querySelector('.np-role .u-mp-chip')`);

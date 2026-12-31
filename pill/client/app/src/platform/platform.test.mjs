@@ -1150,6 +1150,15 @@ test("the desktop bridge uses the desktop's parts and the web's for the rest", a
   assert.equal(await failing.push.notifyLocal({ title: "t", body: "b" }), false);
 });
 
+test("the desktop app hands a page to the member's browser itself only where it has put its own `window.open` in place", () => {
+  const on = (over) => platform.createPlatform({ ...mockWeb().env, ...over }).opensOutside?.() === true;
+  const [own, webView] = [() => null, function () {}.bind(null)];
+  assert.equal(on({ __PILL_DESKTOP__: {}, open: own }), true);
+  assert.equal(on({ __PILL_DESKTOP__: {}, open: webView }), false, "an app from before it");
+  assert.equal(on({ __PILL_DESKTOP__: {}, open: undefined }), false);
+  assert.equal(on({ open: own }), false, "a browser, whatever an extension did to it");
+});
+
 test("the desktop bridge over M4's __PILL_DESKTOP__: notifyShow, dismiss, badge, permission, focus, and taps held to the allow-list", async () => {
   const calls = [];
   let tapFn = null;

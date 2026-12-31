@@ -154,12 +154,9 @@ function StopsList(props: { stops: Stops }): JSX.Element {
     <Show
       when={!props.stops.busy}
       fallback={
-        <div class="us-stops-wait" role="status">
-          <span class="u-sr">{t("fleet.overlay.checkingWhatStops")}</span>
-          <span class="u-sk" />
-          <span class="u-sk" />
-          <span class="u-sk" />
-        </div>
+        <p class="us-none us-stops-wait" role="status">
+          {t("fleet.overlay.checkingWhatStops")}
+        </p>
       }
     >
       <Show
@@ -242,6 +239,15 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
   createEffect(
     () => props.open,
     (open) => void (!open && back()),
+  );
+  // Checking what stops: the foot stays where it is now, so the answer grows the window upwards and never moves its buttons.
+  createEffect(
+    () => props.open && !!props.stops?.busy,
+    (busy) => {
+      if (!busy || !win || "footStays" in win.dataset) return;
+      win.style.setProperty("--pcf-was", `${win.offsetHeight}px`);
+      win.dataset.footStays = "";
+    },
   );
   // Inside `Show`, as the drawer is.
   return (

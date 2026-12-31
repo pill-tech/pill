@@ -24,7 +24,14 @@ impl SessionsEngine {
             Utc::now(),
         );
         let (tx, _) = watch::channel(initial);
-        if self.inner.activity_tx.set(tx.clone()).is_err() {
+        // Under the lock the engine's own copies of a row are made in
+        // ([`Inner::mirror_session`]): one under way is written before this
+        // task writes its first, and none after.
+        let installed = {
+            let _no_copy_under_way = lock(&self.inner.mirroring);
+            self.inner.activity_tx.set(tx.clone())
+        };
+        if installed.is_err() {
             return;
         }
         let inner = Arc::downgrade(&self.inner);

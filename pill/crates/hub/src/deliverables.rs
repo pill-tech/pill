@@ -87,7 +87,7 @@ use serde_json::{json, Map, Value};
 
 use crate::files::works_in_line;
 use crate::record::Record;
-use crate::tool_args::clipped_escaped;
+use crate::tool_args::{clipped_escaped, clipped_plain};
 use crate::way_in::WayIn;
 
 // ------------------------------------------------------------------ names
@@ -181,11 +181,101 @@ const COMMIT_UNIT: u64 = pill_proto::wire::ATTACHMENT_PIECE_MOST;
 /// `tools::UPLOAD_FROM_FOLDER_WAIT`), the rest of it left for the read.
 pub(crate) const COMMIT_HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// As [`COMMIT_HELD_WAIT`], for a commit the hub makes itself (the output of
-/// a render it ran): no node waits for it and nobody tries it again, so it
-/// waits its turn as long as a first revision's read may go on
+/// a render it ran): no node waits for it and nothing retries it by itself,
+/// so it waits its turn as long as a first revision's read may go on
 /// ([`INITIAL_READ_MOST`]), and no longer.
 pub(crate) const COMMIT_HUB_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+/// By when, counted from when the node made a call that writes a machine's
+/// file ([`staged_within`]; `deliverable_commit`, its content inline too, and
+/// `deliverable_patch`), what it writes must be staged there, whatever the
+/// call did before: read its `file_path`, wait for its share of memory, read
+/// the file as it is. Each of those ends by then too.
+/// Past it the write is given up ([`ByteSourceError::Late`]) and the file is
+/// never changed, so none changes long after its caller was told the call is
+/// late: a node waits [`NODE_WAITS`] for one that reads a file, and the rest
+/// of that is left to commit.
+/// A save its machine was already told to commit is always waited for
+/// (`file_write`'s `COMMIT_WAIT`), since the file may hold it by then.
+pub const STAGED_WITHIN: std::time::Duration = std::time::Duration::from_secs(540);
+const _: () = assert!(COMMIT_HELD_WAIT.as_secs() < STAGED_WITHIN.as_secs(), "a commit let in at the last moment must have time left to write");
 const _: () = assert!(3 * BYTES_MOST <= COMMIT_HELD_MOST - COMMIT_HELD_SMALL, "the most one commit holds (its file, a copy, and the file it lands on) must fit, or it would wait for ever");
+/// How long a node waits for a call that reads a file where its thread runs:
+/// its `tools::UPLOAD_FROM_FOLDER_WAIT` and `tools::LONG_POLL_GRACE`, which
+/// say so there. Changed with them.
+const NODE_WAITS: std::time::Duration = std::time::Duration::from_secs(630);
+const _: () = assert!(STAGED_WITHIN.as_secs() < NODE_WAITS.as_secs(), "a write must be given up before its node gives up the call");
+
+/// What is left at `now` of [`STAGED_WITHIN`] for a call its node made at
+/// `call_at` ([`pill_proto::wire::ToolCallFrame::at`]): one sent again after
+/// a dropped link or a hub's restart has only the rest of its time. The two
+/// times are of two clocks: a call with no time of its own, one from ahead,
+/// and one older than a node waits ([`NODE_WAITS`]: no longer sent, so its
+/// node's clock is behind) have all of it.
+fn staged_within(now: pill_proto::Millis, call_at: pill_proto::Millis) -> std::time::Duration {
+    let elapsed = sent_ago(now, call_at);
+    if elapsed > NODE_WAITS { STAGED_WITHIN } else { STAGED_WITHIN.saturating_sub(elapsed) }
+}
+
+/// How long before `now` a call was made, at `call_at` by its node's clock:
+/// none for one with no time of its own, or from ahead.
+fn sent_ago(now: pill_proto::Millis, call_at: pill_proto::Millis) -> std::time::Duration {
+    if call_at > 0 { std::time::Duration::from_millis(now.saturating_sub(call_at).max(0) as u64) } else { std::time::Duration::ZERO }
+}
+
+/// How long before the hub had it a call was made for it to be taken as
+/// perhaps sent again ([`Due::late`]): longer than a link takes.
+const SENT_AGAIN_PAST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// By when what a call writes to a machine's own file must be staged there,
+/// and how late the hub had the call.
+#[derive(Clone, Copy, Debug)]
+struct Due {
+    by: tokio::time::Instant,
+    /// How long before the hub had it its node made it, by their two clocks.
+    sent_ago: std::time::Duration,
+    /// None of [`STAGED_WITHIN`] was left as the hub had it.
+    spent: bool,
+    /// It may write the file: a proposal reads it alone.
+    writes: bool,
+}
+
+/// How what a call that came with no time left is told begins
+/// ([`Due::late`]), by which the hub's log knows it.
+const CAME_SPENT: &str = "the call reached the hub";
+
+impl Due {
+    /// Of a call the hub has at `now`, made by its node at `call_at`
+    /// ([`staged_within`]).
+    fn of_call(now: pill_proto::Millis, call_at: pill_proto::Millis) -> Due {
+        let left = staged_within(now, call_at);
+        Due { by: tokio::time::Instant::now() + left, sent_ago: sent_ago(now, call_at), spent: left.is_zero(), writes: true }
+    }
+
+    /// What a call is told whose write was given up as `took` (what was
+    /// waited for) had not ended by then; `or` says what to do but try
+    /// again. This try wrote nothing, which is all that is known of a write
+    /// sent again (a hub that stopped between the file's commit and its
+    /// revision's left it written). One that had no time left as it came is
+    /// either such a call or of a node whose clock is behind, where every
+    /// try ends so: it is told both.
+    fn late(&self, took: &str, or: &str) -> ToolError {
+        let again = if self.writes && (self.spent || self.sent_ago >= SENT_AGAIN_PAST) {
+            "If the call was sent again after a dropped link or a restart, an earlier try may have written the file: check what it holds now first. Then try again"
+        } else {
+            "Try again"
+        };
+        let message = if self.spent {
+            format!(
+                "{CAME_SPENT} {} minutes after it was made, by the clock of the machine that sent it, too late for the deliverable's file to be read or written: this try wrote nothing. {again}{or}. If a new call is told the same, that machine's clock is behind, and every try ends so until it is set right",
+                self.sent_ago.as_secs() / 60
+            )
+        } else {
+            format!("{took} took too long: this try wrote nothing. {again}{or}")
+        };
+        ToolError::new("unavailable", message).with("retryable", true)
+    }
+}
+
 /// The field of an answer a picture's bytes go in, as every picture tool's
 /// (`crate::tools::IMAGE_RESULT_TOOLS`): held to no text's or answer's size.
 const PICTURE_FIELD: &str = "bytes_b64";
@@ -237,6 +327,9 @@ pub enum ByteSourceError {
     /// The machine keeps no earlier version of a file this large, so it is
     /// not overwritten: what the machine said. Nothing was written.
     SnapshotTooLarge(String),
+    /// The machine did not read out its file, or take the new bytes, by the
+    /// time it was given ([`STAGED_WITHIN`]). Nothing was written.
+    Late,
 }
 
 impl std::fmt::Display for ByteSourceError {
@@ -250,6 +343,7 @@ impl std::fmt::Display for ByteSourceError {
             ByteSourceError::HumanLease(lease) => write!(f, "{} is editing it", lease.holder),
             ByteSourceError::TooLarge(most) => write!(f, "over {most} bytes"),
             ByteSourceError::SnapshotTooLarge(why) => write!(f, "too large to keep its earlier version: {why}"),
+            ByteSourceError::Late => write!(f, "its machine took too long, and nothing was written"),
         }
     }
 }
@@ -315,14 +409,16 @@ pub trait DeliverableByteSource: Send + Sync {
     /// own `expected_external_version`);
     /// else [`ByteSourceError::Conflict`] with what it holds now. A person's
     /// lock found at write time is [`ByteSourceError::HumanLease`], a write
-    /// not `actor`'s to make [`ByteSourceError::Refused`]: nothing is
-    /// written either way.
-    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>>;
+    /// not `actor`'s to make [`ByteSourceError::Refused`], and one not ready
+    /// to be put in place by `until` [`ByteSourceError::Late`]: nothing is
+    /// written in any of them. Once it is being put in place it is waited
+    /// for past `until`, never given up unknown.
+    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>, until: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>>;
     /// Puts back what `written` replaced once the revision it was made for
     /// was refused, only where nothing changed it since: the source's
     /// fingerprint afterwards. By default `before` written back over it.
     fn undo_write<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, written: &'a WrittenBack, before: &'a [u8]) -> BoxFut<'a, Result<String, ByteSourceError>> {
-        Box::pin(async move { self.write_back(actor, deliverable, before, &written.sha256, written.external_version.as_deref()).await.map(|back| back.sha256) })
+        Box::pin(async move { self.write_back(actor, deliverable, before, &written.sha256, written.external_version.as_deref(), tokio::time::Instant::now() + STAGED_WITHIN).await.map(|back| back.sha256) })
     }
     /// Whether [`DeliverableByteSource::undo_write`] puts back a machine's
     /// file from the bytes it is given (as the default does). One that
@@ -1509,9 +1605,11 @@ impl HubByteSource {
     /// version the lease read. A save not committed is dropped there. A
     /// machine that saves no files is [`ByteSourceError::WriteBackendUnavailable`]
     /// (proposed); a path not absolute is refused; a person editing it by
-    /// the time the lease is taken is [`ByteSourceError::HumanLease`].
+    /// the time the lease is taken is [`ByteSourceError::HumanLease`]. Not
+    /// staged by `until` is [`ByteSourceError::Late`]: the machine is never
+    /// told to commit it. Once told, its answer is waited for.
     #[allow(clippy::too_many_arguments)]
-    async fn write_node(&self, actor: &Actor, deliverable: &DeliverableId, node: &pill_proto::NodeId, place: Option<&pill_proto::PlaceId>, path: &str, bytes: &[u8], expected_sha256: &str) -> Result<WrittenBack, ByteSourceError> {
+    async fn write_node(&self, actor: &Actor, deliverable: &DeliverableId, node: &pill_proto::NodeId, place: Option<&pill_proto::PlaceId>, path: &str, bytes: &[u8], expected_sha256: &str, until: tokio::time::Instant) -> Result<WrittenBack, ByteSourceError> {
         if bytes.len() as u64 > BYTES_MOST {
             return Err(ByteSourceError::TooLarge(BYTES_MOST));
         }
@@ -1526,29 +1624,49 @@ impl HubByteSource {
         }
         let session = write_session()?;
         let args = pill_proto::node_files::FileStatArgs { node: Some(node.to_string()), place: place.cloned(), thread: None, path: path.to_owned() };
-        let lease = writes.acquire_session_lease(&way.record, Some(way.as_ref()), actor, Some(&session), args).await.map_err(write_error)?;
-        // A person who opened it to edit since it was last looked at holds
-        // it: nothing staged, so the machine's file never moves past their
-        // session's lease (their next save is never stale), and it is
-        // proposed instead.
-        if let Some(held) = self.human_lease(deliverable).await {
-            return Err(ByteSourceError::HumanLease(held));
-        }
-        let seen = lease.version().clone();
-        if !seen.exists || !seen.sha256.eq_ignore_ascii_case(expected_sha256) {
-            let current = seen.exists.then(|| seen.sha256.to_ascii_lowercase());
-            return Err(ByteSourceError::Conflict { current_sha256: current, message: "the file changed since it was read".into() });
-        }
-        // Best-effort snapshot of the replaced bytes before overwriting, so
-        // `deliverable_diff` against `expected_sha256` still works after commit.
-        if seen.size <= SNAPSHOT_CACHE_ENTRY_BYTES_MOST as u64 && !self.has_cached_snapshot(deliverable, expected_sha256) {
-            if let Ok(before) = node_file_on(&way, actor, node, path).await {
-                if pill_proto::sha256_hex(&before).eq_ignore_ascii_case(expected_sha256) {
-                    self.cache_snapshot(deliverable, &before);
+        // What it staged is dropped without the caller waiting for it: a
+        // machine this slow, or gone, may take as long to say so. (A stage
+        // that failed has asked once itself, waited for by `until` at most.)
+        let drop_staged = || {
+            let (files, node, actor, session) = (files.clone(), node.clone(), actor.clone(), session.clone());
+            tokio::spawn(async move { files.writes().drop_late_stages(&node, &actor, &session).await });
+        };
+        let staging = async {
+            let lease = writes.acquire_session_lease(&way.record, Some(way.as_ref()), actor, Some(&session), args).await.map_err(write_error)?;
+            // A person who opened it to edit since it was last looked at holds
+            // it: nothing staged, so the machine's file never moves past their
+            // session's lease (their next save is never stale), and it is
+            // proposed instead.
+            if let Some(held) = self.human_lease(deliverable).await {
+                return Err(ByteSourceError::HumanLease(held));
+            }
+            let seen = lease.version().clone();
+            if !seen.exists || !seen.sha256.eq_ignore_ascii_case(expected_sha256) {
+                let current = seen.exists.then(|| seen.sha256.to_ascii_lowercase());
+                return Err(ByteSourceError::Conflict { current_sha256: current, message: "the file changed since it was read".into() });
+            }
+            // Best-effort snapshot of the replaced bytes before overwriting, so
+            // `deliverable_diff` against `expected_sha256` still works after commit.
+            if seen.size <= SNAPSHOT_CACHE_ENTRY_BYTES_MOST as u64 && !self.has_cached_snapshot(deliverable, expected_sha256) {
+                if let Ok(before) = node_file_on(&way, actor, node, path).await {
+                    if pill_proto::sha256_hex(&before).eq_ignore_ascii_case(expected_sha256) {
+                        self.cache_snapshot(deliverable, &before);
+                    }
                 }
             }
-        }
-        let staged = writes.stage_bytes(&lease, bytes).await.map_err(write_error)?;
+            let staged = writes.stage_bytes(&lease, bytes).await.map_err(|err| {
+                drop_staged();
+                write_error(err)
+            })?;
+            Ok::<_, ByteSourceError>((lease, seen, staged))
+        };
+        let (lease, seen, staged) = match tokio::time::timeout_at(until, staging).await {
+            Ok(staged) => staged?,
+            Err(_) => {
+                drop_staged();
+                return Err(ByteSourceError::Late);
+            }
+        };
         let committed = writes.commit(&way.record, Some(way.as_ref()), &lease, &staged.token, Some(seen), Some("Saved by an agent's deliverable revision".into()), false).await;
         let refused = match committed {
             Ok(pill_proto::node_files::FileCommitOutcome::Committed { new_version, snapshot_id, .. }) => {
@@ -1695,10 +1813,10 @@ impl DeliverableByteSource for HubByteSource {
         }
     }
 
-    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, _: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, _: Option<&'a str>, until: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
         Box::pin(async move {
             match &deliverable.source {
-                DeliverableSource::Node { node, place, path } => self.write_node(actor, &deliverable.id, node, place.as_ref(), path, bytes, expected_sha256).await,
+                DeliverableSource::Node { node, place, path } => self.write_node(actor, &deliverable.id, node, place.as_ref(), path, bytes, expected_sha256, until).await,
                 // A kept file is never changed: the new bytes are kept as
                 // a file of their own, the revision's. What the base held
                 // is the record's to compare (the commit names its head).
@@ -1767,7 +1885,7 @@ impl DeliverableByteSource for StreamBytes<'_> {
         false
     }
 
-    fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+    fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>, _: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
         Box::pin(async { Err(ByteSourceError::WriteBackendUnavailable) })
     }
 }
@@ -1901,7 +2019,7 @@ impl DeliverableByteSource for MemoryByteSource {
         self.inner().writable && matches!(deliverable.source, DeliverableSource::Node { .. })
     }
 
-    fn write_back<'a>(&'a self, _: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, _: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+    fn write_back<'a>(&'a self, _: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, _: Option<&'a str>, _: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
         let done = (|| {
             let DeliverableSource::Node { node, path, .. } = &deliverable.source else { return Err(ByteSourceError::WriteBackendUnavailable) };
             let mut inner = self.inner();
@@ -2897,9 +3015,11 @@ impl Deliverables {
         }
     }
 
-    /// One call of a tool by a thread: its answer as JSON text, or its
-    /// refusal (as JSON text) and whether that is about its arguments.
-    pub async fn call(&self, way: &WayIn, thread: &ThreadId, call: &str, tool: &str, args: Value) -> (String, Option<String>, bool) {
+    /// One call of a tool by a thread, made at `call_at` by its node's
+    /// clock: its answer as JSON text, or its refusal (as JSON text) and
+    /// whether that is about its arguments.
+    pub async fn call(&self, way: &WayIn, thread: &ThreadId, call: &str, call_at: pill_proto::Millis, tool: &str, args: Value) -> (String, Option<String>, bool) {
+        let due = Due::of_call(way.clock.now(), call_at);
         // A cloud provider's document linked, synced, read or let go of.
         if crate::deliverable_providers::is_tool(tool) {
             return Box::pin(crate::deliverable_providers::call_as_thread(way, thread, tool, args)).await;
@@ -2908,15 +3028,15 @@ impl Deliverables {
             INSPECT => Box::pin(self.inspect(way, thread, args)).await,
             DIFF => Box::pin(self.diff(&way.record, thread, args)).await,
             PATCH => match parse::<PatchArgs>(tool, args) {
-                Ok(asked) => Box::pin(self.patch(way, thread, call, asked)).await,
+                Ok(asked) => Box::pin(self.patch(way, thread, call, due, asked)).await,
                 Err(err) => Err(err),
             },
             PROPOSE => match parse::<ProposeArgs>(tool, args) {
-                Ok(ProposeArgs { deliverable, base_revision, patches, summary }) => Box::pin(self.patch(way, thread, call, PatchArgs { deliverable, base_revision, patches, summary, propose_only: true })).await,
+                Ok(ProposeArgs { deliverable, base_revision, patches, summary }) => Box::pin(self.patch(way, thread, call, due, PatchArgs { deliverable, base_revision, patches, summary, propose_only: true })).await,
                 Err(err) => Err(err),
             },
             COMMIT => match parse::<CommitArgs>(tool, args) {
-                Ok(asked) => Box::pin(self.commit(way, thread, call, false, COMMIT_HELD_WAIT, asked)).await,
+                Ok(asked) => Box::pin(self.commit(way, thread, call, false, COMMIT_HELD_WAIT, due, asked)).await,
                 Err(err) => Err(err),
             },
             SAVE => match parse::<SaveArgs>(tool, args) {
@@ -2925,6 +3045,9 @@ impl Deliverables {
             },
             other => Err(ToolError::new("unknown_tool", format!("`{other}` is not a deliverable tool"))),
         };
+        if matches!(&done, Err(err) if err.message.starts_with(CAME_SPENT)) {
+            eprintln!("pill-hub: `{tool}` of {thread} came {} s after its node made it, by that node's clock, too late to read or write a machine's file: if its other calls come so too, that clock is behind", due.sent_ago.as_secs());
+        }
         match done {
             Ok(mut answer) => {
                 fit(&mut answer);
@@ -2948,7 +3071,10 @@ impl Deliverables {
     /// [`COMMIT_HUB_WAIT`] where none does.
     pub async fn commit_render_output(&self, way: &WayIn, thread: &ThreadId, call: &str, wait: std::time::Duration, args: Value) -> Result<Value, String> {
         let asked = parse::<CommitArgs>(COMMIT, args).map_err(|err| err.to_json().to_string())?;
-        Box::pin(self.commit(way, thread, call, true, wait, asked)).await.map_err(|err| err.to_json().to_string())
+        // Never used: a render's output is always a new deliverable, no
+        // machine's own file, however long it may wait its turn.
+        let due = Due { by: tokio::time::Instant::now() + STAGED_WITHIN, sent_ago: std::time::Duration::ZERO, spent: false, writes: true };
+        Box::pin(self.commit(way, thread, call, true, wait, due, asked)).await.map_err(|err| err.to_json().to_string())
     }
 
     /// The deliverable, read as the thread: one it may not see is not
@@ -3417,7 +3543,9 @@ impl Deliverables {
 
     // -------------------------------------------------------------- patch
 
-    async fn patch(&self, way: &WayIn, thread: &ThreadId, call: &str, asked: PatchArgs) -> Result<Value, ToolError> {
+    /// `due`: by when a machine's own file is read and the edit staged
+    /// there ([`STAGED_WITHIN`]).
+    async fn patch(&self, way: &WayIn, thread: &ThreadId, call: &str, due: Due, asked: PatchArgs) -> Result<Value, ToolError> {
         let record = &way.record;
         // A thread that only reads never edits, nor does a contact's.
         if thread_only_reads(record, thread).await? {
@@ -3429,6 +3557,7 @@ impl Deliverables {
         if asked.patches.len() > PATCHES_MOST {
             return Err(ToolError::new("invalid_arguments", format!("at most {PATCHES_MOST} patches in one call")));
         }
+        let due = Due { writes: !asked.propose_only, ..due };
         let summary = pill_proto::revision_summary(&asked.summary).map_err(|why| ToolError::new("invalid_arguments", format!("`summary`: {why}")))?;
         let Loaded { deliverable } = Self::load(record, thread, &asked.deliverable).await?;
         if deliverable.archived {
@@ -3458,7 +3587,8 @@ impl Deliverables {
         // only for a source that puts them back itself, and only for a
         // machine's file: a kept file's are the base's own.
         let keep_root = source.needs_undo_bytes() && matches!(deliverable.source, DeliverableSource::Node { .. });
-        let Replayed { bytes: before, root, root_bytes } = replay_from(source.as_ref(), &self.heavy, &actor, record, &deliverable, base_row, 0, keep_root).await?;
+        let base = replay_from(source.as_ref(), &self.heavy, &actor, record, &deliverable, base_row, 0, keep_root);
+        let Replayed { bytes: before, root, root_bytes } = read_by(machine_due(&deliverable, due), "the deliverable's file", base).await?;
         let before = Arc::new(before);
 
         // The preservation gate, on a blocking thread, before anything is
@@ -3567,7 +3697,7 @@ impl Deliverables {
             return Err(ToolError::stale(now.as_ref(), &asked.base_revision));
         }
         let expected_source = expected_source.unwrap_or_else(|| base_sha.clone());
-        let written = match bytes.write_back(&actor, &deliverable, &after, &expected_source, deliverable.external_version.as_deref()).await {
+        let written = match bytes.write_back(&actor, &deliverable, &after, &expected_source, deliverable.external_version.as_deref(), due.by).await {
             Ok(written) => written,
             Err(ByteSourceError::WriteBackendUnavailable) => {
                 let (landed, output) = Box::pin(propose("source_not_writable", None)).await?;
@@ -3593,6 +3723,7 @@ impl Deliverables {
                 .with("head_revision", head)
                 .with("current_sha256", current_sha256));
             }
+            Err(ByteSourceError::Late) => return Err(due.late("the machine that holds the deliverable's file", &format!(", or propose the edit instead (`{PROPOSE}`)"))),
             Err(other) => return Err(bytes_error(other)),
         };
         let commit_id = command_id(thread, call, "commit");
@@ -4072,11 +4203,30 @@ async fn sandbox_file_reach(way: &WayIn, thread: &ThreadId, link: &pill_proto::N
 
 /// Why a write-back a commit made was refused, as a commit says it: the
 /// thread may propose instead (`state: proposed`).
-fn commit_write_error(err: ByteSourceError) -> ToolError {
+fn commit_write_error(err: ByteSourceError, due: Due) -> ToolError {
     match err {
         ByteSourceError::Refused(why) => ToolError::new("write_refused", format!("this thread may not write the deliverable's file: {why}. Nothing was written: commit it with `state: proposed` for a person to accept")).with("hint", "proposed"),
         ByteSourceError::TooLarge(_) => too_large_to_commit(),
+        ByteSourceError::Late => due.late("the machine that holds the deliverable's file", ", or commit it with `state: proposed`, which writes nothing there"),
         other => bytes_error(other),
+    }
+}
+
+/// By when a call onto `deliverable` reads what it needs, given `due`
+/// ([`STAGED_WITHIN`]): a machine's own file alone has such an end, as what
+/// is read late could be written there no more.
+fn machine_due(deliverable: &Deliverable, due: Due) -> Option<Due> {
+    matches!(deliverable.source, DeliverableSource::Node { .. }).then_some(due)
+}
+
+/// `read` (of `what`), given up once `due` with nothing written: a machine
+/// that answers each piece in time may still take many times as long over
+/// all of them, and the call holds its place and its room meanwhile.
+async fn read_by<T>(due: Option<Due>, what: &str, read: impl Future<Output = Result<T, ToolError>>) -> Result<T, ToolError> {
+    let Some(due) = due else { return read.await };
+    match tokio::time::timeout_at(due.by, read).await {
+        Ok(done) => done,
+        Err(_) => Err(due.late(&format!("reading {what}"), "")),
     }
 }
 
@@ -4143,7 +4293,11 @@ impl Deliverables {
     /// `by_content`: a new one's `call` is told again with other bytes
     /// ([`Self::commit_render_output`]), so its commands' ids say which.
     /// `wait`: how long it waits for its share of [`CommitBudget`] in all.
-    async fn commit(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, wait: std::time::Duration, mut asked: CommitArgs) -> Result<Value, ToolError> {
+    /// `due`: by when, onto a machine's own file, its bytes are read, that
+    /// share had and the file staged ([`STAGED_WITHIN`]); any other target
+    /// has no such end.
+    #[allow(clippy::too_many_arguments)]
+    async fn commit(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, wait: std::time::Duration, due: Due, mut asked: CommitArgs) -> Result<Value, ToolError> {
         let record = &way.record;
         // A thread that only reads commits nothing, nor does a contact's.
         if thread_only_reads(record, thread).await? {
@@ -4159,6 +4313,7 @@ impl Deliverables {
         if !matches!(state, RevisionState::Committed | RevisionState::Proposed) {
             return Err(ToolError::new("invalid_arguments", "`state` is `committed` or `proposed`"));
         }
+        let due = Due { writes: state == RevisionState::Committed, ..due };
         let content = commit_content(&mut asked)?;
         let utf8 = matches!(content, CommitContent::Text(_));
         // Everything that needs no bytes is checked before any are read.
@@ -4240,10 +4395,14 @@ impl Deliverables {
             CommitTarget::New { .. } => (0, false),
             CommitTarget::Existing { deliverable, .. } => (existing_read_most(self.bytes().as_ref(), deliverable, state), matches!(deliverable.source, DeliverableSource::Artifact { .. })),
         };
+        let ends = match &target {
+            CommitTarget::New { .. } => None,
+            CommitTarget::Existing { deliverable, .. } => machine_due(deliverable, due),
+        };
         // Its share is held until the commit is done, however it ends.
         let (bytes, _held) = match content {
             CommitContent::File(path) => {
-                let (bytes, held) = self.commit_file(way, thread, &path, copied, existing, wait).await?;
+                let (bytes, held) = read_by(ends, "`file_path`", self.commit_file(way, thread, &path, copied, existing, wait)).await?;
                 (bytes, Some(held))
             }
             // Sent with the call, so here already: only what it reads beside
@@ -4254,9 +4413,14 @@ impl Deliverables {
                     CommitContent::Base64(base64) => commit_base64(&base64)?,
                     CommitContent::File(_) => unreachable!("read above"),
                 };
+                let waits = tokio::time::Instant::now() + wait;
                 let held = match existing {
                     0 => None,
-                    existing => Some(self.commit_held.large(bytes.len() as u64 + existing, tokio::time::Instant::now() + wait).await?),
+                    existing => {
+                        let room = self.commit_held.large(bytes.len() as u64 + existing, ends.map_or(waits, |due| waits.min(due.by))).await;
+                        // One that came too late never waited for it.
+                        Some(room.map_err(|busy| ends.filter(|due| due.spent).map_or(busy, |due| due.late("the wait for room", "")))?)
+                    }
                 };
                 (bytes, held)
             }
@@ -4267,7 +4431,7 @@ impl Deliverables {
         }
         match target {
             CommitTarget::New { name, media_type, project, outcome, role } => Box::pin(self.commit_new(way, thread, call, by_content, name, media_type, project, outcome, role, state, summary, bytes)).await,
-            CommitTarget::Existing { deliverable, parents } => Box::pin(self.commit_to(way, thread, call, *deliverable, state, parents, summary, bytes)).await,
+            CommitTarget::Existing { deliverable, parents } => Box::pin(self.commit_to(way, thread, call, *deliverable, state, parents, summary, bytes, due)).await,
         }
     }
 
@@ -4380,9 +4544,11 @@ impl Deliverables {
     /// Proposed, or where it cannot be written from here (a person editing
     /// it, a machine that saves no files, nothing that says what the file
     /// holds), its bytes are kept on the hub as the revision's own snapshot
-    /// and the file is never touched.
+    /// and the file is never touched. Reading the file as it is now and
+    /// staging the new bytes on its machine end by `due`, else it is
+    /// `unavailable`, nothing written by this try ([`Due::late`]).
     #[allow(clippy::too_many_arguments)]
-    async fn commit_to(&self, way: &WayIn, thread: &ThreadId, call: &str, deliverable: Deliverable, state: RevisionState, parents: Vec<DeliverableRevisionId>, summary: String, bytes: Vec<u8>) -> Result<Value, ToolError> {
+    async fn commit_to(&self, way: &WayIn, thread: &ThreadId, call: &str, deliverable: Deliverable, state: RevisionState, parents: Vec<DeliverableRevisionId>, summary: String, bytes: Vec<u8>, due: Due) -> Result<Value, ToolError> {
         let record = &way.record;
         let actor = Actor::Thread { thread: thread.clone() };
         let source = self.bytes();
@@ -4403,9 +4569,11 @@ impl Deliverables {
                 // holds are its first revision as it is, nothing written;
                 // other bytes are written where it may be, else proposed.
                 None => {
-                    let now = match source.read_source(&reader_for(&actor, &deliverable.created_by), &deliverable).await {
+                    let reader = reader_for(&actor, &deliverable.created_by);
+                    let now = match tokio::time::timeout_at(due.by, source.read_source(&reader, &deliverable)).await.unwrap_or(Err(ByteSourceError::Late)) {
                         Ok(now) => now,
                         Err(_) if !writable => return Box::pin(self.propose_kept(way, thread, call, &deliverable, parents, summary, bytes, "source_not_writable", None)).await,
+                        Err(err @ ByteSourceError::Late) => return Err(commit_write_error(err, due)),
                         Err(err) => return Err(read_error(err)),
                     };
                     if now == bytes {
@@ -4431,7 +4599,7 @@ impl Deliverables {
                 let now = Self::head_now(record, thread, &deliverable.id).await;
                 return Err(ToolError::new("stale_revision", "the head moved while the commit was made: inspect it again").with("head_revision", now));
             }
-            let written = match source.write_back(&actor, &deliverable, &bytes, &expected, deliverable.external_version.as_deref()).await {
+            let written = match source.write_back(&actor, &deliverable, &bytes, &expected, deliverable.external_version.as_deref(), due.by).await {
                 Ok(written) => written,
                 Err(ByteSourceError::WriteBackendUnavailable) => return Box::pin(self.propose_kept(way, thread, call, &deliverable, parents, summary, bytes, "source_not_writable", None)).await,
                 Err(ByteSourceError::HumanLease(lease)) => return Box::pin(self.propose_kept(way, thread, call, &deliverable, parents, summary, bytes, "active_human_lease", Some(lease))).await,
@@ -4448,7 +4616,7 @@ impl Deliverables {
                     let code = if now != head { "stale_revision" } else { "source_drift" };
                     return Err(ToolError::new(code, format!("{message}: nothing was written. Inspect it again; a change made outside the record is built on once it is committed")).with("head_revision", now).with("current_sha256", current_sha256));
                 }
-                Err(other) => return Err(commit_write_error(other)),
+                Err(other) => return Err(commit_write_error(other, due)),
             };
             let args = json!({
                 "deliverable": deliverable.id,
@@ -4480,7 +4648,7 @@ impl Deliverables {
         } else {
             Vec::new()
         };
-        let written = source.write_back(&actor, &deliverable, &bytes, &sha256, None).await.map_err(commit_write_error)?;
+        let written = source.write_back(&actor, &deliverable, &bytes, &sha256, None, due.by).await.map_err(|err| commit_write_error(err, due))?;
         let args = json!({
             "deliverable": deliverable.id,
             "state": state,
@@ -5336,7 +5504,7 @@ fn replay_from<'a>(source: &'a dyn DeliverableByteSource, heavy: &'a Arc<tokio::
                 let id = revision.id.clone();
                 let made = heavy_on(heavy, move || pill_office::apply_patches_with_limits(&base, &patches, &PackageLimits::default()))
                     .await?
-                    .map_err(|err| ToolError::new("bytes_unavailable", format!("revision {id}'s inline patch no longer applies: {err}")))?
+                    .map_err(|err| ToolError::new("bytes_unavailable", format!("revision {id}'s inline patch no longer applies: {}", clipped_plain(&err.to_string()))))?
                     .bytes;
                 if made.len() as u64 > BYTES_MOST {
                     return Err(ToolError::new("too_large", format!("revision {}'s bytes are over {BYTES_MOST} bytes", revision.id)));
@@ -6940,7 +7108,7 @@ mod tests {
             fn can_write(&self, _: &Deliverable) -> bool {
                 true
             }
-            fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+            fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>, _: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
                 unreachable!()
             }
             fn needs_undo_bytes(&self) -> bool {
@@ -7590,7 +7758,7 @@ mod initial_read_lanes {
             false
         }
 
-        fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+        fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>, _: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
             Box::pin(async { Err(ByteSourceError::WriteBackendUnavailable) })
         }
     }
@@ -7611,7 +7779,7 @@ mod initial_read_lanes {
             false
         }
 
-        fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+        fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>, _: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
             Box::pin(async { Err(ByteSourceError::WriteBackendUnavailable) })
         }
     }
@@ -8040,10 +8208,12 @@ mod named_files {
 mod commit_waits {
     //! A commit of a file where its thread runs, while the room for it
     //! ([`CommitBudget`]) is all taken: what it looks at again once let in,
-    //! and how long it waits. On a clock that moves only when told to.
+    //! and how long it waits. And a commit onto a machine's own file, while
+    //! the machine is slow to take it. On a clock that moves only when told to.
     use super::*;
     use base64::Engine as _;
-    use pill_proto::wire::{FilePiece, HubFrame, NodeFrame};
+    use pill_proto::node_files::{FileCommitOutcome, FileStageReply, FileStatReply, FileVersion};
+    use pill_proto::wire::{FileCommitResult, FilePiece, FileStageResult, FileStagesAborted, FileStatResult, HubFrame, NodeFrame};
     use std::time::Duration;
 
     const MOMENT: Duration = Duration::from_millis(1);
@@ -8051,6 +8221,19 @@ mod commit_waits {
     const LARGE: &str = "/shared/large.mp4";
     /// What [`LARGE`] holds: more than one piece.
     const LARGE_BYTES: u64 = 2 * COMMIT_UNIT;
+    /// A machine's file in the folder the thread works in, its to write.
+    const PLAN: &str = "/w/plan.md";
+    /// The pieces [`World::commit_plan`]'s text is staged in.
+    const PLAN_PIECES: usize = 7;
+
+    /// The machine as one slow to answer: each answer kept until the test
+    /// lets it go, and every order it was sent, by name.
+    #[derive(Default)]
+    struct Slow {
+        on: bool,
+        kept: VecDeque<(&'static str, NodeFrame)>,
+        orders: Vec<&'static str>,
+    }
 
     /// A hub, and a thread that works in `/w` on a machine which reads out
     /// any file asked of it, and reads `/shared` too as its project's folder.
@@ -8062,6 +8245,8 @@ mod commit_waits {
         thread: ThreadId,
         /// Each piece the machine was asked for: its path, and where it begins.
         asked: Arc<Mutex<Vec<(String, u64)>>>,
+        slow: Arc<Mutex<Slow>>,
+        node: pill_proto::NodeId,
         /// The clock stands still until this is let go of: tokio never moves
         /// a paused one on by itself while a blocking task runs.
         _still: std::sync::mpsc::Sender<()>,
@@ -8103,12 +8288,12 @@ mod commit_waits {
             let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
             let hub = crate::Hub::start(config, clock).await.unwrap();
             let (still, held) = std::sync::mpsc::channel::<()>();
-            let mut w = World { hub, dir, me: Actor::Member { member: owner }, project: String::new(), thread: pill_proto::IdGen::new().id(1), asked: Arc::default(), _still: still };
+            let mut w = World { hub, dir, me: Actor::Member { member: owner }, project: String::new(), thread: pill_proto::IdGen::new().id(1), asked: Arc::default(), slow: Arc::default(), node: pill_proto::IdGen::new().id(2), _still: still };
 
             w.send("harness.add", json!({ "name": "a-harness", "version": "1" })).await;
             w.project = w.created("project.create", json!({ "name": "Studio" })).await;
             w.shares(&["/shared"]).await;
-            let node: pill_proto::NodeId = pill_proto::IdGen::new().id(2);
+            let node = w.node.clone();
             w.send("node.pair", json!({ "id": node, "name": "the suite", "public_key": crate::keys::digest("the-key-of-the-suite") })).await;
             w.machine(&node);
             let places = w.hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
@@ -8138,24 +8323,87 @@ mod commit_waits {
             self.send("project.set_sent", json!({ "project": self.project, "sent": { "folders": folders } })).await;
         }
 
-        /// A connected machine that answers every piece asked of it.
+        /// A connected machine that answers every piece asked of it, and
+        /// takes every save.
         fn machine(&self, node: &pill_proto::NodeId) {
             let (line, mut sent) = self.hub.way.outbox.line();
             // As its welcome notes it: a machine, before its line is up.
             self.hub.way.files.get().unwrap().note_agent_managed(node, None);
-            self.hub.way.outbox.put(node, 1, line);
-            let (files, node, asked) = (self.hub.way.files.get().unwrap().clone(), node.clone(), self.asked.clone());
+            self.hub.way.files.get().unwrap().writes().state.note_features(node, &[pill_proto::wire::FILE_WRITE_FEATURE.to_owned()]);
+            self.hub.way.outbox.put(node, self.hub.way.outbox.next_conn(node), line);
+            let (files, node, asked, slow) = (self.hub.way.files.get().unwrap().clone(), node.clone(), self.asked.clone(), self.slow.clone());
             tokio::spawn(async move {
                 while let Some(out) = sent.recv().await {
                     let crate::outbox::Out::Frame(text) = out else { continue };
-                    let Ok(HubFrame::ReadFile(order)) = serde_json::from_str(&text) else { continue };
-                    asked.lock().unwrap().push((order.path.clone(), order.offset));
-                    let size = if order.path == LARGE { LARGE_BYTES } else { 1_000 };
-                    let bytes = vec![7; (size - order.offset).min(COMMIT_UNIT) as usize];
-                    let piece = FilePiece { id: order.id, path: order.path, offset: order.offset, size, length: bytes.len() as u64, base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)), ..FilePiece::default() };
-                    files.answered(&node, NodeFrame::FilePiece(piece));
+                    let Ok(order) = serde_json::from_str::<HubFrame>(&text) else { continue };
+                    let base64 = &base64::engine::general_purpose::STANDARD;
+                    let holds = |bytes: &[u8]| FileVersion { sha256: pill_proto::sha256_hex(bytes), size: bytes.len() as u64, mtime_ns: 0, exists: true };
+                    let (what, answer) = match order {
+                        HubFrame::ReadFile(order) => {
+                            asked.lock().unwrap().push((order.path.clone(), order.offset));
+                            let size = if order.path == LARGE { LARGE_BYTES } else { 1_000 };
+                            let bytes = vec![7; (size - order.offset).min(COMMIT_UNIT) as usize];
+                            ("read", NodeFrame::FilePiece(FilePiece { id: order.id, path: order.path, offset: order.offset, size, length: bytes.len() as u64, base64: Some(base64.encode(bytes)), ..FilePiece::default() }))
+                        }
+                        HubFrame::FileStat(order) => {
+                            let reply = FileStatReply { path: order.args.path, version: holds(&[7; 1_000]), writable: true, media_type: None, lease_epoch: None };
+                            ("stat", NodeFrame::FileStatResult(FileStatResult { id: order.id, reply: Some(reply), error: None }))
+                        }
+                        HubFrame::FileStage(order) => {
+                            let received = order.args.offset + base64.decode(&order.args.base64).unwrap().len() as u64;
+                            ("stage", NodeFrame::FileStageResult(FileStageResult { id: order.id, reply: Some(FileStageReply { token: "a".repeat(32), received, sha256: None }), error: None }))
+                        }
+                        HubFrame::FileCommit(order) => {
+                            let outcome = FileCommitOutcome::Committed { new_version: holds(b"what was staged"), snapshot_id: None, lease_epoch: order.lease_epoch };
+                            ("commit", NodeFrame::FileCommitResult(FileCommitResult { id: order.id, outcome: Some(outcome), error: None }))
+                        }
+                        HubFrame::FileAbortStages(order) => ("abort", NodeFrame::FileStagesAborted(FileStagesAborted { id: order.id, aborted: 1, error: None })),
+                        _ => continue,
+                    };
+                    {
+                        let mut slow = slow.lock().unwrap();
+                        slow.orders.push(what);
+                        if slow.on {
+                            slow.kept.push_back((what, answer));
+                            continue;
+                        }
+                    }
+                    files.answered(&node, answer);
                 }
             });
+        }
+
+        /// [`PLAN`] registered as a deliverable, with no revision yet; the
+        /// machine is slow from here on.
+        async fn plan(&self) -> DeliverableId {
+            let source = json!({ "kind": "node", "node": self.node, "path": PLAN });
+            let made = self.send("deliverable.register", json!({ "project": self.project, "name": "plan.md", "media_type": "text/markdown", "source": source })).await;
+            let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = made else { panic!("{made:?}") };
+            *self.slow.lock().unwrap() = Slow { on: true, ..Slow::default() };
+            deliverable
+        }
+
+        /// The thread's commit of new text over [`PLAN`], sent with the call.
+        fn commit_plan(&self, plan: &DeliverableId, parents: &[DeliverableRevisionId]) -> tokio::task::JoinHandle<Result<Value, Value>> {
+            let text = "a".repeat((PLAN_PIECES - 1) * COMMIT_UNIT as usize + 1);
+            self.call("commit-plan", COMMIT, json!({ "deliverable": plan, "parents": parents, "text": text, "summary": "The next plan" }))
+        }
+
+        /// The slow machine is sent `what`, and answers it `after` so long.
+        async fn answers(&self, what: &'static str, after: Duration) {
+            self.is_sent(what).await;
+            tokio::time::advance(after).await;
+            let (_, answer) = self.slow.lock().unwrap().kept.pop_front().unwrap();
+            self.hub.way.files.get().unwrap().answered(&self.node, answer);
+        }
+
+        /// The slow machine is sent `what`, and has not answered it.
+        async fn is_sent(&self, what: &'static str) {
+            until(what, || self.slow.lock().unwrap().kept.front().is_some_and(|(sent, _)| *sent == what)).await;
+        }
+
+        fn orders(&self, what: &str) -> usize {
+            self.slow.lock().unwrap().orders.iter().filter(|sent| **sent == what).count()
         }
 
         fn engine(&self) -> Arc<Deliverables> {
@@ -8220,6 +8468,45 @@ mod commit_waits {
                     (_, Some(refused)) => Err(said(refused)),
                 }
             })
+        }
+
+        /// As [`World::call`], of a call its node made `ago` and sent again
+        /// now: the time its frame says, through all a node's call goes.
+        fn call_made(&self, ago: Duration, call: &'static str, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Result<Value, Value>> {
+            let (tools, thread) = (self.hub.tools.clone(), self.thread.clone());
+            let at = self.hub.way.clock.now() - ago.as_millis() as i64;
+            tokio::spawn(async move {
+                let said = |text: String| serde_json::from_str(&text).unwrap_or(Value::String(text));
+                match Box::pin(tools.call_as_thread_at(&thread, call, at, tool, args)).await {
+                    (answer, None) => Ok(said(answer)),
+                    (_, Some(refused)) => Err(said(refused)),
+                }
+            })
+        }
+
+        /// [`PLAN`] as [`World::plan`] has it, with the file as it is its
+        /// first revision.
+        async fn plan_with_head(&self) -> (DeliverableId, DeliverableRevisionId) {
+            let plan = self.plan().await;
+            self.slow.lock().unwrap().on = false;
+            let content = json!({ "kind": "node_snapshot", "node": self.node, "path": PLAN });
+            self.send("deliverable.commit_revision", json!({ "deliverable": plan, "content_ref": content, "sha256": pill_proto::sha256_hex(&[7; 1_000]), "byte_size": 1_000, "summary": "As it is" })).await;
+            let head = self.deliverables().await[0].head_revision.clone().expect("a head");
+            *self.slow.lock().unwrap() = Slow { on: true, ..Slow::default() };
+            (plan, head)
+        }
+
+        /// The clock moved on a second at a time until the machine has been
+        /// told `times` times to drop what was staged: how long that took.
+        async fn until_dropped(&self, times: usize) -> Duration {
+            let mut took = Duration::ZERO;
+            while self.orders("abort") < times {
+                assert!(took < Duration::from_secs(600), "never told to drop it {times} times");
+                tokio::time::advance(Duration::from_secs(1)).await;
+                took += Duration::from_secs(1);
+                real_moment().await;
+            }
+            took
         }
 
         /// The render `id` as its card has it.
@@ -8311,6 +8598,388 @@ mod commit_waits {
             assert_eq!(ended("it is read", file).await.unwrap(), size, "{path}: whole");
             w.nothing_held();
         }
+    }
+
+    /// The tool a thread commits with waits as long as a call may, never as
+    /// long as the hub's own commits do, then is told to try again: nothing
+    /// committed, and nothing left held or waiting.
+    #[tokio::test]
+    async fn a_threads_commit_waits_as_long_as_a_call_may_and_no_longer() {
+        let w = World::new("call").await;
+        for (small, path) in [(true, SMALL), (false, LARGE)] {
+            let all = w.all_of(small);
+            let args = json!({ "name": "Clip.mp4", "media_type": "video/mp4", "file_path": path, "summary": "A clip" });
+            let commit = w.call(if small { "small" } else { "large" }, COMMIT, args);
+            w.waits(small).await;
+            tokio::time::advance(COMMIT_HELD_WAIT - MOMENT).await;
+            w.still_waits(small).await;
+            tokio::time::advance(MOMENT * 2).await;
+            let late = ended("the call gives up", commit).await.expect_err("committed with no room");
+            assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{path}: {late}");
+            assert_eq!(w.at(small), 1, "{path}: it waits no more");
+            assert_eq!(w.deliverables().await, vec![], "{path}: nothing committed");
+            drop(all);
+            w.nothing_held();
+        }
+    }
+
+    /// A machine slow to take a commit onto its own file, though it answers
+    /// each order in time: given up on once [`STAGED_WITHIN`] has gone by
+    /// since the call began, its wait for room and its read of the file as
+    /// it was counted too. The machine is never told to commit it, what it
+    /// staged is dropped, and the thread is told to try again.
+    #[tokio::test]
+    async fn a_commit_its_machine_is_slow_to_take_is_given_up_on_with_nothing_written() {
+        let secs = Duration::from_secs;
+        let w = World::new("slow-stage").await;
+        let plan = w.plan().await;
+        let all = w.all_of(false);
+        let commit = w.commit_plan(&plan, &[]);
+        w.waits(false).await;
+        tokio::time::advance(secs(119)).await;
+        w.still_waits(false).await;
+        drop(all);
+        w.answers("read", secs(19)).await;
+        w.answers("stat", secs(119)).await;
+        for _ in 0..4 {
+            w.answers("stage", secs(59)).await;
+        }
+        w.is_sent("stage").await;
+        tokio::time::advance(STAGED_WITHIN - secs(119 + 19 + 119 + 4 * 59) - MOMENT).await;
+        for _ in 0..10 {
+            real_moment().await;
+        }
+        assert!(!commit.is_finished(), "it has a moment left");
+        tokio::time::advance(MOMENT * 2).await;
+        let late = ended("the call gives up", commit).await.expect_err("committed past its time");
+        assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
+        assert!(late["message"].as_str().is_some_and(|why| why.contains("took too long: this try wrote nothing. Try again, or commit it with `state: proposed`")), "{late}");
+        until("what it staged is dropped", || w.orders("abort") == 1).await;
+        assert_eq!((w.orders("stage"), w.orders("commit")), (5, 0), "never told to commit it");
+        assert_eq!(w.deliverables().await[0].head_revision, None, "no revision");
+        w.nothing_held();
+
+        // The last chunk was still being written as it was told to drop the
+        // save, so that one was left: told once more when it must be in.
+        w.answers("stage", Duration::ZERO).await;
+        w.answers("abort", Duration::ZERO).await;
+        let again = w.until_dropped(2).await;
+        assert!(again >= crate::file_write::STAGE_WAIT, "told again after {again:?}");
+        w.answers("abort", Duration::ZERO).await;
+        for _ in 0..10 {
+            real_moment().await;
+            tokio::time::advance(crate::file_write::STAGE_WAIT).await;
+        }
+        assert_eq!((w.orders("abort"), w.orders("commit")), (2, 0), "and then no more");
+    }
+
+    /// Its machine away as the write is given up on: told to drop what it
+    /// staged once it is back.
+    #[tokio::test]
+    async fn a_machine_away_when_a_commit_is_given_up_on_drops_what_it_staged_once_back() {
+        let w = World::new("away").await;
+        let (plan, head) = w.plan_with_head().await;
+        let args = json!({ "deliverable": plan, "parents": [head], "text": "new", "summary": "The next plan" });
+        let commit = w.call_made(STAGED_WITHIN - Duration::from_secs(10), "away", COMMIT, args);
+        w.answers("stat", Duration::ZERO).await;
+        w.answers("read", Duration::ZERO).await;
+        w.is_sent("stage").await;
+        w.hub.way.outbox.drop_node(&w.node, "its link dropped");
+        tokio::time::advance(Duration::from_secs(10) + MOMENT).await;
+        let late = ended("the call gives up", commit).await.expect_err("committed past its time");
+        assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
+        for _ in 0..3 {
+            for _ in 0..5 {
+                real_moment().await;
+            }
+            tokio::time::advance(crate::file_write::STAGE_WAIT).await;
+        }
+        assert_eq!(w.orders("abort"), 0, "it is away");
+
+        *w.slow.lock().unwrap() = Slow::default();
+        w.machine(&w.node);
+        w.until_dropped(1).await;
+        for _ in 0..10 {
+            real_moment().await;
+            tokio::time::advance(crate::file_write::STAGE_WAIT).await;
+        }
+        assert_eq!((w.orders("abort"), w.orders("commit")), (1, 0), "told once it is back, and then no more");
+    }
+
+    /// Its machine gone part way through the staging, long before the write
+    /// is out of time: the caller is told once that chunk is given up on, and
+    /// the machine is told to drop what it staged once it is back.
+    #[tokio::test]
+    async fn a_machine_gone_part_way_through_staging_drops_what_it_staged_once_back() {
+        let w = World::new("gone").await;
+        let (plan, head) = w.plan_with_head().await;
+        let commit = w.commit_plan(&plan, std::slice::from_ref(&head));
+        w.answers("stat", Duration::ZERO).await;
+        w.answers("read", Duration::ZERO).await;
+        w.answers("stage", Duration::ZERO).await;
+        w.is_sent("stage").await;
+        w.hub.way.outbox.drop_node(&w.node, "its link dropped");
+        tokio::time::advance(crate::file_write::STAGE_WAIT + MOMENT).await;
+        let failed = ended("the stage fails", commit).await.expect_err("committed half a file");
+        assert_eq!(failed["code"], "bytes_unavailable", "failed, not late: {failed}");
+        for _ in 0..3 {
+            for _ in 0..5 {
+                real_moment().await;
+            }
+            tokio::time::advance(crate::file_write::STAGE_WAIT).await;
+        }
+        assert_eq!((w.orders("stage"), w.orders("abort")), (2, 0), "it is away");
+
+        *w.slow.lock().unwrap() = Slow::default();
+        w.machine(&w.node);
+        w.until_dropped(1).await;
+        for _ in 0..10 {
+            real_moment().await;
+            tokio::time::advance(crate::file_write::STAGE_WAIT).await;
+        }
+        assert_eq!((w.orders("abort"), w.orders("commit")), (1, 0), "told once it is back, and then no more");
+        w.nothing_held();
+    }
+
+    /// A machine that is there but never says it dropped the save is told
+    /// again each [`crate::file_write::STAGE_WAIT`], the wait for its answer
+    /// within it, and no more once it has dropped the save itself.
+    #[tokio::test]
+    async fn a_silent_machine_is_told_to_drop_a_save_once_a_minute_and_no_longer() {
+        let (secs, wait) = (Duration::from_secs, crate::file_write::STAGE_WAIT);
+        let w = World::new("silent").await;
+        let (plan, head) = w.plan_with_head().await;
+        let args = json!({ "deliverable": plan, "parents": [head], "text": "new", "summary": "The next plan" });
+        let commit = w.call_made(STAGED_WITHIN - secs(10), "silent", COMMIT, args);
+        w.answers("stat", Duration::ZERO).await;
+        w.answers("read", Duration::ZERO).await;
+        w.is_sent("stage").await;
+        tokio::time::advance(secs(10) + MOMENT).await;
+        ended("the call gives up", commit).await.expect_err("committed past its time");
+        until("it is told at once", || w.orders("abort") == 1).await;
+        for times in 2..=crate::file_write::LATE_DROPS_MOST + 1 {
+            tokio::time::advance(wait + MOMENT).await;
+            until("it is told again a minute later", || w.orders("abort") == times).await;
+        }
+        for _ in 0..5 {
+            tokio::time::advance(wait).await;
+            for _ in 0..5 {
+                real_moment().await;
+            }
+        }
+        assert_eq!(w.orders("abort"), crate::file_write::LATE_DROPS_MOST + 1, "and then no more");
+    }
+
+    /// A call that came with none of its time left is told how late it came
+    /// and by which clock, that trying again cannot help while that clock is
+    /// behind, and never that the file is as it was: an earlier try of it may
+    /// have written it.
+    #[tokio::test]
+    async fn a_commit_that_came_with_no_time_left_is_told_of_the_clock_and_an_earlier_try() {
+        let w = World::new("spent").await;
+        let (plan, head) = w.plan_with_head().await;
+        for (call, ago, minutes) in [("nine", 540, 9), ("ten", 629, 10)] {
+            *w.slow.lock().unwrap() = Slow { on: true, ..Slow::default() };
+            let args = json!({ "deliverable": plan, "parents": [head], "text": "new", "summary": "The next plan" });
+            let commit = w.call_made(Duration::from_secs(ago), call, COMMIT, args);
+            w.is_sent("stat").await;
+            tokio::time::advance(MOMENT * 2).await;
+            let late = ended("the call gives up", commit).await.expect_err("committed past its time");
+            assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
+            let why = late["message"].as_str().unwrap();
+            for says in [&format!("reached the hub {minutes} minutes after it was made"), "this try wrote nothing", "an earlier try may have written the file", "that machine's clock is behind", "`state: proposed`"] {
+                assert!(why.contains(says), "{call}: {says}: {why}");
+            }
+            assert_eq!((w.orders("stage"), w.orders("commit")), (0, 0), "nothing written");
+        }
+    }
+
+    /// `late` tells a call made nine minutes ago of the clock, and that an
+    /// earlier try may have written the file only if it `writes` one.
+    fn told_of_the_clock(late: &Value, writes: bool) {
+        let why = late["message"].as_str().unwrap();
+        assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
+        assert!(why.contains("reached the hub 9 minutes after it was made") && why.contains("that machine's clock is behind"), "{why}");
+        assert_eq!(why.contains("an earlier try may have written the file"), writes, "{why}");
+    }
+
+    /// A proposal that came so is told of the clock alone: no try of it
+    /// writes the file.
+    #[tokio::test]
+    async fn a_proposal_that_came_with_no_time_left_is_told_of_the_clock_alone() {
+        let w = World::new("spent-proposal").await;
+        let (plan, head) = w.plan_with_head().await;
+        *w.slow.lock().unwrap() = Slow { on: true, ..Slow::default() };
+        let patches = json!([{ "op": "xlsx_set_cell", "sheet": { "name": "Sales" }, "cell": "B2", "value": { "type": "number", "value": 5.0 } }]);
+        let proposal = w.call_made(Duration::from_secs(540), "propose", PROPOSE, json!({ "deliverable": plan, "base_revision": head, "patches": patches, "summary": "Five" }));
+        w.is_sent("read").await;
+        tokio::time::advance(MOMENT * 2).await;
+        told_of_the_clock(&ended("the call gives up", proposal).await.expect_err("proposed past its time"), false);
+    }
+
+    /// A commit that came so and finds no room is told of the clock too, not
+    /// that the hub is busy.
+    #[tokio::test]
+    async fn a_commit_that_came_with_no_time_left_and_finds_no_room_is_told_of_the_clock() {
+        let w = World::new("spent-room").await;
+        let plan = w.plan().await;
+        let all = w.all_of(false);
+        let commit = w.call_made(Duration::from_secs(540), "room", COMMIT, json!({ "deliverable": plan, "text": "new", "summary": "The next plan" }));
+        until("it asks for room", || w.at(false) == 2 || commit.is_finished()).await;
+        tokio::time::advance(MOMENT * 2).await;
+        told_of_the_clock(&ended("the call gives up", commit).await.expect_err("let in past the most"), true);
+        drop(all);
+        w.nothing_held();
+    }
+
+    /// A call sent again after a dropped link or a hub's restart has what is
+    /// left of its time since its node made it, never all of it again; one
+    /// whose node's clock is plainly wrong has all of it.
+    #[test]
+    fn a_call_has_what_is_left_of_its_time_since_its_node_made_it() {
+        let now = 1_900_000_000_000;
+        let secs = Duration::from_secs;
+        for (ago, left) in [(0, 540), (1, 539), (300, 240), (540, 0), (600, 0), (630, 0), (631, 540), (86_400, 540), (-60, 540)] {
+            assert_eq!(staged_within(now, now - ago * 1_000), secs(left), "made {ago} s ago");
+        }
+        for none in [0, -1, i64::MIN] {
+            assert_eq!(staged_within(now, none), STAGED_WITHIN, "no time of its own");
+        }
+        assert_eq!(staged_within(now, i64::MAX), STAGED_WITHIN);
+    }
+
+    /// The time a commit has is its node's call's, not the hub's first sight
+    /// of it.
+    #[tokio::test]
+    async fn a_commit_sent_again_is_given_up_on_by_when_its_node_made_it() {
+        let secs = Duration::from_secs;
+        let w = World::new("again").await;
+        let (plan, head) = w.plan_with_head().await;
+        let args = json!({ "deliverable": plan, "parents": [head], "text": "new", "summary": "The next plan" });
+        let commit = w.call_made(secs(500), "again", COMMIT, args);
+        w.is_sent("stat").await;
+        tokio::time::advance(secs(40) - MOMENT).await;
+        for _ in 0..10 {
+            real_moment().await;
+        }
+        assert!(!commit.is_finished(), "it has a moment left");
+        tokio::time::advance(MOMENT * 2).await;
+        let late = ended("the call gives up", commit).await.expect_err("committed past its time");
+        assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
+        assert_eq!((w.orders("stage"), w.orders("commit")), (0, 0), "nothing written");
+    }
+
+    /// What a call onto a machine's own file reads first, a commit's
+    /// `file_path` or the file a patch is made against, ends by the same
+    /// time, its room given back and nothing more asked of the machine. A
+    /// new deliverable's `file_path`, which is written to no machine, is
+    /// read for as long as it takes.
+    #[tokio::test]
+    async fn what_is_read_before_a_machines_file_is_written_ends_by_the_same_time() {
+        let left = Duration::from_secs(10);
+        let ago = STAGED_WITHIN - left;
+        let w = World::new("slow-before").await;
+        let (plan, head) = w.plan_with_head().await;
+        let patches = json!([{ "op": "xlsx_set_cell", "sheet": { "name": "Sales" }, "cell": "B2", "value": { "type": "number", "value": 5.0 } }]);
+        for (call, tool, args) in [
+            ("file", COMMIT, json!({ "deliverable": plan, "parents": [head], "file_path": LARGE, "summary": "The next plan" })),
+            ("file-proposed", COMMIT, json!({ "deliverable": plan, "state": "proposed", "file_path": LARGE, "summary": "The next plan" })),
+            ("patch", PATCH, json!({ "deliverable": plan, "base_revision": head, "patches": patches, "summary": "Five" })),
+            ("propose", PROPOSE, json!({ "deliverable": plan, "base_revision": head, "patches": patches, "summary": "Five" })),
+        ] {
+            *w.slow.lock().unwrap() = Slow { on: true, ..Slow::default() };
+            let asked = w.call_made(ago, call, tool, args);
+            w.is_sent("read").await;
+            tokio::time::advance(left + MOMENT).await;
+            let late = ended("the call gives up", asked).await.expect_err("read past its time");
+            assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{call}: {late}");
+            // Only a write may have been made by an earlier try.
+            let then = if matches!(call, "file" | "patch") { "If the call was sent again" } else { "Try again" };
+            assert!(late["message"].as_str().is_some_and(|why| why.contains(&format!("took too long: this try wrote nothing. {then}"))), "{call}: {late}");
+            assert_eq!(w.slow.lock().unwrap().orders, ["read"], "{call}");
+            w.nothing_held();
+        }
+        assert_eq!(w.deliverables().await[0].revision_count, 1, "nothing committed or proposed");
+
+        *w.slow.lock().unwrap() = Slow { on: true, ..Slow::default() };
+        let args = json!({ "name": "Clip.mp4", "media_type": "video/mp4", "file_path": LARGE, "summary": "A clip" });
+        let new = w.call_made(ago, "new", COMMIT, args);
+        w.answers("read", Duration::from_secs(19)).await;
+        w.answers("read", Duration::from_secs(19)).await;
+        ended("it is committed", new).await.expect("a new deliverable's file is read past that");
+    }
+
+    /// The file as it is now not read out in time, where it could not be
+    /// written anyway: proposed, as one read in time would be.
+    #[tokio::test]
+    async fn a_file_read_too_late_that_cannot_be_written_is_proposed() {
+        let w = World::new("slow-unwritable").await;
+        let plan = w.plan().await;
+        w.hub.way.files.get().unwrap().writes().state.note_features(&w.node, &[]);
+        let args = json!({ "deliverable": plan, "text": "new", "summary": "The next plan" });
+        let commit = w.call_made(STAGED_WITHIN - Duration::from_secs(10), "unwritable", COMMIT, args);
+        w.is_sent("read").await;
+        tokio::time::advance(Duration::from_secs(10) + MOMENT).await;
+        let proposed = ended("it is proposed", commit).await.expect("proposed");
+        assert_eq!((&proposed["outcome"], &proposed["reason"]), (&json!("proposed"), &json!("source_not_writable")), "{proposed}");
+        assert_eq!(w.slow.lock().unwrap().orders, ["read"], "nothing asked of the machine but that");
+        let row = w.deliverables().await.remove(0);
+        assert_eq!((row.head_revision, row.revision_count), (None, 1), "a proposal, no head");
+        w.nothing_held();
+    }
+
+    /// The file as it is now, not read out in time: nothing is asked of the
+    /// machine but that.
+    #[tokio::test]
+    async fn a_commit_whose_file_is_not_read_in_time_is_given_up_on_unwritten() {
+        let w = World::new("slow-read").await;
+        let plan = w.plan().await;
+        let actor = Actor::Thread { thread: w.thread.clone() };
+        let deliverable = w.deliverables().await.remove(0);
+        assert_eq!(deliverable.id, plan);
+        let (engine, way, thread) = (w.engine(), w.hub.way.clone(), w.thread.clone());
+        let due = Due { by: tokio::time::Instant::now() + Duration::from_secs(10), sent_ago: Duration::ZERO, spent: false, writes: true };
+        let row = deliverable.clone();
+        let commit = tokio::spawn(async move { engine.commit_to(&way, &thread, "late-read", row, RevisionState::Committed, Vec::new(), "The next plan".into(), b"new".to_vec(), due).await });
+        w.is_sent("read").await;
+        tokio::time::advance(Duration::from_secs(10) + MOMENT).await;
+        let late = ended("it gives up", commit).await.expect_err("committed past its time");
+        assert_eq!((late.code, &late.extra["retryable"]), ("unavailable", &json!(true)), "{late:?}");
+        assert_eq!(w.slow.lock().unwrap().orders, ["read"]);
+
+        // Nor written by a write already out of time, through the source.
+        w.slow.lock().unwrap().kept.clear();
+        let source = HubByteSource::new(Arc::downgrade(&w.hub.way));
+        let write = tokio::spawn(async move { source.write_back(&actor, &deliverable, b"new", &pill_proto::sha256_hex(&[7; 1_000]), None, tokio::time::Instant::now()).await });
+        w.is_sent("stat").await;
+        tokio::time::advance(MOMENT).await;
+        assert_eq!(ended("the write gives up", write).await, Err(ByteSourceError::Late));
+        assert_eq!((w.orders("stage"), w.orders("commit")), (0, 0));
+    }
+
+    /// Staged in time, the save is the machine's to commit: its answer is
+    /// waited for past [`STAGED_WITHIN`], as the file may hold it already,
+    /// and the revision lands on the head it was built on.
+    #[tokio::test]
+    async fn a_commit_its_machine_was_told_to_make_is_waited_for_past_the_deadline() {
+        let secs = Duration::from_secs;
+        let w = World::new("slow-commit").await;
+        let (plan, head) = w.plan_with_head().await;
+
+        let commit = w.commit_plan(&plan, std::slice::from_ref(&head));
+        w.answers("stat", secs(119)).await;
+        // What it replaces, kept for a diff.
+        w.answers("read", secs(19)).await;
+        for _ in 0..PLAN_PIECES {
+            w.answers("stage", secs(57)).await;
+        }
+        assert_eq!(STAGED_WITHIN - secs(119 + 19 + PLAN_PIECES as u64 * 57), secs(3), "staged just in time");
+        w.answers("commit", secs(299)).await;
+        let landed = ended("it lands", commit).await.expect("committed");
+        let now = w.deliverables().await[0].head_revision.clone().expect("a head");
+        assert_ne!(now, head, "{landed}");
+        assert_eq!((w.orders("commit"), w.orders("abort")), (1, 0));
+        w.nothing_held();
     }
 
     /// The output of a render the hub ran waits its turn past where a tool

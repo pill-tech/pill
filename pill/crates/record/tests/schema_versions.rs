@@ -548,6 +548,34 @@ fn an_index_a_record_lacks_is_made_when_it_opens() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An index a later build made on the record is none of this one's: the
+/// record opens with it left there, and SQLite keeps it in step with what
+/// this build writes. So a build may add one with no new version, and what
+/// it finds through it holds whatever an older one wrote since.
+#[test]
+fn an_index_a_later_build_made_is_left_and_kept_in_step() {
+    let dir = folder("later-index");
+    let path = dir.join("record.db");
+    drop(SqliteStore::open(&path).unwrap());
+    let conn = raw(&path);
+    conn.execute_batch(
+        "CREATE INDEX r_place_j99 ON r_place(json_extract(body, '$.name')); \
+         CREATE INDEX idx_treg_hist_later ON thread_registry_history(thread_id) WHERE instr(title, 'Later') = 1;",
+    )
+    .unwrap();
+    verify_schema(&conn).unwrap();
+    drop(conn);
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    w.ok(w.member(), place_add("The office machine"));
+    drop(w);
+    let conn = raw(&path);
+    assert!(has_any(&conn, "idx_treg_hist_later"));
+    let sql = "SELECT COUNT(*) FROM r_place INDEXED BY r_place_j99 WHERE json_extract(body, '$.name') = 'The office machine'";
+    assert_eq!(conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn place_add(name: &str) -> Command {
     Command::PlaceAdd(PlaceAdd { region: None, reach: None, 
         kind: PlaceKind::Node,

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 
 import { Copy } from "../src/copy.js";
 import { IdbDisk } from "../src/disk.js";
-import { Engine, JOBS_KEPT_MOST, fillsWhenIdle, jobsKeptMost, threadsPageFilters } from "../src/engine.js";
+import { Engine, JOBS_KEPT_MOST, fillsWhenIdle, jobsKeptMost, threadsPageFilters, OVERVIEW2_FEATURE } from "../src/engine.js";
 import type { AnyRow, ClientFrame, Row } from "../src/frames.js";
 import { THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE } from "../src/frames.js";
 import { startLocal } from "../src/local.js";
@@ -877,6 +877,64 @@ test("a bloated device on a hub that does not bound jobs takes the unread collec
   assert.equal(b.copy.kind("job").size, 100);
   b.stop();
   await b.saveNow();
+});
+
+test("a copy kept from before a working set held every task stuck or on a member is taken afresh once, at the first hub that offers the page that counts them", async () => {
+  const name = "ws-flagged";
+  const offers = (rev: number) => ({ ...welcomeJobs(rev), features: [...welcomeJobs(rev).features, OVERVIEW2_FEATURE] });
+  const stuck: Row = { ...itemRow(1, "Stuck before the hub was updated"), stuck: { reason: "Waits", by: { kind: "hub" }, at: 1 } };
+  const withStuck = (rev: number) => [...whole(rev, [threadRow(1)]).slice(0, -1), { t: "rows", changes: [put("item", stuck)] }, { t: "caught_up", rev }];
+  // The older hub never said the task: it is on another project, and no agent has it.
+  const older = playedHub((_, hello) => [welcomeJobs(500), ...(hello.have!.open === 0 ? whole(500, [threadRow(1)]) : nothing(500))]);
+  const a = engineOn(older.socket, name, true);
+  await a.start();
+  await caughtUp(a);
+  a.stop();
+  await a.saveNow();
+  assert.equal((await metaOf(name)).wsFlagged, false);
+
+  // Nothing changed since, so a catch-up on what the device has would not say it.
+  const hub = playedHub((_, hello) => [offers(500), ...(hello.have!.open === 0 ? withStuck(500) : nothing(500))]);
+  const b = engineOn(hub.socket, name, true);
+  await b.start();
+  await caughtUp(b);
+  assert.deepEqual(hub.played.hellos.map((h) => h.have!.open), [500, 0], "let go and taken afresh");
+  assert.ok(b.copy.get("item", stuck.id as string), "the task is held");
+  assert.equal(b.counts.modeReset, 1);
+  for (let n = 0; n < 2; n++) {
+    const welcomes = b.welcomes;
+    b.line.restart("a new line");
+    await until(() => b.welcomes > welcomes && b.caughtUp, 5_000, "the next line");
+  }
+  assert.deepEqual(hub.played.hellos.slice(2).map((h) => h.have!.open), [500, 500], "never again on this start");
+  b.stop();
+  await b.saveNow();
+  assert.equal((await metaOf(name)).wsFlagged, true);
+
+  const c = engineOn(hub.socket, name, true);
+  await c.start();
+  await caughtUp(c);
+  assert.equal(hub.played.hellos.at(-1)!.have!.open, 500, "nor on the next");
+  assert.equal(c.counts.modeReset, 0);
+  assert.ok(c.copy.get("item", stuck.id as string));
+  c.stop();
+  await c.saveNow();
+});
+
+test("a new device takes its copy once from a hub that offers the page; one on a hub that does not is never taken afresh for it", async () => {
+  const offers = { ...welcomeJobs(600), features: [...welcomeJobs(600).features, OVERVIEW2_FEATURE] };
+  for (const [name, said] of [["ws-flagged-new", offers], ["ws-flagged-off", welcomeJobs(600)]] as const) {
+    const hub = playedHub((_, hello) => [said, ...(hello.have!.open === 0 ? whole(600, [threadRow(1)]) : nothing(600))]);
+    for (const opens of [[0], [0, 600]]) {
+      const engine = engineOn(hub.socket, name, true);
+      await engine.start();
+      await caughtUp(engine);
+      assert.deepEqual(hub.played.hellos.map((h) => h.have!.open), opens, name);
+      assert.equal(engine.counts.modeReset, 0);
+      engine.stop();
+      await engine.saveNow();
+    }
+  }
 });
 
 test("a thread opened has its jobs asked for once a line, of a hub that said working_set_jobs alone, and taken into the copy", async () => {

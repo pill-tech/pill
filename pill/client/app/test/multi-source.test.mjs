@@ -300,6 +300,8 @@ test("an AI lab's harness off its own account is held to the models it lists its
   const served = api("P", ["gpt-named"]);
   served.models["gpt-named"] = "gpt-6-sol";
   assert.deepEqual(sees("codex", { mode: "api", provider: served, name: "P", explicit: true }, [codex, served], [model("gpt-named")]), ["gpt-named"], "by the id it is served as");
+  const muse = signIn("muse", ["muse-spark-1.3"]);
+  for (const auth of [router, { mode: "api", provider: served, name: "P", explicit: true }]) assert.deepEqual(sees("muse", auth, [muse, served], [model("gpt-6-sol"), model("muse-spark-1.3")]), ["gpt-6-sol", "muse-spark-1.3"], "Muse Code's bounds nothing off its account");
 });
 
 test("where pill-router serves a model from: its word alone, and one left off is none", () => {
@@ -345,6 +347,24 @@ test("pill-router's Add models holds what it serves by API key alone", () => {
   assert.deepEqual(A.applyCommands(got, new Map([[got[0].key, false], [got[1].key, true]]), null), [{ name: "pill_router.set_model", args: { model: "a", enabled: false } }], "a tick put back is no change");
 });
 
+test("Muse Code has models to add on pill-router only where it routes one Muse Code may run", () => {
+  const wires = ["openai_responses"];
+  const has = (...models) => ({ ...pr, models: Object.fromEntries(models.map((m) => [m.id, m])) });
+  const ids = (p) => A.routedTo("muse", p).map((m) => m.id);
+  const older = has(routed("gpt-6-sol"), routed("claude-sonnet-4-6"));
+  const chat = has(routed("gpt-6-sol", { harnesses: ["muse"], wires: ["openai_chat"] }), routed("glm-5.3", { harnesses: ["opencode"], wires }));
+  for (const none of [older, chat, has(), null]) {
+    assert.deepEqual(ids(none), [], "nothing to add, so no button");
+    assert.deepEqual(A.harnessEntries({ harness: "muse", auths: [{ mode: "pill_router" }], models: MODELS, accounts: [], pillRouter: none, routing: {} }), [], "as the sheet lists");
+  }
+  const some = has(routed("gpt-6-sol", { harnesses: ["muse"], wires, enabled: false }), routed("muse-spark-1.3", { wires }));
+  assert.deepEqual(ids(some), ["gpt-6-sol", "muse-spark-1.3"], "one switched off there may still be turned on");
+});
+
+test("how a routed model is paid for is its tiers', in words of its own", () => {
+  assert.deepEqual([["subscription", "api"], ["API", "api"], ["other"], undefined].map((tier_kinds) => A.originsOf(routed("m", { tier_kinds }))), [["Subscription", "API"], ["API"], [], []]);
+});
+
 test("Add models finds by every word, whole before near, across name, source and ability", () => {
   const got = entriesOf();
   assert.deepEqual(A.filtersOf(got, "source").map((f) => `${f.name} ${f.n}`), ["All 7", "Account 2", "pill-router 2", "OpenRouter 2", "Lab 1"]);
@@ -388,6 +408,7 @@ test("Add models draws its tick, never a box's ring, and every length it names i
   assert.match(css, /\.am-ck::before \{\s*background: radial-gradient\(closest-side, transparent [^;]*currentColor/, "open: the row shows through it");
   assert.match(css, /@media \(forced-colors: active\) \{\s*\.am-ck \{\s*forced-color-adjust: none;\s*color: CanvasText;\s*\}\s*\.am-row\[aria-selected="true"\] > \.am-ck \{\s*color: Highlight;\s*\}\s*\.am-ck > \.u-ic \{\s*color: HighlightText;/);
   assert.match(readFileSync(new URL("../src/settings/AddModelsModal.tsx", import.meta.url), "utf8"), /<span class="am-ck" aria-hidden="true">\s*<Ic i="i-check" class="u-ic" \/>/, "its check is the sprite's");
+  assert.match(css, /html\[data-u-at="phone"\] \.u-set-col :is\(\.ms-models, \.pr-models\) > \.u-set-head-act ~ \.u-set-bar \{\s*margin-top: 0;/, "the count between the button and the search leaves one gap, not two");
   for (const [, own] of css.matchAll(/var\((--am-[\w-]+)/g)) assert.match(css, new RegExp(`${own}:`), `${own} is set in the sheet that reads it`);
 });
 

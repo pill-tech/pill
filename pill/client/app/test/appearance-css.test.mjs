@@ -122,6 +122,17 @@ test("a Library tile's specimen layer is placed in its tile alone: .sp is also a
   assert.deepEqual(said.filter((s) => !/^\.dlx-show[\s>]/.test(s)), []);
 });
 
+test("a helper's row is as tall as its name's line at every text size, so no g, y or p is cut above 100%", () => {
+  const said = { height: [], name: [] };
+  postcss.parse(built.get("thread/discussions.css")).walkRules((r) => {
+    if (r.selectors.some((s) => /\.crw-w$/.test(s))) r.walkDecls(/^(?:(?:min-|max-)?(?:height|block-size))$/, (d) => said.height.push(`${d.prop}:${d.value}`));
+    if (r.selectors.includes(".th .crw-n")) r.walkDecls("font", (d) => said.name.push(d.value));
+  });
+  assert.deepEqual(said.height, ["height:var(--u-ls-20,20px)"], "never a bare 20px: it clips what is past it");
+  assert.deepEqual(said.name, ["var(--t-name)"]);
+  assert.match(built.get("design/board9a.css"), /--t-name:600 var\(--u-fs-13,13px\)\/var\(--u-ls-20,20px\)/, "the name's line is the same token");
+});
+
 test("the scale's tokens are said once on the root, and again with round() where there is one", () => {
   const css = built.get("appearance/appearance.css");
   assert.doesNotMatch(css, /@pill-type-scale/);

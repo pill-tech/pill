@@ -13,7 +13,10 @@
 //!   archived. What the hub told it and no turn took is told on to the
 //!   project's Hive once every worker of the sweep is archived, while it is
 //!   recent (within [`CheckInRetention::kept_for`]) and not about an item
-//!   that is closed.
+//!   that is closed. One its project's stop parked goes too, whether it
+//!   ever ran or not, once its project is active again and nothing waits in
+//!   it: starting a project wakes only the parked threads with a message
+//!   waiting, so nothing else would ever end it.
 //! - **Archived past its retention.** An archived one older than
 //!   [`CheckInRetention::kept_for`] (counted from when it was archived, or
 //!   last did anything since), or past the newest
@@ -184,16 +187,22 @@ fn last_active(row: &Thread) -> Millis {
         .unwrap_or_else(|| row.id.made_at())
 }
 
-/// When the thread was last archived or brought back, as the record's
-/// history says.
-fn archived_at(ctx: &Ctx, thread: &ThreadId) -> R<Option<Millis>> {
+/// When the thread was last archived, brought back or parked, as the
+/// record's history says.
+fn put_away_at(ctx: &Ctx, thread: &ThreadId) -> R<Option<Millis>> {
     Ok(ctx
         .conn
         .prepare_cached(
-            "SELECT MAX(at) FROM events WHERE row_kind = ?1 AND row_id = ?2 AND kind IN (?3, ?4)",
+            "SELECT MAX(at) FROM events WHERE row_kind = ?1 AND row_id = ?2 AND kind IN (?3, ?4, ?5)",
         )?
         .query_row(
-            [RowKind::Thread.as_str(), thread.as_str(), EventKind::ThreadArchived.as_str(), EventKind::ThreadUnarchived.as_str()],
+            [
+                RowKind::Thread.as_str(),
+                thread.as_str(),
+                EventKind::ThreadArchived.as_str(),
+                EventKind::ThreadUnarchived.as_str(),
+                EventKind::ThreadParked.as_str(),
+            ],
             |found| found.get::<_, Option<i64>>(0),
         )?)
 }
@@ -415,20 +424,32 @@ fn about_of(ctx: &Ctx, row: &Thread, project: &ProjectId) -> R<Option<RowRef>> {
 }
 
 /// Whether a hidden worker is idle past `grace`: its last turn over, no turn
-/// wanted or running, nothing it waits on, and nothing done, told, archived
-/// or brought back for `grace`.
+/// wanted or running, nothing it waits on, and nothing done, told, archived,
+/// brought back or parked for `grace`. One parked is idle only with nothing
+/// in its queue (a message there wakes it as its project goes on) and its
+/// project active (parked is how a stopped one's threads rest); it may have
+/// been stopped before it ever ran a turn.
 fn idle(ctx: &Ctx, row: &Thread, grace: Millis) -> R<bool> {
     let over = row.origin.is_hidden_hub()
-        && matches!(row.state, ThreadState::Warm | ThreadState::Asleep)
+        && match row.state {
+            ThreadState::Warm | ThreadState::Asleep => row.last_turn.is_some(),
+            ThreadState::Parked => row.queued.is_empty() && project_active(ctx, row)?,
+            _ => false,
+        }
         && row.turn.is_none()
-        && row.last_turn.is_some()
         && row.cut_for.is_none()
         && row.waiting_on.is_none()
         && row.waits_on_helpers.is_empty()
         && !row.helper_wait_indefinite
         && ctx.now.saturating_sub(last_active(row)) >= grace;
-    // Brought back by a member, it has a fresh grace.
-    Ok(over && archived_at(ctx, &row.id)?.is_none_or(|at| ctx.now.saturating_sub(at) >= grace))
+    // Brought back by a member, or parked, it has a fresh grace.
+    Ok(over && put_away_at(ctx, &row.id)?.is_none_or(|at| ctx.now.saturating_sub(at) >= grace))
+}
+
+/// Whether the thread is of a project, and that project is active.
+fn project_active(ctx: &Ctx, row: &Thread) -> R<bool> {
+    let Some(id) = &row.project else { return Ok(false) };
+    Ok(ctx.get::<Project>(id.as_str())?.is_some_and(|project| project.state == ProjectState::Active))
 }
 
 /// What an idle worker was told, to be told on once the sweep's archiving
@@ -440,10 +461,10 @@ struct ToTell {
     groups: Vec<Marked>,
 }
 
-/// Archives hidden workers idle past `grace` whose last turn is over and
-/// that hold nothing, at most `at_most`, the longest idle first. What each
-/// was told goes on to its project's Hive once all are archived, while it
-/// is no older than `carry_for`. The ids archived.
+/// Archives hidden workers idle past `grace` ([`idle`]) that hold nothing,
+/// at most `at_most`, the longest idle first. What each was told goes on to
+/// its project's Hive once all are archived, while it is no older than
+/// `carry_for`. The ids archived.
 fn archive_idle(ctx: &mut Ctx, holds: &Holds, grace: Millis, carry_for: Millis, at_most: usize) -> R<HashSet<ThreadId>> {
     let mut idle_ones: Vec<(Millis, ThreadId)> = ctx
         .list::<Thread>(IDLE_HIDDEN, &[])?
@@ -490,8 +511,8 @@ fn archive_idle(ctx: &mut Ctx, holds: &Holds, grace: Millis, carry_for: Millis, 
         if !groups.is_empty() && project.as_ref().is_some_and(|p| p.state != ProjectState::Active) {
             continue;
         }
-        let how = row.last_turn.as_ref().map_or("ended", |turn| turn.how.as_str());
-        let mut why = format!("idle hidden check-in archived: its last turn {how} and nothing came since");
+        let last = row.last_turn.as_ref().map_or_else(|| "it never ran a turn".to_owned(), |turn| format!("its last turn {}", turn.how.as_str()));
+        let mut why = format!("idle hidden check-in archived: {last} and nothing came since");
         if dropped > 0 {
             why.push_str(&format!("; {dropped} line(s) it was told were not told on: too old, or about work that is over"));
         }
@@ -523,8 +544,9 @@ fn archive_idle(ctx: &mut Ctx, holds: &Holds, grace: Millis, carry_for: Millis, 
 /// [`archive_idle`]'s read of the hidden workers that may be idle: found
 /// through the index on whether a thread is hidden, whether it was
 /// removed, and its state (`schema::THREAD_HIDDEN_STATE`, written exactly
-/// so), never by reading every warm or asleep thread nor a removed one.
-pub(crate) const IDLE_HIDDEN: &str = "json_extract(body, '$.origin.hidden') = 1 AND state IN ('warm', 'asleep')";
+/// so), never by reading every warm, asleep or parked thread nor a removed
+/// one.
+pub(crate) const IDLE_HIDDEN: &str = "json_extract(body, '$.origin.hidden') = 1 AND state IN ('warm', 'asleep', 'parked')";
 
 /// [`remove_aged`]'s read of the archived hidden workers, by their columns
 /// alone: found through the index on whether a thread is hidden, whether

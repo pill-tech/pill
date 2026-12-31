@@ -19,6 +19,8 @@ export const findKeyLabel = (mac = onMac()): string => (mac ? "⌘F" : "Ctrl+F")
 
 /** The screens that find in what they drew mark their root so: `data-find-host`, and `data-find-active="false"` while they cannot. */
 export const FIND_HOST = "[data-find-host]";
+/** A file's frame beside or over its thread (ThreadLayout.tsx): in the thread's root, round the file's own. */
+const FILE_FRAME = ".dlp";
 /** What sits over everything else: a dialog, a modal, a file's overlay. */
 const OVER = '[role="dialog"],[aria-modal="true"],.dlv-ov';
 
@@ -39,10 +41,13 @@ export function isActiveFindHost(el: Element | null | undefined): el is HTMLElem
 export function findKeyOwner(target: EventTarget | null | undefined, doc: Document | null = typeof document !== "undefined" ? document : null): HTMLElement | null {
   if (!doc) return null;
   const t = typeof Element !== "undefined" && target instanceof Element ? target : null;
-  // The focus in a screen that finds: the nearest such screen that can take it.
+  // The focus in a screen that finds: the nearest such screen that can take it. On a file's frame, it is in that file: a
+  // file over its thread has the focus there as it opens, and as its words are pressed.
   if (t && t !== doc.body && t !== doc.documentElement) {
-    for (let at: Element | null = t.closest(FIND_HOST); at; at = at.parentElement?.closest(FIND_HOST) ?? null) {
-      if (isActiveFindHost(at)) return at;
+    const near = `${FIND_HOST},${FILE_FRAME}`;
+    for (let at: Element | null = t.closest(near); at; at = at.parentElement?.closest(near) ?? null) {
+      const host = at.matches(FILE_FRAME) ? at.querySelector(FIND_HOST) : at;
+      if (isActiveFindHost(host)) return host;
     }
   }
   const hosts = [...doc.querySelectorAll<HTMLElement>(FIND_HOST)].filter((h) => isActiveFindHost(h));

@@ -1381,6 +1381,30 @@ impl Process {
         self.trouble_over();
         was
     }
+
+    /// The gateway exited, and is to be started again. Where it is watched,
+    /// an exit before it ran well is counted against it, and one after ends
+    /// the watch. Says what the trouble is, when it is in trouble for this.
+    fn exited(&mut self, exit: &str, ran_well: bool) -> Option<String> {
+        self.pid = None;
+        self.last_exit = Some(exit.to_owned());
+        if !self.replacing {
+            return None;
+        }
+        if ran_well {
+            self.replacing = false;
+            self.trouble_over();
+            return None;
+        }
+        self.quick_exits += 1;
+        self.ran_badly = true;
+        if self.quick_exits < REPLACEMENT_EXITS {
+            return None;
+        }
+        let why = format!("the gateway started from the new program file exited {} times in a row before it ran well (last: {exit})", self.quick_exits);
+        self.recycle_degraded = Some(why.clone());
+        Some(why)
+    }
 }
 
 /// What the keeper says about the gateway. No secret.
@@ -3018,30 +3042,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
             return;
         }
         let ran_well = began.elapsed() >= RAN_WELL;
-        let degraded = {
-            let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            now.pid = None;
-            now.last_exit = Some(exit.clone());
-            match (now.replacing, ran_well) {
-                (true, false) => {
-                    now.quick_exits += 1;
-                    now.ran_badly = true;
-                    if now.quick_exits >= REPLACEMENT_EXITS {
-                        let why = format!("the gateway started from the new program file exited {} times in a row before it ran well (last: {exit})", now.quick_exits);
-                        now.recycle_degraded = Some(why.clone());
-                        Some(why)
-                    } else {
-                        None
-                    }
-                }
-                (true, true) => {
-                    now.replacing = false;
-                    now.trouble_over();
-                    None
-                }
-                _ => None,
-            }
-        };
+        let degraded = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).exited(&exit, ran_well);
         if let Some(why) = degraded {
             eprintln!("pill-hub: ERROR: {why}; model requests may be failing. It is started again; see {}", keeping.data.join(LOG_FILE).display());
         }
@@ -6285,10 +6286,15 @@ mod tests {
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL), "{status:?}");
         let why = kept.view().last_recycle.unwrap_or_default();
         assert!(why.contains("did not drain within 1 s") && why.contains("was killed"), "{why}");
+        // The replacement has its process id before its shell has said it ran.
+        let by = Instant::now() + Duration::from_secs(10);
+        while ran(&program).last().map(String::as_str) != Some("v2") && Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         let builds = ran(&program);
-        assert_eq!(builds.first().map(String::as_str), Some("v1"));
+        assert_eq!(builds.first().map(String::as_str), Some("v1"), "{builds:?}");
         assert!(builds.contains(&"asked".to_owned()) && builds.contains(&"told".to_owned()), "{builds:?}");
-        assert_eq!(builds.last().map(String::as_str), Some("v2"));
+        assert_eq!(builds.last().map(String::as_str), Some("v2"), "{builds:?}");
         kept.stop().await;
         kill(kept.view().pid.unwrap());
 
@@ -6996,6 +7002,36 @@ mod tests {
         // Until one runs well.
         badly.trouble_over();
         assert_eq!((badly.upgrade(), badly.quick_exits, badly.ran_badly), (Upgrade::Ready, 0, false));
+    }
+
+    /// Two quick exits of a gateway watched are no trouble yet, and the third
+    /// is. The tests that run real processes cannot say which exit it was:
+    /// another may come before they look.
+    #[test]
+    fn the_third_quick_exit_is_the_one_that_is_trouble() {
+        let mut now = Process { pid: Some(41), replacing: true, upgrade: Upgrade::Starting, ..Process::default() };
+        for nth in 1..=2 {
+            assert_eq!(now.exited("exit status: 3", false), None, "exit {nth}");
+            assert_eq!((now.upgrade(), now.quick_exits, now.pid), (Upgrade::Starting, nth, None));
+        }
+        let why = now.exited("exit status: 3", false).expect("the third quick exit was no trouble");
+        assert!(why.contains("exited 3 times in a row") && why.contains("exit status: 3"), "{why}");
+        assert_eq!(now.recycle_degraded.as_ref(), Some(&why));
+        assert_eq!((now.upgrade(), now.ran_badly, now.replacing), (Upgrade::Degraded, true, true));
+    }
+
+    /// An exit after the gateway ran well ends the watch and its trouble, and
+    /// no exit of a gateway that is not watched is counted.
+    #[test]
+    fn an_exit_after_it_ran_well_ends_the_watch() {
+        let mut now = Process { replacing: true, quick_exits: 3, ran_badly: true, recycle_degraded: Some("trouble".into()), upgrade: Upgrade::Ready, ..Process::default() };
+        assert_eq!(now.exited("exit status: 0", true), None);
+        assert_eq!((now.upgrade(), now.quick_exits, now.ran_badly, now.replacing), (Upgrade::Ready, 0, false, false));
+        for _ in 0..REPLACEMENT_EXITS {
+            assert_eq!(now.exited("exit status: 3", false), None);
+        }
+        assert_eq!((now.upgrade(), now.quick_exits, now.ran_badly), (Upgrade::Ready, 0, false));
+        assert_eq!(now.last_exit.as_deref(), Some("exit status: 3"));
     }
 
     #[cfg(unix)]

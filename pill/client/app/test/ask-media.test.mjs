@@ -609,7 +609,7 @@ test("a sent picture's own preview (useKeptPicture): read in its turn and shared
   // The gate itself, as the sent file's type and size say.
   assert.equal(c.mod.keptPictureShown("image/png", null), true, "a size not known yet");
   assert.equal(c.mod.keptPictureShown("IMAGE/JPEG", 10), true);
-  for (const [mime, size] of [["image/svg+xml", 10], [" image/svg+xml ", 10], ["image/heic", 10], ["image/heif", 10], ["application/pdf", 10], ["image/png", c.mod.KEPT_PICTURE_MOST + 1]]) assert.equal(c.mod.keptPictureShown(mime, size), false, `${mime} ${size}`);
+  for (const [mime, size] of [["image/svg+xml", 10], [" image/svg+xml ", 10], ["image/heic", 10], ["image/heif", 10], ["image/vnd.dwg", 10], ["application/pdf", 10], ["image/png", c.mod.KEPT_PICTURE_MOST + 1]]) assert.equal(c.mod.keptPictureShown(mime, size), false, `${mime} ${size}`);
   c.mod.flushAskMedia();
 });
 
@@ -792,7 +792,7 @@ test("what a bare pill-att:// is told to be never reads it again: one read as it
   assert.equal(c.mod.mediaKindFromMime("video/quicktime"), "video");
   assert.equal(c.mod.mediaKindFromMime("audio/mpeg"), "audio");
   assert.equal(c.mod.mediaKindFromMime("application/pdf"), "pdf");
-  for (const no of ["application/zip", "text/html", "", null, undefined]) assert.equal(c.mod.mediaKindFromMime(no), null, String(no));
+  for (const no of ["application/zip", "text/html", "image/vnd.dxf", "Image/X-DWG; q=1", "", null, undefined]) assert.equal(c.mod.mediaKindFromMime(no), null, String(no));
   assert.equal(c.mod.mayShow("pill-att://att_loop/"), true, "a trailing slash, as ReviewBlocks reads it");
   dispose();
   c.mod.flushAskMedia();

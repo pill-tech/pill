@@ -790,6 +790,37 @@ mod tests {
     }
 
     #[test]
+    fn a_check_says_when_it_found_the_fault_and_not_once_one_was_good() {
+        use pill_proto::{HealthState, Needs, Revision};
+        let shown = |state: HealthState, good_in_a_row: u8, checked_at: Millis| {
+            let row = pill_proto::Health {
+                of: Needs::Channel { channel: "iMessage".into() },
+                state,
+                reason: "the key was refused".into(),
+                since: 5,
+                good_in_a_row,
+                checked_at,
+                next_check_at: None,
+                changes: vec![],
+                tier: None,
+                error_kind: None,
+                rev: Revision::ZERO,
+                created_rev: Revision::ZERO,
+            };
+            checks(&[row], 100).remove(0)
+        };
+        assert_eq!(shown(HealthState::SignedOut, 0, 6).fault_at, Some(6));
+        // Good once: the state is kept, and it was not found again.
+        let once = shown(HealthState::SignedOut, 1, 7);
+        assert_eq!((once.state, once.fault_at), (HealthState::SignedOut, None));
+        assert!(serde_json::to_value(&once).unwrap().get("fault_at").is_none(), "left out, not null");
+        // Found again, with nothing else changed.
+        assert_eq!(shown(HealthState::SignedOut, 0, 8).fault_at, Some(8));
+        assert_eq!(shown(HealthState::Degraded, 0, 9).fault_at, Some(9));
+        assert_eq!(shown(HealthState::Good, 0, 10).fault_at, None);
+    }
+
+    #[test]
     fn a_check_in_error_carries_its_fix_brief() {
         use pill_proto::{HealthState, Needs, Revision};
         let row = pill_proto::Health {

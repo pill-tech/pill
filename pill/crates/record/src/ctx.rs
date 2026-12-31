@@ -786,6 +786,22 @@ pub(crate) fn list<T: Stored>(conn: &Connection, cond: &str, params: &[Sql]) -> 
     Ok(out)
 }
 
+/// [`list`], each row read by itself, for the hub's own upkeep: one that cannot
+/// be read is said in the log and left out, in the way of no other.
+pub(crate) fn list_readable<T: Stored>(conn: &Connection, cond: &str, params: &[Sql]) -> R<Vec<T>> {
+    let sql = format!("SELECT id, body FROM {} WHERE gone = 0 AND ({cond})", schema::table(T::KIND));
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params_from_iter(params.iter()))?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        match serde_json::from_slice(row.get_ref(1)?.as_bytes().map_err(rusqlite::Error::from)?) {
+            Ok(read) => out.push(read),
+            Err(err) => eprintln!("pill-record: {} {} could not be read, and is left out: {err}", T::KIND.as_str(), row.get::<_, String>(0)?),
+        }
+    }
+    Ok(out)
+}
+
 /// Keys of rows of one kind that match a condition.
 pub(crate) fn keys(conn: &Connection, kind: RowKind, cond: &str, params: &[Sql]) -> R<Vec<String>> {
     let sql = format!(

@@ -294,9 +294,23 @@ struct Shared {
     jump_probes: Arc<Inflight>,
     jumps: AtomicUsize,
     planning: AtomicBool,
+    /// While set, no walk can tell what is mounted, though the planner can; and
+    /// how many could not.
+    #[cfg(test)]
+    blind: (AtomicBool, AtomicUsize),
 }
 
 impl Shared {
+    /// Whether a walk about to start, with `look`, cannot tell what is mounted.
+    fn unread(&self, look: &crate::Beside) -> bool {
+        #[cfg(test)]
+        if self.blind.0.load(Ordering::Acquire) {
+            self.blind.1.fetch_add(1, Ordering::AcqRel);
+            return true;
+        }
+        look.unread().is_some()
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -349,6 +363,8 @@ impl QuickIndex {
                 jump_probes: Arc::default(),
                 jumps: AtomicUsize::new(0),
                 planning: AtomicBool::new(false),
+                #[cfg(test)]
+                blind: Default::default(),
             }),
         }
     }
@@ -1098,8 +1114,14 @@ fn refresh(shared: &Arc<Shared>, state: &mut State, in_use: bool) {
             let look = crate::Beside::now();
             // What is mounted not known, a walk would name nothing, and be kept
             // as that of an empty root: it is left due, for the planner to start
-            // again. The walk before is read meanwhile.
-            if look.unread().is_some() {
+            // again. The walk before is read meanwhile. Only after a pause, its
+            // slot kept till then: the planner may well be able to tell (too many
+            // files open, on and off), and would start it again at once.
+            if shared_for.unread(&look) {
+                let waiting = Arc::downgrade(&shared_for);
+                drop((shared_for, look));
+                std::thread::sleep(TICK);
+                let Some(shared_for) = waiting.upgrade() else { return };
                 let mut state = shared_for.state();
                 if let Some(slot) = state.slots.iter_mut().find(|slot| slot.next.as_ref().is_some_and(|next| Arc::ptr_eq(next, &segment))) {
                     slot.next = None;
@@ -1210,10 +1232,7 @@ fn walk(segment: &Segment, skip: &[PathBuf], budget: usize, threads: Option<&Pat
 /// when asked), secrets never, nor what is never read that is mounted in one.
 fn fill_threads(segment: &Segment, cache: &ThreadCache, budget: usize, look: &crate::Beside) {
     let mut fill = Filler::new(segment, budget);
-    let shut = |path: &Path| {
-        let own = path.strip_prefix(cache.root()).ok().and_then(|rest| rest.components().next()).map(|thread| cache.root().join(thread));
-        look.shut(path, own.as_deref())
-    };
+    let shut = cache.shut(look);
     let newest = cache.newest(THREADS_SCANNED);
     'all: for scan in cache.scans(&newest, budget) {
         for entry in scan.entries.iter().filter(|entry| !shut(Path::new(&entry.path))) {

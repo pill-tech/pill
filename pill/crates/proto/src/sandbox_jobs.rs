@@ -61,6 +61,60 @@ pub const PULL_SAID: &str = "pill-pull";
 /// The first word of the line a thread's machine prints once it packed a
 /// folder: `pill-pack <size> <sha256> <path>`.
 pub const PACK_SAID: &str = "pill-pack";
+/// The first word of the line a pack prints beside [`PACK_SAID`] where the
+/// node's program kept what it packed under a name ([`PackSyncHint::next_id`]):
+/// `pill-pack-id <next_id>`. The next pack of that folder may name it as its
+/// base. Every line of a synced pack starts with [`PACK_SAID`] and a `-`, so
+/// each is read with the space after its first word.
+pub const PACK_ID_SAID: &str = "pill-pack-id";
+/// ... in [`PACK_SAID`]'s place where nothing in the folder changed since its
+/// base ([`PackSyncHint::base_id`]) was packed: `pill-pack-unchanged
+/// <base_id>`. No archive is written: the hub has it.
+pub const PACK_UNCHANGED_SAID: &str = "pill-pack-unchanged";
+/// ... in [`PACK_SAID`]'s place where only what changed since its base was
+/// packed: `pill-pack-delta <base_id> <next_id> <size> <sha256> <path>`.
+pub const PACK_DELTA_SAID: &str = "pill-pack-delta";
+/// ... in [`PACK_SAID`]'s place where the folder is a clean Git tree the hub
+/// holds already ([`PackSyncHint::clean_trees`]): `pill-pack-clean-hit <tree>
+/// <signature>`. Nothing is packed.
+pub const PACK_CLEAN_HIT_SAID: &str = "pill-pack-clean-hit";
+/// The first word of the line a synced pack of a clean Git tree prints beside
+/// what it says of its archive: `pill-pack-clean <tree> <signature>`
+/// ([`PACK_CLEAN_TREE`]), so the hub, once it checked that the archive is
+/// that tree, may name it to the next pack.
+pub const PACK_CLEAN_SAID: &str = "pill-pack-clean";
+/// The variable a synced pack gives the node's program
+/// ([`SANDBOX_PACKER_VAR`]) with the folder the manifests of what it packed
+/// are kept in. All it is told beside its list is told by variables: a
+/// program from before knows none of them and packs the folder whole, where
+/// it would refuse one more argument.
+pub const PACK_MANIFEST_DIR_VAR: &str = "PILL_PACK_MANIFEST_DIR";
+/// ... the real path of the folder it packs.
+pub const PACK_FOLDER_REAL_VAR: &str = "PILL_PACK_FOLDER_REAL";
+/// ... the pack the hub still has, where it has one.
+pub const PACK_BASE_ID_VAR: &str = "PILL_PACK_BASE_ID";
+/// ... what this pack is kept under.
+pub const PACK_NEXT_ID_VAR: &str = "PILL_PACK_NEXT_ID";
+/// ... and the file it says in what it wrote to its standard output: one line,
+/// `full <next_id>`, `delta <base_id> <next_id>` or `unchanged <base_id>`. No
+/// file: a whole archive that was not kept.
+pub const PACK_RESULT_FILE_VAR: &str = "PILL_PACK_RESULT_FILE";
+/// How the name of a pack's manifest begins ([`PACK_MANIFEST_DIR_VAR`]):
+/// `pack-manifest-<id>.bin`.
+pub const PACK_MANIFEST_PREFIX: &str = "pack-manifest-";
+/// How long, in minutes, a manifest is kept past its last use: well past how
+/// long the hub keeps the archive it is of.
+pub const PACK_MANIFEST_STALE_MINUTES: u64 = 120;
+/// The entries of a delta archive that say what it is of, and which files
+/// are gone (their names, a NUL after each); and what the name of each file
+/// it holds begins with, so none can be taken for those.
+pub const PACK_DELTA_INFO: &str = "m/info";
+pub const PACK_DELTA_DELETES: &str = "m/deletes";
+pub const PACK_DELTA_FILES: &str = "f/";
+/// The most characters of an id a synced pack is given.
+pub const PACK_SYNC_ID_MOST: usize = 80;
+/// The most clean trees one pack is told of.
+pub const PACK_CLEAN_TREES_MOST: usize = 32;
 /// The first word of the line a pack of a folder in a Git working tree
 /// prints just before [`PACK_SAID`]: `pill-git <head> <tree> <dirty>`, its
 /// `HEAD` commit, that commit's root tree (each `-` on an unborn `HEAD`)
@@ -172,6 +226,16 @@ pub const PACK_SIGNALLED_INT: i32 = 130;
 /// ... by `TERM`, as a node stops a job's whole group.
 pub const PACK_SIGNALLED_TERM: i32 = 143;
 
+/// The traps a pack's line and an unpack's end on a signal by. The `)` on a
+/// line of its own is for bash 5.2, which a machine's `sh` may be: a signal
+/// that waits as it comes to a `$(...)` has it read the trap up to a `)`,
+/// and without one the signal is lost. Most shells exit before they read
+/// that line, but zsh, which a machine's `sh` may be too, reads the whole
+/// trap as it is set and refuses it: there each is set on one line.
+fn signal_traps() -> String {
+    [(PACK_SIGNALLED_HUP, "HUP"), (PACK_SIGNALLED_INT, "INT"), (PACK_SIGNALLED_TERM, "TERM")].map(|(code, signal)| format!("trap 'exit {code}\n)' {signal} 2>/dev/null || trap 'exit {code}' {signal}; ")).concat()
+}
+
 fn yes() -> bool {
     true
 }
@@ -190,10 +254,14 @@ fn is_false(value: &bool) -> bool {
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Default: heavy-job provider.
+    /// Its id (`sbx_…`) or name (`boat.dev`). Default: heavy-job provider.
     ///
     /// The workspace's own, in its order of preference.
+    // A name too (`hub::tools::sandbox_provider_named` makes it the id
+    // before the record reads it): the schema says a string, never the
+    // id's pattern, as `JobStart::node`'s does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<SandboxProviderId>,
     /// Only these ids, in order; not with `provider`/`sandbox`.
     ///
@@ -201,8 +269,8 @@ pub struct JobSandbox {
     /// own: failing over and overflow stay within them. Not a pin: each
     /// one's caps, budget and overflow policy hold as for any heavy job
     /// ([`JobSandbox::allows_provider`], [`job_providers_for`]).
-    // Strings in the schema, the id's pattern said once, by `provider`: it
-    // is in every tier's core list, held to its bytes.
+    // Strings in the schema, the id's form said once, by `provider`: it is
+    // in every tier's core list, held to its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<String>>")]
     pub providers: Option<Vec<SandboxProviderId>>,
@@ -226,9 +294,9 @@ pub struct JobSandbox {
     /// (tracked files, and new ones it does not ignore), else everything
     /// but `.git`, `target` and `node_modules`.
     ///
-    /// Files named as secrets are (`.npmrc`, `.netrc`, `.git-credentials`,
-    /// anything in `.ssh`) are never sent, even ones Git tracks: the job's
-    /// stderr says which were left out.
+    /// Files named as secrets or startup items (`.npmrc`, `.netrc`, anything
+    /// in `.ssh` or `Library/LaunchAgents`) are never sent, even ones Git
+    /// tracks: stderr counts them, naming up to 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     /// False: upload nothing; leave out `folder`.
@@ -907,8 +975,8 @@ pub fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// The folders whose names, anywhere in a path, hold secrets
-/// ([`crate::node_files::SECRET_FOLDERS`]), as an extended regular
+/// The folders whose names, anywhere in a path, hold secrets or what runs
+/// on its own ([`crate::node_files::SECRET_FOLDERS`]), as an extended regular
 /// expression in lower case, over a path lowered as it is matched.
 fn secret_names_re() -> String {
     let escape = |part: &str| part.chars().map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '_' || c == '-' { c.to_string() } else { format!("\\{c}") }).collect::<String>();
@@ -946,8 +1014,8 @@ const PACK_NAMES_AWK: &str = concat!(
     r#"{ seen[rel] = 1; if (++d > 5) next; gsub(/[\001-\037\177]/, "?", rel); "#,
     r#"if (length(rel) > 120) { m = 117; while (m > 1 && substr(rel, m + 1, 1) ~ /[\200-\277]/) m--; rel = substr(rel, 1, m) "..." } "#,
     r#"said = said (d > 1 ? ", " : "") rel } "#,
-    r#"END { if (d == 1) print "1 secret-named file was not sent: " said > drop; "#,
-    r#"else if (d > 1) print d " secret-named files were not sent: " said (d > 5 ? " (+" (d - 5) " more)" : "") > drop }"#,
+    r#"END { if (d == 1) print "1 file named as a secret or startup item was not sent: " said > drop; "#,
+    r#"else if (d > 1) print d " files named as secrets or startup items were not sent: " said (d > 5 ? " (+" (d - 5) " more)" : "") > drop }"#,
 );
 
 /// Why a job naming a `folder` with `upload: false` is refused: `folder`
@@ -1115,8 +1183,9 @@ const PACK_NO_METADATA: &str =
 /// (`auth.json` in `~/.codex`) is left out too; and so are links'
 /// targets and Git submodules. The files left out for their names, tracked
 /// by Git or not, are said on stderr once the folder is packed: how many,
-/// and the first few by their names in it ([`PACK_NAMES_AWK`]); a pack that
-/// fails says nothing of them, so what `tar` said is read alone. The
+/// and the first few by their names in it ([`PACK_NAMES_AWK`]), before
+/// anything `tar` warned of, as the hub keeps only the first 4 KiB; a pack
+/// that fails says nothing of them, so what `tar` said is read alone. The
 /// archive is capped as it is written: one
 /// past [`SANDBOX_ARCHIVE_MOST`] stops the pack there and then, refused
 /// and removed, never left to grow. The gzipped tar is written to the
@@ -1146,8 +1215,78 @@ const PACK_NO_METADATA: &str =
 /// archive itself as it exits, with the list it was made from: only one
 /// that said where it is leaves it for the hub to read.
 pub fn pack_line(folder: Option<&str>, thread: &str, archive: &str) -> String {
-    pack_line_within(folder, thread, archive, SANDBOX_ARCHIVE_MOST)
+    pack_line_within(folder, thread, archive, SANDBOX_ARCHIVE_MOST, None)
 }
+
+/// What the hub still has of a folder it asks to be packed, so only what it
+/// lacks is packed and read ([`pack_line_with_sync`]). Each id is letters,
+/// digits, `_` and `-` alone ([`is_pack_sync_id`]): one that is not is left out,
+/// and the folder is packed as if it had not been named.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PackSyncHint<'a> {
+    /// The pack of this folder the hub has. Only with a `next_id`.
+    pub base_id: Option<&'a str>,
+    /// What this pack is kept under, for the next to name as its base.
+    pub next_id: Option<&'a str>,
+    /// The signatures of the clean Git trees the hub has
+    /// ([`PACK_CLEAN_TREE`]); at most [`PACK_CLEAN_TREES_MOST`] are told.
+    pub clean_trees: &'a [String],
+}
+
+/// Whether `id` may be named in a synced pack: 1 to [`PACK_SYNC_ID_MOST`]
+/// letters, digits, `_` and `-`, so it is one word to a shell and one name
+/// in a folder.
+pub fn is_pack_sync_id(id: &str) -> bool {
+    (1..=PACK_SYNC_ID_MOST).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// As [`pack_line`], told what the hub still has of the folder (`sync`; none:
+/// exactly [`pack_line`]). Every refusal and every filter of a pack comes
+/// first, as ever: the folder is found and guarded, Git confined, its state
+/// read, and the names listed and filtered. Only then may it end sooner:
+///
+/// - the folder is a clean Git tree the hub has: [`PACK_CLEAN_HIT_SAID`];
+/// - nothing changed since the pack the hub has: [`PACK_UNCHANGED_SAID`];
+/// - little did: what changed alone is packed, [`PACK_DELTA_SAID`].
+///
+/// Else, and always on a node from before or one that packs with `tar`, the
+/// folder is packed whole ([`PACK_SAID`]), with [`PACK_ID_SAID`] where the next
+/// pack may start from it. Where in Git it was packed from is said in each.
+pub fn pack_line_with_sync(folder: Option<&str>, thread: &str, archive: &str, sync: Option<&PackSyncHint<'_>>) -> String {
+    pack_line_within(folder, thread, archive, SANDBOX_ARCHIVE_MOST, sync)
+}
+
+/// How a synced pack signs a clean Git tree: the shell function `cl` leaves in
+/// `cs` the SHA-256 (in hex) of the tree's id and a line for each file the
+/// pack would send, or nothing where the folder may not be told by one. A
+/// line is its name in the folder, its permissions and its size as they are
+/// on the disk (`ls -ldn`; a link's: `l`, and its target's length) and its
+/// object's id in Git's index, parted by `\001`. So one signature is one set of
+/// files: a file whose bytes on the disk are not Git's (line endings, a
+/// filter) differs in size from one that has Git's, and the hub, which
+/// reckons the same signature from an archive's own bytes before it is ever
+/// named, keeps no archive whose files are not the objects they are said to
+/// be. Whoever writes a folder can so mislead its own packs alone.
+///
+/// None for a folder that is not clean, has no commit, sends nothing, or is
+/// sparse, nor where Git was told not to look at some file
+/// (`assume-unchanged`, `skip-worktree`) or to go by less than all it knows of
+/// each (`core.trustctime` off, `core.checkStat=minimal`), so that it may call
+/// clean what is not; nor where anything errs, or a file
+/// is not in the index.
+const PACK_CLEAN_TREE: &str = r#"cl() { cs=; [ "$ig" = 1 ] && [ "$gd" = 0 ] && [ "$gt" != - ] && [ -s "$t" ] || return 1
+[ "$(git config --type=bool --get core.sparsecheckout 2>/dev/null)" != true ] && [ "$(git config --type=bool --get core.trustctime 2>/dev/null)" != false ] || return 1
+case "$(git config --get core.checkstat 2>/dev/null)" in [Mm][Ii][Nn]*) return 1;; esac
+if { git ls-files -v 2>/dev/null || echo S; } | LC_ALL=C grep -q '^[a-zS]'; then return 1; fi
+LC_ALL=C sort "$t" > "$t.look" && git ls-files -s -z 2>/dev/null | LC_ALL=C tr '\n\000' '\001\n' > "$t.tree" && [ -s "$t.tree" ] || return 1
+{ printf 'tree %s\n' "$gt"; LC_ALL=C tr '\n' '\000' < "$t.look" | LC_ALL=C xargs -0 -n 500 ls -ldn 2>/dev/null | LC_ALL=C awk '
+FNR == 1 { f++ }
+f == 1 { i = index($0, "\t"); if (!i || split(substr($0, 1, i - 1), w, " ") != 3 || w[3] != "0") bad = 1; o["./" substr($0, i + 1)] = w[2]; next }
+f == 2 { name[++n] = $0; next }
+{ k++; c = substr($1, 1, 1); if ((c != "-" && c != "l") || !(name[k] in o)) bad = 1; printf "%s\001%s\001%s\001%s\n", substr(name[k], 3), (c == "l" ? "l" : substr($1, 1, 10)), $5, o[name[k]] }
+END { if (bad || !n || k != n) exit 1 }' "$t.tree" "$t.look" -; } > "$t.sum" || return 1
+cs=$( { sha256sum 2>/dev/null || shasum -a 256; } < "$t.sum" | cut -c1-64); case "$cs" in ''|*[!0-9a-f]*) cs=;; esac; }
+"#;
 
 /// The `case` that refuses a whole volume, over `$l` (the folder's real
 /// path, from [`real_path_fn`], lowered): `/volumes/<disk>` or
@@ -1565,13 +1704,17 @@ const PACK_NAMES_WITHIN: &str = r#"ql=.; qb=0; qi() { case "$1/" in */../*|*/.[g
 /// would be sent as `foo` and `/etc`: it is given the list with a NUL after
 /// each name (`--null`), and ends one nowhere else. It is packed and hashed
 /// after the machine's other work ([`PACK_LOW_PRIORITY`]).
-fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64) -> String {
+///
+/// With `sync` ([`pack_line_with_sync`]) it is told what the hub has, and says
+/// so in its own lines; with none, not a byte of it differs from what it was.
+fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64, sync: Option<&PackSyncHint<'_>>) -> String {
     let refuse = |why: &str| format!("{{ pe \"the folder $p {why}\"; exit {PACK_REFUSED}; }}");
+    let synced = sync.map(SyncedPack::new).unwrap_or_default();
     format!(
         "{dir}; {guard}\
 (umask 077 && mkdir -p \"$o\") || exit 1; a=\"$o\"/{archive}; t=\"$a.list\"; \
-k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\"; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
-find \"$o\" -maxdepth 1 -name 'sandbox-job_*.tgz*' -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; \
+k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\"{sync_files}; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; {signals}\
+find \"$o\" -maxdepth 1 -name 'sandbox-job_*.tgz*' -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; {sync_sweep}\
 {confine}{config}{confined}\
 ir=0; ig=0; gi; case $? in 0) ir=1; ig=1;; 1) ;; 3) ir=1;; *) exit {PACK_REFUSED};; esac; \
 [ -z \"$gp\" ] || find \"${{gp%/*}}\" -mindepth 1 -maxdepth 1 -type d -name 'pill-git-??????????' -user \"$(id -u)\" -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; \
@@ -1584,21 +1727,21 @@ pl=$(printf '%s/' \"$p\" | LC_ALL=C tr '\\n' '?'); \
 {within}pn() {{ rm -f \"$t.drop\"; while IFS= read -r f; do qi \"$f\" || continue; if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s%s\\n' \"$pl\" \"${{f#./}}\"; fi; done \
 | LC_ALL=C P=\"$pl\" RE={re} QRE={quiet} DROP=\"$t.drop\" awk {names} > \"$t\"; }}; \
 if [ \"$ig\" = 1 ]; then git ls-files -z -co --exclude-standard | LC_ALL=C tr '\\n\\000' '\\001\\n' | LC_ALL=C sed 's|^|./|' | pn; elif [ \"$ir\" = 1 ]; then : > \"$t\"; else pw | pn; fi; \
-{ignored}{low}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ $lp \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
+{ignored}{sync_clean}{low}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ {sync_env}$lp \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
 if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; \
 elif tar --null --version > /dev/null 2>&1; then u=--null; LC_ALL=C tr '\\n' '\\000' < \"$t\" > \"$t.nul\" && mv -f \"$t.nul\" \"$t\" || exit 1; else u=; fi; \
 {meta} \
 tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 $lp tar $u $x -czf - -T \"$t\"; }}; fi; \
 {{ tp 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
 s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; {big}; fi; \
-cat \"$t.err\" >&2; if [ -e \"$t.bad\" ]; then rm -f \"$a\"; \
+if [ -e \"$t.bad\" ]; then cat \"$t.err\" >&2; rm -f \"$a\"; \
 if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; exit 1; fi; \
-if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; \
+if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; cat \"$t.err\" >&2; \
 d=$( ($lp sha256sum \"$a\" 2>/dev/null || $lp shasum -a 256 \"$a\") | cut -d' ' -f1); \
 if [ \"$ig\" = 1 ]; then gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; [ -n \"$gh2\" ] || gh2=-; [ \"$gh2\" = \"$gh\" ] || gd=1; \
 if [ \"$gd\" = 0 ]; then {dirty} fi; \
 printf '{PACK_GIT_SAID} %s %s %s\\n' \"$gh\" \"$gt\" \"$gd\"; fi; \
-printf '{PACK_SAID} %s %s %s\\n' \"$s\" \"$d\" \"$a\" && k=1 && \
+{sync_said}printf '{PACK_SAID} %s %s %s\\n' \"$s\" \"$d\" \"$a\" && k=1{sync_said_end} && \
 if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk '{{ print \"{PACK_GIT_DIRTY_SAID} \" substr($0, 1, {entry_most}) }}' || :; fi",
         dir = pack_dir_or_refuse(PACK_NO_STATE_SAID),
         guard = folder_guard(&pack_locate(folder), thread, ""),
@@ -1618,10 +1761,75 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
         quiet = sh_quote(quiet_secret_names_re()),
         names = sh_quote(PACK_NAMES_AWK),
         stale = PACK_STALE_MINUTES,
-        hup = PACK_SIGNALLED_HUP,
-        int = PACK_SIGNALLED_INT,
-        term = PACK_SIGNALLED_TERM,
+        signals = signal_traps(),
+        sync_files = synced.files,
+        sync_sweep = synced.sweep,
+        sync_clean = synced.clean,
+        sync_env = synced.env,
+        sync_said = synced.said,
+        sync_said_end = synced.said_end,
     )
+}
+
+/// What a synced pack's line has over a plain one's ([`pack_line_within`]),
+/// each part where it goes in it: nothing, for a plain one.
+#[derive(Default)]
+struct SyncedPack {
+    /// The files of its own it removes as it exits.
+    files: &'static str,
+    /// Manifests no pack will name again, removed.
+    sweep: String,
+    /// The clean tree signed, once its names are filtered; and, where the
+    /// hub has it, its end. Its Git state is read again first, as a pack's is
+    /// once it packed: changed meanwhile, it is packed after all.
+    clean: String,
+    /// What the node's program is told.
+    env: String,
+    /// What it says of its archive before, and around, a whole one's line.
+    said: String,
+    said_end: &'static str,
+}
+
+impl SyncedPack {
+    fn new(sync: &PackSyncHint<'_>) -> SyncedPack {
+        let next = sync.next_id.filter(|id| is_pack_sync_id(id));
+        let base = sync.base_id.filter(|id| next.is_some() && is_pack_sync_id(id));
+        let trees = sync.clean_trees.iter().map(String::as_str).filter(|id| is_pack_sync_id(id)).take(PACK_CLEAN_TREES_MOST).collect::<Vec<_>>().join(" ");
+        let clean = format!(
+            "{PACK_CLEAN_TREE}cl || cs=; if [ -n \"$cs\" ]; then case ' {trees} ' in *\" $cs \"*) \
+gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; if [ \"$gh2\" = \"$gh\" ]; then {PACK_GIT_DIRTY} if [ \"$gd\" = 0 ]; then \
+if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; \
+printf '{PACK_GIT_SAID} %s %s 0\\n{PACK_CLEAN_HIT_SAID} %s %s\\n' \"$gh\" \"$gt\" \"$gt\" \"$cs\"; exit 0; fi; fi; cs=;; esac; fi; "
+        );
+        let env = next.map(|next| {
+            let base = base.unwrap_or_default();
+            format!("{PACK_MANIFEST_DIR_VAR}=\"$o\" {PACK_FOLDER_REAL_VAR}=\"$p\" {PACK_BASE_ID_VAR}='{base}' {PACK_NEXT_ID_VAR}='{next}' {PACK_RESULT_FILE_VAR}=\"$a.mode\" ")
+        });
+        // Anything but what it was asked for is no pack: never an archive
+        // that is not whole said as one that is.
+        let mut kinds = String::new();
+        if let Some(next) = next {
+            if let Some(base) = base {
+                kinds.push_str(&format!("'unchanged {base} ') printf '{PACK_UNCHANGED_SAID} {base}\\n';; "));
+                kinds.push_str(&format!("'delta {base} {next}') printf '{PACK_DELTA_SAID} {base} {next} %s %s %s\\n' \"$s\" \"$d\" \"$a\" && k=1;; "));
+            }
+            kinds.push_str(&format!("'full {next} ') printf '{PACK_ID_SAID} {next}\\n{PACK_SAID} %s %s %s\\n' \"$s\" \"$d\" \"$a\" && k=1;; "));
+        }
+        SyncedPack {
+            files: " \"$t.look\" \"$t.tree\" \"$t.sum\" \"$a.mode\"",
+            sweep: format!("find \"$o\" -maxdepth 1 -name '{PACK_MANIFEST_PREFIX}*' -mmin +{PACK_MANIFEST_STALE_MINUTES} -exec rm -f {{}} + 2>/dev/null; rm -f \"$a.mode\"; "),
+            clean,
+            env: env.unwrap_or_default(),
+            // What packed it said nothing (a file left out, a warning), and
+            // it is clean still: all of the tree is in it.
+            said: format!(
+                "if [ -n \"$cs\" ] && [ \"$gd\" = 0 ] && [ ! -s \"$t.err\" ]; then printf '{PACK_CLEAN_SAID} %s %s\\n' \"$gt\" \"$cs\"; fi; \
+mo=; mb=; mn=; if [ -f \"$a.mode\" ]; then read -r mo mb mn < \"$a.mode\" || mo=unread; fi; \
+case \"$mo $mb $mn\" in {kinds}'  ') "
+            ),
+            said_end: ";; *) exit 1;; esac",
+        }
+    }
 }
 
 /// The most bytes of one piece of a pulled archive the hub sends a
@@ -1698,7 +1906,7 @@ ok=; [ -z \"$lx\" ] && ok=1; [ \"$p\" = \"$lx\" ] && ok=1; \
 for r in {within}; do [ -n \"$r\" ] || continue; rr=$(cd \"$r\" 2>/dev/null && rp && printf x) || continue; rr=${{rr%x}}; [ -n \"$rr\" ] || continue; case \"$p\" in \"$rr\"|\"$rr\"/*) ok=1;; esac; done; \
 [ -n \"$ok\" ] || {linked_out}; \
 mkdir -p -- \"$p\" && cd \"$p\" || exit 1; [ \"$(rp && printf x)\" = \"${{p}}x\" ] || {moved}; \
-a=\"$o\"/{archive}; u=; trap 'rm -f \"$a\" \"$a\".*.part \"$a.files\" \"$a.lower\"; [ -n \"$u\" ] && rm -rf \"$u\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
+a=\"$o\"/{archive}; u=; trap 'rm -f \"$a\" \"$a\".*.part \"$a.files\" \"$a.lower\"; [ -n \"$u\" ] && rm -rf \"$u\"' EXIT; {signals}\
 (umask 077 && mkdir -p \"$o\") || exit 1; : > \"$a\" || exit 1; i=0; \
 while [ $i -lt {parts} ]; do cat \"$a.$i.part\" >> \"$a\" 2>/dev/null || {missing}; rm -f \"$a.$i.part\"; i=$((i+1)); done; \
 z=$(wc -c < \"$a\" | tr -d ' '); [ \"$z\" = {size} ] || {size_off}; \
@@ -1727,9 +1935,7 @@ printf '{PULLED_SAID} %s %s\\n' \"$n\" \"$p\"",
         unpack = fail("it could not be unpacked"),
         not_file = fail("it holds something that is neither a file nor a folder"),
         sha = sh_quote(&sha.to_ascii_lowercase()),
-        hup = PACK_SIGNALLED_HUP,
-        int = PACK_SIGNALLED_INT,
-        term = PACK_SIGNALLED_TERM,
+        signals = signal_traps(),
     )
 }
 
@@ -1784,18 +1990,82 @@ pub fn pull_clean_line(archive: &str) -> String {
 /// as a job of the hub's own, in the thread's folder, however the pack
 /// went.
 pub fn pack_clean_line(archive: &str) -> String {
-    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.nul \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop", pack_dir("exit 0"), a = sh_quote(archive))
+    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.nul \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop \"$o\"/{a}.list.look \"$o\"/{a}.list.tree \"$o\"/{a}.list.sum \"$o\"/{a}.mode", pack_dir("exit 0"), a = sh_quote(archive))
 }
 
 /// What a pack said once it packed: the archive's size, its SHA-256 (in
 /// hex) and where it is on the thread's machine.
 pub fn pack_said(stdout: &str) -> Option<(u64, String, String)> {
-    let line = stdout.lines().rev().find(|l| l.starts_with(PACK_SAID))?;
-    let mut parts = line[PACK_SAID.len()..].trim_start().splitn(3, ' ');
+    archive_said(said_after(stdout, PACK_SAID)?)
+}
+
+/// What the last line of `stdout` that starts with the word `said` says after
+/// it: the word whole, never one it only begins ([`PACK_SAID`] begins each of
+/// a synced pack's).
+fn said_after<'a>(stdout: &'a str, said: &str) -> Option<&'a str> {
+    stdout.lines().rev().find_map(|l| l.strip_prefix(said)?.strip_prefix(' ')).map(|rest| rest.trim_end_matches(['\r', '\n']))
+}
+
+/// `<size> <sha256> <path>`.
+fn archive_said(said: &str) -> Option<(u64, String, String)> {
+    let mut parts = said.trim_start().splitn(3, ' ');
     let size = parts.next()?.parse().ok()?;
     let sha = parts.next()?.to_ascii_lowercase();
-    let path = parts.next()?.trim_end_matches(['\r', '\n']).to_owned();
+    let path = parts.next()?.to_owned();
     (sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()) && path.starts_with('/')).then_some((size, sha, path))
+}
+
+/// What a synced pack kept its folder under ([`PACK_ID_SAID`]).
+pub fn pack_id_said(stdout: &str) -> Option<String> {
+    said_after(stdout, PACK_ID_SAID).filter(|id| is_pack_sync_id(id)).map(str::to_owned)
+}
+
+/// The pack a folder has not changed since ([`PACK_UNCHANGED_SAID`]).
+pub fn pack_unchanged_said(stdout: &str) -> Option<String> {
+    said_after(stdout, PACK_UNCHANGED_SAID).filter(|id| is_pack_sync_id(id)).map(str::to_owned)
+}
+
+/// An archive of what changed in a folder since a pack of it
+/// ([`PACK_DELTA_SAID`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackDelta {
+    pub base: String,
+    pub next: String,
+    pub size: u64,
+    /// In lowercase hex.
+    pub sha: String,
+    /// Where it is on the thread's machine.
+    pub path: String,
+}
+
+/// What a pack of what changed alone said ([`PACK_DELTA_SAID`]).
+pub fn pack_delta_said(stdout: &str) -> Option<PackDelta> {
+    let mut parts = said_after(stdout, PACK_DELTA_SAID)?.splitn(3, ' ');
+    let (base, next) = (parts.next()?, parts.next()?);
+    if !is_pack_sync_id(base) || !is_pack_sync_id(next) {
+        return None;
+    }
+    let (size, sha, path) = archive_said(parts.next()?)?;
+    Some(PackDelta { base: base.to_owned(), next: next.to_owned(), size, sha, path })
+}
+
+/// The clean Git tree a folder is, and its signature, where the hub has it
+/// and nothing was packed ([`PACK_CLEAN_HIT_SAID`]).
+pub fn pack_clean_hit_said(stdout: &str) -> Option<(String, String)> {
+    clean_tree_said(said_after(stdout, PACK_CLEAN_HIT_SAID)?)
+}
+
+/// The clean Git tree a folder just packed is, and its signature
+/// ([`PACK_CLEAN_SAID`]).
+pub fn pack_clean_said(stdout: &str) -> Option<(String, String)> {
+    clean_tree_said(said_after(stdout, PACK_CLEAN_SAID)?)
+}
+
+/// `<tree> <signature>`: 40 or 64 hex digits, and 64.
+fn clean_tree_said(said: &str) -> Option<(String, String)> {
+    let hex = |word: &str| word.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let (tree, signature) = said.split_once(' ')?;
+    ((tree.len() == 40 || tree.len() == 64) && signature.len() == 64 && hex(tree) && hex(signature)).then(|| (tree.to_owned(), signature.to_owned()))
 }
 
 /// Where in Git a pack's folder was packed from, as its last
@@ -3110,6 +3380,269 @@ mod tests {
         assert_eq!(pack_said("pill-pack 12 nothex /x"), None);
         assert_eq!(pack_said(&format!("pill-pack 12 {sha} relative/x")), None);
         assert_eq!(pack_said(""), None);
+    }
+
+    /// Each line of a synced pack is read by its whole first word, so none
+    /// is taken for a plain pack's, whose word begins them all.
+    #[test]
+    fn a_synced_packs_lines_are_read_strictly() {
+        let (sha, tree) = ("a1".repeat(32), "c3".repeat(20));
+        let plain = format!("pill-pack 12 {sha} /o/a b.tgz\n");
+        let synced = format!("pill-git {tree} {tree} 1\npill-pack-clean {tree} {sha}\npill-pack-id job_1-2\n{plain}pill-git-dirty ?? x\n");
+        assert_eq!(pack_said(&synced), Some((12, sha.clone(), "/o/a b.tgz".into())));
+        assert_eq!((pack_id_said(&synced), pack_clean_said(&synced)), (Some("job_1-2".into()), Some((tree.clone(), sha.clone()))));
+        assert_eq!(pack_git_said(&synced).unwrap().dirty_paths, ["?? x"], "past every line of the pack's");
+        assert_eq!((pack_unchanged_said(&synced), pack_delta_said(&synced), pack_clean_hit_said(&synced)), (None, None, None));
+
+        let delta = format!("pill-pack-delta p1 p2 7 {} /o/a b.tgz\r\n", sha.to_uppercase());
+        assert_eq!(pack_delta_said(&delta), Some(PackDelta { base: "p1".into(), next: "p2".into(), size: 7, sha: sha.clone(), path: "/o/a b.tgz".into() }));
+        assert_eq!(pack_unchanged_said("pill-pack-unchanged p1\n").as_deref(), Some("p1"));
+        assert_eq!(pack_clean_hit_said(&format!("pill-pack-clean-hit {tree} {sha}\n")), Some((tree.clone(), sha.clone())));
+        for alone in [&delta, "pill-pack-unchanged p1\n", &format!("pill-pack-clean-hit {tree} {sha}\n"), "pill-pack-id p1\n"] {
+            assert_eq!(pack_said(alone), None, "{alone}");
+        }
+        assert_eq!(pack_clean_said(&format!("pill-pack-clean-hit {tree} {sha}\n")), None);
+
+        for bad in ["pill-pack-unchanged", "pill-pack-unchanged ", "pill-pack-unchanged a b", "pill-pack-unchanged ../a", "pill-pack-unchangedp1"] {
+            assert_eq!(pack_unchanged_said(bad), None, "{bad}");
+        }
+        for bad in [format!("pill-pack-delta p1 7 {sha} /o/a"), format!("pill-pack-delta p1 p/2 7 {sha} /o/a"), format!("pill-pack-delta p1 p2 7 {sha} o/a"), "pill-pack-delta p1 p2 7 beef /o/a".into(), format!("pill-pack-delta p1 p2 -7 {sha} /o/a")] {
+            assert_eq!(pack_delta_said(&bad), None, "{bad}");
+        }
+        for bad in [tree.clone(), format!("{tree} {sha} x"), format!("- {sha}"), format!("{} {sha}", tree.to_uppercase()), format!("{tree} {tree}")] {
+            assert_eq!(pack_clean_hit_said(&format!("pill-pack-clean-hit {bad}")), None, "{bad}");
+        }
+    }
+
+    /// What a pack is told of others is one word each, whoever named it: what
+    /// is not is left out, and the pack is a plain or a whole one.
+    #[test]
+    fn what_a_pack_is_told_of_others_is_one_word_each() {
+        for good in ["a", "job_01JD-2", &"x".repeat(PACK_SYNC_ID_MOST)] {
+            assert!(is_pack_sync_id(good), "{good}");
+        }
+        for bad in ["", "a b", "a/b", "..", "a'b", "$(x)", "a\n", "é", &"x".repeat(PACK_SYNC_ID_MOST + 1)] {
+            assert!(!is_pack_sync_id(bad), "{bad}");
+        }
+        let line = |sync: Option<&PackSyncHint<'_>>| pack_line_with_sync(Some("/w"), SELF, "sandbox-job_x.tgz", sync);
+        assert_eq!(line(None), pack_line(Some("/w"), SELF, "sandbox-job_x.tgz"));
+        assert!(!line(None).contains("PILL_PACK_") && !line(None).contains(PACK_ID_SAID) && !line(None).contains(PACK_MANIFEST_PREFIX));
+        let told = line(Some(&PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &[] }));
+        assert!(told.contains(&format!("{PACK_MANIFEST_DIR_VAR}=\"$o\" {PACK_FOLDER_REAL_VAR}=\"$p\" {PACK_BASE_ID_VAR}='p1' {PACK_NEXT_ID_VAR}='p2' {PACK_RESULT_FILE_VAR}=\"$a.mode\" $lp \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}")), "by variables, its arguments as they were");
+        // No base without a name of its own for what is packed.
+        for (base, next) in [(Some("p1"), None), (Some("p1"), Some("'; id; '")), (None, Some("../p2"))] {
+            let line = line(Some(&PackSyncHint { base_id: base, next_id: next, clean_trees: &[] }));
+            assert!(!line.contains("PILL_PACK_") && !line.contains("; id;") && !line.contains("../p2") && !line.contains(PACK_UNCHANGED_SAID), "{base:?} {next:?}");
+        }
+        let bad_base = line(Some(&PackSyncHint { base_id: Some("'; id; '"), next_id: Some("p2"), clean_trees: &[] }));
+        assert!(bad_base.contains(&format!("{PACK_BASE_ID_VAR}='' ")) && !bad_base.contains("; id;"));
+        let mut trees = vec!["*".to_owned(), "a' b".to_owned()];
+        trees.extend((0..PACK_CLEAN_TREES_MOST + 5).map(|n| format!("t{n}")));
+        let all = line(Some(&PackSyncHint { base_id: None, next_id: None, clean_trees: &trees }));
+        let last = PACK_CLEAN_TREES_MOST - 1;
+        assert!(all.contains("case ' t0 t1 ") && all.contains(&format!(" t{last} ' in *")), "{all}");
+        assert!(all.len() < 100 * 1024, "well under what one argument may be: {}", all.len());
+    }
+
+    /// A folder packed with each shell here by a stand-in for the node's
+    /// program that does `does`, told `sync`.
+    #[cfg(unix)]
+    fn packed_synced(dir: &Scratch, folder: &std::path::Path, does: &str, sync: &PackSyncHint<'_>) -> Vec<(Option<i32>, String, String)> {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, node) = (dir.0.join("home"), dir.0.join("node"));
+        std::fs::create_dir_all(&home).unwrap();
+        let packer = dir.write("packer", format!("#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = {SANDBOX_PACKER_ARG} ] || exit 2\n{does}\n").as_bytes());
+        std::fs::set_permissions(&packer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (state, packs) = node_folders(&node);
+        shells()
+            .into_iter()
+            .map(|shell| {
+                let _ = std::fs::remove_dir_all(&packs);
+                let line = pack_line_with_sync(Some(&folder.to_string_lossy()), SELF, "sandbox-job_S.tgz", Some(sync));
+                // Run by its own shell, so a program just written is never
+                // found busy.
+                let mut command = pack_command(shell, &line, &dir.0, &home, Some(&state), Some(&packs));
+                let out = loop {
+                    let out = command.env(SANDBOX_PACKER_VAR, &packer).output().unwrap();
+                    if !String::from_utf8_lossy(&out.stderr).contains("Text file busy") {
+                        break out;
+                    }
+                };
+                let (said, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+                // Only an archive the hub is told of is left.
+                let archive = pack_said(&said).map(|(_, _, path)| path).or(pack_delta_said(&said).map(|delta| delta.path));
+                let left: Vec<String> = names_in(&packs).into_iter().filter(|name| !name.starts_with(PACK_MANIFEST_PREFIX)).collect();
+                assert_eq!(left, archive.iter().map(|_| "sandbox-job_S.tgz".to_owned()).collect::<Vec<_>>(), "{shell}: {said} {err}");
+                (out.status.code(), said, err)
+            })
+            .collect()
+    }
+
+    /// The stand-in packs its list whole, as a node's program from before.
+    #[cfg(unix)]
+    const PACKS_WHOLE: &str = "tar -czf - --no-recursion -T \"$2\"";
+
+    /// What the node's program says it wrote is what the pack says; one that
+    /// says nothing, as one from before, packed the folder whole; and one that
+    /// says what it was not asked for packed nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_synced_pack_says_what_the_nodes_program_wrote() {
+        let dir = Scratch::new("synced");
+        let work = dir.0.join("work");
+        dir.write("work/a.txt", b"a");
+        dir.write("work/.npmrc", b"secret");
+        let hint = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &[] };
+        let sum = |bytes: &[u8]| bytes.len() as u64;
+        let each = |does: &str, check: &dyn Fn(Option<i32>, &str, &str)| {
+            for (code, out, err) in packed_synced(&dir, &work, does, &hint) {
+                check(code, &out, &err);
+            }
+        };
+        // Told by variables alone, after the names were filtered.
+        let told = format!("grep -q npmrc \"$2\" && exit 2; [ \"${PACK_FOLDER_REAL_VAR}\" = '{}' ] && [ -d \"${PACK_MANIFEST_DIR_VAR}\" ] && [ \"${PACK_BASE_ID_VAR} ${PACK_NEXT_ID_VAR}\" = 'p1 p2' ] || exit 2", work.display());
+        each(&format!("{told}; echo unchanged p1 > \"${PACK_RESULT_FILE_VAR}\""), &|code, out, err| {
+            assert_eq!((code, pack_unchanged_said(out).as_deref(), pack_said(out)), (Some(0), Some("p1"), None), "{out} {err}");
+            assert!(err.contains("1 file named as a secret or startup item was not sent: .npmrc"), "{err}");
+        });
+        each(&format!("printf 'some of it'; echo delta p1 p2 > \"${PACK_RESULT_FILE_VAR}\""), &|code, out, err| {
+            let delta = pack_delta_said(out).unwrap_or_else(|| panic!("{code:?} {out} {err}"));
+            assert_eq!((delta.base.as_str(), delta.next.as_str(), delta.size), ("p1", "p2", sum(b"some of it")));
+        });
+        each(&format!("{PACKS_WHOLE}; echo full p2 > \"${PACK_RESULT_FILE_VAR}\""), &|code, out, err| {
+            assert_eq!((code, pack_id_said(out).as_deref()), (Some(0), Some("p2")), "{out} {err}");
+            assert_eq!(listed(&pack_said(out).unwrap().2), ["a.txt"]);
+        });
+        // One from before, and one that kept nothing.
+        each(PACKS_WHOLE, &|code, out, err| {
+            assert_eq!((code, pack_id_said(out), pack_clean_said(out)), (Some(0), None, None), "{out} {err}");
+            assert_eq!(listed(&pack_said(out).unwrap().2), ["a.txt"]);
+        });
+        for wrong in ["unchanged p0", "unchanged", "delta p1 p3", "delta p0 p2", "full p1", "full p2 x", "other", "unchanged p1 p2"] {
+            each(&format!("printf x; echo {wrong} > \"${PACK_RESULT_FILE_VAR}\""), &|code, out, _| assert_eq!((code, pack_said(out), pack_unchanged_said(out), pack_delta_said(out)), (Some(1), None, None, None), "{wrong}: {out}"));
+        }
+        // What fails fails as ever, whatever it says it wrote.
+        each(&format!("echo unchanged p1 > \"${PACK_RESULT_FILE_VAR}\"; echo 'pill-node: ./a.txt: file changed as we read it' >&2; exit 1"), &|code, out, _| assert_eq!((code, out), (Some(PACK_FILE_CHANGED), "")));
+        each(&format!("echo unchanged p1 > \"${PACK_RESULT_FILE_VAR}\"; exit 2"), &|code, out, _| assert_eq!((code, out), (Some(1), "")));
+        // Nor is a folder that is never sent looked at.
+        dir.write("home/.ssh/id", b"key");
+        for (code, out, err) in packed_synced(&dir, &dir.0.join("home/.ssh"), &format!("echo unchanged p1 > \"${PACK_RESULT_FILE_VAR}\""), &hint) {
+            assert_eq!((code, out.as_str()), (Some(PACK_REFUSED), ""), "{err}");
+        }
+    }
+
+    /// A clean Git tree is signed by its files' names, modes, sizes and
+    /// objects; where the hub has one so signed nothing is packed, though all
+    /// a pack checks is checked; and any doubt that it is clean leaves it
+    /// unsigned.
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_tree_the_hub_has_is_not_packed() {
+        use std::os::unix::fs::PermissionsExt;
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("clean-tree");
+        let repo = dir.0.join("my repo");
+        dir.write("my repo/src/lib.rs", b"pub fn a() {}");
+        dir.write("my repo/src/two words.rs", b"");
+        dir.write("my repo/.npmrc", b"token");
+        std::os::unix::fs::symlink("src/lib.rs", repo.join("link")).unwrap();
+        // Said by each, as a machine's own Git config may say otherwise.
+        for args in [&["init", "-q"][..], &["config", "core.quotepath", "true"], &["config", "core.trustctime", "true"], &["config", "core.checkStat", "default"], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
+            git_in(&repo, args);
+        }
+        let tree = git_in(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let signed = |folder: &std::path::Path| {
+            let mut seen: Vec<Option<(String, String)>> = packed_synced(&dir, folder, PACKS_WHOLE, &PackSyncHint::default()).into_iter().map(|(code, out, err)| {
+                assert!(pack_said(&out).is_some(), "{code:?} {out} {err}");
+                pack_clean_said(&out)
+            }).collect();
+            seen.dedup();
+            assert_eq!(seen.len(), 1, "every shell signs it alike: {seen:?}");
+            seen.remove(0)
+        };
+        let (of, signature) = signed(&repo).expect("a clean tree is signed");
+        assert_eq!(of, tree);
+
+        // Had by the hub, among others: nothing is packed, and all is said.
+        let had = ["f".repeat(64), signature.clone()];
+        let hint = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &had };
+        let hits = |folder: &std::path::Path| {
+            packed_synced(&dir, folder, "exit 9", &hint).into_iter().all(|(code, out, err)| {
+                if pack_clean_hit_said(&out).is_none() {
+                    return false;
+                }
+                assert_eq!((code, pack_clean_hit_said(&out)), (Some(0), Some((tree.clone(), signature.clone()))));
+                assert_eq!(pack_git_said(&out).map(|git| (git.tree, git.dirty)), Some((Some(tree.clone()), false)), "{out}");
+                assert!(err.contains("1 file named as a secret or startup item was not sent: .npmrc"), "{err}");
+                true
+            })
+        };
+        assert!(hits(&repo));
+        // Another checkout of it, elsewhere, is the same one.
+        git_in(&dir.0, &["clone", "-q", "-c", "core.trustctime=true", "-c", "core.checkStat=default", &repo.to_string_lossy(), "other"]);
+        assert!(hits(&dir.0.join("other")));
+
+        // Not once it is not clean, nor by a file Git would not say changed.
+        dir.write("other/new.txt", b"new");
+        assert!(!hits(&dir.0.join("other")) && signed(&dir.0.join("other")).is_none());
+        std::fs::remove_file(dir.0.join("other/new.txt")).unwrap();
+        for (mark, unmark) in [("--assume-unchanged", "--no-assume-unchanged"), ("--skip-worktree", "--no-skip-worktree")] {
+            git_in(&dir.0.join("other"), &["update-index", mark, "src/lib.rs"]);
+            assert!(!hits(&dir.0.join("other")) && signed(&dir.0.join("other")).is_none(), "{mark}");
+            git_in(&dir.0.join("other"), &["update-index", unmark, "src/lib.rs"]);
+        }
+        git_in(&dir.0.join("other"), &["config", "core.sparseCheckout", "true"]);
+        assert!(signed(&dir.0.join("other")).is_none());
+        git_in(&dir.0.join("other"), &["config", "core.sparseCheckout", "false"]);
+        assert!(hits(&dir.0.join("other")));
+        // Nor where Git may call clean what is not.
+        for (key, less, more) in [("core.trustctime", "false", "true"), ("core.checkStat", "minimal", "default"), ("core.checkStat", "Minimal", "default")] {
+            git_in(&dir.0.join("other"), &["config", key, less]);
+            assert!(!hits(&dir.0.join("other")) && signed(&dir.0.join("other")).is_none(), "{key}={less}");
+            git_in(&dir.0.join("other"), &["config", key, more]);
+            assert!(hits(&dir.0.join("other")), "{key}={more}");
+        }
+        // Clean to Git, but not the files it was: signed otherwise.
+        std::fs::set_permissions(repo.join("src/lib.rs"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_ne!(signed(&repo).unwrap().1, signature);
+        assert!(!hits(&repo));
+        // A folder of it is another set of files.
+        assert_ne!(signed(&dir.0.join("other/src")).unwrap().1, signature);
+        // What packed it said something, so it may not be all of it.
+        for (_, out, _) in packed_synced(&dir, &dir.0.join("other"), &format!("echo left one out >&2; {PACKS_WHOLE}"), &PackSyncHint::default()) {
+            assert!(pack_said(&out).is_some() && pack_clean_said(&out).is_none(), "{out}");
+        }
+        // Outside Git, and with no commit yet: none.
+        dir.write("plain/a.txt", b"a");
+        assert_eq!(signed(&dir.0.join("plain")), None);
+        dir.write("unborn/a.txt", b"a");
+        git_in(&dir.0.join("unborn"), &["init", "-q"]);
+        assert_eq!(signed(&dir.0.join("unborn")), None);
+    }
+
+    /// Manifests no pack names any more are swept with the archives left
+    /// behind; a late one is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_synced_pack_sweeps_the_manifests_left_behind() {
+        let dir = Scratch::new("sweep-manifests");
+        dir.write("work/a.txt", b"a");
+        let (home, node) = (dir.0.join("home"), dir.0.join("node"));
+        std::fs::create_dir_all(&home).unwrap();
+        let (_, packs) = node_folders(&node);
+        std::fs::create_dir_all(&packs).unwrap();
+        for (name, minutes) in [("pack-manifest-old.bin", PACK_MANIFEST_STALE_MINUTES + 5), ("pack-manifest-late.bin", PACK_MANIFEST_STALE_MINUTES - 5)] {
+            let file = std::fs::File::create(packs.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60)).unwrap();
+        }
+        let line = pack_line_with_sync(Some(&dir.0.join("work").to_string_lossy()), SELF, "sandbox-job_S.tgz", Some(&PackSyncHint { next_id: Some("p1"), ..PackSyncHint::default() }));
+        let (code, out, err) = run_pack(&line, &dir.0, &home, &node);
+        assert!(code == Some(0) && pack_said(&out).is_some(), "{out} {err}");
+        assert_eq!(names_in(&packs), ["pack-manifest-late.bin", "sandbox-job_S.tgz"]);
+        let (code, _, err) = run_pack(&pack_clean_line("sandbox-job_S.tgz"), &dir.0, &home, &node);
+        assert_eq!((code, names_in(&packs)), (Some(0), vec!["pack-manifest-late.bin".to_owned()]), "{err}");
     }
 
     #[test]
@@ -4870,7 +5403,59 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         // removed by the next pack of the thread; none sooner.
         let line = pack_line(None, SELF, "a.tgz");
         assert!(line.contains(&format!("-mmin +{PACK_STALE_MINUTES} ")) && !line.contains("-mmin +720"), "{line}");
-        assert!(line.contains("trap 'exit 143' TERM") && line.contains("[ \"$k\" = 1 ] || rm -f \"$a\"' EXIT"), "{line}");
+        assert!(line.contains("trap 'exit 143\n)' TERM 2>/dev/null || trap 'exit 143' TERM; ") && line.contains("[ \"$k\" = 1 ] || rm -f \"$a\"' EXIT"), "{line}");
+    }
+
+    /// A signal that waits as the shell comes to a `$(...)` ends a pack, and
+    /// an unpack, as any other does: its own exit code, nothing said, nothing
+    /// left. Bash 5.2, as `sh` too, lost it where the trap was one line, and
+    /// zsh as `sh` refuses the trap that is not ([`signal_traps`]).
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_that_waits_as_a_substitution_is_read_still_ends_a_pack_and_an_unpack() {
+        let pull = Pulling::new("signal-waits");
+        pull.dir.write("src/a.txt", b"a");
+        let mut under: Vec<String> = shells().into_iter().map(str::to_string).collect();
+        // Bash and zsh each as `sh` too, where they are here.
+        for shell in ["bash", "zsh"] {
+            let at = std::process::Command::new("sh").args(["-c", &format!("command -v {shell}")]).output().unwrap();
+            if at.status.success() {
+                let as_sh = pull.dir.0.join(format!("as-{shell}/sh"));
+                std::fs::create_dir_all(as_sh.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(String::from_utf8_lossy(&at.stdout).trim(), &as_sh).unwrap();
+                under.push(as_sh.to_str().unwrap().to_string());
+            }
+        }
+        for shell in &under {
+            for (signal, code) in [("HUP", PACK_SIGNALLED_HUP), ("INT", PACK_SIGNALLED_INT), ("TERM", PACK_SIGNALLED_TERM)] {
+                let (size, sha) = pull.archive("src", 2);
+                for (what, line) in [("pack", pack_line(None, SELF, "sandbox-job_S.tgz")), ("unpack", pull_unpack_line(None, SELF, "sandbox-job_P.pull.tgz", 2, size, &sha, &[]))] {
+                    // Sent from one `$(...)` of a word, so that it waits as
+                    // the shell comes to the next. Bash heeds an INT only
+                    // while it reads what the first says, hence the sleep.
+                    let traps = signal_traps();
+                    assert_eq!(line.matches(&traps).count(), 1, "{what}: {line}");
+                    let line = line.replace(&traps, &format!("{traps}mkdir -p \"$o\"; : > \"$a\"; : \"$(kill -{signal} $$; sleep 0.3)$(echo x)\"; echo 'went on'; exit 0; "));
+                    let mut sh = pack_command(shell, &line, &pull.state, &pull.home, Some(&pull.state), Some(&pull.packs));
+                    // A shell never traps a signal ignored as it started, as
+                    // INT is in the background and HUP under `nohup`.
+                    // SAFETY: `signal` is async-signal-safe.
+                    unsafe {
+                        std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
+                            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                                libc::signal(signal, libc::SIG_DFL);
+                            }
+                            Ok(())
+                        });
+                    }
+                    let out = sh.output().unwrap();
+                    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                    assert_eq!((out.status.code(), said.as_str()), (Some(code), ""), "{shell}: {what}: {signal}");
+                    let left: Vec<String> = names_in(&pull.packs).into_iter().filter(|name| what == "unpack" || !name.ends_with(".part")).collect();
+                    assert!(left.is_empty(), "{shell}: {what}: {signal}: left {left:?}");
+                }
+            }
+        }
     }
 
     /// The shells here a pack may run under: `sh` (bash on macOS), and
@@ -5095,7 +5680,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
     fn left_out_said(err: &str) -> Vec<String> {
         let (count, names) = err.strip_suffix('\n').and_then(|line| line.split_once(" not sent: ")).unwrap_or_else(|| panic!("one line saying what was not sent: {err:?}"));
         let names: Vec<String> = names.split(", ").map(str::to_owned).collect();
-        assert_eq!(count, if names.len() == 1 { "1 secret-named file was".to_owned() } else { format!("{} secret-named files were", names.len()) }, "{err:?}");
+        assert_eq!(count, if names.len() == 1 { "1 file named as a secret or startup item was".to_owned() } else { format!("{} files named as secrets or startup items were", names.len()) }, "{err:?}");
         names
     }
 
@@ -5150,7 +5735,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         dir.write("repo/.npmrc", b"//registry.example.com/:_authToken=HUSH");
         commit("one");
         let (names, git, err) = packed_saying(&dir, &repo);
-        assert_eq!((names, err.as_str()), (sent.map(str::to_owned).to_vec(), "1 secret-named file was not sent: .npmrc\n"));
+        assert_eq!((names, err.as_str()), (sent.map(str::to_owned).to_vec(), "1 file named as a secret or startup item was not sent: .npmrc\n"));
         let git = git.unwrap();
         assert_eq!((git.head, git.tree, git.dirty), (Some(git_in(&repo, &["rev-parse", "HEAD"])), Some(git_in(&repo, &["rev-parse", "HEAD^{tree}"])), false));
 
@@ -5158,8 +5743,48 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         dir.write("repo/upper/.NPMRC", b"x");
         commit("three");
         let (names, git, err) = packed_saying(&dir, &repo);
-        assert_eq!((names, err.as_str()), (sent.map(str::to_owned).to_vec(), "3 secret-named files were not sent: .npmrc, sub/.npmrc, upper/.NPMRC\n"));
+        assert_eq!((names, err.as_str()), (sent.map(str::to_owned).to_vec(), "3 files named as secrets or startup items were not sent: .npmrc, sub/.npmrc, upper/.NPMRC\n"));
         assert!(!git.unwrap().dirty);
+    }
+
+    /// A folder Git keeps nothing of is listed again as outside Git
+    /// ([`PACK_GIT_IGNORED`]): what that list leaves out is said, though Git
+    /// ignores it too, whether or not anything else is sent; where Git keeps
+    /// a file of the folder, one it ignores is no news. What a pack stopped
+    /// before its own clean-up had written to say is never said by the next.
+    #[test]
+    fn a_folder_git_ignores_says_what_it_leaves_out() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("left-out-ignored");
+        let repo = dir.0.join("repo");
+        dir.write("repo/.gitignore", b"keyed/\nonlykey/\nplain/\n.npmrc\n");
+        dir.write("repo/.npmrc", b"x");
+        dir.write("repo/keyed/ok.txt", b"ok");
+        dir.write("repo/keyed/.npmrc", b"x");
+        dir.write("repo/keyed/.ssh/id_ed25519", b"KEY");
+        dir.write("repo/onlykey/.ssh/id_ed25519", b"KEY");
+        dir.write("repo/plain/a.txt", b"a");
+        git_in(&repo, &["init", "-q"]);
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "a"]);
+        let (names, git, err) = packed_saying(&dir, &repo.join("keyed"));
+        assert_eq!((names, git), (vec!["ok.txt".to_owned()], None), "{err}");
+        let mut said = left_out_said(&err);
+        said.sort();
+        assert_eq!(said, [".npmrc", ".ssh/id_ed25519"], "{err}");
+        // Nothing past the filters: still in Git, empty, and said why.
+        let (names, git, err) = packed_saying(&dir, &repo.join("onlykey"));
+        assert_eq!((names.len(), git.is_some()), (0, true), "{err}");
+        assert_eq!(left_out_said(&err), [".ssh/id_ed25519"], "{err}");
+        // The repository's root: Git ignores its `.npmrc`, so nothing is said.
+        let (names, _, err) = packed_saying(&dir, &repo);
+        assert_eq!((names, err.as_str()), (vec![".gitignore".to_owned()], ""));
+        let (_, packs) = node_folders(&dir.0.join("node"));
+        std::fs::write(packs.join("sandbox-job_SAID.tgz.list.drop"), "an earlier pack's\n").unwrap();
+        let (names, git, err) = packed_saying(&dir, &repo.join("plain"));
+        assert_eq!((names, git, err.as_str()), (vec!["a.txt".to_owned()], None, ""));
     }
 
     /// Git lists a file in conflict once for each side of it: it is one file
@@ -5187,7 +5812,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         assert!(!merged.status.success(), "the merge conflicts");
         assert_eq!(git_in(&repo, &["ls-files", "-u"]).lines().count(), 3, "listed once a side");
         let (names, _, err) = packed_saying(&dir, &repo);
-        assert_eq!((names, err.as_str()), (vec!["a.txt".to_owned()], "1 secret-named file was not sent: .npmrc\n"));
+        assert_eq!((names, err.as_str()), (vec!["a.txt".to_owned()], "1 file named as a secret or startup item was not sent: .npmrc\n"));
     }
 
     /// Past five, the rest are counted; a name's control characters are
@@ -5203,31 +5828,31 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         }
         let (names, _, err) = packed_saying(&dir, &dir.0.join("many"));
         assert_eq!(names, ["a.txt"]);
-        assert!(err.starts_with("5 secret-named files were not sent: ") && !err.contains("more)"), "{err}");
+        assert!(err.starts_with("5 files named as secrets or startup items were not sent: ") && !err.contains("more)"), "{err}");
         assert_eq!(left_out_said(&err).len(), 5, "{err}");
         for n in 6..=12 {
             dir.write(&format!("many/d{n}/.npmrc"), b"x");
         }
         let (names, _, err) = packed_saying(&dir, &dir.0.join("many"));
         assert_eq!(names, ["a.txt"]);
-        assert!(err.starts_with("12 secret-named files were not sent: ") && err.ends_with(" (+7 more)\n"), "{err}");
+        assert!(err.starts_with("12 files named as secrets or startup items were not sent: ") && err.ends_with(" (+7 more)\n"), "{err}");
         assert_eq!((err.lines().count(), err.matches(".npmrc").count()), (1, 5), "{err}");
 
         dir.write("odd/.ssh/a\u{1b}[31m\tb\u{7f}", b"x");
         let (_, _, err) = packed_saying(&dir, &dir.0.join("odd"));
-        assert_eq!(err, "1 secret-named file was not sent: .ssh/a?[31m?b?\n");
+        assert_eq!(err, "1 file named as a secret or startup item was not sent: .ssh/a?[31m?b?\n");
 
         // 120 bytes are said whole; past them, 117 at most and `...`.
         dir.write(&format!("fits/.ssh/{}", "k".repeat(115)), b"x");
         let (_, _, err) = packed_saying(&dir, &dir.0.join("fits"));
-        assert_eq!(err, format!("1 secret-named file was not sent: .ssh/{}\n", "k".repeat(115)));
+        assert_eq!(err, format!("1 file named as a secret or startup item was not sent: .ssh/{}\n", "k".repeat(115)));
         dir.write(&format!("long/.ssh/{}", "k".repeat(116)), b"x");
         let (_, _, err) = packed_saying(&dir, &dir.0.join("long"));
-        assert_eq!(err, format!("1 secret-named file was not sent: .ssh/{}...\n", "k".repeat(112)));
+        assert_eq!(err, format!("1 file named as a secret or startup item was not sent: .ssh/{}...\n", "k".repeat(112)));
         // `.ssh/k` and two-byte characters: byte 117 would be half of one.
         dir.write(&format!("wide/.ssh/k{}", "é".repeat(70)), b"x");
         let (_, _, err) = packed_saying(&dir, &dir.0.join("wide"));
-        assert_eq!(err, format!("1 secret-named file was not sent: .ssh/k{}...\n", "é".repeat(55)));
+        assert_eq!(err, format!("1 file named as a secret or startup item was not sent: .ssh/k{}...\n", "é".repeat(55)));
     }
 
     /// Pill's own housekeeping (a thread's harnesses' homes, the archives
@@ -5245,7 +5870,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         assert_eq!((names, err.as_str()), (vec![".pill/notes.md".to_owned(), "a.txt".to_owned()], ""));
         dir.write("work/.netrc", b"x");
         let (names, _, err) = packed_saying(&dir, &dir.0.join("work"));
-        assert_eq!((names, err.as_str()), (vec![".pill/notes.md".to_owned(), "a.txt".to_owned()], "1 secret-named file was not sent: .netrc\n"));
+        assert_eq!((names, err.as_str()), (vec![".pill/notes.md".to_owned(), "a.txt".to_owned()], "1 file named as a secret or startup item was not sent: .netrc\n"));
     }
 
     /// R3: the archive is capped as it is written: past the most, the pack
@@ -5277,7 +5902,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         let most = 64 * 1024;
         let node = dir.0.join("node");
         let (_, packs) = node_folders(&node);
-        let (code, out, err) = run_pack(&pack_line_within(Some(&dir.0.join("big").to_string_lossy()), SELF, "sandbox-job_CAP.tgz", most), &thread, &home, &node);
+        let (code, out, err) = run_pack(&pack_line_within(Some(&dir.0.join("big").to_string_lossy()), SELF, "sandbox-job_CAP.tgz", most, None), &thread, &home, &node);
         assert_eq!(code, Some(PACK_REFUSED), "{out} {err}");
         assert_eq!(pack_said(&out), None);
         assert!(err.contains("packs past 65536 bytes, the most a sandbox is sent"), "{err}");
@@ -5290,7 +5915,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         assert_eq!(code, Some(0), "{err}");
         assert!(names_in(&packs).is_empty(), "the clean-up left: {:?}", names_in(&packs));
         // Under the most: packed whole.
-        let (code, out, err) = run_pack(&pack_line_within(Some(&dir.0.join("small").to_string_lossy()), SELF, "sandbox-job_OK.tgz", most), &thread, &home, &node);
+        let (code, out, err) = run_pack(&pack_line_within(Some(&dir.0.join("small").to_string_lossy()), SELF, "sandbox-job_OK.tgz", most, None), &thread, &home, &node);
         let (size, _, archive) = pack_said(&out).unwrap_or_else(|| panic!("{code:?} {err}"));
         assert!(size <= most);
         assert_eq!(listed(&archive), ["notes.md"]);
@@ -5326,7 +5951,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         let script = format!("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && PATH={} exec tar \"$@\"; done\n{fake}\n", sh_quote(&path));
         stand_in_tar(&bin, &script);
         let (state, packs) = node_folders(&node);
-        let line = pack_line_within(Some(&dir.0.join(folder).to_string_lossy()), SELF, "sandbox-job_T.tgz", most);
+        let line = pack_line_within(Some(&dir.0.join(folder).to_string_lossy()), SELF, "sandbox-job_T.tgz", most, None);
         let mut sh = pack_command(shell, &line, &thread, &home, Some(&state), Some(&packs));
         sh.env("PATH", format!("{}:{path}", bin.display())).envs(env.iter().copied());
         let out = sh.output().unwrap();
@@ -5390,14 +6015,23 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
                 let fake = format!("printf 'half an archive'; printf '%s' {} >&2; exit {exits}", sh_quote(changed));
                 let (got, out, err, left) = packed_by(shell, &dir, "work", most, &fake, &[]);
                 assert_eq!((got, pack_said(&out)), (Some(code), None), "{shell}: {out} {err}");
-                assert!(!err.contains("secret-named"), "{shell}: {err}");
+                assert!(!err.contains("not sent"), "{shell}: {err}");
                 assert!(code == PACK_REFUSED || err == changed, "{shell}: {err}");
                 assert!(left.is_empty(), "{shell}: left {left:?}");
             }
-            // Packed, `tar` saying something: both are said, one a line.
+            // Packed, `tar` saying something: both are said, one a line,
+            // the file left out first.
             let (got, out, err, _) = packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, "printf x; echo 'tar: a warning' >&2", &[]);
             assert!(got == Some(0) && pack_said(&out).is_some(), "{shell}: {got:?} {err}");
-            assert_eq!(err, "tar: a warning\n1 secret-named file was not sent: .npmrc\n", "{shell}");
+            let notice = "1 file named as a secret or startup item was not sent: .npmrc\n";
+            assert_eq!(err, format!("{notice}tar: a warning\n"), "{shell}");
+            // However much it warns of, what the hub keeps of a command's
+            // stderr (`NODE_SAID_MOST`, its first 4 KiB) says it.
+            let warns = "printf x; n=0; while [ $n -lt 200 ]; do echo \"tar: ./file-$n.txt: a warning\" >&2; n=$((n + 1)); done";
+            let (got, _, err, _) = packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, warns, &[]);
+            assert_eq!(got, Some(0), "{shell}: {err}");
+            assert!(err.len() > 4 * 1024 && err[..4 * 1024].starts_with(notice), "{shell}: {err}");
+            assert!(err.ends_with("tar: ./file-199.txt: a warning\n"), "{shell}: {err}");
         }
     }
 
@@ -6317,8 +6951,12 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         assert!(!re.contains('\''), "it is quoted whole for the shell");
         assert_eq!(re, re.to_ascii_lowercase(), "paths are lowered before they are matched");
         // What is left out unsaid is of what is left out, never more.
-        for quiet in quiet_secret_names_re().split("|(^|/)") {
-            assert!(re.contains(quiet), "{quiet} in {re}");
+        // Each is compared whole, its anchor with it: one without an anchor
+        // stays part of its neighbour, or is the first, and matches none.
+        let alternatives = |re: &str| -> Vec<String> { re.split("|(^|/)").enumerate().map(|(n, part)| if n == 0 { part.to_owned() } else { format!("(^|/){part}") }).collect() };
+        let left_out = alternatives(&re);
+        for quiet in alternatives(quiet_secret_names_re()) {
+            assert!(left_out.contains(&quiet), "{quiet} in {left_out:?}");
         }
     }
 }

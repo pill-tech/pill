@@ -2159,12 +2159,89 @@ async fn a_run_from_another_device_names_the_hosts_copy_of_its_upload() {
     core_b.shutdown().await;
 }
 
+/// An agent sends its own chat words by way of another device, and they come
+/// back to the chat's host with no line saying who sent them: they are an
+/// agent's still, whatever it says of that, and run in the folder the host has
+/// for the chat by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agents_words_sent_round_another_device_are_still_an_agents() {
+    const CHAT: &str = "chat-sent-round";
+    let (relay_url, _relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let core_b = assemble(&dirs.path().join("b"), "device-b");
+    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    let folder = |name: &str| {
+        let at = dirs.path().join(name);
+        std::fs::create_dir_all(&at).expect("folder");
+        at.to_string_lossy().into_owned()
+    };
+    let (was, set) = (folder("was"), folder("set"));
+    for core in [&core_a, &core_b] {
+        core.workspace
+            .create_chat(CHAT, None, Some("device-a"), None, Some(was.clone()))
+            .expect("create chat");
+        core.workspace
+            .rename_chat(CHAT, "Pre-titled")
+            .expect("avoid auto-title run");
+    }
+    let _host = core_b.start_host_relay(&relay_url);
+    let mut link_config =
+        LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
+    link_config.probe_timeout = Duration::from_secs(5);
+    core_a.set_links(LinkCache::new(link_config));
+    let rpc = core_a.rpc_service();
+    let on_b = core_b.doc_host.open(CHAT).expect("B chat");
+
+    let steer = serde_json::json!({"kind": "steer", "messageId": "m-1", "prompt": "Go on"});
+    let run = serde_json::json!({"kind": "run", "messageId": "m-2", "request": {
+        "prompt": "Look here", "model": null, "reasoning": null, "cwd": "/",
+        "sandbox": "read-only", "resume": null}});
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    for (sent, command) in [steer, run].iter().enumerate() {
+        let call = serde_json::json!({
+            "chatId": CHAT, "command": command, "byAgent": false, "targetDeviceId": "device-b",
+        });
+        let caller = zeron_rpc::Caller::Agent { chat: Some(CHAT.to_owned()) };
+        while let Err(error) = zeron_rpc::with_caller(
+            caller.clone(),
+            rpc.handle(methods::QUEUE_COMMAND, call.clone()),
+        )
+        .await
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "relay never came up: {error}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let commands = on_b.doc().read_commands().expect("B commands");
+        assert_eq!(commands.len(), sent + 1, "B has it to send on");
+        assert!(commands[sent].by_agent, "{command}");
+    }
+
+    let entry = on_b.doc().read_commands().expect("B commands").pop().expect("the run");
+    let SessionCommandPayload::Run { request, .. } = &entry.payload else {
+        panic!("not the run: {entry:?}");
+    };
+    assert_eq!(request.cwd, was, "as the engine it asked had it");
+    core_a.workspace.set_chat_cwd(CHAT, &set).expect("the chat moves");
+    core_a
+        .doc_host
+        .ingest_relayed_command(CHAT, entry)
+        .await
+        .expect("A takes the relayed command");
+    let ran = core_a.sessions.last_request(CHAT).expect("it ran");
+    assert_eq!((ran.prompt.as_str(), ran.cwd), ("Look here", set));
+    core_a.shutdown().await;
+    core_b.shutdown().await;
+}
+
 /// An agent sends its words by way of another device, which has none of the
 /// transcript to look in, and they come back to the chat's host with no line
 /// saying who sent them: they are an agent's still, and the host refuses them
 /// under a message id the chat has other words under.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_agents_words_sent_round_another_device_are_still_an_agents() {
+async fn an_agents_words_sent_round_another_device_go_under_no_id_the_chat_has() {
     const CHAT: &str = "chat-sent-round";
     let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");

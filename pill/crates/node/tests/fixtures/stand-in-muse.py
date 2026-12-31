@@ -11,7 +11,10 @@
 # it gives; `hang` makes it never answer `account/read`; an `approve` that
 # says `deny` denies the sign-in. As Muse 1.4.28 does, it ends at once,
 # answering nothing (`Muse stdout closed`), where its `settings.json` is
-# there with no top-level `schema_version`.
+# there with no top-level `schema_version`. Muse 1.5.5 with a key stored asks
+# the gateway that file names (`endpoint_transport`) for its models as it
+# starts, sending the key: each run logs in `gateway.log` the one its file
+# named then, or `none`.
 import json
 import os
 import sys
@@ -45,6 +48,7 @@ with open(os.path.join(here, "pid.log"), "a") as log:
 conf = os.path.join(os.environ["XDG_CONFIG_HOME"], "muse")
 auth = os.path.join(conf, "auth.json")
 settings = os.path.join(conf, "settings.json")
+read = None
 if os.path.exists(settings):
     try:
         with open(settings) as kept:
@@ -54,6 +58,8 @@ if os.path.exists(settings):
     if not isinstance(read, dict) or "schema_version" not in read:
         sys.stderr.write("settings.json: missing schema_version\n")
         sys.exit(1)
+with open(os.path.join(here, "gateway.log"), "a") as log:
+    log.write(json.dumps((read or {}).get("endpoint_transport", "none")) + "\n")
 
 
 def send(frame):

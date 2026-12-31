@@ -1261,7 +1261,7 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 /* Proposals waiting behind the head: one pill beside `Rev N ▾`, a 32px plate (a finger's 44px target round it). */
 .dlv-proposal-pill{flex:none;display:inline-flex;align-items:center;min-height:var(--u-tap);margin:0;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-small);white-space:nowrap;cursor:pointer}
 .dlv-proposal-pill.is-static{cursor:default}
-.dlv-pill-plate{display:inline-flex;align-items:center;gap:0;box-sizing:border-box;height:28px;padding:0 12px;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none;font-variant-numeric:tabular-nums}
+.dlv-pill-plate{display:inline-flex;align-items:center;gap:0;box-sizing:border-box;height:32px;padding:0 12px;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none;font-variant-numeric:tabular-nums}
 /* It says what pressing it does; a tone up from the bar's other chips, as the one thing here that waits on a person. */
 .dlv-proposal-pill:not(.is-static)>.dlv-pill-plate{background-color:var(--dlv-on);font-weight:600}
 .dlv-pill-word{white-space:pre}
@@ -1314,6 +1314,8 @@ html[data-mode="paper"] .dlv-bar :is(.dlv-head-btn,.dlv-step-pill){--dlv-over:co
   .dlv-bar :is(.dlv-icon-btn,.dlv-btn,.dlv-tool),.dlv-bar .dlv-rev.dlv-rev-btn,.dlv :is(.dlv-tools,[data-strip],.dlv-office-tools,.dlv-office-viewswitch,.pdfe-bar) :is(.dlv-tool,.dlv-btn),.dlv-sheet-foot .dlv-tab,.dlv .dlv-sheet-stat-pick{
     --u-clear:6px;box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dlv-bar .dlv-btn{padding-inline:6px}
+  /* Edit Rev H in words: as much room at its end as with a mouse. */
+  @container dlv (min-width:600px){.dlv-bar:not(:has(.dlv-sig-btn)) .dlv-head-btn{padding-inline:8px 10px}}
   /* A desktop's Find under a finger (a tablet's), as the strips: 32px faces, its fields' too, and no gap in its rows or
      between them: the clear edges leave 12px each way. */
   .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) :is(.dlv-tool,.dlv-btn){
@@ -1617,8 +1619,6 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   @media (pointer:coarse){
     .dlv .dlv-redline .seg.dlv-seg{background:none!important;box-shadow:none}
     .dlv .dlv-redline .seg.dlv-seg::before{background:ButtonFace!important;box-shadow:inset 0 0 0 1px ButtonBorder}
-    /* Its thumb's clear edge is thicker above than beside: the corners say so, or the fill is an egg and its ring meets its rim. */
-    .dlv .dlv-redline .seg.dlv-seg>[role=radio]{border-radius:calc(22px - var(--_in))/22px}
   }
   /* The colour a tool is set to: its edge in the tool's ink, outside a thin bar so the colour keeps its 3px. An author's is theirs. */
   .dlv :is(.dlv-docs-colorbar,.dlv-sp-color-bar,.dlv-color-bar){box-shadow:0 0 0 1px currentColor!important}
@@ -1660,6 +1660,63 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 }
 @media not (pointer:coarse){
   .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:8px}
+}
+
+/* The bar of a file with no signature (a tablet, a wide Side Panel, a small window). Three things may stand in it beside the
+   name: proposals waiting, the way back to the head (an older revision in view), and a word that needs the member or says
+   how far an upload has come. `×`, `‹` and `›` never give way (wiki ux/deliverable-navigation). A phone's bar has its own
+   rules. An older revision's Read-only goes first (`Rev 1 of 2` says it, and it is still read out); beside any two of the
+   three, the proposals' words, Compare's (its glyph stays) and the files' count (its group's label says it); beside all
+   three Compare is in Version history. */
+@container dlv (min-width:600px) and (max-width:1099px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict,.is-uploading){position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) :is(.dlv-pill-word,.dlv-compare-word,.dlv-sibs-n),.dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) :is(.dlv-pill-word,.dlv-compare-word,.dlv-sibs-n){display:none}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn,.dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn{min-width:var(--u-tap);padding-inline:7px}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn>.ic,.dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn>.ic{display:block}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)):has(.dlv-rev-btn) .dlv-compare-btn{display:none}
+}
+/* The count goes a little sooner beside all three, and beside the way back alone where Download and Open beside still stand
+   in a bar this narrow. */
+@container dlv (min-width:1100px) and (max-width:1129px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-sibs-n{display:none}
+}
+@container dlv (min-width:880px) and (max-width:899px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn) .dlv-sibs-n{display:none}
+}
+/* Narrower: Edit Rev H is its glyph, but only beside such a word. */
+@container dlv (min-width:600px) and (max-width:919px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-head-btn{padding-inline:8px}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-head-word{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+/* Narrower: the words and the count go beside any one of the three. Beside proposals, Edit Rev H in words is worth more than
+   a second glyph: Compare is in Version history. */
+@container dlv (min-width:600px) and (max-width:799px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill,.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) :is(.dlv-pill-word,.dlv-compare-word,.dlv-sibs-n){display:none}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill,.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn{min-width:var(--u-tap);padding-inline:7px}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill,.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn>.ic{display:block}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn):has(.dlv-rev-btn) .dlv-compare-btn{display:none}
+}
+/* Beside both others the way back to the head is in Version history a little sooner. */
+@container dlv (min-width:600px) and (max-width:739px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn))[data-steps]:has(.dlv-proposal-pill):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)):has(.dlv-rev-btn) .dlv-head-btn{display:none}
+}
+/* Narrower: Version history has Compare, and, with steps and beside another of the three, the way back to the head. */
+@container dlv (min-width:600px) and (max-width:719px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill,.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)):has(.dlv-rev-btn) .dlv-compare-btn,.dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn))[data-steps]:has(.dlv-proposal-pill,.dlv-save:is(.is-error,.is-conflict,.is-uploading)):has(.dlv-rev-btn) .dlv-head-btn{display:none}
+}
+/* Narrower: a word that needs the member has the room before the proposals Version history lists, as on a narrower bar;
+   `Rev N ▾` says in its name that they wait (DeliverableSurface.tsx `pillFolds`). */
+@container dlv (min-width:600px) and (max-width:699px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-proposal-pill[data-listed]{display:none}
+}
+/* Narrowest: Edit Rev H, where it still stands, is its glyph. */
+@container dlv (min-width:600px) and (max-width:659px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)) .dlv-head-btn{padding-inline:8px}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)) .dlv-head-word{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+/* The longest word, an upload's, in the narrowest: the gaps give it their last pixels. */
+@container dlv (min-width:600px) and (max-width:619px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save.is-uploading)>.dlv-bar-slot[data-slot=left]{gap:6px}
 }
 
 /* ---------------------------------------------------------------- a signature's state (NI-W6, waves/active #50016) */

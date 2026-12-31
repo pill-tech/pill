@@ -887,6 +887,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       }),
     );
   };
+  /** The update not looked at yet rewrote this very part, not only something else on the ask. */
+  const rewroteUnseen = (pid: string): boolean => {
+    const rev = (a: Row | undefined) => Number(((a?.parts as Row[] | undefined) ?? []).find((p) => str(p.id) === pid)?.updated_rev ?? 0);
+    return rev(live()) > rev(kept());
+  };
   // Home has no Hive: an asker with no role there is the assistant, as its thread's card says it.
   const updater = () => cap(str(src.role()?.name)) || (project() ? "Hive" : t("asks.dis.assistant"));
 
@@ -1614,8 +1619,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (props.id !== id) return t("asks.view.earlier");
       // Its asker's update came in meanwhile: shown, and nothing sent, as for a press made after it (`ownSend`).
       if (waiting()) {
+        // Read before the changes are shown: from then on the page has the ask as its asker does.
+        const why = rewroteUnseen(pid) ? REWRITTEN() : t("asks.view.updatedNotSent", { who: updater() });
         showChanges();
-        return refuse(REWRITTEN());
+        return refuse(why);
       }
       rows = heard ?? parts();
       // Closed meanwhile, or the part taken out of it: nothing goes before it, and the hub says what becomes of it.

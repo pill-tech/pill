@@ -35,6 +35,24 @@ pub struct ApprovedOutwardDraft {
     pub approved_at: Millis,
 }
 
+/// Why no approved draft is given ([`approved_from_record`]).
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum DraftRefused {
+    /// The record could not be read: the draft may be approved all the
+    /// same, so the call is to be tried again, never the member asked again.
+    #[error("{}", crate::integrations::outward_email_cal::SEND_UNCHECKED)]
+    Unread,
+    /// It is not one to send, and why.
+    #[error("{0}")]
+    Refused(String),
+}
+
+impl From<DraftRefused> for String {
+    fn from(why: DraftRefused) -> String {
+        why.to_string()
+    }
+}
+
 /// The approved draft of `ask`'s `part`: refused unless it is an outward
 /// draft the member said yes to himself (not in words, not lapsed, never a
 /// Hive's yes nor the owner's assistant's for him, which the record refuses
@@ -85,21 +103,22 @@ pub fn approved_outward_draft(ask: &Ask, part: &str) -> Result<ApprovedOutwardDr
 /// outward action still open: one settled went already, or never will, though
 /// its yes reads unused. The thread that asked sends it itself on a hub that
 /// sends none (`integrations::outward_email_cal`), and nothing marks the yes
-/// used there; the member may settle one by hand on any.
-pub async fn approved_from_record(way: &WayIn, ask: &AskId, part: &str) -> Result<ApprovedOutwardDraft, String> {
+/// used there; the member may settle one by hand on any. A record that could
+/// not be read is [`DraftRefused::Unread`], never a draft not approved.
+pub async fn approved_from_record(way: &WayIn, ask: &AskId, part: &str) -> Result<ApprovedOutwardDraft, DraftRefused> {
     let id = ask.clone();
-    let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|err| err.to_string())?;
-    let row = row.ok_or_else(|| format!("no ask {ask}"))?;
+    let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|_| DraftRefused::Unread)?;
+    let row = row.ok_or_else(|| DraftRefused::Refused(format!("no ask {ask}")))?;
     let used = row.part(part).is_some_and(|slot| slot.answer.as_ref().is_some_and(|given| given.used.is_some()));
     let action = row.part(part).and_then(|slot| match &slot.spec {
         PartSpec::OutwardDraft { outward_action_id, .. } => outward_action_id.clone(),
         _ => None,
     });
     let said = approved_outward_draft(&row, part);
-    let Some(action) = action.filter(|_| used || said.is_ok()) else { return said };
-    let action = way.record.read(move |store| store.find::<OutwardAction>(action.as_str())).await.map_err(|err| err.to_string())?;
+    let Some(action) = action.filter(|_| used || said.is_ok()) else { return said.map_err(DraftRefused::Refused) };
+    let action = way.record.read(move |store| store.find::<OutwardAction>(action.as_str())).await.map_err(|_| DraftRefused::Unread)?;
     let went = action.map(|action| (action.status, action.summary));
-    match said {
+    let said = match said {
         Ok(approved) => match went {
             None | Some((OutwardActionStatus::Open, _)) => Ok(approved),
             Some((OutwardActionStatus::Resolved, _)) => Err("the draft's outward action is settled already, as done: it is never sent again. Ask again to send another".into()),
@@ -112,5 +131,6 @@ pub async fn approved_from_record(way: &WayIn, ask: &AskId, part: &str) -> Resul
             Some((OutwardActionStatus::Open, _)) => format!("{why} (it is being sent)"),
             None => why,
         }),
-    }
+    };
+    said.map_err(DraftRefused::Refused)
 }

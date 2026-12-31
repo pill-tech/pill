@@ -866,19 +866,24 @@ mod tests {
         }
     }
 
+    /// The loopback port helpers the hub's and the node's integration tests
+    /// share: which ports, and when one is free.
+    #[allow(dead_code)]
+    mod ports {
+        include!("../../hub/tests/common/ports.rs");
+    }
+
     /// A port free on both loopbacks, below those the OS hands out: no
     /// connection of another test's is given it between two uses here. Seen by
     /// connecting, never by binding: a program another test starts at that
-    /// moment would hold the listener, still listening, until its `exec`.
+    /// moment would hold the listener, still listening, until its `exec`. Each
+    /// is given once, and connections that keep timing out (a firewall
+    /// dropping them) stop the look at once ([`ports::free_in`]).
     fn free_port() -> u16 {
-        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-        loop {
-            let port = 20_000 + (std::process::id() as u16 % 100) * 100 + NEXT.fetch_add(1, Ordering::Relaxed) % 100;
-            let free = |ip: IpAddr| std::net::TcpStream::connect((ip, port)).is_err_and(|why| why.kind() == ErrorKind::ConnectionRefused);
-            if free(V4) && (!has_v6() || free(V6)) {
-                return port;
-            }
-        }
+        static GIVEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let ports = ports::fixed_ports();
+        let span = u64::from(ports.end - ports.start);
+        ports::free_in(ports, u64::from(std::process::id()).wrapping_mul(2_654_435_761) % span, &GIVEN)
     }
 
     fn has_v6() -> bool {

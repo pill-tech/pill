@@ -1,6 +1,7 @@
 //! Extension setup ([`extension_pair_step`]): the owner's alone, each step
 //! run on the machine whose browser it is ([`pair_gate`]).
 
+use super::owner_setup::node_visible_to_thread_in;
 use super::*;
 
 /// A live step of an extension's setup (`extension_pair`, B0.6b §6.8),
@@ -152,13 +153,119 @@ fn owners_profile<'a>(profiles: &'a [IntegrationProfileRow], named: Option<&str>
             .iter()
             .find(|p| p.id.as_str() == named || p.slug.eq_ignore_ascii_case(named) || p.name.eq_ignore_ascii_case(named))
             .map(Some)
-            .ok_or_else(|| format!("{integration} has no profile {named:?}")),
+            .ok_or_else(|| no_profile(integration, named)),
         None => match profiles {
             [] => Ok(None),
             [one] => Ok(Some(one)),
-            _ => Err(format!("name the profile of {integration} to set up")),
+            _ => Err(profile_unnamed(integration)),
         },
     }
+}
+
+/// What a step naming a profile that is not there is told.
+fn no_profile(integration: &str, named: &str) -> String {
+    format!("{integration} has no profile {named:?}")
+}
+
+/// What a step is told that must name its profile.
+fn profile_unnamed(integration: &str) -> String {
+    format!("name the profile of {integration} to set up")
+}
+
+/// What a thread's step of an extension's setup is held to, once its machine
+/// was weighed ([`weigh_for_thread`]): that machine and that profile, looked
+/// at again as the step is run ([`PinnedPair::kept`]) and never looked up
+/// anew by a name.
+#[derive(Clone, Debug)]
+pub(super) struct PinnedPair {
+    thread: ThreadId,
+    node: NodeId,
+    /// None: the integration had no profile.
+    profile: Option<pill_proto::IntegrationProfileId>,
+}
+
+/// Why a thread's step is not run once what was weighed for it is not so any
+/// more: the same words whatever changed, so they tell of no profile the
+/// thread does not see, nor of the machine one is on now.
+const PAIR_SETUP_CHANGED: &str = "that extension's setup changed since this step was checked: try again";
+
+impl PinnedPair {
+    /// The profile the step is of (none: a new browser's setup) and its
+    /// machine, only while both are as they were weighed: that very profile,
+    /// by its id, or where there was none the only one there is by now, still
+    /// one the thread sees and still on the machine weighed, itself still one
+    /// the thread may set an integration up on ([`node_visible_to_thread_in`]).
+    fn kept<'a>(&self, store: &SqliteStore, connection: Option<&IntegrationConnectionRow>, profiles: &'a [IntegrationProfileRow], integration: &str) -> Result<Result<Option<&'a IntegrationProfileRow>, String>, pill_record::StoreError> {
+        let changed = || Ok(Err(PAIR_SETUP_CHANGED.to_owned()));
+        let picked = match &self.profile {
+            Some(id) => match profiles.iter().find(|p| p.id == *id) {
+                Some(row) => Some(row),
+                None => return changed(),
+            },
+            None => match owners_profile(profiles, None, integration) {
+                Ok(picked) => picked,
+                Err(_) => return changed(),
+            },
+        };
+        if let Some(row) = picked {
+            if !crate::reads::thread_sees_integration_profile(store, &self.thread, row)? {
+                return changed();
+            }
+        }
+        if pair_node(connection, picked).as_ref() != Some(&self.node) || !node_visible_to_thread_in(store, &self.thread, &self.node)? {
+            return changed();
+        }
+        Ok(Ok(picked))
+    }
+}
+
+/// The profile and the machine a thread's step of `integration`'s extension
+/// setup acts on, by the very rule the step picks them ([`owners_profile`]),
+/// the machine one `thread` may set an integration up on
+/// ([`node_for_thread`]). A profile the thread does not see is refused before
+/// its machine is weighed: named, as one that is not there; the only one
+/// there is, as one to be named. One of the owner's plugins still in test is
+/// no integration to it.
+pub(super) async fn weigh_for_thread(way: &WayIn, thread: &ThreadId, integration: &str, profile: Option<&str>) -> Result<PinnedPair, Rejected> {
+    let integration = integration.trim().to_lowercase();
+    let name = crate::remote_mcp_oauth::known_to(way, Some(thread)).get(&integration).ok_or_else(|| Rejected::invalid(format!("no integration `{integration}` in the catalog")))?.name().to_owned();
+    let (by, named) = (thread.clone(), profile.map(str::to_owned));
+    let (profile, node) = way
+        .record
+        .read(move |store| {
+            let (connection, profiles) = rows_of(store, &integration)?;
+            let picked = match owners_profile(&profiles, named.as_deref(), &integration) {
+                Ok(picked) => picked,
+                Err(why) => return Ok(Err(why)),
+            };
+            if let Some(row) = picked {
+                if !crate::reads::thread_sees_integration_profile(store, &by, row)? {
+                    return Ok(Err(named.map_or_else(|| profile_unnamed(&integration), |named| no_profile(&integration, &named))));
+                }
+            }
+            Ok(Ok((picked.map(|row| row.id.clone()), pair_node(connection.as_ref(), picked))))
+        })
+        .await
+        .map_err(|err| Rejected::Failed { error: err.to_string() })?
+        .map_err(Rejected::invalid)?;
+    let node = node.ok_or_else(|| Rejected::invalid(format!("pick the machine {name} is set up on first")))?;
+    node_for_thread(way, thread, &node).await?;
+    Ok(PinnedPair { thread: thread.clone(), node, profile })
+}
+
+/// Which machine a step of an extension's setup is run on.
+enum PairOn<'a> {
+    /// The one its profile or its connection names.
+    Kept,
+    /// One the owner's screen names, for a new browser's checklist alone.
+    Named(NodeId),
+    /// A thread's: the one weighed for it, for the profile weighed.
+    Weighed(&'a PinnedPair),
+}
+
+/// [`PairOn::Weighed`] for a thread's step, else [`PairOn::Kept`].
+fn pair_on(pinned: Option<&PinnedPair>) -> PairOn<'_> {
+    pinned.map_or(PairOn::Kept, PairOn::Weighed)
 }
 
 /// Whether the hub has the screen's proof to send at all: an empty or
@@ -177,25 +284,33 @@ pub(super) fn proof_given(proof: Option<&HostProof>) -> bool {
 /// screen without it is told to open Pill there (Ruling 44) before
 /// anything runs.
 pub async fn extension_pair_step(way: &WayIn, actor: &Actor, integration: &str, profile: Option<&str>, step: PairStep, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
-    pair_step_on(way, actor, integration, profile, None, step, host_proof).await
+    pair_step_on(way, actor, integration, profile, PairOn::Kept, step, host_proof).await
 }
 
-/// [`extension_pair_step`], on `on` where one is named: only the checklist
-/// (`poll`, a read that changes nothing) of a new browser's setup (no
-/// profile named), so the owner's screen can say which browsers a machine
-/// has before anything is connected there. The machine must be one of the
-/// workspace's, and not revoked; every other step keeps to the machine its
-/// profile or connection names.
-async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Option<&str>, on: Option<NodeId>, step: PairStep, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
+/// [`extension_pair_step`], on `on`. A machine named ([`PairOn::Named`]):
+/// only the checklist (`poll`, a read that changes nothing) of a new
+/// browser's setup (no profile named), so the owner's screen can say which
+/// browsers a machine has before anything is connected there. The machine
+/// must be one of the workspace's, and not revoked; every other step keeps to
+/// the machine its profile or connection names. A thread's
+/// ([`PairOn::Weighed`]) is run for the profile and on the machine weighed
+/// for it, or not at all ([`PinnedPair::kept`]); `profile` is what it named,
+/// if anything, and picks nothing.
+async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Option<&str>, on: PairOn<'_>, step: PairStep, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
     let who = actor.clone();
     if !way.record.read(move |store| is_owner(store, &who)).await.map_err(|err| err.to_string())? {
         return Err("an extension's setup is the owner's alone".into());
     }
+    let (on, pinned) = match on {
+        PairOn::Kept => (None, None),
+        PairOn::Named(node) => (Some(node), None),
+        PairOn::Weighed(pinned) => (None, Some(pinned.clone())),
+    };
     if on.is_some() && (step != PairStep::Poll || profile.is_some()) {
         return Err(format!("{INVALID_ARG}: a `node` is named only to read a new browser's checklist (`\"step\": \"poll\"`, no `profile`)"));
     }
     let integration = integration.trim().to_lowercase();
-    let entry = way.custom_plugins.for_owner().get(&integration).ok_or_else(|| format!("no integration `{integration}` in the catalog"))?.clone();
+    let entry = crate::remote_mcp_oauth::known_to(way, pinned.as_ref().map(|pinned| &pinned.thread)).get(&integration).ok_or_else(|| format!("no integration `{integration}` in the catalog"))?.clone();
     let (key, named) = (integration.clone(), profile.map(str::to_owned));
     let (node, picked, planned, machine, shared) = way
         .record
@@ -213,7 +328,11 @@ async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Op
                     None => Err(format!("no machine `{on}` in the workspace")),
                 });
             }
-            let picked = match owners_profile(&profiles, named.as_deref(), &key) {
+            let picked = match &pinned {
+                Some(pinned) => pinned.kept(store, connection.as_ref(), &profiles, &key)?,
+                None => owners_profile(&profiles, named.as_deref(), &key),
+            };
+            let picked = match picked {
                 Ok(picked) => picked,
                 Err(why) => return Ok(Err(why)),
             };
@@ -321,6 +440,12 @@ pub const PAIR_COMMAND: &str = "integration.extension_pair";
 /// [`pill_proto::Output::SignInLink`]; the checklist, which a command's
 /// answer cannot hold, is read with the `integration.extension_pair` read.
 pub async fn pair_command(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    pair_command_by(way, actor, None, args).await
+}
+
+/// [`pair_command`] for a thread's step, held to what was weighed for it
+/// (`pinned`), or the owner's own (none).
+pub(super) async fn pair_command_by(way: &WayIn, actor: &Actor, pinned: Option<&PinnedPair>, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
     use pill_proto::{Applied, Output, Rejected};
     if !matches!(actor, Actor::Member { .. }) {
         return Err(Rejected::MembersOnly { command: PAIR_COMMAND.to_owned() });
@@ -335,12 +460,12 @@ pub async fn pair_command(way: &WayIn, actor: &Actor, args: &Value) -> Result<pi
         PairStep::Test { browser } => Some(browser.clone()),
         _ => None,
     };
-    let result = extension_pair_step(way, actor, &integration, text_arg(args, "profile"), step, proof).await.map_err(|why| if why.contains("owner's alone") { Rejected::not_allowed(why) } else { Rejected::Failed { error: why } })?;
+    let result = pair_step_on(way, actor, &integration, text_arg(args, "profile"), pair_on(pinned), step, proof).await.map_err(|why| if why.contains("owner's alone") { Rejected::not_allowed(why) } else { Rejected::Failed { error: why } })?;
     // What a browser's live test says of the profile it named: signed in
     // where it passed and that browser is paired; signed out where the
     // profile's own browser's pairing is gone; else left as it was.
     if let (Some(browser), IntegrationResult::PairTested { ok, .. }, Some(named)) = (tested, &result, text_arg(args, "profile")) {
-        pair_tested(way, actor, &integration, named, browser, *ok).await;
+        pair_tested(way, actor, &integration, named, pinned, browser, *ok).await;
     }
     let failed = |reason: Option<String>, said: &str| Err(Rejected::Failed { error: reason.unwrap_or_else(|| said.to_owned()) });
     let output = match result {
@@ -386,16 +511,22 @@ pub(super) async fn pair_row(way: &WayIn, integration: &str, named: &str) -> Opt
 /// - Else (only closed, being set up, the pairings not read): left as it was.
 ///
 /// Best effort: the step's answer stands whatever this does. A profile
-/// moved since it was read here is left alone ([`checked`]).
-async fn pair_tested(way: &WayIn, actor: &Actor, integration: &str, named: &str, browser: Option<String>, passed: bool) {
-    let Some((row, at)) = pair_row(way, integration, named).await else { return };
+/// moved since it was read here is left alone ([`checked`]). A thread's test
+/// (`pinned`) reads the pairings of the profile weighed for it alone, on the
+/// machine weighed.
+async fn pair_tested(way: &WayIn, actor: &Actor, integration: &str, named: &str, pinned: Option<&PinnedPair>, browser: Option<String>, passed: bool) {
+    let weighed = pinned.and_then(|pinned| pinned.profile.as_ref());
+    let Some((row, at)) = pair_row(way, integration, weighed.map_or(named, |id| id.as_str())).await else { return };
+    if weighed.is_some_and(|id| *id != row.id) {
+        return;
+    }
     let own = row.fields.get("browser_id");
     if !passed && own.is_none() {
         return;
     }
     let Some(node) = at.node.clone() else { return };
-    let Some(entry) = way.custom_plugins.for_owner().get(&integration.trim().to_lowercase()).cloned() else { return };
-    let Ok(status) = extension_pair_step(way, actor, integration, Some(row.id.as_str()), PairStep::Poll, None).await else { return };
+    let Some(entry) = crate::remote_mcp_oauth::known_to(way, pinned.map(|pinned| &pinned.thread)).get(&integration.trim().to_lowercase()).cloned() else { return };
+    let Ok(status) = pair_step_on(way, actor, integration, Some(row.id.as_str()), pair_on(pinned), PairStep::Poll, None).await else { return };
     let IntegrationResult::PairStatus(pairings) = &status else { return };
     let signed_in = passed && browser_paired(pairings, browser.as_ref().or(own).map(String::as_str));
     let probed = if signed_in { IntegrationResult::Probed { found: true, ok: true, reason: None } } else { pair_checked(Some(&row), status, false) };
@@ -426,14 +557,21 @@ fn browser_paired(status: &pill_proto::integrations_exec::ExtensionPairStatus, i
 /// browser's setup on that machine, read before anything is connected
 /// there, so the sheet can offer the browsers it has ([`pair_step_on`]).
 pub async fn client_extension_pair(way: &WayIn, actor: &Actor, args: &Value) -> Result<Value, String> {
+    client_extension_pair_by(way, actor, None, args).await
+}
+
+/// [`client_extension_pair`] for a thread, the checklist of the profile and
+/// the machine weighed for it (`pinned`) whatever `node` it names, or the
+/// owner's own (none).
+pub(super) async fn client_extension_pair_by(way: &WayIn, actor: &Actor, pinned: Option<&PinnedPair>, args: &Value) -> Result<Value, String> {
     let integration = text_arg(args, "integration").ok_or("name the `integration`")?.to_owned();
     let step = text_arg(args, "step").unwrap_or("poll");
     if step != "poll" {
         return Err(format!("the `integration.extension_pair` read only reads the checklist (`\"step\": \"poll\"`): send `{step}` as the `{PAIR_COMMAND}` command"));
     }
     let on = match text_arg(args, "node").or_else(|| text_arg(args, "node_id")) {
-        Some(node) => Some(node.parse::<NodeId>().map_err(|_| format!("{INVALID_ARG}: `node` is not a machine's id"))?),
-        None => None,
+        Some(node) if pinned.is_none() => PairOn::Named(node.parse::<NodeId>().map_err(|_| format!("{INVALID_ARG}: `node` is not a machine's id"))?),
+        _ => pair_on(pinned),
     };
     let result = pair_step_on(way, actor, &integration, text_arg(args, "profile"), on, PairStep::Poll, None).await?;
     serde_json::to_value(&result).map_err(|err| err.to_string())

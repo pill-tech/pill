@@ -56,6 +56,12 @@ pub struct SidebarPages {
     /// ([`SidebarPages::with_kit`]). One made with a newer one still opens:
     /// drawing is the app's.
     kit: u32,
+    /// Whether Views' settings are offered here
+    /// ([`VIEW_CUSTOMIZE_FEATURE`]).
+    customize: bool,
+    /// Whether an edited built-in View's updates, and its reset, are
+    /// ([`STOCK_VIEW_EDITS_FEATURE`]).
+    stock_edits: bool,
 }
 
 impl SidebarPages {
@@ -68,16 +74,33 @@ impl SidebarPages {
             root: dir,
             gc: Arc::default(),
             kit: pill_proto::SIDEBAR_PAGE_KIT_LEAST,
+            customize: false,
+            stock_edits: false,
         }
     }
 
     /// The same, offering the kit a hub that says `features` does: the
     /// newest where it says [`VIEWS_KIT_3_FEATURE`], else
-    /// [`pill_proto::SIDEBAR_PAGE_KIT_LEAST`].
+    /// [`pill_proto::SIDEBAR_PAGE_KIT_LEAST`]. Views' settings with it, where
+    /// it says [`VIEW_CUSTOMIZE_FEATURE`], and edited built-in Views' updates,
+    /// where [`STOCK_VIEW_EDITS_FEATURE`].
     pub fn with_kit(mut self, features: &[String]) -> SidebarPages {
-        let said = features.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(VIEWS_KIT_3_FEATURE));
-        self.kit = if said { pill_proto::SIDEBAR_PAGE_KIT_VERSION } else { pill_proto::SIDEBAR_PAGE_KIT_LEAST };
+        let says = |id: &str| features.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(id));
+        self.kit = if says(VIEWS_KIT_3_FEATURE) { pill_proto::SIDEBAR_PAGE_KIT_VERSION } else { pill_proto::SIDEBAR_PAGE_KIT_LEAST };
+        self.customize = says(VIEW_CUSTOMIZE_FEATURE);
+        self.stock_edits = says(STOCK_VIEW_EDITS_FEATURE);
         self
+    }
+
+    /// Whether Views' settings are offered here.
+    pub fn customizes(&self) -> bool {
+        self.customize
+    }
+
+    /// Whether an edited built-in View is offered updates here, and any one a
+    /// reset.
+    pub fn updates_edited(&self) -> bool {
+        self.stock_edits
     }
 
     /// The newest kit a View may be published with here.
@@ -110,6 +133,11 @@ impl SidebarPages {
         self.stock().get(blob).copied()
     }
 
+    /// The newest version of a template this release ships.
+    pub fn stock_template(&self, template_id: &str) -> Option<&'static crate::stock_views::StockViewSpec> {
+        self.stock().values().filter(|spec| spec.template_id == template_id).max_by_key(|spec| pill_proto::sidebar_page_semver(spec.template_version).unwrap_or_default()).copied()
+    }
+
     /// Whether a bundle can be served: kept, or a stock View's this release
     /// ships (an embedded one never copied to say so).
     fn has_bundle(&self, blob: &str) -> bool {
@@ -121,7 +149,7 @@ impl SidebarPages {
     /// View, or one whose template no longer ships.
     pub fn move_refusal(&self, page: &pill_proto::SidebarPage, home: bool) -> Option<String> {
         let origin = page.origin.as_ref()?;
-        let spec = self.stock().values().filter(|spec| spec.template_id == origin.template_id).max_by_key(|spec| pill_proto::sidebar_page_semver(spec.template_version).unwrap_or_default())?;
+        let spec = self.stock_template(&origin.template_id)?;
         crate::stock_views::scope_refusal(spec, home)
     }
 
@@ -139,6 +167,15 @@ impl SidebarPages {
     /// yet written there.
     pub fn bundle(&self, blob: &str) -> Option<String> {
         self.bundles.get(blob).or_else(|| self.stock().get(blob).map(|spec| spec.html.to_owned()))
+    }
+
+    /// The settings a kept bundle declares; none of them for one with no
+    /// block, or (published before the lint had a rule for it) a bad one.
+    /// `None`: the bundle is not kept.
+    pub fn settings(&self, blob: &str) -> Option<crate::sidebar_page_customize::Block> {
+        let html = self.bundle(blob)?;
+        let block = crate::sidebar_page_lint::customize_text(&html).and_then(|text| crate::sidebar_page_customize::parse(text).ok());
+        Some(block.unwrap_or_default())
     }
 
     /// A kept dataset.
@@ -215,6 +252,8 @@ pub struct Staged {
     /// Each action's script, by its hash, for its preflight.
     scripts: HashMap<String, String>,
     gc: Option<Arc<Mutex<()>>>,
+    /// See [`Staged::told_again`].
+    told_again: bool,
 }
 
 impl Staged {
@@ -232,9 +271,25 @@ impl Staged {
         pages.touch(blob)
     }
 
+    /// Has the stock bundle a View's edits were carried to kept once the
+    /// command is taken, though it is live nowhere: the next update is worked
+    /// out from it, whatever a later release ships.
+    fn keep_base(&mut self, pages: &Pages, spec: &crate::stock_views::StockViewSpec) {
+        if !self.touch(pages, &crate::stock_views::bundle_sha256(spec)) {
+            self.stage(pages, spec.html.to_owned());
+        }
+    }
+
     /// Whether it holds anything to write.
     pub fn is_empty(&self) -> bool {
         self.writes.is_empty() && self.touches.is_empty()
+    }
+
+    /// Whether it is a publish the record took before, made on a version that
+    /// is live no more: the record answers it as it did, or refuses it, and
+    /// never publishes it, so nothing of it is run or preflighted again.
+    pub fn told_again(&self) -> bool {
+        self.told_again
     }
 
     /// The bundle the command sent, when it sent one.
@@ -325,16 +380,64 @@ pub fn prepare(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>, com
     prepare_kept(pages, actor, named, None, command)
 }
 
-/// The View a publish lands on, as the record holds it now: its contract
-/// slots, its live bundle and the kit that is stamped with ([`stage`] reads
-/// it, only for a publish the caller may make there). What a publish that
+/// The View a publish lands on, as the record holds it now (or, for one sent
+/// again, as it was then: `past`): its contract slots, its live bundle and the
+/// kit that is stamped with ([`stage`] reads it, only for a publish the caller
+/// may make there). What a publish that
 /// leaves out its `contracts` or its bundle is linted against, and takes its
-/// kit from.
+/// kit from; and what the View was made of, for one that takes an update or
+/// is reset.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeptView {
     pub slots: Vec<String>,
     pub bundle_sha256: String,
     pub kit_version: u32,
+    /// The stock View it was made of, its own slots said
+    /// ([`pill_proto::SidebarPage::base_contracts`]).
+    pub origin: Option<pill_proto::SidebarPageOrigin>,
+    /// It sits on Home's sidebar.
+    pub home: bool,
+    /// It is as it was at the version a publish the record took before was
+    /// made on, live no more ([`Staged::told_again`]).
+    pub past: bool,
+}
+
+/// `takes_update` settled: the version of a View's template it names, as this
+/// release ships it, forked, with its own slots. The one it ships, or none: a
+/// View never says it is of a version nobody here can check.
+fn settle_update(pages: &SidebarPages, staged: &mut Staged, up: &mut pill_proto::SidebarPageUpsert, kept: Option<&KeptView>) -> Result<(), Rejected> {
+    let Some(version) = &up.takes_update else { return Ok(()) };
+    if !pages.updates_edited() {
+        return Err(Rejected::not_allowed(STOCK_VIEW_EDITS_NOT_OFFERED));
+    }
+    if up.html.is_none() && up.bundle_sha256.is_empty() {
+        return Err(refused("`takes_update` says which built-in version the page you send carries the edits to: send its `html` too"));
+    }
+    // No View there this caller may publish to: the record's to say.
+    let Some(kept) = kept else { return Ok(()) };
+    let spec = update_named(pages, "takes_update", version, kept.origin.as_ref(), kept.home).map_err(refused)?;
+    staged.keep_base(&pages.bundles, spec);
+    up.takes_base = Some(spec.carried_origin());
+    Ok(())
+}
+
+/// The version of a View's template that `field` names as `version`, for a
+/// View made of `origin`: the one this release ships, on a sidebar and in a
+/// kit it is for, and never older than the View is made of. Else why not.
+fn update_named(pages: &SidebarPages, field: &str, version: &str, origin: Option<&pill_proto::SidebarPageOrigin>, home: bool) -> Result<&'static crate::stock_views::StockViewSpec, String> {
+    let origin = origin.ok_or_else(|| format!("`{field}` is for a View made from a built-in one: publish without it"))?;
+    let spec = pages.stock_template(&origin.template_id).ok_or_else(|| format!("`{field}`: this hub ships no `{}` any more: publish without it", origin.template_id))?;
+    if version != spec.template_version {
+        return Err(format!("`{field}` is `{}`, the version of `{}` this hub ships", spec.template_version, spec.template_id));
+    }
+    // Rolled back past the version it is made of, this hub has no update for it.
+    if pill_proto::sidebar_page_semver(spec.template_version)? < pill_proto::sidebar_page_semver(&origin.template_version)? {
+        return Err(pill_proto::sidebar_page_update_older(spec.template_version, &origin.template_version));
+    }
+    match crate::stock_views::scope_refusal(spec, home).or_else(|| crate::stock_views::kit_refusal(spec, pages.kit)) {
+        Some(why) => Err(why),
+        None => Ok(spec),
+    }
 }
 
 /// [`prepare`], knowing the View the publish lands on (`kept`): a new
@@ -370,18 +473,35 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 if !matches!(actor, Actor::Hub) {
                     return Err(Rejected::not_allowed("a View's stock origin is the hub's alone to set: publish without `origin`"));
                 }
-                let Some(spec) = pages.stock_spec(&origin.base_sha256).filter(|spec| spec.template_id == origin.template_id && spec.template_version == origin.template_version) else {
+                let spec = pages.stock_spec(&origin.base_sha256).filter(|spec| spec.template_id == origin.template_id && spec.template_version == origin.template_version);
+                // No longer shipped: only a View put back to what it was made
+                // of itself, from what is kept of that.
+                let own = kept.filter(|_| up.reset).and_then(|kept| kept.origin.as_ref()).filter(|own| own.same_base(origin)).and_then(|own| own.base_contracts.clone());
+                let Some(slots) = spec.map(crate::stock_views::StockViewSpec::contracts).or(own) else {
                     return Err(refused(format!("{}@{} names no stock View this release ships", origin.template_id, origin.template_version)));
                 };
-                // Its bundle and its contracts exactly the template's: a
-                // stock origin never rides on another bundle or other slots.
-                if up.bundle_sha256 != origin.base_sha256 || up.html.is_some() {
-                    return Err(refused(format!("{}@{} is published by its stock bundle's hash alone", origin.template_id, origin.template_version)));
+                if let (Some(spec), false) = (spec, origin.is_built_in()) {
+                    // A member's edits, carried to this version: their page is
+                    // linted and run as any is, and the version's own bundle
+                    // and slots kept beside it.
+                    if up.html.is_none() || up.contracts.is_none() || origin.base_contracts.as_ref() != Some(&slots) {
+                        return Err(refused(format!("edits carried to {}@{} are sent as a page, with its slots and the template's own", origin.template_id, origin.template_version)));
+                    }
+                    if let Some(refusal) = crate::stock_views::kit_refusal(spec, pages.kit) {
+                        return Err(refused(refusal));
+                    }
+                    staged.keep_base(&pages.bundles, spec);
+                } else {
+                    // Its bundle and its contracts exactly the template's: a
+                    // stock origin never rides on another bundle or other slots.
+                    if up.bundle_sha256 != origin.base_sha256 || up.html.is_some() {
+                        return Err(refused(format!("{}@{} is published by its stock bundle's hash alone", origin.template_id, origin.template_version)));
+                    }
+                    if up.contracts.as_ref() != Some(&slots) {
+                        return Err(refused(format!("{}@{} declares its template's own contract slots, exactly", origin.template_id, origin.template_version)));
+                    }
                 }
-                if up.contracts.as_ref() != Some(&spec.contracts()) {
-                    return Err(refused(format!("{}@{} declares its template's own contract slots, exactly", origin.template_id, origin.template_version)));
-                }
-                if up.page.is_none() {
+                if let (Some(spec), true) = (spec, up.page.is_none()) {
                     let home = up.home || up.project.is_none();
                     if let Some(refusal) = crate::stock_views::scope_refusal(spec, home) {
                         return Err(refused(refusal));
@@ -393,6 +513,10 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 return Err(Rejected::not_allowed("a View's `kit` is the hub's alone to say, read from its bundle: publish without `kit`"));
             }
             up.kit = None;
+            if (up.takes_base.is_some() || up.reset) && !matches!(actor, Actor::Hub) {
+                return Err(Rejected::not_allowed("`takes_base` and `reset` are the hub's alone to send: publish without them"));
+            }
+            up.takes_base = None;
             // A `path` is read into `html` on the way in, from the
             // publishing thread's own machine (`WayIn::read_sidebar_page_path`);
             // one still here was never read.
@@ -402,12 +526,14 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
             // A pin: no bundle, no actions, nothing to lint or stage (so no
             // smoke check or preflight follows: `staged.html` stays none).
             if up.deliverable.is_some() || up.wiki_page.is_some() {
-                if up.html.is_some() || up.expected_sha256.is_some() || !up.bundle_sha256.is_empty() || up.actions.as_ref().is_some_and(|a| !a.is_empty()) || up.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
+                let carries = up.html.is_some() || up.expected_sha256.is_some() || !up.bundle_sha256.is_empty() || up.takes_update.is_some();
+                if carries || up.actions.as_ref().is_some_and(|a| !a.is_empty()) || up.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
                     let what = if up.deliverable.is_some() { "deliverable" } else { "wiki doc" };
                     return Err(refused(format!("a pinned {what} carries no `html` or `actions` (nor `expected_sha256`): pin it alone, or publish a View of its own")));
                 }
                 return Ok(staged);
             }
+            settle_update(pages, &mut staged, up, kept)?;
             // The bundle exactly as tested: its hash checked before it is
             // linted, so a mismatch is told first and nothing is staged.
             if let Some(expected) = up.expected_sha256.take() {
@@ -557,6 +683,11 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 pill_proto::sidebar_page_label(title).map_err(refused)?;
             }
         }
+        // A `path` or an `attachment` is read into `data` on the way in
+        // (`WayIn::read_dataset_source`); one still here was never read.
+        Command::SidebarPageDatasetPut(put) if put.path.is_some() || put.attachment.is_some() => {
+            return Err(refused("a dataset's `path` and `attachment` are read by the hub on the way in: send the dataset's `data`"));
+        }
         Command::SidebarPageDatasetPut(put) => match put.data.take() {
             Some(data) => {
                 let text = serde_json::to_string(&data).map_err(|err| refused(err.to_string()))?;
@@ -619,7 +750,15 @@ impl RunsIn {
 /// say it is that thread's, and no publish names another's. The record is
 /// told whether it runs in one ([`pill_proto::SidebarPageUpsert`]'s
 /// `from_sandbox`), whatever the caller sent there.
-pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command: &mut Command, runs: RunsIn) -> Result<Option<Staged>, Rejected> {
+///
+/// `id`: the command's own. A publish the record took under it before, made on
+/// a version live no more, is held to the View as it was at that version: what
+/// it declares now is no reason to refuse the answer it had then.
+pub async fn stage_sent(record: &Record, pages: &SidebarPages, id: Option<&str>, actor: &Actor, command: &mut Command, runs: RunsIn) -> Result<Option<Staged>, Rejected> {
+    if let Command::SidebarPageCustomize(change) = command {
+        settle_custom(record, pages, actor, change).await?;
+        return Ok(None);
+    }
     if !matches!(command, Command::SidebarPageUpsert(_) | Command::SidebarPageUpdateMeta(_) | Command::SidebarPageDatasetPut(_)) {
         return Ok(None);
     }
@@ -728,7 +867,8 @@ pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command
             }
         }
     }
-    let kept = kept_view(record, actor, command).await?;
+    let kept = kept_view(record, id, actor, command).await?;
+    let told_again = kept.as_ref().is_some_and(|kept| kept.past);
     let (pages, who, mut taken) = (pages.clone(), actor.clone(), command.clone());
     let (taken, staged) = tokio::task::spawn_blocking(move || {
         let staged = prepare_kept(&pages, &who, &named, kept.as_ref(), &mut taken);
@@ -736,26 +876,75 @@ pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command
     })
     .await
     .map_err(|err| Rejected::Failed { error: err.to_string() })?;
-    let staged = staged?;
+    let staged = Staged { told_again, ..staged? };
     *command = taken;
     Ok(Some(staged))
+}
+
+/// [`stage_sent`] for a command new to the record.
+pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command: &mut Command, runs: RunsIn) -> Result<Option<Staged>, Rejected> {
+    stage_sent(record, pages, None, actor, command, runs).await
+}
+
+/// The refusal to a View's settings changed on a hub that does not offer
+/// them ([`VIEW_CUSTOMIZE_FEATURE`]).
+pub const VIEW_CUSTOMIZE_NOT_OFFERED: &str = "this hub does not offer Views' settings";
+
+/// `sidebar_page.customize`, held to the live version's own settings before
+/// the record is told: the record never reads a bundle. Each name is put as
+/// the setting's id now ([`crate::sidebar_page_customize::Block::settle`]).
+/// Refused whoever asks where the hub does not offer them: nothing is chosen
+/// that no screen shows. A View the caller may not change, or a pin, is left
+/// to the record, whose refusal is then all it hears.
+///
+/// Settled from the bundle alone, never from what is chosen now, so the same
+/// command sent again is the same to the record, which then answers as it did.
+///
+/// A version published between this and the record's own word may take a
+/// value no more: such a value is kept and does not hold, as one an update
+/// leaves behind ([`crate::sidebar_page_customize::Block::chosen`]).
+async fn settle_custom(record: &Record, pages: &SidebarPages, actor: &Actor, change: &mut pill_proto::SidebarPageCustomize) -> Result<(), Rejected> {
+    if !pages.customizes() {
+        return Err(Rejected::not_allowed(VIEW_CUSTOMIZE_NOT_OFFERED));
+    }
+    let failed = |error: String| Rejected::Failed { error };
+    let (who, id) = (actor.clone(), change.page.clone());
+    let found = record
+        .read(move |store| {
+            let Some(page) = store.find::<pill_proto::SidebarPage>(id.as_str())? else { return Ok(None) };
+            let sees = matches!(who, Actor::Member { .. } | Actor::Hub) || store.sidebar_page_names_blob(&who, &page.id, &page.bundle_sha256)?;
+            Ok((sees && !page.is_pin()).then_some(page.bundle_sha256))
+        })
+        .await
+        .map_err(|err| failed(err.to_string()))?;
+    let Some(bundle) = found else { return Ok(()) };
+    let pages = pages.clone();
+    let block = tokio::task::spawn_blocking(move || pages.settings(&bundle)).await.map_err(|err| failed(err.to_string()))?;
+    let block = block.ok_or_else(|| refused("the View's bundle is not kept on this hub, so its settings cannot be read: publish it again"))?;
+    change.set = block.settle(std::mem::take(&mut change.set)).map_err(refused)?;
+    Ok(())
 }
 
 /// The View a publish lands on, read from the record, when [`prepare_kept`]
 /// needs it: for its slots, a bundle sent without `contracts`, or the other
 /// way round; for its kit, anything sent without a bundle, or with the one it
-/// has. Only where the
+/// has; and for what it was made of, one that takes an update or is reset.
+/// Only where the
 /// record would take this caller's publish there
 /// (`sidebar_page_publish_target`): no caller learns of a View it may not
-/// publish to. A new View, a pin or a stock View's publish has none.
-async fn kept_view(record: &Record, actor: &Actor, command: &Command) -> Result<Option<KeptView>, Rejected> {
+/// publish to. A new View, a pin or a stock View's publish has none, but for
+/// a reset.
+///
+/// One taken before under this `id`, made on a version the View has moved on
+/// from and still keeps, is given the View as it was then ([`as_of`]).
+async fn kept_view(record: &Record, id: Option<&str>, actor: &Actor, command: &Command) -> Result<Option<KeptView>, Rejected> {
     let Command::SidebarPageUpsert(up) = command else { return Ok(None) };
     let pin = up.deliverable.is_some() || up.wiki_page.is_some();
-    if pin || up.origin.is_some() {
+    if pin || (up.origin.is_some() && !up.reset) {
         return Ok(None);
     }
     let target = pill_proto::SidebarPageUpsert { page: up.page.clone(), id: up.id.clone(), project: up.project.clone(), home: up.home, slug: up.slug.clone(), ..Default::default() };
-    let who = actor.clone();
+    let (who, id, read) = (actor.clone(), id.map(str::to_owned), up.expected_version);
     record
         .read(move |store| {
             let Some((project, _)) = store.sidebar_page_publish_target(&who, &target)? else { return Ok(None) };
@@ -766,7 +955,21 @@ async fn kept_view(record: &Record, actor: &Actor, command: &Command) -> Result<
                     store.all::<pill_proto::SidebarPage>()?.into_iter().find(|page| page.project == project && page.slug == slug)
                 }
             };
-            Ok(page.filter(|page| !page.is_pin()).map(|page| KeptView { slots: page.contracts.iter().map(|slot| slot.slot.clone()).collect(), bundle_sha256: page.bundle_sha256, kit_version: page.kit_version }))
+            let Some(page) = page.filter(|page| !page.is_pin()) else { return Ok(None) };
+            let was = match (read.filter(|read| *read != page.version), &id) {
+                (Some(read), Some(id)) if store.recorded(id)? => as_of(&page, read),
+                _ => None,
+            };
+            let past = was.is_some();
+            let page = was.unwrap_or(page);
+            Ok(Some(KeptView {
+                slots: page.contracts.iter().map(|slot| slot.slot.clone()).collect(),
+                origin: page.origin.clone().map(|origin| pill_proto::SidebarPageOrigin { base_contracts: page.base_contracts().map(<[_]>::to_vec), ..origin }),
+                home: page.project.is_none(),
+                bundle_sha256: page.bundle_sha256,
+                kit_version: page.kit_version,
+                past,
+            }))
         })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })
@@ -805,10 +1008,15 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     let now = with.now;
     match name {
         "sidebar_page.guide" => {
-            let _: pill_proto::SidebarPageGuideArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
+            let asked: pill_proto::SidebarPageGuideArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
+            if let Some(part @ pill_proto::SidebarPageGuidePart::Customize) = asked.part {
+                let (settings, updates) = with.way.map_or((false, false), |way| (way.sidebar_pages.customizes(), way.sidebar_pages.updates_edited()));
+                return Ok(json!({ "part": part, "guide": customize_guide(settings, updates) }));
+            }
             let kit = with.way.map_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST, |way| way.sidebar_pages.kit());
             let links = with.way.is_some_and(|way| way.offers_feature(VIEW_OPEN_LINKS_FEATURE));
-            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), links, kit))
+            let said = guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), links, kit);
+            Ok(if with.way.is_some_and(|way| way.sidebar_pages.customizes()) { said } else { without_customize(said) })
         }
         "sidebar_page.list" => {
             let asked: SidebarPageListArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
@@ -820,11 +1028,49 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         }
         "sidebar_page.read" => {
             let asked: SidebarPageReadArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
-            let html = asked.html;
+            let (html, outline) = (asked.html, asked.outline);
+            let section = asked.section.clone().filter(|name| !name.trim().is_empty());
             let who = actor.clone();
             let (rev, answer) = record.read(move |store| Ok((store.revision(), store.sidebar_page_read(&who, &asked, now)))).await.map_err(|err| err.to_string())?;
             let (mut page, bundle, version) = answer.map_err(|err| err.to_string())?;
             page["rev"] = json!(rev);
+            if outline || section.is_some() {
+                if bundle.is_empty() {
+                    return Err("a pin has no sections: open what it pins".into());
+                }
+                let pages = with.way.ok_or("a page's bundle is read on the hub")?.sidebar_pages.clone();
+                let parts = tokio::task::spawn_blocking(move || {
+                    let content = pages.bundle(&bundle).ok_or_else(|| format!("the bundle of version {version} is not kept on this hub"))?;
+                    page_parts(&content, outline, section.as_deref(), html)
+                });
+                let parts = parts.await.map_err(|err| err.to_string())??;
+                // What a patch of it names, and no more of the page.
+                let mut said: serde_json::Map<String, Value> = ["id", "title", "version", "read_version", "rev"].into_iter().map(|key| (key.to_owned(), page[key].take())).collect();
+                said.extend(parts);
+                return Ok(Value::Object(said));
+            }
+            // The settings the version read has, what is chosen for each, and
+            // the revision a change of them is made from, which a reset does
+            // not start again: worked out here, never kept twice. A pin has
+            // none. Nor is any said where the bundle is not kept: which it has
+            // is not known, and a change is refused for the same reason.
+            if let Some(way) = with.way.filter(|way| way.sidebar_pages.customizes()) {
+                let (pages, blob) = (way.sidebar_pages.clone(), bundle.clone());
+                let block = if bundle.is_empty() { None } else { tokio::task::spawn_blocking(move || pages.settings(&blob)).await.map_err(|err| err.to_string())? };
+                if let Some(block) = block {
+                    let kept: Option<pill_proto::SidebarPageCustom> = page.get("custom").and_then(|custom| serde_json::from_value(custom.clone()).ok());
+                    let (values, revs, rev) = kept.map(|kept| (kept.values, kept.revs, kept.rev)).unwrap_or_default();
+                    let at = page["custom_rev"].as_u64().unwrap_or_default().max(rev);
+                    page["customize"] = json!({ "controls": block.controls(), "values": block.chosen(&values, &revs), "rev": at });
+                }
+            } else if let Some(row) = page.as_object_mut() {
+                // Chosen while they were offered: nothing is said of them now.
+                row.remove("custom");
+                row.remove("custom_rev");
+                for version in row.get_mut("versions").and_then(Value::as_array_mut).into_iter().flatten() {
+                    version.as_object_mut().map(|version| version.remove("custom"));
+                }
+            }
             if html {
                 let way = with.way.ok_or("a page's bundle is read on the hub")?;
                 let pages = way.sidebar_pages.clone();
@@ -937,6 +1183,189 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     }
 }
 
+/// What `sidebar_page.read` answers of a page read by its sections: its
+/// `outline`, one `section` with its text, and the whole of it only where
+/// that is asked for too.
+fn page_parts(content: &str, outline: bool, section: Option<&str>, html: bool) -> Result<serde_json::Map<String, Value>, String> {
+    let parts = crate::sidebar_page_sections::Outline::of(content);
+    let mut said = serde_json::Map::new();
+    if outline {
+        let (listed, more) = parts.listed();
+        said.insert("outline".to_owned(), json!(listed));
+        if more > 0 {
+            said.insert("more".to_owned(), json!(more));
+        }
+    }
+    if let Some(name) = section {
+        said.insert("section".to_owned(), parts.section(name)?);
+    }
+    if html {
+        said.insert("html".to_owned(), json!(content));
+    }
+    Ok(said)
+}
+
+// ---- A patch ----
+
+/// The tool that edits part of a View's page: the hub's own, sent on as the
+/// thread's `sidebar_page.upsert` of the page whole.
+pub const PATCH_TOOL: &str = "sidebar_page_patch";
+/// The command it is published with.
+const PUBLISH: &str = "sidebar_page.upsert";
+
+/// The tool, as a thread is offered it: never core (found with `tool_find`).
+pub fn patch_spec() -> pill_proto::wire::ToolSpec {
+    let text = |description: &str| json!({ "type": "string", "description": description });
+    pill_proto::wire::ToolSpec {
+        name: PATCH_TOOL.to_owned(),
+        description: "Edit part of a View's page without sending the rest: each `find` becomes its `replace`, all or none, as a new version checked as any publish is. Read `outline` or a `section` with `sidebar_page_read` first.".to_owned(),
+        input: crate::tools::compact_schema(json!({
+            "type": "object",
+            "properties": {
+                "page": text("The View, `spg_…`."),
+                "expected_version": { "type": "integer", "minimum": 1, "description": "The live version you read: refused if it moved on." },
+                "note": text("What this version changes."),
+                "onto": text("Start from this built-in version (`2.0.0`) as shipped, not the live page: send every edit to keep; any other page edit is dropped (slots merge)."),
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": pill_proto::SIDEBAR_PAGE_PATCH_EDITS_MOST,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "section": text("Its name in the `outline`; left out, the whole page."),
+                            "find": text("Exact text, there once."),
+                            "replace": { "type": "string" },
+                        },
+                        "required": ["find", "replace"],
+                    },
+                },
+            },
+            "required": ["page", "expected_version", "edits"],
+        })),
+        label: Some("Edit a View".to_owned()),
+        reads: false,
+    }
+}
+
+/// `sidebar_page_patch` by `thread`: the edits made here on the version it
+/// read, and the page they make sent as its own `sidebar_page.upsert`, down
+/// the one way every publish takes ([`crate::way_in::WayIn`]). It is linted,
+/// held to its slots, run and weighed there as any other, so a patch does
+/// nothing that publish may not; `shown` and `call` are the tool call's own,
+/// as they are for that command.
+///
+/// The View is read only where the record would take this thread's publish
+/// there: else the thread hears what a read of it would say.
+pub async fn patch(way: &crate::way_in::WayIn, thread: &pill_proto::ThreadId, call: &str, shown: pill_proto::Shown, mut args: Value) -> Result<Value, (String, crate::tools::ArgsWrong)> {
+    use crate::tools::{command_answer, command_id, refusal, take_idempotency_key, ArgsWrong};
+    let failed = |error: String| (error, ArgsWrong::None);
+    let key = take_idempotency_key(&mut args).map_err(|why| (why, ArgsWrong::Shape))?;
+    let asked: pill_proto::SidebarPagePatchArgs = crate::tool_args::from_args(args).map_err(|err| (shaped(PATCH_TOOL)(err), ArgsWrong::Shape))?;
+    asked.check().map_err(|why| (why, ArgsWrong::Refused))?;
+    let actor = Actor::Thread { thread: thread.clone() };
+    let id = command_id(thread, call, "sidebar_page.patch", key.as_deref());
+
+    let (who, page, sent, now) = (actor.clone(), asked.page.clone(), id.clone(), way.clock.now());
+    let found = way
+        .record
+        .read(move |store| {
+            let target = pill_proto::SidebarPageUpsert { page: Some(page.clone()), ..Default::default() };
+            if store.sidebar_page_publish_target(&who, &target)?.is_some() {
+                if let Some(found) = store.find::<pill_proto::SidebarPage>(page.as_str())? {
+                    return Ok(Ok((found, store.recorded(&sent)?)));
+                }
+            }
+            Ok(Err(store.sidebar_page_read(&who, &SidebarPageReadArgs { page: Some(page), ..Default::default() }, now).err()))
+        })
+        .await
+        .map_err(|err| failed(err.to_string()))?;
+    let (live, again) = found.map_err(|why| {
+        failed(match why {
+            Some(pill_record::StoreError::Refused(rejected)) => refusal(&rejected),
+            Some(why) => why.to_string(),
+            None => "a pin has no page to edit, and no other View may be edited but where this thread may publish it".to_owned(),
+        })
+    })?;
+    // Sent again, its answer lost: made on the version it was made on then,
+    // so it is the same publish and the record answers as it did.
+    let read = match asked.expected_version {
+        version if version == live.version => Some(live.clone()),
+        version if again => as_of(&live, version),
+        _ => None,
+    };
+    let Some(read) = read else {
+        return Err(failed(refusal(&Rejected::Conflict { reason: format!("the page is at version {} now: read it again", live.version) })));
+    };
+
+    let (pages, version) = (way.sidebar_pages.clone(), read.version);
+    let made = tokio::task::spawn_blocking(move || patched(&pages, &read, asked)).await.map_err(|err| failed(err.to_string()))?;
+    let (up, lines) = made.map_err(|why| (why, ArgsWrong::Refused))?;
+    let up = serde_json::to_value(&up).map_err(|err| failed(err.to_string()))?;
+    let applied = Box::pin(way.send_shown(shown, actor, Some(id), PUBLISH, up, Vec::new())).await.map_err(|rejected| failed(refusal(&rejected)))?;
+    let mut answer = command_answer(&applied);
+    answer["lines"] = json!(lines);
+    if matches!(applied.output, pill_proto::Output::SidebarPage { version: now, .. } if now == version) {
+        answer["note"] = json!("the edits change nothing: no new version");
+    }
+    Ok(answer)
+}
+
+/// A View as it was at one of its kept versions: its page and that one's kit,
+/// its slots, its actions and what it was made of. None where that is not kept.
+pub(crate) fn as_of(page: &pill_proto::SidebarPage, version: u32) -> Option<pill_proto::SidebarPage> {
+    let kept = page.kept(version)?.clone();
+    let mut was = page.clone();
+    was.versions.retain(|one| one.version <= version);
+    was.origin = kept.origin.or_else(|| page.origin.clone().map(|origin| pill_proto::SidebarPageOrigin { state: kept.origin_state.unwrap_or(origin.state), ..origin }));
+    was.kit_version = kept.kit_version.unwrap_or(page.kit_version);
+    (was.version, was.bundle_sha256, was.contracts, was.actions) = (version, kept.bundle_sha256, kept.contracts, kept.actions);
+    Some(was)
+}
+
+/// What is left to do where a View's slots cannot be merged by themselves.
+const ONTO_WHOLE: &str = "publish the page whole with `sidebar_page_upsert`, its `contracts` and `takes_update`";
+
+/// The publish a patch makes of a View as it was read, and the lines each
+/// edit is on in it: the live page with the edits made, or (`onto`) the
+/// built-in version named, as it ships, with these edits alone. Onto that go
+/// the View's own slots too, merged with that version's by name as an update
+/// merges them ([`crate::stock_view_merge`]): the page it ships reads its own.
+pub(crate) fn patched(pages: &SidebarPages, page: &pill_proto::SidebarPage, asked: pill_proto::SidebarPagePatchArgs) -> Result<(pill_proto::SidebarPageUpsert, Vec<[usize; 2]>), String> {
+    use crate::stock_view_merge::{merge, Side};
+    let onto = asked.onto.as_deref().map(str::trim).filter(|version| !version.is_empty());
+    let mut up = pill_proto::SidebarPageUpsert { page: Some(asked.page), expected_version: Some(asked.expected_version), note: asked.note, takes_update: onto.map(str::to_owned), ..Default::default() };
+    let html = match onto {
+        None => pages.bundle(&page.bundle_sha256).ok_or_else(|| format!("the bundle of version {} is not kept on this hub: publish the page whole with `sidebar_page_upsert`", page.version))?,
+        Some(version) => {
+            if !pages.updates_edited() {
+                return Err(STOCK_VIEW_EDITS_NOT_OFFERED.to_owned());
+            }
+            let spec = update_named(pages, "onto", version, page.origin.as_ref(), page.project.is_none())?;
+            let theirs = spec.contracts();
+            match page.base_contracts() {
+                Some(base) => {
+                    let side = |slots| Side { html: "", slots };
+                    let merged = merge(side(base), side(&page.contracts), side(&theirs));
+                    let Some((_, slots)) = merged.result else {
+                        let names: Vec<String> = merged.clashes.iter().filter_map(|clash| clash.name.as_ref()).map(|name| format!("`{name}`")).collect();
+                        return Err(format!("`onto`: this View and {version} each changed the slot {}: {ONTO_WHOLE}", names.join(", ")));
+                    };
+                    up.contracts = Some(slots).filter(|slots| *slots != page.contracts);
+                }
+                // With nothing kept of the slots it was made with, whose is
+                // whose is not known: only the same ones need no telling apart.
+                None if page.contracts == theirs => {}
+                None => return Err(format!("`onto`: the slots this View was made with are not kept on this hub, so its own cannot be told from those of {version}: {ONTO_WHOLE}")),
+            }
+            spec.html.to_owned()
+        }
+    };
+    let made = crate::sidebar_page_sections::patch(&html, &asked.edits, onto)?;
+    up.html = Some(made.html);
+    Ok((up, made.lines))
+}
+
 /// Views' badges and icons of their own (`pill_proto::features`): where the
 /// hub does not offer them no screen draws either, so neither the guide nor
 /// a tool says anything of them.
@@ -950,6 +1379,19 @@ pub const VIEWS_KIT_3_FEATURE: &str = "views_kit_3";
 /// Web pages opened from a View (`pill_proto::features`): where the hub does
 /// not offer it the app opens none, and the guide has a View copy the address.
 pub const VIEW_OPEN_LINKS_FEATURE: &str = "view_open_links";
+
+/// Views' settings (`pill_proto::features`): where the hub does not offer
+/// them none is changed, whoever asks, and a read and the guide say nothing
+/// of them. A block a View declares them in is held to its rule either way.
+pub const VIEW_CUSTOMIZE_FEATURE: &str = "view_customize";
+
+/// An edited built-in View's updates, and Reset to built-in
+/// (`pill_proto::features`): where the hub does not offer them no edited View
+/// is listed among the updates, none is reset, and no publish `takes_update`.
+pub const STOCK_VIEW_EDITS_FEATURE: &str = "stock_view_edits";
+
+/// The refusal to each of those there.
+pub const STOCK_VIEW_EDITS_NOT_OFFERED: &str = "this hub does not offer an edited built-in View's updates, or a reset";
 
 /// The brands a View's icon may be, sorted: each built-in integration's own
 /// mark, by its folder, and the few no integration carries
@@ -980,7 +1422,11 @@ pub fn is_svg_file(name: &str, bytes: &[u8]) -> bool {
 fn guide(badges: bool, links: bool, kit: u32) -> Value {
     let rules: Vec<Value> = crate::sidebar_page_lint::RULES
         .iter()
-        .map(|rule| json!({ "rule": rule, "fix": crate::sidebar_page_lint::fix_of(rule, kit) }))
+        .map(|rule| {
+            let fix = crate::sidebar_page_lint::fix_of(rule, kit);
+            // Where a setting may be put, but for the badge where none is offered.
+            json!({ "rule": rule, "fix": if badges { fix.to_owned() } else { fix.replace(BADGE_PLACE_SAID, " or layout") } })
+        })
         .collect();
     let mut said = json!({
         "guide": guide_said(badges, links, kit),
@@ -1057,6 +1503,66 @@ fn guide_said(badges: bool, links: bool, kit: u32) -> String {
     said.replace(", `sidebar_page.badge_set`", "")
 }
 
+/// The badge as a place for a setting, as the `customize` rule's fix says it.
+const BADGE_PLACE_SAID: &str = ", layout or badge";
+
+/// What [`GUIDE`] says of a View's settings, in its lint rules.
+const CUSTOMIZE_SAID: &str = " Settings: customize.";
+
+/// The guide's answer where the hub does not offer Views' settings
+/// ([`VIEW_CUSTOMIZE_FEATURE`]): the same without a word of them.
+fn without_customize(mut said: Value) -> Value {
+    if let Some(text) = said["guide"].as_str() {
+        said["guide"] = json!(text.replacen(CUSTOMIZE_SAID, "", 1));
+    }
+    if let Some(rules) = said["lint_rules"].as_array_mut() {
+        rules.retain(|rule| rule["rule"] != "customize");
+    }
+    said
+}
+
+/// How to change a View there is (`sidebar_page.guide` with `part`), read when
+/// it is needed: the guide itself is full. `settings`: whether this hub offers
+/// Views' settings; `updates`: whether it offers an edited built-in View's
+/// updates. Not a word is said of either where it does not.
+fn customize_guide(settings: bool, updates: bool) -> String {
+    let when = |on: bool, text: &'static str| if on { text } else { "" };
+    CUSTOMIZE_GUIDE
+        .replace("{{block}}", when(settings, "`pill-customize` (the settings block), "))
+        .replace("{{setting}}", when(settings, "- **A setting**, where the View has one: `sidebar_page_read` says them under `customize`, and `sidebar_page_customize` chooses for everyone who sees the View. No new version, and a built-in View stays built in.\n"))
+        .replace("{{onto}}", when(updates, "- `onto: \"2.0.0\"` starts from that version of the built-in View as this hub ships it, not from the live page: send every edit of the member's to keep, as any other is dropped. Each `find` is text of that version, which `sidebar_page_read` does not show. Slots the member changed are kept, and its new ones come with it.\n"))
+        .replace("{{prefer}}", when(settings, "- **A setting before a rewrite.** Asked twice to change the same thing, give it a control in the `pill-customize` block (the `customize` lint rule says its shape).\n"))
+}
+
+/// [`customize_guide`], but for what only some hubs offer.
+const CUSTOMIZE_GUIDE: &str = r#"# Changing a View
+
+Make the lightest change that does it:
+{{setting}}- **`sidebar_page_patch`**: part of the page. You read and send that part alone.
+- **`sidebar_page_upsert`** with the whole `html` or a `path`: a new design, or the View's `actions` or `contracts`, which a patch leaves as they are.
+
+## Read a part
+- `sidebar_page_read` with `outline: true` answers each section's `name`, `kind`, `lines`, `bytes` and `hash`, and the live `version`. A section whose `hash` is as it was has not changed.
+- With `section: "drawDetail"` it answers that one's text. Read `html` only to redo the page.
+- A section is what the page marks, and what it does not is found: {{block}}`#rows` (an element's `id`), `.row` (style rules in a row that begin with that class; `css`: with none), `drawDetail` (what a script declares at its top) and `mount()` (a long call there). The second of a name is `name~2`.
+
+## Patch it
+```json
+{ "page": "spg_…", "expected_version": 7, "note": "Add an Owner column",
+  "edits": [{ "section": "drawDetail", "find": "[\"State\", r.state]", "replace": "[\"State\", r.state], [\"Owner\", r.owner]" }] }
+```
+- `find` is the page's exact text, spaces and line ends too, there once in its section (in the page, with none named). To add, find what it goes beside and say that again in `replace`.
+- Every `find` is looked for in the page as you read it, not as another edit leaves it. All land or none does: a refusal says which edit, and whether it matched 0 times or more than once.
+- `expected_version` is the live version you read. Refused as moved on, somebody published since: read the sections again and patch that.
+- At most 32 edits and 256 KiB.
+{{onto}}- The page is then published whole, as `sidebar_page_upsert` would: linted, run, and live at once as a new version. The answer has that version and the `lines` each edit is on now.
+
+## Write one that is easy to change
+- **Mark its parts**: `/*columns:begin*/ … /*columns:end*/` in a script or a style, `<!--list:begin--> … <!--list:end-->` in the markup. A name is lower-case letters, digits and `-` (32 at most, a letter first), once in the page, never one part inside another.
+- **What people change comes first**: tabs, sorts, columns, sections and labels as lists at the top of the script, before any function. Another tab is then one line.
+{{prefer}}- **The kit's helpers before your own drawing**, and named functions at the top of the script, so each is a section.
+"#;
+
 /// `text` as `kit` says it: what `{{2}}…{{/2}}` holds under kit 2,
 /// `{{3}}…{{/3}}` under kit 3, all else as it is. No span holds another.
 fn kit_said(text: &str, kit: u32) -> String {
@@ -1108,7 +1614,7 @@ fn record_rows_said() -> String {
 /// How to compose a View on kit 3, said in [`GUIDE`] before any signature;
 /// then [`GUIDE_SKELETON`].
 const GUIDE_COMPOSE: &str = r#"## Compose (kit 3)
-Take the shape that fits the work. Never open with a row of number cards.
+Take the shape that fits. Never open with a row of number cards.
 - **Workbench**: many things, one open at a time (pull requests, tickets, leads, runs): `<main class="u-page u-wb">`, a `groupedList`, a detail with `tabs`, `layout: "full"`.
 - **Ledger**: rows compared by their columns (invoices, assets): `filterBar` and `dataGrid`, `layout: "full"`.
 - **Board**: things moving through stages: `kanban`, `layout: "full"`.
@@ -1118,15 +1624,15 @@ Take the shape that fits the work. Never open with a row of number cards.
 To look native:
 1. Group by what to do next: `Needs attention` first, done last.
 2. A row is an icon in its tone, a title, and one line of facts (`web#203 · 1 check failed · +123 −12`), never the group's name. A short time ends it (`pill.ui.ago`).
-3. A hue is a meaning, always beside an icon or a word: `data-tone="ok|warn|fault|info|merged|muted"`. What is fine stays plain; colour what needs a look.
+3. A hue is a meaning, always beside an icon or a word: `data-tone="ok|warn|fault|info|merged|muted"`. Colour only what needs a look.
 4. Counts and labels, never a sentence: `3 failed · 12 passed`.
 5. One strong button (`.pri`) at most, for what to do next. The rest are plain, or icon buttons (`.u-ib`) in a bar. A composer is one `.u-panel` holding its `textarea.u-input` and buttons.
-6. No cards round a list, a pane or a section: space and one hairline part them. The app's bar says the View's name.
+6. No cards round a list, a pane or a section: space and one hairline part them.
 7. Draw empty, loading and failed too: `.u-empty` with the one thing to do, `.u-sk`, `.u-fail` with Try again. No match: say so, offer Clear, empty the detail.
 8. Look at 1440, 834 and 390 wide, Dark and Light.
 
 ### A workbench to start from
-Publish it as it is (`layout: "full"`), over the project's items, then make its rows, groups and tabs the member's own. On Home, name a `project` in its feed's `filter`, or it spans them all.
+Publish it as is (`layout: "full"`), then make its rows, groups and tabs the member's own. On Home, name a `project` in its feed's `filter`, or it spans all.
 "#;
 
 /// The workbench the guide gives to start from: it is published as it is,
@@ -1201,7 +1707,7 @@ A View is a small tool the member's agents build on demand and pin to a project'
 - A project wiki doc pins the same way, to its own project's sidebar alone: `wiki_page: "wk_..."` (title from the doc, icon `book-open`). This is not `wiki_pin`: a sidebar pin never puts the doc in agents' prompts, and unpinning leaves the doc as it is.
 
 ## Publish
-`sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; {{2}}`full` only for Kanban boards and dense grids{{/2}}{{3}}`full` as Compose says{{/3}}) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. Built and tested a bundle? Send its `path` instead (relative, in your folder; absolute, any file your thread may read; a job's pulled file too): it is read byte for byte, and `expected_sha256` (its sha256) refuses any other bundle. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`, then `sidebar_page_read` with `html: true`, fix and publish again.
+`sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; {{2}}`full` only for Kanban boards and dense grids{{/2}}{{3}}`full` as Compose says{{/3}}) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. Built and tested a bundle? Send its `path` instead (relative, in your folder; absolute, any file your thread may read; a job's pulled file too): it is read byte for byte, and `expected_sha256` (its sha256) refuses any other bundle. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`{{2}}, then `sidebar_page_read` with `html: true`, fix and publish again.{{/2}}{{3}} and fix it. To edit part of a View: `sidebar_page_guide` with `part: "customize"`.{{/3}}
 
 ## Icons and badges
 - A View's icon leads its sidebar row. Pick the first of these that fits:
@@ -1223,17 +1729,17 @@ A View is a small tool the member's agents build on demand and pin to a project'
 
 ## pill-kit.css (kit {{2}}2{{/2}}{{3}}3{{/3}})
 Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii are tokens that follow Dark and Light live: write `var(--u-…)` or `currentColor`, never a color literal (a `var(--x, #fff)` fallback is a literal too).
-- Surfaces and ink: `--u-ground` (the page), `--u-panel` (one step up), `--u-step` (a second step, the most), `--u-rule` (hairlines), `--u-text`, `--u-text-2` (secondary), {{2}}`--u-fault`, `--u-ok`, {{/2}}`--u-focus`, `--u-select`. No shadows, no gradients, never nested cards.
-{{3}}- Inks, for words and icons: `--u-ok` (passed, ready), `--u-warn` (running, behind), `--u-fault` (failed, blocked), `--u-info` (waiting on someone), `--u-merged` (landed), `--u-added` and `--u-deleted` (`+N`, `−N`); `--u-text-3` for delimiters and durations, on the ground or a panel.
+- Surfaces and ink: `--u-ground` (the page), `--u-panel` (one step up), `--u-step` (a second step, the most), `--u-rule` (hairlines), `--u-text`, `--u-text-2` (secondary), {{2}}`--u-fault`, `--u-ok`, {{/2}}`--u-focus`, `--u-select`. No shadows, no gradients{{2}}, never nested cards{{/2}}.
+{{3}}- Inks: `--u-ok` (passed, ready), `--u-warn` (running, behind), `--u-fault` (failed, blocked), `--u-info` (waiting on someone), `--u-merged` (landed), `--u-added` and `--u-deleted` (`+N`, `−N`); `--u-text-3` for delimiters and durations, on the ground or a panel.
 - Tints, their grounds: `--u-tint-ok`, `--u-tint-warn`, `--u-tint-fault`, `--u-tint-info`, `--u-tint-merged`, `--u-tint-added`, `--u-tint-deleted`.
 {{/3}}- Layout and metrics: `--u-safe-b`, `--u-kb`, `--u-gutter`, `--u-row`, `--u-tap`, `--u-fs`, `--u-fs-input` (a field's own size: never raise it to 16px, the app never zooms into one).
 - Type and radii: `--u-sans` (Instrument Sans), `--u-mono` (JetBrains Mono), `--u-r`, `--u-r-s`, `--u-r-pill`. A radius is one of those, or 0, 6px, 8px, 12px, 16px, 999px, 9999px or 50%.
 - Primitives: `.u-page`, `.u-list` of `.u-row`s, `.u-btn` with `.pri` (or `data-kind="pri"`), `.quiet` or `.danger`, `.u-input`, `.u-seg` (a segmented switch), `.u-table` with `data-prio="1|2|3"` on each `<th>` and `<td>` (`3` shows only in `layout: "full"` past 960px, `2` past 720px, neither on a phone; at 560px or less, or on a phone, rows become stacked cards unless 2+ `.u-num` columns show), never a plain `<table>`, `.u-num` (tabular mono, right-aligned, true minus, never red or green), `.u-chip` (text only), `.u-empty`, `.u-sk` (skeleton), `.u-actionbar`, and `<pill-icon name="…">` with the icon names below.
 {{2}}- Helpers: `pill.ui.virtualTable(el, { columns, rows, render?, onRow?, overscan?, label? })` for long tables; `pill.ui.num(value, opts?)` to format a number; `pill.ui.kanban(root, { onMove })`, desktop columns and a phone `.u-seg`, with `.moveTo(cardId)` for a keyboard or menu move. Kit 2: `pill.ui.filterBar(el, { label, tabs, count, onChange })` (search, state tabs, live count, Clear), `pill.ui.dataGrid(el, { label, columns, rows, selected, onSelect })` (one Tab stop, arrows, Enter; phone row cards), `pill.ui.splitPane(el, { label })` over a `.u-split-list` and a `.u-split-detail` (an adjustable separator; a phone shows one, with Back), `pill.ui.diffViewer(el, { label, before, after })` (escaped, Removed and Added said in words) and `pill.ui.timeline(el, { label, events })`.
-{{/2}}{{3}}- Workbench: `.u-wb` on the page; a `.u-pane` is `.u-bar`s over one `.u-pane-body` (`data-pad` insets words). In a bar: `.u-bar-t` (the title), `.u-grow` (the room), `.u-ib`, `.u-bar-back` (Back, shown while one pane is). `data-foot` puts a bar's `.u-acts` at a phone's foot.
+{{/2}}{{3}}- Workbench: a `.u-pane` is `.u-bar`s over one `.u-pane-body` (`data-pad` insets words). In a bar: `.u-bar-t` (the title), `.u-grow` (the room), `.u-ib`, `.u-bar-back` (Back, shown while one pane is). `data-foot` puts a bar's `.u-acts` at a phone's foot.
 - Parts: `.u-tone[data-tone]` (a word), `.u-chip[data-tone]` (`data-tint`: on its tint, two at most in a header), `.u-diffstat` (a `.u-add` and a `.u-del`), `.u-tally` (counts, worst first, an empty `.u-sep` between), `.u-isec` (a section: `.u-isec-h`, `.u-isec-t`), `.u-avatar`, `.u-ago`, `.u-prose` (words to read), `.u-insp-kv` (a `dl` of facts), `.u-dim`.
 - Icons: a `<pill-icon>` takes the 54 in `kit_icons` too; a View's own `icon` never does. `data-tone` inks it, `data-spin` turns a `loader`, `size="14"` sits beside words, `label` says it aloud unless its word stands by. One sign a state: `check-circle` passed, `alert-circle` failed, `loader` running, `clock` queued, `pause` waiting, `skip` skipped, `git-pr-draft` draft, `git-merge` merged, `git-pr-closed` closed.
-- Helpers, on `pill.ui`, signed below: `num`, `virtualTable`, `kanban`, `filterBar`, `dataGrid`, `diffViewer`, `timeline`; `splitPane` over a `.u-split-list` and a `.u-split-detail`; kit 3's `groupedList` (rows in groups), `tabs`, `splitButton`, `checksLedger`, `agentActivity`, `patchViewer`, `ago`.
+- Helpers, on `pill.ui`, signed below: `num`, `virtualTable`, `kanban`, `filterBar`, `dataGrid`, `diffViewer`, `timeline`; `splitPane` over a `.u-split-list` and a `.u-split-detail`; kit 3's `groupedList`, `tabs`, `splitButton`, `checksLedger`, `agentActivity`, `patchViewer`, `ago`.
 - **Kit 3 only**: every tint and `data-tint`, `data-spin`, the inks above but `--u-ok` and `--u-fault`, every `data-tone` but `fault`, `kit_icons`, kit 3's seven helpers, a menu's `anchor` and `"-"`, and the Workbench and Parts classes but `.u-grow`, `.u-chip` and `.u-insp-kv`. Using one stamps `kit_version: 3`: an older app stops opening it.
 {{/3}}- No orange anywhere (it is the pill.dev logo's alone), no emoji.
 
@@ -1250,7 +1756,7 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - `pill.files.list(node, path)`, `.read(node, path)`, `.pick({ accept?, multiple? })`: `list` and `read` answer in the envelope of a `pill.call` read, `{ tool, read: true, answer }`: a folder's entries at `answer.page.entries` (each `{ name, kind, size, modified, hidden }`, `kind` one of `file`, `folder`, `link` or `other`; `answer.page.after` when there are more), a file's content at `answer.piece.text` (`answer.piece.base64` when it is not text; at most 256 KiB a read, from `answer.piece.offset`, of the file's `answer.piece.size` bytes). Neither reads on by itself: for the next page or piece, use `pill.call("files.list_on_node", { node, path, after: answer.page.after })`, or `pill.call("files.read_from_node", { node, path, offset })` with `offset` at `answer.piece.offset + answer.piece.length`. `pill.export.csv({ filename, rows })`, `rows` lists (the first your header) or objects (a header of every key they name, in order). `node` names a machine by its name (a `places` row's `name`), or `"hub"` for the hub's kept files; `pill.call("files.list_on_node", { place, path })` (or `files.read_from_node`) takes a place's `id` instead: a connected place. A View is never given a place's node, so Agent-Managed servers are not named through places. A View reads as itself, not as its viewer: its project's own folders (a Home View, none) and, of the hub's kept files, its own project's. For any other folder ask its machine's owner, whose yes lasts: `pill.call("sidebar_page.allow_paths", { node, paths: ["/srv/reports"], why })` (or `place` for `node`) answers `{ ask, state: "asked" }`; or ask as you publish, with `sidebar_page_allow_paths`. Keys, logins and Pill's own data are never read; a `.env` is asked about each time.
 - `pill.dirty(true|false)` and `pill.saved()`: unsaved edits, so the host asks before leaving; search boxes and `[data-pill-transient]` never count.
 - A `<form>` handles its own `submit` and calls `e.preventDefault()` first: the sandbox never navigates.
-- Host overlays: {{2}}`pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null){{/2}}{{3}}`pill.menu({ items, anchor? })` (1 to 40 `MenuItem`s, `"-"` a rule between groups; `anchor`, the button pressed, opens it there, on a phone a sheet; answers the id chosen or null){{/3}}, `pill.confirm`, `pill.toast`, `pill.select`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page{{3}} (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon){{/3}}.
+- Host overlays: {{2}}`pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null){{/2}}{{3}}`pill.menu({ items, anchor? })` (1 to 40 `MenuItem`s, `"-"` a rule between groups; `anchor`, the button pressed, opens it there, on a phone a sheet){{/3}}, `pill.confirm`, `pill.toast`, `pill.select`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page{{3}} (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon){{/3}}.
 - `pill.clipboard.write(text)` copies (answers true once copied): `navigator.clipboard` always refuses (the lint refuses it too). Call it from the member's own tap, click or key handler: a copy with no user activation (on load, from a timer or a subscription) copies nothing and answers false.
 - `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`: this View's own badge, as Icons and badges says. Set it whenever what waits changes. Always write `pill.badge?.set({ … }).catch(() => {})` and `pill.badge?.clear().catch(() => {})`: an app from before badges has no `pill.badge`, and it is refused on a View not pinned yet, in a preview of an earlier version, in a workspace that asks before commands, and by a hub from before badges.
 - `pill.route.get()`, `pill.route.set(params)`, `pill.route.subscribe(cb)`: query parameters in the page's URL.
@@ -1388,7 +1894,7 @@ Declare `actions: [{ name, interpreter: "sh"|"py", script, target_node?, timeout
 Name the viewing member's own sign-ins (from `pill.auth.connect`) by environment name: `auth_refs: { "GITHUB": "github" }` (this View's own; `workspace:github` for the one all their Views share, never in a sealed project), at most 8. The run is given `GITHUB` (the key, the bearer or `oauth` access token, or for `cookies` the path of a 0600 cookie jar, also in `GITHUB_COOKIE_JAR`), `GITHUB_TOKEN_TYPE`, `GITHUB_REFRESH_TOKEN` and `GITHUB_EXPIRES_AT` for `oauth`, `GITHUB_HEADERS_FILE` (a JSON object of extra headers) when it has any, and `GITHUB_WRITEBACK_FILE`: write a renewed sign-in there as JSON of the same kind (`{ "kind": "oauth", "access_token": "…", "expires_at": 1900000000000 }`, `expires_at` in milliseconds since the epoch) and Pill keeps it when the run exits 0, unless the member signed in again meanwhile: a field left out keeps its value (a refresh that returns no new `refresh_token` keeps the old one, its headers and label too), and a field Pill does not know (`expires_in`) refuses the whole write-back. A cookie jar the script changed (`curl -b "$GITHUB" -c "$GITHUB"`) is kept on its own. What it prints is scrubbed of every value, a renewed one too. Such an action runs only when the member viewing the View runs it, only on a machine that member owns (on another's it is refused, and their sign-in is never sent), and answers them alone (`{ state: "ran", data }`): it never fills a `dataset` and has no `schedule_ms` (the publish is refused), it is refused while its machine is away, and its failures go back to that member, never to `sidebar_page_diagnostics`. Without a sign-in a run is refused with `auth_required`; one expired that cannot be renewed with `auth_expired`: offer `pill.auth.connect` then.
 
 ## Lint rules (a publish is refused on any)
-Core: raw-color, shadow, gradient (CSS, SVG `<linearGradient>`/`<radialGradient>`, canvas), radius, font, emoji, h1, position-fixed, viewport-height (`100vh`, `dvh`, `svh`, `lvh`), inline-handler (`on…=` attributes, `javascript:` URIs), eval (`eval`, `new Function`), external-url (`http(s)://`, `ws(s)://` or `//` in `src`, `href`, `url()`, `@import`, `fetch`, XHR, `WebSocket`, `import()`; `<meta http-equiv="refresh">`; `location.reload`/`assign`/`replace`/`href =`). Structure: empty, size (2 MiB), script-src (`<script src>`, SVG `<script href>`), stylesheet-link, embed (`<iframe>`, `<object>`, `<embed>`), icon (a `<pill-icon>` off the list). SDK: clipboard-api (`navigator.clipboard.writeText`, `readText`, `write` or `read`). {{2}}Kit 2{{/2}}{{3}}Kit{{/3}}: kit-api (a `pill.…` the contract above does not declare), undeclared-port (`pill.contract.call`/`subscribe` with a slot name no slot has, or none of the View's `contracts`), port-escape (`pill.call` of `view_contract.*`, `view_offer.*`, `integration(s).*`, `secrets.*` or `sidebar_page.contract_store_*`; `parent.postMessage`, `top.postMessage`, `window.top`), unlabelled-control (an icon-only button or link with no `aria-label` or `title`; an input, select or textarea with no `aria-label`, `placeholder` or `<label>`), status-dot (a decorative dot: say the state {{2}}in words with `.u-chip`{{/2}}{{3}}with a `<pill-icon data-tone>` and its label, or in words with `.u-chip`{{/3}}), drag-only (`draggable="true"` or `dragstart` with no keyboard way: `aria-keyshortcuts` and `keydown`, a Move control, or `pill.menu`). The page runs in a sandbox with no network and no other origin: read everything through `window.pill`.
+Core: raw-color, shadow, gradient (CSS, SVG `<linearGradient>`/`<radialGradient>`, canvas), radius, font, emoji, h1, position-fixed, viewport-height (`100vh`, `dvh`, `svh`, `lvh`), inline-handler (`on…=` attributes, `javascript:` URIs), eval (`eval`, `new Function`), external-url (`http(s)://`, `ws(s)://` or `//` in `src`, `href`, `url()`, `@import`, `fetch`, XHR, `WebSocket`, `import()`; `<meta http-equiv="refresh">`; `location.reload`/`assign`/`replace`/`href =`). Structure: empty, size (2 MiB), script-src (`<script src>`, SVG `<script href>`), stylesheet-link, embed (`<iframe>`, `<object>`, `<embed>`), icon (a `<pill-icon>` off the list). SDK: clipboard-api (`navigator.clipboard.writeText`, `readText`, `write` or `read`). {{2}}Kit 2{{/2}}{{3}}Kit{{/3}}: kit-api (a `pill.…` not declared above), undeclared-port (`pill.contract.call`/`subscribe` with a slot name no slot has, or none of the View's `contracts`), port-escape (`pill.call` of `view_contract.*`, `view_offer.*`, `integration(s).*`, `secrets.*` or `sidebar_page.contract_store_*`; `parent.postMessage`, `top.postMessage`, `window.top`), unlabelled-control (an icon-only button or link with no `aria-label` or `title`; an input, select or textarea with no `aria-label`, `placeholder` or `<label>`), status-dot (a decorative dot: say the state {{2}}in words with `.u-chip`{{/2}}{{3}}with a `<pill-icon data-tone>` and its label, or in words with `.u-chip`{{/3}}), drag-only (`draggable="true"` or `dragstart` with no keyboard way: `aria-keyshortcuts` and `keydown`, a Move control, or `pill.menu`). Settings: customize. The page runs in a sandbox with no network or other origin: read everything through `window.pill`.
 "#;
 
 #[cfg(test)]
@@ -1450,10 +1956,53 @@ mod tests {
         for word in ["badge", "Badge", "custom_icon", "brand_icons"] {
             assert!(!serde_json::to_string(&off).unwrap().contains(word), "{word}");
         }
+        // A setting's places, but for the badge.
+        let place = |said: &Value| said["lint_rules"].as_array().unwrap().iter().find(|rule| rule["rule"] == "customize").unwrap()["fix"].as_str().unwrap().to_owned();
+        assert!(place(&on).contains("`at` show, layout or badge;") && place(&off).contains("`at` show or layout;"));
         for kept in ["## Publish\n", "## The canvas\n", "- `pill.route.get()`", "interface ChartSpec {", "  discuss(brief:", "`ask.raise`, `sidebar_page.allow_paths`"] {
             assert!(less.contains(kept) && text.contains(kept.trim_end_matches("`sidebar_page.allow_paths`").trim_end_matches(", ")), "{kept}");
         }
         assert!(less.len() < text.len());
+    }
+
+    /// Where the hub does not offer Views' settings the guide says nothing of
+    /// them, in its words or its rules, and the rest just as it was.
+    #[test]
+    fn the_guide_says_settings_only_where_they_are_offered() {
+        for kit in [2, 3] {
+            let on = guide(true, true, kit);
+            assert_eq!(on["guide"].as_str().unwrap().matches(CUSTOMIZE_SAID).count(), 1, "kit {kit}");
+            let off = without_customize(on.clone());
+            // But where to read how a View is changed, whatever is offered.
+            let part = "`sidebar_page_guide` with `part: \\\"customize\\\"`";
+            assert_eq!(off.to_string().matches(part).count(), usize::from(kit == 3), "kit {kit}");
+            assert!(!off.to_string().replace(part, "").contains("customize"), "kit {kit}");
+            assert_eq!(off["guide"].as_str().unwrap(), on["guide"].as_str().unwrap().replace(CUSTOMIZE_SAID, ""));
+            assert_eq!(off["lint_rules"].as_array().unwrap()[..], on["lint_rules"].as_array().unwrap()[..25]);
+        }
+    }
+
+    /// The part of the guide on changing a View says every way there is here,
+    /// lightest first, and nothing of what this hub does not offer.
+    #[test]
+    fn the_guide_to_changing_a_view_says_only_what_is_offered() {
+        for (settings, updates) in [(true, true), (true, false), (false, true), (false, false)] {
+            let said = customize_guide(settings, updates);
+            assert!(!said.contains("{{") && !said.contains("}}") && said.len() < 5 * 1024, "{} bytes", said.len());
+            for always in ["`sidebar_page_patch`", "`sidebar_page_upsert`", "`outline: true`", "`section: \"drawDetail\"`", "`expected_version`", "/*columns:begin*/", "<!--list:begin-->"] {
+                assert!(said.contains(always), "{always}");
+            }
+            assert_eq!((said.contains("sidebar_page_customize"), said.contains("pill-customize"), said.contains("`onto")), (settings, settings, updates));
+            assert!(said.find("`sidebar_page_patch`") < said.find("`sidebar_page_upsert`"));
+            assert!(!settings || said.find("`sidebar_page_customize`") < said.find("`sidebar_page_patch`"));
+        }
+        // What it says of a patch is what a patch is held to.
+        let said = customize_guide(true, true);
+        assert!(said.contains(&format!("At most {} edits and {} KiB", pill_proto::SIDEBAR_PAGE_PATCH_EDITS_MOST, pill_proto::SIDEBAR_PAGE_PATCH_BYTES_MOST / 1024)));
+        // Its marks are marks, and its example is a patch.
+        let json = said.split("```json\n").nth(1).and_then(|rest| rest.split("```").next()).unwrap().replace("spg_…", "spg_01JD0000000000000000000001");
+        let example: pill_proto::SidebarPagePatchArgs = serde_json::from_str(&json).unwrap();
+        assert!(example.check().is_ok() && example.edits.len() == 1);
     }
 
     /// Where the hub offers kit 2, the guide's answer is kit 2's: its number,
@@ -1481,7 +2030,7 @@ mod tests {
         let two = kit_said(GUIDE, 2);
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
-        assert_eq!(Pages::blob_of(&two), "sha256:846d098b7ad03b41a29ad0258c6c3933e697608ed3b9e70b257916811ba0d1aa");
+        assert_eq!(Pages::blob_of(&two), "sha256:5141e24111fa95b54ab837d47b43f63ec3373a1b6e9e71343550e98b7d439b4e");
         assert_eq!(guide_said(true, false, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {
@@ -2078,6 +2627,17 @@ mod tests {
         assert!(kept.data.is_none());
         assert_eq!(pages.dataset(&kept.data_sha256).as_deref(), Some(r#"{"rows":[1,2,3]}"#));
         assert_eq!(kept.data_bytes, 16);
+        // One naming a source the way in never read is refused, whatever
+        // else it carries, its `data` left as it was.
+        for (path, attachment) in [(Some("out/prs.json"), None), (None, Some("att_01JD0000000000000000000001"))] {
+            let mut unread = put.clone();
+            let Command::SidebarPageDatasetPut(put) = &mut unread else { unreachable!() };
+            (put.path, put.attachment, put.data) = (path.map(String::from), attachment.map(|id| id.parse().unwrap()), Some(json!([1])));
+            let sent = unread.clone();
+            let why = prepare(&pages, &agent(), &none, &mut unread).unwrap_err().to_string();
+            assert!(why.contains("read by the hub on the way in"), "{why}");
+            assert_eq!(unread, sent);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2214,7 +2774,7 @@ mod tests {
         };
         // The View keeps slot `ledger` and a bundle that calls it.
         let kept_bundle = pages.bundles.put(&calling("ledger")).unwrap();
-        let kept = KeptView { slots: vec!["ledger".into()], bundle_sha256: kept_bundle.clone(), kit_version: 2 };
+        let kept = KeptView { slots: vec!["ledger".into()], bundle_sha256: kept_bundle.clone(), kit_version: 2, ..Default::default() };
 
         // A new bundle, `contracts` left out: held to the slots it keeps.
         let why = prepare_kept(&pages, &member(), &none, Some(&kept), &mut up(Some(calling("rows")), "", None)).unwrap_err().to_string();
@@ -2235,7 +2795,7 @@ mod tests {
         // Only its contract calls: an old bundle's other findings never
         // refuse a change of its slots.
         let old = pages.bundles.put("<main class=\"u-page\"><input name=\"q\"></main><script>pill.contract.call('ledger', 'list'); pill.ready();</script>").unwrap();
-        let older = KeptView { slots: vec!["ledger".into()], bundle_sha256: old, kit_version: 1 };
+        let older = KeptView { slots: vec!["ledger".into()], bundle_sha256: old, kit_version: 1, ..Default::default() };
         assert!(prepare_kept(&pages, &member(), &none, Some(&older), &mut up(None, "", Some(vec![slot("ledger"), slot("limits")]))).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2349,7 +2909,7 @@ mod tests {
             assert!(text.contains(word), "{word}");
         }
         assert_eq!(guide["icons"].as_array().unwrap().len(), pill_proto::SIDEBAR_PAGE_ICONS.len());
-        assert_eq!(guide["lint_rules"].as_array().unwrap().len(), 25);
+        assert_eq!(guide["lint_rules"].as_array().unwrap().len(), 26);
         for gone in ["pill.dataset(", "pill.refresh(", "--u-raised", "--u-ink", "--u-line", "--u-font", "--u-r-1", "data-virtual"] {
             assert!(!text.contains(gone), "{gone} is no longer the kit's");
         }

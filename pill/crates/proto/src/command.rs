@@ -45,6 +45,19 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// An optional id a harness fills with `""` (or only spaces) where it means
+/// to leave it out: none, as a blank `path` is. Any other text is read as
+/// the id it should be, and refused in that id's own words. The field's
+/// schema is unchanged.
+pub(crate) fn blank_as_none<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let text = Option::<String>::deserialize(d)?.filter(|text| !text.trim().is_empty());
+    text.map(|text| T::deserialize(serde::de::IntoDeserializer::into_deserializer(text))).transpose()
+}
+
 /// A switch left out of what is sent while it is off.
 fn is_false(b: &bool) -> bool {
     !*b
@@ -1478,6 +1491,29 @@ pub struct ItemStuck {
     pub item: ItemId,
     /// Why, in words a person reads as the cause.
     pub reason: String,
+    /// The claim the run holds (`claim.epoch`): one from an earlier run
+    /// names an older claim and is refused.
+    #[serde(default)]
+    pub epoch: Option<u64>,
+    // The hub's alone: the retention-bound integrations the writing
+    // thread called this session (`RetentionSource`). Kept out of the
+    // tools' schemas; the hub replaces whatever a thread sends.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub retention_sources: Vec<crate::integrations::RetentionSource>,
+}
+
+/// An open item's title or body, edited in place: a spec written into the
+/// item, or amended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemUpdate {
+    pub item: ItemId,
+    /// New title for the item (non-empty when given).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// New body/spec for the item (replaces the existing body; empty string clears it).
+    #[serde(default)]
+    pub body: Option<String>,
     /// The claim the run holds (`claim.epoch`): one from an earlier run
     /// names an older claim and is refused.
     #[serde(default)]
@@ -7635,6 +7671,10 @@ impl Command {
             // plugin changes. The hash a caller checked before an add stays.
             Command::IntegrationPluginApprove(a) if a.manifest_sha256.is_some() || a.node.is_some() || a.file.is_some() || a.preview.is_some() => self.clone(),
             Command::IntegrationPluginAdd(a) if a.canonical_file.is_some() || a.pinned_sha256.is_some() || a.preview.is_some() => self.clone(),
+            // Where a profile's secrets were as the hub weighed a thread's
+            // step: its own, and another once the profile has moved.
+            Command::IntegrationProfileSecretSet(a) if a.node_id.is_some() || a.hub_keyed => self.clone(),
+            Command::IntegrationProfileSecretClear(a) if a.node_id.is_some() || a.hub_keyed => self.clone(),
             // The kit a View's bundle needs, as the hub read it: with no
             // bundle sent, the one the View had then, which a replay may
             // find another of.
@@ -7721,6 +7761,14 @@ impl Command {
                 a.canonical_file = None;
                 a.pinned_sha256 = None;
                 a.preview = None;
+            }
+            Command::IntegrationProfileSecretSet(a) => {
+                a.node_id = None;
+                a.hub_keyed = false;
+            }
+            Command::IntegrationProfileSecretClear(a) => {
+                a.node_id = None;
+                a.hub_keyed = false;
             }
             _ => {}
         }
@@ -8563,6 +8611,7 @@ commands! {
     "item.hold" => ItemHold(ItemHold), Anyone, None, "Hand an item on, clearing any claim. Member: also `ask_raise`. Outside: `item_park`, `wake_set` or a watcher routine (no project: `wake_set`). Brief its worker: `handoff` (handoff@1, <=6 KiB) or board `handoff_post`.";
     "item.wait" => ItemWait(ItemWait), Anyone, None, "Set several waits on an item (`on`: items, times, events, room, holds; `replace` drops the others). A single one: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
+    "item.update" => ItemUpdate(ItemUpdate), Anyone, None, "Edit an open or parked item's title or body: write a spec into the item or amend it. The member, the project's Hive, the thread that owes it, the thread holding its active claim (or a helper), or Home.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
     "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms; an outside wait's recheck date), `event` or both, whichever comes first: at least one required. Name an event by id: `ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`; bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set`. To freeze several: `hold_set`.";
     "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item (`item_park`) back to open now. To take off one wait: `wait_remove`.";
@@ -8825,6 +8874,7 @@ commands! {
     "sidebar_page.store_set" => SidebarPageStoreSet(crate::sidebar_page::SidebarPageStoreSet), Anyone, None, "Set one key of a View's store (`null` removes it); with `expected_rev`, only if the key is still at that revision.";
     "sidebar_page.dataset_put" => SidebarPageDatasetPut(crate::sidebar_page::SidebarPageDatasetPut), Anyone, None, "Fill a View's named dataset with JSON, 1 MiB at most (`data`, a file's `path` in your folder, or an `attachment`), or say an attempt to fill it failed (`error`); the View shows it with its freshness.";
     "sidebar_page.badge_set" => SidebarPageSetBadge(crate::sidebar_page::SidebarPageSetBadge), Anyone, None, "Set a View's status badge on the sidebar: a `count` waiting on the owner (`attention`, or an `icon`), or a quiet `neutral` total. Left out or `count: 0` clears it.";
+    "sidebar_page.customize" => SidebarPageCustomize(crate::sidebar_page::SidebarPageCustomize), Anyone, None, "Change a View's settings for everyone who sees it (`set`, by id), without editing the View: no new version, and a built-in View stays built in. `sidebar_page_read` gives the settings it has and what is chosen (`customize`).";
     "sidebar_page.action_approve" => SidebarPageActionApprove(crate::sidebar_page::SidebarPageActionApprove), Member, None, "Approve a View action, as it was shown (`expected_closure_sha256`, `expected_schedule_ms`), to run on its target node: the node's owner alone. Refused once the live one is another. Kept with the View, so bringing an earlier version back never asks again.";
     "sidebar_page.allow_paths" => SidebarPageAllowPaths(crate::sidebar_page::SidebarPageAllowPaths), Member, None, "Let a View read more folders on a machine (`node`, `paths`) beside its project's own, or take them back (`remove`). Always asked of that machine's owner. Keys, logins and Pill's own data are never opened by it.";
     "sidebar_page.auth_disconnect" => SidebarPageAuthDisconnect(SidebarPageAuthDisconnect), Member, None, "Let go of one of your own sign-ins for Views: a View's own (`page`), or every View's (`scope: workspace`). A thread sends it through `sidebar_page_auth`, which reads how they stand too.";
@@ -8901,6 +8951,9 @@ commands! {
     "fleet.update_pause" => FleetUpdatePause(NoArgs), Member, None, "Pause a rollout: nodes mid-update finish, no new one starts.";
     "fleet.update_resume" => FleetUpdateResume(NoArgs), Member, None, "Resume a paused rollout, or one the circuit breaker halted once you have looked at why.";
     "fleet.update_cancel" => FleetUpdateCancel(NoArgs), Member, None, "Call off a rollout. Nodes already updated stay on the new version; the others stay where they are.";
+    "fleet.desktop_restart" => FleetDesktopRestart(NoArgs), Member, None, "Restart the desktop app that runs the hub into the update it has downloaded and checked: the hub and its machine's node stop and come back on the new version. The owner's alone, from a screen of his. Refused while no update is ready, or while the version running is still settling.";
+    "fleet.desktop_update" => FleetDesktopUpdate(NoArgs), Member, None, "Update the desktop app that runs the hub, and the hub with it: it downloads and checks the newer version it found, then restarts into it 30 seconds later unless that is called off. The owner's alone, from a screen of his. Refused while there is none to download.";
+    "fleet.desktop_cancel_restart" => FleetDesktopCancelRestart(NoArgs), Member, None, "Call off the restart the desktop app that runs the hub counts down to. The update stays ready, and auto-update does not restart into that version by itself. The owner's alone, from a screen of his.";
     "usage.set_settings" => UsageSetSettings(UsageSetSettings), Member, None, "Change the usage settings: the time zone usage days are read in, a price of the owner's own for a model, or a monthly plan, through the same store as the usage screen. The owner's alone; read them with `usage_settings`.";
 
     "member.rename" => MemberRename(MemberRename), Anyone, None, "Rename a member.";
@@ -9030,6 +9083,7 @@ commands! {
     "hub.fleet_progress" => HubFleetProgress(crate::fleet::FleetProgress), Hub, None, "How the hub's rollout stands: its wave, rolling, halted by the circuit breaker (and why) or done, and its nodes counted by state.";
     "hub.fleet_auto_start" => HubFleetAutoStart(crate::fleet::FleetAutoStart), Hub, None, "The hub starts a rollout of the update it found, as the workspace's auto-update allows: checked again against the workspace row before it starts.";
     "hub.update_checked" => HubUpdateChecked(crate::fleet::UpdateChecked), Hub, None, "What the hub found when it looked for a release on its channel: a newer one it verified, or none, and the version it runs.";
+    "hub.desktop_update" => HubDesktopUpdate(crate::fleet::HubDesktopUpdate), Hub, None, "Where the update of the desktop app that runs the hub stands: downloading, ready to go in at a restart, or why it did not go; none while there is nothing to say. How far a download has come moves nothing.";
     "hub.sandbox_counted" => HubSandboxCounted(SandboxCounted), Hub, None, "How many sandboxes a provider has active, as the hub last read it.";
     "hub.sandbox_described" => HubSandboxDescribed(SandboxDescribed), Hub, None, "What a provider's plugin says of itself now (`describe`), as the hub last read it: the fields it reports and what its sandboxes can do. Skipped when they are those already; its setup page and plan are left as they are.";
     "hub.sandbox_routing_expire" => HubSandboxRoutingExpire(SandboxRoutingExpire), Hub, None, "A pinned-only sandbox provider's time is up: it takes every heavy job again. Skipped when it has no end, was given more time meanwhile, or is normal already.";
@@ -9906,6 +9960,35 @@ mod tests {
         assert!(flattened.is_empty(), "flattened fields with a null_as_* helper in ask.rs: {flattened:#?}");
     }
 
+    /// A blank `attachment` beside another source is none, wherever a file is
+    /// given one of several ways; one that is no id is refused as it was,
+    /// and the schema still asks for an id.
+    #[test]
+    fn a_blank_attachment_reads_as_left_out() {
+        let att = "att_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+        for (name, base) in [
+            ("sidebar_page.dataset_put", serde_json::json!({ "page": "spg_01JD0000000000000000000001", "name": "prs", "data": [1] })),
+            ("wiki.asset_upload", serde_json::json!({ "path": "shots/a.png" })),
+        ] {
+            let with = |attachment: Value| {
+                let mut args = base.clone();
+                args["attachment"] = attachment;
+                command(name, args)
+            };
+            let left_out = command(name, base.clone()).unwrap_or_else(|e| panic!("{name} left out: {e}"));
+            for blank in [serde_json::json!(""), serde_json::json!(" \n"), Value::Null] {
+                assert_eq!(with(blank.clone()).unwrap_or_else(|e| panic!("{name} {blank}: {e}")), left_out, "{name} {blank}");
+            }
+            let named = with(serde_json::json!(att)).unwrap_or_else(|e| panic!("{name} named: {e}"));
+            assert_eq!(serde_json::to_value(&named).unwrap()["args"]["attachment"], att, "{name}");
+            let own_words = serde_json::from_value::<AttachmentId>(serde_json::json!("report.json")).unwrap_err().to_string();
+            assert!(with(serde_json::json!("report.json")).unwrap_err().to_string().contains(&own_words), "{name}: {own_words}");
+            assert!(with(serde_json::json!(5)).is_err(), "{name}: a number is no id");
+            let spec = registry().into_iter().find(|spec| spec.name == name).expect(name);
+            assert!(spec.args["properties"]["attachment"].to_string().contains("AttachmentId") || spec.args["properties"]["attachment"].to_string().contains("^att_"), "{name}: {}", spec.args["properties"]["attachment"]);
+        }
+    }
+
     /// B95: `page.add_version` takes the `id` that `page_create` answers
     /// with, as well as `page`; its schema keeps naming only `page`, and it
     /// is written back as `page`.
@@ -10510,7 +10593,7 @@ mod tests {
             (
                 "item",
                 vec![
-                    "file", "claim", "renew", "release", "hold", "wait", "stuck", "rank", "park", "resume",
+                    "file", "claim", "renew", "release", "hold", "wait", "stuck", "update", "rank", "park", "resume",
                     "close", "reopen", "drop", "move", "set_scope", "batch", "decide_overlap",
                 ],
             ),
@@ -10705,7 +10788,7 @@ mod tests {
             ("composer_draft", vec!["put", "clear", "transfer"]),
             (
                 "sidebar_page",
-                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "action_approve", "allow_paths", "auth_disconnect"],
+                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "customize", "action_approve", "allow_paths", "auth_disconnect"],
             ),
             ("deliverable", vec!["register", "commit_revision", "resolve_proposal", "note_add", "note_update", "note_send_batch", "note_discard", "archive", "promote", "pin", "answer_review"]),
             (
@@ -10746,7 +10829,7 @@ mod tests {
                     "set_target",
                 ],
             ),
-            ("fleet", vec!["update_start", "update_pause", "update_resume", "update_cancel"]),
+            ("fleet", vec!["update_start", "update_pause", "update_resume", "update_cancel", "desktop_restart", "desktop_update", "desktop_cancel_restart"]),
             ("usage", vec!["set_settings"]),
             ("member", vec!["rename", "seen", "whats_new_seen", "mark_in_app_read", "set_ui_prefs", "set_notification_prefs"]),
             ("device", vec!["pair", "rename", "set_node", "revoke", "pair_link", "approve_pairing", "deny_pairing", "set_push_meta"]),
@@ -10945,7 +11028,12 @@ mod tests {
         // its ask with the Vault password).
         // `sidebar_page.allow_paths` (+1, folders a View may read).
         // `wiki.clear_review` (+1, a mistaken review mark withdrawn).
-        assert_eq!(wanted.len(), 488);
+        // `sidebar_page.customize` (+1, a View's settings).
+        // `item.update` (+1, an open item's title or body edited in place).
+        // `fleet.desktop_restart`, `fleet.desktop_update` and
+        // `fleet.desktop_cancel_restart` (+3, the desktop app's update taken,
+        // restarted into and held back from another device).
+        assert_eq!(wanted.len(), 493);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))
@@ -11419,6 +11507,28 @@ mod tests {
                 assert_eq!(*Command::IntegrationPluginAdd(filled).as_sent(), Command::IntegrationPluginAdd(bare.clone()));
             }
             assert!(matches!(Command::IntegrationPluginAdd(bare).as_sent(), std::borrow::Cow::Borrowed(_)));
+        }
+    }
+
+    /// Where the hub pinned a profile's secrets step is its own: taken out as
+    /// sent, so a call told again once the profile has moved is still that
+    /// call. All the caller said stays.
+    #[test]
+    fn a_profiles_secrets_steps_are_as_sent_without_where_the_hub_pinned_them() {
+        use crate::{IntegrationProfileSecretClear, IntegrationProfileSecretSet};
+        let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let set = |node_id: Option<NodeId>, hub_keyed| {
+            Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "work".into(), field: "GITHUB_TOKEN".into(), secret_ref: "GH_KEPT".into(), node_id, hub_keyed })
+        };
+        let clear = |node_id: Option<NodeId>, hub_keyed| {
+            Command::IntegrationProfileSecretClear(IntegrationProfileSecretClear { integration_id: "github".into(), profile_id: "work".into(), keys: vec!["GITHUB_TOKEN".into()], node_id, hub_keyed })
+        };
+        for (pinned_node, hub_keyed) in [(Some(node.clone()), false), (None, true), (Some(node), true)] {
+            assert_eq!(*set(pinned_node.clone(), hub_keyed).as_sent(), set(None, false));
+            assert_eq!(*clear(pinned_node, hub_keyed).as_sent(), clear(None, false));
+        }
+        for bare in [set(None, false), clear(None, false)] {
+            assert!(matches!(bare.as_sent(), std::borrow::Cow::Borrowed(_)));
         }
     }
 

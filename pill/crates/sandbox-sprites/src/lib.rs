@@ -37,7 +37,7 @@ use pill_sandbox_sdk::args::{after_dashes, flag, no_more, option, options};
 use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{now_s, positive};
-use pill_sandbox_sdk::{call_timeout, epoch_s, exit_code, port, sandbox_id, shell_line, untar, within_call, Deadline, Done, Fail};
+use pill_sandbox_sdk::{call_timeout, epoch_s, exit_code, failed_create, port, sandbox_id, shell_line, untar, within_call, Deadline, Done, Fail};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::time::Duration;
@@ -100,6 +100,15 @@ pub const TIMED_OUT_EXIT: i32 = 124;
 const RUNNING: &[&str] = &["running"];
 /// Loaded and running or waking in about a second: what `count` counts.
 const ACTIVE: &[&str] = &["running", "warm"];
+/// On its way up, by the runtime's own names (a start's `sprite_status`
+/// lines, the changefeed). A Sprite's `status` is documented to say none of
+/// them (`cold`, `warm`, `running`, `suspended`, `deleting`, `error`), so one
+/// booting for the first time is told by [`state_of`] too.
+const STARTING: &[&str] = &["booting", "repairing", "resuming", "waiting_for_image"];
+/// How long after it was made a `cold` Sprite never seen running is still
+/// booting: past pill's own wait for it (300 s), as a new image or a repair
+/// may take minutes.
+const FIRST_BOOT_MOST_S: i64 = 600;
 /// Being deleted (Sprites 2 says `deleting` for a second or two before the
 /// Sprite answers 404); the rest are kept should Sprites ever name a
 /// deleted one: never a sandbox pill may still use.
@@ -197,9 +206,34 @@ pub fn describe() -> Value {
 pub fn spec_state(status: &str) -> &'static str {
     if RUNNING.contains(&status) {
         "running"
+    } else if STARTING.contains(&status) {
+        "starting"
     } else {
         "stopped"
     }
+}
+
+/// The spec's state of a Sprite at `now` (seconds since 1970). One still
+/// booting for the first time is `starting`, never `stopped`, which pill
+/// would give up on in seconds: pill makes each with `start: true`, so one
+/// that is `cold`, was never seen running (`last_running_at`), names no
+/// `stop_reason` or `last_error` (its boot failed) and was made within
+/// [`FIRST_BOOT_MOST_S`] has yet to come up.
+pub fn state_of(sprite: &Value, now: i64) -> &'static str {
+    let status = status_of(sprite);
+    let said = |key: &str| sprite.get(key).is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+    let young = || made_at(sprite).is_some_and(|made| now.saturating_sub(made) < FIRST_BOOT_MOST_S);
+    if status == "cold" && !["last_running_at", "stop_reason", "last_error", "last_error_message"].into_iter().any(said) && young() {
+        "starting"
+    } else {
+        spec_state(&status)
+    }
+}
+
+/// When a Sprite was made (seconds since 1970), by whichever of its two
+/// times can be read.
+fn made_at(sprite: &Value) -> Option<i64> {
+    ["created_at_ms", "created_at"].into_iter().find_map(|key| sprite.get(key).and_then(epoch_s))
 }
 
 fn status_of(sprite: &Value) -> String {
@@ -281,7 +315,7 @@ pub fn list_item(sprite: &Value, now: i64) -> Option<Value> {
             item.insert(key.into(), json!(v));
         }
     }
-    if let Some(created) = sprite.get("created_at_ms").and_then(epoch_s).or_else(|| sprite.get("created_at").and_then(epoch_s)) {
+    if let Some(created) = made_at(sprite) {
         item.insert("up_s".into(), json!((now - created).max(0)));
     }
     let config = sprite.get("config");
@@ -415,7 +449,8 @@ pub fn count(c: &Client, env: &Env) -> Result<Value, Fail> {
     let (mut n, mut cursor) = (0u64, None::<String>);
     for _ in 0..500 {
         let (items, next) = page(c, cursor.as_deref(), deadline.request()?)?;
-        n += items.iter().filter(|s| ACTIVE.contains(&status_of(s).as_str())).count() as u64;
+        let now = now_s();
+        n += items.iter().filter(|s| ACTIVE.contains(&status_of(s).as_str()) || state_of(s, now) == "starting").count() as u64;
         match next {
             Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
             _ => return Ok(json!({ "active": n })),
@@ -441,7 +476,7 @@ pub fn status(c: &Client, id: &str) -> Result<Value, Fail> {
     if GONE.contains(&state.as_str()) {
         return Err(being_deleted(id));
     }
-    Ok(json!({ "id": id, "state": spec_state(&state) }))
+    Ok(json!({ "id": id, "state": state_of(&got, now_s()) }))
 }
 
 fn being_deleted(id: &str) -> Fail {
@@ -467,6 +502,9 @@ fn maybe_sent(err: &ApiError) -> bool {
     }
 }
 
+/// `create`: a Sprite for `thread`, waited for until it runs. Still on its
+/// way when the time is up: `starting`. One that failed is deleted, and one
+/// that could not be deleted is `starting` too, for pill to destroy.
 pub fn create(c: &Client, env: &Env, thread: &str, project: Option<&str>, size: &str) -> Result<Value, Fail> {
     let secrets = env.secrets();
     let held: Vec<&str> = secrets.iter().map(String::as_str).collect();
@@ -514,21 +552,32 @@ pub fn create(c: &Client, env: &Env, thread: &str, project: Option<&str>, size: 
     };
     let id = made.get("name").and_then(Value::as_str).unwrap_or(&name).to_owned();
     sandbox_id(&id).map_err(|_| Fail::bad_answer("sprites.dev gave a name pill cannot pass on"))?;
+    // It failed: deleted (one already gone is), else kept as `starting`.
+    let failed = |fail: Fail| {
+        let deleted = match c.call(Method::DELETE, &sprite_path(&id), None, deadline.cleanup()) {
+            Err(err) if !gone(&err) => Err(Fail::from(err)),
+            _ => Ok(()),
+        };
+        failed_create(said(&id, "starting"), fail, deleted, &held)
+    };
     let mut state = status_of(&made);
     while !RUNNING.contains(&state.as_str()) {
         if state == "error" || GONE.contains(&state.as_str()) {
             let why = made.get("last_error_message").or_else(|| made.get("last_error")).and_then(Value::as_str).map(|e| format!(": {}", cut(e, 300, &held))).unwrap_or_default();
-            let _ = c.call(Method::DELETE, &sprite_path(&id), None, REQUEST);
-            return Err(Fail::new(1, pill_sandbox_sdk::codes::CREATE_FAILED, format!("sprites.dev's Sprite {id} did not start (it is {state}){why}")));
+            return failed(Fail::new(1, pill_sandbox_sdk::codes::CREATE_FAILED, format!("sprites.dev's Sprite {id} did not start (it is {state}){why}")));
         }
         if deadline.left() < env.poll + Duration::from_millis(500) {
             return Ok(said(&id, "starting"));
         }
         std::thread::sleep(env.poll);
-        match get(c, &id, deadline.request()?) {
+        let Ok(within) = deadline.request() else {
+            return Ok(said(&id, "starting"));
+        };
+        match get(c, &id, within) {
             Ok(now) => state = status_of(&now),
-            Err(err) if err.is_transient() || gone(&err) => {}
-            Err(err) => return Err(err.into()),
+            // A moment's trouble, or asked too often: look again.
+            Err(err) if err.is_transient() || gone(&err) || err.status().is_some_and(|s| s >= 500 || s == 429) => {}
+            Err(err) => return failed(err.into()),
         }
     }
     Ok(said(&id, "running"))
@@ -738,7 +787,7 @@ pub fn sync(c: &Client, env: &Env, id: &str, to: &Path) -> Result<Value, Fail> {
 /// billed; pill synced its work first); `kill` stops it now (`force`:
 /// no graceful shutdown), and takes a Sprite already gone as stopped.
 /// A stop whose stream outlasts the call is believed once a look reads
-/// the Sprite not running.
+/// the Sprite stopped.
 pub fn stop(c: &Client, env: &Env, id: &str, kill: bool) -> Result<Value, Fail> {
     let deadline = env.deadline(if kill { "kill" } else { "stop" });
     let (path, body) = if kill { (format!("{}/stop", sprite_path(id)), json!({ "force": true })) } else { (format!("{}/suspend", sprite_path(id)), json!({})) };
@@ -752,7 +801,7 @@ pub fn stop(c: &Client, env: &Env, id: &str, kill: bool) -> Result<Value, Fail> 
         },
         Err(err) if kill && gone(&err) => Ok(stopped),
         Err(err) if err.is_transient() => match get(c, id, deadline.request()?) {
-            Ok(now) if !RUNNING.contains(&status_of(&now).as_str()) => Ok(stopped),
+            Ok(now) if state_of(&now, now_s()) == "stopped" => Ok(stopped),
             Err(look) if kill && gone(&look) => Ok(stopped),
             _ => Err(err.into()),
         },
@@ -1068,6 +1117,9 @@ mod tests {
     fn states_and_list_items() {
         assert_eq!(GONE[0], "deleting");
         assert_eq!((spec_state("running"), spec_state("warm"), spec_state("suspended"), spec_state("cold"), spec_state("")), ("running", "stopped", "stopped", "stopped", "stopped"));
+        for booting in ["booting", "repairing", "resuming", "waiting_for_image"] {
+            assert_eq!(spec_state(booting), "starting", "{booting}");
+        }
         let sprite = json!({ "name": "pill-0a1b2c3d4e5f", "status": "running", "labels": ["pill", "pill-thread-thr_1", "pill-project-prj_9"], "created_at_ms": 1_000_000_000_000i64, "config": { "max_cpus": 4, "max_ram_gb": 8.0 } });
         let item = list_item(&sprite, 1_000_000_060).unwrap();
         assert_eq!(item, json!({ "id": "pill-0a1b2c3d4e5f", "thread": "thr_1", "project": "prj_9", "up_s": 60, "vcpu": 4, "mem_gb": 8 }));
@@ -1080,6 +1132,32 @@ mod tests {
         assert!(!is_pills(&json!({ "name": "mine", "labels": ["pill"] })));
         assert!(list_item(&json!({ "name": "-rf" }), 0).is_none());
         assert!(list_item(&json!({}), 0).is_none());
+    }
+
+    #[test]
+    fn a_sprite_booting_for_the_first_time_is_starting() {
+        let made = 1_000_000_000i64;
+        let cold = json!({ "status": "cold", "created_at_ms": made * 1000, "last_running_at": null });
+        assert_eq!((state_of(&cold, made + 5), state_of(&cold, made + FIRST_BOOT_MOST_S)), ("starting", "stopped"));
+        // By its ISO time alone, too.
+        assert_eq!(state_of(&json!({ "status": "cold", "created_at": "2001-09-09T01:46:40Z" }), made + 5), "starting");
+        assert_eq!(state_of(&json!({ "status": "cold", "created_at_ms": null, "created_at": "2001-09-09T01:46:40Z" }), made + 5), "starting");
+        // It ran, says why it stopped or did not boot, or its age is not known: stopped.
+        let with = |key: &str, v: Value| {
+            let mut s = cold.clone();
+            s[key] = v;
+            state_of(&s, made + 5)
+        };
+        assert_eq!(with("last_running_at", json!("2001-09-09T01:46:42Z")), "stopped");
+        assert_eq!(with("stop_reason", json!({ "reason": "requested" })), "stopped");
+        assert_eq!(with("last_error", json!("no machine")), "stopped");
+        assert_eq!(with("last_error", json!({ "code": "boot_failed" })), "stopped");
+        assert_eq!(with("last_error_message", json!("no machine")), "stopped");
+        assert_eq!((with("last_error", Value::Null), with("last_error", json!(""))), ("starting", "starting"));
+        assert_eq!(state_of(&json!({ "status": "cold" }), made), "stopped");
+        for (status, want) in [("running", "running"), ("warm", "stopped"), ("suspended", "stopped"), ("error", "stopped")] {
+            assert_eq!(with("status", json!(status)), want, "{status}");
+        }
     }
 
     #[test]

@@ -548,6 +548,44 @@ test("Back from an area opened from the list gives the keyboard to the page's na
   assert.deepEqual(await app.run(`[document.activeElement === ${taken}, ${on}]`), [false, "General"]);
 });
 
+test("an area picked in the sidebar from a page inside it opens at its top, whether or not the press takes the focus; Back after it still restores", opts, async () => {
+  const GENERAL = `[...document.querySelectorAll('.us-side .us-side-row')].find((b) => b.textContent.trim() === 'General')`;
+  const middle = `(() => { const r = ${GENERAL}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+  // Safari (the Mac app, an iPad) gives a pressed button no focus: played by taking it away before the app hears the click.
+  await app.run(`(window.noFocus = (e) => e.target.closest?.('button, a[href]')?.blur(), true)`);
+  try {
+    for (const frame of ["desktop", "iPad"]) {
+      for (const focus of [true, false]) {
+        const what = `${frame}, the press ${focus ? "takes the focus" : "takes no focus"}`;
+        await frameAs(frame, "skills");
+        await app.run(`(${focus ? "remove" : "add"}EventListener('click', noFocus, true), true)`);
+        await open("general", "General");
+        await scrollBy();
+        assert.ok((await pressAsIs(LICENSES, frame !== "desktop", what)) > 200, `${what}: General was far down`);
+        const { x, y } = await app.run(middle);
+        if (frame === "iPad") {
+          await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+          await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        } else for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+        await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'General'`, 10_000);
+        for (const ms of [300, 1_300]) {
+          await wait(ms);
+          assert.equal(await app.run(TOP), 0, `${what}: General opens at its top`);
+        }
+        assert.equal(await app.run(`document.activeElement === ${focus ? GENERAL : "document.querySelector('.us-main .u-bar-t')"}`), true, `${what}: the keyboard is on ${focus ? "the row pressed" : "the page's name"}`);
+        // The pick is of that page once: gone into again, Back is to where it was left.
+        await scrollBy();
+        const was = await pressAsIs(LICENSES, frame !== "desktop", what);
+        await goBack("General");
+        await stands(LICENSES, was, `${what}: Back`);
+      }
+    }
+  } finally {
+    await app.run(`(removeEventListener('click', noFocus, true), true)`);
+    await frameAs("desktop");
+  }
+});
+
 test("a page being put back where it was left gives way to the wheel, and to a row the search brings into view", opts, async () => {
   const last = `${PROJECTS}.at(-1)`;
   await open("notifications", "Notifications");

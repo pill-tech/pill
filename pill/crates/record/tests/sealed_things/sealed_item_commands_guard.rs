@@ -182,6 +182,9 @@ fn commands(target: &ItemId, me: &ThreadId, own: Option<&ProjectId>, mine: &Item
         ("item.close, empty note", command("item.close", json!({ "item": t, "proof": { "kind": "manual", "note": "" } }))),
         ("item.stuck", command("item.stuck", json!({ "item": t, "reason": "Blocked." }))),
         ("item.stuck, empty reason", command("item.stuck", json!({ "item": t, "reason": "" }))),
+        ("item.update", command("item.update", json!({ "item": t, "title": "Retitled", "body": "A spec." }))),
+        ("item.update, empty title", command("item.update", json!({ "item": t, "title": "" }))),
+        ("item.update, no field", command("item.update", json!({ "item": t }))),
         ("item.move, nowhere", command("item.move", json!({ "item": t }))),
         ("item.file, waiting on it", command("item.file", json!({ "thread": me, "title": "After that", "waits_on": [{ "on": { "kind": "item", "item": t } }] }))),
         ("item.file, empty title", command("item.file", json!({ "thread": me, "title": "", "waits_on": [{ "on": { "kind": "item", "item": t } }] }))),
@@ -724,6 +727,7 @@ fn callers_that_see_the_item_still_act_on_it() {
 
     let rank = |item: &ItemId| command("item.rank", json!({ "item": item, "rank": "000100" }));
     let stuck = |item: &ItemId| command("item.stuck", json!({ "item": item, "reason": "Waiting." }));
+    let update = |item: &ItemId| command("item.update", json!({ "item": item, "body": "Waiting on the clause." }));
     for (who, by, item) in [
         ("sealed thread", &sealed, &secret),
         ("same compartment", &sibling, &secret),
@@ -733,6 +737,7 @@ fn callers_that_see_the_item_still_act_on_it() {
     ] {
         reaches(&mut w, World::agent(by), rank(item), &format!("{who} ranks"));
         reaches(&mut w, World::agent(by), stuck(item), &format!("{who} says stuck"));
+        reaches(&mut w, World::agent(by), update(item), &format!("{who} updates"));
     }
     w.ok(w.member(), rank(&secret));
     w.ok(w.member(), rank(&open_item));
@@ -800,6 +805,7 @@ fn a_straddler_files_nothing_into_its_own_project_but_acts_on_its_own_item() {
     for (what, cmd) in [
         ("ranks", command("item.rank", json!({ "item": mine, "rank": "000100" }))),
         ("says stuck", command("item.stuck", json!({ "item": mine, "reason": "Waiting." }))),
+        ("updates", command("item.update", json!({ "item": mine, "body": "Its spec." }))),
     ] {
         reaches(&mut w, World::agent(&straddler), cmd, &format!("the straddler {what} its own item"));
     }

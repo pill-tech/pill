@@ -21,7 +21,7 @@ const OFL = [
   "OFL-Liberation.txt", "OFL-Newsreader.txt", "OFL-NotoSymbolsCF.txt", "OFL-TinosCF.txt",
   "LICENSE-Caladea.txt", "LICENSE-Carlito.txt", "LICENSE-Liberation.txt", "LICENSE-Vazirmatn.txt",
 ];
-const OTHERS = ["LICENSE-Apache-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-LGPL-3.0.txt", "LICENSE-Unicode-3.0.txt", "LICENSE-cmaps.txt", "LICENSE-standard-fonts.txt", "NOTICE", "NOTICE.txt", "THIRD_PARTY_NOTICES.md"];
+const OTHERS = ["LICENSE-Apache-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-LGPL-3.0.txt", "LICENSE-MPL-2.0.txt", "LICENSE-Unicode-3.0.txt", "LICENSE-cmaps.txt", "LICENSE-standard-fonts.txt", "NOTICE", "NOTICE.txt", "THIRD_PARTY_NOTICES.md"];
 
 test("public/licenses holds every licence text and notice, each its source's bytes", () => {
   assert.deepEqual(problems(), []);
@@ -30,6 +30,7 @@ test("public/licenses holds every licence text and notice, each its source's byt
   assert.match(text("LICENSE-Apache-2.0.txt"), /Apache License\s+Version 2\.0, January 2004/);
   assert.match(text("LICENSE-Unicode-3.0.txt"), /^UNICODE LICENSE V3\n\nCOPYRIGHT AND PERMISSION NOTICE\n/);
   assert.match(text("LICENSE-GPL-3.0.txt"), /GNU GENERAL PUBLIC LICENSE\s+Version 3, 29 June 2007/);
+  assert.match(text("LICENSE-MPL-2.0.txt"), /^Mozilla Public License Version 2\.0\n/);
   assert.match(text("LICENSE-LGPL-3.0.txt"), /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 3, 29 June 2007/);
 });
 

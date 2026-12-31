@@ -14,6 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { HEvent, runBundle } from "./stock-view-harness.mjs";
 import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -51,22 +52,22 @@ const catalog = (() => {
   return out;
 })();
 
-test("the niche holds exactly its four Views, each a manifest, a bundle and its sample", () => {
+test("the niche holds exactly its four Views, each a manifest, a bundle, its sample and its settings' ids", () => {
   assert.deepEqual(readdirSync(ROOT).sort(), Object.keys(VIEWS).sort());
-  for (const slug of Object.keys(VIEWS)) assert.deepEqual(readdirSync(join(ROOT, slug)).sort(), ["index.html", "manifest.json", "sample.json"], slug);
+  for (const slug of Object.keys(VIEWS)) assert.deepEqual(readdirSync(join(ROOT, slug)).sort(), ["customize.ids.json", "index.html", "manifest.json", "sample.json"], slug);
   assert.equal(catalog.size, 8, "the frozen catalog reads as eight majors");
 });
 
-test("each manifest is the closed spec-2 shape: project scope, kit 2, frozen contracts falling back to the project store", () => {
+test("each manifest is the closed spec-2 shape: project scope, kit 3, frozen contracts falling back to the project store", () => {
   const ids = new Set();
   for (const [slug, want] of Object.entries(VIEWS)) {
     const { manifest: m } = pkg(slug);
     assert.deepEqual(Object.keys(m), KEYS, `${slug}: keys, in order`);
     assert.equal(m.spec, 2);
-    assert.equal(m.kit, 2);
+    assert.equal(m.kit, 3);
     assert.equal(m.template_id, `customer_support.${slug}`);
     // A changed bundle is a new version, or a View already made of it is never offered the change.
-    assert.equal(m.template_version, "1.0.1");
+    assert.equal(m.template_version, "2.0.0");
     assert.equal(m.niche, "customer_support");
     assert.equal(m.title, want.title);
     assert.equal(m.scope, "project");
@@ -97,8 +98,8 @@ test("each manifest is the closed spec-2 shape: project scope, kit 2, frozen con
 test("each bundle passes the kit's lint with nothing found, and holds none of the banned marks", () => {
   for (const slug of Object.keys(VIEWS)) {
     const { html } = pkg(slug);
-    assert.deepEqual(lintPage(html), [], slug);
-    assert.match(html, /^<main class="u-page cs" id="cs" data-layout="full" data-view="customer_support\.[a-z_]+">/);
+    assert.deepEqual(lintPage(html, { kit: 3 }), [], slug);
+    assert.match(html, /^<script type="application\/json" id="pill-customize">[^<]*<\/script>\n<main class="u-page u-wb sk cs" id="cs" data-layout="full" data-view="customer_support\.[a-z_]+">/);
     assert.doesNotMatch(html, /<h1|box-shadow|gradient|#[0-9a-f]{3,8}\b|https?:|position:\s*fixed|\d+d?vh\b|orange/i, slug);
     assert.doesNotMatch(html, /border-radius:\s*50%/, `${slug}: no round marks (no status dots)`);
     assert.doesNotThrow(() => new vm.Script(scriptOf(html)), slug);
@@ -146,7 +147,8 @@ test("the four Views share one runtime, word for word", () => {
     return s.slice(at);
   });
   for (const c of core.slice(1)) assert.equal(c, core[0]);
-  const css = Object.keys(VIEWS).map((slug) => /<style>([\s\S]*?)<\/style>/.exec(pkg(slug).html)[1]);
+  // Their style too, up to what a View adds of its own (its clocks, the matrix, or an ink), said last.
+  const css = Object.keys(VIEWS).map((slug) => /<style>([\s\S]*?)<\/style>/.exec(pkg(slug).html)[1].split(/\n\/\* (?:Its clocks|Answer Gaps' own|Customer Issues' own)|\n$/)[0]);
   for (const c of css.slice(1)) assert.equal(c, css[0]);
 });
 
@@ -184,105 +186,20 @@ test("the sample data adds up to what each View's summary strip says", () => {
   assert.equal(cells.filter(([s]) => s === "Missing" || s === "Outdated" || s === "Unreviewed").reduce((n, [, c]) => n + c, 0), 81, "81 cases on gaps");
 });
 
-/* ---- a small DOM, enough to run a bundle's script end to end ---- */
-class Txt {
-  constructor(t) {
-    this.data = String(t);
-    this.parentNode = null;
-  }
-  get textContent() {
-    return this.data;
-  }
-}
-class Elm {
-  constructor(tag) {
-    this.tagName = tag.toUpperCase();
-    this.attrs = {};
-    this.on = {};
-    this.childNodes = [];
-    this.parentNode = null;
-    this.tabIndex = -1;
-    this.type = "";
-    this.title = "";
-  }
-  get className() {
-    return this.attrs.class ?? "";
-  }
-  set className(v) {
-    this.attrs.class = v;
-  }
-  get id() {
-    return this.attrs.id ?? "";
-  }
-  get children() {
-    return this.childNodes.filter((n) => n instanceof Elm);
-  }
-  get lastChild() {
-    return this.childNodes.at(-1) ?? null;
-  }
-  setAttribute(k, v) {
-    this.attrs[k] = String(v);
-  }
-  getAttribute(k) {
-    return k in this.attrs ? this.attrs[k] : null;
-  }
-  hasAttribute(k) {
-    return k in this.attrs;
-  }
-  removeAttribute(k) {
-    delete this.attrs[k];
-  }
-  append(...ns) {
-    for (const n of ns) {
-      const x = typeof n === "string" ? new Txt(n) : n;
-      if (x.parentNode) x.parentNode.childNodes = x.parentNode.childNodes.filter((c) => c !== x);
-      x.parentNode = this;
-      this.childNodes.push(x);
-    }
-  }
-  set textContent(v) {
-    this.childNodes = [];
-    if (v !== "") this.append(String(v));
-  }
-  get textContent() {
-    return this.childNodes.map((c) => c.textContent).join("");
-  }
-  addEventListener(t, f) {
-    (this.on[t] ??= []).push(f);
-  }
-  fire(type, key) {
-    const e = { type, key, target: this, defaultPrevented: false, stopPropagation() {}, preventDefault() { this.defaultPrevented = true; } };
-    for (const f of this.on[type] ?? []) f(e);
-  }
-  matches(sel) {
-    return sel.split(",").some((s) => {
-      const m = /^([a-z0-9-]*)((?:\.[a-z0-9_-]+)*)((?:\[[^\]]+\])*)$/i.exec(s.trim());
-      if (!m || (m[1] && this.tagName !== m[1].toUpperCase())) return false;
-      const cls = this.className.split(/\s+/);
-      if (!m[2].split(".").filter(Boolean).every((c) => cls.includes(c))) return false;
-      return (m[3].match(/\[[^\]]+\]/g) ?? []).every((a) => {
-        const p = /^\[([a-z-]+)(?:="([^"]*)")?\]$/.exec(a);
-        return p && this.hasAttribute(p[1]) && (p[2] === undefined || this.getAttribute(p[1]) === p[2]);
-      });
-    });
-  }
-  closest(sel) {
-    for (let n = this; n instanceof Elm; n = n.parentNode) if (n.matches(sel)) return n;
-    return null;
-  }
-  querySelectorAll(sel) {
-    const out = [];
-    const walk = (n) => n.children.forEach((c) => (c.matches(sel) && out.push(c), walk(c)));
-    walk(this);
-    return out;
-  }
-  querySelector(sel) {
-    return this.querySelectorAll(sel)[0] ?? null;
-  }
-  focus() {}
-  scrollIntoView() {}
-  scrollTo() {}
-}
+/** What the kit stand-ins of a run were asked, by its document: Answer Gaps' phone list is the kit's own. */
+const UI = new WeakMap();
+const lineList = (doc) => (doc.getElementById("cs-groups")?.hidden === false ? UI.get(doc).groupedLists[0] : null);
+/** The rows a View shows, by id: its own, or a grouped list's. */
+const rowIds = (doc) => lineList(doc)?.groups.flatMap((g) => g.rows.map((r) => r.id)) ?? doc.getElementById("cs-list").querySelectorAll(".cs-row").map((r) => r.getAttribute("data-id"));
+/** Opens a row as a person does. */
+const openRow = (doc, id) => (lineList(doc) ? lineList(doc).select(id) : doc.querySelector(`.cs-row[data-id="${id}"]`).click());
+/** The tab a search or a filter stands at, and one pressed. */
+const tabsOf = (doc) => UI.get(doc).tabs[0];
+const typed = (doc, words) => {
+  const q = doc.getElementById("cs-q");
+  q.value = words;
+  q.dispatchEvent(new HEvent("input"));
+};
 
 /**
  * Runs a bundle at `width` against a fake `pill`; returns its document, what it handed Pill and what went wrong.
@@ -290,28 +207,18 @@ class Elm {
  * above 100 rows is refused as the hub refuses it (`invalid`), and said wrong.
  */
 async function run(html, width, slot = () => ({ ok: true, data: { items: [], next: null }, rev: "g1" }), opts = {}) {
-  const body = new Elm("body");
-  const doc = { body, createElement: (t) => new Elm(t), createTextNode: (t) => new Txt(t), addEventListener() {}, getElementById: (id) => body.querySelector(`[id="${id}"]`) };
-  // The page's own markup, before its style: every element, nested as written.
-  const stack = [body];
-  for (const m of html.split("<style>")[0].matchAll(/<(\/?)([a-z0-9]+)([^>]*)>/gi)) {
-    if (m[1]) {
-      stack.pop();
-      continue;
-    }
-    const e = new Elm(m[2]);
-    for (const a of m[3].matchAll(/([a-z-]+)="([^"]*)"/g)) e.setAttribute(a[1], a[2]);
-    if (/\shidden(\s|$)/.test(m[3])) e.setAttribute("hidden", "");
-    stack.at(-1).append(e);
-    stack.push(e);
-  }
-  const said = { briefs: [], csv: [], ready: 0, calls: [], rows: [], toasts: [], wrong: [], listeners: [], selects: [], confirms: [], menus: [], stores: [], timers: [], bar: null };
+  const said = { briefs: [], csv: [], ready: 0, calls: [], rows: [], toasts: [], wrong: [], listeners: [], selects: [], confirms: [], menus: [], stores: [], timers: [] };
   const pill = {
     ready: () => said.ready++,
     toast: (m) => said.toasts.push(m),
     discuss: (b) => (said.briefs.push(b), Promise.resolve()),
     open: () => Promise.resolve(),
-    menu: (items) => (said.menus.push(items), items.some((i) => i.id.length > 80 || i.label.length > 80) && said.wrong.push("a menu label over 80"), Promise.resolve(items.find((i) => !i.disabled && i.id !== "copy" && i.id !== "csv")?.id ?? null)),
+    menu: (items) => {
+      const all = items.filter((i) => i !== "-");
+      said.menus.push(all);
+      if (all.some((i) => i.id.length > 80 || i.label.length > 80)) said.wrong.push("a menu label over 80");
+      return opts.menu ? opts.menu(all) : (all.find((i) => !i.disabled && !i.checked && i.id !== "copy" && i.id !== "csv")?.id ?? null);
+    },
     select: (o) => (said.selects.push(o), (o.title ?? "").length > 120 && said.wrong.push("a select title over 120"), Promise.resolve(opts.choose ? opts.choose(o) : o.options.at(-1)?.id ?? null)),
     confirm: (o) => (said.confirms.push(o), o.title.length > 120 && said.wrong.push("a confirm title over 120"), Promise.resolve(true)),
     store: {
@@ -334,12 +241,10 @@ async function run(html, width, slot = () => ({ ok: true, data: { items: [], nex
       subscribe: (s, f) => (said.listeners.push([s, f]), () => {}),
     },
     ui: {
-      filterBar: (el, o) => ((said.bar = o), { update: (u) => { if (u.active !== undefined) said.barActive = u.active; } }),
-      splitPane: (el) => (width < 860 && el.setAttribute("data-stack", ""), { show: (v) => el.setAttribute("data-show", v), update() {} }),
       timeline: (el, o) => {
         for (const ev of o.events) {
           if (!ev.id || !ev.at || !ev.title) said.wrong.push(`a history event without id, time or title: ${JSON.stringify(ev)}`);
-          const li = new Elm("li");
+          const li = el.ownerDocument.createElement("li");
           li.textContent = `${ev.at} ${ev.title} ${ev.detail ?? ""}`;
           el.append(li);
         }
@@ -348,8 +253,8 @@ async function run(html, width, slot = () => ({ ok: true, data: { items: [], nex
     },
   };
   // Timers are held, never fired on their own: a test fires one (`said.timers`, each `[fn, ms]`) when it means to.
-  const ctx = vm.createContext({ document: doc, pill, innerWidth: width, addEventListener() {}, setTimeout: (fn, ms) => (said.timers.push([fn, ms]), said.timers.length), console, Intl });
-  new vm.Script(scriptOf(html)).runInContext(ctx);
+  const { doc, ui } = await runBundle(html, pill, { width, narrow: width < 860, clock: { now: () => Date.now(), set: (fn, ms) => said.timers.push([fn, ms]), clear() {} } });
+  UI.set(doc, ui);
   await new Promise((r) => setTimeout(r, 10));
   return { doc, said };
 }
@@ -377,37 +282,42 @@ for (const slug of Object.keys(VIEWS)) {
       assert.deepEqual(said.rows.map((r) => r[1]).sort(), ["outcomes", "threads"], "looks for its discussion and outcome by title");
       assert.ok(said.rows.every((r) => r[0] === "record.rows" && r[2] === 100));
       assert.equal($("cs-insp").querySelector(".u-insp-links"), null, "no Linked in Pill rows when no title matches");
-      assert.equal($("cs-rows").querySelectorAll(".cs-row").length, sample.rows.length);
-      assert.equal($("cs-kpis").querySelectorAll(".cs-kpi").length, 4);
-      assert.ok($("cs-src").textContent.startsWith("Sample data"), "the strip says it shows sample data");
+      assert.equal(rowIds(doc).length, sample.rows.length);
+      assert.equal(tabsOf(doc).opts.tabs.length, 4);
+      assert.ok($("cs-src").textContent.startsWith("Sample"), "it says it shows sample data");
       assert.equal($("cs-attn").hasAttribute("hidden"), false, "one item waits on someone");
-      if (width < 860) assert.ok(doc.body.querySelector(".cs").hasAttribute("data-narrow"));
+      assert.equal($("cs-split").hasAttribute("data-stack"), width < 860);
       const briefed = new Set();
       for (const id of sample.rows.map((r) => r.id)) {
-        doc.body.querySelector(`.cs-row[data-id="${id}"]`).fire("click");
+        openRow(doc, id);
         const insp = $("cs-insp");
-        assert.equal(insp.querySelector(".u-insp-title")?.tagName, "H2", `${id}: an h2 title`);
-        assert.equal(insp.querySelectorAll(".u-btn.pri").filter((b) => !b.closest(".cs-pfoot")).length, 1, `${id}: one primary action`);
+        assert.deepEqual([$("cs-title").tagName, $("cs-title").textContent.length > 3], ["H2", true], `${id}: an h2 title`);
+        assert.equal(insp.querySelectorAll(".u-btn.pri").length, 1, `${id}: one primary action`);
         assert.equal(insp.querySelectorAll(".u-btn.pri")[0].textContent, "Discuss");
-        assert.equal(insp.querySelector(".cs-pbar").querySelector(".u-btn").textContent, `\u2039 All ${VIEWS[slug].nouns}`, `${id}: the phone's way back`);
+        assert.equal($("cs-back").getAttribute("aria-label"), `Back to all ${VIEWS[slug].nouns}`, `${id}: the phone's way back`);
         if (width < 860) assert.equal($("cs-split").getAttribute("data-show"), "detail", `${id}: a tap opens it on its own screen`);
         const before = said.briefs.length;
-        for (const b of insp.querySelectorAll("button").filter((x) => !x.closest(".cs-pbar"))) {
-          b.fire("click");
+        for (const b of insp.querySelectorAll("button").filter((x) => x.id !== "cs-back")) {
+          b.click();
           await settle();
         }
         if (said.briefs.slice(before).some((b) => b.subject && b.subject.startsWith(id))) briefed.add(id);
         assert.doesNotMatch($("cs-insp").textContent, BAD, `${id}: inspector after every action`);
       }
       assert.deepEqual([...briefed].sort(), sample.rows.map((r) => r.id).sort(), "every sample record hands Pill a brief naming it");
-      for (const k of $("cs-kpis").querySelectorAll(".cs-kpi")) {
-        k.fire("click");
-        const n = $("cs-rows").querySelectorAll(".cs-row").length;
-        assert.ok(n > 0 || k.textContent.startsWith("0"), `${k.textContent}: a summary figure filters to its rows`);
+      for (const t of tabsOf(doc).opts.tabs) {
+        tabsOf(doc).pick(t.id);
+        assert.equal(rowIds(doc).length, t.count, `${t.label}: a tab filters to as many rows as it says`);
       }
-      for (const b of $("cs-src").querySelectorAll("button")) b.fire("click");
+      tabsOf(doc).pick("all");
+      // The figures that are no tab, in the filter's menu: each filters to its rows, and says so.
+      $("cs-sort").click();
       await settle();
-      assert.doesNotMatch($("cs-rows").textContent + $("cs-kpis").textContent + $("cs-attn").textContent + $("cs-src").textContent, BAD);
+      const [on] = said.menus.at(-1);
+      if (on.id.startsWith("f:")) assert.ok((rowIds(doc).length > 0 || on.hint === "0") && $("cs-sort").getAttribute("aria-label") === `Sort and filter: ${on.label}`, on.label);
+      $("cs-csv").click();
+      await settle();
+      assert.doesNotMatch($("cs-list").textContent + $("cs-attn").textContent + $("cs-src").textContent, BAD);
       for (const b of said.briefs) briefFits(b);
       assert.deepEqual(writes(said), [], "sample edits never reach the slot");
       assert.ok(said.csv.length > 0, "Export CSV hands Pill rows");
@@ -451,17 +361,17 @@ for (const slug of Object.keys(VIEWS)) {
     assert.deepEqual(lists(said).filter((c) => c.slot !== primary).map((c) => c.slot).sort(), [...JOINED[slug]].sort(), "each join read once the View is live");
     assert.equal(said.ready, 1);
     const want = slug === "answer_gaps" ? 53 : 106;
-    assert.equal($("cs-rows").querySelectorAll(".cs-row").length, want, "every row of both pages");
+    assert.equal(rowIds(doc).length, want, "every row of both pages");
     assert.ok($("cs-src").textContent.startsWith("Live"), $("cs-src").textContent);
     const all = doc.body.textContent;
     for (const r of sample.rows) assert.ok(!all.includes(r.id), `${r.id}: no sample row in live mode`);
     assert.ok(!all.includes("As of"), "no sample date in live mode");
     assert.ok(!/Unrelated/.test(all), "a shared row no own row names is never shown");
     assert.deepEqual(said.rows, [], "no sample link titles looked up in live mode");
-    assert.doesNotMatch($("cs-rows").textContent + $("cs-insp").textContent + $("cs-src").textContent, BAD);
+    assert.doesNotMatch($("cs-list").textContent + $("cs-insp").textContent + $("cs-src").textContent, BAD);
     const joinedWord = { customer_issues: /Saved card checkout bug/, account_review: /12,500 EUR/, escalations: /Saved card checkout bug/ }[slug];
     if (joinedWord) {
-      doc.body.querySelector('.cs-row[data-id="row0"]').fire("click");
+      openRow(doc, "row0");
       assert.match($("cs-insp").textContent, joinedWord, "the row joins the shared row it names");
     }
     // Invariant 9: a join that fails keeps its last rows; the own table failing keeps the View live with its rows.
@@ -469,16 +379,16 @@ for (const slug of Object.keys(VIEWS)) {
       down = new Set([slot]);
       said.listeners.find((l) => l[0] === slot)[1]({ seq: 1, kind: "invalidate" });
       await settle();
-      assert.equal($("cs-rows").querySelectorAll(".cs-row").length, want, `${slot} down: rows kept`);
+      assert.equal(rowIds(doc).length, want, `${slot} down: rows kept`);
       assert.ok($("cs-src").textContent.startsWith("Live"), `${slot} down: never back to the sample`);
       if (joinedWord) {
-        doc.body.querySelector('.cs-row[data-id="row0"]').fire("click");
+        openRow(doc, "row0");
         assert.match($("cs-insp").textContent, joinedWord, `${slot} down: the joined row is kept`);
       }
     }
-    for (const id of $("cs-rows").querySelectorAll(".cs-row").slice(0, 8).map((r) => r.getAttribute("data-id"))) {
-      doc.body.querySelector(`.cs-row[data-id="${id}"]`).fire("click");
-      $("cs-insp").querySelector(".u-btn.pri").fire("click");
+    for (const id of rowIds(doc).slice(0, 8)) {
+      openRow(doc, id);
+      $("cs-insp").querySelector(".u-btn.pri").click();
       await settle();
     }
     assert.ok(said.briefs.length >= 8);
@@ -490,13 +400,13 @@ for (const slug of Object.keys(VIEWS)) {
     const { html, sample, manifest } = pkg(slug);
     const primary = manifest.contracts[0].slot;
     const { doc, said } = await run(html, 1440, (c) => (c.slot === primary ? ok([]) : ok(SHARED[c.slot] ?? [{ id: "x", rev: "1", title: "Other" }])));
-    assert.ok(doc.getElementById("cs-src").textContent.startsWith("Sample data"));
-    assert.equal(doc.getElementById("cs-rows").querySelectorAll(".cs-row").length, sample.rows.length);
+    assert.ok(doc.getElementById("cs-src").textContent.startsWith("Sample"));
+    assert.equal(rowIds(doc).length, sample.rows.length);
     assert.deepEqual(lists(said).map((c) => c.slot), [primary], "no shared slot read while the View shows its sample");
     // A shared slot's event re-reads only the own table; still the sample.
     for (const l of said.listeners.filter((x) => x[0] !== primary)) l[1]({ seq: 2, kind: "invalidate" });
     await settle();
-    assert.ok(doc.getElementById("cs-src").textContent.startsWith("Sample data"));
+    assert.ok(doc.getElementById("cs-src").textContent.startsWith("Sample"));
     assert.deepEqual([...new Set(lists(said).map((c) => c.slot))], [primary]);
   });
 }
@@ -507,10 +417,10 @@ test("customer_issues live writes: a patch of the row's own cells, a fresh key e
   const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "issues" ? ok(own("customer_issues", 0, 3)) : ok([])) : answers.shift()));
   const $ = (id) => doc.getElementById(id);
   const stateBtn = () => $("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent.startsWith("State"));
-  doc.body.querySelector('.cs-row[data-id="row0"]').fire("click");
-  assert.deepEqual($("cs-insp").querySelector(".u-insp-acts").querySelectorAll(".u-btn").map((b) => b.textContent), ["Discuss", "Assign", "State \u25be"]);
+  openRow(doc, "row0");
+  assert.deepEqual($("cs-acts").querySelectorAll(".u-btn").map((b) => b.textContent), ["Discuss", "Assign", "State"]);
   answers.push({ ok: true, data: null, rev: "2" });
-  stateBtn().fire("click");
+  stateBtn().click();
   await settle();
   let w = writes(said);
   assert.equal(w.length, 1);
@@ -521,7 +431,7 @@ test("customer_issues live writes: a patch of the row's own cells, a fresh key e
   assert.match($("cs-insp").textContent, /Moved to Fix in progress/);
   const listsBefore = lists(said).length;
   answers.push({ ok: false, code: "conflict" });
-  stateBtn().fire("click");
+  stateBtn().click();
   await settle();
   w = writes(said);
   assert.equal(w.length, 2);
@@ -530,14 +440,14 @@ test("customer_issues live writes: a patch of the row's own cells, a fresh key e
   assert.ok(lists(said).length > listsBefore, "a conflict re-reads through the one reload");
   assert.ok(said.toasts.some((t) => /changed elsewhere/.test(t)));
   answers.push({ ok: false, code: "unknown_outcome" });
-  doc.body.querySelector('.cs-row[data-id="row1"]').fire("click");
-  stateBtn().fire("click");
+  openRow(doc, "row1");
+  stateBtn().click();
   await settle();
   assert.ok(said.toasts.includes("May have saved \u00b7 reloading"));
   assert.ok(!said.toasts.some((t) => /not changed|not saved/.test(t)));
   answers.push({ ok: false, code: "denied" });
-  doc.body.querySelector('.cs-row[data-id="row2"]').fire("click");
-  stateBtn().fire("click");
+  openRow(doc, "row2");
+  stateBtn().click();
   await settle();
   assert.ok(said.toasts.some((t) => /not changed/.test(t)));
   assert.ok(!said.toasts.some((t) => /not allowed/.test(t)), "a Cancel is not called a refusal");
@@ -555,9 +465,9 @@ test("customer_issues live: marking a customer told patches that report's own ro
   ];
   const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "issues" ? ok(rows) : ok([])) : { ok: true, data: null, rev: "3" }));
   const $ = (id) => doc.getElementById(id);
-  doc.body.querySelector('.cs-row[data-id="i1"]').fire("click");
+  openRow(doc, "i1");
   assert.match($("cs-insp").textContent, /Update owed/);
-  $("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Mark updated").fire("click");
+  $("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Mark updated").click();
   await settle();
   const w = writes(said);
   assert.equal(w.length, 1);
@@ -573,10 +483,10 @@ test("answer_gaps live: marking a language reviewed patches its own row with sca
   const { html } = pkg("answer_gaps");
   const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? ok(own("answer_gaps", 0, 4)) : { ok: true, data: null, rev: "2" }));
   const $ = (id) => doc.getElementById(id);
-  doc.body.querySelector('.cs-row[data-id="t0"]').fire("click");
+  openRow(doc, "t0");
   const mark = $("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Mark reviewed");
   assert.ok(mark, "the unreviewed German row offers Mark reviewed");
-  mark.fire("click");
+  mark.click();
   await settle();
   const w = writes(said);
   assert.equal(w.length, 1);
@@ -595,8 +505,8 @@ for (const [slug, label, slot] of [["customer_issues", "Assign", "issues"], ["ac
   test(`${slug} live: ${label} offers only the owners the live rows name, never the sample's people`, async () => {
     const { html } = pkg(slug);
     const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === slot ? ok(own(slug, 0, 3)) : ok([])) : { ok: true, data: null, rev: "2" }));
-    doc.body.querySelector('.cs-row[data-id="row0"]').fire("click");
-    doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === label).fire("click");
+    openRow(doc, "row0");
+    doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === label).click();
     await settle();
     const offered = JSON.parse(JSON.stringify(said.selects.at(-1).options.map((o) => o.label)));
     assert.deepEqual(offered, ["Dana Quill"], "the other live owner, nobody else");
@@ -607,7 +517,7 @@ for (const [slug, label, slot] of [["customer_issues", "Assign", "issues"], ["ac
     const { html } = pkg(slug);
     const rows = own(slug, 0, 2).map((r) => ({ ...r, cells: { ...r.cells, owner: undefined } }));
     const { doc } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === slot ? ok(rows) : ok([])) : null));
-    doc.body.querySelector('.cs-row[data-id="row0"]').fire("click");
+    openRow(doc, "row0");
     assert.ok(!doc.getElementById("cs-insp").querySelectorAll(".u-btn").some((b) => b.textContent === label));
   });
 }
@@ -644,8 +554,8 @@ test("customer_issues live: Mark all updated patches each report by its own row,
   ];
   const answers = [{ ok: true, data: null, rev: "3" }, { ok: false, code: "denied" }, { ok: true, data: null, rev: "9" }];
   const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "issues" ? ok(rows) : ok([])) : answers.shift()));
-  doc.body.querySelector('.cs-row[data-id="i1"]').fire("click");
-  doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Mark all updated").fire("click");
+  openRow(doc, "i1");
+  doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Mark all updated").click();
   for (let k = 0; k < 6; k++) await settle();
   assert.deepEqual(writes(said).map((w) => [w.input.id, w.opts.expectedRev]), [["rp1", "2"], ["rp2", "5"]], "by row id, each at its own revision; the Cancel stops the rest");
   assert.equal(said.confirms.length, 0, "live: the host's own sheet confirms, the View asks nothing more");
@@ -660,8 +570,8 @@ test("answer_gaps live: Mark reviewed patches the unreviewed row by its id, what
     { id: "a2", rev: "7", cells: { topic: "Refunds", answer: "KB-1-x", reviewed: false, cases: 1 } },
   ];
   const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? ok(rows) : { ok: true, data: null, rev: "8" }));
-  doc.body.querySelector('.cs-row[data-id="Refunds"]').fire("click");
-  doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Mark reviewed").fire("click");
+  openRow(doc, "Refunds");
+  doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Mark reviewed").click();
   await settle();
   assert.deepEqual(writes(said).map((w) => [w.input.id, w.opts.expectedRev, w.input.cells]), [["a2", "7", { reviewed: true }]]);
 });
@@ -671,8 +581,8 @@ test("answer_gaps live: Flag for review stops at the first write not taken", asy
   const rows = ["DE", "FR", "ES"].map((l, i) => ({ id: `x${i}`, rev: "1", cells: { topic: "Refunds", locale: l, answer: `KB-${l}`, base: "r1", current: "r2", reviewed: true, cases: 1 } }));
   const answers = [{ ok: false, code: "denied" }];
   const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? ok(rows) : answers.shift() ?? { ok: true, data: null, rev: "2" }));
-  doc.body.querySelector('.cs-row[data-id="Refunds"]').fire("click");
-  doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Flag for review").fire("click");
+  openRow(doc, "Refunds");
+  doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Flag for review").click();
   for (let k = 0; k < 4; k++) await settle();
   assert.equal(writes(said).length, 1);
   assert.match(doc.getElementById("cs-insp").textContent, /Spanish/, "a locale outside the sample's four has its own name");
@@ -690,13 +600,13 @@ for (const slug of Object.keys(VIEWS)) {
     const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === manifest.contracts[0].slot ? ok(SPARSE[slug]) : ok([])) : null));
     const $ = (id) => doc.getElementById(id);
     assert.ok($("cs-src").textContent.startsWith("Live"));
-    for (const row of $("cs-rows").querySelectorAll(".cs-row")) {
-      row.fire("click");
-      $("cs-insp").querySelector(".u-btn.pri").fire("click");
+    for (const id of rowIds(doc)) {
+      openRow(doc, id);
+      $("cs-insp").querySelector(".u-btn.pri").click();
       await settle();
       assert.doesNotMatch($("cs-insp").textContent, BAD, "inspector");
     }
-    const strip = $("cs-attn").textContent + $("cs-rows").textContent + $("cs-src").textContent + $("cs-kpis").textContent;
+    const strip = $("cs-attn").textContent + $("cs-list").textContent + $("cs-src").textContent;
     assert.doesNotMatch(strip, BAD, "strip, rows, source, figures");
     assert.doesNotMatch(strip + $("cs-insp").textContent, /\d{3,}d \d+h ago|Revised (?![A-Z0-9])|Version (?![A-Za-z0-9])|due null|to null/, "no garbage spans, no dangling labels");
     for (const b of said.briefs) {
@@ -711,7 +621,7 @@ test("escalations live: a promise written with an offset is read at its true UTC
   const { html } = pkg("escalations");
   const rows = [{ id: "h1", rev: "1", cells: { kind: "handoff", case: "CS-1", subject: "Login loop", stage: "Accepted", promise_at: "2030-01-02T18:00:00+04:00" } }];
   const { doc } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "handoffs" ? ok(rows) : ok([])) : null));
-  doc.body.querySelector('.cs-row[data-id="h1"]').fire("click");
+  openRow(doc, "h1");
   assert.match(doc.getElementById("cs-insp").textContent, /Jan 2 14:00 UTC/);
   assert.match(doc.getElementById("cs-src").textContent, /Times in UTC/);
 });
@@ -719,14 +629,14 @@ test("escalations live: a promise written with an offset is read at its true UTC
 test("escalations: Record acceptance once, in the transfer's callout; a stage change never writes a guessed waiting_on", async () => {
   const { html } = pkg("escalations");
   const { doc } = await run(html, 1440);
-  doc.body.querySelector('.cs-row[data-id="CS-48190"]').fire("click");
+  openRow(doc, "CS-48190");
   const insp = doc.getElementById("cs-insp");
-  assert.deepEqual(insp.querySelector(".u-insp-acts").querySelectorAll(".u-btn").map((b) => b.textContent), ["Discuss", "Stage \u25be"]);
+  assert.deepEqual(doc.getElementById("cs-acts").querySelectorAll(".u-btn").map((b) => b.textContent), ["Discuss", "Stage"]);
   assert.equal(insp.querySelectorAll(".u-btn").filter((b) => b.textContent === "Record acceptance").length, 1);
   const rows = [{ id: "h1", rev: "1", cells: { kind: "handoff", case: "CS-1", subject: "x", stage: "Accepted" } }];
   const live = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "handoffs" ? ok(rows) : ok([])) : { ok: true, data: null, rev: "2" }));
-  live.doc.body.querySelector('.cs-row[data-id="h1"]').fire("click");
-  live.doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent.startsWith("Stage")).fire("click");
+  openRow(live.doc, "h1");
+  live.doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent.startsWith("Stage")).click();
   await settle();
   assert.deepEqual(writes(live.said)[0].input.cells, { stage: "Waiting externally", clock: "Paused" });
 });
@@ -734,11 +644,11 @@ test("escalations: Record acceptance once, in the transfer's callout; a stage ch
 test("sample edits are kept in the member's own store, and not at all when it is refused", async () => {
   const { html } = pkg("customer_issues");
   const a = await run(html, 1440);
-  a.doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Assign").fire("click");
+  a.doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent === "Assign").click();
   await settle();
   assert.deepEqual(JSON.parse(JSON.stringify(a.said.stores.map((x) => [x[0], x[2]]))), [["get", { scope: "member" }], ["set", { scope: "member" }]]);
   const b = await run(html, 1440, undefined, { storeGet: () => Promise.reject(new Error("refused")) });
-  b.doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((x) => x.textContent === "Assign").fire("click");
+  b.doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((x) => x.textContent === "Assign").click();
   await settle();
   assert.deepEqual(b.said.stores.map((x) => x[0]), ["get"], "never falls back to the page's shared store");
   assert.equal(b.said.ready, 1);
@@ -749,28 +659,31 @@ test("a cell naming `constructor` or `__proto__` breaks nothing, and the View st
   const rows = [{ id: "i1", rev: "1", cells: { kind: "issue", title: "A" } }, { id: "r1", rev: "1", cells: { kind: "report", issue: "constructor" } }, { id: "r2", rev: "1", cells: { kind: "report", issue: "__proto__" } }];
   const { doc, said } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "issues" ? ok(rows) : ok([])) : null));
   assert.equal(said.ready, 1);
-  assert.equal(doc.getElementById("cs-rows").querySelectorAll(".cs-row").length, 1);
+  assert.equal(rowIds(doc).length, 1);
 });
 
 test("a summary figure that is not a tab keeps filtering while the search is used, the bar on All", async () => {
   const { html } = pkg("customer_issues");
   const { doc, said } = await run(html, 1440);
   const $ = (id) => doc.getElementById(id);
-  $("cs-kpis").querySelectorAll(".cs-kpi").find((k) => /Fix shipped/.test(k.textContent)).fire("click");
-  assert.equal(said.barActive, "all");
-  assert.equal($("cs-rows").querySelectorAll(".cs-row").length, 3);
-  said.bar.onChange({ query: "", tab: "all" });
-  assert.equal($("cs-rows").querySelectorAll(".cs-row").length, 3, "typing in the search keeps the figure's filter");
-  said.bar.onChange({ query: "", tab: "closed" });
-  assert.equal($("cs-rows").querySelectorAll(".cs-row").length, 2, "choosing a tab replaces it");
+  $("cs-sort").click();
+  await settle();
+  assert.deepEqual([said.menus[0][0].label, said.menus[0][0].hint], ["Fix shipped", "3"], "the figure stands in the filter's menu");
+  assert.equal(tabsOf(doc).active, "all");
+  assert.equal(rowIds(doc).length, 3);
+  typed(doc, "e");
+  typed(doc, "");
+  assert.equal(rowIds(doc).length, 3, "typing in the search keeps the figure's filter");
+  tabsOf(doc).pick("closed");
+  assert.equal(rowIds(doc).length, 2, "choosing a tab replaces it");
 });
 
 test("a filter that hides the selected row moves the inspector with the selection", async () => {
   const { html } = pkg("customer_issues");
   const { doc, said } = await run(html, 1440);
-  said.bar.onChange({ query: "", tab: "closed" });
+  tabsOf(doc).pick("closed");
   const sel = doc.getElementById("cs-rows").querySelector('.cs-row[aria-selected="true"]');
-  assert.equal(doc.getElementById("cs-insp").querySelector(".u-insp-title").textContent, sel.querySelector(".cs-rt").textContent);
+  assert.equal(doc.getElementById("cs-title").textContent, sel.querySelector(".sk-t").textContent);
 });
 
 test("live: a row naming its discussion by title links to it once found", async () => {
@@ -778,26 +691,26 @@ test("live: a row naming its discussion by title links to it once found", async 
   const rows = [{ id: "i1", rev: "1", cells: { kind: "issue", title: "A", discussion: "Weekly support sync" } }];
   const { doc } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "issues" ? ok(rows) : ok([])) : null), { records: (q) => (q.collection === "threads" ? [{ id: "thr_x", title: "Weekly support sync" }] : []) });
   await settle();
-  doc.body.querySelector('.cs-row[data-id="i1"]').fire("click");
+  openRow(doc, "i1");
   assert.match(doc.getElementById("cs-insp").textContent, /Linked in Pill.*Weekly support sync/);
 });
 
-test("the fault colour is on one word only", async () => {
+test("the fault colour is on a state's icon and its word, never on a figure's, a date's or a person's", async () => {
   for (const slug of Object.keys(VIEWS)) {
     const { doc } = await run(pkg(slug).html, 1440);
-    for (const w of doc.body.querySelectorAll(".cs-fw")) assert.doesNotMatch(w.textContent.trim(), /\s/, `${slug}: "${w.textContent}"`);
-    assert.match(pkg(slug).html, /\.cs-tok\[data-tone="fault"\] \{ color: var\(--u-text\)/);
+    const said = doc.body.querySelectorAll('[data-tone="fault"]').filter((e) => e.tagName !== "PILL-ICON" && !e.matches(".sk-cell"));
+    for (const w of said) assert.match(w.textContent.trim(), /^(?:\d+ (?:missed|owed)|Missed|Missing|Blocked|(?:\d+d )?(?:\d+h )?\d+m late)$/, `${slug}: "${w.textContent}"`);
+    assert.match(pkg(slug).html, /\.cs-n\[data-tone\] \{ color: var\(--_ink\); \}/);
   }
 });
 
-test("callout lists keep each id whole, and a fault word keeps its space", async () => {
+test("callout lists keep each id whole", async () => {
   const { doc } = await run(pkg("customer_issues").html, 1440);
-  const dd = doc.getElementById("cs-insp").querySelector(".cs-call-r").querySelectorAll("dd")[1];
+  const dd = doc.getElementById("cs-body").querySelector(".sk-call").querySelectorAll("dd")[1];
   assert.deepEqual(dd.querySelectorAll(".cs-nw").map((x) => x.textContent), ["CS-20931", "CS-20947", "CS-20988", "CS-21019"]);
   assert.equal(dd.textContent, "CS-20931, CS-20947, CS-20988, CS-21019");
   for (const slug of Object.keys(VIEWS)) {
     assert.match(pkg(slug).html, /\.cs-nw \{ white-space: nowrap; \}/);
-    assert.match(pkg(slug).html, /\.cs-tok \{ display: inline-flex; align-items: baseline; gap: 0\.3em;/, `${slug}: the token's words are spaced by the flex gap`);
   }
 });
 
@@ -813,9 +726,9 @@ test("escalations: a time with no zone is UTC for every viewer, and a loose stri
     for (const zone of ["UTC", "Asia/Dubai", "America/New_York"]) {
       process.env.TZ = zone;
       const { doc } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "handoffs" ? ok(rows) : ok([])) : null));
-      doc.body.querySelector('.cs-row[data-id="h1"]').fire("click");
+      openRow(doc, "h1");
       assert.match(doc.getElementById("cs-insp").textContent, /Jan 2 18:00 UTC/, `${zone}: the same time`);
-      doc.body.querySelector('.cs-row[data-id="h2"]').fire("click");
+      openRow(doc, "h2");
       const t = doc.getElementById("cs-insp").textContent;
       assert.match(t, /Next promised updateNone/, `${zone}: a loose string is no time`);
       assert.doesNotMatch(t, /\d{3,}d \d+h|late/, `${zone}: never a garbage span`);
@@ -839,13 +752,13 @@ test("live Linked in Pill: each collection read once into one index, however man
   for (let k = 0; k < 4; k++) await settle();
   assert.ok(said.rows.length <= 10, `${said.rows.length} record.rows reads for 300 titles`);
   assert.deepEqual([...new Set(said.rows.map((r) => r[1]))].sort(), ["outcomes", "threads"]);
-  doc.body.querySelector('.cs-row[data-id="i7"]').fire("click");
+  openRow(doc, "i7");
   assert.match(doc.getElementById("cs-insp").textContent, /Thread 7/);
   assert.doesNotMatch(doc.getElementById("cs-insp").textContent, /Outcome 7/, "the failed outcomes read links nothing yet");
   fail = false;
   said.listeners.find((l) => l[0] === "issues")[1]({ seq: 1, kind: "invalidate" });
   for (let k = 0; k < 4; k++) await settle();
-  doc.body.querySelector('.cs-row[data-id="i7"]').fire("click");
+  openRow(doc, "i7");
   assert.match(doc.getElementById("cs-insp").textContent, /Outcome 7/, "retried on the next load");
   assert.ok(said.rows.length <= 20);
 });
@@ -854,7 +767,7 @@ test("live: with one owner on every row, Assign is not offered (nobody else to p
   const { html } = pkg("customer_issues");
   const rows = own("customer_issues", 0, 3).map((r) => ({ ...r, cells: { ...r.cells, owner: "Ola Park" } }));
   const { doc } = await run(html, 1440, (c) => (c.op === "list" ? (c.slot === "issues" ? ok(rows) : ok([])) : null));
-  doc.body.querySelector('.cs-row[data-id="row0"]').fire("click");
+  openRow(doc, "row0");
   assert.ok(!doc.getElementById("cs-insp").querySelectorAll(".u-btn").some((b) => b.textContent === "Assign"));
 });
 
@@ -863,8 +776,8 @@ test("briefs that must cut say so: gap languages first then +N more; a long owed
   const locs = ["EN", "DE", "FR", "JA", "IT", "PT", "NL", "SV", "DA", "NO", "FI", "PL", "CS", "TR"];
   const rows = locs.map((l, i) => ({ id: `g${i}`, rev: "1", cells: { topic: "Refunds", locale: l, answer: i < 12 ? `KB-${l}` : null, base: "r2", current: "r2", reviewed: true, cases: 2 } }));
   const a = await run(ag, 1440, (c) => (c.op === "list" ? ok(rows) : null));
-  a.doc.body.querySelector('.cs-row[data-id="Refunds"]').fire("click");
-  a.doc.getElementById("cs-insp").querySelector(".u-btn.pri").fire("click");
+  openRow(a.doc, "Refunds");
+  a.doc.getElementById("cs-insp").querySelector(".u-btn.pri").click();
   await settle();
   const b = a.said.briefs.at(-1);
   briefFits(b);
@@ -874,8 +787,8 @@ test("briefs that must cut say so: gap languages first then +N more; a long owed
   const ci = pkg("customer_issues").html;
   const many = [{ id: "i1", rev: "1", cells: { kind: "issue", ref: "ENG-9", title: "Long owed list", state: "Fix shipped" } }].concat(Array.from({ length: 30 }, (_, i) => ({ id: `r${i}`, rev: "1", cells: { kind: "report", issue: "i1", case: `CS-${10000 + i}`, account: `Account number ${i}` } })));
   const c = await run(ci, 1440, (q) => (q.op === "list" ? (q.slot === "issues" ? ok(many) : ok([])) : null));
-  c.doc.body.querySelector('.cs-row[data-id="i1"]').fire("click");
-  c.doc.getElementById("cs-insp").querySelector(".u-btn.pri").fire("click");
+  openRow(c.doc, "i1");
+  c.doc.getElementById("cs-insp").querySelector(".u-btn.pri").click();
   await settle();
   const owedFact = c.said.briefs.at(-1).facts.find((f) => f[0] === "Owed an update")[1];
   assert.match(owedFact, /, \+\d+ more$/);
@@ -886,15 +799,15 @@ test("escalations and account review: the latest note and evidence are the newes
   const es = pkg("escalations").html;
   const rows = [{ id: "h1", rev: "1", cells: { kind: "handoff", case: "CS-1", subject: "x", stage: "Accepted" } }, { id: "n1", rev: "1", cells: { kind: "note", handoff: "h1", at: "2030-01-03T10:00Z", title: "Newest" } }, { id: "n2", rev: "1", cells: { kind: "note", handoff: "h1", at: "2030-01-01T10:00Z", title: "Oldest" } }];
   const e = await run(es, 1440, (c) => (c.op === "list" ? (c.slot === "handoffs" ? ok(rows) : ok([])) : null));
-  e.doc.body.querySelector('.cs-row[data-id="h1"]').fire("click");
-  e.doc.getElementById("cs-insp").querySelector(".u-btn.pri").fire("click");
+  openRow(e.doc, "h1");
+  e.doc.getElementById("cs-insp").querySelector(".u-btn.pri").click();
   await settle();
   assert.match(e.said.briefs.at(-1).facts.find((f) => f[0] === "Latest note")[1], /Newest/);
   const ar = pkg("account_review").html;
   const acc = [{ id: "a1", rev: "1", cells: { kind: "account", name: "A" } }, { id: "e1", rev: "1", cells: { kind: "evidence", account_row: "a1", at: "2030-01-01", title: "Older" } }, { id: "e2", rev: "1", cells: { kind: "evidence", account_row: "a1", at: "2030-02-01", title: "Newer" } }];
   const r = await run(ar, 1440, (c) => (c.op === "list" ? (c.slot === "review" ? ok(acc) : ok([])) : null));
-  r.doc.body.querySelector('.cs-row[data-id="a1"]').fire("click");
-  r.doc.getElementById("cs-insp").querySelector(".u-btn.pri").fire("click");
+  openRow(r.doc, "a1");
+  r.doc.getElementById("cs-insp").querySelector(".u-btn.pri").click();
   await settle();
   assert.match(r.said.briefs.at(-1).facts.find((f) => f[0] === "Latest evidence")[1], /Newer/);
 });
@@ -905,10 +818,10 @@ test("one filled action an inspector; every other control is words, and search h
     const { html, sample } = pkg(slug);
     const { doc } = await run(html, 1440);
     for (const id of sample.rows.map((r) => r.id)) {
-      doc.body.querySelector(`.cs-row[data-id="${id}"]`).fire("click");
-      for (const b of doc.body.querySelectorAll(".u-btn").filter((x) => !x.matches(".pri"))) assert.ok(b.matches(".quiet"), `${slug} ${id}: "${b.textContent}" is quiet`);
+      openRow(doc, id);
+      for (const b of doc.body.querySelectorAll(".u-btn").filter((x) => !x.matches(".pri"))) assert.ok(b.matches(".quiet") || b.closest(".sk-acts"), `${slug} ${id}: "${b.textContent}" is quiet, or a section's own soft one`);
     }
-    assert.match(html, /\.cs-tool \.u-input \{[^}]*border-color: transparent; border-radius: var\(--u-r-pill\); background: var\(--u-panel\); \}/, slug);
+    assert.doesNotMatch(html, /\.u-input/, `${slug}: the search is the kit's own, a tone step with no line`);
     assert.doesNotMatch(html, /border-inline-start:|border-left:/, `${slug}: no side bar on the strip or a callout`);
   }
 });
@@ -917,52 +830,54 @@ test("columns: every row stands under the register's heads; more languages than 
   const heads = { customer_issues: ["Reports", "Release", "State"], account_review: ["Open cases", "On record", "Notice"], escalations: ["Owner", "Next update", "Deadline"], answer_gaps: ["EN", "DE", "FR", "JA"] };
   for (const slug of Object.keys(VIEWS)) {
     const { doc } = await run(pkg(slug).html, 1440);
-    assert.deepEqual(doc.getElementById("cs-heads").querySelector(".cs-cells").querySelectorAll(".cs-head").map((h) => h.textContent), heads[slug]);
-    for (const r of doc.getElementById("cs-rows").querySelectorAll(".cs-row")) {
-      const cells = r.querySelectorAll(".cs-cell");
+    const matrix = slug === "answer_gaps";
+    const said = matrix ? doc.getElementById("cs-mx").querySelectorAll("thead th") : doc.getElementById("cs-heads").querySelectorAll(".sk-wide");
+    assert.deepEqual(said.map((h) => h.textContent), matrix ? ["Topic", ...heads[slug]] : heads[slug]);
+    for (const r of doc.getElementById("cs-list").querySelectorAll(".cs-row")) {
+      const cells = r.querySelectorAll(matrix ? ".sk-cell" : ".cs-cell");
       assert.equal(cells.length, heads[slug].length, `${slug}: a cell a head`);
       for (const c of cells) assert.ok(c.getAttribute("aria-label"), `${slug}: "${c.textContent}" says what it is`);
-      assert.ok(r.querySelector(".cs-rc").textContent, `${slug}: a narrow register's words are there too`);
+      if (!matrix) assert.ok(r.querySelector(".cs-side").textContent, `${slug}: a narrow list's words are there too`);
     }
   }
   const rows = ["EN", "DE", "FR", "JA", "IT", "PT"].map((l, i) => ({ id: `g${i}`, rev: "1", cells: { topic: "Refunds", locale: l, cases: 2 } }));
   const { doc } = await run(pkg("answer_gaps").html, 1440, (c) => (c.op === "list" ? ok(rows) : null));
-  assert.equal(doc.getElementById("cs").hasAttribute("data-cols"), false);
-  assert.equal(doc.getElementById("cs-rows").querySelectorAll(".cs-cell").length, 0);
-  assert.match(doc.getElementById("cs-rows").textContent, /6 missing/);
+  assert.equal(doc.getElementById("cs-list").getAttribute("data-mode"), "list");
+  assert.equal(doc.getElementById("cs-mx").querySelectorAll(".sk-cell").length, 0);
+  assert.equal(UI.get(doc).groupedLists[0].groups[0].rows[0].meta[0].text, "6 missing");
 });
 
 test("customer_issues: the heading says who is told, once; each row's action names its customer", async () => {
   const { doc } = await run(pkg("customer_issues").html, 1440);
   const insp = doc.getElementById("cs-insp");
-  const labels = () => insp.querySelectorAll(".cs-lab").map((l) => l.textContent);
+  const labels = () => insp.querySelectorAll(".u-isec-h").map((h) => h.textContent);
   assert.deepEqual(labels().slice(0, 2), ["Not told4", "Told2"]);
   const marks = insp.querySelectorAll(".u-btn").filter((b) => b.textContent === "Mark updated");
   assert.deepEqual(marks.map((b) => b.getAttribute("aria-label")), ["Harbor Dental Group", "Fieldstone Logistics", "Brightwater Schools", "Orchard Health"].map((n) => `Mark updated: ${n}`));
-  assert.equal(insp.querySelectorAll(".cs-fw").length, 1, "one fault word in the inspector");
-  marks[0].fire("click");
+  assert.equal(insp.querySelectorAll('[data-tone="fault"]').length, 2, "one fault in the detail: its sign, and the callout's");
+  marks[0].click();
   await settle();
   assert.deepEqual(labels().slice(0, 2), ["Not told3", "Told3"]);
-  doc.body.querySelector('.cs-row[data-id="ENG-1475"]').fire("click");
+  openRow(doc, "ENG-1475");
   assert.equal((insp.textContent.match(/Waiting on fix/g) ?? []).length, 1, "said for the list, not on every row");
 });
 
 test("escalations: a passed deadline reads late, never as time left; a long fraction of a second is still a time", async () => {
   const rows = [{ id: "h1", rev: "1", cells: { kind: "handoff", case: "CS-1", subject: "x", stage: "Accepted", promise_at: "2020-01-02T18:00:00.123456+00:00", deadline_at: "2020-01-02T19:00Z" } }];
   const { doc } = await run(pkg("escalations").html, 1440, (c) => (c.op === "list" ? (c.slot === "handoffs" ? ok(rows) : ok([])) : null));
-  doc.body.querySelector('.cs-row[data-id="h1"]').fire("click");
-  const figs = doc.getElementById("cs-insp").querySelector(".cs-figs").children.map((f) => f.textContent);
-  assert.match(figs[0], /^Next promised update\d+d \d+hlateJan 2 18:00 UTC$/);
-  assert.match(figs[1], /^Service deadline\d+d \d+hlateJan 2 19:00 UTC$/);
+  openRow(doc, "h1");
+  const figs = doc.getElementById("cs-insp").querySelector(".cs-clocks").children.map((f) => f.textContent);
+  assert.match(figs[0], /^Next promised update\d+d \d+h lateJan 2 18:00 UTC$/);
+  assert.match(figs[1], /^Service deadline\d+d \d+h lateJan 2 19:00 UTC$/);
 });
 
 test("escalations: a paused clock says Paused, never late or time left, whatever deadline it keeps", async () => {
   const { html } = pkg("escalations");
   const seen = (doc, id) => {
-    doc.body.querySelector(`.cs-row[data-id="${id}"]`).fire("click");
-    const fig = doc.getElementById("cs-insp").querySelector(".cs-figs").children[1];
-    const cell = doc.body.querySelector(`.cs-row[data-id="${id}"]`).querySelectorAll(".cs-cell")[2];
-    for (const x of [fig, cell]) assert.equal(x.querySelector(".cs-fw"), null, `${id}: no fault word on a paused clock`);
+    openRow(doc, id);
+    const fig = doc.getElementById("cs-insp").querySelector(".cs-clocks").children[1];
+    const cell = doc.querySelector(`.cs-row[data-id="${id}"]`).querySelectorAll(".cs-cell")[2];
+    for (const x of [fig, cell]) assert.equal(x.querySelector("[data-tone]"), null, `${id}: no hue on a paused clock`);
     return [fig.textContent, cell.textContent, cell.getAttribute("aria-label")];
   };
   const rows = [{ id: "h1", rev: "1", cells: { kind: "handoff", case: "CS-1", subject: "x", stage: "Waiting externally", clock: "Paused", deadline_at: "2020-01-02T19:00Z" } }];
@@ -970,10 +885,79 @@ test("escalations: a paused clock says Paused, never late or time left, whatever
   assert.deepEqual(seen(live.doc, "h1"), ["Service deadlinePausedJan 2 19:00 UTC", "PausedJan 2 19:00", "Service deadline: paused, Jan 2 19:00 UTC"]);
   // The View's own Stage action pauses the clock and keeps the deadline: the running case it moves reads Paused too.
   const { doc } = await run(html, 1440);
-  doc.body.querySelector('.cs-row[data-id="CS-48203"]').fire("click");
-  doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent.startsWith("Stage")).fire("click");
+  openRow(doc, "CS-48203");
+  doc.getElementById("cs-insp").querySelectorAll(".u-btn").find((b) => b.textContent.startsWith("Stage")).click();
   await settle();
   assert.deepEqual(seen(doc, "CS-48203").slice(0, 2), ["Service deadlinePaused17:00 UTC", "Paused17:00"]);
   // With no deadline kept, as in the sample: Paused alone.
   assert.deepEqual(seen(doc, "CS-48098").slice(0, 2), ["Service deadlinePaused", "Paused"]);
+});
+
+/* ---- on kit 3 ---- */
+
+const signsOf = (doc) => Object.fromEntries(doc.getElementById("cs-rows").querySelectorAll(".cs-row").map((r) => { const i = r.querySelector("pill-icon"); return [r.getAttribute("data-id"), `${i.getAttribute("name")} ${i.getAttribute("data-tone")}`]; }));
+
+test("kit 3: a row's icon is its state; missing data is never a hue; a fix shipped with a customer owed is still a fault", async () => {
+  const accounts = signsOf((await run(pkg("account_review").html, 1440)).doc);
+  assert.equal(accounts["ACC-104"], "alert-circle fault", "a missed milestone");
+  assert.equal(accounts["ACC-117"], "alert-triangle warn", "a recorded concern");
+  assert.equal(accounts["ACC-156"], "minus-circle muted", "missing data");
+  const slim = (await run(pkg("account_review").html, 390)).doc.getElementById("cs-rows").querySelectorAll(".sk-m .u-tone");
+  assert.deepEqual([...new Set(slim.map((f) => `${f.textContent.replace(/^\d+ /, "")} ${f.getAttribute("data-tone")}`))].sort(), ["Concern warn", "No data null", "missed fault"], "a phone's facts are in the same tones");
+  const issues = signsOf((await run(pkg("customer_issues").html, 1440)).doc);
+  assert.deepEqual([issues["ENG-1482"], issues["ENG-1475"]], ["alert-circle fault", "clock info"]);
+  assert.deepEqual([...new Set(Object.values(issues))].sort(), ["alert-circle fault", "check muted", "check-circle merged", "clock info", "eye info"]);
+  const cases = signsOf((await run(pkg("escalations").html, 1440)).doc);
+  assert.deepEqual([cases["CS-48190"], cases["CS-48098"]], ["alert-circle fault", "pause muted"], "late; and a paused clock");
+});
+
+test("answer_gaps, kit 3: a press or an arrow chooses a topic's language; over a third tinted, the icon alone says it; Back is to that cell", async () => {
+  const { doc } = await run(pkg("answer_gaps").html, 1440);
+  assert.equal(doc.getElementById("cs-rows").hasAttribute("role"), false, "no empty listbox beside the matrix");
+  const cells = () => doc.getElementById("cs-mx").querySelectorAll(".sk-cell");
+  const now = () => cells().filter((c) => c.getAttribute("aria-current") === "true").map((c) => [c.closest(".cs-row").getAttribute("data-id"), c.getAttribute("data-col")]);
+  assert.deepEqual(now(), [["TOP-07", "DE"]], "its first gap");
+  assert.ok(cells().every((c) => c.hasAttribute("data-fine")), "a third of them would be tinted: none is");
+  assert.ok(cells().filter((c) => c.hasAttribute("data-gap")).every((c) => c.querySelector("pill-icon") && /missing|outdated|unreviewed/.test(c.getAttribute("aria-label"))));
+  const cell = cells().find((c) => c.getAttribute("data-col") === "FR" && c.closest(".cs-row").getAttribute("data-id") === "TOP-03");
+  cell.click();
+  assert.deepEqual(now(), [["TOP-03", "FR"]]);
+  cell.dispatchEvent(new HEvent("keydown", { key: "ArrowRight" }));
+  assert.deepEqual(now(), [["TOP-03", "JA"]]);
+  assert.equal(doc.activeElement.getAttribute("data-col"), "JA", "the keyboard goes with it");
+  const tablet = await run(pkg("answer_gaps").html, 834);
+  UI.get(tablet.doc).splitPanes[0].opts.onBack();
+  await settle();
+  assert.equal(tablet.doc.activeElement.getAttribute("aria-current"), "true");
+});
+
+test("kit 3: it opens on the member's tab and sort; a section they left out is not drawn; a change to one leaves the filter set here", async () => {
+  const { html } = pkg("escalations");
+  const chosen = html.replace('{"v":1,', '{"v":1,"values":{"start":"accepted","sort":"deadline","sections":["history"]},');
+  const { doc } = await run(chosen, 1440);
+  assert.equal(tabsOf(doc).active, "accepted");
+  assert.equal(doc.getElementById("cs-rows").querySelectorAll(".sk-gh").length, 0, "one stage: no groups");
+  const sections = () => doc.getElementById("cs-body").querySelectorAll(".u-isec").map((s) => s.getAttribute("aria-label"));
+  assert.ok(!sections().includes("Details") && sections().includes("Handoff notes"));
+  tabsOf(doc).pick("external");
+  const block = doc.getElementById("pill-customize");
+  block.textContent = JSON.stringify({ ...JSON.parse(block.textContent), values: { start: "accepted", sort: "deadline", sections: ["details", "history"] } });
+  doc.dispatchEvent(new HEvent("pill:customize"));
+  assert.equal(tabsOf(doc).active, "external", "the tab pressed here stays");
+  assert.ok(sections().includes("Details"));
+});
+
+test("kit 3: a menu opens under its button, the current choice checked; with one pane the third action is in the menu too", async () => {
+  const { doc, said } = await run(pkg("customer_issues").html, 390, undefined, { menu: () => null });
+  openRow(doc, "ENG-1482");
+  const buttons = doc.getElementById("cs-acts").children;
+  assert.deepEqual(buttons.map((b) => b.textContent), ["Discuss", "Assign", "State"]);
+  buttons[2].click();
+  await settle();
+  assert.equal(UI.get(doc).menus.at(-1).anchor, buttons[2]);
+  assert.deepEqual(said.menus.at(-1).filter((i) => i.checked).map((i) => i.label), ["Fix shipped"]);
+  assert.deepEqual(UI.get(doc).menus.at(-1).items.slice(-2).map((i) => (i === "-" ? i : [i.label, !!i.danger])), ["-", ["Closed", true]], "closing stands apart, as the danger it is");
+  doc.getElementById("cs-more").click();
+  await settle();
+  assert.ok(said.menus.at(-1).some((i) => i.label === "State"));
 });

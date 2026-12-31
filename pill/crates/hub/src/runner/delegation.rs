@@ -2009,11 +2009,24 @@ impl Runner {
     ///   overload (529, 503, other 5xx: in `retrying`, held, its claims as
     ///   they were) or waiting on a lease or a sign-in, that its usage-limit
     ///   watch does not hold (that watch's periodic look keeps those).
+    /// - A turn run again after a passing fault that waits to be handed over
+    ///   ([`Runner::resume_epochs`]), minutes in a provider's outage: its
+    ///   claims as it faulted, or one lapsing meanwhile would fence it. Also
+    ///   where a usage-limit watch still names it, held at a limit before it
+    ///   ran again: that watch's look lets it go, and renews nothing for it.
     /// - A thread waiting on a job queued or running now whose end wakes it
-    ///   (`notify_on_end`), until the job ends. The live jobs are read only
-    ///   where a claim of a thread not named above is due: a sweep with none
-    ///   due reads nothing more. An archived thread, which no job's end
-    ///   wakes, is left be.
+    ///   (`notify_on_end`), until the job ends. An archived thread, which no
+    ///   job's end wakes, is left be.
+    /// - A thread waiting in the queue for its role to have room (its
+    ///   `at_once`), until it is let in: it takes no turn to renew in. Not
+    ///   one held back by its project or the hub, paused or stopped, nor one
+    ///   that could not start were there room everywhere
+    ///   ([`SqliteStore::role_room_waiters`]).
+    ///
+    /// The live jobs and the queue are read only where a claim of a thread
+    /// not named before them is due: a sweep with none due reads nothing
+    /// more. One of the two not read keeps nothing alive by it, and never
+    /// stops the other.
     ///
     /// Each live claim whose lease ends within the margin (at least twice
     /// the sweep's period) is renewed by the hub
@@ -2029,6 +2042,9 @@ impl Runner {
                 self.queue_parked_claim_renewals(claimed, thread, Some(held.claims.as_slice()), now, margin, lease);
             }
         }
+        for (thread, epoch) in &self.resume_epochs {
+            self.queue_parked_claim_renewals(claimed, thread, Some(epoch.claims.as_slice()), now, margin, lease);
+        }
         let retried = |thread: &ThreadId| self.retrying.get(thread).is_some_and(|held| held.held);
         let waiting: HashSet<&ThreadId> = self.lease_held.keys().chain(self.signin_held.keys()).collect();
         for thread in &waiting {
@@ -2042,22 +2058,32 @@ impl Runner {
             .filter_map(|item| item.claim.as_ref())
             .filter(|claim| claim.lease_until > now && claim.lease_until.saturating_sub(now) <= margin)
             .map(|claim| &claim.thread)
-            .filter(|thread| !waiting.contains(thread) && !retried(thread) && !watched(thread))
+            .filter(|thread| !waiting.contains(thread) && !retried(thread) && !watched(thread) && !self.resume_epochs.contains_key(*thread))
             .collect();
         if due_other.is_empty() {
             return;
         }
-        let on_jobs = match self.record.read_fast(|store| store.threads_with_active_notify_jobs()).await {
-            Ok(on_jobs) => on_jobs,
-            Err(why) => {
-                eprintln!("pill-hub: the claim keepalive could not read the threads waiting on a job: {why}");
-                return;
-            }
-        };
-        for thread in due_other.into_iter().filter(|thread| on_jobs.contains(*thread)) {
+        let on_jobs = self.record.read_fast(|store| store.threads_with_active_notify_jobs()).await.unwrap_or_else(|why| {
+            eprintln!("pill-hub: the claim keepalive could not read the threads waiting on a job: {why}");
+            HashSet::new()
+        });
+        let (on_jobs, others): (Vec<&ThreadId>, Vec<&ThreadId>) = due_other.into_iter().partition(|thread| on_jobs.contains(*thread));
+        for thread in on_jobs {
             if self.thread(thread).await.is_some_and(|row| row.state != ThreadState::Archived) {
                 self.queue_parked_claim_renewals(claimed, thread, None, now, margin, lease);
             }
+        }
+        if others.is_empty() {
+            return;
+        }
+        let asked: Vec<ThreadId> = others.into_iter().cloned().collect();
+        match self.record.read_fast(move |store| store.role_room_waiters(&asked, now)).await {
+            Ok(waiting) => {
+                for thread in &waiting {
+                    self.queue_parked_claim_renewals(claimed, thread, None, now, margin, lease);
+                }
+            }
+            Err(why) => eprintln!("pill-hub: the claim keepalive could not read the threads waiting for their role's room: {why}"),
         }
     }
 

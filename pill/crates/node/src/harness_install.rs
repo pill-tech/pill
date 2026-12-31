@@ -254,6 +254,8 @@ impl GuestArchive {
 const GUEST_LOCKS: &[(&str, &str)] = &[
     ("pi", include_str!("../../../packaging/guest-locks/pi.json")),
     ("codex-security", include_str!("../../../packaging/guest-locks/codex-security.json")),
+    ("cursor", include_str!("../../../packaging/guest-locks/cursor.json")),
+    ("hermes", include_str!("../../../packaging/guest-locks/hermes.json")),
 ];
 
 /// The builds for the guests of this machine, read once from
@@ -1546,6 +1548,11 @@ mod tests {
                 ("claude-code", "claude"),
                 ("codex", "codex"),
                 ("codex-security", "codex-security"),
+                ("cursor", "cursor-sdk"),
+                ("devin", "devin"),
+                ("fx", "fx"),
+                ("grok", "grok"),
+                ("hermes", "hermes"),
                 ("muse", "muse"),
                 ("opencode", "opencode"),
                 ("pi", "pi"),

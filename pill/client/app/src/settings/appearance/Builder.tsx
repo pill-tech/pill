@@ -82,25 +82,45 @@ export const WIDE = 900;
  * takes what it is wide.
  */
 const [wide, setWide] = createSignal(false, { ownedWrite: true });
-/** That width, and the bar's height (`--_ap-bar`), which the preview is pinned under: a phone's grows with Draft and larger text. */
+/** That width; the bar's height (`--_ap-bar`), which the preview is pinned under: a phone's grows with Draft and larger
+ *  text; and the preview's own (`--_ap-pv`), which grows as its words wrap. And a field Tab comes to, clear of both. */
 function followPage(column: HTMLElement): () => void {
   const page = column.closest<HTMLElement>(".us-page");
   const bar = page?.querySelector<HTMLElement>(":scope > .u-bar");
+  const card = column.querySelector<HTMLElement>(":scope > .ap-build-pv");
   const look = () => {
     const w = column.getBoundingClientRect().width >= WIDE;
     setWide(w);
     page?.toggleAttribute("data-ap-wide", w);
     // As it is, never rounded: a part of a pixel more would open a slit between the two, with the page seen through it.
     if (bar) page!.style.setProperty("--_ap-bar", `${bar.getBoundingClientRect().height}px`);
+    if (card) page?.style.setProperty("--_ap-pv", `${card.getBoundingClientRect().height}px`);
   };
   look();
   const seen = new ResizeObserver(look);
   seen.observe(column);
-  if (bar) seen.observe(bar, { box: "border-box" });
+  for (const e of [bar, card]) if (e) seen.observe(e, { box: "border-box" });
+  // WebKit brings in a button Tab comes to by its scroll margin, but a text field only as far as the pane's edge: under what
+  // is pinned there. Only the focus a Tab has just moved: a press is on what is in sight, focus handed back says itself
+  // whether to scroll, and a window come back to says `focusin` again of the field it was left on.
+  const off = new AbortController();
+  const heard = { capture: true, passive: true, signal: off.signal };
+  let tabbed = false;
+  window.addEventListener("keydown", (e) => (tabbed = e.key === "Tab" && !e.ctrlKey && !e.metaKey), heard);
+  window.addEventListener("pointerdown", () => (tabbed = false), heard);
+  // The window's own, never a control's on its way out: Tab went to the browser's bar, or to another window.
+  window.addEventListener("blur", (e) => void (e.target === window && (tabbed = false)), heard);
+  window.addEventListener("focusin", (e) => {
+    const by = tabbed;
+    tabbed = false;
+    if (by && e.target instanceof HTMLInputElement && e.target.type === "text" && column.contains(e.target)) e.target.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, heard);
   return () => {
     seen.disconnect();
+    off.abort();
     page?.removeAttribute("data-ap-wide");
     page?.style.removeProperty("--_ap-bar");
+    page?.style.removeProperty("--_ap-pv");
     setWide(false);
   };
 }

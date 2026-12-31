@@ -2,6 +2,7 @@
 //! commands' own steps (an install, a profile's secrets, its check); and a
 //! removed profile wiped from its machine ([`spawn_wipe_profiles`]).
 
+use super::owner_setup::target_in;
 use super::*;
 
 /// The longest `from` or `written_by` a screen may say of a plugin.
@@ -552,6 +553,13 @@ pub(super) fn node_id_or_node(args: &Value) -> Value {
 ///
 /// [`LocalPermissionPane`]: pill_proto::integrations_exec::LocalPermissionPane
 pub(super) async fn open_privacy_pane(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    open_privacy_pane_by(way, actor, None, args).await
+}
+
+/// [`open_privacy_pane`] for a thread (`by`), the integration and any profile
+/// named looked up as the thread sees them, or the owner's own screen's
+/// (none).
+pub(super) async fn open_privacy_pane_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
     use pill_proto::integrations_exec::LocalPermissionPane;
     use pill_proto::{Applied, Output, Rejected};
     owner_only(way, actor, OPEN_PRIVACY_PANE_COMMAND).await?;
@@ -560,7 +568,7 @@ pub(super) async fn open_privacy_pane(way: &WayIn, actor: &Actor, args: &Value) 
         Some(Ok(pane)) if pane != LocalPermissionPane::Unknown => pane,
         _ => return Err(Rejected::invalid("`pane` is `calendars`, `reminders`, `full_disk_access` or `automation`")),
     };
-    let Target { entry, node, .. } = target_of(way, &args, false).await?;
+    let Target { entry, node, .. } = target_in(way, &args, false, by).await?;
     if !opens_pane(&entry, pane) {
         return Err(Rejected::invalid(format!("{}'s setup asks for no such permission of a Mac's", entry.name())));
     }
@@ -613,28 +621,70 @@ async fn asked_first(way: &WayIn, actor: &Actor, target: &Target, provider: Opti
     }
 }
 
+/// Where a profile was kept as a thread's ask to keep or forget its secrets
+/// was weighed ([`check_thread_setup_step`]), which the step is held to as
+/// the owner's yes runs it, whatever the profile has become since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SetupPin {
+    /// Not held: the owner's own screen's step, or one asked for before a
+    /// pin was kept. Wherever the profile is now.
+    None,
+    /// At the hub, a hosted server's API key ([`crate::remote_mcp_key`]):
+    /// never sent to a machine, as none was weighed.
+    HubKeyed,
+    /// On this machine, the one weighed.
+    Machine(NodeId),
+}
+
+/// A pinned step's refusal where the profile's key is not the hub's to keep
+/// any more.
+pub(super) const NOT_HUB_KEYED_NOW: &str = "that profile is no longer a hosted API-key profile: ask again";
+/// A pinned step's refusal where the profile is not on the machine weighed.
+pub(super) const OFF_ITS_MACHINE_NOW: &str = "that profile moved off its machine: ask again";
+
 /// One of the owner's setup commands on a profile's machine: installed, its
 /// secrets kept or let go, tested, signed in or out. Each step is a function
 /// of its own, built on the heap ([`built_on_heap`]): written out here, every
 /// one of them took room in this poll frame in an unoptimised build,
 /// whichever ran (0.9 MiB of a worker's 2 MiB; wiki
-/// `engineering/hub-debug-stack-headroom`).
-pub(super) async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+/// `engineering/hub-debug-stack-headroom`). `pin`: where a profile's secrets
+/// were as a thread asked for the step, if one did.
+pub(super) async fn setup_command(way: &WayIn, actor: &Actor, pin: &SetupPin, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    setup_command_in(way, actor, None, pin, name, args).await
+}
+
+/// [`setup_command`] for a test or an owner's step a thread runs for the
+/// owner (`by`), or his own screen's (none): the profile is looked up as the
+/// thread sees it, so one it does not see, kept since its call was weighed,
+/// is no profile to it here either.
+pub(super) async fn setup_command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    setup_command_in(way, actor, by, &SetupPin::None, name, args).await
+}
+
+async fn setup_command_in(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, pin: &SetupPin, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
     use pill_proto::{Applied, Rejected};
     owner_only(way, actor, name).await?;
     // A hosted server's API key is the hub's to keep and test, never a
-    // machine's ([`crate::remote_mcp_key`]).
-    if let Some(output) = built_on_heap(|| crate::remote_mcp_key::setup(way, actor, name, args)).await? {
+    // machine's ([`crate::remote_mcp_key`]): nor the hub's where a machine
+    // was weighed for it, nor a machine's where none was.
+    if matches!(pin, SetupPin::Machine(_)) {
+        if built_on_heap(|| crate::remote_mcp_key::key_target(way, args, by)).await?.is_some() {
+            return Err(Rejected::invalid(OFF_ITS_MACHINE_NOW));
+        }
+    } else if let Some(output) = built_on_heap(|| crate::remote_mcp_key::setup_by(way, actor, by, name, args)).await? {
         return Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false });
+    }
+    if *pin == SetupPin::HubKeyed {
+        return Err(Rejected::invalid(NOT_HUB_KEYED_NOW));
     }
     let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;
     let output = match name {
         INSTALL_COMMAND => built_on_heap(|| install_step(way, files, args)).await?,
-        SECRET_SET_COMMAND => built_on_heap(|| secret_set_step(way, files, args)).await?,
+        SECRET_SET_COMMAND => built_on_heap(|| secret_set_step(way, files, pin, args)).await?,
         SECRET_IMPORT_COMMAND => built_on_heap(|| secret_import_step(way, files, args)).await?,
-        SECRET_CLEAR_COMMAND => built_on_heap(|| secret_clear_step(way, files, args)).await?,
-        TEST_COMMAND => built_on_heap(|| test_step(way, actor, args)).await?,
-        OWNER_STEP_COMMAND => built_on_heap(|| one_owner_step(way, actor, args)).await?,
+        SECRET_CLEAR_COMMAND => built_on_heap(|| secret_clear_step(way, files, pin, args)).await?,
+        TEST_COMMAND => built_on_heap(|| test_step(way, actor, by, args)).await?,
+        OWNER_STEP_COMMAND => built_on_heap(|| one_owner_step(way, actor, by, args)).await?,
         other => return Err(Rejected::invalid(format!("`{other}` is not an integration's setup command"))),
     };
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
@@ -662,12 +712,24 @@ async fn install_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, 
     })
 }
 
+/// The profile whose secrets a step keeps or forgets, on its machine: where
+/// `pin` holds it to one, the machine that keeps it now, by its own row or
+/// its connection's. One kept on none any more is refused too: the machine
+/// named is no proof it is still there ([`target_in`] takes it as asked).
+async fn secrets_target(way: &WayIn, pin: &SetupPin, args: &Value) -> Result<Target, pill_proto::Rejected> {
+    let target = target_of(way, args, true).await?;
+    match pin {
+        SetupPin::Machine(weighed) if target.at.as_ref().and_then(|at| at.node.as_ref()) != Some(weighed) => Err(pill_proto::Rejected::invalid(OFF_ITS_MACHINE_NOW)),
+        _ => Ok(target),
+    }
+}
+
 /// `integration.profile_secret_set`: the secrets given, kept on the profile's
 /// machine.
-async fn secret_set_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+async fn secret_set_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, pin: &SetupPin, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
     use pill_proto::{Output, Rejected};
     let failed = |error: String| Rejected::Failed { error };
-    let target = target_of(way, args, true).await?;
+    let target = secrets_target(way, pin, args).await?;
     let Some(Value::Object(given)) = args.get("secrets") else { return Err(Rejected::invalid("`secrets` is an object of each secret's name to its value")) };
     if given.is_empty() {
         return Err(Rejected::invalid("give at least one secret to keep"));
@@ -716,10 +778,10 @@ async fn secret_import_step(way: &WayIn, files: &std::sync::Arc<crate::files::Fi
 
 /// `integration.profile_secret_clear`: the secrets named, or every one, gone
 /// from the profile's machine.
-async fn secret_clear_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+async fn secret_clear_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, pin: &SetupPin, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
     use pill_proto::{Output, Rejected};
     let failed = |error: String| Rejected::Failed { error };
-    let target = target_of(way, args, true).await?;
+    let target = secrets_target(way, pin, args).await?;
     let provider = target.entry.provider_of(target.row.as_ref());
     chosen_way(&target.entry, provider)?;
     let keys: Vec<String> = match args.get("keys") {
@@ -763,16 +825,21 @@ async fn secret_clear_step(way: &WayIn, files: &std::sync::Arc<crate::files::Fil
 }
 
 /// `integration.profile_test`: the profile's sign-in renewed where it is due,
-/// then its check run.
-async fn test_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+/// then its check run. `by`: as [`setup_command_by`]'s.
+async fn test_step(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
     use pill_proto::{Output, Rejected};
     let failed = |error: String| Rejected::Failed { error };
     // A hosted server's profile is checked by the hub itself, as
     // the health check checks it: no machine keeps it.
-    if let Some(output) = built_on_heap(|| health::manual_remote_test(way, args, None)).await? {
+    if let Some(output) = built_on_heap(|| health::manual_remote_test(way, args, by)).await? {
         return Ok(output);
     }
-    let target = target_of(way, args, true).await?;
+    let target = target_in(way, args, true, by).await?;
+    // One the hub was to test itself names no machine weighed: should it be
+    // a machine's by now, that one is weighed here.
+    if let Some(thread) = by {
+        node_for_thread(way, thread, &target.node).await?;
+    }
     // A profile of an integration with more than one way in is
     // checked under its own, never passed for want of a test.
     chosen_way(&target.entry, target.entry.provider_of(target.row.as_ref()))?;
@@ -802,8 +869,8 @@ async fn test_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_prot
 }
 
 /// `integration.owner_step`: a sign-in, its second half, a check or a sign-out
-/// run on the profile's machine.
-async fn one_owner_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+/// run on the profile's machine. `by`: as [`setup_command_by`]'s.
+async fn one_owner_step(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
     use pill_proto::{Output, Rejected};
     let failed = |error: String| Rejected::Failed { error };
     let step = match opt_text(args, "step")?.as_deref() {
@@ -821,20 +888,20 @@ async fn one_owner_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill
         (_, Some(_)) => return Err(Rejected::invalid("only `step: login_complete` takes a `code`")),
         (_, None) => None,
     };
-    let mut target = owner_target_in(way, args, None).await?;
+    let mut target = owner_target_in(way, args, by).await?;
     // A sign-in finished with a pasted code runs live
     // (`integration.owner_step_start`), never as one step: only a
     // screen from before those asks for it here, and it has nowhere
     // to take the code. Said before anything is sent to the machine.
     if step == OwnerStep::Login && signing_way(&target.entry, target.row.as_ref(), opt_text(args, "provider")?.as_deref()).is_some_and(|auth_way| auth_way.pastes_code()) {
-        return Err(Rejected::invalid(PASTED_CODE_NEEDS_A_NEWER_SCREEN));
+        return Err(Rejected::invalid(if by.is_some() { PASTED_CODE_IS_THE_OWNERS } else { PASTED_CODE_NEEDS_A_NEWER_SCREEN }));
     }
     // A sign-out with no profile named runs in the `default` folder:
     // where a profile is kept under that slug, it is that profile's,
     // held to its own way in and kept as signed out, never a session
     // gone from its machine while its row still says signed in.
     if step == OwnerStep::Logout && default_kept(way, &target).await?.is_some() {
-        target = target_of(way, &naming_default(args), true).await?;
+        target = target_in(way, &naming_default(args), true, by).await?;
     }
     // The host's check runs as `integration.profile_test` does: its
     // test, then its cleanup whatever the test did (Blender's

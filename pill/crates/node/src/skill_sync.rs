@@ -20,7 +20,7 @@
 //!   (on one node, at once) fetch it once ([`Cache`]'s lock per bundle).
 //!   Each file is kept as soon as it is fetched and checked, by its hash,
 //!   in `<data>/skill_cache/blobs/<sha256>` ([`BLOBS`]): a fetch cut off
-//!   (a turn's [`LAY_OUT_WITHIN`], a dropped line) goes on from there the
+//!   (a turn's time, [`fetch_all`], or a dropped line) goes on from there the
 //!   next time, a file shared by two skills (or two versions of one) is
 //!   fetched once, and up to [`BLOB_FETCH_AT_ONCE`] files of a bundle are
 //!   fetched at once. A bundle's file and its blob are one file on the disk
@@ -57,6 +57,7 @@
 //!   bytes, for `node.detect_local_skills`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,7 +66,7 @@ use std::time::Duration;
 
 use pill_proto::wire::{HubFrame, NodeFrame};
 use pill_proto::{resolved_skill_check, sha256_hex, skill_archive_most, skill_cache_name, LocalSkillDetected, ReadSkillBlob, ReadSkillBundle, ResolvedSkill, SkillBlobPiece, SkillBundlePiece, SkillFileEntry, SKILL_BLOB_PIECE_MOST, SKILL_MD};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::node::Node;
@@ -89,11 +90,21 @@ pub const CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub const STAGE_KEPT: Duration = Duration::from_secs(10 * 60);
 /// How often the cache is swept with nothing fetched.
 const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
-/// How long laying out one turn's skills may wait on the hub, all of them
-/// together: past it, those not fetched yet are left out of that turn.
+/// How long laying out one turn's skills waits on a hub that sends nothing
+/// of any of them: past it, those not fetched yet are left out of that turn.
+/// More than [`PIECE_WITHIN`], so a piece not answered is asked for again.
 pub const LAY_OUT_WITHIN: Duration = Duration::from_secs(30);
+/// How long laying out one turn's skills may take in all, however steadily
+/// they come: a node with none of them yet, far from the hub, gets there in
+/// its first turn, and no turn waits longer. Well under the 120 s the hub
+/// gives a turn it sent to start (`ghost_turn_ms` in its config): a
+/// compaction's time runs while its skills are laid out.
+pub const LAY_OUT_MAX_WITHIN: Duration = Duration::from_secs(90);
 /// How many bundles one turn fetches at once.
 pub const FETCH_AT_ONCE: usize = 4;
+/// How many bundles this node looks for on its disk at once, every turn's
+/// together: the first look at one reads all of it.
+const LOOKS_AT_ONCE: usize = 4;
 /// The file in a cached bundle's folder that names its hash, and whose age
 /// is the last time a turn used it.
 const CACHE_MARK: &str = ".pill-bundle";
@@ -107,12 +118,12 @@ const BLOB_STAGE: &str = ".tmp-";
 /// How many files of one bundle are fetched at once (the hub reads at
 /// most four for a node at once, and holds sixteen waiting: more asked than
 /// read keeps the next ones there, not a round trip away).
-pub const BLOB_FETCH_AT_ONCE: usize = 8;
+pub const BLOB_FETCH_AT_ONCE: usize = 10;
 /// How many pieces this node asks the hub for at once, every turn's
 /// fetches together: under what the hub holds waiting for a node
 /// (sixteen, which its attachments' reads share), so turns fetching at
 /// once are never all told the hub is busy.
-pub const PIECES_AT_ONCE: usize = 12;
+pub const PIECES_AT_ONCE: usize = 14;
 /// How many of a bundle's files must be lacking for it to be asked for
 /// whole, in one archive: one alone is fetched by itself.
 pub const PACKED_FROM: usize = 2;
@@ -242,11 +253,36 @@ pub fn take(node: &Arc<Node>, frame: &HubFrame) -> bool {
 
 // ---------------------------------------------------------------- the cache
 
+/// One bundle turns look for or fetch now.
+#[derive(Clone, Default)]
+struct Flight {
+    /// Held by the one that looks for it or fetches it.
+    one: Arc<tokio::sync::Mutex<()>>,
+    /// Moved on each time a piece of it comes from the hub, for every turn
+    /// that waits for it ([`Cache::each_piece`]).
+    came: watch::Sender<()>,
+}
+
+/// What a look for a bundle found ([`Cache::look`]).
+struct Looked {
+    /// Its name in the cache, and its folder there.
+    name: String,
+    dir: PathBuf,
+    /// Whether it is there whole.
+    whole: bool,
+    /// [`Flight::came`].
+    came: watch::Sender<()>,
+    /// [`Flight::one`], held.
+    _one: tokio::sync::OwnedMutexGuard<()>,
+}
+
 /// The node's cache of the hub's skills ([`SKILL_CACHE`]), and a lock per
 /// bundle so turns fetching the same one at once fetch it once.
 pub struct Cache {
     root: PathBuf,
-    locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    flights: Mutex<HashMap<String, Flight>>,
+    /// The looks at the disk going on ([`LOOKS_AT_ONCE`]).
+    looks: tokio::sync::Semaphore,
     swept: Mutex<Option<std::time::Instant>>,
     /// The pieces asked of the hub at once, by every fetch of this node
     /// ([`PIECES_AT_ONCE`]).
@@ -320,7 +356,7 @@ impl<H: Fn() -> Option<Instant>> Drop for Tried<'_, H> {
 
 impl Cache {
     pub fn new(root: PathBuf) -> Cache {
-        Cache { root, locks: Mutex::default(), swept: Mutex::default(), pieces: tokio::sync::Semaphore::new(PIECES_AT_ONCE), packs: AtomicBool::new(false), unpacked: Mutex::default(), checked: Mutex::default() }
+        Cache { root, flights: Mutex::default(), looks: tokio::sync::Semaphore::new(LOOKS_AT_ONCE), swept: Mutex::default(), pieces: tokio::sync::Semaphore::new(PIECES_AT_ONCE), packs: AtomicBool::new(false), unpacked: Mutex::default(), checked: Mutex::default() }
     }
 
     /// Notes whether the hub, as its welcome said
@@ -358,11 +394,74 @@ impl Cache {
         &self.root
     }
 
-    fn lock_of(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A bundle no fetch holds any more is forgotten.
-        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-        locks.entry(name.to_owned()).or_default().clone()
+    fn flight(&self, name: &str) -> Flight {
+        let mut flights = self.flights.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A bundle no turn waits for any more is forgotten.
+        flights.retain(|_, flight| Arc::strong_count(&flight.one) > 1);
+        flights.entry(name.to_owned()).or_default().clone()
+    }
+
+    /// Calls `came` each time a piece of `skill`'s bundle comes from the hub,
+    /// whichever turn asked for it. Never ends.
+    async fn each_piece(&self, skill: &ResolvedSkill, came: impl Fn()) -> Infallible {
+        if let Some(name) = skill_cache_name(&skill.bundle_hash) {
+            // Held all the while, so it is the one every fetch of the bundle
+            // moves on.
+            let flight = self.flight(&name);
+            let mut pieces = flight.came.subscribe();
+            while pieces.changed().await.is_ok() {
+                came();
+            }
+        }
+        std::future::pending().await
+    }
+
+    /// Looks for `skill`'s bundle on the disk, once no other turn looks for
+    /// it or fetches it. Refused when the skill is not one a node may lay out
+    /// ([`resolved_skill_check`]).
+    async fn look(&self, skill: &ResolvedSkill) -> Result<Looked, String> {
+        resolved_skill_check(skill)?;
+        let name = skill_cache_name(&skill.bundle_hash).ok_or("its bundle hash is no SHA-256")?;
+        let dir = self.root.join(&name);
+        let Flight { one, came } = self.flight(&name);
+        let one = one.lock_owned().await;
+        let _look = self.looks.acquire().await.map_err(|err| err.to_string())?;
+        let (check, files) = (dir.clone(), skill.files.clone());
+        let hash = skill.bundle_hash.clone();
+        let checked = self.checked().contains(&name);
+        // The lock goes with the look: a turn given up meanwhile never has
+        // its look take away what the next one puts there.
+        let look = move || (if checked { cached_whole(&check, &hash, &files) } else { cached_checked(&check, &hash, &files) }, one);
+        let (whole, _one) = tokio::task::spawn_blocking(look).await.map_err(|err| err.to_string())?;
+        if whole {
+            self.checked().insert(name.clone());
+            self.unpacked().asked.remove(&name);
+        } else {
+            self.checked().remove(&name);
+        }
+        Ok(Looked { name, dir, whole, came, _one })
+    }
+
+    /// The folder `skill`'s bundle is kept in, if it is there whole now:
+    /// nothing is asked of the hub, though another turn's fetch of it is
+    /// waited for.
+    async fn kept(&self, skill: &ResolvedSkill) -> Result<Option<PathBuf>, String> {
+        self.look(skill).await.map(|found| found.whole.then_some(found.dir))
+    }
+
+    /// The folder `skill`'s bundle is kept in, if this process has checked it
+    /// and it is there whole now: unlike [`Cache::kept`], no other turn is
+    /// waited for, and nothing but its mark is read.
+    async fn kept_now(&self, skill: &ResolvedSkill) -> Option<PathBuf> {
+        resolved_skill_check(skill).ok()?;
+        let name = skill_cache_name(&skill.bundle_hash)?;
+        if !self.checked().contains(&name) {
+            return None;
+        }
+        let dir = self.root.join(name);
+        let (check, hash, files) = (dir.clone(), skill.bundle_hash.clone(), skill.files.clone());
+        let whole = tokio::task::spawn_blocking(move || cached_whole(&check, &hash, &files)).await.ok()?;
+        whole.then_some(dir)
     }
 
     /// The folder `skill`'s bundle is kept in, fetched first when it is not
@@ -403,23 +502,16 @@ impl Cache {
         BFut: Future<Output = Result<SkillBundlePiece, String>>,
         H: Fn() -> Option<Instant>,
     {
-        resolved_skill_check(skill)?;
-        let name = skill_cache_name(&skill.bundle_hash).ok_or("its bundle hash is no SHA-256")?;
-        let dir = self.root.join(&name);
-        let one = self.lock_of(&name).lock_owned().await;
-        let (check, files) = (dir.clone(), skill.files.clone());
-        let hash = skill.bundle_hash.clone();
-        let checked = self.checked().contains(&name);
-        // The lock goes with the look: a turn given up meanwhile never has
-        // its look take away what the next one puts there.
-        let look = move || (if checked { cached_whole(&check, &hash, &files) } else { cached_checked(&check, &hash, &files) }, one);
-        let (whole, _one) = tokio::task::spawn_blocking(look).await.map_err(|err| err.to_string())?;
+        let Looked { name, dir, whole, came, _one } = self.look(skill).await?;
         if whole {
-            self.checked().insert(name.clone());
-            self.unpacked().asked.remove(&name);
             return Ok((dir, false));
         }
-        self.checked().remove(&name);
+        let (fetch, packed, came) = (&fetch, &packed, &came);
+        let told = move || {
+            came.send_replace(());
+        };
+        let fetch = move |req| said_to(told, fetch(req));
+        let packed = move |req| said_to(told, packed(req));
         let blobs = self.root.join(BLOBS);
         let fetching = async {
             let missing = missing_files(skill, &blobs).await?;
@@ -475,7 +567,7 @@ impl Cache {
             }
             *swept = Some(std::time::Instant::now());
         }
-        let held: BTreeSet<String> = self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(_, lock)| Arc::strong_count(lock) > 1).map(|(name, _)| name.clone()).collect();
+        let held: BTreeSet<String> = self.flights.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(_, flight)| Arc::strong_count(&flight.one) > 1).map(|(name, _)| name.clone()).collect();
         sweep_cache(&self.root, CACHE_KEPT, STAGE_KEPT, CACHE_MAX_BYTES, &held);
         sweep_blobs(&self.root.join(BLOBS), CACHE_KEPT, STAGE_KEPT, BLOBS_MAX_BYTES);
         // What is no longer there is forgotten.
@@ -763,20 +855,40 @@ fn uniq() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// A piece the hub answered with, and whether it said to ask again.
+/// A piece the hub answered with, and whether it said to ask again, or
+/// refused.
 trait Piece {
     fn busy(&self) -> Option<String>;
+    fn refused(&self) -> bool;
+}
+
+/// `piece`, `came` called once it is here: not for a hub that only says it
+/// is busy, or refuses, which sends nothing.
+async fn said_to<P: Piece>(came: impl Fn(), piece: impl Future<Output = Result<P, String>>) -> Result<P, String> {
+    piece.await.inspect(|piece| {
+        if piece.busy().is_none() && !piece.refused() {
+            came();
+        }
+    })
 }
 
 impl Piece for SkillBlobPiece {
     fn busy(&self) -> Option<String> {
         self.busy.then(|| self.error.clone().unwrap_or_else(|| "the hub is busy".into()))
     }
+
+    fn refused(&self) -> bool {
+        self.error.is_some()
+    }
 }
 
 impl Piece for SkillBundlePiece {
     fn busy(&self) -> Option<String> {
         self.busy.then(|| self.error.clone().unwrap_or_else(|| "the hub is busy".into()))
+    }
+
+    fn refused(&self) -> bool {
+        self.error.is_some()
     }
 }
 
@@ -1035,11 +1147,128 @@ pub fn shares_folder(paths: &crate::harness_tools::Paths, row: &crate::store::Th
     !crate::harness_tools::owned_by(paths, Path::new(&row.folder), &[row.thread.as_str()])
 }
 
+/// When the fetches of one turn's skills began, and when anything last came
+/// of any of them.
+struct Progress {
+    began: Instant,
+    last: Mutex<Instant>,
+}
+
+impl Progress {
+    fn new() -> Progress {
+        let began = Instant::now();
+        Progress { began, last: Mutex::new(began) }
+    }
+
+    fn came(&self) {
+        *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+    }
+
+    /// When the turn is to wait no longer, unless something comes before.
+    fn until(&self) -> Instant {
+        let quiet = *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) + LAY_OUT_WITHIN;
+        quiet.min(self.began + LAY_OUT_MAX_WITHIN)
+    }
+
+    /// Why the turn is to wait no longer, once it is not: nothing came for
+    /// [`LAY_OUT_WITHIN`], or [`LAY_OUT_MAX_WITHIN`] went by.
+    fn over(&self) -> Option<String> {
+        let now = Instant::now();
+        if now >= self.began + LAY_OUT_MAX_WITHIN {
+            return Some(format!("the turn's skills did not all come within {} s", LAY_OUT_MAX_WITHIN.as_secs()));
+        }
+        (now >= self.until()).then(|| format!("nothing of the turn's skills came from the hub for {} s", LAY_OUT_WITHIN.as_secs()))
+    }
+
+    /// Ends once the turn is to wait no longer, saying why
+    /// ([`Progress::over`]).
+    async fn out_of_time(&self) -> String {
+        loop {
+            if let Some(why) = self.over() {
+                return why;
+            }
+            tokio::time::sleep_until(self.until()).await;
+        }
+    }
+}
+
+/// Each of `skills`, in the order given (the first of two of one name is the
+/// one laid out), with the folder of the cache it is in and whether it was
+/// fetched now ([`Cache::ensure_fetched`]), or why it is not there. All are
+/// looked for on the disk first, so that one there never waits behind those
+/// that are not; those are fetched as they are found missing, up to
+/// [`FETCH_AT_ONCE`] at a time, one still coming never holding back the next.
+/// They share one time: it goes on while any piece of any of them comes, though
+/// another turn asked for it (of a file, or of an archive, which keeps none of
+/// its files until it is whole), or one is found whole, and ends as
+/// [`Progress::out_of_time`] says. One another turn has put on the disk by
+/// then, while it waited behind others here, is handed on all the same. What
+/// came whole by then is kept, so the next turn goes on from there.
+async fn fetch_all<F, Fut, B, BFut, H>(cache: &Cache, skills: &[ResolvedSkill], fetch: F, packed: B, heard: H) -> Vec<(ResolvedSkill, Result<(PathBuf, bool), String>)>
+where
+    F: Fn(ReadSkillBlob) -> Fut,
+    Fut: Future<Output = Result<SkillBlobPiece, String>>,
+    B: Fn(ReadSkillBundle) -> BFut,
+    BFut: Future<Output = Result<SkillBundlePiece, String>>,
+    H: Fn() -> Option<Instant>,
+{
+    let (progress, fetches) = (Progress::new(), tokio::sync::Semaphore::new(FETCH_AT_ONCE));
+    let (progress, fetches, fetch, packed, heard) = (&progress, &fetches, &fetch, &packed, &heard);
+    // Nothing is asked of the hub once the turn is to wait no longer: one of
+    // its fetches given up, or another turn's, lets go of what the next was
+    // waiting for before that one is given up too. A piece that comes as the
+    // time runs out is counted at once, before the next is asked for.
+    let fetch = move |req| async move {
+        match progress.over() {
+            Some(why) => Err(why),
+            None => said_to(|| progress.came(), fetch(req)).await,
+        }
+    };
+    let packed = move |req| async move {
+        match progress.over() {
+            Some(why) => Err(why),
+            None => said_to(|| progress.came(), packed(req)).await,
+        }
+    };
+    let each = skills.iter().map(|skill| async move {
+        let getting = async {
+            if let Some(dir) = cache.kept(skill).await? {
+                return Ok((dir, false));
+            }
+            let _one = fetches.acquire().await.map_err(|err| err.to_string())?;
+            // Let go by one given up for want of time: too late for this one
+            // too, and its archive is not noted as asked for.
+            if let Some(why) = progress.over() {
+                return Err(why);
+            }
+            cache.ensure_fetched(skill, fetch, packed, heard).await
+        };
+        let came = tokio::select! {
+            biased;
+            came = getting => came,
+            never = cache.each_piece(skill, || progress.came()) => match never {},
+            why = progress.out_of_time() => Err(why),
+        };
+        let came = match came {
+            // Found only now, it gives the others no more time.
+            Err(why) if progress.over().is_some() => cache.kept_now(skill).await.map(|dir| (dir, false)).ok_or(why),
+            Err(why) => Err(why),
+            Ok(found) => {
+                progress.came();
+                Ok(found)
+            }
+        };
+        (skill.clone(), came)
+    });
+    futures::future::join_all(each).await
+}
+
 /// The hub's skills a turn is given, laid out for its thread before it
 /// runs. Each is fetched into the cache if it is not there, up to
-/// [`FETCH_AT_ONCE`] at a time and all within [`LAY_OUT_WITHIN`] (one that
-/// cannot be is left out of the turn and said; a copy laid out before that
-/// is still as it should be is kept). Then exactly those are laid out in
+/// [`FETCH_AT_ONCE`] at a time and for as long as they keep coming
+/// ([`fetch_all`]; one that cannot be is left out of the turn and said; a
+/// copy laid out before that is still as it should be is kept). Then exactly
+/// those are laid out in
 /// the running harness's folder of skills ([`crate::harness_tools::put_hub_skills`]):
 /// in the thread's working folder when it is its alone, else in its own
 /// folder of them ([`shares_folder`]), where its harness is pointed
@@ -1051,7 +1280,6 @@ pub fn shares_folder(paths: &crate::harness_tools::Paths, row: &crate::store::Th
 /// A turn given none, with none left to take away ([`nothing_to_lay_out`]),
 /// is done at once: the disk is looked at, nothing is locked or waited for.
 pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[ResolvedSkill]) -> LayOutResult {
-    use futures::StreamExt;
     if skills.is_empty() && nothing_to_lay_out(row, &node.shared.settings(), &node.shared.config.paths(), node.shared.is_sandbox_server(), node.shared.hub_skills()) {
         // The cache is still swept in its time, the turn not waiting on it.
         if node.skill_cache.sweep_due() {
@@ -1060,27 +1288,23 @@ pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[
         }
         return LayOutResult::default();
     }
-    let deadline = tokio::time::Instant::now() + LAY_OUT_WITHIN;
-    let got: Vec<((ResolvedSkill, Option<PathBuf>), bool)> = futures::stream::iter(skills.iter().cloned())
-        .map(|skill| async move {
-            match tokio::time::timeout_at(deadline, node.skill_cache.ensure_fetched(&skill, |req| ask_hub(node, req), |req| ask_hub_bundle(node, req), || node.link.heard_at())).await {
-                Ok(Ok((dir, fetched))) => ((skill, Some(dir)), fetched),
-                Ok(Err(why)) => {
-                    tracing::warn!(thread = %row.thread, skill = %skill.slug, "a skill the hub gave the turn could not be fetched: {why}");
-                    ((skill, None), false)
-                }
-                Err(_) => {
-                    tracing::warn!(thread = %row.thread, skill = %skill.slug, "a skill the hub gave the turn was not fetched within {} s", LAY_OUT_WITHIN.as_secs());
-                    ((skill, None), false)
-                }
-            }
-        })
-        .buffered(FETCH_AT_ONCE)
-        .collect()
-        .await;
+    let got = fetch_all(&node.skill_cache, skills, |req| ask_hub(node, req), |req| ask_hub_bundle(node, req), || node.link.heard_at()).await;
     // Only a bundle fetched from the hub now has the cache swept at once.
-    let fetched_any = got.iter().any(|(_, fetched)| *fetched);
-    let fetched: Vec<(ResolvedSkill, Option<PathBuf>)> = got.into_iter().map(|(given, _)| given).collect();
+    let mut fetched_any = false;
+    let mut fetched: Vec<(ResolvedSkill, Option<PathBuf>)> = Vec::with_capacity(got.len());
+    for (skill, came) in got {
+        let dir = match came {
+            Ok((dir, now)) => {
+                fetched_any |= now;
+                Some(dir)
+            }
+            Err(why) => {
+                tracing::warn!(thread = %row.thread, skill = %skill.slug, "a skill the hub gave the turn could not be fetched: {why}");
+                None
+            }
+        };
+        fetched.push((skill, dir));
+    }
     let (paths, settings) = (node.shared.config.paths(), node.shared.settings());
     let (sandbox_server, hub_skills) = (node.shared.is_sandbox_server(), node.shared.hub_skills());
     // The thread's Antigravity sessions, whose brains alone go back from
@@ -1091,8 +1315,9 @@ pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[
     } else {
         Some(Vec::new())
     };
+    let made = node.shared.made_worktree(&row.thread);
     let (row, cache) = (row.clone(), node.clone());
-    let laid = tokio::task::spawn_blocking(move || lay_out_on_disk(&fetched, fetched_any, &row, &settings, &paths, sandbox_server, hub_skills, &cache.skill_cache, sessions.as_deref())).await;
+    let laid = tokio::task::spawn_blocking(move || lay_out_on_disk(&fetched, fetched_any, &row, &settings, &paths, sandbox_server, hub_skills, &cache.skill_cache, sessions.as_deref(), made.as_ref())).await;
     match laid {
         Ok(result) => result,
         Err(err) => {
@@ -1137,12 +1362,13 @@ fn lay_out_on_disk(
     hub_skills: bool,
     cache: &Cache,
     sessions: Option<&[String]>,
+    made: Option<&crate::harness_tools::MadeWorktree>,
 ) -> LayOutResult {
     use crate::harness_tools::{clear_overlays, hub_skill_dir, hub_skill_dir_apart, hub_skill_dirs, hub_skill_dirs_apart, put_hub_skills, shared_gemini_home, thread_own, HubLayout};
     let thread = row.thread.as_str();
     let folder = Path::new(&row.folder);
     if let Some(table) = crate::settings::for_harness(settings, &row.harness)
-        && let Err(why) = crate::harness_tools::clear_legacy_skills(settings, table, Some((folder, std::slice::from_ref(&thread))), paths, hub_skills)
+        && let Err(why) = crate::harness_tools::clear_legacy_skills(settings, table, Some((folder, std::slice::from_ref(&thread))), paths, made, hub_skills)
     {
         tracing::warn!(thread = %row.thread, "the node's own skills linked before could not all be taken away: {why}");
     }
@@ -1156,18 +1382,18 @@ fn lay_out_on_disk(
         if let Err(err) = std::fs::create_dir_all(own.join(crate::harness_tools::HUB_SKILLS_OWN)) {
             tracing::warn!(thread = %row.thread, at = %own.display(), "the thread's own folder of skills could not be made: {err}");
         }
-        let laid = put_hub_skills(&HubLayout { skills: fetched, active: &apart, known: &apart_known, read_only: true, exclude: false }, &own, &[thread], false, paths);
+        let laid = put_hub_skills(&HubLayout { skills: fetched, active: &apart, known: &apart_known, read_only: true, exclude: false, made: None }, &own, &[thread], false, paths);
         // Another harness's overlay, the thread having switched: taken away.
         clear_overlays(paths, thread, Some(row.harness.as_str()), shared_gemini_home(settings, paths).as_deref(), sessions);
         laid
     } else {
         // Its own folder of them, from when it shared one: emptied, and its
         // overlays taken away.
-        let pruned = put_hub_skills(&HubLayout { skills: &[], active: &apart, known: &apart_known, read_only: true, exclude: false }, &own, &[thread], false, paths);
+        let pruned = put_hub_skills(&HubLayout { skills: &[], active: &apart, known: &apart_known, read_only: true, exclude: false, made: None }, &own, &[thread], false, paths);
         result.changed |= pruned.is_ok_and(|pruned| pruned.changed);
         clear_overlays(paths, thread, None, shared_gemini_home(settings, paths).as_deref(), sessions);
         let (active, known) = (hub_skill_dir(settings, &row.harness), hub_skill_dirs(settings));
-        put_hub_skills(&HubLayout { skills: fetched, active: &active, known: &known, read_only: false, exclude: true }, folder, &[thread], sandbox_server, paths)
+        put_hub_skills(&HubLayout { skills: fetched, active: &active, known: &known, read_only: false, exclude: true, made }, folder, &[thread], sandbox_server, paths)
     };
     match laid {
         Ok(laid) => result.changed |= laid.changed,

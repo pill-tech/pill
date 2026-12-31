@@ -1044,6 +1044,153 @@ fn a_members_own_list_of_what_happened_stays_as_the_record_opens() {
     assert_eq!(reg(&w, &quick).unwrap().current_desc, "Untitled", "the safe side");
 }
 
+/// The words a member typed as the hub's list is stay when the history they
+/// were registered in is let go of: what says they were typed is kept for
+/// as long as the thread is. What the hub told a thread goes all the same,
+/// a message put back in its queue with it; as do typed words of a build
+/// that did not mark them, once nothing tells whose they were.
+#[test]
+fn typed_words_outlive_the_history_they_were_registered_in() {
+    let disk = Disk::new("outlive");
+    let mut w = disk.world();
+    let launch = runnable_project(&mut w, "Spring launch");
+    let words = "What happened:\n- The press jammed on the walrus flyers, twice, and the spare roller is gone";
+    let line = words.replace('\n', " ");
+    let untitled = |w: &mut World, project: Option<&ProjectId>| -> ThreadId { made(&w.ok(w.member(), Command::ThreadCreate(new_thread(project, "")))) };
+    // Named from its words, by the member's hand, at Home, and one whose
+    // message was edited into them; and one an older build registered.
+    let (quick, home) = (untitled(&mut w, Some(&launch)), untitled(&mut w, None));
+    let (titled, edited, unmarked) = (w.thread(Some(&launch), "Press"), w.thread(Some(&launch), "Flyers"), w.thread(Some(&launch), "Rollers"));
+    let typed = [&quick, &home, &titled, &edited, &unmarked];
+    for thread in typed {
+        w.ok(w.member(), send(thread, if *thread == edited { "Look at the flyers" } else { words }));
+    }
+    let first = queued_ids(&w, &edited)[0].clone();
+    w.ok(w.member(), Command::ThreadQueuedEdit(QueuedEdit { execution_target: None, thread: edited.clone(), message: first, text: words.into(), mentions: None }));
+    // The hub's word, as an older build registered it: as a first turn
+    // started, and from a message put back beside a member's.
+    let (desk, back) = (w.thread(Some(&launch), "Parcel desk"), w.thread(Some(&launch), "Second desk"));
+    assert_eq!(w.hub(wants(&desk)).unwrap().output, Output::Started);
+    disk.registered_as(&desk, "short_desc", "Parcel desk", &told_line());
+    w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(back.clone(), told_line(), w.member(), Vec::new(), None) })).unwrap();
+    w.ok(w.member(), send(&back, "And the pelican"));
+    disk.registered_as(&back, "short_desc", "And the pelican", &told_line());
+    disk.unmark(&unmarked);
+
+    let said = |w: &World, thread: &ThreadId| reg(w, thread).unwrap().current_desc;
+    disk.reopen(&mut w);
+    for thread in typed {
+        assert_eq!(said(&w, thread), line, "with its history there, marked or not");
+    }
+    // As the hub does, a month on: the results of commands and the history
+    // older than two weeks go, but each thread's newest event.
+    for thread in typed.into_iter().chain([&desk, &back]) {
+        w.ok(w.member(), send(thread, "And look at the boxes"));
+    }
+    w.thread(Some(&launch), "Later");
+    w.pass(30 * 24 * 60 * MINUTE);
+    w.thread(Some(&launch), "A month on");
+    let kept = pill_record::Retention { commands_for: Some(pill_record::HISTORY_KEPT_FOR), history_per_row: 1, ..Default::default() };
+    let pruned = w.store.prune(&kept, w.now).unwrap();
+    assert!(pruned.commands > 0 && pruned.compacted > 0, "the premise: {pruned:?}");
+    for (thread, stays) in [(&quick, true), (&home, true), (&titled, true), (&edited, true), (&unmarked, false), (&back, false), (&desk, false)] {
+        let told = events_about(&w, thread);
+        assert_eq!(told.iter().any(|e| e["typed"] == true), stays, "{told:?}");
+        assert!(stays || told.is_empty(), "the premise: nothing tells whose words they were: {told:?}");
+    }
+
+    for open in ["first", "again"] {
+        disk.reopen(&mut w);
+        for thread in [&quick, &home, &titled, &edited] {
+            assert_eq!(said(&w, thread), line, "{open}");
+        }
+        assert_eq!(found(&w, &w.member(), "walrus").len(), 4, "{open}: still found by them");
+        for (thread, name) in [(&desk, "Parcel desk"), (&back, "Second desk"), (&unmarked, "Rollers")] {
+            assert_unquoted(&w, thread);
+            assert_eq!(said(&w, thread), name, "{open}");
+        }
+    }
+}
+
+/// Only a registration of words typed in its thread is marked so, by the
+/// member or by a thread that answers for it: never one of the hub's words,
+/// told or not, of a title, or of a message put back in the queue, nor one
+/// somebody gave, nor the new name one takes.
+#[test]
+fn only_words_typed_in_a_thread_are_marked_so() {
+    let mut w = World::new();
+    let launch = runnable_project(&mut w, "Spring launch");
+    let marks = |w: &World, thread: &ThreadId| events_about(w, thread).iter().filter(|e| e["seq"].is_u64()).map(|e| e["typed"] == true).collect::<Vec<_>>();
+    let hive = hive_with(&mut w, &launch, &[]);
+
+    let (his, hives) = (w.thread(Some(&launch), "His"), w.thread(Some(&launch), "Hive's"));
+    w.ok(w.member(), send(&his, "What happened:\n- The press jammed"));
+    w.ok(World::agent(&hive), send(&hives, "What happened:\n- The roller went"));
+    assert_eq!((marks(&w, &his), marks(&w, &hives)), (vec![true], vec![true]));
+    w.ok(w.member(), rename(&his, "Flyer run"));
+    assert_eq!(marks(&w, &his), [true, false], "its new name");
+
+    // Told an answer; sent by the hub; registered from its title.
+    let (told, sent, bare) = (w.thread(Some(&launch), "Told"), w.thread(Some(&launch), "Sent"), w.thread(Some(&launch), "Bare"));
+    told_an_answer(&mut w, &told);
+    w.hub(send(&sent, "Review the launch wiki")).unwrap();
+    // Put back as the member's: joined, it may be, with what the hub told.
+    // Changing what waits registers nothing of it.
+    let back = w.thread(Some(&launch), "Back");
+    w.hub(Command::HubSteerFolded(SteerFolded { front: true, ..SteerFolded::plain(back.clone(), told_line(), w.member(), Vec::new(), None) })).unwrap();
+    let folded = queued_ids(&w, &back)[0].clone();
+    w.ok(w.member(), Command::ThreadQueuedEdit(QueuedEdit { execution_target: None, thread: back.clone(), message: folded, text: format!("{} indeed", told_line()), mentions: None }));
+    assert!(reg(&w, &back).is_none());
+    for thread in [&told, &sent, &bare, &back] {
+        assert_eq!(w.hub(wants(thread)).unwrap().output, Output::Started);
+        assert!(reg(&w, thread).is_some(), "registered as its first turn starts");
+        assert_eq!(marks(&w, thread), [false]);
+    }
+
+    let own = w.thread(Some(&launch), "Own");
+    w.ok(World::agent(&own), register(&own, "Own", "What happened: - in my words", &[]));
+    assert_eq!(marks(&w, &own), [false], "given, not taken from a message");
+}
+
+/// What an older build writes after this one opened the record and found
+/// nothing to take out is found on the next open; so is what stood in a
+/// record from before the indexes that find it.
+#[test]
+fn what_an_older_build_writes_after_a_clean_open_is_put_right_on_the_next() {
+    for indexed in [true, false] {
+        let disk = Disk::new(if indexed { "written-since" } else { "before-indexes" });
+        let mut w = disk.world();
+        let launch = runnable_project(&mut w, "Spring launch");
+        let (desk, named, press) = (w.thread(Some(&launch), "Parcel desk"), w.thread(Some(&launch), "Second desk"), w.thread(Some(&launch), "Press"));
+        for thread in [&desk, &named, &press] {
+            assert_eq!(w.hub(wants(thread)).unwrap().output, Output::Started);
+        }
+        let of = |w: &World, thread: &ThreadId| (row(w, thread).title, reg(w, thread), history(w, thread), events_about(w, thread));
+        for _ in 0..2 {
+            let was = of(&w, &desk);
+            disk.reopen(&mut w);
+            assert_eq!(of(&w, &desk), was, "nothing to take out");
+        }
+
+        // One quoted by its registration, one by its name alone. The
+        // revision stands: it is the row that is looked at, not when it was
+        // written.
+        if !indexed {
+            disk.raw().execute_batch("DROP INDEX r_thread_j11; DROP INDEX idx_treg_hist_told;").unwrap();
+        }
+        disk.registered_as(&desk, "short_desc", "Parcel desk", &told_line());
+        disk.raw().execute("UPDATE r_thread SET body = json_set(body, '$.title', ?2, '$.named_by', 'auto') WHERE id = ?1", [named.as_str(), &told_line()]).unwrap();
+        let untouched = of(&w, &press);
+        for open in ["first", "again"] {
+            disk.reopen(&mut w);
+            assert_unquoted(&w, &desk);
+            assert_eq!(reg(&w, &desk).unwrap().current_desc, "Parcel desk", "{open}, indexed: {indexed}");
+            assert_eq!(row(&w, &named).title, "Untitled", "{open}, indexed: {indexed}");
+            assert_eq!(of(&w, &press), untouched, "{open}, indexed: {indexed}");
+        }
+    }
+}
+
 /// Registered from the hub's word with no name of its own, then named: the
 /// name went over the title in the registration, while the event of its first
 /// revision still quoted the ask. That goes too, though a title is cut
@@ -1202,9 +1349,17 @@ impl Disk {
         w.store = pill_record::SqliteStore::open(self.path()).unwrap();
     }
 
+    /// The event of `thread`'s registration as a build that did not say
+    /// whose words it took wrote it.
+    fn unmark(&self, thread: &ThreadId) {
+        self.raw().execute("UPDATE events SET detail = json_remove(detail, '$.typed') WHERE row_id = ?1 AND kind = 'thread.registered'", [thread.as_str()]).unwrap();
+    }
+
     /// Writes `text` over `was` wherever `thread`'s registration keeps
-    /// `field`: its history, the search, the event, what it says now.
+    /// `field`: its history, the search, the event, what it says now. As an
+    /// older build did: it marked no event typed.
     fn registered_as(&self, thread: &ThreadId, field: &str, was: &str, text: &str) {
+        self.unmark(thread);
         let raw = self.raw();
         let current = if field == "title" { "current_title" } else { "current_desc" };
         for sql in [

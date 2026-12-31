@@ -7,6 +7,12 @@ import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
 import { fullStop } from "../i18n/join";
 
+/**
+ * What the hub puts before a reason of its own as it sends it (`Rejected::Failed`, crates/proto/src/event.rs): for its
+ * logs, never the member's to read. Taken off a reason before its words are matched or said.
+ */
+export const HUB_SAYS = /^the store failed: /;
+
 const s = (v: unknown): string => (typeof v === "string" ? v : v instanceof Error ? v.message : "");
 
 /** The words of a refusal, by key: said in the app's language as it is shown. */

@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "legal.contract_register",
-  "template_version": "1.0.0",
+  "template_version": "2.0.0",
   "niche": "legal",
   "title": "Contract Register",
   "icon": "file-text",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     { "slot": "register", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" }
   ],

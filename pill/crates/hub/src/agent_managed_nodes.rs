@@ -1786,14 +1786,14 @@ pub fn grouped(nodes: &[Node], live: &Live, shown: &dyn Fn(&AgentManagedNode) ->
 /// hub), its own project's (a thread whose work is wholly that project's,
 /// every side of it), or none (anyone else).
 #[derive(Clone, Debug, PartialEq)]
-enum Seer {
+pub(crate) enum Seer {
     All,
     Project(ProjectId),
     Nothing,
 }
 
 impl Seer {
-    fn sees(&self, managed: &AgentManagedNode) -> bool {
+    pub(crate) fn sees(&self, managed: &AgentManagedNode) -> bool {
         match self {
             Seer::All => true,
             Seer::Project(project) => managed.owner_project.as_ref() == Some(project),
@@ -1803,7 +1803,7 @@ impl Seer {
 }
 
 /// Whose Agent-Managed nodes `actor` sees, read in `store`.
-fn seer_of(store: &pill_record::SqliteStore, actor: &Actor) -> Result<Seer, pill_record::StoreError> {
+pub(crate) fn seer_of(store: &pill_record::SqliteStore, actor: &Actor) -> Result<Seer, pill_record::StoreError> {
     let thread = match actor {
         Actor::Member { .. } | Actor::Hub => return Ok(Seer::All),
         Actor::Thread { thread } => thread,

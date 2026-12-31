@@ -1534,6 +1534,42 @@ async fn a_lease_wait_names_the_broker_and_is_gone_once_given_up_or_stopped() {
     assert!(row["lease_wait"].is_null(), "stopped: it waits no more: {row}");
 }
 
+/// A thread that ran on its machine once, its next turn held for a lease
+/// there, is stopped as that machine's line drops: the machine was never
+/// handed the turn. Back without it, and the lease to be had again, it is
+/// sent the thread's next message, never the stopped one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_stopped_while_held_for_its_lease_never_runs_once_its_machine_is_back() {
+    let router = Router::start(vec![leased("ag-1", "ya29.first"), (503, json!({ "__retry_after": 60, "error": { "message": "no account free" } }))]).await;
+    let Setup { _scratch, hub, mut client, mut node, paired: (node_id, key) } = setup("lease-wait-stopped-line-dropped", &router, &[("PILL_HUB_RETRY_MS", "60000"), ("PILL_HUB_NODE_AWAY_MS", "600000")]).await;
+    let thread = client.created("thread.create", json!({ "title": "Stop it", "harness": "antigravity" }));
+    let tid: ThreadId = thread.parse().unwrap();
+    client.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let first = a_turn(&mut node, QUICK).await;
+    run(&mut node, &tid, &first, 1, ended(TurnOutcome::Completed)).await;
+    client.at_rest(&thread, 1, QUICK);
+    // The first turn's lease is handed on as it is this long: past it, the
+    // broker is asked again, and refuses.
+    tokio::time::sleep(Duration::from_millis(pill_hub::grants::CONFIRM_FOR_MS as u64 + 1_000)).await;
+
+    client.done("thread.send", json!({ "thread": thread, "text": "Second" }));
+    let turn = wait("the second turn held for its lease", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        row["lease_wait"].is_object().then(|| row["turn"].as_str().unwrap_or_default().to_owned())
+    });
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    node.close().await;
+
+    router.answer(vec![leased("ag-1", "ya29.later")]);
+    let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &key, &[]).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(&thread);
+    assert_eq!((row["last_turn"]["turn"].as_str(), row["last_turn"]["how"].as_str()), (Some(turn.as_str()), Some("interrupted")), "{row}");
+    assert_eq!(row["queued"].as_array().map(Vec::len).unwrap_or(0), 0, "its message left the queue: {row}");
+    client.done("thread.send", json!({ "thread": thread, "text": "Third" }));
+    assert_eq!(a_turn(&mut node, QUICK).await.message.text, "Third");
+}
+
 /// A broker that itself did not answer is asked again within moments, not
 /// after the hub's whole interval: a turn is never minutes behind a broker
 /// that is back.

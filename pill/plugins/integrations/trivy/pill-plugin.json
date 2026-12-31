@@ -3,7 +3,7 @@
   "id": "dev.pill.trivy",
   "name": "Trivy",
   "aliases": ["CVE", "SBOM"],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -77,6 +77,32 @@
       ["m", "install"],
       ["m", "i"]
     ],
+    "blocked_flags": [
+      { "flag": "-o", "tier": "read_only" },
+      { "flag": "--output", "tier": "read_only" },
+      { "flag": "-c", "tier": "read_only" },
+      { "flag": "--config", "tier": "read_only" },
+      { "flag": "--generate-default-config", "tier": "read_only" },
+      { "flag": "--cache-dir", "tier": "read_only" },
+      { "flag": "--cache-backend", "tier": "read_only" },
+      { "flag": "--server", "tier": "read_only" },
+      { "flag": "--module-dir", "tier": "read_only" },
+      { "flag": "--enable-modules", "tier": "read_only" },
+      { "flag": "--ignore-policy", "tier": "read_only" },
+      { "flag": "--config-check", "tier": "read_only" },
+      { "flag": "--config-policy", "tier": "read_only" },
+      { "flag": "--policy", "tier": "read_only" },
+      { "flag": "--checks-bundle-repository", "tier": "read_only" },
+      { "flag": "--policy-bundle-repository", "tier": "read_only" },
+      { "flag": "--db-repository", "tier": "read_only" },
+      { "flag": "--java-db-repository", "tier": "read_only" }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["fs"], ["filesystem"], ["rootfs"], ["config"], ["image"], ["repo"], ["repository"], ["sbom"],
+        ["convert"], ["version"]
+      ]
+    },
     "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "capability_tiers": ["read_only", "standard"]
@@ -102,7 +128,9 @@
     ],
     "safety_notes": [
       "Scans are read-only, but the first run downloads the vulnerability database (hundreds of MB).",
-      "server, plugin install/run/upgrade and module install are blocked: no listening server and no third-party plugin code."
+      "server, plugin install/run/upgrade and module install are blocked: no listening server and no third-party plugin code.",
+      "Read-only runs fs, rootfs, config, image, repo, sbom, convert and version, subcommand first, and prints the report: --output, --config, --cache-dir, --cache-backend, --server, modules, --generate-default-config, your own Rego (--ignore-policy, --config-check) and your own checks or database repository are refused. Write short-flag values as their own word (-f json).",
+      "Every run starts in an empty folder, so give absolute paths: `trivy fs .` scans nothing and reports nothing found. A trivy.yaml in the scanned folder is not loaded; at Standard, name it with --config /absolute/path/trivy.yaml."
     ]
   },
   "permissions": {

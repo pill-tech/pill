@@ -15,6 +15,7 @@ import { For, Show, createEffect, createMemo, flush, onCleanup, onSettled, untra
 import { PDF_EDIT_WORDS, type PdfEditController } from "./pdfEditController";
 import { Ic } from "../../ui";
 import { fieldLabel, fieldValues, formSteps } from "./pdfEditModel";
+import { holdToMaxLen } from "./pdfMaxLen";
 import { pullToClose } from "./pdfSheet";
 import type { PdfFormField } from "./pdfTypes";
 import "../../i18n/catalogs/en/deliverables";
@@ -247,7 +248,10 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
           });
           const invalid = () => (refusal() ? "true" : undefined);
           const saidBy = () => (refusal() ? `${id}-why` : undefined);
-          const ref = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) => void (input = el);
+          const ref = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) => {
+            input = el;
+            if (!(el instanceof HTMLSelectElement)) holdToMaxLen(el, f);
+          };
           return (
             <>
               <header class="pdfe-fsheet-head">
@@ -290,7 +294,7 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
                     <Ic i="i-down" />
                   </span>
                 ) : f.multiline ? (
-                  <textarea id={id} class="pdfe-fsheet-input" data-fsheet-input="" aria-invalid={invalid()} aria-describedby={saidBy()} rows={3} value={start} maxlength={f.max_len ?? undefined} ref={ref} onInput={typed} onBlur={() => void mine.commit()} />
+                  <textarea id={id} class="pdfe-fsheet-input" data-fsheet-input="" aria-invalid={invalid()} aria-describedby={saidBy()} rows={3} value={start} ref={ref} onInput={typed} onBlur={() => void mine.commit()} />
                 ) : (
                   <input
                     id={id}
@@ -301,7 +305,6 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
                     type="text"
                     enterkeyhint={index() >= 0 && index() < steps().length - 1 ? "next" : "done"}
                     value={start}
-                    maxlength={f.max_len ?? undefined}
                     ref={ref}
                     onInput={typed}
                     onBlur={() => void mine.commit()}

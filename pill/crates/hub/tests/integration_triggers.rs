@@ -52,11 +52,16 @@ const NOT_GIVEN: &str = "this routine's place is not given that integration's pr
 fn plugins() -> &'static PathBuf {
     static PLUGINS: OnceLock<PathBuf> = OnceLock::new();
     PLUGINS.get_or_init(|| {
-        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
         let root = std::env::temp_dir().join(format!("pill-wavec-plugins-{}", std::process::id()));
-        for id in ["github", "imessage", "notion", "ledger"] {
-            let from = if id == "ledger" { "github" } else { id };
-            let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(bundled.join(from).join("pill-plugin.json")).unwrap()).unwrap();
+        // Each path whole and literal: the merge train's drift guard reads
+        // them here, for RUNTIME_READS (pill-merge-train.mjs).
+        for (id, from) in [
+            ("github", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/github/pill-plugin.json")),
+            ("imessage", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/imessage/pill-plugin.json")),
+            ("notion", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/notion/pill-plugin.json")),
+            ("ledger", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/github/pill-plugin.json")),
+        ] {
+            let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(from).unwrap()).unwrap();
             if id == "github" {
                 manifest["runtime"]["proxy_allowed"] = json!(true);
                 for trigger in manifest["triggers"].as_array_mut().unwrap() {

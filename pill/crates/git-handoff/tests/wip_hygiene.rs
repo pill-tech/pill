@@ -2,10 +2,15 @@
 //! holds its commits to `wip-push.sh`'s rules, with the system's git, on
 //! any branch: a clean branch goes up; a commit of its own with an AI
 //! trailer, author or committer is refused, named, with nothing pushed and
-//! no commit changed, and told how to rewrite from the oldest of them (onto
-//! origin/main when a merge sits from it up, never replaying main's); a
-//! commit already on origin's `main` (or on the branch pushed to) is never
-//! blamed. Without the setting (the default) nothing more is checked.
+//! no commit changed, and told how to rewrite them alone, in one `edit`
+//! pass: from the oldest of them on a straight run; when a merge sits from
+//! it up, with `--rebase-merges` from where the branch left the nearest of
+//! origin's branches that holds none of them, so what it merged in stays as
+//! it is, and a check after that no file changed since before the rebase, as
+//! one does when a merge edited by hand is made again. The advice is followed as told here, and
+//! what comes of it goes up.
+//! A commit already on origin's `main` (or on the branch pushed to) is
+//! never blamed. Without the setting (the default) nothing more is checked.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -171,7 +176,8 @@ fn an_ai_trailer_is_refused_and_named_with_nothing_pushed() {
     assert!(why.contains("1 commit(s)") && why.contains("not on origin/main") && why.contains("`no_ai_attribution` enabled") && why.contains("nothing was pushed"), "{why}");
     // Rewritten from the commit at fault's parent, never from a placeholder;
     // a trailer alone needs no re-authoring.
-    assert!(why.contains(&format!("from the oldest of them, {}", &c2[..12])) && why.contains(&format!("`git rebase -i {}^`", &c2[..12])) && why.contains("reword"), "{why}");
+    assert!(why.contains(&format!("from the oldest of them, {}", &c2[..12])) && why.contains(&format!("`git rebase -i {}^` and mark each named commit `edit`", &c2[..12])), "{why}");
+    assert!(why.contains("run `git commit --amend`, deleting its AI trailer lines"), "{why}");
     assert!(!why.contains("<base>") && !why.contains("--reset-author") && !why.contains("CONTRIBUTING"), "{why}");
     assert!(why.contains("only fast-forwards") && why.contains("force_with_lease") && why.contains("new wip/<slug>"), "{why}");
     assert!(!why.contains(&c1[..12]) && !why.contains(&c3[..12]), "only the commit at fault is named: {why}");
@@ -192,7 +198,9 @@ fn the_rewrite_starts_at_the_oldest_commit_at_fault() {
     sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
     let c1 = commit(&w.dev, "a.txt", "feat: a");
     let c2 = commit(&w.dev, "b.txt", "feat: b\n\nCo-authored-by: Codex <codex@openai.com>");
-    let c3 = commit(&w.dev, "c.txt", "feat: c");
+    // Someone else's, over a commit at fault: replayed, never re-authored.
+    let other = ("Other Person", "other@pill.invalid");
+    let c3 = commit_as(other, other, &w.dev, "c.txt", "feat: c");
     let c4 = commit_as(("Claude Code", "x@pill.invalid"), OWNER, &w.dev, "d.txt", "feat: d");
     w.take("feat/x");
     let found = w.git.unclean_commits(&w.cache, &c4, &[sh(&w.cache, &["rev-parse", "refs/remotes/origin/main"])]).unwrap();
@@ -200,14 +208,119 @@ fn the_rewrite_starts_at_the_oldest_commit_at_fault() {
     let why = w.push(&c4, "wip/feat-x").unwrap_err();
     assert!(why.contains("2 commit(s)"), "{why}");
     assert!(why.contains(&format!("from the oldest of them, {}, keeping the commits before it", &c2[..12])), "{why}");
-    assert!(why.contains(&format!("`git rebase -i {}^`", &c2[..12])) && why.contains(&format!("`git rebase {}^ --exec 'git commit --amend --no-edit --reset-author'`", &c2[..12])), "{why}");
+    assert_eq!(rebase_args(&why), [format!("{}^", &c2[..12])]);
+    assert!(why.contains("run `git commit --amend` (adding `--reset-author` where an AI author is named), deleting its AI trailer lines"), "{why}");
     assert!(!why.contains(&c1[..12]) && !why.contains(&c3[..12]), "{why}");
+    let (dir, fixed) = followed(&w, &why);
+    assert_eq!(sh(&dir, &["log", "--format=%s|%an", &format!("{c1}..HEAD")]), "feat: d|Pill Owner\nfeat: c|Other Person\nfeat: b|Pill Owner");
+    assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
 }
 
-/// The revision the refusal says to re-author from: `git rebase <it> --exec ...`.
-fn reauthor_from(why: &str) -> String {
-    let rest = why.split("`git rebase ").skip(1).find(|rest| !rest.starts_with("-i ")).unwrap_or_else(|| panic!("no re-author step: {why}"));
-    rest.split_whitespace().next().unwrap().to_owned()
+/// The one rebase the refusal says to run: its arguments past `rebase -i`.
+fn rebase_args(why: &str) -> Vec<String> {
+    let told: Vec<&str> = why.split("`git rebase ").skip(1).filter(|rest| !rest.starts_with("--continue`")).collect();
+    assert!(told.len() == 1 && told[0].starts_with("-i ") && !why.contains("--exec"), "one `edit` pass: {why}");
+    told[0].split('`').next().unwrap().split_whitespace().skip(1).map(str::to_owned).collect()
+}
+
+/// The revision the refusal says to rewrite from.
+fn rewrite_from(why: &str) -> String {
+    rebase_args(why).pop().unwrap()
+}
+
+/// What the refusal names: each commit (12 characters) and what is at fault
+/// on it, whether said in full or listed after.
+fn named(why: &str) -> Vec<(String, Vec<String>)> {
+    let mut named: Vec<(String, Vec<String>)> = Vec::new();
+    for line in why.lines().filter_map(|line| line.strip_prefix("  ")) {
+        let said: Vec<&str> = match line.strip_prefix("(and ").and_then(|rest| rest.strip_suffix(')')) {
+            Some(rest) => rest.split_once(": ").unwrap().1.split(", ").collect(),
+            None => line.split(": ").take(1).collect(),
+        };
+        for one in said {
+            let Some((sha, what)) = one.split_once(' ').filter(|(sha, what)| sha.len() == 12 && ["trailer", "author", "committer"].contains(what)) else { continue };
+            match named.iter_mut().find(|(at, _)| at == sha) {
+                Some((_, whats)) => whats.push(what.to_owned()),
+                None => named.push((sha.to_owned(), vec![what.to_owned()])),
+            }
+        }
+    }
+    named
+}
+
+/// The commit [`follow`] puts back with what a merge made again lost.
+const PUT_BACK: &str = "put back what the merge held";
+
+/// Follows the refusal in `dir` as told, in its one rebase: a stop at each
+/// commit it names and no other, amended there once as it says. Merges kept,
+/// it says to keep the head from before the rebase, to check the files
+/// against it after, and how to put back what a merge made again lost: done
+/// too, so the files are always as they were, a commit `dir` has over the
+/// one refused included.
+/// Returns the rewritten head.
+fn follow(dir: &Path, why: &str) -> String {
+    let old = sh(dir, &["rev-parse", "HEAD"]);
+    let named = named(why);
+    let subjects: Vec<String> = named.iter().map(|(sha, _)| sh(dir, &["log", "-1", "--format=%s", sha])).collect();
+    // Marks each named commit `edit`, and puts a `break` after a named merge.
+    let editor = dir.with_extension("todo.sh");
+    let shas = named.iter().map(|(sha, _)| sha.as_str()).collect::<Vec<_>>().join(" ");
+    let marks = r#"{ sha = $1 == "merge" ? $3 : $2; hit = 0; for (i in at) if (length(sha) >= 4 && (index(at[i], sha) == 1 || index(sha, at[i]) == 1)) hit = 1; if (hit && $1 == "pick") sub(/^pick/, "edit"); print; if (hit && $1 == "merge") print "break" }"#;
+    std::fs::write(&editor, format!("awk -v named='{shas}' 'BEGIN {{ split(named, at, \" \") }} {marks}' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n")).unwrap();
+    let editor = format!("sequence.editor=sh '{}'", editor.display());
+    let args = rebase_args(why);
+    let kept_merges = args[0] == "--rebase-merges";
+    let pre = "refs/worktree/pre-rebase";
+    let keep = format!("  2. keep the branch's head from before the rebase: `git update-ref {pre} HEAD`\n  3. `git rebase -i --rebase-merges ");
+    let (check, restore) = (format!("check that `git diff {pre} HEAD` is empty"), format!("`git restore --source={pre} --staged --worktree :/`"));
+    assert_eq!((why.contains(&keep), why.contains(&check), why.contains(&restore), why.contains("git diff")), (kept_merges, kept_merges, kept_merges, kept_merges), "{why}");
+    if kept_merges {
+        sh(dir, &["update-ref", pre, "HEAD"]);
+    }
+    let mut rebase = vec!["-c", editor.as_str(), "rebase", "-q", "-i"];
+    rebase.extend(args.iter().map(String::as_str));
+    sh(dir, &rebase);
+    let mut stops = 0;
+    while dir.join(".git/rebase-merge").exists() {
+        let subject = sh(dir, &["log", "-1", "--format=%s"]);
+        let at = subjects.iter().position(|s| *s == subject).unwrap_or_else(|| panic!("stopped at {subject}, which is not named: {why}"));
+        let has = |what: &str| named[at].1.iter().any(|w| w == what);
+        let mut amend = vec!["commit", "-q", "--amend"];
+        let clean = sh(dir, &["log", "-1", "--format=%B"]).lines().filter(|line| !pill_git_handoff::wip::ai_trailer(line)).collect::<Vec<_>>().join("\n");
+        if has("trailer") {
+            amend.extend(["-m", clean.as_str()]);
+        } else {
+            amend.push("--no-edit");
+        }
+        if has("author") {
+            assert!(why.contains("--reset-author"), "{why}");
+            amend.push("--reset-author");
+        }
+        sh(dir, &amend);
+        sh(dir, &["rebase", "--continue"]);
+        stops += 1;
+    }
+    assert_eq!(stops, named.len(), "one stop for each named commit: {why}");
+    if kept_merges && !sh(dir, &["diff", pre, "HEAD"]).is_empty() {
+        sh(dir, &["restore", &format!("--source={pre}"), "--staged", "--worktree", ":/"]);
+        sh(dir, &["commit", "-q", "-m", PUT_BACK]);
+    }
+    assert_eq!(sh(dir, &["rev-parse", "HEAD^{tree}"]), sh(dir, &["rev-parse", &format!("{old}^{{tree}}")]), "no file changed: {why}");
+    sh(dir, &["rev-parse", "HEAD"])
+}
+
+/// Follows the refusal in a checkout of its own, and takes what comes of it
+/// into the cache. Returns the checkout and its head.
+fn followed(w: &World, why: &str) -> (PathBuf, String) {
+    let dir = follower(w, &unique_name("follows-"));
+    let fixed = follow(&dir, why);
+    take_from(w, &dir);
+    (dir, fixed)
+}
+
+/// Takes `feat/x` of the checkout `dir` into the cache.
+fn take_from(w: &World, dir: &Path) {
+    sh(&w.cache, &["fetch", "-q", dir.to_str().unwrap(), "+refs/heads/feat/x:refs/pill/handoffs/feat/x"]);
 }
 
 /// A clone of the dev repository holding `feat/x`, as a follower's checkout.
@@ -237,32 +350,72 @@ fn a_merged_main_above_the_oldest_is_rewritten_from_where_it_left_main_never_rep
     let why = w.push(&two, "wip/feat-x").unwrap_err();
     assert!(why.contains("1 commit(s)") && why.contains(&format!("{} author: Claude Code", &one[..12])) && !why.contains(&format!("{} author", &theirs[..12])), "{why}");
     // From the newest of main the branch holds, by its id: never
-    // `<oldest>^` (it would flatten the merge and replay main's commit as
-    // the re-author's own), nor `origin/main` by name (stale or missing in
+    // `<oldest>^` (main's commit would be among those listed), nor `origin/main` by name (stale or missing in
     // the follower's checkout).
     assert!(why.contains(&format!("rewrite them from {}, where the branch left origin/main", &theirs[..12])), "{why}");
-    assert!(why.contains(&format!("`git rebase {} --exec 'git commit --amend --no-edit --reset-author'`", &theirs[..12])), "{why}");
+    assert_eq!(rebase_args(&why), ["--rebase-merges", &theirs[..12]]);
+    assert!(why.contains("run `git commit --amend --no-edit --reset-author`, then"), "{why}");
     assert!(!why.contains(&format!("{}^", &one[..12])) && !why.contains("rebase origin/main") && !why.contains("--root"), "{why}");
-    let from = reauthor_from(&why);
-    assert_eq!(from, theirs[..12]);
     // Followed verbatim, as an agent would, in a checkout whose origin/main
     // is stale (behind what the branch merged) and in one with no origin at
-    // all: only the branch's own commits, re-authored; main's left out, its
-    // author kept; then it goes up.
+    // all: only the commit at fault re-authored, the merge kept, main's
+    // commit itself in it; then it goes up.
     let stale = follower(&w, "stale");
     sh(&stale, &["update-ref", "refs/remotes/origin/main", &b0]);
     let gone = follower(&w, "gone");
     sh(&gone, &["remote", "remove", "origin"]);
     for dir in [&stale, &gone] {
-        sh(dir, &["rebase", "-q", &from, "--exec", "git commit --amend --no-edit --reset-author"]);
-        assert_eq!(sh(dir, &["log", "--format=%s|%an", &format!("{theirs}..HEAD")]), "feat: two|Pill Owner\nfeat: one|Pill Owner", "{}", dir.display());
+        follow(dir, &why);
+        assert_eq!(sh(dir, &["log", "--topo-order", "--format=%s|%an", &format!("{theirs}..HEAD")]), "feat: two|Pill Owner\nmerge main|Pill Owner\nfeat: one|Pill Owner", "{}", dir.display());
         assert_eq!(sh(dir, &["log", "-1", "--format=%an", &theirs]), "Other Person");
-        sh(dir, &["merge-base", "--is-ancestor", &theirs, "HEAD"]); // main's commit itself, below the rewrite
+        sh(dir, &["merge-base", "--is-ancestor", &theirs, "HEAD"]);
     }
     let fixed = sh(&stale, &["rev-parse", "HEAD"]);
-    sh(&w.cache, &["fetch", "-q", stale.to_str().unwrap(), "+refs/heads/feat/x:refs/pill/handoffs/feat/x"]);
+    take_from(&w, &stale);
     assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
     assert_eq!(w.on_origin("wip/feat-x").as_deref(), Some(fixed.as_str()));
+}
+
+/// A merge edited by hand with no conflict (a file changed, one added, one
+/// removed) is made again above a rewritten commit without the edit, and the
+/// rebase says nothing: the check it is told to end with finds it, and what
+/// it says to do puts all of it back. The branch having gone on since it was
+/// refused, what came after is no loss, and is never undone.
+#[test]
+fn an_edit_made_by_hand_in_a_merge_is_found_missing_and_put_back() {
+    let w = World::new("hand-edited-merge");
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    commit_as(("Claude Code", "x@pill.invalid"), OWNER, &w.dev, "one.txt", "feat: one");
+    commit(&w.dev, "gone.txt", "feat: gone");
+    sh(&w.dev, &["checkout", "-q", "main"]);
+    commit(&w.dev, "theirs.txt", "main: someone else's work");
+    sh(&w.dev, &["push", "-q", "origin", "main"]);
+    sh(&w.dev, &["checkout", "-q", "feat/x"]);
+    sh(&w.dev, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+    std::fs::write(w.dev.join("lib.txt"), "made to fit main by hand").unwrap();
+    std::fs::write(w.dev.join("added.txt"), "added by hand").unwrap();
+    sh(&w.dev, &["rm", "-q", "gone.txt"]);
+    sh(&w.dev, &["add", "--", "lib.txt", "added.txt"]);
+    sh(&w.dev, &["commit", "-q", "-m", "merge main"]);
+    let top = commit(&w.dev, "two.txt", "feat: two");
+    w.sync();
+    w.take("feat/x");
+    let why = w.push(&top, "wip/feat-x").unwrap_err();
+    let (dir, fixed) = followed(&w, &why);
+    assert_eq!(sh(&dir, &["log", "-1", "--format=%s"]), PUT_BACK, "the merge made again had lost it");
+    let lost = "A\tadded.txt\nD\tgone.txt\nM\tlib.txt";
+    assert_eq!(sh(&dir, &["show", "--no-renames", "--name-status", "--format=", "HEAD"]), lost);
+    // The same refusal, followed where the branch holds more by now: a file
+    // added, and a fix to one the refused commit has.
+    let on = follower(&w, "gone-on");
+    commit(&on, "later.txt", "feat: later");
+    std::fs::write(on.join("two.txt"), "fixed since").unwrap();
+    sh(&on, &["commit", "-q", "-a", "-m", "fix: two"]);
+    follow(&on, &why);
+    assert_eq!(sh(&on, &["log", "-3", "--format=%s"]), format!("{PUT_BACK}\nfix: two\nfeat: later"));
+    assert_eq!(sh(&on, &["show", "--no-renames", "--name-status", "--format=", "HEAD"]), lost, "only what the merge lost");
+    assert_eq!((on.join("later.txt").exists(), std::fs::read_to_string(on.join("two.txt")).unwrap().as_str()), (true, "fixed since"));
+    assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
 }
 
 #[test]
@@ -284,7 +437,7 @@ fn a_merge_below_the_oldest_keeps_the_rewrite_at_the_oldest() {
     let why = w.push(&top, "wip/feat-x").unwrap_err();
     // The merge is below the commit at fault: a straight run from it up.
     assert!(why.contains(&format!("from the oldest of them, {}, keeping the commits before it", &bad[..12])), "{why}");
-    assert_eq!(reauthor_from(&why), format!("{}^", &bad[..12]));
+    assert_eq!(rebase_args(&why), [format!("{}^", &bad[..12])]);
     assert_eq!(sh(&w.dev, &["rev-parse", &format!("{bad}^")]), merge);
     assert!(!why.contains(&theirs[..12]), "{why}");
 }
@@ -305,9 +458,16 @@ fn an_ai_committed_merge_as_the_oldest_is_rewritten_from_where_it_left_main() {
     w.take("feat/x");
     let why = w.push(&merge, "wip/feat-x").unwrap_err();
     assert!(why.contains(&format!("{} committer: Claude Code <noreply@anthropic.com>", &merge[..12])), "{why}");
-    // `<merge>^` would replay main's commit: from where the branch left main.
-    assert_eq!(reauthor_from(&why), theirs[..12]);
+    // `<merge>^` would list main's commit: from where the branch left main.
+    assert_eq!(rebase_args(&why), ["--rebase-merges", &theirs[..12]]);
     assert!(why.contains("where the branch left origin/main") && !why.contains(&format!("{}^", &merge[..12])), "{why}");
+    // No `edit` line stands for a merge: a `break` after its line does, and
+    // an amend alone makes the committer its own; its author is not at fault.
+    assert!(why.contains("(for a merge, add a `break` line after its `merge` line)") && why.contains("run `git commit --amend --no-edit`, then"), "{why}");
+    let (dir, fixed) = followed(&w, &why);
+    assert_eq!(sh(&dir, &["log", "-1", "--format=%s|%an|%cn"]), "merge main|Pill Owner|Pill Owner");
+    assert_eq!(sh(&dir, &["rev-parse", "HEAD^2"]), theirs, "still a merge of main's commit itself");
+    assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
 }
 
 #[test]
@@ -469,9 +629,11 @@ fn merged_history_with_no_main_is_rewritten_from_where_it_left_the_base() {
     assert!(why.contains("not on origin's non-wip branches"), "{why}");
     // From a real commit, the one the branch left trunk at, never a name.
     assert!(why.contains(&format!("from {}, where the branch left origin's non-wip branches", &fork[..12])), "{why}");
-    assert!(why.contains(&format!("`git rebase -i {}`", &fork[..12])) && why.contains(&format!("`git rebase {} --exec", &fork[..12])), "{why}");
+    assert_eq!(rebase_args(&why), ["--rebase-merges", &fork[..12]]);
     assert!(!why.contains("rebase -i origin's") && !why.contains("rebase origin's") && !why.contains("--root"), "{why}");
     assert!(why.contains("set your own (a person's) identity") && !why.contains("owner"), "{why}");
+    let (_, fixed) = followed(&w, &why);
+    assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
 }
 
 #[test]
@@ -491,8 +653,250 @@ fn with_no_base_at_all_the_whole_history_counts_and_merged_history_is_rewritten_
     assert!(why.contains("2 commit(s) for wip/feat-x in the branch's history (origin has no non-wip branch to measure from, so all of it counts)"), "{why}");
     assert!(why.contains(&side[..12]) && why.contains(&beside[..12]) && !why.contains(&root[..12]), "{why}");
     assert!(!why.contains("not on this branch's history") && !why.contains("not on origin"), "{why}");
-    assert!(why.contains("from the branch's root commit") && why.contains("`git rebase -i --root`") && why.contains("`git rebase --root --exec"), "{why}");
+    assert!(why.contains("from the branch's root commit") && why.contains("`git rebase -i --rebase-merges --root`"), "{why}");
     assert!(!why.contains("rebase -i this") && !why.contains("rebase -i origin's"), "{why}");
+    // The default branch heard, a wip one: `origin/HEAD` is another name for
+    // it, never a non-wip branch to measure from or to rewrite from.
+    w.git.ls_remote(&w.cache, &local(&w.bare), false, false).unwrap();
+    assert_eq!(w.git.cached_default_branch(&w.cache).as_deref(), Some("wip/someone-else"));
+    assert_eq!(w.push(&merge, "wip/feat-x").unwrap_err(), why);
+    let (_, fixed) = followed(&w, &why);
+    assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
+}
+
+/// origin holds wip branches alone, the one pushed to among them: what is
+/// up already is not blamed again, and the refusal says what it measured by.
+#[test]
+fn with_only_wip_branches_what_the_target_holds_is_up_and_the_rest_counts() {
+    let w = World::new("wip-only");
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    let old = commit(&w.dev, "a.txt", "feat: a\n\nGenerated-by: Gemini");
+    sh(&w.dev, &["push", "-q", "origin", "feat/x:wip/feat-x", "feat/x:wip/someone-else"]);
+    sh(&w.bare, &["symbolic-ref", "HEAD", "refs/heads/wip/someone-else"]);
+    sh(&w.bare, &["update-ref", "-d", "refs/heads/main"]);
+    let bad = commit(&w.dev, "b.txt", "feat: b\n\nCo-authored-by: Codex <codex@openai.com>");
+    w.sync();
+    w.take("feat/x");
+    let why = w.push(&bad, "wip/feat-x").unwrap_err();
+    assert!(why.contains("1 commit(s) for wip/feat-x not on origin's wip/feat-x (origin has no non-wip branch to measure from, so the rest of the branch's history counts) carry AI attribution"), "{why}");
+    assert!(why.contains(&format!("{} trailer: Co-authored-by: Codex", &bad[..12])) && !why.contains(&format!("{} trailer", &old[..12])), "{why}");
+    assert!(why.contains(&format!("`git rebase -i {}^`", &bad[..12])) && !why.contains("--root"), "{why}");
+    assert_eq!(w.on_origin("wip/feat-x").as_deref(), Some(old.as_str()), "nothing went up");
+}
+
+/// Makes origin's `main` its `master`, its default branch.
+fn master_not_main(w: &World) {
+    sh(&w.dev, &["push", "-q", "origin", "main:master"]);
+    sh(&w.bare, &["symbolic-ref", "HEAD", "refs/heads/master"]);
+    sh(&w.bare, &["update-ref", "-d", "refs/heads/main"]);
+    w.sync();
+}
+
+/// With no `main`, a push to a branch that is no wip one is not excused a
+/// commit for its being on some other branch (`develop`), as it is not where
+/// there is a `main`: whether the cache heard origin's default branch (as a
+/// symref, or the plain ref a repository joined to it holds) or never did.
+#[test]
+fn with_no_main_a_push_to_a_non_wip_branch_is_not_excused_by_another_branch() {
+    let w = World::new("master");
+    master_not_main(&w);
+    sh(&w.dev, &["checkout", "-q", "-b", "develop"]);
+    let bad = commit(&w.dev, "a.txt", "feat: a\n\nGenerated-by: Gemini");
+    sh(&w.dev, &["push", "-q", "origin", "develop"]);
+    let next = commit(&w.dev, "b.txt", "feat: b");
+    w.sync();
+    w.take("develop");
+    let refused = |branch: &str, base: &str| {
+        let why = w.push(&next, branch).unwrap_err();
+        assert!(why.contains(&format!("1 commit(s) for {branch} not on {base} carry AI attribution")) && why.contains(&format!("{} trailer", &bad[..12])), "{why}");
+        assert!(why.contains(&format!("`git rebase -i {}^`", &bad[..12])), "{why}");
+    };
+    // Never heard: by the branch pushed to alone.
+    assert_eq!(w.git.cached_default_branch(&w.cache), None);
+    refused("master", "origin/master");
+    // Heard: by the default branch, a branch origin lacks too.
+    w.git.ls_remote(&w.cache, &local(&w.bare), false, false).unwrap();
+    assert_eq!(w.git.cached_default_branch(&w.cache).as_deref(), Some("master"));
+    refused("master", "origin's default branch");
+    refused("review/x", "origin's default branch");
+    let master = sh(&w.cache, &["rev-parse", "refs/remotes/origin/master"]);
+    sh(&w.cache, &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    sh(&w.cache, &["update-ref", "refs/remotes/origin/HEAD", &master]);
+    assert_eq!(w.git.cached_default_branch(&w.cache), None);
+    refused("master", "origin's default branch");
+    assert_eq!((w.on_origin("master"), w.on_origin("review/x")), (Some(master), None), "nothing went up");
+    // Onto develop, which holds it, and for a wip branch cut from develop,
+    // it is up already.
+    assert_eq!(w.push(&next, "wip/feat-x"), Ok(true));
+    assert_eq!(w.push(&next, "develop"), Ok(true));
+}
+
+/// With no `main`, a replaced branch's own tip is no base: the commits at
+/// fault it held are checked again, as they are where there is a `main`.
+#[test]
+fn with_no_main_a_replaced_feature_branch_is_not_its_own_base() {
+    let w = World::new("master-lease");
+    master_not_main(&w);
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    let bad = commit(&w.dev, "a.txt", "feat: a\n\nGenerated-by: Gemini");
+    let top = commit(&w.dev, "b.txt", "feat: b");
+    sh(&w.dev, &["push", "-q", "origin", "feat/x"]);
+    sh(&w.dev, &["commit", "-q", "--amend", "-m", "feat: b, reworded"]);
+    let rewrite = sh(&w.dev, &["rev-parse", "HEAD"]);
+    w.sync();
+    w.take("feat/x");
+    let unheard = w.git.no_ai_attribution_with(&w.cache, &rewrite, "feat/x", false).unwrap_err();
+    assert!(unheard.contains("not on origin's non-wip branches") && unheard.contains(&bad[..12]), "{unheard}");
+    let why = w.git.push_with_lease(&w.cache, &local(&w.bare), &rewrite, "feat/x", &top, PushOptions { no_ai_attribution: true }).unwrap_err();
+    assert!(why.contains("not on origin's default branch") && why.contains(&bad[..12]), "{why}");
+    assert_eq!(w.on_origin("feat/x").as_deref(), Some(top.as_str()), "nothing went up");
+}
+
+/// Of several bases, the rewrite starts at the nearest the branch left.
+#[test]
+fn merged_history_is_rewritten_from_the_nearest_of_several_bases() {
+    let w = World::new("nearest");
+    master_not_main(&w);
+    let master = sh(&w.dev, &["rev-parse", "HEAD"]);
+    sh(&w.dev, &["checkout", "-q", "-b", "develop"]);
+    let fork = commit(&w.dev, "dev.txt", "develop: on");
+    let (_, _, merge) = merged_pair(&w.dev);
+    sh(&w.dev, &["checkout", "-q", "develop"]);
+    commit(&w.dev, "dev2.txt", "develop: further on");
+    // Names on either side of develop's, so its place in the list is no matter.
+    sh(&w.dev, &["push", "-q", "origin", "develop", &format!("{master}:refs/heads/aaa"), &format!("{master}:refs/heads/zzz")]);
+    w.sync();
+    w.take("feat/x");
+    let why = w.push(&merge, "wip/feat-x").unwrap_err();
+    assert!(why.contains("2 commit(s)") && why.contains(&format!("from {}, where the branch left origin's non-wip branches", &fork[..12])), "{why}");
+    assert_eq!(rewrite_from(&why), fork[..12]);
+}
+
+/// A push cut from another non-wip branch (`develop`), merges in it, is
+/// rewritten from where it left that branch, whose commits are other
+/// people's, not from where that left the default one: with a `main` and
+/// with none. Never from a nearer branch that holds a commit at fault.
+#[test]
+fn merged_history_cut_from_another_branch_never_re_authors_that_branchs_commits() {
+    let w = World::new("cut-from-develop");
+    let other = ("Other Person", "other@pill.invalid");
+    sh(&w.dev, &["checkout", "-q", "-b", "develop"]);
+    let one = commit_as(other, other, &w.dev, "dev1.txt", "develop: one");
+    let fork = commit_as(other, other, &w.dev, "dev2.txt", "develop: two");
+    let (side, beside, merge) = merged_pair(&w.dev);
+    // `aaa` and `zzz` are nearer, and hold a commit at fault each.
+    sh(&w.dev, &["push", "-q", "origin", "develop", &format!("{side}:refs/heads/aaa"), &format!("{beside}:refs/heads/zzz")]);
+    w.sync();
+    w.take("feat/x");
+    let refused = |branch: &str, base: &str| {
+        let why = w.push(&merge, branch).unwrap_err();
+        assert!(why.contains(&format!("2 commit(s) for {branch} not on {base} carry AI attribution")) && why.contains(&side[..12]) && why.contains(&beside[..12]), "{why}");
+        assert!(why.contains(&format!("rewrite them from {}, where the branch left origin/develop", &fork[..12])), "{why}");
+        assert_eq!(rewrite_from(&why), fork[..12], "{why}");
+        why
+    };
+    for branch in ["review/x", "wip/feat-x", "main"] {
+        refused(branch, "origin/main");
+    }
+    master_not_main(&w);
+    w.git.ls_remote(&w.cache, &local(&w.bare), false, false).unwrap();
+    refused("master", "origin's default branch");
+    let why = refused("review/x", "origin's default branch");
+    // Followed: the commits at fault rewritten, develop's as they were.
+    let (dir, fixed) = followed(&w, &why);
+    assert_eq!(sh(&dir, &["rev-list", "--count", "--no-merges", &format!("{fork}..HEAD")]), "2");
+    sh(&dir, &["merge-base", "--is-ancestor", &fork, "HEAD"]);
+    assert_eq!(sh(&dir, &["rev-list", "--count", "--author=Other Person", "HEAD"]), "2", "{one} and {fork}");
+    assert_eq!(w.push(&fixed, "review/x"), Ok(true));
+}
+
+/// Cut from `develop`, `main` merged in since: whichever it is rewritten
+/// from, the other's commits are listed too. One of `main`'s carries an AI
+/// trailer, excused for being there: it stays as it is, never copied under
+/// an id that is on origin no more, so the rewrite as told goes up. Of the
+/// branch's own, one stop each, whatever is at fault on it: a trailer and an
+/// author both, an author, a trailer on someone else's, a committer alone.
+#[test]
+fn a_branch_that_left_two_of_origins_rewrites_the_named_commits_alone_in_one_pass() {
+    let w = World::new("crossed");
+    let (other, ai) = (("Other Person", "other@pill.invalid"), ("Claude Code", "x@pill.invalid"));
+    let trailer = "Co-authored-by: Codex <codex@openai.com>";
+    sh(&w.dev, &["checkout", "-q", "main"]);
+    let theirs = commit_as(other, other, &w.dev, "theirs.txt", &format!("main: someone else's work\n\n{trailer}"));
+    sh(&w.dev, &["checkout", "-q", "-b", "develop", "main~1"]);
+    commit_as(other, other, &w.dev, "dev1.txt", "develop: one");
+    let fork = commit_as(other, other, &w.dev, "dev2.txt", "develop: two");
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    let both = commit_as(ai, OWNER, &w.dev, "both.txt", &format!("feat: both\n\n{trailer}"));
+    let author = commit_as(ai, OWNER, &w.dev, "author.txt", "feat: author");
+    sh(&w.dev, &["merge", "-q", "--no-ff", "-m", "merge main", "main"]);
+    let kept = commit_as(other, OWNER, &w.dev, "trailer.txt", &format!("feat: trailer\n\n{trailer}"));
+    let committer = commit_as(other, ("Claude", "noreply@anthropic.com"), &w.dev, "committer.txt", "feat: committer");
+    let top = commit_as(other, other, &w.dev, "top.txt", "feat: top");
+    sh(&w.dev, &["push", "-q", "origin", "main", "develop"]);
+    w.sync();
+    w.take("feat/x");
+    let why = w.push(&top, "review/x").unwrap_err();
+    let from = &fork[..12];
+    assert!(why.contains(&format!("rewrite them from {from}, where the branch left origin/develop")) && !why.contains(&theirs[..12]), "{why}");
+    assert_eq!(rebase_args(&why), ["--rebase-merges", from]);
+    let mut at_fault = named(&why);
+    at_fault.sort();
+    let mut expected = [(&both, vec!["author", "trailer"]), (&author, vec!["author"]), (&kept, vec!["trailer"]), (&committer, vec!["committer"])].map(|(sha, whats)| (sha[..12].to_owned(), whats.into_iter().map(str::to_owned).collect::<Vec<_>>()));
+    expected.sort();
+    assert_eq!(at_fault, expected, "{why}");
+    assert!(why.contains("run `git commit --amend` (adding `--reset-author` where an AI author is named), deleting its AI trailer lines") && why.contains("them alone"), "{why}");
+    let (dir, fixed) = followed(&w, &why);
+    for (subject, author) in [("feat: both", "Pill Owner"), ("feat: author", "Pill Owner"), ("feat: trailer", "Other Person"), ("feat: committer", "Other Person"), ("feat: top", "Other Person"), ("main: someone else's work", "Other Person"), ("develop: one", "Other Person"), ("develop: two", "Other Person")] {
+        assert_eq!(sh(&dir, &["log", "--format=%an", &format!("--grep=^{subject}$")]), author, "{subject}");
+    }
+    for origins in [&theirs, &fork] {
+        sh(&dir, &["merge-base", "--is-ancestor", origins, "HEAD"]);
+    }
+    assert_eq!(w.push(&fixed, "review/x"), Ok(true));
+}
+
+/// Only the commits named are rewritten, so all are named, past the ones
+/// said in full too: one pass over a branch an agent wrote whole is enough.
+#[test]
+fn every_commit_at_fault_is_named_so_one_pass_fixes_them_all() {
+    let w = World::new("many");
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    let mut commits = Vec::new();
+    for n in 0..14 {
+        commits.push(commit_as(("Claude Code", "x@pill.invalid"), OWNER, &w.dev, &format!("{n}.txt"), &format!("feat: number {n}")));
+    }
+    w.take("feat/x");
+    let why = w.push(&commits[13], "wip/feat-x").unwrap_err();
+    assert!(why.contains("14 commit(s)") && why.contains("  (and 4 more: ") && !why.contains("the next push names"), "{why}");
+    assert!(commits.iter().all(|sha| why.contains(&format!("{} author", &sha[..12]))), "{why}");
+    let (_, fixed) = followed(&w, &why);
+    assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
+}
+
+/// With no `main` and origin's default branch not yet heard, a tag is held
+/// to it all the same: the first refused as an identical second one is, and
+/// told what to do of a tag, not of a branch.
+#[test]
+fn a_tag_is_held_to_origins_default_branch_from_the_first() {
+    let w = World::new("tag-master");
+    master_not_main(&w);
+    let clean = sh(&w.dev, &["rev-parse", "main"]);
+    sh(&w.dev, &["checkout", "-q", "-b", "release/1.x"]);
+    let bad = commit(&w.dev, "a.txt", "fix: a\n\nGenerated-by: Gemini");
+    let top = commit(&w.dev, "b.txt", "fix: b");
+    sh(&w.dev, &["push", "-q", "origin", "release/1.x"]);
+    w.sync();
+    assert_eq!(w.git.cached_default_branch(&w.cache), None);
+    let tag = |tag: &str, at: &str| w.git.push_tag(&w.cache, &local(&w.bare), tag, at, None, PushOptions { no_ai_attribution: true });
+    let why = tag("snap-1", &top).unwrap_err();
+    assert!(why.contains("1 commit(s) for tag snap-1 not on origin's default branch carry AI attribution") && why.contains(&format!("{} trailer", &bad[..12])), "{why}");
+    assert!(why.contains("push the tag at it (`git_tag` with its `handoff_id`)") && why.contains(&format!("`git rebase -i {}^`", &bad[..12])), "{why}");
+    assert!(!why.contains("force_with_lease") && !why.contains("branch_push") && !why.contains("wip/<slug>"), "{why}");
+    assert_eq!(tag("snap-1", &top).unwrap_err(), why, "the same the second time");
+    assert_eq!(sh(&w.bare, &["tag", "--list"]), "", "nothing went up");
+    // On the default branch, it is up already.
+    assert!(tag("snap-1", &clean).is_ok());
 }
 
 /// A branch on a history its base never had (origin's `main` begun afresh,

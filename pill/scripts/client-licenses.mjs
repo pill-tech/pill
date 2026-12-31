@@ -41,6 +41,8 @@ export const STANDARD_TEXTS = Object.freeze({
   // https://www.gnu.org/licenses/gpl-3.0.txt and lgpl-3.0.txt: LGPL-3.0 section 4(b) asks for both (libheif-js)
   "LICENSE-GPL-3.0.txt": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
   "LICENSE-LGPL-3.0.txt": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+  // https://www.mozilla.org/media/MPL/2.0/index.txt (noVNC)
+  "LICENSE-MPL-2.0.txt": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
   // https://www.unicode.org/license.txt, as of 2026 (ICU4X in F-Office, CLDR data in IronCalc)
   "LICENSE-Unicode-3.0.txt": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
 });

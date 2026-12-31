@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { LIVE } from "./pillpal.mjs";
 import { MEASURE, SHEET, layoutFaults } from "./new-project-layout.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const args = process.argv.slice(2);
 const di = args.indexOf("--dist");
@@ -90,7 +91,7 @@ for (const v of VIEWS) {
 
         // 1. New project, a name typed.
         await app.run(`location.hash = '#/settings/projects/add', true`);
-        await app.until(`${SHEET}?.querySelectorAll('.np-role .nst').length === 2`, 20_000);
+        await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role .nst').length === 2`, 20_000);
         await app.until(IDLE, 60_000).catch(() => null);
         const title = `Harbor guides ${++n}`;
         await app.run(typeIn(".np-name", title));

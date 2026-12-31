@@ -12,6 +12,9 @@
 //! conformance::broken_answers_are_json(&plugin, &mock, &["status", "--", "sbx_1"]);
 //! conformance::no_secret_is_echoed(&plugin, &mock, &["status", "--", "sbx_1"]);
 //! conformance::answers_within_its_time(&plugin, &mock, &["resume", "--", "sbx_1"], 5);
+//! // v1.7, for one that declares `capabilities.daemon`:
+//! let mut daemon = plugin.daemon();
+//! assert_eq!(daemon.ask("status", json!({ "sandbox_id": "sbx_1" }))["ok"], true);
 //! ```
 
 use serde_json::{json, Value};
@@ -19,8 +22,9 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// One request the stand-in got.
@@ -113,21 +117,34 @@ pub struct MockApi {
     pub url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
     always: Arc<Mutex<Option<Reply>>>,
+    connections: Arc<AtomicUsize>,
 }
 
 impl MockApi {
-    /// Started at `http://127.0.0.1:<port>`, answering with `handler`.
+    /// Started at `http://127.0.0.1:<port>`, answering with `handler`, each
+    /// request on a connection of its own.
     pub fn start(handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> MockApi {
+        MockApi::started(None, handler)
+    }
+
+    /// As [`MockApi::start`], but each connection is kept for the next
+    /// request, and closed, with no word of it, once `idle` passes without one.
+    pub fn start_kept(idle: Duration, handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> MockApi {
+        MockApi::started(Some(idle), handler)
+    }
+
+    fn started(kept: Option<Duration>, handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> MockApi {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port for the stand-in");
         let url = format!("http://{}", listener.local_addr().expect("its address"));
-        let mock = MockApi { url, seen: Arc::default(), always: Arc::default() };
+        let mock = MockApi { url, seen: Arc::default(), always: Arc::default(), connections: Arc::default() };
         let handler: Arc<Handler> = Arc::new(handler);
-        let (seen, always) = (mock.seen.clone(), mock.always.clone());
+        let (seen, always, connections) = (mock.seen.clone(), mock.always.clone(), mock.connections.clone());
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
+                connections.fetch_add(1, Ordering::Relaxed);
                 let (handler, seen, always) = (handler.clone(), seen.clone(), always.clone());
-                std::thread::spawn(move || serve(conn, handler.as_ref(), &seen, &always));
+                std::thread::spawn(move || serve(conn, kept, handler.as_ref(), &seen, &always));
             }
         });
         mock
@@ -136,6 +153,11 @@ impl MockApi {
     /// Every request so far, oldest first.
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
+    }
+
+    /// How many connections were made to it so far.
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::Relaxed)
     }
 
     pub fn forget(&self) {
@@ -153,18 +175,26 @@ impl MockApi {
     }
 }
 
-fn send(conn: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
-    let _ = write!(conn, "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-    let _ = conn.write_all(body);
+fn send(conn: &mut TcpStream, kept: bool, status: u16, content_type: &str, body: &[u8]) {
+    let closes = if kept { "" } else { "Connection: close\r\n" };
+    let mut whole = format!("HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{closes}\r\n", body.len()).into_bytes();
+    whole.extend_from_slice(body);
+    let _ = conn.write_all(&whole);
     let _ = conn.flush();
 }
 
-fn serve(mut conn: TcpStream, handler: &Handler, seen: &Mutex<Vec<Seen>>, always: &Mutex<Option<Reply>>) {
+fn serve(mut conn: TcpStream, kept: Option<Duration>, handler: &Handler, seen: &Mutex<Vec<Seen>>, always: &Mutex<Option<Reply>>) {
     let Ok(clone) = conn.try_clone() else { return };
+    let _ = conn.set_read_timeout(kept);
     let mut reader = BufReader::new(clone);
+    while serve_one(&mut conn, &mut reader, kept.is_some(), handler, seen, always) && kept.is_some() {}
+}
+
+/// Answers one request: whether the connection may carry another.
+fn serve_one(conn: &mut TcpStream, reader: &mut BufReader<TcpStream>, kept: bool, handler: &Handler, seen: &Mutex<Vec<Seen>>, always: &Mutex<Option<Reply>>) -> bool {
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return;
+        return false;
     }
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or("").to_owned(), parts.next().unwrap_or("").to_owned());
@@ -172,7 +202,7 @@ fn serve(mut conn: TcpStream, handler: &Handler, seen: &Mutex<Vec<Seen>>, always
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).unwrap_or(0) == 0 {
-            return;
+            return false;
         }
         let h = h.trim_end();
         if h.is_empty() {
@@ -185,7 +215,7 @@ fn serve(mut conn: TcpStream, handler: &Handler, seen: &Mutex<Vec<Seen>>, always
     let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut raw_body = vec![0; len];
     if reader.read_exact(&mut raw_body).is_err() {
-        return;
+        return false;
     }
     let body: Value = serde_json::from_slice(&raw_body).unwrap_or(Value::Null);
     let req = Seen { method, target, headers, body, raw_body };
@@ -193,7 +223,10 @@ fn serve(mut conn: TcpStream, handler: &Handler, seen: &Mutex<Vec<Seen>>, always
     let fixed = always.lock().unwrap().clone();
     let reply = fixed.unwrap_or_else(|| handler(&req));
     match reply.fault {
-        None => send(&mut conn, reply.status, reply.content_type.unwrap_or("application/json"), &reply.body),
+        None => {
+            send(conn, kept, reply.status, reply.content_type.unwrap_or("application/json"), &reply.body);
+            return true;
+        }
         Some(Fault::Truncated(part)) => {
             let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{part}", part.len() + 64);
             let _ = conn.flush();
@@ -203,9 +236,10 @@ fn serve(mut conn: TcpStream, handler: &Handler, seen: &Mutex<Vec<Seen>>, always
         Some(Fault::EchoRequest) => {
             let said: Vec<String> = req.headers.iter().map(|(k, v)| format!("{k}: {v}")).collect();
             let body = json!({ "error": { "code": "echo", "message": format!("{} {} {}", req.target, said.join("; "), String::from_utf8_lossy(&req.raw_body)) } });
-            send(&mut conn, 500, "application/json", body.to_string().as_bytes());
+            send(conn, false, 500, "application/json", body.to_string().as_bytes());
         }
     }
+    false
 }
 
 /// What one run of the plugin did.
@@ -302,7 +336,8 @@ impl Plugin {
         self.run_with(args, None, &[])
     }
 
-    pub fn run_with(&self, args: &[&str], stdin: Option<&[u8]>, extra: &[(&str, &str)]) -> Out {
+    /// The command that runs it, with pill's environment and its own.
+    fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(&self.bin);
         cmd.args(args).env_clear();
         for name in PASSED_ENV {
@@ -313,6 +348,16 @@ impl Plugin {
         for (k, v) in &self.env {
             cmd.env(k, v);
         }
+        cmd
+    }
+
+    /// Its daemon (v1.7), started and ready.
+    pub fn daemon(&self) -> Daemon {
+        Daemon::start(self)
+    }
+
+    pub fn run_with(&self, args: &[&str], stdin: Option<&[u8]>, extra: &[(&str, &str)]) -> Out {
+        let mut cmd = self.command(args);
         for (k, v) in extra {
             cmd.env(k, v);
         }
@@ -341,6 +386,139 @@ impl Plugin {
         assert!(!o.stderr.contains("panicked"), "{args:?} panicked bare: {}", o.stderr);
         assert!(!is_panic_answer(&o.json), "{args:?} panicked: {}", o.stdout);
         o
+    }
+}
+
+/// The longest a test waits for a daemon to say anything.
+const SAYS_WITHIN: Duration = Duration::from_secs(60);
+
+/// A plugin's daemon (`<plugin> daemon`), asked as pill asks one. Every line
+/// it says is looked through for its secrets, as a run's output is, and every
+/// request is held to one answer.
+pub struct Daemon {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    stderr: Option<std::thread::JoinHandle<String>>,
+    plugin: Plugin,
+    last: u64,
+    /// Answers that came while another was waited for.
+    early: BTreeMap<u64, Value>,
+    answered: Vec<u64>,
+}
+
+impl Daemon {
+    fn start(plugin: &Plugin) -> Daemon {
+        let mut child = plugin.command(&["daemon"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap_or_else(|err| panic!("{} could not start: {err}", plugin.bin.display()));
+        let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take().expect("its stdout"), child.stderr.take().expect("its stderr"));
+        let (says, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if says.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let stderr = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = BufReader::new(stderr).read_to_end(&mut said);
+            String::from_utf8_lossy(&said).into_owned()
+        });
+        let mut daemon = Daemon { child, stdin, lines, stderr: Some(stderr), plugin: plugin.clone(), last: 0, early: BTreeMap::new(), answered: Vec::new() };
+        assert_eq!(daemon.line(), json!({ "ready": true, "api": 1, "protocol": "1.7" }));
+        daemon
+    }
+
+    /// The next line it says, looked through for its secrets.
+    fn line(&mut self) -> Value {
+        let line = self.lines.recv_timeout(SAYS_WITHIN).expect("a line of the daemon's");
+        for secret in &self.plugin.secrets {
+            assert!(!line.contains(secret.as_str()), "the daemon printed a secret: {line}");
+        }
+        let said: Value = serde_json::from_str(&line).unwrap_or_else(|err| panic!("not JSON ({err}): {line}"));
+        if said["ok"] == false {
+            for secret in &self.plugin.failure_secrets {
+                assert!(!line.contains(secret.as_str()), "a failure showed a failure-only secret: {line}");
+            }
+        }
+        said
+    }
+
+    /// Writes one line, as it is.
+    pub fn write(&mut self, line: &str) {
+        let stdin = self.stdin.as_mut().expect("its stdin is open");
+        stdin.write_all(line.as_bytes()).and_then(|()| stdin.write_all(b"\n")).and_then(|()| stdin.flush()).expect("the daemon reads");
+    }
+
+    /// Asks one thing, given `timeout_ms`: its id.
+    pub fn send(&mut self, method: &str, params: Value, timeout_ms: u64) -> u64 {
+        self.last += 1;
+        self.write(&json!({ "id": self.last, "method": method, "params": params, "timeout_ms": timeout_ms }).to_string());
+        self.last
+    }
+
+    pub fn cancel(&mut self, id: u64) {
+        self.write(&json!({ "method": "cancel", "params": { "id": id } }).to_string());
+    }
+
+    /// The next answer that comes, whichever request it is of.
+    pub fn next_answer(&mut self) -> Value {
+        if let Some((_, early)) = self.early.pop_first() {
+            return early;
+        }
+        self.read_answer()
+    }
+
+    fn read_answer(&mut self) -> Value {
+        let said = self.line();
+        let id = said["id"].as_u64().unwrap_or_else(|| panic!("an answer with no id: {said}"));
+        assert!(!self.answered.contains(&id), "{id} was answered twice: {said}");
+        self.answered.push(id);
+        said
+    }
+
+    /// The one answer to `id`.
+    pub fn answer(&mut self, id: u64) -> Value {
+        loop {
+            if let Some(said) = self.early.remove(&id) {
+                return said;
+            }
+            let said = self.read_answer();
+            self.early.insert(said["id"].as_u64().unwrap_or_default(), said);
+        }
+    }
+
+    /// Asks one thing and waits for its answer.
+    pub fn ask(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params, 60_000);
+        self.answer(id)
+    }
+
+    /// Ends its stdin and waits for it to exit: its code, the answers that
+    /// came meanwhile, and what it said on stderr.
+    pub fn close(mut self) -> (i32, Vec<Value>, String) {
+        drop(self.stdin.take());
+        let mut late: Vec<Value> = std::mem::take(&mut self.early).into_values().collect();
+        // Its stdout ends as it does.
+        while let Ok(line) = self.lines.recv_timeout(SAYS_WITHIN) {
+            let said: Value = serde_json::from_str(&line).expect("JSON");
+            assert!(!self.answered.contains(&said["id"].as_u64().expect("an id")), "answered twice: {line}");
+            late.push(said);
+        }
+        let code = self.child.wait().expect("its end").code().unwrap_or(-1);
+        let stderr = self.stderr.take().and_then(|said| said.join().ok()).unwrap_or_default();
+        for secret in self.plugin.secrets.iter().chain(&self.plugin.failure_secrets) {
+            assert!(!stderr.contains(secret.as_str()), "the daemon printed a secret on stderr: {stderr}");
+        }
+        assert!(!stderr.contains("panicked"), "the daemon panicked: {stderr}");
+        (code, late, stderr)
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -449,6 +627,57 @@ pub mod conformance {
         assert!(out.took <= answer_budget(call_s), "{args:?} took {:?}, past {:?} of a {call_s} s call", out.took, answer_budget(call_s));
         assert!(out.json.is_object(), "{args:?}: {}", out.stdout);
         mock.clear();
+    }
+
+    /// v1.7: with no key, or one the API refuses, `daemon` exits non-zero
+    /// with a JSON error and never says it is ready. `keyless` is `plugin`
+    /// given no secret.
+    pub fn a_daemon_needs_its_key(keyless: &Plugin, plugin: &Plugin, mock: &MockApi) {
+        let out = keyless.run(&["daemon"]);
+        assert!(out.code != 0 && out.error_code() == Some(crate::codes::NO_CREDENTIAL) && !out.stdout.contains("ready"), "{}", out.stdout);
+        mock.always(Reply::error(401, "unauthorized", "no such key"));
+        let out = plugin.run(&["daemon"]);
+        assert!(out.code != 0 && out.error_code() == Some(crate::codes::UNAUTHORIZED) && !out.stdout.contains("ready"), "{}", out.stdout);
+        mock.clear();
+    }
+
+    /// A command (its arguments and stdin), and the daemon's `method` and
+    /// `params` that stand for it.
+    pub type Alike<'a> = (&'a [&'a str], Option<&'a [u8]>, &'a str, Value);
+
+    /// v1.7: each command (`args`, its stdin) is answered by the daemon, asked
+    /// `method` with `params`, as it is run by itself: what it prints, its
+    /// error's code and message, and `exec`'s output and exit code.
+    pub fn a_daemon_answers_as_commands_do(plugin: &Plugin, asked: &[Alike]) {
+        let mut daemon = plugin.daemon();
+        for (args, stdin, method, params) in asked {
+            let ran = plugin.run_with(args, *stdin, &[]);
+            let said = daemon.ask(method, params.clone());
+            let wanted = if *method == "exec" && ran.json["error"].is_null() {
+                let b64 = |bytes: &[u8]| crate::redact::base64(bytes);
+                json!({ "id": said["id"], "ok": true, "result": { "exit_code": ran.code, "stdout_b64": b64(&ran.raw_stdout), "stderr_b64": b64(ran.stderr.as_bytes()) } })
+            } else if ran.code == 0 {
+                json!({ "id": said["id"], "ok": true, "result": ran.json })
+            } else {
+                json!({ "id": said["id"], "ok": false, "error": ran.json["error"] })
+            };
+            assert_eq!(said, wanted, "{method} {params}, as {args:?}");
+        }
+        assert_eq!(daemon.close(), (0, vec![], String::new()));
+    }
+
+    /// v1.7: an API that repeats what it was sent, or breaks off, is told as an
+    /// error with no secret in it, and the daemon goes on.
+    pub fn a_daemon_outlives_a_broken_api(plugin: &Plugin, mock: &MockApi, method: &str, params: &Value) {
+        let mut daemon = plugin.daemon();
+        for fault in [Fault::EchoRequest, Fault::Close, Fault::Truncated(r#"{"id": "sbx_"#.into())] {
+            mock.always(Reply::fault(fault.clone()));
+            let said = daemon.ask(method, params.clone());
+            assert!(said["ok"] == false && said["error"]["code"].is_string(), "{fault:?}: {said}");
+        }
+        mock.clear();
+        assert_eq!(daemon.ask(method, params.clone())["ok"], true);
+        assert_eq!(daemon.close(), (0, vec![], String::new()));
     }
 }
 

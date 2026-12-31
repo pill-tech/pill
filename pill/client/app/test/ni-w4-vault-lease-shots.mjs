@@ -11,7 +11,7 @@
 //   3. Settings → Integrations, the sign-in sheet: Bitwarden's first (server, client_id, client_secret), Bitwarden's
 //      sign-in again, and OpenBao's with its one-time verify token (`Not saved`).
 //   4. Settings → Integrations → Bitwarden and OpenBao, a profile's page and the integration's: a Vault row, `Locked`,
-//      `Unlocks per lease in Inbox`, Lock now; and Bitwarden's two while a lease's unlock runs: open, with its countdown.
+//      `Unlocks each time in Inbox`, Lock now; and Bitwarden's two while a lease's unlock runs: open, with its countdown.
 //   5. The chrome check: before, during and after an unlock and an approval, the session chrome pill (`.scp`,
 //      SessionChromePill) never shows a vault, even with a `vault_unlock` session row present (NI-P4's fixture, as a
 //      hub reports one). Asserted in the page; any finding fails the sheet (exit 1).
@@ -654,7 +654,7 @@ function shotsFor(app, w, f) {
         if (w.bwPersonal) hubCmd(app.hub, "hub.integration_profile_checked", { profile: w.bwPersonal.id, auth_state: "ok" });
       },
     ],
-    // 4. A vault's profile page and its integration's page: Locked, Unlocks per lease in Inbox, Lock now.
+    // 4. A vault's profile page and its integration's page: Locked, Unlocks each time in Inbox, Lock now.
     ...[
       ["profile-bitwarden", "bitwarden", () => w.bw],
       ["profile-openbao", "openbao", () => w.ob],

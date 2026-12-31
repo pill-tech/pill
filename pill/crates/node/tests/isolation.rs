@@ -258,9 +258,10 @@ if name == "claude" and "--mcp-config" in args:
 if name == "claude" and "--settings" in args:
     given = args[args.index("--settings") + 1]
     (out / "claude.settings").write_text(given if given.startswith("{") else pathlib.Path(given).read_text())
-# Codex reads its mode home through the links to its shared home (B126-FU),
-# so its stand-in lists what it finds through them; the others as before.
-if name == "codex":
+# Codex and Muse read their mode home through the links to their shared home
+# (B126-FU, B126-FU2), so their stand-ins list what they find through them; the
+# others as before.
+if name in ("codex", "muse"):
     files = sorted(os.path.relpath(os.path.join(at, entry), home) for at, dirs, names in os.walk(home, followlinks=True) for entry in dirs + names)
 else:
     files = sorted(str(path.relative_to(home)) for path in home.rglob("*"))
@@ -853,17 +854,23 @@ fn drive(fixture: &Fixture) {
     assert!(homes.join("opencode/.modes/api/xdg/config/opencode/opencode.json").is_file(), "OpenCode's settings in its run's mode home (P1-4)");
     assert!(!homes.join("opencode/xdg/config/opencode/opencode.json").exists(), "no shared opencode.json for either mode to merge under its own");
     assert!(homes.join("antigravity/.gemini/config/mcp_config.json").is_file());
-    // Muse: its settings in its own config root, with no MCP server in them:
-    // it is given the node's with each run, never the person's.
-    let muse = read_json(&homes.join("muse/xdg/config/muse/settings.json"));
+    // Muse: its settings in its run's mode home's config root (B126-FU2),
+    // with no MCP server in them: it is given the node's with each run, never
+    // the person's.
+    let muse = read_json(&homes.join("muse/.modes/api/xdg/config/muse/settings.json"));
+    assert!(!homes.join("muse/xdg/config/muse/settings.json").exists(), "nothing of a mode's settings in Muse's shared home");
     assert!(muse.get("schema_version").is_some() && muse.get("mcpServers").is_none(), "{muse}");
     assert!(read_json(&fixture.real.join(".config/muse/settings.json"))["mcpServers"].get("github").is_none());
     assert!(!homes.join("muse/xdg/config/muse/auth.json").exists(), "the person's Muse login is not carried in");
+    assert!(std::fs::symlink_metadata(homes.join("muse/.modes/api/xdg/config/muse/auth.json")).is_err(), "no sign-in through the gateway");
     assert_eq!(runs["muse"].0["TBH_CREDENTIAL_BACKEND"], "file", "Muse keeps its login in a file there, not the Keychain");
     for variable in ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
         assert!(runs["muse"].0.get(variable).is_some_and(|value| Path::new(value).starts_with(homes.join("muse"))), "{variable}");
     }
     assert_eq!(std::fs::read_link(homes.join("muse/xdg/config/git")).unwrap(), fixture.real.join(".config/git"));
+    let git = homes.join("muse/.modes/api/xdg/config/git");
+    assert_eq!(std::fs::read_link(&git).unwrap(), Path::new("../../../../xdg/config/git"), "the mode home's link to the shared one's, relative");
+    assert!(git.join("config").is_file(), "the person's git settings read through");
     // None of the node's own skills reaches any harness's home: the hub
     // keeps the skills, laid out in a thread's working folder for its turns.
     for folder in ["claude-code/.claude/skills", "codex/skills", "opencode/xdg/config/opencode/skill", "muse/xdg/config/muse/skills", "antigravity/.gemini/config/skills"] {

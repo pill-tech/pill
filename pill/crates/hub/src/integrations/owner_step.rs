@@ -505,6 +505,11 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let auth_way = signing_way(&target.entry, target.row.as_ref(), named.as_deref());
             let accepts_stdin = auth_way.as_ref().is_some_and(|auth_way| auth_way.login_stdin_code);
             if auth_way.as_ref().is_some_and(|auth_way| auth_way.pastes_code()) {
+                // Looked at again here: a `default` profile kept since the
+                // thread's call was weighed may sign in so.
+                if by.is_some() {
+                    return Err(Rejected::invalid(super::PASTED_CODE_IS_THE_OWNERS));
+                }
                 if let Some(why) = files.owner_step_input_missing(&target.node) {
                     return Err(failed(why));
                 }

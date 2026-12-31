@@ -15,7 +15,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CuratedHit, CuratedReach, SqliteStore, CURATED_ENRICH_KINDS, CURATED_KINDS};
+use pill_record::{CatalogueOf, CuratedHit, CuratedReach, SqliteStore, StoreError, CURATED_ENRICH_KINDS, CURATED_KINDS};
 
 fn text_part(id: &str, question: &str) -> NewPart {
     let mut part: NewPart = serde_json::from_value(PartKind::Text.example()).expect("an example is a part");
@@ -628,6 +628,80 @@ fn a_found_document_is_followed_along_its_chain_to_the_newest_it_reaches() {
     assert!(w.store.curated_superseded_for(&everything(&w.store), &[], &[]).unwrap().is_empty());
     // Another project's reader is told nothing of it.
     assert!(w.store.curated_superseded_for(&only(&beta), std::slice::from_ref(&a), &[(alpha.clone(), "chain-a".into())]).unwrap().is_empty());
+}
+
+/// What the reader does not see ends a chain; and where that cannot be
+/// told, the read fails with why, and asks of no other document.
+#[test]
+fn a_chain_whose_reader_cannot_be_weighed_fails_at_once() {
+    let mut w = World::new();
+    let alpha = w.project("Alpha");
+    let mut older = Vec::new();
+    for bird in ["heron", "ibis", "plover"] {
+        wiki(&mut w, &alpha, &format!("{bird}-old"), &format!("# {bird}\nThe {bird} count is on paper."));
+        w.pass(MINUTE);
+        wiki(&mut w, &alpha, &format!("{bird}-new"), &format!("# {bird}\nThe {bird} count is on screen."));
+        let (old, new) = (page_doc(&w.store, bird, &format!("{bird}-old")), page_doc(&w.store, bird, &format!("{bird}-new")));
+        let stamp = w.store.curated_enrich_source(&new, 8).unwrap().unwrap().stamp;
+        assert_eq!(w.store.curated_apply_enrichment(&new, &stamp, &[], std::slice::from_ref(&old)).unwrap().superseded, 1);
+        older.push(old);
+    }
+    let reach = everything(&w.store);
+    let mut asked = 0;
+    let mut told = |answer: fn() -> Result<bool, StoreError>| {
+        asked = 0;
+        let found = w.store.curated_superseded_seen(&reach, &older, &[], &mut |_| {
+            asked += 1;
+            answer()
+        });
+        (found.map(|found| found.len()).map_err(|why| why.to_string()), asked)
+    };
+    assert_eq!(told(|| Ok(true)), (Ok(3), 3));
+    assert_eq!(told(|| Ok(false)), (Ok(0), 3));
+    let (failed, asked) = told(|| Err(rusqlite::Error::InvalidQuery.into()));
+    assert_eq!((failed, asked), (Err(StoreError::from(rusqlite::Error::InvalidQuery).to_string()), 1), "asked once, never of the others");
+}
+
+/// A search and a catalogue read a page at a time give what they give at
+/// once, each document in one page alone, and say where they end.
+#[test]
+fn pages_of_the_tier_are_what_it_gives_at_once() {
+    let mut w = World::new();
+    let alpha = w.project("Alpha");
+    // All said at once, and most alike: their order hangs on more than
+    // their rank and their time.
+    for n in 0..23 {
+        wiki(&mut w, &alpha, &format!("dunlin-{n}"), if n % 5 == 0 { "# Dunlin\nDunlin, dunlin." } else { "# Tides\nA dunlin." });
+    }
+    let reach = only(&alpha);
+    let paged = |page: &dyn Fn(u32, u32) -> (Vec<String>, Option<u32>)| {
+        let (mut all, mut past, mut pages) = (Vec::new(), 0, 0);
+        loop {
+            let (found, next) = page(past, 4);
+            assert!(found.len() <= 4);
+            all.extend(found);
+            pages += 1;
+            let Some(on) = next else { return (all, pages) };
+            assert!(on > past, "each goes on");
+            past = on;
+        }
+    };
+    let whole: Vec<String> = w.store.curated_search(&reach, "dunlin", CURATED_KINDS, None, None, 50).unwrap().into_iter().map(|hit| hit.row_id).collect();
+    assert_eq!(whole.len(), 23);
+    let (search, pages) = paged(&|past, most| {
+        let page = w.store.curated_search_page(&reach, "dunlin", CURATED_KINDS, None, None, past, most).unwrap();
+        (page.found.into_iter().map(|hit| hit.row_id).collect(), page.next)
+    });
+    assert_eq!(search, whole);
+    assert!(pages >= 6, "{pages}");
+    for (of, newest, matched) in [(CatalogueOf::Newest, 50, 0), (CatalogueOf::Matched, 0, 50)] {
+        let whole: Vec<String> = w.store.curated_catalogue(&reach, "dunlin", CURATED_KINDS, newest, matched).unwrap().into_iter().map(|one| one.doc_id).collect();
+        let (found, _) = paged(&|past, most| {
+            let page = w.store.curated_catalogue_page(&reach, "dunlin", CURATED_KINDS, of, past, most).unwrap();
+            (page.found.into_iter().map(|one| one.doc_id).collect(), page.next)
+        });
+        assert!(whole.len() >= 23 && found == whole, "{of:?}: {found:?} for {whole:?}");
+    }
 }
 
 // ------------------------------------------------- Wave M5.1 (#8524 P2-N1)

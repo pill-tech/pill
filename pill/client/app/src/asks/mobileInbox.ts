@@ -47,7 +47,7 @@ export const EMPTY_SETTLE_MS = 600;
 
 /**
  * Whether the Inbox's notices are counted, for the tab a look lands on: the list and its first page in, and the
- * threads that posted them (a notice posted with a thread alone takes that thread's project). Some in scope count at
+ * threads they are filed by (`noticeThreadOf`: a notice that names no project takes that thread's). Some in scope count at
  * once; none counts only once the Inbox has been loaded and empty for `EMPTY_SETTLE_MS` (`settled`).
  */
 export function noticesCounted(i: { listed: boolean; postersIn: boolean; inScope: number; settled: boolean }): boolean {

@@ -1086,11 +1086,12 @@ hub_logs() {
 }
 
 hub_wait_healthy() {
-  local until_at
+  local from
   hub_answer=""
-  until_at=$(($(date +%s) + hub_wait))
+  # By SECONDS, as in node_join.
+  from=$SECONDS
   until hub_healthy; do
-    if [ "$(date +%s)" -ge "$until_at" ]; then
+    if [ "$((SECONDS - from))" -ge "$hub_wait" ]; then
       case "$hub_answer" in
         *healthy*) die "the hub at http://$clients/ is healthy but is not $version, just installed (put back by pill-watchdog?): see $(hub_logs)" ;;
       esac
@@ -2648,7 +2649,7 @@ get_artifact '^pill-v[0-9A-Za-z.-]+-(linux|macos)-(x86_64|aarch64|universal)\.ta
 # else in $install_dir or its lib/ is left as it is.
 place_bins() { # <unpacked release> <install dir>
   local from="$1" to="$2" f mode new
-  for f in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph \
+  for f in pill pill-hub pill-node pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph \
     lib/libkrun.1.dylib lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun pill-vm-krun pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt; do
     [ -f "$from/$f" ] || continue
     case "$f" in *LICENSE* | *NOTICE*) mode=644 ;; *) mode=755 ;; esac

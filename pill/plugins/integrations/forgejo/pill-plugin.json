@@ -681,8 +681,7 @@
         "type": "url",
         "env": "GITEA_INSTANCE_URL",
         "default": "https://codeberg.org",
-        "placeholder": "https://git.example.com",
-        "hint": "Your Forgejo or Gitea server's https:// address."
+        "placeholder": "https://git.example.com"
       }
     ],
     "secrets": [

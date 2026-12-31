@@ -292,6 +292,11 @@ test("a link the hub could not read is opened again; one it refused is not", asy
   const hub = readFileSync(resolve(HERE, "../../../crates/hub/src/secret_intake.rs"), "utf8");
   const said = (name) => new RegExp(`${name}: &str = "([^"]+)"`).exec(hub)[1];
   assert.deepEqual(fault(said("const UNREAD")), { at: "fault", word: "Couldn't load this request", retry: true });
+  // The hub had too many forms open: its link was not looked at.
+  const feed = readFileSync(resolve(HERE, "../../../crates/sync/src/feed.rs"), "utf8");
+  assert.deepEqual(fault(/intake_lines[\s\S]{0,200}?refuse\(inner, &mut say, ByeWhy::\w+, "([^"]+)"\)/.exec(feed)[1]), { at: "fault", word: "Couldn't load this request", retry: true });
+  // Nor where the form's first frame did not come in time.
+  assert.deepEqual(fault(/Err\(_\) => return refuse\(&inner, &mut say, ByeWhy::Hello, "([^"]+)"\)/.exec(feed)[1]), { at: "fault", word: "Couldn't load this request", retry: true });
   assert.deepEqual(fault(said("EXPIRED")), { at: "fault", over: "expiredOrUsed", retry: false });
   assert.deepEqual(fault("anything else"), { at: "fault", word: "Link refused", retry: false });
   assert.deepEqual(fault("no line", false), { at: "fault", word: "Hub unreachable", retry: true });

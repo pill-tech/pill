@@ -435,7 +435,7 @@ describe("addresses", async () => {
   test("App mounts Expanded and Notice Focus, and registers every adapter before anything draws a file", () => {
     const app = code(read("App.tsx"));
     // A file is drawn by a later screen alone: each waits for the adapters with its own chunk.
-    assert.match(read("kit/later.tsx"), /Promise\.all\(\[load\(\), adaptersReady\(\), lateSheets\(\)\]\)\.then\(\s*\(\[m\]\) => \{\s*got = /);
+    assert.match(read("kit/later.tsx"), /Promise\.all\(alone \? \[load\(\)\] : \[load\(\), adaptersReady\(\), lateSheets\(\)\]\)\.then\(\s*\(\[m\]\) => \{\s*got = /);
     assert.match(read("deliverables/ready.ts"), /import\("\.\/boot"\), import\("\.\/notes\/noteAttachRegistry"\)\]\)\.then\(\s*\(\[m, notes\]\) => \{\s*m\.bootDeliverables\(\);/);
     assert.match(app, /<DeliverablePage /);
     assert.match(app, /<NoticeView id=\{id\} \/>/);
@@ -701,7 +701,8 @@ describe("Step 4 fix round", () => {
     assert.match(view, /props\.placement === "compare" \? waitingProposal\(revisions\(\)\) : null/);
     assert.match(view, /canCompare=\{isDeliverable\(\) && hasCompare\(revisions\(\), proposedCount\(\)\)\}/);
     assert.match(surf, /onReview=\{offersCompare\(\) && props\.placement !== "compare" \? \(\) => void movePlacement\("compare"\)/);
-    assert.match(surf, /<Show when=\{props\.placement === "mobile" && offersCompare\(\)\}>/);
+    assert.match(surf, /const offersCompareRow = \(\) => props\.placement === "mobile" && offersCompare\(\);/);
+    assert.match(surf, /<Show when=\{offersCompareRow\(\)\}>\s*<MenuItem class="mi" value="compare"/);
   });
 
   test("P1-5: Start thread works where the host gives none: a new thread's composer, nothing sent", () => {
@@ -898,7 +899,9 @@ describe("Step 4 fix round", () => {
     assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
     // And on a phone on its side, for the same words beside a file's tools and the steps between files.
     assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-short-wide=true\]>\.dlv-bar\[data-steps\]:has\(\.dlv-tools>\*\)[^{}]*:has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-rev-btn~\.dlv-proposal-pill\[data-listed\]\{display:none\}/);
-    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 5, "nowhere else");
+    // And in the bar of a small window or a wide Side Panel (600 to 699px), for a word that needs the member or an upload's.
+    assert.match(css, /@container dlv \(min-width:600px\) and \(max-width:699px\)\{\s*\.dlv:not\(\[data-placement=mobile\]\)>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict,\.is-uploading\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}\s*\}/);
+    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 6, "nowhere else");
     assert.match(css, /\n\.dlv-save:is\(\.is-conflict,\.is-error\)\{color:var\(--u-text\);font-weight:500\}/);
     assert.doesNotMatch(css, /is-unsaved|dlv-save-tool|dlv-save-busy/);
     // What a rule only asks for (`:has(.dlv-save.is-error) .dlv-sig-n`) is not what it hides.
@@ -1257,7 +1260,7 @@ describe("Step 4b (#43660 Review 2): commits after a pause's stage, boxes never 
     assert.match(docs, /if \(!v \|\| v\.block !== editNow\?\.block\) setHeldBlock\(null\);/);
     assert.match(docs, /if \(!v \|\| v\.block !== cellNow\?\.block\) setHeldBlock\(null\);/);
     assert.match(docs, /return holdWhile\(props\.api\.stage\("Edit text", ops, entered\)\);/);
-    assert.match(docs, /return holdWhile\(props\.api\.stage\("Edit cell", ops, entered\)\);/);
+    assert.match(docs, /const staged = before === null \? undefined : stageCell\(e, before, words, entered\);\s*if \(staged\) return holdWhile\(staged\);/);
     const deck = code(read("deliverables/office/PresentationEditor.tsx"));
     assert.match(deck, /const editHit = createMemo<CanvasShape \| null>\(\(prev\) => selHit\(\) \?\? \(editing\(\) \? \(prev \?\? null\) : null\)\);/);
     assert.match(deck, /<Show when=\{editing\(\) && editHit\(\)\}>/);

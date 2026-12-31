@@ -116,6 +116,73 @@ test("a list whose first reason and last both end in a bracket is never read as 
   });
 });
 
+test("a name with a colon in it is said whole, and a list of reasons is still never read as one name", async () => {
+  const R = await load("settings/targetReason.ts");
+  const SAYS = {
+    "this thread runs on Office: Mac mini and stays there": ["此会话固定在 Office: Mac mini 上运行", "此對話串固定在 Office: Mac mini 上執行"],
+    "no Office: Lab sandbox is connected yet": ["尚未连接 Office: Lab 沙箱", "尚未連線到 Office: Lab 沙箱"],
+    "no Office: Lab sandbox is connected for threads yet; jobs run in one made on demand": ["尚无可运行会话的 Office: Lab 沙箱，作业会按需新建沙箱运行", "尚無可執行對話串的 Office: Lab 沙箱，作業會視需要建立沙箱執行"],
+  };
+  for (const [words, said] of Object.entries(SAYS)) assert.deepEqual(await each(() => R.reasonSaid(words)), [words, ...said]);
+  const lists = [
+    "no Lab sandbox is connected yet; Cloud: no Cloud sandbox is connected yet",
+    "no Lab: quota exceeded; Cloud: no Cloud sandbox is connected yet",
+    "this thread runs on Studio and stays there; Lab: this thread runs on Lab and stays there",
+    "Lab: quota exceeded; Cloud: no Cloud sandbox is connected yet",
+  ];
+  for (const words of lists) assert.deepEqual(await each(() => R.reasonSaid(words)), [words, words, words]);
+});
+
+test("an operator's own `; ` after a nested bracket is the last provider's, where nothing after it is named", async () => {
+  const R = await load("settings/targetReason.ts");
+  const paused = "Lab: Lab is paused by its operator (a (b); c)";
+  assert.deepEqual(await each(() => R.reasonSaid(paused)), [paused, "Lab：Lab 已被运营方暂停", "Lab：Lab 已由營運方暫停"]);
+  await inLocale("zh-CN", () => {
+    assert.equal(R.reasonSaid("Lab: Lab is paused by its operator (a (b); c (d); e)"), "Lab：Lab 已被运营方暂停");
+    assert.equal(R.reasonSaid(`Home: Home is offline; ${paused}`), "Home：Home 已离线；Lab：Lab 已被运营方暂停");
+    // Named, it may be another provider's; and words after a reason with no bracket of its own are nobody's.
+    for (const words of ["Lab: Lab is paused by its operator (a (b); c: d)", `${paused}; Cloud: quota exceeded`, `${paused}; quota exceeded`, "Lab: Lab is offline; c)"]) assert.equal(R.reasonSaid(words), words);
+  });
+});
+
+test("an operator's own words that read as another reason, cut at their `; `, are never the provider's", async () => {
+  const R = await load("settings/targetReason.ts");
+  for (const own of ["host is offline; back at 5", "host is off; back at 5", "host is paused; back at 5", "is offline; back at 5", "host is offline; a is off; b"]) {
+    const words = `Lab: Lab is paused by its operator (${own})`;
+    assert.deepEqual(await each(() => R.reasonSaid(words)), [words, "Lab：Lab 已被运营方暂停", "Lab：Lab 已由營運方暫停"], own);
+    assert.deepEqual(await each(() => R.reasonSaid(`${words}; Cloud: Cloud is off`)), [`${words}; Cloud: Cloud is off`, "Lab：Lab 已被运营方暂停；Cloud：Cloud 已关闭", "Lab：Lab 已由營運方暫停；Cloud：Cloud 已關閉"], own);
+  }
+  await inLocale("zh-CN", () => {
+    // A path's as well.
+    assert.equal(R.reasonSaid("Lab: its plugin cannot be run on the hub's machine (/opt/lab is off; old)"), "Lab：无法运行其沙箱插件");
+    assert.equal(R.reasonSaid("Lab: its plugin cannot be run on the hub's machine (/opt/a is paused by its operator (b))"), "Lab：无法运行其沙箱插件");
+  });
+});
+
+test("a provider with a colon in its name is said in a list, and no other words are taken for its name", async () => {
+  const R = await load("settings/targetReason.ts");
+  const SAYS = {
+    "Office: Lab: its plugin cannot be run on the hub's machine (/opt/lab)": ["Office: Lab：无法运行其沙箱插件", "Office: Lab：無法執行其沙箱外掛程式"],
+    "Office: Lab: Office: Lab is paused by its operator (create: quota; back at 5)": ["Office: Lab：Office: Lab 已被运营方暂停", "Office: Lab：Office: Lab 已由營運方暫停"],
+    "A: B: C: A: B: C is paused by its operator (create: A: B: C is off)": ["A: B: C：A: B: C 已被运营方暂停", "A: B: C：A: B: C 已由營運方暫停"],
+    "Office: E2B: pill-sandbox-e2b is not installed on the hub's machine (it is not on the hub's PATH)": ["Office: E2B：中枢所在机器未安装 pill-sandbox-e2b", "Office: E2B：中樞所在機器未安裝 pill-sandbox-e2b"],
+  };
+  const cloud = "Cloud: Cloud is paused by its operator (create: quota)";
+  for (const [words, [cn, tw]] of Object.entries(SAYS)) {
+    assert.deepEqual(await each(() => R.reasonSaid(words)), [words, cn, tw]);
+    assert.deepEqual(await each(() => R.reasonSaid(`${words}; ${cloud}`)), [`${words}; ${cloud}`, `${cn}；Cloud：Cloud 已被运营方暂停`, `${tw}；Cloud：Cloud 已由營運方暫停`]);
+    assert.deepEqual(await each(() => R.reasonSaid(`${cloud}; ${words}`)), [`${cloud}; ${words}`, `Cloud：Cloud 已被运营方暂停；${cn}`, `Cloud：Cloud 已由營運方暫停；${tw}`]);
+  }
+  const kept = [
+    "Lab: quota exceeded: Cloud is offline",
+    "Lab: quota exceeded: Cloud is paused by its operator (x)",
+    "Office: Lab: quota exceeded; Cloud: Cloud is off",
+    "Office: Lab: quota exceeded; Office: Cloud: its plugin cannot be run on the hub's machine (/opt/cloud)",
+    "Office: Lab: Office: Lab is paused by its operator (a (b); c: d)",
+  ];
+  for (const words of kept) assert.deepEqual(await each(() => R.reasonSaid(words)), [words, words, words]);
+});
+
 test("an integration's line with space or a new line at its end is said, or shown as it is, and never throws", async () => {
   const A = await load("thread/actionLanguage.ts");
   const said = (text) => A.saidLabel({ kind: "action", text, state: "done", category: "integration", toolId: "integration_exec" });

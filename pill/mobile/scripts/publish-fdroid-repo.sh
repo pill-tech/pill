@@ -12,8 +12,8 @@
 #   --expected-apk-sha256 <hex>   the SHA-256 of the certificate the APK must be signed with (or
 #                                 PILL_FDROID_APK_SIGNING_SHA256). Needed with --publish
 #   --existing-repo <folder>      a copy of the repository as it is now: its APKs stay, with the days they were added
-#   --fastlane-dir <folder>       the store texts and pictures (default fastlane/metadata/android/en-US)
-#   --icon <file.png>             the repository's icon (default the fastlane one, else the web client's)
+#   --fastlane-dir <folder>       the store texts and pictures, a folder for each language (default fastlane/metadata/android)
+#   --icon <file.png>             the repository's icon (default the en-US one there, else the web client's)
 #   --repo-url <url>              default https://fdroid.pill.dev/repo
 #   --container                   run fdroidserver in the pinned container: the default
 #   --local-fdroid                run the `fdroid` on PATH instead; refused with --publish
@@ -47,7 +47,7 @@ fail() {
 helper() { python3 -I "$MOBILE/fdroid/repo.py" "$@"; }
 sha256() { python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
 
-apk="" keystore="" out="" existing="" fastlane="$ROOT/fastlane/metadata/android/en-US" icon=""
+apk="" keystore="" out="" existing="" fastlane="$ROOT/fastlane/metadata/android" icon=""
 alias_="${PILL_FDROID_REPO_KEY_ALIAS:-pill-fdroid-repo}"
 expected="${PILL_FDROID_APK_SIGNING_SHA256:-}"
 url="https://fdroid.pill.dev/repo"
@@ -104,7 +104,7 @@ if [[ "$publish" == 1 ]]; then
   [[ "$bucket" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "not a bucket: $bucket"
 fi
 if [[ -z "$icon" ]]; then
-  icon="$fastlane/images/icon.png"
+  icon="$fastlane/en-US/images/icon.png"
   [[ -f "$icon" ]] || icon="$ROOT/pill/client/app/public/icon-512.png"
 fi
 [[ -f "$icon" ]] || fail "no such file: $icon"
@@ -192,7 +192,7 @@ helper prepare "$WORK/build" "$WORK/apks.tsv" "$WORK/options.json" || fail "the 
 if [[ "$local_fdroid" == 1 ]]; then
   (cd "$WORK/build" && fdroid update --pretty) || fail "fdroid update failed"
 else
-  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$WORK/fdroidserver.tar.gz" "$FDROIDSERVER_URL" || fail "fdroidserver $FDROIDSERVER could not be fetched"
+  curl --proto '=https' --tlsv1.2 --connect-timeout 30 --max-time 300 -fsSL --retry 3 -o "$WORK/fdroidserver.tar.gz" "$FDROIDSERVER_URL" || fail "fdroidserver $FDROIDSERVER could not be fetched"
   [[ "$(sha256 "$WORK/fdroidserver.tar.gz")" == "$FDROIDSERVER_SHA256" ]] || fail "fdroidserver $FDROIDSERVER is not the file expected (SHA-256)"
   mkdir "$WORK/fdroidserver" "$WORK/home"
   tar -xzf "$WORK/fdroidserver.tar.gz" -C "$WORK/fdroidserver" --strip-components=1

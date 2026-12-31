@@ -1532,7 +1532,7 @@ fn spaces_by_joiners_after_digits_and_latin_are_copied_as_spaces() {
 fn a_joiner_in_a_fields_own_font_is_drawn_as_given() {
     // The faces compiled in, as a form's own: U+200D gets no U+200B before it,
     // which such a font may lack, and which parts letters U+200D joins.
-    let faces: [(&[u8], _, _, _, _); 3] = [
+    let faces: [(&[u8], _, _, _, _); 5] = [
         (
             include_bytes!("../assets/LiberationSans-Regular.ttf.z"),
             "ab\u{200D}c",
@@ -1555,6 +1555,22 @@ fn a_joiner_in_a_fields_own_font_is_drawn_as_given() {
             "ش.ه\u{200D}ه\u{200D}۱۴۰۳ه\u{200D}لاس",
             13,
             14,
+        ),
+        // Left to right, but a stretch a Persian digit starts is shaped as
+        // right-to-left words are.
+        (
+            include_bytes!("../assets/Vazirmatn-Regular.ttf.z"),
+            "۲\u{200D} ABC x",
+            "۲\u{200D}۲\u{200D}ABC۲\u{200D}x",
+            8,
+            9,
+        ),
+        (
+            include_bytes!("../assets/Vazirmatn-Regular.ttf.z"),
+            "۱۲ AB\u{200D}C x",
+            "۱۲ A C x",
+            9,
+            10,
         ),
     ];
     for (face, text, copied, own, compiled_in) in faces {
@@ -1954,6 +1970,8 @@ fn marks_not_seen_cost_no_letter_its_place() {
         ("\u{200E}ABCDEFGHI", "ABCDEFGH", "ABCDEFGH"),
         ("\u{2067}ABCDEFGH\u{2069}", "ABCDEFGH", "ABCDEFGH"),
         ("ABCDEFGHI", "ABCDEFGH", "ABCDEFGH"),
+        // A soft hyphen is seen: Helvetica draws it as a hyphen.
+        ("При\u{AD}ветАВГ", "При\u{AD}ветА", "При\u{AD}ветА"),
         // Those there is room for stay, the first ones first.
         ("\u{200E}ABCDEFG", "\u{200E}ABCDEFG", "ABCDEFG"),
         ("\u{200E}A\u{200E}BCDEFG", "\u{200E}ABCDEFG", "ABCDEFG"),
@@ -1973,6 +1991,11 @@ fn marks_not_seen_cost_no_letter_its_place() {
     assert_eq!(drawn(&fill(&line, marked)), free);
     // A password's characters all count, and are kept as they are.
     let secret = field_pdf(json!({ "text": { "password": true, "max_len": 4 } }), None);
+    let password = |pdf: &[u8]| inspect(pdf)["form_fields"][0]["password"].clone();
+    assert_eq!(
+        (password(&secret), password(&line)),
+        (json!(true), json!(false))
+    );
     let out = fill(&secret, "a\u{200D}bcd");
     assert_eq!(
         (stored(&out), drawn(&out)),

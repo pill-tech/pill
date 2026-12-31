@@ -5,7 +5,8 @@
 //! the engine starts their processes) while turns of either mode are taken
 //! beside them: each run is given its own mode's variables and reads its
 //! own mode's `settings.json`, and each is noted as it ran. System jobs of
-//! either mode write nothing shared, and change no thread's mode.
+//! either mode write nothing shared, and change no thread's mode. Codex and
+//! Muse likewise read their own mode's settings (B126-FU, B126-FU2).
 //!
 //! Run with `cargo test -p pill-node --test run_auth`.
 
@@ -1090,4 +1091,84 @@ async fn live_codex_harness_forks_a_thread_across_sign_in_modes() {
         assert!(turns[2].says(said), "{said}");
     }
     assert_eq!(acct.turns().len(), account_turns.len());
+}
+
+/// B126-FU2: Muse's runs on its own account and through the gateway,
+/// prepared at once from 8 threads (200 times each) while turns of both modes
+/// are taken beside them: every run is pointed at its own mode's configuration
+/// (`XDG_CONFIG_HOME`), whose `muse/settings.json` names the gateway only
+/// through the gateway; its data, state and cache are the shared home's; no
+/// sign-in nor its lock is in the gateway's home; every note of how it ran
+/// says its own mode; and the shared home's settings are never written.
+#[test]
+fn concurrent_muse_runs_of_both_modes_each_read_their_own_settings() {
+    let root = std::env::temp_dir().join(format!("pill-node-run-auth-muse-{}", uuid::Uuid::new_v4()));
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let order = Settings { id: "s".into(), address: Some(ADDRESS.into()), harnesses: vec![shipped("muse")], ..Settings::default() };
+    let shared = Shared::open(config(&data), Store::open(&data.join("node.sqlite3")).unwrap(), order).unwrap();
+    let home = shared.config.paths().harness_home("muse").unwrap();
+    let mut ids = IdGen::new();
+    let mut row = |n: i64, chat: &str, mode: RunAuth| {
+        let id: ThreadId = ids.id(n);
+        let folder = pill_node::harness_tools::thread_own(&shared.config.paths(), id.as_str());
+        std::fs::create_dir_all(&folder).unwrap();
+        let row = ThreadRow { harness: "muse".into(), ..thread(id, chat, &folder, mode) };
+        shared.store.add_thread(&row).unwrap();
+        row
+    };
+    let rows = [row(1, "chat-muse-account", RunAuth::Account), row(2, "chat-muse-api", RunAuth::Api)];
+    let config_home = |mode: RunAuth| home.join(".modes").join(mode.as_str()).join("xdg/config");
+    let sign_in = r#"{"token":"muse's own"}"#;
+    std::fs::create_dir_all(home.join("xdg/config/muse")).unwrap();
+    std::fs::write(home.join("xdg/config/muse/auth.json"), sign_in).unwrap();
+    let (workers, rounds) = (8, 200);
+    let start = Barrier::new(workers + 2);
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let (shared, rows, start, home, config_home) = (&shared, &rows, &start, &home, &config_home);
+            scope.spawn(move || {
+                start.wait();
+                for round in 0..rounds {
+                    let row = &rows[(worker + round) % 2];
+                    let mode = row.run_auth.unwrap();
+                    let env = shared.before_run("muse", Some(&row.chat)).unwrap().env;
+                    let at = format!("worker {worker} round {round} {mode:?}");
+                    assert_eq!(PathBuf::from(&env["XDG_CONFIG_HOME"]), config_home(mode), "{at}");
+                    for (name, dir) in [("XDG_DATA_HOME", "xdg/data"), ("XDG_STATE_HOME", "xdg/state"), ("XDG_CACHE_HOME", "xdg/cache")] {
+                        assert_eq!(PathBuf::from(&env[name]), home.join(dir), "{at}: {name}");
+                    }
+                    let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(config_home(mode).join("muse/settings.json")).unwrap()).unwrap();
+                    assert_eq!(settings["schema_version"], json!(1), "{at}");
+                    let gateway = mode == RunAuth::Api;
+                    assert_eq!(settings.to_string().contains(ADDRESS), gateway, "{at}: {settings}");
+                    assert_eq!(env.get("META_API_KEY").map(String::as_str), gateway.then_some("thread-token"), "{at}");
+                    for name in ["auth.json", ".auth.json.lock"] {
+                        assert!(std::fs::symlink_metadata(config_home(RunAuth::Api).join("muse").join(name)).is_err(), "{at}: {name} through the gateway");
+                    }
+                }
+            });
+        }
+        for auth in [TurnAuth::Account { grant: None }, TurnAuth::Api] {
+            let (shared, start) = (&shared, &start);
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..rounds {
+                    pill_node::grants::take_turn(&shared.config.paths(), &shared.settings(), "muse", Some(&auth)).unwrap();
+                }
+            });
+        }
+    });
+    let noted = shared.store.run_modes("muse").unwrap();
+    for row in &rows {
+        let of: Vec<bool> = noted.iter().filter(|mode| mode.thread == row.thread.as_str()).map(|mode| mode.gateway).collect();
+        assert!(!of.is_empty() && of.iter().all(|gateway| *gateway == (row.run_auth == Some(RunAuth::Api))), "{noted:?}");
+        assert_eq!(shared.store.thread(&row.thread).unwrap().unwrap().run_auth, row.run_auth);
+    }
+    assert!(!home.join("xdg/config/muse/settings.json").exists(), "the shared home's settings are never written");
+    let account = config_home(RunAuth::Account).join("muse/auth.json");
+    assert!(std::fs::symlink_metadata(&account).unwrap().file_type().is_symlink(), "the account's sign-in a link");
+    assert_eq!(std::fs::read_to_string(&account).unwrap(), sign_in);
+    drop(shared);
+    let _ = std::fs::remove_dir_all(&root);
 }

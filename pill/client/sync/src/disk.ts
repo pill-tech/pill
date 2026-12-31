@@ -68,12 +68,24 @@ export const FIRST: readonly string[] = ["workspace", "member", "project", "thre
 /**
  * The names of arguments whose value is a secret (as the record's own list, `SECRET_FIELDS`). A command carrying one
  * is sent from memory and never kept on the device: a tab closed before it was answered loses it, and the member
- * pastes it again.
+ * pastes it again. Two are not in the record's list: `verify_token` (`integration.owner_step`: a token checked against
+ * its vault) and `host_proof` (`integration.extension_pair`: the token of the machine this app is on).
  */
-export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password"];
+export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password", "verify_token", "host_proof"];
 
 /** Commands whose `key` argument is a pasted key (other commands' `key` is a plain name). */
 const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach", "pill_router.connect", "pill_router.update"];
+
+/**
+ * Commands that mean what they say only as they are pressed: the desktop app that runs the hub updated, restarted into
+ * its update, or its restart called off, by its owner on another screen. One is sent on the line there is, or one that
+ * comes within a moment (`ONLY_NOW_FOR`), and never again: not on a later line, nor after a reload. Come hours late a
+ * Restart would stop whatever runs by then with nobody watching, and a Cancel would be of no use. It is answered as a
+ * read is: `offline` when it never went, `the line dropped` when it went and its answer was lost, so the screen that
+ * pressed it can say so.
+ */
+const ONLY_NOW: readonly string[] = ["fleet.desktop_update", "fleet.desktop_restart", "fleet.desktop_cancel_restart"];
+export const onlyNow = (name: string): boolean => ONLY_NOW.includes(name);
 
 /**
  * Commands that carry a file's bytes, and an integration's own sign-in step on its machine (`integration.owner_step`,
@@ -86,6 +98,7 @@ const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provid
  * address the vendor sent back (a one-time code), and the sign-in lives only as long as the sheet waiting on it.
  */
 const KEPT_OFF: readonly string[] = [
+  ...ONLY_NOW,
   "attachment.upload",
   "wiki.asset_upload",
   "picture.upload",
@@ -208,7 +221,8 @@ export const ALWAYS_SECRET: readonly string[] = [
 /**
  * Whether a command carries a secret: finishing a sign-in, an integration profile's secret set, an account, an API
  * provider or the workspace's pill-router (added or its key rotated), a transcription or a sandbox provider added with
- * its key, a Git account with its token, a channel with a sign-in's value (added, changed or checked), `secrets` given
+ * its key, a Git account with its token, a sign-in step with the code its page showed, a hosted MCP server's sign-in
+ * with the address the browser came back to, a channel with a sign-in's value (added, changed or checked), `secrets` given
  * by name (any value, an empty one too) or as a list with a pasted `value`, on any command, or any secret argument.
  */
 export function carriesSecret(name: string, args: unknown): boolean {
@@ -221,6 +235,9 @@ export function carriesSecret(name: string, args: unknown): boolean {
   const a = args as Record<string, unknown>;
   if (KEYED.includes(name) && given(a, "key")) return true;
   if ((name === "git_account.add" || name === "git_account.update") && given(a, "token")) return true;
+  // One-time codes: the one a sign-in's page showed, and the one in the address the browser came back to.
+  if (name === "integration.owner_step" && given(a, "code")) return true;
+  if (name === "integration.remote_mcp_oauth_finish" && given(a, "returned_url")) return true;
   // `secrets` as values by name (`{ TOKEN: "..." }`, an integration profile's): kept off the device as soon as it names
   // one, whatever it holds.
   const secrets = a.secrets;
@@ -278,6 +295,8 @@ export interface First {
    * from did not say so. Left out: kept by a client from before it, whose copy may hold every job and thread ever made.
    */
   wsJobsBounded?: boolean;
+  /** The copy was taken from a hub whose working set holds every task stuck or on a member (`OVERVIEW2_FEATURE`). */
+  wsFlagged?: boolean;
   /** How many jobs the last whole catch-up of a working set sent, and how many the copy held when last saved. */
   wsSeedJobs?: number;
   jobsKept?: number;
@@ -314,6 +333,7 @@ export interface Delta {
   /** Null: no longer known (a whole catch-up began), taken off the device. */
   wsSeedThreads?: number | null;
   wsJobsBounded?: boolean;
+  wsFlagged?: boolean;
   wsSeedJobs?: number | null;
   jobsKept?: number;
   /** Null: not known (a hub that does not say them), taken off the device. */
@@ -947,7 +967,7 @@ export class IdbDisk implements Disk {
       const meta = tx.objectStore("meta");
       // Only the `FIRST` kinds' deltas, by key range: the other kinds' are the second read's, and read only there.
       const bases: Bases = new Map();
-      const [baseKeys, chunkedKept, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsSeedJobs, jobsKept, otherItemCounts, outbox, anyDelta, ...read] = (await readAll(tx, [
+      const [baseKeys, chunkedKept, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsFlagged, wsSeedJobs, jobsKept, otherItemCounts, outbox, anyDelta, ...read] = (await readAll(tx, [
         watch.done(base.getAllKeys()),
         watch.done(meta.get(CHUNKED_HAVE)),
         watch.done(meta.get("have")),
@@ -960,6 +980,7 @@ export class IdbDisk implements Disk {
         watch.done(meta.get("wsHave")),
         watch.done(meta.get("wsSeedThreads")),
         watch.done(meta.get("wsJobsBounded")),
+        watch.done(meta.get("wsFlagged")),
         watch.done(meta.get("wsSeedJobs")),
         watch.done(meta.get("jobsKept")),
         watch.done(meta.get("otherItemCounts")),
@@ -967,7 +988,7 @@ export class IdbDisk implements Disk {
         watch.done(deltaStore.getAllKeys(null, 1)),
         ...FIRST.flatMap((kind) => [watch.done(deltaStore.getAllKeys(range(kind))), watch.done(deltaStore.getAll(range(kind)))]),
         ...FIRST.map((kind) => readBases(base, baseRange(kind), bases, watch.progress)),
-      ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined, Record<string, number> | undefined, Waiting[], string[], ...unknown[]];
+      ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, boolean | undefined, number | undefined, number | undefined, Record<string, number> | undefined, Waiting[], string[], ...unknown[]];
       const chunkedHave = chunkedKept && vouched(chunkedKept, baseKeys);
       const stale = chunksStale(chunkedHave, fullHave, wsHave);
       // A working set's revisions are kept apart (`wsHave`): a client from before working sets finds none, and takes
@@ -999,6 +1020,7 @@ export class IdbDisk implements Disk {
         ...(typeof wsSeedThreads === "number" ? { wsSeedThreads } : {}),
         // What an older client wrote over is not what these say.
         ...(typeof wsJobsBounded === "boolean" && !stale ? { wsJobsBounded } : {}),
+        ...(typeof wsFlagged === "boolean" && !stale ? { wsFlagged } : {}),
         ...(typeof wsSeedJobs === "number" && !stale ? { wsSeedJobs } : {}),
         ...(typeof jobsKept === "number" && !stale ? { jobsKept } : {}),
         ...(otherItemCounts && typeof otherItemCounts === "object" && !stale ? { otherItemCounts } : {}),
@@ -1163,8 +1185,8 @@ export class IdbDisk implements Disk {
     if (delta.tails) meta.put(delta.tails, "tails");
     if (delta.slim) meta.put(delta.slim, "slim");
     // What was said of the copy an older client has since written over is not of that client's.
-    if (stale) for (const name of ["wsJobsBounded", "wsSeedJobs", "jobsKept", "otherItemCounts"]) meta.delete(name);
-    for (const name of ["workingSet", "partial", "wsSeedThreads", "wsJobsBounded", "wsSeedJobs", "jobsKept", "otherItemCounts"] as const) {
+    if (stale) for (const name of ["wsJobsBounded", "wsFlagged", "wsSeedJobs", "jobsKept", "otherItemCounts"]) meta.delete(name);
+    for (const name of ["workingSet", "partial", "wsSeedThreads", "wsJobsBounded", "wsFlagged", "wsSeedJobs", "jobsKept", "otherItemCounts"] as const) {
       if (delta[name] === null) meta.delete(name);
       else if (delta[name] !== undefined) meta.put(delta[name], name);
     }

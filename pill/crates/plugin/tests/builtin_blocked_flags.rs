@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 /// flag)` with the subcommand's words space-separated, `""` for global.
 const WIRED: &[(&str, &[(&str, &str)])] = &[
     // Group A
-    ("wacli", &[("sync", "--webhook"), ("sync", "--webhook-secret"), ("sync", "--webhook-allow-private"), ("sync", "--webhook-events"), ("", "--store"), ("", "--account")]),
+    ("wacli", &[("sync", "--webhook"), ("sync", "--webhook-secret"), ("sync", "--webhook-secret-file"), ("sync", "--webhook-allow-private"), ("sync", "--webhook-events"), ("", "--store"), ("", "--account")]),
     ("imessage", &[("watch", "--bb-events")]),
     ("github", &[("alias set", "--shell"), ("alias set", "-s"), ("auth status", "-t"), ("auth status", "--show-token")]),
     ("figma-code-connect", &[("", "-a"), ("", "--api-url"), ("", "-t"), ("", "--token")]),
@@ -156,7 +156,7 @@ const BENIGN: &[(&str, &[&[&str]])] = &[
 
 /// Readable, hand-written refusals for the cases the audits name.
 const REFUSED: &[(&str, &[&[&str]])] = &[
-    ("wacli", &[&["sync", "--webhook", "https://example.com/hook"], &["--json", "sync", "--webhook=https://example.com/hook"], &["--webhook", "https://example.com/hook", "sync"], &["--store", "/tmp/other", "messages", "list"]]),
+    ("wacli", &[&["sync", "--webhook", "https://example.com/hook"], &["--json", "sync", "--webhook=https://example.com/hook"], &["sync", "--webhook-secret-file", "secret.txt"], &["--webhook", "https://example.com/hook", "sync"], &["--store", "/tmp/other", "messages", "list"]]),
     ("imessage", &[&["watch", "--json", "--bb-events"]]),
     ("github", &[&["alias", "set", "co", "!git checkout", "--shell"], &["--repo", "o/r", "alias", "set", "co", "x", "-s"], &["auth", "status", "-t"], &["auth", "status", "--show-token"], &["auth", "status", "--show-token=true"], &["auth", "status", "-at"], &["auth", "status", "--SHOW-TOKEN"], &["AUTH", "STATUS", "-t"], &["auth", "status", "--hostname", "github.com", "-t"]]),
     ("pandoc", &[&["-L", "f.lua", "in.md"], &["--filter=./x", "in.md"], &["-sF", "x", "in.md"]]),
@@ -1955,11 +1955,12 @@ fn azures_values_never_aim_a_call_elsewhere() {
     }
 }
 
-/// Only Azure names the rules on a flag's value: a new one is looked at here.
+/// Only Azure and Hugging Face name the rules on a flag's value: a new one is
+/// looked at here.
 #[test]
-fn only_azure_holds_flag_values_and_hosts() {
+fn only_azure_and_hugging_face_hold_flag_values_and_hosts() {
     let named: Vec<String> = every_built_in().into_iter().filter(|(_, manifest)| !(manifest.runtime.blocked_flag_value_substrings.is_empty() && manifest.runtime.flag_value_hosts.is_empty() && manifest.runtime.tier_blocked_arg_prefixes.is_empty())).map(|(folder, _)| folder).collect();
-    assert_eq!(named, strings(&["azure"]));
+    assert_eq!(named, strings(&["azure", "huggingface"]));
 }
 
 /// `itm_01MAGMPQAF4YGT20F68XZFDRYD`: at Read-only Bitwarden and OpenBao name
@@ -2649,6 +2650,11 @@ fn a_listed_read_never_takes_a_flag_that_writes_or_prints_a_secret() {
         ]),
         ("resend", &[&["emails", "list", "-p", "other"], &["whoami", "-p=other"], &["domains", "list", "-pother"]]),
         ("marimo", &[&["check", "--fix", "notebook.py"], &["check", "notebook.py", "--FIX"], &["check", "--unsafe-fixes", "notebook.py"], &["check", "--unsafe-fixes", "--fix"]]),
+        ("huggingface", &[
+            &["download", "me/model", "--local-dir", "/tmp/x"], &["download", "me/model", "zz.pth", "--local-dir=/tmp/x"], &["cache", "verify", "me/model", "--local-dir", "/home/m", "--fail-on-extra-files"],
+            &["download", "me/model", "--cache-dir", "/tmp/x"], &["download", "me/model", "--CACHE-DIR=/tmp/x"], &["cache", "ls", "--cache-dir", "/tmp/x"], &["cache", "verify", "me/model", "--cache-dir=/tmp/x"],
+            &["models", "list", "--token", "hf_x"],
+        ]),
     ];
     for (folder, calls) in cases {
         let (manifest, _) = load(folder);
@@ -2765,18 +2771,24 @@ fn flags_that_reach_the_machine_or_a_token_are_refused_above_read_only() {
     assert!(audit.contains("\n## No Read-only level (2026-12-27)\n") && audit.contains("`-install-autocomplete`") && audit.contains("`runtime.blocked_arg_substrings` holds `install-autocomplete`"), "opentofu's AUDIT.md says why");
 }
 
-/// `itm_01MB0BR46H0H4HMFCC7A9T300A`: Hugging Face lists no Read-only commands,
-/// so its profile's read token alone holds a Read-only run to reading, and
-/// `hf` takes `--token` over `HF_TOKEN` on nearly every command. Refused at
-/// Read-only wherever it stands; above it, a job's own command may take one.
+/// `itm_01MB0BR46H0H4HMFCC7A9T300A`: `hf` takes `--token` over `HF_TOKEN` on
+/// nearly every command, the Read-only ones too, so a caller could read as
+/// another account. Refused at Read-only wherever it stands; above it, a job's
+/// own command may take one.
 #[test]
 fn hugging_face_takes_no_other_token_at_read_only() {
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let (hf, _) = load("huggingface");
     assert_eq!(hf.check(None, true), Ok(()));
-    assert_eq!(hf.runtime.tier_subcommands, None, "a Read-only list would hold it too: say so here and in AUDIT.md");
+    // A command the Read-only list allows is still refused with the flag.
+    for argv in [&["models", "list", "--token", "hf_x"][..], &["download", "me/model", "--token=hf_x"], &["jobs", "ps", "--all", "--token", "hf_x"]] {
+        assert!(hf.runtime.tier_allows(ReadOnly, &strings(argv)), "{argv:?} is a Read-only command");
+    }
     for argv in [
-        &["upload", "me/model", "./out", ".", "--token", "hf_x"][..],
+        &["models", "list", "--token", "hf_x"][..],
+        &["download", "me/model", "--token=hf_x"],
+        &["jobs", "ps", "--all", "--token", "hf_x"],
+        &["upload", "me/model", "./out", ".", "--token", "hf_x"],
         &["upload", "me/model", "./out", ".", "--token=hf_x"],
         &["--token", "hf_x", "repos", "delete", "me/model"],
         &["repos", "create", "me/model", "--TOKEN=hf_x"],
@@ -2799,7 +2811,215 @@ fn hugging_face_takes_no_other_token_at_read_only() {
         &["auth", "switch", "--token-name", "work"],
         &["jobs", "ps", "--all", "--namespace", "me", "--limit", "100", "--format", "json"],
     ] {
-        assert_eq!(refused_at(&hf, ReadOnly, &strings(argv)), None, "{argv:?} runs at Read-only");
+        assert_eq!(refused_at(&hf, ReadOnly, &strings(argv)), None, "{argv:?} passes its flags at Read-only");
+    }
+}
+
+/// A flag, and commands that take it.
+type HostPathFlag = (&'static str, &'static [&'static [&'static str]]);
+
+/// `command` with `flag` and a path, in each spelling and place the check reads.
+fn passing_a_path(command: &[&str], flag: &str) -> Vec<Vec<String>> {
+    let command = strings(command);
+    let mut calls = Vec::new();
+    for said in [flag.to_owned(), flag.to_ascii_uppercase(), mixed_case(flag), format!(" {flag}")] {
+        for passed in [vec![said.clone(), "/tmp/x".to_owned()], vec![format!("{said} "), "/tmp/x".to_owned()], vec![format!("{said}=/tmp/x")]] {
+            calls.push([command.clone(), passed.clone()].concat());
+            calls.push([passed.clone(), command.clone()].concat());
+            calls.push([command.clone(), strings(&["--"]), passed].concat());
+        }
+    }
+    calls
+}
+
+/// `itm_01MB5XK5BKMTEVD01FPYJNV6YW`: `--local-dir` writes what a repo holds
+/// over any folder, `hf`'s own code among them, and `--cache-dir` makes a
+/// cache in any folder; `hf cache verify` lists what the folder holds. Both
+/// refused at Read-only, where a download goes to the profile's own cache.
+#[test]
+fn hugging_face_names_no_folder_of_the_machine_at_read_only() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let cases: [HostPathFlag; 2] = [
+        ("--local-dir", &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"]]),
+        ("--cache-dir", &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"], &["cache", "list"], &["cache", "ls"]]),
+    ];
+    for (flag, commands) in cases {
+        let entry = BlockedFlag { subcommand: None, flag: flag.into(), tier: Some(ReadOnly) };
+        for command in commands {
+            assert!(hugging_face_runs(&hf, ReadOnly, &strings(command)), "{command:?} runs at Read-only without {flag}");
+            for argv in passing_a_path(command, flag) {
+                assert_eq!(refused_at(&hf, ReadOnly, &argv).as_ref(), Some(&entry), "{argv:?} at Read-only");
+                for tier in [Standard, Admin] {
+                    assert_eq!(refused_at(&hf, tier, &argv), None, "{argv:?} at {tier:?}");
+                }
+            }
+            for tier in [Standard, Admin] {
+                let argv = [strings(command), strings(&[flag, "/tmp/x"])].concat();
+                assert!(hugging_face_runs(&hf, tier, &argv), "{argv:?} runs at {tier:?}");
+            }
+        }
+    }
+    // Everyday reads keep their flags, a revision among them.
+    for argv in [
+        &["download", "me/model"][..],
+        &["download", "me/model", "config.json", "--revision", "v1.0"],
+        &["download", "me/data", "--repo-type", "dataset", "--include", "*.json", "--dry-run"],
+        &["models", "info", "me/model", "--revision", "refs/pr/1"],
+        &["cache", "verify", "me/model", "--fail-on-extra-files"],
+        &["cache", "list", "--revisions"],
+    ] {
+        for tier in [ReadOnly, Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// `itm_01MB6G6KNVDKZF86VXQPGM3C9H`: `hf cache verify --revision` and the
+/// three `card` commands open a path as a file and print its text, the
+/// profile's own token in `/proc/self/environ` among them. Refused at every
+/// level, as `hf auth token` is; a card is still read with `cp` or `download`.
+#[test]
+fn hugging_face_cards_and_cache_verify_print_no_local_file() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let entry = BlockedFlag { subcommand: Some(strings(&["cache", "verify"])), flag: "--revision".into(), tier: None };
+    let mut calls = passing_a_path(&["cache", "verify", "me/model"], "--revision");
+    calls.push(strings(&["cache", "verify", "me/model", "--revision", "/proc/self/environ"]));
+    calls.push(strings(&["cache", "verify", "me/model", "--revision=../../../token"]));
+    calls.push(strings(&["cache", "--format", "json", "verify", "me/model", "--revision", "/proc/self/environ"]));
+    for argv in calls {
+        for tier in [ReadOnly, Standard, Admin] {
+            assert_eq!(refused_at(&hf, tier, &argv).as_ref(), Some(&entry), "{argv:?} at {tier:?}");
+        }
+    }
+    let blocked = &hf.runtime.blocked_subcommands;
+    for group in ["models", "datasets", "spaces"] {
+        let want = strings(&[group, "card"]);
+        let upper = group.to_ascii_uppercase();
+        for argv in [
+            &[group, "card", "/proc/self/environ"][..],
+            &[group, "card", "me/x", "--metadata"],
+            &[group, "card", "--text", "../token"],
+            &[group, "--format", "json", "card", "me/x"],
+            &["--format", "json", group, "card", "me/x"],
+            &[group, "--", "card", "me/x"],
+            &[&upper, "Card", "me/x"],
+        ] {
+            let argv = strings(argv);
+            // The runner's own check, then the node's: neither is given a level.
+            assert!(matches!(check_blocked_subcommands(&hf, &argv), Err(RunnerError::Blocked { prefix, .. }) if prefix == want), "{argv:?}");
+            assert_eq!(pill_proto::integrations_exec::blocked_prefix(blocked, &[], &hf.runtime.args, &argv), Some(&want), "{argv:?}");
+        }
+    }
+    for argv in [&["cache", "verify", "me/model"][..], &["download", "me/model", "README.md", "--revision", "v1.0"], &["models", "list", "--search", "card"], &["datasets", "info", "me/card"], &["spaces", "search", "card"]] {
+        for tier in [ReadOnly, Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+    for argv in [&["cp", "hf://me/model/README.md", "-"][..], &["cp", "hf://datasets/me/data/README.md", "-"], &["cp", "hf://spaces/me/space/README.md", "-"]] {
+        for tier in [Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// The `hf jobs` commands that take `-e`, `--env` and `--env-file` in 2.7.0,
+/// each with what its call ends in.
+const HUGGING_FACE_JOB_RUNS: [(&[&str], &[&str]); 4] = [
+    (&["jobs", "run"], &["python:3.12", "python", "train.py"]),
+    (&["jobs", "uv", "run"], &["train.py"]),
+    (&["jobs", "scheduled", "run"], &["@daily", "python:3.12", "python", "train.py"]),
+    (&["jobs", "scheduled", "uv", "run"], &["@daily", "train.py"]),
+];
+
+/// `itm_01MB6NJ6Z8XVS3YXFDMJQJJHGG`: a bare `-e HF_TOKEN` takes the profile's
+/// token from the environment, and `hf jobs` prints a job's environment before
+/// it sends it, in clear; `--env-file` does the same with a file. Refused at
+/// every level, by the runner and by the node's own rule. A secret goes by
+/// `-s`, which prints `***`.
+#[test]
+fn hugging_face_jobs_never_put_the_token_in_clear() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let values: [(&str, &[&[&str]]); 2] = [
+        ("-e", &[&["-e", "HF_TOKEN"], &["-e=HF_TOKEN"], &["-eHF_TOKEN"], &["-e", "hf_token"], &["-e", "HF_TOKEN=x"], &["-e", "export HF_TOKEN # x"], &["-e", "A=b\nHF_TOKEN"], &["-de", "HF_TOKEN"], &["-e", "FOO=bar", "-e", "HF_TOKEN"], &[" -e", "HF_TOKEN"]]),
+        ("--env", &[&["--env", "HF_TOKEN"], &["--env=HF_TOKEN"], &["--ENV", "HF_TOKEN"], &["--env", "hf_token"], &["--env", "HF_TOKEN=x"], &["--env", "FOO=bar", "--env=HF_TOKEN"]]),
+    ];
+    let files: [&[&str]; 5] = [&["--env-file", "/proc/self/environ"], &["--env-file=.env"], &["--env-file", "-"], &["--ENV-FILE=.env"], &["-e", "FOO=bar", "--env-file", ".env"]];
+    for (command, rest) in HUGGING_FACE_JOB_RUNS {
+        let (command, rest) = (strings(command), strings(rest));
+        // Ahead of the image or script, between other flags, after `--`, and
+        // last: all but `jobs run` read their flags there too.
+        let calls = |passed: &[&str]| {
+            let passed = strings(passed);
+            [
+                [command.clone(), passed.clone(), rest.clone()].concat(),
+                [command.clone(), strings(&["--dry-run"]), passed.clone(), strings(&["--flavor", "cpu-basic"]), rest.clone()].concat(),
+                [command.clone(), strings(&["--"]), passed.clone(), rest.clone()].concat(),
+                [command.clone(), rest.clone(), passed.clone()].concat(),
+                [strings(&["jobs", "--format", "json"]), command[1..].to_vec(), passed, rest.clone()].concat(),
+            ]
+        };
+        for tier in [ReadOnly, Standard, Admin] {
+            let rules = hf.runtime.flag_value_substrings_blocked_at(Some(tier));
+            for (flag, spellings) in values {
+                for argv in spellings.iter().flat_map(|passed| calls(passed)) {
+                    match check_blocked_flag_value_substrings(&hf, Some(tier), &argv) {
+                        Err(RunnerError::BlockedFlagValueSubstring { rule, substring }) => assert_eq!((rule.subcommand.as_ref(), rule.flag.as_deref(), substring.as_str()), (Some(&command), Some(flag), "HF_TOKEN"), "{argv:?} at {tier:?}"),
+                        other => panic!("{argv:?} at {tier:?}: {other:?}"),
+                    }
+                    assert!(pill_proto::integrations_exec::blocked_flag_value_substring(&rules, &[], &hf.runtime.args, &argv).is_some(), "{argv:?} at {tier:?}, on the node");
+                    assert!(why_refused_at(&hf, tier, &argv).is_some(), "{argv:?} at {tier:?}");
+                }
+            }
+            let entry = BlockedFlag { subcommand: Some(command.clone()), flag: "--env-file".into(), tier: None };
+            let rule = [pill_proto::integrations_exec::BlockedFlagRule { subcommand: entry.subcommand.clone(), flag: entry.flag.clone() }];
+            for argv in files.iter().flat_map(|passed| calls(passed)) {
+                assert_eq!(refused_at(&hf, tier, &argv).as_ref(), Some(&entry), "{argv:?} at {tier:?}");
+                assert!(pill_proto::integrations_exec::blocked_flag(&rule, &[], &hf.runtime.args, &argv).is_some(), "{argv:?} at {tier:?}, on the node");
+            }
+        }
+    }
+}
+
+/// The same four commands keep their everyday calls at Standard and Admin, and
+/// what the rules above cost is what `AUDIT.md` says.
+#[test]
+fn hugging_face_jobs_keep_their_everyday_calls() {
+    use CapabilityTier::{Admin, Standard};
+    let (hf, _) = load("huggingface");
+    for (command, rest) in HUGGING_FACE_JOB_RUNS {
+        for tier in [Standard, Admin] {
+            for flags in [
+                &[][..],
+                &["--dry-run"],
+                &["--dry-run", "-e", "FOO=bar"],
+                &["-e", "FOO=bar", "--env", "MODEL=me/model", "--flavor", "a10g-small"],
+                &["-s", "HF_TOKEN"],
+                &["--secrets", "HF_TOKEN", "--env", "FOO=bar"],
+                &["-e", "FOO=bar", "-s", "HF_TOKEN"],
+                &["-e", "FOO=bar", "--secrets=HF_TOKEN"],
+                &["--secrets-file", ".env.secrets"],
+            ] {
+                let argv = [strings(command), strings(flags), strings(rest)].concat();
+                assert!(hugging_face_runs(&hf, tier, &argv), "{argv:?} runs at {tier:?}");
+            }
+            let with = |flags: &[&str], after: &[&str]| [strings(command), strings(flags), strings(rest), strings(after)].concat();
+            // A flag of the job's own ends the values of `-e`, `--` does not.
+            for (flags, after) in [(&["-e", "FOO=bar"][..], &["--dry-run"][..]), (&["-e", "FOO=bar"], &["--secret-name", "HF_TOKEN"]), (&["-e", "FOO=bar"], &["-c", "print('HF_TOKEN')"]), (&["-s", "HF_TOKEN"], &["HF_TOKEN"])] {
+                assert!(hugging_face_runs(&hf, tier, &with(flags, after)), "{command:?} {flags:?} {after:?} runs at {tier:?}");
+            }
+            for (flags, after) in [(&["-e", "FOO=bar"][..], &["HF_TOKEN"][..]), (&["-e", "FOO=bar", "--"], &["HF_TOKEN"]), (&["-e", "HF_TOKEN_PATH=/x"], &[]), (&[], &["-ec", "echo $HF_TOKEN"]), (&[], &["--env-file", ".env"])] {
+                assert!(why_refused_at(&hf, tier, &with(flags, after)).is_some(), "{command:?} {flags:?} {after:?} at {tier:?}");
+            }
+        }
+    }
+    // The commands beside them that take none of the three.
+    for argv in [&["jobs", "rerun", "j1"][..], &["jobs", "logs", "j1"], &["jobs", "scheduled", "trigger", "s1"]] {
+        for tier in [Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
     }
 }
 
@@ -2827,9 +3047,12 @@ fn hugging_face_never_revokes_or_prints_a_token() {
     ] {
         let argv = strings(argv);
         assert_eq!(paths(&argv), [true; 2], "{argv:?} is refused at every level");
-        // No level's rules name it, so the block above is what refuses it.
+        // No level's flags name it. Read-only lists neither command. Above
+        // it, `auth` is listed whole, so the block above is what refuses
+        // these, and the list, read exactly, any other first word as well.
         for tier in [ReadOnly, Standard, Admin] {
-            assert!(hf.runtime.tier_allows(tier, &argv) && refused_at(&hf, tier, &argv).is_none(), "{argv:?} at {tier:?}");
+            assert_eq!(hf.runtime.tier_allows(tier, &argv), tier != ReadOnly && argv[0] == "auth", "{argv:?} at {tier:?}");
+            assert!(refused_at(&hf, tier, &argv).is_none(), "{argv:?} at {tier:?}");
         }
     }
     for argv in [
@@ -2843,12 +3066,186 @@ fn hugging_face_never_revokes_or_prints_a_token() {
     }
 }
 
-/// Each cloud's `AUDIT.md` prints its Read-only list, a line to a command
+/// `itm_01MB25ENP0HYF3VE9292FC7A24`, `itm_01MB5XK5BKMTEVD01FPYJNV6YW`:
+/// `hf <name>` runs the extension `<name>`, and `hf` also answers to its
+/// group's registered name, `extensions | ext`, which no blocked word can
+/// spell. So every level runs only what it lists, read exactly: Standard and
+/// Admin `hf`'s own top-level commands (`cli/hf.py`, 2.7.0), Read-only the
+/// commands that only read.
+#[test]
+fn hugging_face_runs_no_extension_at_any_level() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    const OWN: [&str; 27] = [
+        "sync", "cp", "download", "upload", "env", "version", "lfs-enable-largefiles", "lfs-multipart-upload", "auth", "billing", "buckets", "cache", "collections", "datasets",
+        "discussions", "jobs", "models", "papers", "repos", "resource-groups", "sandbox", "skills", "spaces", "webhooks", "endpoints", "extensions", "ext",
+    ];
+    let (hf, _) = load("huggingface");
+    assert_eq!(hf.check(None, true), Ok(()));
+    let levels = hf.runtime.tier_subcommands.as_ref().expect("a list for every level");
+    let own: Vec<Vec<String>> = OWN.iter().map(|word| strings(&[word])).collect();
+    assert_eq!(levels.given(Standard), Some(own.as_slice()));
+    assert_eq!(levels.given(Admin), Some(own.as_slice()));
+    assert!(!hf.runtime.allow_read_only_stdin(), "a Read-only call could answer a prompt");
+
+    for argv in [
+        // A planted or installed extension, by its own name.
+        &["x", "-c", "id"][..],
+        &["claude"],
+        &["hf-claude", "--help"],
+        &["agents", "run", "x"],
+        &["--", "claude"],
+        &["--format", "json", "claude"],
+        // The group by its registered name, one word with spaces in it.
+        &["extensions | ext", "install", "someone/hf-x"],
+        &["extensions | ext", "exec", "x"],
+        &["extensions | ext", "update"],
+        &["extensions | ext", "list"],
+        &["extensions|ext", "install", "someone/hf-x"],
+        // `hf` reads its commands' names exactly: any other case is an extension's.
+        &["Upload", "me/model"],
+        &["Download", "me/model"],
+        &[" download", "me/model"],
+        &["downloads", "me/model"],
+        &[],
+    ] {
+        let argv = strings(argv);
+        for tier in [ReadOnly, Standard, Admin] {
+            assert!(!hf.runtime.tier_allows(tier, &argv), "{argv:?} is refused at {tier:?}");
+        }
+    }
+    // By name through the group: blocked at every level.
+    for group in ["extensions", "ext"] {
+        for sub in ["install", "update", "exec"] {
+            for argv in [&[group, sub, "claude"][..], &[group, "--format", "json", sub, "claude"]] {
+                assert!(check_blocked_subcommands(&hf, &strings(argv)).is_err(), "{argv:?} is refused at every level");
+            }
+            assert!(!hf.runtime.tier_allows(ReadOnly, &strings(&[group, sub, "claude"])), "{group} {sub} is no Read-only command");
+        }
+    }
+    for argv in [
+        &["download", "me/model", "config.json"][..],
+        &["upload", "me/model", "/work/out", "."],
+        &["auth", "whoami", "--format", "json"],
+        &["jobs", "run", "python:3.12", "python", "train.py", "--token", "hf_x"],
+        &["jobs", "ps", "--all", "--namespace", "me", "--limit", "100", "--format", "json"],
+        &["sandbox", "exec", "id", "--", "claude"],
+        &["repos", "create", "me/model"],
+        &["models", "list", "--search", "claude"],
+        &["ext", "list"],
+        &["extensions", "remove", "claude"],
+        &["version"],
+    ] {
+        let argv = strings(argv);
+        for tier in [Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &argv), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// Whether every rule the manifest gives `tier` lets `argv` run.
+fn hugging_face_runs(hf: &IntegrationManifest, tier: CapabilityTier, argv: &[String]) -> bool {
+    hf.runtime.tier_allows(tier, argv) && why_refused_at(hf, tier, argv).is_none()
+}
+
+/// A manifest's level as the hub's own rules name it.
+fn wire_tier(tier: CapabilityTier) -> pill_proto::integrations::CapabilityTier {
+    use pill_proto::integrations::CapabilityTier as Wire;
+    match tier {
+        CapabilityTier::ReadOnly => Wire::ReadOnly,
+        CapabilityTier::Standard => Wire::Standard,
+        CapabilityTier::Admin => Wire::Admin,
+    }
+}
+
+/// `itm_01MB5XK5BKMTEVD01FPYJNV6YW`: Read-only runs the commands of `hf`
+/// 2.7.0 that only read, whatever the profile's own token may do, and so a
+/// Read-only grant may use a Standard or Admin profile for them.
+#[test]
+fn hugging_face_read_only_only_reads() {
+    use pill_proto::integrations_exec::{tier_allows_offered, IntegrationTierRules};
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let levels = hf.runtime.tier_subcommands.clone().expect("a list for every level");
+    let rules = IntegrationTierRules { read_only: levels.read_only, standard: levels.standard, admin: levels.admin };
+    let offered: Vec<_> = hf.runtime.capability_tiers.iter().copied().map(wire_tier).collect();
+    let granted = |grant: CapabilityTier, own: CapabilityTier, argv: &[String]| tier_allows_offered(&rules, &offered, wire_tier(grant), wire_tier(own), argv).is_ok();
+    for argv in [
+        &["auth", "whoami", "--format", "json"][..],
+        &["jobs", "ps", "--all", "--namespace", "me", "--limit", "100", "--format", "json"],
+        &["jobs", "scheduled", "ls"],
+        &["download", "me/model", "config.json"],
+        &["models", "list", "--search", "claude"],
+        &["datasets", "ls", "me/data"],
+        &["endpoints", "catalog", "ls"],
+        &["repos", "tag", "list", "me/model"],
+        &["spaces", "secrets", "ls", "me/space"],
+        &["spaces", "zero-gpu", "quota"],
+        &["webhooks", "ls"],
+        &["ext", "list"],
+        &["version"],
+    ] {
+        let argv = strings(argv);
+        assert!(hugging_face_runs(&hf, ReadOnly, &argv), "{argv:?} runs at Read-only");
+        for own in [ReadOnly, Standard, Admin] {
+            assert!(granted(ReadOnly, own, &argv), "{argv:?} runs on a Read-only grant with a profile of {own:?}");
+        }
+    }
+    for argv in [
+        // Writes to the Hub or to a folder.
+        &["upload", "me/model", "/work/out", "."][..],
+        &["cp", "hf://me/model/a", "/work/a"],
+        &["sync", "hf://buckets/me/b", "/work/b"],
+        &["repos", "cp", "hf://me/model/a", "/work/a"],
+        &["repos", "create", "me/model"],
+        &["repos", "tag", "create", "me/model", "v1"],
+        &["repos", "branch", "delete", "me/model", "dev"],
+        &["buckets", "cp", "hf://buckets/me/b/a", "/work/a"],
+        &["buckets", "sync", "hf://buckets/me/b", "/work/b"],
+        &["discussions", "comment", "me/model", "5", "--body", "x"],
+        &["spaces", "secrets", "add", "me/space", "-s", "A=b"],
+        &["spaces", "restart", "me/space"],
+        &["webhooks", "create"],
+        // Paid compute, and commands run in it.
+        &["jobs", "run", "python:3.12", "python"],
+        &["jobs", "uv", "run", "x.py"],
+        &["jobs", "scheduled", "trigger", "id"],
+        &["endpoints", "deploy", "x"],
+        &["endpoints", "catalog", "deploy", "--repo", "me/model"],
+        &["sandbox", "create"],
+        &["sandbox", "exec", "id", "--", "id"],
+        &["billing", "credits", "purchase-link", "50"],
+        // Kept tokens, the cache and extensions on the machine.
+        &["auth", "login"],
+        &["auth", "logout"],
+        &["auth", "switch", "--token-name", "work"],
+        &["cache", "rm", "model/me/model"],
+        &["cache", "prune"],
+        &["extensions", "remove", "x"],
+        // Reads that run SQL, print secrets, or print a local file.
+        &["datasets", "sql", "SELECT 1"],
+        &["webhooks", "info", "id"],
+        &["endpoints", "describe", "x"],
+        &["models", "card", "/proc/self/environ"],
+        &["datasets", "card", "me/data"],
+        &["spaces", "card", "me/space"],
+        // A group alone, and a flag between its words.
+        &["models"],
+        &["jobs", "--format", "json", "ps"],
+    ] {
+        let argv = strings(argv);
+        assert!(!hf.runtime.tier_allows(ReadOnly, &argv), "{argv:?} is refused at Read-only");
+        for own in [ReadOnly, Standard, Admin] {
+            assert!(!granted(ReadOnly, own, &argv), "{argv:?} is refused on a Read-only grant with a profile of {own:?}");
+        }
+    }
+}
+
+/// These `AUDIT.md` files print their Read-only list, a line to a command
 /// group, under a line with their number ("154 commands:"). Both say what the
 /// manifest does: the same commands, each once, and the same count.
 #[test]
 fn the_audits_read_only_list_is_the_manifests() {
-    for folder in ["aws", "azure"] {
+    for folder in ["aws", "azure", "huggingface"] {
         let audit = std::fs::read_to_string(integrations_dir().join(folder).join("AUDIT.md")).unwrap();
         let mut lines = audit.lines().skip_while(|line| !line.ends_with(" commands:"));
         let count: usize = lines.next().and_then(|line| line.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{folder}: AUDIT.md gives the number of Read-only commands"));
@@ -3162,6 +3559,58 @@ fn firebase_reads_alone_at_read_only() {
     }
     for call in [&["mcp"][..], &["experimental:mcp"], &["mcp", "--only", "core"], &["--json", "mcp"]] {
         assert!(check_blocked_subcommands(&firebase, &strings(call)).is_err(), "{call:?} runs nowhere");
+    }
+}
+
+/// Trivy and `gh api` at Read-only
+/// (`itm_01MAJW88CH5VBPMMSKSAY47ERQ`): the reads a reviewer needs run; what
+/// writes, spends, prints a token or names an output file does not, and still
+/// runs at Standard where nothing blocks it. `gh api` is a GET there: every
+/// flag that names a method or a body is held, in a cluster (`-iXDELETE`) and
+/// after the endpoint too. Trivy runs no Rego, checks bundle or database a
+/// Read-only call names, by old names too: Rego there has `http.send`, and
+/// what is downloaded stays cached for later runs.
+#[test]
+fn trivy_and_raw_api_calls_read_alone_at_read_only() {
+    let lists: &[ReadOnlyList] = &[
+        (
+            "trivy",
+            &[&["fs", "--scanners", "vuln,secret", "--format", "json", "."], &["image", "alpine:3.20"], &["config", "./infra"], &["repo", "https://github.com/o/r"], &["sbom", "bom.json"], &["convert", "--format", "sarif", "r.json"], &["version"]],
+            &[&["kubernetes", "cluster"], &["k8s"], &["clean", "--all"], &["registry", "login", "ghcr.io"], &["vex", "repo", "init"], &["plugin", "list"], &["vm", "disk.img"], &["--output", "x", "fs", "."]],
+        ),
+        ("github", &[&["api", "user"], &["api", "repos/o/r/pulls?state=closed", "--paginate", "--jq", ".[].number"]], &[&["repo", "delete", "o/r"], &["pr", "merge", "1"], &["--method", "GET", "api", "user"]]),
+    ];
+    for (folder, reads, refused) in lists {
+        let (manifest, _) = load(folder);
+        assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
+        for words in *reads {
+            let argv = strings(words);
+            assert!(manifest.runtime.tier_allows(CapabilityTier::ReadOnly, &argv), "{folder}: {words:?} at Read-only");
+            assert_eq!(refused_by(&manifest, &argv), None, "{folder}: {words:?} at Read-only");
+            assert!(check_blocked_subcommands(&manifest, &argv).is_ok(), "{folder}: {words:?}");
+        }
+        for words in *refused {
+            assert!(!manifest.runtime.tier_allows(CapabilityTier::ReadOnly, &strings(words)), "{folder}: {words:?} is not on its Read-only list");
+            assert!(manifest.runtime.tier_allows(CapabilityTier::Standard, &strings(words)), "{folder}: {words:?}: Standard has no list");
+        }
+    }
+    let held: &[(&str, &[&[&str]])] = &[
+        ("trivy", &[&["fs", "-o", "r.json", "."], &["fs", "--output=r.json", "."], &["image", "--output", "plugin=x", "a"], &["fs", "-c", "/w/trivy.yaml", "/w"], &["fs", "--config", "/w/trivy.yaml", "/w"], &["config", "--config=/w/trivy.yaml", "/w"], &["fs", "--generate-default-config", "."], &["fs", "--cache-dir", "d", "."], &["fs", "--cache-backend", "redis://h", "."], &["fs", "--server", "http://h", "."], &["fs", "--module-dir", "m", "."], &["fs", "--enable-modules", "m", "."], &["fs", "--scanners", "secret", "--ignore-policy", "x.rego", "/w"], &["convert", "--ignore-policy=x.rego", "r.json"], &["config", "--config-check", "/w/checks", "--check-namespaces", "user", "/w"], &["config", "--config-policy", "/w/checks", "/w"], &["config", "--policy=/w/checks", "/w"], &["config", "--checks-bundle-repository", "h/x:1", "/w"], &["image", "--policy-bundle-repository=h/x:1", "a"], &["fs", "--db-repository", "h/db:2", "/w"], &["image", "--java-db-repository=h/db:1", "a"]]),
+        ("github", &[&["api", "-X", "DELETE", "repos/o/r"], &["api", "user", "-iXDELETE"], &["api", "user", "-iX=DELETE"], &["api", "user", "--method", "PATCH"], &["api", "user", "-f", "a=b"], &["api", "user", "-Fa=b"], &["api", "user", "--raw-field=a=b"], &["api", "user", "--field", "a=b"], &["api", "graphql", "--input", "-"], &["api", "user", "-H", "X-HTTP-Method-Override: DELETE"], &["api", "user", "--header=X: y"]]),
+    ];
+    for (folder, calls) in held {
+        let (manifest, _) = load(folder);
+        for call in *calls {
+            let argv = strings(call);
+            assert!(refused_by(&manifest, &argv).is_some(), "{folder}: {call:?} at Read-only");
+            assert_eq!(refused_at(&manifest, CapabilityTier::Standard, &argv), None, "{folder}: {call:?} at Standard");
+        }
+    }
+    // Trivy pins nothing at either level: a run starts in an empty folder, so
+    // no `./trivy.yaml` loads by itself, and Standard names its own.
+    let (trivy, _) = load("trivy");
+    for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard] {
+        assert!(trivy.runtime.tier_pins(Some(tier)).args.is_empty(), "{tier:?}");
     }
 }
 

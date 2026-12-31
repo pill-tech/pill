@@ -1,7 +1,7 @@
 // Views, pinned Deliverables and pinned Wiki docs in the sidebar's own nav list (Sidebar Pages S4, Surface 1): no heading of their own
 // (owner-locked), straight after the scope's built-in rows (under Roles in a project, under Usage at Home on the
-// desktop, directly under Home on a phone), interleaved by the member's order, at most five rows (three on a phone),
-// the one open kept in sight, and `All views (N)` when anything is left out. Each is a peer of the built-in rows (Hive
+// desktop, directly under Home on a phone), interleaved by the member's order, every pinned one however many (the column
+// scrolls), and `All views (N)` when some are hidden or suggested. Each is a peer of the built-in rows (Hive
 // #22269), on their own grid (`nvw`): its icon leads it, its name stands on their label column, and what waits in it
 // ends it where their counts sit (`ViewBadge`). A badge is its own row's alone: nothing is summed onto `All views (N)`,
 // the phone's More or the rail. On a hub that keeps no badges its icon stands at the row's end, as it did before them. A
@@ -10,18 +10,21 @@
 //
 // Reordered by drag (a mouse's own, or a finger's after a short hold so a scroll stays a scroll) or by Alt+Arrow on a
 // focused row: each move is one `sidebar_page.update_meta` with `before` or `after` (the record works out the rank).
+// On a hub with settings for Views a row has a menu, Customize in it: a right click, the menu key, or a finger held still.
 // The same drag off the rows is a reference, as a thread's or an outcome's is (`viewDrag.ts`): dropped on a composer, a
 // comment, a project or Home it is attached there, never moved.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { hasFeature } from "../features";
 import { phone, place } from "../route";
 import { announce } from "../shell/Announcer";
+import { ensureFieldVisible, scrollPane } from "../shell/scrollWithin";
 import { toast } from "../kit/Toast";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { Ic } from "../ui";
-import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, viewCap, type ViewRow } from "./model";
+import { canCustomize, iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
 import { nameDir } from "../hive/nameDir";
@@ -42,24 +45,50 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
   const open = useOpenView(props.views, slugs);
   // Home on a desktop or an iPad always keeps `All views (N)` (it has no other way to it); a phone's Home has
   // More → Views instead, and draws no list until something is pinned (#12231). A project's `…` menu has no Views: its
-  // sidebar draws `All views (N)` whenever the project holds a row the slot leaves out (hidden, suggested or past the
-  // cap; alone when nothing is pinned) and nothing at all when it holds none. Search (⌘K) opens Views anytime.
-  const slot = createMemo(() =>
-    slotOf(props.views(), props.project, viewCap(phone()), open(), !phone() && props.project === null, props.project !== null),
-  );
-  // The sidebar's whole order, rows past the fold included: a move is worked out against it, so one beside the open
-  // row drawn past the fold never skips the rows between (the record ranks against the whole list).
-  const order = () => pinnedIn(props.views(), props.project).map((v) => v.id);
+  // sidebar draws `All views (N)` whenever the project holds a hidden or suggested row (alone when nothing is pinned)
+  // and nothing at all when it holds none. Search (⌘K) opens Views anytime.
+  const slot = createMemo(() => slotOf(props.views(), props.project, !phone() && props.project === null, props.project !== null));
+  // The sidebar's whole order, as drawn: what a move is worked out against.
+  const order = createMemo(() => pinnedIn(props.views(), props.project).map((v) => v.id));
   // A drag under way: the row lifted, and where it would land.
   const [lifted, setLifted] = createSignal<string | null>(null);
   const [landing, setLanding] = createSignal<{ id: string; side: "before" | "after" } | null>(null);
+  const rowOf = (id: string) => document.querySelector<HTMLElement>(`.col [data-view="${CSS.escape(id)}"]`);
+  // The row a key is moving. Its element is moved with its focus (`moveBefore`), and Chrome then centres one that lands
+  // out of sight by itself: the column is put back where it stood just before, in the same turn, and `moved` scrolls it
+  // only as far as the row needs.
+  let going: { id: string } | null = null;
+  createEffect(
+    () => {
+      order();
+      const row = going && rowOf(going.id);
+      const pane = row ? scrollPane(row) : null;
+      return pane && { pane, top: pane.scrollTop };
+    },
+    (was) => {
+      if (was && was.pane.scrollTop !== was.top) was.pane.scrollTop = was.top;
+    },
+  );
   const moved = async (step: { page: string; before?: string; after?: string } | null, v: ViewRow, focusBack: boolean) => {
     if (!step) return;
+    const mine = focusBack ? (going = { id: v.id }) : null;
+    // A later key's move has its own.
+    const arrived = () => {
+      if (mine && going === mine) going = null;
+    };
     const done = await reorderView(step);
-    if (!done.ok) return void toast(done.why);
+    if (!done.ok) return arrived(), void toast(done.why);
     const at = order().indexOf(v.id);
     announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
-    if (focusBack) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.col [data-view="${CSS.escape(v.id)}"]`)?.focus({ preventScroll: true }));
+    if (!focusBack) return;
+    requestAnimationFrame(() => {
+      arrived();
+      const row = rowOf(v.id);
+      if (!row) return;
+      row.focus({ preventScroll: true });
+      // Moved past the column's edge, it is brought just inside it (the column alone scrolls); in sight, nothing moves.
+      ensureFieldVisible(row, { margin: 0 });
+    });
   };
 
   const onKey = (e: KeyboardEvent, v: ViewRow) => {
@@ -171,6 +200,8 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
               type="button"
               class={viewBadges() ? "row nvw vw-row" : "row vw-row"}
               data-view={v().id}
+              // Its menu (a right click, the menu key, a finger held): kit/ContextMenuHost.tsx `forView`.
+              data-view-menu={hasFeature("view_customize") && canCustomize(v()) ? "" : undefined}
               aria-current={open() === v().id ? "page" : undefined}
               aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
               onClick={() => openView(v(), slugs())}

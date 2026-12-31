@@ -60,7 +60,7 @@ export const project: Translated<typeof en> = {
   "new.chooseIcon": "选择图标",
   "new.icon": "图标",
   "w.chooseModel": "选择模型",
-  "new.startsWith": "初始角色",
+  "new.team": "团队与模型",
   "new.notCreatedShort": "未创建",
   "new.title": "新建项目",
   "new.withAgent": "让智能体来设置",

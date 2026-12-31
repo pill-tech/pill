@@ -435,6 +435,35 @@ async fn opened_and_watched(hub: &Hub) -> String {
     opened.id
 }
 
+/// Review 1 N1 (#96204): behind each subscribe's answer comes a status, even
+/// one that says what the last said: what the answer said may be over by
+/// then, and the viewer has only this to know it by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscribes_answer_is_followed_by_how_the_terminal_stands() {
+    let scratch = Scratch::new("terminals-said-again");
+    let hub = Hub::start().await;
+    std::fs::create_dir_all(scratch.dir.join("home")).unwrap();
+    let _node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[]);
+    hub.hellos(1, SOON).await;
+    remote_commands(&hub, "settings-said-again-on", true).await;
+    let id = opened_and_watched(&hub).await;
+
+    // A program that stays: nothing about the terminal changes from here on.
+    Keys::new("viewer-again").type_in(&hub, &id, "sleep 600\r");
+    let sleeping = |event: &TerminalEventKind| matches!(event, TerminalEventKind::Status { busy: true, program: Some(program), .. } if program == "sleep");
+    let of = id.clone();
+    hub.wait("sleep in the foreground", SOON, move |seen| events_of(seen, &of).any(sleeping).then_some(())).await;
+
+    assert!(hub.send(&HubFrame::Terminal(HubTerminalFrame::Unsubscribe { terminal_id: id.clone() })));
+    subscribe(&hub, &id, None).await;
+    let of = id.clone();
+    hub.wait("its status behind the answer", Duration::from_secs(20), move |seen| {
+        let answered = seen.terminals.iter().rposition(|frame| matches!(frame, NodeTerminalFrame::Reply { reply: TerminalReply::Subscribed { .. }, .. }))?;
+        seen.terminals[answered..].iter().any(|frame| matches!(frame, NodeTerminalFrame::Event { terminal_id, event } if *terminal_id == of && sleeping(event))).then_some(())
+    })
+    .await;
+}
+
 /// Review 1 P1-1: a terminal whose program reads no input, pasted into far
 /// past what its PTY holds, holds up nothing: its resize, its status, the
 /// list, another terminal's typing and output, and the node's other orders
@@ -585,6 +614,18 @@ async fn a_flood_on_a_slow_line_lags_and_recovers_cleanly() {
         }
     }
     assert!(live, "the flood never ended, or its terminal never went on live");
+    // Live, it stays so: what it says next comes with no `Lagged` before it,
+    // nor behind it (the status answers on the terminal's own lane).
+    let (before, lags) = hub.seen(|seen| (events_of(seen, &flood).count(), told_lagged(seen, &flood)));
+    keys.type_in(&hub, &flood, "echo still-live-$((6*7))\r");
+    let id = flood.clone();
+    hub.wait("the second echo, or told it lagged", SOON, move |seen| {
+        let tail: Vec<TerminalEventKind> = events_of(seen, &id).skip(before).cloned().collect();
+        (text_of(&tail).contains("still-live-42") || told_lagged(seen, &id) > lags).then_some(())
+    })
+    .await;
+    status_of(&hub, &flood).await;
+    assert_eq!(hub.seen(|seen| told_lagged(seen, &flood)), lags, "it lagged again once live");
     assert_eq!(hub.seen(|seen| seen.hellos.len()), 1, "the line was given up after it backed up");
 }
 
@@ -595,7 +636,6 @@ async fn a_flood_on_a_slow_line_lags_and_recovers_cleanly() {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_machines_clipboard_is_read_only_while_remote_commands_are_on() {
-    use std::os::unix::fs::PermissionsExt as _;
     let scratch = Scratch::new("terminals-clipboard");
     let hub = Hub::start().await;
     std::fs::create_dir_all(scratch.dir.join("home")).unwrap();
@@ -605,8 +645,7 @@ async fn a_machines_clipboard_is_read_only_while_remote_commands_are_on() {
     std::fs::create_dir_all(&bin).unwrap();
     let (started, held) = (scratch.dir.join("started"), scratch.dir.join("held"));
     let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n[ -f '{held}' ] || {{ echo \"Error: Can't open display: private\" >&2; exit 1; }}\nexec cat '{held}'\n", started.display(), held = held.display());
-    std::fs::write(bin.join("xclip"), script).unwrap();
-    std::fs::set_permissions(bin.join("xclip"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&bin.join("xclip"), script);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let _node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("PATH", path.as_str()), ("DISPLAY", ":97"), ("WAYLAND_DISPLAY", "")]);
     hub.hellos(1, SOON).await;

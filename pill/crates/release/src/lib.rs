@@ -30,6 +30,7 @@ pub mod github_notes;
 pub mod keygen;
 pub mod keys;
 pub mod manifest;
+pub mod programs;
 pub mod root;
 pub mod sigstore;
 pub mod slsa;

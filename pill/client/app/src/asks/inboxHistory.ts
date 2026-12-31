@@ -266,6 +266,9 @@ const ANSWERS: Readonly<Record<string, () => string>> = {
   Approved: () => t("asks.approved"),
   Merged: () => t("asks.pr.merged"),
   Declined: () => t("asks.declined"),
+  Denied: () => t("asks.unl.denied"),
+  "Cancellation not confirmed": () => t("asks.hist.unconfirmed"),
+  "Not cancelled": () => t("asks.hist.notCancelled"),
   "Signed off": () => t("asks.signedOff"),
   "Secret saved": () => t("asks.hist.secretSaved"),
   Given: () => t("asks.given"),
@@ -347,6 +350,22 @@ export function previewWord(e: Pick<HistoryEntry, "kind" | "status" | "preview" 
     return words.some((w) => w !== undefined) ? e.answers.map((a, i) => words[i] ?? a.text).join("；") : said;
   }
   return answerWord(said) ?? answerWords(said, e.parts_count) ?? said;
+}
+
+/** What the hub says is left of a payment the member denied (`still_going`): not over, as an ask that waits is not. */
+const LEFT: ReadonlySet<string> = new Set(["Cancellation not confirmed", "Not cancelled"]);
+
+/** The same line as `previewWord`'s, what is left of a denied payment in it apart (`left`), to be drawn as what waits is. */
+export function previewSpans(e: Pick<HistoryEntry, "kind" | "status" | "preview" | "answers" | "parts_count">): Array<{ text: string; left?: boolean }> {
+  const text = previewWord(e);
+  const answers = e.kind === "ask" && e.status === "answered" && Array.isArray(e.answers) ? e.answers : [];
+  const left = (a: { text: string; own?: boolean }) => !a.own && LEFT.has(a.text);
+  if (!text || !answers.some(left)) return text ? [{ text }] : [];
+  const en = localeNow() === "en";
+  return answers.flatMap((a, i) => {
+    const said = en || a.own ? a.text : (answerWord(a.text) ?? a.text);
+    return [...(i ? [{ text: en ? "; " : "；" }] : []), left(a) ? { text: said, left: true } : { text: said }];
+  });
 }
 
 /** Who raised an entry, where the hub names no one's role or name (`actor_who`, `thread_who`). */

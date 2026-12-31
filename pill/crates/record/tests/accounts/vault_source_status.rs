@@ -55,6 +55,116 @@ fn a_status_that_names_no_locality_is_kept_as_before() {
     let read: VaultSourceStatusSet = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(read.if_locality, None);
     assert_eq!(serde_json::to_value(&read).unwrap(), old);
+    assert!(old["status"].get("unread").is_none() && !read.status.unread, "nor one with nothing unread");
     assert_eq!(w.hub(Command::HubVaultSourceStatus(read)).unwrap().output, Output::Done);
     assert_eq!(source(&w).status, halted());
+}
+
+fn update(w: &mut World, change: serde_json::Value) {
+    let mut all = serde_json::json!({ "id": "vs_keeper" });
+    all.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    w.ok(w.member(), Command::VaultSourceUpdate(serde_json::from_value(all).unwrap()));
+}
+
+/// A world whose source's sign-in was refused.
+fn refused() -> (World, VaultSourceStatus) {
+    let mut w = world();
+    let status = VaultSourceStatus { last_error_code: Some("bad_credential".into()), last_pull_at: Some(1), item_count: 3, ..halted() };
+    w.hub(Command::HubVaultSourceStatus(VaultSourceStatusSet { id: "vs_keeper".into(), status: status.clone(), if_locality: None })).unwrap();
+    (w, status)
+}
+
+/// None of these reaches the manager any other way: it is as refused as it was.
+#[test]
+fn an_edit_that_mends_nothing_leaves_a_source_halted() {
+    for change in [
+        serde_json::json!({ "label": "Work" }),
+        serde_json::json!({ "default_policy": "blanket" }),
+        serde_json::json!({ "paused": true }),
+        serde_json::json!({ "direction": "two_way" }),
+        serde_json::json!({ "schedule": { "every": "manual" } }),
+        // Sent again as it is, beside a rename.
+        serde_json::json!({ "label": "Work", "locality": "hub", "scope": {}, "settings": {} }),
+    ] {
+        let (mut w, status) = refused();
+        let before = source(&w);
+        update(&mut w, change.clone());
+        let now = source(&w);
+        assert_ne!(now, before, "{change}: the edit is kept");
+        // A schedule sets its next slot, and lifts no halt.
+        assert_eq!(VaultSourceStatus { next_pull_at: status.next_pull_at, ..now.status }, status, "{change}");
+    }
+    // Paused and resumed, it is still to mend.
+    let (mut w, status) = refused();
+    update(&mut w, serde_json::json!({ "paused": true }));
+    update(&mut w, serde_json::json!({ "paused": false }));
+    assert_eq!(source(&w).status, status);
+}
+
+/// Nor does one hurry a source that is backing off.
+#[test]
+fn a_rename_leaves_a_failing_source_to_its_backoff() {
+    let mut w = world();
+    let status = VaultSourceStatus { consecutive_failures: 2, last_error_code: Some("provider_locked".into()), last_error_at: Some(1), next_pull_at: Some(9), ..Default::default() };
+    w.hub(Command::HubVaultSourceStatus(VaultSourceStatusSet { id: "vs_keeper".into(), status: status.clone(), if_locality: None })).unwrap();
+    update(&mut w, serde_json::json!({ "label": "Work" }));
+    assert_eq!(source(&w).status, status);
+}
+
+/// Nor does its schedule: a source that is backing off is tried again as that
+/// ends, a manual one never by itself. One that is well goes by its schedule.
+#[test]
+fn a_schedule_leaves_a_failing_source_to_its_backoff() {
+    const HOUR: Millis = 3600 * 1000;
+    let failing = |schedule: serde_json::Value, failures: u32| {
+        let mut w = world();
+        update(&mut w, serde_json::json!({ "schedule": schedule }));
+        let at = w.now;
+        let next = Some(at + retry_backoff_ms(failures));
+        let status = VaultSourceStatus { consecutive_failures: failures, last_error_code: Some("provider_locked".into()), last_error_at: Some(at), last_pull_at: Some(at - 7 * HOUR), next_pull_at: next, ..Default::default() };
+        w.hub(Command::HubVaultSourceStatus(VaultSourceStatusSet { id: "vs_keeper".into(), status: status.clone(), if_locality: None })).unwrap();
+        (w, status)
+    };
+    let (six, daily, at_nine, manual) = (serde_json::json!({ "every": "6h" }), serde_json::json!({ "every": "daily" }), serde_json::json!({ "every": "daily", "hour_utc": 9 }), serde_json::json!({ "every": "manual" }));
+    for failures in [1, 4] {
+        for (from, to) in [(&six, &six), (&daily, &daily), (&daily, &six), (&six, &daily), (&six, &at_nine)] {
+            let (mut w, status) = failing(from.clone(), failures);
+            update(&mut w, serde_json::json!({ "label": "Work", "schedule": to }));
+            assert_eq!(source(&w).status, status, "{failures}: {from} to {to}");
+        }
+        let (mut w, status) = failing(six.clone(), failures);
+        update(&mut w, serde_json::json!({ "schedule": manual }));
+        assert_eq!(source(&w).status, VaultSourceStatus { next_pull_at: None, ..status.clone() }, "{failures}: manual");
+        update(&mut w, serde_json::json!({ "schedule": daily }));
+        assert_eq!(source(&w).status, status, "{failures}: and back");
+    }
+
+    let mut w = world();
+    let pulled = w.now;
+    let well = VaultSourceStatus { last_pull_at: Some(pulled), next_pull_at: Some(9), ..Default::default() };
+    w.hub(Command::HubVaultSourceStatus(VaultSourceStatusSet { id: "vs_keeper".into(), status: well, if_locality: None })).unwrap();
+    update(&mut w, serde_json::json!({ "label": "Work", "schedule": six }));
+    assert_eq!(source(&w).status.next_pull_at, Some(9), "sent again as it is");
+    update(&mut w, serde_json::json!({ "schedule": daily }));
+    assert_eq!(source(&w).status.next_pull_at, Some(pulled + 24 * HOUR));
+}
+
+/// What may mend it has it tried again, and why it failed is still told: only
+/// a sync says it is over.
+#[test]
+fn an_edit_that_may_mend_a_source_lifts_its_halt_and_keeps_its_error() {
+    for change in [
+        serde_json::json!({ "has_credential": true }),
+        serde_json::json!({ "scope": { "vaults": ["Work"] } }),
+        serde_json::json!({ "settings": { "region": "eu" } }),
+        serde_json::json!({ "mode": "jit_metadata" }),
+        serde_json::json!({ "label": "Work", "scope": { "vaults": ["Work"] } }),
+    ] {
+        let (mut w, was) = refused();
+        update(&mut w, change.clone());
+        let now = source(&w).status;
+        assert_eq!((now.halted, now.consecutive_failures), (false, 0), "{change}");
+        assert!(now.next_pull_at.is_some(), "{change}: tried again");
+        assert_eq!((now.last_error_code, now.last_error_at, now.last_pull_at), (was.last_error_code, was.last_error_at, was.last_pull_at), "{change}");
+    }
 }

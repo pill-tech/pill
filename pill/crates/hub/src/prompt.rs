@@ -1370,7 +1370,10 @@ pub(crate) const HOME_ROUTINES_RULE: &str = "Routines: first check (`record_rows
 /// thread's `project_create` is itself the ask, and the member's yes to it
 /// makes the project: Home calls it and raises no ask of its own first, which
 /// would ask them twice (itm_01MAKJ45MT3J5XSQA13XBRD1DP). An open request to
-/// build something is never that yes.
+/// build something is never that yes. A member who asks for a project outright
+/// gets that same call at once, still theirs to approve; the rule says nothing
+/// of it, since a clause for it changed nothing in live replays: 4 of 4 did so
+/// with it and without (itm_01MAKG0VJY5EHWHM9GF7QRX2V3).
 pub(crate) const HOME_PROJECTS_RULE: &str = "Projects: for work that will last or take many steps, offer one without jargon (files, memory, goals): create it (`project_create`), keeping its Hive at no limit, all you learned (no secrets) in `metadata`; that asks them, raise no other; a request to build something is not a yes. Once they say yes to `project_create`, name its `setup_thread` id; open no other discussion.";
 
 /// What every thread of the owner's is told, whatever its harness: what
@@ -1457,6 +1460,60 @@ pub(crate) fn ask_context_rule(tools: &Exposed) -> String {
     } else {
         String::new()
     }
+}
+
+/// Where a `computer_use` ask would set up computer use for a thread given
+/// no `pill_cua` (`runner::context::computer_use_setup_of`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CuaSetup {
+    /// The machine the thread runs on: the ask names none.
+    Own,
+    /// The one other machine it reaches that an ask would set up.
+    Machine(pill_proto::NodeId),
+    /// Several, by name and id: the agent names the one it means.
+    Machines(Vec<(String, pill_proto::NodeId)>),
+}
+
+/// The most machines [`computer_use_off_rule`] names, the rest counted,
+/// and the longest a name is said there (in characters): so its one
+/// sentence stays within 100 tokens however many there are, each machine
+/// told apart by its name and given by its id.
+const CUA_SETUP_NAMED_MOST: usize = 2;
+const CUA_SETUP_NAME_MOST: usize = 12;
+
+/// What a thread given no `pill_cua` is told, last among its opening's
+/// rules, so it never stops at telling the person how to turn computer use
+/// on: one sentence, naming the `computer_use` part to raise as the node and
+/// the hub say it (`pill_proto::cua::ask_part`). Held to the tools it may
+/// call by its caller (`fit_reachable`): nothing for one that may not reach
+/// `ask_raise`.
+pub(crate) fn computer_use_off_rule(setup: &CuaSetup) -> String {
+    let (node, which) = match setup {
+        CuaSetup::Own => (None, String::new()),
+        CuaSetup::Machine(node) => (Some(node), String::new()),
+        CuaSetup::Machines(nodes) => {
+            // As the hub lists machines (`remote_cua.rs`): `Name (id)`, a
+            // name held to one short line.
+            let named = |(name, id): &(String, pill_proto::NodeId)| {
+                let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "'");
+                let name = match name.char_indices().nth(CUA_SETUP_NAME_MOST).map(|(at, _)| at) {
+                    Some(at) => format!("{}\u{2026}", name[..at].trim_end()),
+                    None => name,
+                };
+                if name.is_empty() { id.to_string() } else { format!("{name} ({id})") }
+            };
+            let mut listed = nodes.iter().take(CUA_SETUP_NAMED_MOST).map(named).collect::<Vec<_>>().join(", ");
+            let more = nodes.len().saturating_sub(CUA_SETUP_NAMED_MOST);
+            if more > 0 {
+                listed.push_str(&format!(" or {more} more"));
+            }
+            (None, format!(" and `node` one of {listed}"))
+        }
+    };
+    format!(
+        "Computer use is off for this thread, so it has no pill_cua tools: if it needs the desktop, call `ask_raise` with a part {}{which} for a one-click setup card, then wait for that ask to be answered before you try again.",
+        pill_proto::cua::ask_part(&[], node)
+    )
 }
 
 /// What every turn of a thread that may use Memory is told before its
@@ -2717,8 +2774,26 @@ fn owner_asks_text(channel: &str) -> String {
 /// an integration with an event to wait on is told [`INTEGRATION_EVENTS_RULE`],
 /// held over its ceiling ([`applies_room`]); any other pays nothing. No ceiling
 /// moves.
+///
+/// The opening's block (itm_01MAKG0VJY5EHWHM9GF7QRX2V3): the tags and the
+/// header the node puts around every opening are counted
+/// ([`OPENING_FRAME_CHARS`], [`paid`]), so each ceiling rises by exactly
+/// those 343, keeping the headroom it had. No prompt changes for it.
 #[cfg(test)]
-pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)];
+pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)];
+
+/// What the node's `drive::with_opening` puts around every opening: the
+/// `pill_instructions` tags, the header saying Pill put the block there, and
+/// their line breaks. The node's own tests hold it to this number.
+#[cfg(test)]
+pub(crate) const OPENING_FRAME_CHARS: usize = 343;
+
+/// What a thread pays for `prompt`, the hub's words of its opening, as
+/// [`BUDGETS`] counts it: in characters, with the block they stand in.
+#[cfg(test)]
+pub(crate) fn paid(prompt: &str) -> usize {
+    prompt.chars().count() + OPENING_FRAME_CHARS
+}
 
 /// What a seat's thread may pay over its [`BUDGETS`] ceiling for the rules it
 /// is told only where they apply: how it informs other projects once it sees
@@ -3333,6 +3408,44 @@ pub(crate) mod tests {
         }
     }
 
+    /// A thread given no `pill_cua` is told, in one sentence, the part to
+    /// raise as the node and the hub say it (one `ask_raise` takes as it
+    /// is), naming the machine where it is not its own; held to a thread
+    /// that may reach `ask_raise`, and short.
+    #[test]
+    fn a_thread_given_no_pill_cua_is_told_the_computer_use_ask_in_one_sentence() {
+        let mac: pill_proto::NodeId = "nod_01JD0000000000000000000001".parse().unwrap();
+        let mini: pill_proto::NodeId = "nod_01JD0000000000000000000002".parse().unwrap();
+        let named = |at: &[(&str, &pill_proto::NodeId)]| CuaSetup::Machines(at.iter().map(|(name, id)| ((*name).to_owned(), (*id).clone())).collect());
+        let (box3, box4): (pill_proto::NodeId, pill_proto::NodeId) = ("nod_01JD0000000000000000000003".parse().unwrap(), "nod_01JD0000000000000000000004".parse().unwrap());
+        let long = "Office Workstation 2";
+        let many = named(&[(long, &mac), (long, &mini), ("Box", &box3), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4)]);
+        for (setup, node) in [(CuaSetup::Own, None), (CuaSetup::Machine(mac.clone()), Some(&mac)), (named(&[("Mac", &mac), ("Mini", &mini)]), None), (named(&[("Mac", &mac), ("Mini", &mini), ("Box", &box3)]), None), (many.clone(), None)] {
+            let said = computer_use_off_rule(&setup);
+            assert_eq!(sentences(&said).count(), 1, "{said}");
+            assert!(said.starts_with("Computer use is off for this thread") && said.contains("`ask_raise`") && said.contains("before you try again"), "{said}");
+            let part = pill_proto::cua::ask_part(&[], node).to_string();
+            assert!(said.contains(&part), "{said}");
+            let raised: pill_proto::ask::NewPart = serde_json::from_str(&part).unwrap();
+            assert!(pill_proto::ask::check_parts(&[raised]).is_empty(), "{part}");
+            assert!(tokens_of(&said) <= 100, "{} tokens: {said}", tokens_of(&said));
+            assert_eq!(fit_reachable(&said, &every_tool()), said);
+            assert_eq!(fit_reachable(&said, &Exposed::default()), "", "never told an ask it may not raise");
+            for piece in said.split('`').skip(1).step_by(2) {
+                assert!(catalog().contains(piece) || NOT_TOOLS.contains(&piece), "`{piece}`");
+            }
+        }
+        let several = computer_use_off_rule(&named(&[("Mac", &mac), ("Mini", &mini)]));
+        assert!(several.contains(&format!("and `node` one of Mac ({mac}), Mini ({mini}) for")), "{several}");
+        // Many: the first named, each name held short, the rest counted.
+        let capped = computer_use_off_rule(&many);
+        assert!(capped.contains(&format!("one of Office Works\u{2026} ({mac}), Office Works\u{2026} ({mini}) or 9 more for")), "{capped}");
+        assert!(!capped.contains(box3.as_str()), "{capped}");
+        // A name with nothing in it: its id alone.
+        let unnamed = computer_use_off_rule(&named(&[(" ", &mac), ("Mini", &mini)]));
+        assert!(unnamed.contains(&format!("one of {mac}, Mini ({mini}) for")), "{unnamed}");
+    }
+
     /// Zero drift: every name in backticks in a built-in text is a tool the
     /// hub has, or one of the few arguments and values it names. A tool
     /// renamed or dropped fails here rather than being told to a thread.
@@ -3782,7 +3895,7 @@ pub(crate) mod tests {
         // assistant's (`VAULT_RULE`, `OWNER_ASSISTANT_RULE`), and again the
         // Hive's and workhorse's with PB-4A's words (VC-1 r5), none for this
         // rule.
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for this rule");
+        assert_eq!(BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no ceiling raised for this rule");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
             let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
@@ -3852,7 +3965,7 @@ pub(crate) mod tests {
         // assistant's (`VAULT_RULE`, `OWNER_ASSISTANT_RULE`), and with
         // PB-4A's words the Hive's and workhorse's again (VC-1 r5); PB-4A on
         // its own raised none.
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for PB-4A");
+        assert_eq!(BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no ceiling raised for PB-4A");
     }
 
     /// PB-4A, AB-3H: a Discussion proposes an outcome at once when the
@@ -3957,7 +4070,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for CB-3E or CB-3F");
+        assert_eq!(BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no ceiling raised for CB-3E or CB-3F");
     }
 
     /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the suggestions
@@ -4462,7 +4575,7 @@ pub(crate) mod tests {
             assert!(tool.description.contains(words), "{words}: {}", tool.description);
         }
         assert!(tool.description.chars().count() <= crate::tools::TOOL_DESCRIPTION_CHARS && !tool.description.contains('\u{2026}'), "{}", tool.description);
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for AB-3A");
+        assert_eq!(BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no ceiling raised for AB-3A");
     }
 
     /// By tier: a project's worker (and reader) is told only of the

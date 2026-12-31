@@ -489,7 +489,8 @@ export const SURFACES = (project, thread, task = null, post = null) => [
     who: true,
   },
   { name: "assistant", hash: "/assistant/approved", ready: ".ait", words: [".ait .anm:not([dir])", ".ait .al2:not([dir])", ".ait .aat"], own: [".ait .anm[dir]", ".ait .al2[dir]"], must: () => [".ait .anm[dir]"] },
-  { name: "settings-general", hash: "/settings/general", ready: ".us-rows", words: [".us-row-s", ".us-row-v", ".dpd"] },
+  // A value and what it is measured by ("This hub", "UTC") are two facts, each in its own order: the second after the first.
+  { name: "settings-general", hash: "/settings/general", ready: ".us-rows", words: [".us-row-s", ".us-row-v:not(:has(> .us-row-o))", ".dpd"], after: [[".us-row-v", ".us-row-o"]] },
   // By its address (its slug's `/` encoded, as route.ts writes it); else opened from its wiki's tree.
   { name: "wiki-code", hash: `/p/${encodeURIComponent(project)}/wiki/${encodeURIComponent(CODE_SLUG)}`, ready: ".wk, .pz-w", words: [".wk-sum"], must: () => [".wk-sum"], code: true, prose: true, open: openCodePage },
   // The same doc at its table and its to-do lists.
@@ -507,8 +508,8 @@ export const SURFACES = (project, thread, task = null, post = null) => [
   { name: "board-task", hash: post ? `/p/${encodeURIComponent(project)}/board/${encodeURIComponent(BOARD_CHANNEL)}/m${post}` : `/p/${encodeURIComponent(project)}/board`, ready: ".ab-th", words: [".ab-th", ".ab-brief", ".ab-meta .ab-chn", ".ab-meta .num"], must: () => [".ab-th", ".ab-brief", ".ab-meta .ab-chn"] },
   // Agent Activity: its titles and who started each, in a wide pane's table and in two lines, cut at their own end.
   { name: "agents", hash: `/p/${encodeURIComponent(project)}/agents`, ready: ".ags", words: [], own: [".ags-c1", ".ags-c2", ".ags-r2 .ags-t", ".ags-r2 .ags-by", ".ags-r2 .ags-l2"], stand: [".ags-r2 .ags-l2"], comma: (view) => view.name !== "desktop", open: (app) => openAgents(app, project), must: (view) => (view.name === "desktop" ? [".ags-c1", ".ags-c2"] : [".ags-r2 .ags-t", ".ags-r2 .ags-by", ".ags-r2 .ags-l2"]), arabic: (view) => (view.name === "desktop" ? [".ags-c2"] : [".ags-r2 .ags-l2"]), cut: (view) => (view.name === "desktop" ? [".ags-c1"] : [".ags-r2 .ags-t", ...(view.name === "phone" ? [".ags-r2 .ags-by"] : [])]) },
-  // Six managers: Dashlane is offered only where the hub says `vault_sync_dashlane`, which the demo hub does not.
-  { name: "vault-wizard", hash: "/settings/vault", ready: ".vt-root", words: [], ...SHEET_PARTS, open: openVaultWizard, close: closeSheet, must: () => [".vt-pv-go", ".u-sheet-h > h2"], mark: "vt-pv-go", marks: 6 },
+  // Five managers: Apple Passwords is offered no more, and Dashlane only where the hub says `vault_sync_dashlane`, which the demo hub does not.
+  { name: "vault-wizard", hash: "/settings/vault", ready: ".vt-root", words: [], ...SHEET_PARTS, open: openVaultWizard, close: closeSheet, must: () => [".vt-pv-go", ".u-sheet-h > h2"], mark: "vt-pv-go", marks: 5 },
   { name: "changes", hash: "/", ready: ".app", words: [".chg .pzn.mine > span"], shadow: true, open: (app) => openChanges(app, project, thread), probeOnly: true },
   { name: "kit-code", hash: "/", ready: ".app", words: [], kit: true, probeOnly: true },
   // An ask open from the Inbox: its place among the others ("1 of 27"), where the view draws the stepper.
@@ -668,6 +669,24 @@ const OWN = (sels) => `(() => {
       const drawn = /^"(.+)"$/.exec(getComputedStyle(el, '::after').content), pen = document.createElement('canvas').getContext('2d');
       pen.font = cs.font;
       if (!cut && line.length === chars.length && Math.abs(end.r + (drawn ? pen.measureText(drawn[1]).width : 0) - right) > 1.5) out.bad.push(label + ': off its start edge (' + Math.round(end.r) + ' of ' + Math.round(right) + ')');
+    }
+  return out;
+})()`;
+
+/** In the page, right to left: a value and the fact after it, `[value, fact]`, on one line: each in its own order, the fact
+ *  wholly to the left of the value. */
+const AFTER = (pairs) => `(() => {
+  ${CHARS}
+  const out = { by: {}, bad: [] };
+  for (const [sel, fact] of ${J(pairs)})
+    for (const el of [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length && e.querySelector(':scope > ' + fact)).slice(0, 24)) {
+      const all = charsOf(el), two = all.filter((x) => x.e.closest(fact)), one = all.filter((x) => !x.e.closest(fact));
+      const label = sel + ' "' + one.map((x) => x.c).join('') + '", "' + two.map((x) => x.c).join('') + '"';
+      if (!one.length || !two.length) { out.bad.push(label + ': one of the two not drawn'); continue; }
+      out.by[sel] = (out.by[sel] ?? 0) + 1;
+      if (getComputedStyle(el).direction !== 'rtl') out.bad.push(label + ': its line turned');
+      for (const part of [one, two]) if (!part.some((x) => RTLCH.test(x.c)) && part.some((x, i) => i && x.l < part[i - 1].l)) out.bad.push(label + ': "' + part.map((x) => x.c).join('') + '" out of order');
+      if (!same(one[0], two[0]) || Math.max(...two.map((x) => x.r)) > Math.min(...one.map((x) => x.l)) + 0.5) out.bad.push(label + ': the second not after the first');
     }
   return out;
 })()`;
@@ -966,6 +985,12 @@ export async function runProbes({ only = null, telegram = false, signal = null }
             said(`${where}: ${w.read} labels read ${J(w.by)}`);
             for (const m of s.must?.(view) ?? []) if (!w.by[m] && s.words.includes(m)) failures.push(`${where}: no ${m} on the page to read`);
             failures.push(...w.bad.map((b) => `${where}: ${b}`));
+          }
+          if (s.after) {
+            const a = await app.run(AFTER(s.after));
+            said(`${where}: a value and the fact after it ${J(a.by)}`);
+            for (const [sel] of s.after) if (!a.by[sel]) failures.push(`${where}: no ${sel} with a fact after it to read`);
+            failures.push(...a.bad.map((b) => `${where}: ${b}`));
           }
           if (s.own) {
             const o = await app.run(OWN(s.own));

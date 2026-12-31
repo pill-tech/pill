@@ -119,6 +119,14 @@ test("a file leads with its own kind's icon: a sound is no picture, a deck no pa
   assert.equal(of["a.step"], of["a.glb"], "a CAD model is a model, though nothing here draws it");
 });
 
+test("a file whose ending is a name every object has (`foo.constructor`) is a row like any other", () => {
+  for (const name of ["foo.constructor", "foo.__proto__", "foo.toString"]) {
+    assert.equal(L.iconFor(L.kindOf(name)), "i-box", name);
+    assert.equal(L.glyphFor(name), "i-box", name);
+    assert.equal(L.ofRecord(rec({ name, media_type: "" })).glyph, "i-box", name);
+  }
+});
+
 test("where a file stands: its live revision, never a waiting proposal's number, and nothing said of nothing", () => {
   const said = (st) => L.standingTokens(st).map((t) => t.words);
   assert.deepEqual(said({ rev: 2, proposals: 1, notes: 3 }), ["Proposal", "Rev 2", "3 notes"]);

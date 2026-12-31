@@ -38,7 +38,9 @@
 //!   host, path, query, headers or body) is ever logged. It stops, and every
 //!   tunnel through it ends, when its run's [`Egress`] is dropped.
 //! - **The OS denies every other connection.** macOS: Seatbelt denies all
-//!   network but the proxy's port on `localhost` ([`seatbelt_rules`]), and
+//!   network but the proxy's port on `localhost` ([`seatbelt_rules`]; and,
+//!   for `wacli`'s calls its own background sync answers, that sync's
+//!   socket, by its exact path), and
 //!   the DNS and Keychain services' Mach ports. Linux: preferably a user and
 //!   network namespace of the run's own ([`Net::UserNetns`]: no interface
 //!   but its own loopback, where the proxy's listening socket is made and
@@ -2225,15 +2227,75 @@ pub(crate) const KEYCHAIN_SERVICES: &[&str] = &["com.apple.SecurityServer", "com
 /// The resolver's Mach services: a proxied run resolves no name itself.
 pub(crate) const DNS_SERVICES: &[&str] = &["com.apple.dnssd.service", "com.apple.mDNSResponder", "com.apple.mDNSResponderHelper"];
 
+/// Whether this system's sandbox can let a proxied run reach one local
+/// socket and no other by its path. Seatbelt can. Linux cannot: Landlock
+/// has no rule for a pathname `AF_UNIX` `connect()`, and seccomp cannot read
+/// the path it is given, so its filter refuses every such socket.
+pub(crate) fn supports_unix_socket_allowlist() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Whether a local socket's path may be let out to as it stands: nothing is
+/// there yet (its listener is just starting), or what is there is no link and
+/// has no other name (a hard link: a name here for a socket elsewhere). Any
+/// other error looking at it is a no.
+pub(crate) fn socket_is_its_own(socket: &Path) -> bool {
+    match std::fs::symlink_metadata(socket) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            let linked = std::os::unix::fs::MetadataExt::nlink(&meta) > 1;
+            #[cfg(not(unix))]
+            let linked = false;
+            !meta.file_type().is_symlink() && !linked
+        }
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Each path the rule for one local socket names: its folder as given and as
+/// the system names it, the socket's own name after it. None for a path that
+/// is not absolute, steps back (`..`), ends in more than its name (a `/`), is
+/// not UTF-8, holds a NUL or a line break, or is not its own
+/// ([`socket_is_its_own`]): a socket's link is never followed.
+fn unix_socket_literals(socket: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    let plain = |path: &Path| path.to_str().is_some_and(|text| !text.contains(['\0', '\r', '\n']));
+    let steps_only_down = socket.components().all(|part| !matches!(part, Component::ParentDir | Component::CurDir));
+    let (Some(folder), Some(Component::Normal(name))) = (socket.parent(), socket.components().next_back()) else { return Vec::new() };
+    // `components` passes over a last `/`, which `lstat` would follow a link by.
+    let ends_in_its_name = folder.join(name).as_os_str() == socket.as_os_str();
+    if !socket.is_absolute() || !steps_only_down || !ends_in_its_name || !plain(socket) {
+        return Vec::new();
+    }
+    let named: Vec<PathBuf> = named_both_ways([folder.to_path_buf()]).into_iter().map(|folder| folder.join(name)).collect();
+    if !named.iter().all(|path| socket_is_its_own(path)) {
+        return Vec::new();
+    }
+    named.into_iter().filter(|path| plain(path)).collect()
+}
+
 /// The Seatbelt rules for a proxied run's network and programs, after its
 /// files' ([`crate::integrations`]'s `seatbelt_profile`): no connection in
 /// or out and nothing bound, save its proxy's port on `localhost` when it
-/// has one; no lookup of the Keychain's or the resolver's services; no
-/// program run but `exec`'s (the last matching rule wins).
-pub(crate) fn seatbelt_rules(proxy_port: Option<u16>, exec: &ExecAllow) -> String {
+/// has one and a connection out to each of `unix_sockets`, by its exact path
+/// ([`unix_socket_literals`]), and then no hard link made, so no other socket
+/// is given that path; no lookup of the Keychain's or the resolver's
+/// services; no program run but `exec`'s (the last matching rule wins).
+pub(crate) fn seatbelt_rules(proxy_port: Option<u16>, unix_sockets: &[PathBuf], exec: &ExecAllow) -> String {
     let mut rules = String::from("(deny network-outbound)\n(deny network-inbound)\n(deny network-bind)\n");
     if let Some(port) = proxy_port {
         rules.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"));
+    }
+    let mut sockets: Vec<PathBuf> = Vec::new();
+    for path in unix_sockets.iter().flat_map(|socket| unix_socket_literals(socket)) {
+        if !sockets.contains(&path) {
+            rules.push_str(&format!("(allow network-outbound (literal {}))\n", quoted(&path)));
+            sockets.push(path);
+        }
+    }
+    // Neither `file-write*` nor `network-outbound` covers it.
+    if !sockets.is_empty() {
+        rules.push_str("(deny file-link)\n");
     }
     let names = |services: &[&str]| services.iter().map(|name| format!("(global-name \"{name}\")")).collect::<Vec<_>>().join(" ");
     rules.push_str(&format!("(deny mach-lookup {})\n", names(KEYCHAIN_SERVICES)));

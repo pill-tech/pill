@@ -22,7 +22,7 @@ import { stripAskContext } from "../asks/context";
 import { useModel } from "../model";
 import { entityOf, openEntity, titleNow } from "../attach/entities";
 import { go, go as goPlace, goBack, marks, onLeave, phone, place, replacePlace, settingsAt } from "../route";
-import { seedPane } from "../shell/viewport";
+import { afterSlide, seedPane } from "../shell/viewport";
 import { nameCrumb, sayAbove } from "../shell/breadcrumbs";
 import { ScreenTrail, SecondPaneTrail } from "../shell/ScreenTrail";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
@@ -220,6 +220,7 @@ export { listedModel, modelWords };
 import type { DeliverableRecord } from "../deliverables/types";
 import { Tray } from "./Tray";
 import { QueuedNext } from "./QueuedNext";
+import { createFootRoom } from "./footRoom";
 import { JobSheet } from "./JobSheet";
 import { MoveTo } from "./MoveTo";
 import { toast } from "../kit";
@@ -239,7 +240,7 @@ import { OPEN_MS, OPEN_WHOLE_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
 import { BREATH, IDLE, approach as anchorApproach, awaits as anchorAwaits, copyUnseen, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, turnOver as anchorTurnOver, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
 import type { PromptAnchor, SentUnheld } from "./promptAnchor";
-import { markLast } from "./paneMarks";
+import { lastMark } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
@@ -254,8 +255,8 @@ import { FILE_HASH, filesPlaceAt, filesPlaceOf, openKeptFile, openThreadFile, pa
 import type { ActionDetail, Block, HandoffTurn, SubagentRun, SubagentTraceItem, TraceRow, Turn, WorkItem } from "./blocks";
 import { HandoffSeam } from "./HandoffSeam";
 import { STATE } from "./blocks";
-import type { ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
-import { parseQueuedPeerAnswer } from "./peerConsultBlocks";
+import type { BatchPart, ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
+import { batchParts, parseQueuedPeerAnswer } from "./peerConsultBlocks";
 import { briefDeliverable, mayCarryBrief, splitBrief, stripBriefContext, type BriefDeliverableTarget } from "./brief";
 import { fileIcon, fileKind } from "../attach/fileIcon";
 import { actionsTranslated } from "./actionWords";
@@ -300,6 +301,10 @@ function VerifyHere(props: { thread: string }): JSX.Element {
     </Show>
   );
 }
+
+/** The heights of the messages (px) from which more may lie over them (`msgsRoom`): Jump to latest, the Desk's band and its
+ *  fade, the docked question. */
+const MSGS_ROOM = [44, 72, 120];
 
 /** A thread opened from a link in this one (the sender, linked find): a jump across the app. */
 const openJump = (id: string, project: string | null): void => go({ project, screen: { kind: "thread", id } }, { via: "jump" });
@@ -694,7 +699,9 @@ function FileBar(props: { target: ActionFileTarget; kind: "read" | "edit"; bare?
       <Ic i={fileKindIcon(props.target.path, props.kind)} class="ic ald-fi" />
       <span class="ald-fp">
         <Show when={props.bare} fallback={props.target.path}>
-          <Parted text={props.target.path} />
+          <bdi dir="ltr">
+            <Parted text={props.target.path} />
+          </bdi>
         </Show>
       </span>
       <span class="ald-fo">
@@ -721,8 +728,9 @@ function PatchFiles(props: { thread: string; targets: ActionFileTarget[]; messag
 }
 
 /** What opens the files a call was on, in a native drawer with no path of its own to say: the one it names as a bar, a patch's several as chips. */
-function ActionFiles(props: { thread: string; input: unknown; parts: FileActionParts | null; messageable: boolean }): JSX.Element {
-  const target = createMemo(() => (props.parts ? fileTargetOfInput(props.input, props.parts) : null));
+function ActionFiles(props: { thread: string; input: unknown; parts: FileActionParts | null; own?: ActionFileTarget; messageable: boolean }): JSX.Element {
+  // `own`: the file its view was read from, for one its line cannot name (`Makefile`, `my notes.md`).
+  const target = createMemo(() => (props.parts ? fileTargetOfInput(props.input, props.parts) : null) ?? props.own ?? null);
   const several = createMemo(() => (target() ? [] : fileTargetsOfInput(props.input)));
   return (
     <>
@@ -1083,7 +1091,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
   // Opened to why it failed, the fault mark is on the reason and the line has its own again: one of them, never two.
   const toldWhy = () => open() && !!native() && !!failReason(detail());
   const took = () => (props.item.end ?? 0) - (props.item.at ?? props.item.end ?? 0) >= 1000;
-  const openNamed = (path: string) => void openActionFile(props.thread, { path }, props.messageable !== false);
+  const openNamed = (path: string, node?: string) => void openActionFile(props.thread, { path, ...(node ? { node } : {}) }, props.messageable !== false);
   // The integration it used, drawn in place of the plug (a line that is a subagent, a computer step or a file is not one).
   const brand = createMemo(() => (isAction() && !props.agent && !step() && !parts() ? integrationIconOf(props.item) : null));
   const mark = () => (
@@ -1185,7 +1193,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
           when={step()}
           fallback={
             <Show when={native()} fallback={<ActionBody item={props.item} detail={detail()} failed={failed()} agent={props.agent} id={id} thread={props.thread} parts={parts()} messageable={props.messageable} />}>
-              {(v) => <ActionView id={id} view={v()} said={shownLabel(props.item)} output={str(detail()?.output)} when={took() ? spanTitle(props.item.at, props.item.end, running(), now()) : ""} failed={bad()} reason={failReason(detail())} files={native()?.subject ? undefined : <ActionFiles thread={props.thread} input={detail()?.input} parts={parts()} messageable={props.messageable !== false} />} onOpenFile={openNamed} />}
+              {(v) => <ActionView id={id} view={v()} said={shownLabel(props.item)} output={str(detail()?.output)} when={took() ? spanTitle(props.item.at, props.item.end, running(), now()) : ""} failed={bad()} reason={failReason(detail())} files={native()?.subject ? undefined : <ActionFiles thread={props.thread} input={detail()?.input} parts={parts()} own={native()?.file} messageable={props.messageable !== false} />} onOpenFile={openNamed} />}
             </Show>
           }
         >
@@ -1731,15 +1739,19 @@ const sysBodyId = (thread: string, key: string) => `sy-${idPart(thread)}-${idPar
 /** Whether a message has anything to open: words, or files. One with neither is a row that does not open. */
 const hasBody = (turn: { text: string; files?: SentFile[] }) => turn.text.trim().length > 0 || (turn.files?.length ?? 0) > 0;
 
-/** A queued inline row's own way off the queue (`onRemove`): a quiet button beside its line, never inside its fold. */
-function RemoveQueued(props: { onRemove?: () => void }): JSX.Element {
+/**
+ * A queued inline row's own way off the queue (`onRemove`): a quiet button beside its line, never inside its fold. `all`:
+ * how many messages go with it, on a row that holds several agents'.
+ */
+function RemoveQueued(props: { onRemove?: () => void; all?: number }): JSX.Element {
+  const said = () => (props.all ? t("thread.pane.removeAllFromQueue", { n: props.all }) : t("thread.pane.removeFromQueue"));
   return (
     <Show when={!!props.onRemove}>
       <button
         type="button"
         class="ib sys-go"
-        aria-label={t("thread.pane.removeFromQueue")}
-        title={t("thread.pane.removeFromQueue")}
+        aria-label={said()}
+        title={said()}
         onClick={(e) => {
           e.stopPropagation();
           props.onRemove?.();
@@ -1823,33 +1835,98 @@ const previewOf = (text: string, allowAttached = true, allowInline = true) => {
   return firstLine(words.replace(RAW_IDS, " ").replace(/[`*#>]+/g, " ").replace(MD_UNDERSCORE, "$1 ")).replace(/\s+/g, " ").trim();
 };
 
+/** An agent as a row names it, by its thread (`id`): that thread's title, else its role's name; `known` is "" for neither. */
+function useAgentName(id: () => string | null) {
+  const row = useRow("thread", id);
+  const role = useRow("role", () => str(row()?.role) || null);
+  const title = () => {
+    const t = str(row()?.title).replace(/\s+/g, " ").trim();
+    // Never an id: a title that is only one (a thread not named yet) reads as unnamed.
+    return t && !RAW_ID.test(t) ? t : "";
+  };
+  const roleName = () => cap(str(role()?.name).trim());
+  return { row, title, roleName, known: () => title() || roleName() };
+}
+
+/** The most agents a row that holds several's messages names. */
+const NAMED = 3;
+
+/**
+ * Several agents' messages in one queued row, opened (`batchParts`): each under who sent it, a chip that opens that
+ * thread, and when, the oldest first. What they tag or carry that no message's own words show comes once, after the last.
+ */
+function AgentParts(props: { parts: BatchPart[]; mentions: Row[]; files: SentFile[]; allowAttached: boolean; thread: string; messageable: boolean }): JSX.Element {
+  // Each as `Said` reads it: its words apart from its block, the quotes in them left out.
+  const read = createMemo(() =>
+    props.parts.map((p) => {
+      const block = props.allowAttached ? readAttached(p.text) : null;
+      const words = readInterleavedCitations(block?.words ?? p.text)
+        .flatMap((x) => (x.kind === "text" ? [x.text] : []))
+        .join("\n\n");
+      return { shown: hidePastes(words), files: new Set([...inlineIds(words), ...(block?.attachments ?? []).map((a) => a.id)]) };
+    }),
+  );
+  const tags = (i: number) => props.mentions.filter((m) => !unshown(read()[i]?.shown ?? "", [m]).length);
+  const moreTags = () => props.mentions.filter((m) => read().every((p) => unshown(p.shown, [m]).length > 0));
+  const moreFiles = () => props.files.filter((f) => !read().some((p) => p.files.has(f.id)));
+  return (
+    <>
+      <For each={props.parts}>
+        {(p, i) => (
+          <div class="sys-part">
+            <div class="sys-part-h">
+              <EntityChip kind="thread" id={p.thread} sure label={p.title || t("thread.pane.agent")} />
+              <Stamp at={p.at} />
+            </div>
+            <Said text={p.text} mentions={tags(i())} thread={props.thread} messageable={props.messageable} allowAttached={props.allowAttached} allowDictated={false} />
+          </div>
+        )}
+      </For>
+      <Show when={moreTags().length > 0}>
+        <p class="mnr">
+          <For each={moreTags()}>{(m) => <Tag mention={m} />}</For>
+        </p>
+      </Show>
+      <SentFiles files={moreFiles()} thread={props.thread} messageable={props.messageable} />
+    </>
+  );
+}
+
 /**
  * A message another agent's thread sent this one: a quiet row inline as the hub's own are, tagged as an agent's and
  * named by the thread it came from (its title, else its role's name; never its id), with its first line while folded.
  * Its words open under it; the thread it came from opens from its own button, which never folds the row, and which is
  * not drawn once that thread is known to be gone.
+ *
+ * A queued one that holds several agents' messages (`batch`) is no one agent's: "Agent messages", how many, and who
+ * sent them in place of a first line. Opened, each message is under its own sender (`AgentParts`), whose thread opens
+ * from there.
  */
 function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean }): JSX.Element {
-  const sender = useRow("thread", () => props.turn.senderThread || null);
-  const role = useRow("role", () => str(sender()?.role) || null);
-  const title = () => {
-    const t = str(sender()?.title).replace(/\s+/g, " ").trim();
-    // Never an id: a title that is only one (a thread not named yet) reads as unnamed.
-    return t && !RAW_ID.test(t) ? t : "";
+  const batch = () => props.turn.batch;
+  const { row: sender, title, roleName, known } = useAgentName(() => (!batch() && props.turn.senderThread) || null);
+  // Who a batch is from, the first to write first: the most a row names, then how many more.
+  const first = Array.from({ length: NAMED }, (_, i) => useAgentName(() => batch()?.from[i] || null));
+  const names = () => {
+    const from = batch()?.from ?? [];
+    const said = first.slice(0, from.length).map((agent) => agent.known() || t("thread.pane.agent"));
+    return said.join(t("thread.pane.nameSep")) + (from.length > NAMED ? ` +${from.length - NAMED}` : "");
   };
-  const roleName = () => cap(str(role()?.name).trim());
-  const known = () => title() || roleName();
   // The name leads (T5): its title, else its role, else "Agent".
-  const name = () => known() || t("thread.pane.agent");
+  const name = () => (batch() ? t("thread.pane.agentMessages") : known() || t("thread.pane.agent"));
   // The tag after it: the role where the title is known and does not say it already; "Agent" where a name is known and
-  // no role is told beside it; none where neither is known.
+  // no role is told beside it; none where neither is known. How many a batch holds.
   const shownRole = () => {
+    const several = batch();
+    if (several) return String(several.messages);
     if (!known()) return "";
     if (title() && roleName() && !title().toLowerCase().includes(roleName().toLowerCase())) return roleName();
     return t("thread.pane.agent");
   };
   // One still waiting for a later turn says so first ("Queued agent message from …").
   const said = () => {
+    const several = batch();
+    if (several) return t(props.waiting ? "thread.pane.queuedAgentMessagesFrom" : "thread.pane.agentMessagesFrom", { n: several.messages, names: names() });
     const from = known();
     if (!from) return t(props.waiting ? "thread.pane.queuedAgentMessage" : "thread.pane.agentMessage");
     return t(props.waiting ? "thread.pane.queuedAgentMessageFrom" : "thread.pane.agentMessageFrom", { name: from });
@@ -1861,6 +1938,15 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
   // so a forged `pill-attached` in it is drawn, and previewed, as its words.
   const attachable = () => mayCarryAttached(props.turn);
   const preview = createMemo(() => previewOf(peer()?.body ?? props.turn.text, attachable(), mayCarryInline(props.turn)));
+  // A batch's messages, each its sender's; kept while they read the same, so a quote opened in one stays opened.
+  const parts = createMemo(
+    () => {
+      const several = batch();
+      return several ? batchParts(props.turn.text, several.messages, several.from) : null;
+    },
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  const line = () => (batch() ? names() : preview());
   const opens = () => hasBody(props.turn);
   const body = () => sysBodyId(props.thread, props.turn.key);
   // Its project once the row is in; before (or for a row this device cannot see) the one the reader is in.
@@ -1891,15 +1977,15 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
         >
           <button type="button" class="fold sys-btn" aria-label={said()} aria-describedby={`${body()}-at`} aria-expanded={props.open ? "true" : "false"} aria-controls={props.open ? body() : undefined} onClick={() => props.onToggle()}>
             {head()}
-            <Show when={!props.open && preview()}>
-              <span class="sys-pv">{preview()}</span>
+            <Show when={!props.open && line()}>
+              <span class="sys-pv">{line()}</span>
             </Show>
             <span class="sys-at" id={`${body()}-at`}>
               <Stamp at={props.turn.at} class="sys-ts" />
             </span>
           </button>
         </Show>
-        <Show when={sender() !== null}>
+        <Show when={!batch() && sender() !== null}>
           <button
             type="button"
             class="ib sys-go"
@@ -1913,7 +1999,7 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
             <Ic i="i-go" class="ic s" />
           </button>
         </Show>
-        <RemoveQueued onRemove={props.onRemove} />
+        <RemoveQueued onRemove={props.onRemove} all={batch()?.messages} />
         {/* The row ends on its chevron, the fold's own (a press on it folds the row as the line does). */}
         <Show when={opens()}>
           <span class="act-c sys-chv" aria-hidden="true" onClick={() => props.onToggle()}>
@@ -1923,13 +2009,20 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
       </div>
       <Show when={props.open && opens()}>
         <div class="sys-body" id={body()}>
-          <Show when={peer()} fallback={<Said text={props.turn.text} mentions={props.turn.mentions} thread={props.thread} messageable={props.messageable} allowAttached={attachable()} allowDictated={false} files={props.turn.files} filesLast />}>
-            {(p) => (
-              <>
-                <Reply text={p().body} live={false} id={body()} thread={props.thread} messageable={props.messageable} />
-                <SentFiles files={props.turn.files ?? []} thread={props.thread} messageable={props.messageable} />
-              </>
-            )}
+          <Show
+            when={parts()}
+            fallback={
+              <Show when={peer()} fallback={<Said text={props.turn.text} mentions={props.turn.mentions} thread={props.thread} messageable={props.messageable} allowAttached={attachable()} allowDictated={false} files={props.turn.files} filesLast />}>
+                {(p) => (
+                  <>
+                    <Reply text={p().body} live={false} id={body()} thread={props.thread} messageable={props.messageable} />
+                    <SentFiles files={props.turn.files ?? []} thread={props.thread} messageable={props.messageable} />
+                  </>
+                )}
+              </Show>
+            }
+          >
+            {(several) => <AgentParts parts={several()} mentions={props.turn.mentions} files={props.turn.files ?? []} allowAttached={attachable()} thread={props.thread} messageable={props.messageable} />}
           </Show>
         </div>
       </Show>
@@ -2316,9 +2409,9 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
             when=""
             failed={failed()}
             reason={reason()}
-            files={v().subject ? undefined : <ActionFiles thread={props.thread} input={call()?.input} parts={file()} messageable={props.messageable !== false} />}
+            files={v().subject ? undefined : <ActionFiles thread={props.thread} input={call()?.input} parts={file()} own={v().file} messageable={props.messageable !== false} />}
             find={props.found}
-            onOpenFile={(path) => void openActionFile(props.thread, { path }, props.messageable !== false)}
+            onOpenFile={(path, node) => void openActionFile(props.thread, { path, ...(node ? { node } : {}) }, props.messageable !== false)}
           />
         )}
       </Show>
@@ -3336,12 +3429,39 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   // The thread's end already says what stopped: the live end's Stuck line, or the last turn's failure notice (unless a
   // newer refusal with other words came after it, which only the Desk says). The rule is deskState.ts's.
   const errorAtEnd = () => threadErrorAtEnd({ stuck: ownLine()?.kind === "stuck", ahead: sentAhead().length, last: turns()[turns().length - 1], row: row() });
+  // What the messages have room for over them: nothing under 44px of them; Jump to latest alone from 44; all of the Desk's
+  // band and its fade from 72; the question docked at their top from 120 (the 72px it covers and two lines to read). A
+  // phone's keys, or a phone on its side, leave them less, and what lay on them then washed out the header over them and
+  // the composer under them. Told before the frame is drawn; with the room back it waits out the keys' slide, the composer
+  // still on its way down over where it will stand.
+  const [msgsRoom, setMsgsRoom] = createSignal(MSGS_ROOM.length, { ownedWrite: true });
+  onSettled(() => {
+    const el = scroller;
+    if (!el || typeof ResizeObserver !== "function") return;
+    let wait: (() => void) | undefined;
+    const ro = new ResizeObserver(() => {
+      wait?.();
+      wait = undefined;
+      // Out of the page (a thread kept out of sight), they have no height to tell.
+      const h = el.offsetHeight;
+      if (!h) return;
+      const room = MSGS_ROOM.filter((px) => h >= px).length;
+      if (room > msgsRoom()) wait = afterSlide(() => setMsgsRoom(room));
+      else setMsgsRoom(room);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      wait?.();
+    };
+  });
   // The Desk's band covering the thread's foot (`deskCovers`): the thread's own scroll keeps clear of it (`msgs-over`,
   // a scroll padding as tall as the band), so what the keyboard's focus brings into view is never left under it. Jump to
   // latest alone in a wide pane's gutter covers nothing: no padding then.
   // Held as a memo (`deskOverFoot`, made once all it reads is: below).
   const deskOverAt = () =>
     !!row() &&
+    msgsRoom() >= 2 &&
     deskCovers({ state: desk(), status: deskLine(), wide: wide(), mobile: mobile(), perched: !!perchOn(), composer: messageable(), away: away() && !detached(), errorAtEnd: errorAtEnd(), pals: !crafted() });
   // At rest in a narrow tablet or desktop pane, it steps into the composer; never on a phone.
   const restIn = () => restsIn({ state: desk(), wide: wide(), mobile: mobile(), composer: messageable() });
@@ -3831,10 +3951,10 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     };
     step();
   };
-  const focusComposer = () => {
-    const el = scroller?.closest(".th")?.querySelector<HTMLElement>(".cmp [contenteditable='true'], .cmp textarea");
-    el?.focus({ preventScroll: true });
-  };
+  const composerField = () => scroller?.closest(".th")?.querySelector<HTMLElement>(".cmp [contenteditable='true'], .cmp textarea") ?? null;
+  const focusComposer = () => composerField()?.focus({ preventScroll: true });
+  // Where the foot's two lists open: in it, or in a sheet where one whole row has no room there.
+  const footRoom = createFootRoom({ pane: () => sectionEl, has: (line) => (line === "queued" ? inlineNext().length : trayItems().length) > 0 });
   // S6: a thread an agent or Pill opened, that no person has kept yet, says how to keep it above its messages.
   const opener = useRow("thread", () => str((row()?.origin as Row | null | undefined)?.thread) || null);
   const openerRole = useRow("role", () => str(opener()?.role) || null);
@@ -4371,6 +4491,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       if (has === "whole") follow.opened(Math.max(OPEN_WHOLE_MS, OPEN_MS - (performance.now() - turnsIn)));
     },
   );
+  // The thread's last child, marked for the sheets (`data-last`) as it is drawn, before anything here reads the page.
+  const lastDrawn = lastMark(() => scroller);
   // Only the turns near the screen are drawn (a thread can hold thousands).
   const list = useVirtual({
     items: turns,
@@ -4381,6 +4503,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     // A live reply updates its turn piece by piece: scrolled up, the list measures it once a frame, not once a piece.
     streaming: live,
     after: () => (window() as Window | undefined)?.after ?? 0,
+    onDrawn: lastDrawn.mark,
     // The list keeping the turn read in place scrolled the thread: that scroll is not the reader's.
     onAdjust: follow.noteTop,
     // The list's own reads of how tall the turns are (its look lays the page out): a turn shorter for that moment (the
@@ -4660,12 +4783,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     if (anchorFrame) cancelAnimationFrame(anchorFrame);
     anchorFrame = 0;
   });
-  // Before the look below: the last turn is marked first, so a held prompt is measured with the turns as they are drawn.
-  onSettled(() => {
-    const list = scroller;
-    if (!list) return;
-    return markLast(list);
-  });
+  // Before the look below: what comes or goes at the end by itself is marked first, so a held prompt is measured with it.
+  onSettled(() => lastDrawn.watch());
   // The thread's own children come and go (the bubble drawn as sent taken away as its copy comes, drawn elsewhere in
   // the list): looked at before the frame is drawn, while a prompt is held, so its copy is held at the top from the
   // first frame it is in. A turn added or taken resizes nothing the resize watch is told of until a frame later.
@@ -4866,6 +4985,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     // for access and requests. Kept at the end through each of them while it follows.
     () => [turns(), sentAhead(), inlineQueued(), looseAsks(), perchOn(), desk(), placed(), live(), liveEndKind(), ownLine(), sentSays(), inlineCurrent(), inlineNext(), cuaActive(), waiting(), access(), requests(), uploading()],
     () => {
+      // Drawn just now: marked before a message just sent, or the end, is measured.
+      lastDrawn.mark();
       // A message the reader just sent from here takes them to the end, wherever they were reading. One that only
       // comes into the transcript (a queued message the turn took, the copy of one sent a while ago, one sent from
       // another tab or device) moves nothing: at the end it is followed, scrolled up the screen stays where it is.
@@ -5024,8 +5145,35 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     }
     return done();
   };
-  /** Walks the virtual list to turn `at`, as a card is shown from the group, until its node is drawn. */
-  const walkTo = (at: number, key: string, live: () => boolean) =>
+  /** How far under where a landing puts it (`under`, from the pane's top) an element is, on screen now. */
+  const offOf = (el: Element, under: number) => el.getBoundingClientRect().top - (scroller?.getBoundingClientRect().top ?? 0) - under;
+  /**
+   * A landing held for this frame: what grew since is first made up for by the list (`landed`), and only what is still
+   * out is written to the scroll. The other way round both made up for the same growth, and the pane swung past its place
+   * and back. False: the scroll was moved.
+   */
+  const holdAt = (find: () => Element | null, under: () => number) => {
+    if (!scroller) return true;
+    const before = scroller.scrollTop;
+    list.landed();
+    for (let n = 0; n < 4; n++) {
+      const el = find();
+      const off = el ? offOf(el, under()) : 0;
+      if (Math.abs(off) <= 1) break;
+      const was = scroller.scrollTop;
+      scroller.scrollTop = was + off;
+      // An end of the thread: as near as it goes.
+      if (Math.abs(scroller.scrollTop - was) < 1) break;
+      follow.noteTop(scroller.scrollTop);
+      list.landed();
+    }
+    return Math.abs(scroller.scrollTop - before) < 1;
+  };
+  /**
+   * Brings turn `at` to the screen and gives its node: the list draws it there and puts it in its place before the frame
+   * is drawn (`list.bring`), so no turn on the way is ever seen. `under`: how far below the pane's top its own is to be.
+   */
+  const walkTo = (at: number, key: string, live: () => boolean, under: () => number = () => findTop() + 16) =>
     new Promise<HTMLElement | null>((res) => {
       // Already on screen (the newest match, as the query is typed): nothing moves, and a live thread stays held at
       // its end (Review 1 P2-4).
@@ -5033,7 +5181,11 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       if (shown && scroller) {
         const r = shown.getBoundingClientRect();
         const box = scroller.getBoundingClientRect();
-        if (r.bottom > box.top && r.top < box.bottom) return res(shown);
+        if (r.bottom > box.top && r.top < box.bottom) {
+          // The turn an earlier jump landed on no longer holds the screen: this is where the reader went since.
+          if (!follow.stuck) list.landed(null);
+          return res(shown);
+        }
       }
       follow.stuck = false;
       follow.upAt = performance.now();
@@ -5044,13 +5196,12 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
         if (!live() || !scroller) return res(null);
         const el = scroller.querySelector<HTMLElement>(`[data-k="${CSS.escape(key)}"]`);
         if (el) return res(el);
+        // Turns read in above meanwhile move it along the list: found by its key again.
+        const i = turns()[at]?.key === key ? at : turns().findIndex((t) => t.key === key);
+        const to = i < 0 ? null : list.bring(i, (turn) => offOf(turn, under()));
+        if (to) return res(to);
+        // The pane not laid out yet, or the turn not there: the next frame.
         if (++tries > 60) return res(null);
-        const { start, end, above, below, spacer } = list.span();
-        const n = turns().length;
-        // Past what the spacer holds before the first turn (the room made for older history, what it took up).
-        if (at < start) scroller.scrollTop = Math.max(0, Math.max(0, spacer - above) + (above * at) / Math.max(1, start));
-        else if (at >= end) scroller.scrollTop = scroller.scrollHeight - below + (below * (at - end)) / Math.max(1, n - end) - scroller.clientHeight / 2;
-        list.scrolled();
         requestAnimationFrame(step);
       };
       step();
@@ -5104,21 +5255,15 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     el0.scrollTop = r.top;
     follow.noteTop(el0.scrollTop);
     list.scrolled();
-    if (!(await walkTo(i, r.key, live))) return;
+    if (!(await walkTo(i, r.key, live, () => r.offset))) return;
     // Put back, and held there while the turns around it are measured and drawn (a narrower pane, an iPad, wraps them
     // taller than guessed): frame by frame until it has held still a moment, the reader takes it, or it is let be.
     const until0 = performance.now() + READING_SETTLE_MS;
     let still = 0;
     while (live() && !follow.stuck && !own() && performance.now() < until0 && still < READING_STILL_FRAMES) {
-      const at = scroller!.querySelector<HTMLElement>(`[data-k="${CSS.escape(r.key)}"]`);
-      if (!at) break;
-      const off = at.getBoundingClientRect().top - scroller!.getBoundingClientRect().top - r.offset;
-      if (Math.abs(off) > 1) {
-        scroller!.scrollTop += off;
-        follow.noteTop(scroller!.scrollTop);
-        list.scrolled();
-        still = 0;
-      } else still++;
+      const at = () => scroller!.querySelector<HTMLElement>(`[data-k="${CSS.escape(r.key)}"]`);
+      if (!at()) break;
+      still = holdAt(at, () => r.offset) ? still + 1 : 0;
       await frame();
     }
   };
@@ -5739,14 +5884,23 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   let jumpGen = 0;
   /** Under the dock for what is no question (its own question docks over it); at the top for a question, which undocks. */
   let landUnder = 0;
-  const landOn = async (first: HTMLElement, find: () => HTMLElement | null, live: () => boolean) => {
+  /** How far below the pane's top a landing puts it. */
+  const landingUnder = () => findTop() + landUnder + 16;
+  /**
+   * `turn`: the turn landed on, what holds the screen from here (null: none of them, the brief or an ask above them).
+   * `walked`: the list brought it here, so it is held as any landing that moved the pane.
+   */
+  const landOn = async (first: HTMLElement, find: () => HTMLElement | null, live: () => boolean, turn: string | null, walked: boolean) => {
     let el: HTMLElement | null = first;
     let letGo = false;
-    let moved = false;
+    let moved = walked;
+    // Said though nothing moves: a turn drawn already was not brought here (`walkTo`), and the last jump's still held.
+    if (!follow.stuck) list.landed(turn);
+    // All before the frame is drawn: each write drawn for at once (`list.landed`), so what is seen first is the landing.
     for (let n = 0; n < 8 && live() && scroller; n++) {
       if (!el?.isConnected) el = find();
       if (!el) return null;
-      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + landUnder + 16);
+      const off = offOf(el, landingUnder());
       if (Math.abs(off) <= 1) break;
       const before = scroller.scrollTop;
       scroller.scrollTop = before + off;
@@ -5763,8 +5917,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
         follow.watchEnd();
       }
       follow.noteTop(scroller.scrollTop);
-      list.scrolled();
-      await frame();
+      list.landed(turn);
     }
     // Held there while the turns around it are measured and drawn (taller or shorter than guessed), frame by frame until
     // it has held still a moment, the reader scrolls, or it is let be: as the way back from Expanded does (`toReading`).
@@ -5773,16 +5926,12 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     let still = 0;
     while (moved && !follow.stuck && live() && scroller && !own() && performance.now() < until0 && still < READING_STILL_FRAMES) {
       await frame();
-      if (!el?.isConnected) el = find();
+      // The reader's hand on it in that frame: theirs from here, never put back (nor taken for the page's own scroll).
+      if (follow.stuck || !live() || own()) break;
+      // Looked for again: a card in the turn may be drawn a frame after it (until then, the turn stands for it).
+      el = find();
       if (!el) break;
-      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + landUnder + 16);
-      const before = scroller.scrollTop;
-      if (Math.abs(off) > 1) {
-        scroller.scrollTop = before + off;
-        follow.noteTop(scroller.scrollTop);
-        list.scrolled();
-      }
-      still = Math.abs(scroller.scrollTop - before) < 1 ? still + 1 : 0;
+      still = holdAt(find, landingUnder) ? still + 1 : 0;
     }
     if (!el?.isConnected) el = find();
     if (el) {
@@ -5819,17 +5968,21 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const walkAndLand = async (gen: number, key: string | null, place: "turn" | "top" | "bottom", find: () => HTMLElement | null, said: string, mark: string | null) => {
     const live = () => gen === jumpGen && !!scroller?.isConnected;
     if (!scroller) return;
+    const stood = scroller.scrollTop;
     if (key) {
       const i = turns().findIndex((t) => t.key === key);
-      if (i < 0 || !(await walkTo(i, key, live))) return;
-      await frame();
+      if (i < 0 || !(await walkTo(i, key, live, landingUnder))) return;
     } else if (place === "top" && list.span().start > 0) {
       const first = turns()[0];
-      if (first && !(await walkTo(0, first.key, live))) return;
-      await frame();
+      if (first && !(await walkTo(0, first.key, live, landingUnder))) return;
     }
-    const el = live() ? find() : null;
-    if (!el || !(await landOn(el, find, live)) || !live()) return;
+    let el = live() ? find() : null;
+    // What stands outside the turns (the brief, an ask above them) may come a frame after the list reaches it.
+    if (!el && !key && live()) {
+      await frame();
+      el = live() ? find() : null;
+    }
+    if (!el || !(await landOn(el, find, live, key, Math.abs(scroller.scrollTop - stood) >= 1)) || !live()) return;
     if (mark) {
       markHold = { id: mark, top: scroller!.scrollTop };
       setActiveMark(mark);
@@ -6270,13 +6423,14 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             coarse={coarse()}
             phone={phone()}
             underCua={slotShown()}
+            working={running()}
             shotsOpen={stripPanel() ? shotsOf() : null}
             onShots={openShots}
           />
         </Show>
       </div>
       <Show when={!covered()}>
-        <ReadingDock question={find.open() ? null : (dockedQuestion()?.label ?? null)} gutter={docked().gutter} scroller={() => scroller} onQuestion={() => dockedQuestion() && jumpToLandmark(dockedQuestion()!)} />
+        <ReadingDock question={find.open() || msgsRoom() < MSGS_ROOM.length ? null : (dockedQuestion()?.label ?? null)} gutter={docked().gutter} scroller={() => scroller} onQuestion={() => dockedQuestion() && jumpToLandmark(dockedQuestion()!)} />
       </Show>
       <div
         class={{ msgs: true, "msgs-over": deskOverFoot(), "msgs-over-up": deskOverFoot() && desk() === "needs" && !mobile() && !crafted() }}
@@ -6732,6 +6886,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           mobile={mobile()}
           errorAtEnd={errorAtEnd()}
           pals={!crafted()}
+          room={msgsRoom()}
           onWide={(w) => {
             if (w === wide()) return;
             setWide(w);
@@ -6751,8 +6906,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           Above it, under the same one hairline, what waits for the next turn while one streams (`inlineNext`): folded
           to "Queued N" until opened, its rows still `data-q` (never `data-k`: the list measures only the turns). */}
       <div class="th-foot">
-        <QueuedNext thread={props.id} items={inlineNext()} row={inlineRow} onGone={focusComposer} />
-        <Tray thread={props.id} items={trayItems()} waiting={trayWaits()} stop={!messageable() && live() && trayWaits()} onStop={stop} onJob={openJob} onShow={(b) => (b.startsWith(RENDER_BLOCK_PREFIX) ? showRender(b.slice(RENDER_BLOCK_PREFIX.length)) : showCard(b))} onGone={focusComposer} ready={trayReady()} />
+        <QueuedNext thread={props.id} items={inlineNext()} row={inlineRow} onGone={focusComposer} room={footRoom} field={composerField} />
+        <Tray thread={props.id} items={trayItems()} waiting={trayWaits()} stop={!messageable() && live() && trayWaits()} onStop={stop} onJob={openJob} onShow={(b) => (b.startsWith(RENDER_BLOCK_PREFIX) ? showRender(b.slice(RENDER_BLOCK_PREFIX.length)) : showCard(b))} onGone={focusComposer} ready={trayReady()} room={footRoom} field={composerField} />
         <Show when={toVerify()}>
           {(turn) => (
             <Loading>

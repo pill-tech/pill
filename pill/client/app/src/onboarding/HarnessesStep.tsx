@@ -5,7 +5,7 @@
 // connected. Every account harness (Muse Code and OpenCode too) signs in once, at the hub, as Settings, Harnesses has
 // it: never on each machine as well. Ready is what the hub says can run (`runnable`), never a guess.
 
-import { For, Show, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { Ic, Pg, harnessName, str } from "../ui";
@@ -109,6 +109,8 @@ export function HarnessAuth(props: {
   const adding = () => s.api.adding() === props.harness;
   const setAdding = (on: boolean) => (on ? s.api.setAdding(props.harness) : adding() && s.api.setAdding(""));
   onCleanup(() => setAdding(false));
+  // Begun from outside this panel too (Connect's Bring an API key): on its API side, whatever it runs on or would first.
+  createEffect(adding, (on) => void (on && setSide("api")));
   // Not set up yet, with pill-router connected and serving it: pill-router first, the way in that needs no sign-in.
   const runsOn = (): Way => {
     const mode = auth().mode;
@@ -416,7 +418,7 @@ export interface RowItem {
   id: string;
   label: string;
   account?: string;
-  /** A connected machine has it installed. */
+  /** A connected machine has it installed, and it runs there as it is. */
   here: boolean;
   signedInHere: boolean;
 }
@@ -449,6 +451,8 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
     if (added()) return waiting() ? (props.open && captureOffered() ? "" : t("onboarding.harness.waitsSignIn")) : ownSignInOnly(h().id) ? t("onboarding.harness.eachMachine") : t("onboarding.harness.notSetUp");
     if (h().here) return h().signedInHere ? t("onboarding.harness.installedSignedIn") : t("onboarding.harness.installed");
     if (ownSignInOnly(h().id)) return t("onboarding.harness.eachMachine");
+    // The machines have answered, and none has it: said only then, so a slow one's own is never called missing.
+    if (s.detected()) return t("onboarding.harness.onFirstUse");
     // Every way in it can take, none pushed over the others; pill-router only once it is connected.
     if (s.pillRouter() && pillRouterRoutable(h().id)) return accountCapable(h().id) ? t("onboarding.harness.waysAll") : t("onboarding.harness.waysRouterApi");
     return accountCapable(h().id) ? t("onboarding.harness.waysAccountApi") : t("onboarding.way.api");

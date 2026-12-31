@@ -120,15 +120,16 @@ html[data-u-at="phone"] .fa-o .us-row-e > .ic {
   inset-block-start: calc(50% - 7px);
   inset-inline-end: 0;
 }
-/* A machine's page: the section stands off the page's first words and the drives off it, as a page's own sections do
+/* A machine's File access and Computer use: the section stands off the page's first words and the drives off it, as a page's own sections do
    (settings-lineless.css, settings-surfaces.css), less the 8 the machine's page puts between its parts. */
-html:not([data-u-at="phone"]) .us-lead + .pfab > .fa-m {
+html:not([data-u-at="phone"]) .us-lead + .pfab > .fa-m,
+html:not([data-u-at="phone"]) .us-lead + .pcu > .us-sec:first-child {
   margin-top: 20px;
 }
-html:not([data-u-at="phone"]) .pfab > .fa-m + .us-sec {
+html:not([data-u-at="phone"]) :is(.pfab > .fa-m, .pcu > .us-sec) + .us-sec {
   margin-top: 28px;
 }
-html[data-u-at="phone"] .pfab > .fa-m + .us-sec.us-sec {
+html[data-u-at="phone"] :is(.pfab > .fa-m, .pcu > .us-sec) + .us-sec.us-sec {
   margin-top: 24px;
 }
 /* The sheet is the surface on a phone, so its rows keep the sheet's own edges, in line with its title and its Done. */

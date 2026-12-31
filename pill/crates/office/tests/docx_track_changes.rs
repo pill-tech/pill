@@ -1817,3 +1817,163 @@ fn a_change_of_revisions_alone_is_a_change() {
     )));
     assert_eq!(d.summary, "Tracked changes updated");
 }
+
+#[test]
+fn tracked_edits_in_and_across_links_strike_and_put_back() {
+    let look = r#"<w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>"#;
+    let line = p(&format!(
+        r#"{}<w:hyperlink r:id="rId1"><w:r>{look}<w:t>our</w:t></w:r><w:r>{look}<w:t xml:space="preserve"> site</w:t></w:r></w:hyperlink><w:r><w:drawing/></w:r>{}<w:hyperlink w:anchor="a">{}</w:hyperlink><w:hyperlink w:anchor="b">{}</w:hyperlink>{}"#,
+        t("See "),
+        t(" or "),
+        t("top"),
+        t("end"),
+        t(" now"),
+    ));
+    let b = doc(&format!("{line}{}", p(&t("last"))));
+    let text: Vec<char> = texts(&b)[0].chars().collect();
+    assert_eq!(
+        text.iter().collect::<String>(),
+        "See our site or topend now"
+    );
+    let mine = || json!({ "op": "docx_reject_revisions", "author": "Pill" });
+    let count = |xml: &str, what: &str| xml.matches(what).count();
+    for start in 0..=text.len() {
+        for end in start..=text.len() {
+            for new in ["", "x", " new "] {
+                let old: String = text[start..end].iter().collect();
+                if old == new {
+                    continue;
+                }
+                let what = format!("{start}..{end} {new:?}");
+                let want: String = text[..start]
+                    .iter()
+                    .copied()
+                    .chain(new.chars())
+                    .chain(text[end..].iter().copied())
+                    .collect();
+                let op = json!({ "op": "docx_replace_text_range", "block_index": 0, "start": start, "end": end, "expect_text": old, "new_text": new });
+                let out = run(&b, tracked(&op)).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(texts(&out)[0], want, "{what}");
+                let xml = body(&out);
+                assert_eq!(
+                    (count(&xml, "<w:hyperlink "), count(&xml, "<w:drawing/>")),
+                    (3, 1),
+                    "{what}: {xml}"
+                );
+                assert_eq!(texts(&run(&out, accept_all()).unwrap())[0], want, "{what}");
+                let back = run(&out, mine()).unwrap();
+                assert_eq!(texts(&back), texts(&b), "{what}");
+                assert_eq!(count(&body(&back), "<w:hyperlink "), 3, "{what}");
+
+                // Withdrawn and typed again at its place, it lands where it was.
+                let typed: Vec<TrackedRevision> = look_for(&out, K::Insertion);
+                if let [one] = typed.as_slice() {
+                    let less = run(
+                        &out,
+                        json!({ "op": "docx_reject_revisions", "revision_ids": [one.id] }),
+                    )
+                    .unwrap();
+                    let again = json!({ "op": "docx_replace_text_range", "block_index": 0, "start": start, "end": start, "expect_text": "", "new_text": new });
+                    let again = run(&less, tracked(&again)).unwrap();
+                    if start < end {
+                        assert_eq!(put_at(&body(&again)), put_at(&xml), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tracked_words_at_a_links_edge_stay_on_their_side_of_it() {
+    let b = doc(&p(&format!(
+        r#"{}<w:hyperlink r:id="rId1">{}</w:hyperlink>{}"#,
+        t("See "),
+        t("our site"),
+        t(" now")
+    )));
+    let put = |b: &[u8], start: usize, end: usize, old: &str, new: &str| {
+        let op = json!({ "op": "docx_replace_text_range", "block_index": 0, "start": start, "end": end, "expect_text": old, "new_text": new });
+        run(b, tracked(&op)).unwrap()
+    };
+    let link = |b: &[u8]| {
+        let xml = body(b);
+        let from = xml.find("<w:hyperlink ").unwrap();
+        let inner = &xml[from..xml.find("</w:hyperlink>").unwrap()];
+        let words = inner.split("<w:t").skip(1);
+        words
+            .filter_map(|x| x.split_once('>')?.1.split('<').next())
+            .collect::<String>()
+    };
+    // Beside it, a letter of its word or not, so it is there again once
+    // withdrawn and typed again.
+    for (at, new) in [(4, "draft "), (4, "draft"), (12, "s"), (12, ", ok")] {
+        assert_eq!(link(&put(&b, at, at, "", new)), "our site", "{at} {new:?}");
+    }
+    // But words begun in it are gone on with in it.
+    let begun = put(&b, 8, 12, "site", "pag");
+    assert_eq!(link(&begun), "our pag");
+    let on = put(&begun, 11, 11, "", "es");
+    assert_eq!(link(&on), "our pages");
+    assert_eq!(texts(&on)[0], "See our pages now");
+    assert_eq!(link(&put(&on, 13, 13, "", " and maps")), "our pages");
+    // Also where the word's last letter was there before.
+    let begun = put(&b, 8, 11, "sit", "pag");
+    assert_eq!(link(&begun), "our page");
+    assert_eq!(link(&put(&begun, 12, 12, "", "s")), "our pages");
+    assert_eq!(link(&put(&begun, 12, 12, "", ", ok")), "our page");
+}
+
+#[test]
+fn tracked_words_never_bring_back_a_link_someone_else_struck() {
+    let line = |inner: &str| {
+        doc(&p(&format!(
+            r#"{}<w:hyperlink r:id="rId1">{inner}</w:hyperlink>{}"#,
+            t("See "),
+            t(" now")
+        )))
+    };
+    let accepted = |b: &[u8], new: &str| {
+        let op = json!({ "op": "docx_replace_text_range", "block_index": 0, "start": 4, "end": 4, "expect_text": "", "new_text": new });
+        let out = run(&run(b, tracked(&op)).unwrap(), accept_all()).unwrap();
+        let xml = body(&out);
+        let link = xml.split_once("<w:hyperlink ").map_or(String::new(), |x| {
+            let inner = x.1.split_once("</w:hyperlink>").unwrap().0;
+            let words = inner.split("<w:t").skip(1);
+            words
+                .filter_map(|x| x.split_once('>')?.1.split('<').next())
+                .collect()
+        });
+        (texts(&out)[0].clone(), link)
+    };
+    // All of it struck, by Maya: the words typed there are no link.
+    let theirs = line(&del(1, "Maya", "our site"));
+    assert_eq!(
+        accepted(&theirs, "the shop"),
+        ("See the shop now".into(), String::new())
+    );
+    // Its first word struck: words typed before it stay before it.
+    let first = line(&format!("{}{}", del(1, "Maya", "our "), t("site")));
+    assert_eq!(
+        accepted(&first, "also "),
+        ("See also site now".into(), "site".into())
+    );
+    // Struck by whoever types there: a replacement, and the link's.
+    let own = line(&del(1, "Pill", "our site"));
+    assert_eq!(
+        accepted(&own, "the shop"),
+        ("See the shop now".into(), "the shop".into())
+    );
+}
+
+fn look_for(bytes: &[u8], kind: K) -> Vec<TrackedRevision> {
+    let all = look(bytes).tracked_changes.revisions;
+    all.into_iter().filter(|r| r.kind == kind).collect()
+}
+
+/// What stands before the words put in: the links opened and closed, and
+/// the pictures.
+fn put_at(xml: &str) -> [usize; 3] {
+    let before = &xml[..xml.find("<w:ins ").unwrap()];
+    ["<w:hyperlink ", "</w:hyperlink>", "<w:drawing/>"].map(|x| before.matches(x).count())
+}

@@ -11,14 +11,19 @@ const M = await load("views/model");
 const read = (rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), "utf8");
 const row = (id, rank, over = {}) => M.viewOf({ id, project: "prj_1", slug: id, title: id, rank, status: "pinned", version: 1, ...over });
 
-test("All views' groups are what the sidebar draws, then pinned past its fold, suggested, hidden", () => {
+test("All views' groups are what the sidebar draws (every pinned row), then suggested, hidden", () => {
   const rows = [row("g", "7"), row("a", "1"), row("b", "2"), row("c", "3"), row("d", "4"), row("e", "5"), row("f", "6"), row("h", "0", { status: "archived" }), row("s", "0", { status: "draft" }), row("x", "0", { project: null })];
-  const shape = (cap) => M.groupsOf(rows, "prj_1", cap).map((g) => [g.group, g.rows.map((v) => v.id).join("")]);
-  assert.deepEqual(shape(5), [["sidebar", "abcde"], ["more", "fg"], ["draft", "s"], ["archived", "h"]]);
-  assert.deepEqual(shape(3), [["sidebar", "abc"], ["more", "defg"], ["draft", "s"], ["archived", "h"]], "a phone's three");
-  // The first group is the sidebar's own slot, row for row, with nothing open.
-  for (const cap of [3, 5]) assert.deepEqual(M.groupsOf(rows, "prj_1", cap)[0].rows, M.slotOf(rows, "prj_1", cap, null).rows);
-  assert.deepEqual(M.groupsOf([], "prj_1", 5), []);
+  const groups = M.groupsOf(rows, "prj_1");
+  assert.deepEqual(groups.map((g) => [g.group, g.rows.map((v) => v.id).join("")]), [["sidebar", "abcdefg"], ["draft", "s"], ["archived", "h"]]);
+  // The first group is the sidebar's own slot, row for row.
+  assert.deepEqual(groups[0].rows, M.slotOf(rows, "prj_1", false, true).rows);
+  assert.deepEqual(M.groupsOf([], "prj_1"), []);
+  // A pinned row moves a step at a time, and straight to the top from the third place on (from the second, that is a step up).
+  const index = read("views/ViewsIndex.tsx");
+  assert.match(index, /at > 1 \? \[\{ value: "top", label: t\("views\.list\.moveToTop"\), icon: "i-v-top" \}/, "its own icon, not a step up's");
+  assert.match(index, /at > 0 \? \[\{ value: "up", label: t\("views\.list\.moveUp"\)/);
+  assert.match(index, /at < order\(\)\.length - 1 \? \[\{ value: "down", label: t\("views\.list\.moveDown"\)/);
+  for (const lang of ["en", "zh-CN", "zh-TW"]) assert.doesNotMatch(read(`i18n/catalogs/${lang}/views.ts`), /morePinned/, `${lang}: no words for a group that is gone`);
 });
 
 test("a row is found by every word typed, in its name or its address, within the kind picked", () => {
@@ -197,6 +202,6 @@ test("the switcher, the data's age, the preview and the shapes each wait for the
   assert.match(screen, /createEffect\(viewsV2, \(on\) => \{\s*if \(!on && untrack\(preview\) !== null\) endPreview\(\);/, "a welcome that takes the word back ends a preview");
   const index = read("views/ViewsIndex.tsx");
   assert.match(index, /const shapes = createMemo\(\(\) => hasFeature\("views_ux_v2"\)\);/);
-  assert.equal((index.match(/hasFeature\(/g) ?? []).length, 1, "groups, the field and the moves are on every hub");
+  assert.deepEqual([...index.matchAll(/hasFeature\("(\w+)"\)/g)].map((m) => m[1]), ["views_ux_v2", "view_customize"], "groups, the field and the moves are on every hub");
   assert.doesNotMatch(read("views/MoveSheet.tsx"), /hasFeature/);
 });

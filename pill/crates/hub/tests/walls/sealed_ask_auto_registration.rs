@@ -3,10 +3,9 @@
 //! later, which keeps the ask from every open thread, while the registration
 //! stays for all of them to read. Nor does the name of a worker started on
 //! an item such an ask approved. Neither Memory (`recall.ask`,
-//! `recall.search`) nor `threads.index` gives any of it then.
-//!
-//! The ask's own hits in Memory (its curated tier) are weighed by the ask's
-//! sight, not by any registration: left out here.
+//! `recall.search`) nor `threads.index` gives any of it then: no hit of a
+//! registration, none of the ask itself, and no word of either anywhere in
+//! an answer, but for the question asked, which `recall.ask` says back.
 //!
 //! Run with `cargo test -p pill-hub --test walls sealed_ask_auto_registration::`.
 
@@ -104,10 +103,17 @@ async fn quoted_to(hub: &Hub, reader: &Thread, thread: &str, title: &str, now: M
     assert!(read("recall.search", json!({ "query": title })).await["threads"].to_string().contains(thread), "found by its title");
     // Every reader that quotes it is named, never the first alone.
     let (mut quoting, mut matching): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    let mut weigh = |reader: String, answer: Value| {
+    let mut weigh = |reader: String, mut answer: Value| {
+        if let Some(fields) = answer.as_object_mut() {
+            fields.remove("question");
+        }
+        // Memory lists the asks it found; the index has none to list.
+        if reader.starts_with("recall.") && answer["asks"] != json!([]) {
+            quoting.push(format!("{reader} finds an ask: {}", answer["asks"]));
+        }
         // A search marks the words it matched, `[so]`.
-        let said = but_the_asks_own(answer).to_string().replace(['[', ']'], "");
-        quoting.extend(["Embargoed parcel", "courier carries", "quokka express"].iter().filter(|quoted| said.contains(**quoted)).map(|quoted| format!("{reader} says {quoted}")));
+        let said = answer.to_string().replace(['[', ']'], "").to_lowercase();
+        quoting.extend(SECRETS.iter().chain(&["courier carries"]).filter(|word| said.contains(&word.to_lowercase())).map(|word| format!("{reader} says {word}")));
     };
     weigh("threads.index".into(), shown);
     for word in SECRETS {
@@ -229,19 +235,4 @@ async fn a_worker_started_on_an_approved_item_is_never_named_from_the_ask() {
     assert_eq!((named.title.as_str(), named.named_by), ("Ship the crates", NamedBy::Hive));
     node.close().await;
     hub.stop().await;
-}
-
-/// What an answer says but for the question said back and the ask's own
-/// hits: the `asks`, the evidence of that kind, and the answer and sources
-/// drawn from it.
-fn but_the_asks_own(mut answer: Value) -> Value {
-    if let Some(fields) = answer.as_object_mut() {
-        for own in ["question", "asks", "answer", "sources"] {
-            fields.remove(own);
-        }
-        if let Some(evidence) = fields.get_mut("evidence").and_then(Value::as_array_mut) {
-            evidence.retain(|one| one["kind"] != "ask");
-        }
-    }
-    answer
 }

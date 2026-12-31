@@ -838,9 +838,11 @@ pub(crate) const JOB_THREADS: &str = "SELECT id, thread FROM r_job WHERE gone = 
 /// The thread woken by the end of each job queued or running now whose end
 /// wakes one, read through the job index on [`schema::JOB_ACTIVE`] among
 /// the live jobs alone ([`SqliteStore::threads_with_active_notify_jobs`]).
+/// `json_type`, so a row that names no thread in words (a number, an
+/// object) is passed over and never fails the read for every other thread.
 pub(crate) fn active_notify_jobs_sql() -> String {
     format!(
-        "SELECT json_extract(body, '$.notify_thread') FROM {} WHERE ({}) = 1 AND json_extract(body, '$.notify_on_end') = 1 AND json_extract(body, '$.notify_thread') IS NOT NULL",
+        "SELECT json_extract(body, '$.notify_thread') FROM {} WHERE ({}) = 1 AND json_type(body, '$.notify_on_end') = 'true' AND json_type(body, '$.notify_thread') = 'text'",
         schema::table(RowKind::Job),
         schema::JOB_ACTIVE
     )
@@ -1641,6 +1643,7 @@ impl SqliteStore {
                 hub_version: String::new(),
                 update_available: None,
                 fleet: None,
+                desktop_update: None,
                 auto_update: Default::default(),
                 auto_update_schedule: Default::default(),
                 auto_update_download: false,
@@ -2122,8 +2125,9 @@ impl SqliteStore {
     }
 
     /// What other rows still wake `thread` at rest (an open ask, a pending
-    /// wake for it or `item`, a queued or running job, a board watch, a live
-    /// board schedule): the record's join's own rule, named, or none.
+    /// wake for it or `item`, a queued or running job of its own or whose end
+    /// wakes it, a board watch, a live board schedule): the record's join's
+    /// own rule, named, or none.
     pub fn thread_live_wait(&self, thread: &ThreadId, item: Option<&ItemId>) -> Result<Option<&'static str>, StoreError> {
         Ok(crate::reduce::run::live_wait(&self.conn, thread, item)?)
     }
@@ -2422,6 +2426,14 @@ impl SqliteStore {
     /// from before the record refused a second.
     pub fn spend_request_asks(&self, request: &str) -> Result<Vec<Ask>, StoreError> {
         Ok(reduce::ask::of_spend_request(&self.conn, request)?)
+    }
+
+    /// The hub's asks for any payment provider's request
+    /// ([`Ask::provider_spend`]), open and answered ones, the first raised
+    /// first: never one withdrawn. For the hub's own upkeep: one that cannot be
+    /// read is said in the log and left out.
+    pub fn provider_spend_asks(&self) -> Result<Vec<Ask>, StoreError> {
+        Ok(reduce::ask::of_spend_requests(&self.conn)?)
     }
 
     /// The thread that asked `ask` and when it was last told an answer to
@@ -3119,6 +3131,13 @@ impl SqliteStore {
         Ok(ctx::list::<pill_proto::Job>(&self.conn, &cond, &[])?)
     }
 
+    /// What `caller` took over from the threads before it at `now`, for
+    /// [`crate::keeper_reached`]: read from the items it claims that are
+    /// still owed, by the `claim_thread` index ([`crate::Succession`]).
+    pub fn kept_sandbox_succession(&self, caller: &Thread, now: Millis) -> Result<crate::Succession, StoreError> {
+        Ok(crate::Succession::of(caller, self.owed_items_claimed_by(&caller.id)?, now))
+    }
+
     /// Whether any of `threads` has a job queued or running now on its own
     /// machine (neither a sandbox job, nor a remote command on another
     /// machine): its own, or one whose end wakes it. What holds a thread's
@@ -3152,11 +3171,14 @@ impl SqliteStore {
         Ok(jobs)
     }
 
-    /// The threads waiting on a job's end: each one the end of a job queued
-    /// or running now wakes (`notify_on_end`, its `notify_thread`, which may
-    /// not be the job's own thread). Read from the live jobs alone, through
-    /// the job index on [`schema::JOB_ACTIVE`] ([`active_notify_jobs_sql`]),
-    /// never the jobs that ended.
+    /// The threads waiting on a job's end: each `notify_thread` (which may
+    /// not be the job's own thread) of a job queued or running now with
+    /// `notify_on_end`. One that thread is stopping itself (`self_stopped`)
+    /// counts until it has ended: that stop's own end (`Stopped`) wakes
+    /// nobody, but one that came first (`Done`, `Failed`) still does. Read
+    /// from the live jobs alone, through the job index on
+    /// [`schema::JOB_ACTIVE`] ([`active_notify_jobs_sql`]), never the jobs
+    /// that ended.
     pub fn threads_with_active_notify_jobs(&self) -> Result<std::collections::HashSet<ThreadId>, StoreError> {
         let mut stmt = self.conn.prepare_cached(&active_notify_jobs_sql())?;
         let mut rows = stmt.query([])?;
@@ -3646,6 +3668,13 @@ impl SqliteStore {
         Ok(crate::registry::summary(&self.conn, thread)?)
     }
 
+    /// Whether anyone but the hub gave a thread's registration a title of
+    /// its own, never one only carried on by a registration that named
+    /// none: see `reduce::registry::has_non_hub_registration_title`.
+    pub fn has_non_hub_registration_title(&self, thread: &ThreadId) -> Result<bool, StoreError> {
+        Ok(crate::reduce::registry::has_non_hub_registration_title(&self.conn, thread.as_str())?)
+    }
+
     /// The open threads of `project` (neither parked nor archived), each
     /// with what its registration says it works on and its
     /// [`RegistrationSummary`](crate::registry::RegistrationSummary), in
@@ -4070,6 +4099,19 @@ impl SqliteStore {
         self.curated_found(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
     }
 
+    /// One page of [`Self::curated_search`], for a caller that leaves out
+    /// more than `reach` does and reads on for others in their places
+    /// ([`crate::curated_filled`]): at most `most`, past the best `past`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn curated_search_page(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], after: Option<Millis>, before: Option<Millis>, past: u32, most: u32) -> Result<crate::curated::CuratedPage<crate::curated::CuratedHit>, StoreError> {
+        let terms = recall_terms(words);
+        let (page, damage) = self.curated(crate::curated::search_page(&self.conn, reach, &terms, kinds, after, before, past, most))?;
+        if let Some(err) = &damage {
+            crate::curated::note_damage(&self.conn, self.reader, err);
+        }
+        Ok(page)
+    }
+
     /// The documents named by `ids` (`<kind>:<row id>`, three at most) of
     /// `kinds`, said within `[after, before)`, each only where `reach` lets
     /// it in, held in SQL as [`Self::curated_search`] holds what it finds:
@@ -4086,6 +4128,16 @@ impl SqliteStore {
     pub fn curated_catalogue(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], newest: u32, matched: u32) -> Result<Vec<crate::curated::CatalogueEntry>, StoreError> {
         let terms = recall_terms(words);
         self.curated(crate::curated::catalogue(&self.conn, reach, &terms, kinds, newest, matched))
+    }
+
+    /// One page of the documents a [`Self::curated_catalogue`] is made of,
+    /// in the order `of` says: those of the `most` past the first `past`
+    /// that `reach` lets in, as [`Self::curated_search_page`] gives a
+    /// search's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn curated_catalogue_page(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], of: crate::curated::CatalogueOf, past: u32, most: u32) -> Result<crate::curated::CuratedPage<crate::curated::CatalogueEntry>, StoreError> {
+        let terms = recall_terms(words);
+        self.curated(crate::curated::catalogue_page(&self.conn, reach, &terms, kinds, of, past, most))
     }
 
     /// Every superseded document of `kinds` `reach` lets in whose newer
@@ -4116,6 +4168,10 @@ impl SqliteStore {
         // What `sees` failed with, kept whole past the walk it ends.
         let mut failed = None;
         let found = crate::curated::superseded_for(&self.conn, reach, doc_ids, pages, &mut |id| {
+            // Nothing it finds from here on is given: it is asked no more.
+            if failed.is_some() {
+                return Ok(false);
+            }
             Ok(sees(id).unwrap_or_else(|err| {
                 failed.get_or_insert(err);
                 false
@@ -4899,8 +4955,9 @@ impl SqliteStore {
     /// whole of `Viewer::sees_ask`, the rule its commands go by: for a read
     /// that weighs nothing of an ask by a sight of its own (Memory's curated
     /// tier, whose document of an ask names its project and thread alone).
-    /// A removed thread an ask names is judged by its row as it was kept, so
-    /// what an open one left is still seen.
+    /// A removed thread an ask of a project names is judged by its row as it
+    /// was kept, so what an open one left there is still seen. One an ask in
+    /// no project names fails closed: no thread sees that ask any more.
     pub fn asks_unseen_by<'a>(&self, reader: &Thread, asks: impl IntoIterator<Item = &'a Ask>) -> Result<std::collections::HashSet<AskId>, StoreError> {
         self.reading_as(&Actor::Hub, |ctx| asks_unseen(ctx, reader, asks))
     }
@@ -5193,6 +5250,16 @@ impl SqliteStore {
     /// ([`crate::SandboxWaiter`]).
     pub fn sandbox_waiters(&self, now: Millis) -> Result<Vec<crate::SandboxWaiter>, StoreError> {
         self.reading(now, crate::hub::sandbox_waiters)
+    }
+
+    /// Those of `threads` that wait in the queue now for their role to have
+    /// room (its `at_once`) and would start if only room were lacking (their
+    /// place may be full too; a model that is down or a place that is off,
+    /// say, keeps one out): what the runner's claim keepalive
+    /// (`runner/delegation.rs`) asks of the threads whose claims are due. No
+    /// other thread is read.
+    pub fn role_room_waiters(&self, threads: &[ThreadId], now: Millis) -> Result<std::collections::HashSet<ThreadId>, StoreError> {
+        self.reading(now, |ctx| crate::hub::role_room_waiters(ctx, threads))
     }
 
     /// How a thread's running turn would wait there: whether it was said to
@@ -5967,18 +6034,33 @@ fn recall_reader(conn: &Connection, actor: &Actor, filter: &RecallFilter) -> Res
 /// part's alone, so that part must be long enough. A word of nothing the
 /// index keeps (`Ⓐ`) is left out: wanted, it would match nothing.
 ///
+/// A web address is split at its scheme's `:` alone, so its host keeps the
+/// slashes (`https://boat.dev/health`: `https`, `//boat.dev/health`). A
+/// word that reads as a host (`boat.dev`, `localhost`) is asked for with
+/// them too. A file or a version reads as one as well, which only asks for
+/// a word no message says.
+///
 /// A place in a file (`store.rs:3237`) is no phrase but both its words,
 /// wherever the message says them (`store.rs:3200,3237`, `store.rs line
 /// 3237`): the line whole, or as the start of a range (`3237-3286`), never
-/// of a longer number. A line that reads as a year (`2026`) starts a range
-/// only right after its file, or any date in the message would do.
+/// of a longer number. A line of one or two digits, or one that reads as a
+/// year (`2026`), starts a range only right after its file, or any
+/// `3-way`, `32-bit` or date in the message would do. A host's port reads
+/// as a line, and is found with a path after it (`boat.dev:8080/health`)
+/// only right after its host.
 fn board_prefix_query(words: &str) -> Option<String> {
     let splits = |c: char| !(crate::wiki::in_word(c) || matches!(c, '_' | '-' | '.' | '/' | '='));
     let starts = |word: &str| {
         let last = word.rsplit(splits).next().unwrap_or(word);
         crate::wiki::long_enough(last) && !word.chars().all(|c| c.is_ascii_digit())
     };
-    let term = |w: &str| if starts(w) { format!("\"{w}\"*") } else { format!("(\"{w}\" OR \"{w}.\")") };
+    let host = crate::wiki::reads_as_host;
+    let term = |w: &str| match (starts(w), host(w)) {
+        (true, true) => format!("(\"{w}\"* OR \"//{w}\"*)"),
+        (true, false) => format!("\"{w}\"*"),
+        (false, true) => format!("(\"{w}\" OR \"{w}.\" OR \"//{w}\" OR \"//{w}.\")"),
+        (false, false) => format!("(\"{w}\" OR \"{w}.\")"),
+    };
     let number = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit());
     let terms: Vec<String> = words
         .split_whitespace()
@@ -5986,9 +6068,14 @@ fn board_prefix_query(words: &str) -> Option<String> {
         .filter(|w| w.chars().any(crate::wiki::in_word))
         .map(|w| match w.rsplit_once(':') {
             Some((file, line)) if number(line) => {
-                let year = line.len() == 4 && line.starts_with("20");
-                let range = if year { w.as_str() } else { line };
-                format!("{} AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"*)", term(file))
+                let tight = line.len() < 3 || (line.len() == 4 && line.starts_with("20"));
+                let range = if tight { w.as_str() } else { line };
+                let path = match (host(file), file.contains("//")) {
+                    (true, _) => format!(" OR \"{w}/\"* OR \"//{w}/\"*"),
+                    (false, true) => format!(" OR \"{w}/\"*"),
+                    (false, false) => String::new(),
+                };
+                format!("{} AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"*{path})", term(file))
             }
             Some((file, lines)) if lines.split('-').all(number) => format!("{} AND {}", term(file), term(lines)),
             _ => term(&w),
@@ -6375,9 +6462,14 @@ mod recall_scale_tests {
             let lower = whole.to_lowercase();
             assert_eq!(query(whole), Some(format!("(\"{lower}\" OR \"{lower}.\")")));
         }
-        for start in ["queued", "api", "edge-api", "check-in", "boat.dev", "v1.2", "1.0.3", "2026-12-28", "crp-13927", "部署", "배포"] {
+        for start in ["queued", "api", "edge-api", "check-in", "crates/record", "2026-12-28", "crp-13927", "部署", "배포"] {
             assert_eq!(query(start), Some(format!("\"{start}\"*")));
         }
+        // What reads as a host, in a web address too.
+        for host in ["boat.dev", "boat.dev/health", "localhost", "v1.2", "1.0.3"] {
+            assert_eq!(query(host), Some(format!("(\"{host}\"* OR \"//{host}\"*)")));
+        }
+        assert_eq!(query("https://boat.dev"), Some("\"https://boat.dev\"*".into()));
         // A mark the index drops never lengthens a word, or parts it from
         // its full stop; nor does a phrase end in the start of a short one.
         assert_eq!(query("(a)"), query("a"));
@@ -6385,12 +6477,20 @@ mod recall_scale_tests {
         assert_eq!(query("`Queued`,"), query("queued"));
         assert_eq!(query("a,b"), Some("(\"a,b\" OR \"a,b.\")".into()));
         // A place in a file is its file and its line, whole or a range's
-        // start; a year's range only right after the file.
-        for line in ["3", "32", "202", "3237"] {
-            assert_eq!(query(&format!("store.rs:{line}")), Some(format!("\"store.rs\"* AND (\"{line}\" OR \"{line}.\" OR \"{line}-\"*)")));
+        // start; a short line's range, or a year's, only right after the
+        // file. It reads as a host's port too, with a path after it.
+        let place = |file: &str, line: &str, range: &str| {
+            Some(format!("(\"{file}\"* OR \"//{file}\"*) AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"* OR \"{file}:{line}/\"* OR \"//{file}:{line}/\"*)"))
+        };
+        for line in ["202", "3237", "8080"] {
+            assert_eq!(query(&format!("store.rs:{line}")), place("store.rs", line, line));
         }
-        assert_eq!(query("store.rs:2026"), Some("\"store.rs\"* AND (\"2026\" OR \"2026.\" OR \"store.rs:2026-\"*)".into()));
-        assert_eq!(query("(store.rs:3237-3286),"), Some("\"store.rs\"* AND \"3237-3286\"*".into()));
+        for line in ["3", "32", "2026"] {
+            assert_eq!(query(&format!("store.rs:{line}")), place("store.rs", line, &format!("store.rs:{line}")));
+        }
+        assert_eq!(query("src/store:323"), Some("\"src/store\"* AND (\"323\" OR \"323.\" OR \"323-\"*)".into()), "no host");
+        assert_eq!(query("https://boat.dev:8080"), Some("\"https://boat.dev\"* AND (\"8080\" OR \"8080.\" OR \"8080-\"* OR \"https://boat.dev:8080/\"*)".into()));
+        assert_eq!(query("(store.rs:3237-3286),"), Some("(\"store.rs\"* OR \"//store.rs\"*) AND \"3237-3286\"*".into()));
         assert_eq!(query(NUMBERED).unwrap(), "(\"1\" OR \"1.\") AND \"check-in\"* AND \"left\"* AND \"edge-api\"*");
         // A symbol Rust counts as a letter and the index drops.
         assert_eq!(query("11Ⓐ"), query("11"));
@@ -6446,6 +6546,68 @@ mod recall_scale_tests {
             ("store.rs:202", vec![]),
         ] {
             assert_eq!(found(words), seqs, "{words}");
+        }
+        // A short line is no number that starts another word.
+        say("store.rs needs a 3-way merge"); // 17
+        say("store.rs on a 32-bit build"); // 18
+        say("store.rs, changed 12-28"); // 19
+        say("store.rs:3-10 holds it"); // 20
+        say("store.rs line 32."); // 21
+        for (words, seqs) in [("store.rs:3", vec![20]), ("store.rs:3-10", vec![20]), ("store.rs:32", vec![21, 14]), ("store.rs:12", vec![])] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+    }
+
+    /// The index parts `https://boat.dev:8080/health` at its `:` alone:
+    /// `https`, `//boat.dev`, `8080/health`.
+    #[test]
+    fn a_board_search_finds_a_web_address_by_its_host_its_port_and_its_path() {
+        let store = busy(1, 1);
+        let conn = store.test_conn();
+        let mut at = 1i64;
+        let mut say = |body: &str| {
+            at += 1;
+            conn.execute("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project, seq) SELECT ?1, 1, 1, 0, json_set(body, '$.id', ?1, '$.seq', ?2, '$.body', ?3), project, ?2 FROM r_board_post WHERE seq = 1", params![format!("bpo_01MA{at:022}"), at, body]).unwrap();
+            conn.execute("INSERT INTO board_fts (fts, post, project, path, seq) VALUES (?1, ?2, ?3, 'waves/active', ?1)", params![at, format!("bpo_01MA{at:022}"), project(0).to_string()]).unwrap();
+            conn.execute("INSERT INTO board_post_fts (rowid, body, labels) VALUES (?1, ?2, '')", params![at, body]).unwrap();
+        };
+        say("It runs on boat.dev"); // 2
+        say("Up: https://boat.dev:8080/health"); // 3
+        say("See https://boat.dev/health"); // 4
+        say("Open https://boat.dev:8080."); // 5
+        say("Metrics on boat.dev:8080/metrics"); // 6
+        say("boat.dev, then 80801/health and 8080/tcp"); // 7
+        say("Calls http://example.com:3000/api"); // 8
+        say("Try http://localhost:5173/inbox"); // 9
+        let search = |words: &str| store.board_search_prefix(&project(0), words, &BoardScope::All, None, 20);
+        let found = |words: &str| -> Vec<u64> { search(words).unwrap().0.iter().map(|p| p.seq).filter(|seq| *seq > 1).collect() };
+        for (words, seqs) in [
+            ("boat.dev", vec![7, 6, 5, 4, 3, 2]),
+            ("https://boat.dev", vec![5, 4, 3]),
+            ("https://boat.dev:8080", vec![5, 3]),
+            ("boat.dev:8080", vec![6, 5, 3]),
+            ("boat.dev:808", vec![]),
+            ("https://boat.dev/health", vec![4]),
+            ("boat.dev/health", vec![4]),
+            ("https://boat.dev:8080/health", vec![3]),
+            ("boat.dev:8080/health", vec![3]),
+            ("(HTTPS://Boat.dev:8080/health),", vec![3]),
+            ("example.com", vec![8]),
+            ("http://example.com:3000", vec![8]),
+            ("http://example.com:3000/api", vec![8]),
+            ("localhost", vec![9]),
+            ("localhost:5173", vec![9]),
+            // As Memory's search gives them, parted at the scheme's `:`.
+            ("https boat.dev", vec![5, 4, 3]),
+            ("https boat.dev:8080", vec![5, 3]),
+            ("https boat.dev 8080/health", vec![3]),
+            ("http example.com 3000/api", vec![8]),
+        ] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+        // Nothing half typed is a query the index refuses.
+        for broken in ["https://", "://", "//", "http://:8080", ":8080", "boat.dev:", "boat.dev::8080", "foo:bar:baz", "foo:bar:3", "https://boat.dev:8080:", "\"https://boat.dev:\"8080", ".:3", "-:3-"] {
+            assert!(search(broken).is_ok(), "{broken}: {:?}", search(broken).err());
         }
     }
 
@@ -10129,6 +10291,34 @@ mod active_job_tests {
         put(11, 11, Some(true), Some(11), "running", true);
         put(12, 12, Some(true), Some(12), "queued", true);
         assert_eq!(store.threads_with_active_notify_jobs().unwrap(), [thread(1), thread(2), thread(4)].into_iter().collect());
+    }
+
+    /// A live job whose row is malformed (`notify_thread` no string, or no
+    /// thread's id; `notify_on_end` no boolean) names no thread, and never
+    /// keeps the threads other jobs name from being read.
+    #[test]
+    fn a_malformed_live_job_hides_no_other_thread_waiting_on_one() {
+        let store = SqliteStore::in_memory().unwrap();
+        let put = |n: u32, wakes: serde_json::Value, notify: serde_json::Value| {
+            let body = serde_json::json!({ "thread": thread(n).as_str(), "state": "running", "at": n, "notify_on_end": wakes, "notify_thread": notify });
+            store
+                .conn
+                .execute(
+                    "INSERT INTO r_job (id, rev, created_rev, gone, body, thread, state) VALUES (?1, ?2, ?2, 0, ?3, json_extract(?3, '$.thread'), json_extract(?3, '$.state'))",
+                    rusqlite::params![format!("job_{n:05}"), i64::from(n), body.to_string()],
+                )
+                .unwrap();
+        };
+        let (yes, own) = (serde_json::json!(true), |n: u32| serde_json::json!(thread(n).as_str()));
+        // Each malformed row between two that read, whichever way it is met.
+        put(1, yes.clone(), own(1));
+        for (n, notify) in [serde_json::json!(123), serde_json::json!(1.5), serde_json::json!(true), serde_json::json!({ "id": thread(9).as_str() }), serde_json::json!([thread(9).as_str()]), serde_json::Value::Null, serde_json::json!("no thread's id")].into_iter().enumerate() {
+            put(10 + n as u32, yes.clone(), notify);
+        }
+        put(30, serde_json::json!(1), own(30));
+        put(31, serde_json::json!("true"), own(31));
+        put(40, yes, own(40));
+        assert_eq!(store.threads_with_active_notify_jobs().unwrap(), [thread(1), thread(40)].into_iter().collect());
     }
 }
 

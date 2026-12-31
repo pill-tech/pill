@@ -21,6 +21,7 @@ import { build } from "vite";
 import { load } from "./ts.mjs";
 import solid from "@solidjs/vite-plugin";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = resolve(here, "fixtures/reply-stream");
@@ -163,11 +164,8 @@ async function openPage({ reduced = false, webkit = false } = {}) {
   if (webkit) await send("Page.addScriptToEvaluateOnNewDocument", { source: "delete Element.prototype.moveBefore;" }, sessionId);
   await send("Page.enable", {}, sessionId);
   await send("Page.navigate", { url: `http://127.0.0.1:${port}/` }, sessionId);
-  const run = async (expression) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500));
-    return r.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(send, sessionId, expression);
   const until = async (expression, ms = 15_000) => {
     const end = Date.now() + ms;
     for (;;) {

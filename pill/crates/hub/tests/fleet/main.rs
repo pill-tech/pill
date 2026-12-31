@@ -7,5 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod desktop_update;
 mod fleet;
 mod fleet_waves;
+mod outbound_user_agent;

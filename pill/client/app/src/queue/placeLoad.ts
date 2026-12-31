@@ -30,8 +30,16 @@ export const takesPlaceRoom = (t: Row, ownAssistant: string | null | undefined):
 /**
  * Threads running on a place, as the hub counts its slots (`running_on_place`: `place = ? AND state = 'running'`, less
  * the exempt assistant main threads). A run in a cloud sandbox, its own or a provider's pool, is at no place, so it
- * takes no machine's room. The Queue's Running groups and waits read it, and a machine's row in Places; a place's page
- * and the thread picker count with `takesPlaceRoom` over their own rows.
+ * takes no machine's room, even where there is only one machine. The Queue's Running groups and waits, a machine's row
+ * and a place's page in Places, and the thread picker's room all read it.
  */
 export const runningOnPlace = (running: readonly Row[], place: string, ownAssistant: string | null): number =>
   running.filter((t) => str(t.place) === place && takesPlaceRoom(t, ownAssistant)).length;
+
+/**
+ * Queue entries waiting for a place's room, as the hub says each waits (`waits_for`). Never read from the threads: one
+ * in the queue keeps the `place` of its last turn (none if that ran in a cloud sandbox, or it has yet to run), whatever
+ * it waits for now: this machine, a cloud sandbox or a role.
+ */
+export const waitingOnPlace = (entries: readonly Row[], place: string): number =>
+  entries.filter((e) => str(obj(e.waits_for).kind) === "place" && str(obj(e.waits_for).place) === place).length;

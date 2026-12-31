@@ -567,6 +567,63 @@ const SANDBOX_START_PERMANENT: &[&str] = &[
     "as the address's header",
 ];
 
+/// What Git says where a repository asks for a sign-in and it has none to
+/// give (its prompts are off, as the hub runs it), lowercase: never
+/// [`SANDBOX_START_PERMANENT`]'s `disabled`. Why it had none is what the
+/// seeding's note says ([`seed_token_note`]).
+const GIT_ASKED_FOR_SIGN_IN: &str = "terminal prompts disabled";
+
+/// What comes before a seeding's note of why it had no token
+/// (`crate::sandbox_git`), lowercase. The note ends at its `)`.
+const SEED_NOTE: &str = "its clone failed (";
+
+/// How what Git says starts, lowercase: what comes after a seeding's note
+/// and its `): `.
+const GIT_SAYS: &[&str] = &["fatal:", "remote:", "error:", "warning:"];
+
+/// Words of a seeding's note that no token came for now, lowercase: the
+/// machine whose CLI (or profile) holds it away, as one reconnecting after
+/// the hub or it restarted is, about to restart or stopping
+/// ([`pill_proto::integrations_exec::RESTARTING_REFUSED`],
+/// [`pill_proto::integrations_exec::STOPPING_REFUSED`]), or not answering in
+/// time; or the hub's own record not read just then.
+const SEED_TOKEN_PASSING: &[&str] = &[
+    "is offline",
+    " is away",
+    crate::files::MACHINE_WENT_AWAY,
+    crate::files::MACHINE_DID_NOT_ANSWER,
+    "there was no time left to ask",
+    "timed out while retrieving a token",
+    "so this never ran; retry once it is back",
+    "whether that profile was removed could not be read",
+];
+
+/// Words of a seeding's note that no token comes until someone changes
+/// something, lowercase. Read before [`SEED_TOKEN_PASSING`].
+const SEED_TOKEN_REFUSED: &[&str] = &[
+    "is revoked",
+    "is not a paired machine",
+    "is not signed in",
+    "is signed in to",
+    "too old to hand over",
+    "cannot hand over its sign-in",
+    "gave no usable token",
+    "does not reach this project",
+    "is not given to this project",
+    "no token is kept for",
+    "the token kept for",
+    "keeps no git sign-in",
+    "from before forge profiles' git tokens",
+    "gave something that is not a token for",
+    "answered something else when asked for",
+    "cannot ask a git cli for a token",
+];
+
+/// Words of a seeding's note of a CLI (or a forge profile's) that failed to
+/// give its token, lowercase: for now or for good as what it wrote says
+/// ([`crate::git::is_transient_cli_error`]).
+const SEED_TOKEN_FAILED: &[&str] = &["cannot sign in to", "could not give a token for", "gave no token for"];
+
 /// HTTP statuses of a sandbox start refused for good, as words of their own
 /// ([`has_status`]).
 const SANDBOX_START_PERMANENT_STATUS: &[&str] = &["400", "401", "402", "403", "404", "422"];
@@ -576,6 +633,8 @@ const SANDBOX_START_PERMANENT_STATUS: &[&str] = &["400", "401", "402", "403", "4
 /// that is down, full or rate limited. Tried again, it may well start.
 const SANDBOX_START_TRANSIENT: &[&str] = &[
     "could not be reached",
+    // A provider's own server (`home-sandboxd`) not reached over TCP.
+    "did not accept a connection",
     "did not answer within",
     "did not answer in time",
     "no answer within",
@@ -627,6 +686,8 @@ const SANDBOX_START_TRANSIENT: &[&str] = &[
     "insufficient_capacity",
     "no_ready_machine",
     "out of capacity",
+    // Stopped again, by no member, as it was woken.
+    crate::sandbox_links::STOPPED_WHILE_REACHED,
     // A stop under way that outlasted the wake asked for: it wakes once
     // stopped. Never `sandbox_paused`, which waits for someone.
     "sandbox_stopping",
@@ -690,44 +751,201 @@ fn has_status(text: &str, code: &str) -> bool {
     })
 }
 
-/// `said` with what follows each `://` left out, up to a space or a quote:
-/// an address (a repository's, say `https://github.com/acme/billing.git`)
-/// holds a name, never why a start failed.
+/// `said` with what follows each `://` left out, up to a space, a quote, a
+/// `)` or a `;` (what it stands in goes on there): an address (a
+/// repository's, say `https://github.com/acme/billing.git`) holds a name,
+/// never why a start failed.
 fn without_addresses(said: &str) -> String {
     let mut out = String::with_capacity(said.len());
     let mut rest = said;
     while let Some(at) = rest.find("://") {
         let (head, tail) = rest.split_at(at + 3);
         out.push_str(head);
-        rest = tail.find(|c: char| c.is_whitespace() || matches!(c, '`' | '\'' | '"')).map_or("", |end| &tail[end..]);
+        rest = tail.find(|c: char| c.is_whitespace() || matches!(c, '`' | '\'' | '"' | ')' | ';')).map_or("", |end| &tail[end..]);
     }
     out.push_str(rest);
     out
 }
 
-/// Each reason a sandbox start failed, lowercase and with no address in it
-/// ([`without_addresses`]): those of every provider tried, where none of
+/// `said` with what follows the `/` a path starts with left out, up to a
+/// space, a quote, a `(`, a `)`, a `;`, a `:` or a `,`: a repository's folder is
+/// named for it (`/home/user/work/billing/.git`), and so is what is in it.
+/// A path starts a word, or stands after a quote, a `(` or a `=`: a `/`
+/// within one (`i/o timeout`, `http/1.1`) starts none.
+fn without_paths(said: &str) -> String {
+    const QUOTES: [char; 5] = ['`', '\'', '"', '\u{2018}', '\u{2019}'];
+    let mut out = String::with_capacity(said.len());
+    let mut rest = said;
+    while let Some(at) = rest.find('/') {
+        out.push_str(&rest[..at]);
+        let starts = out.chars().next_back().is_none_or(|c| c.is_whitespace() || QUOTES.contains(&c) || matches!(c, '(' | '='));
+        out.push('/');
+        rest = &rest[at + 1..];
+        if starts {
+            rest = rest.find(|c: char| c.is_whitespace() || QUOTES.contains(&c) || matches!(c, '(' | ')' | ';' | ':' | ',')).map_or("", |end| &rest[end..]);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the hub says around the name of a required repository that cannot be
+/// seeded, as its project has it (`crate::sandbox_git::seeds_of_for`),
+/// lowercase.
+const UNSEEDABLE_REPO: (&str, &str) = ("the project's repository ", " cannot be seeded: ");
+
+/// `said` with the name of a required repository that cannot be seeded left
+/// out ([`UNSEEDABLE_REPO`]), and where it is said again in quotes: as it is,
+/// or with no `/` last, as `crate::sandbox_git::repo_url` says it.
+fn without_unseedable_repo(said: &str) -> String {
+    let (before, after) = UNSEEDABLE_REPO;
+    let named = said.split_once(before).and_then(|(head, rest)| rest.split_once(after).map(|(name, why)| (head, name, why)));
+    let Some((head, name, why)) = named else { return said.to_owned() };
+    let mut why = why.replace(&format!("`{name}`"), "``");
+    let bare = name.trim().trim_end_matches('/').trim();
+    if !bare.is_empty() && bare != name {
+        why = why.replace(&format!("`{bare}`"), "``");
+    }
+    format!("{head}{before}{after}{why}")
+}
+
+/// `said` (lowercase) with these names in it left out, so none is read as why
+/// it failed: addresses ([`without_addresses`]), the name of a required
+/// repository that cannot be seeded ([`without_unseedable_repo`]) and
+/// absolute paths ([`without_paths`]). Any other name is read still: a file
+/// Git names by its path in the repository (`public/404.html`), a provider's,
+/// a forge profile's.
+fn without_names(said: &str) -> String {
+    without_paths(&without_unseedable_repo(&without_addresses(said)))
+}
+
+/// Each reason a sandbox start failed, lowercase and with no name in it
+/// ([`without_names`]): those of every provider tried, where none of
 /// several could make it, else the one it said.
 fn sandbox_start_reasons(why: &str) -> Vec<String> {
     let why = why.trim().to_lowercase();
     match why.strip_prefix(NO_PROVIDER_COULD) {
-        Some(each) => each.split("; ").map(str::trim).filter(|said| !said.is_empty()).map(without_addresses).collect(),
-        None => vec![without_addresses(&why)],
+        Some(each) => split_reasons(each).into_iter().map(str::trim).filter(|said| !said.is_empty()).map(without_names).collect(),
+        None => vec![without_names(&why)],
     }
 }
 
+/// Where the `)` closing a `(` just before `rest` is, if it is closed.
+fn closing(rest: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    rest.char_indices().find_map(|(at, c)| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })
+}
+
+/// Where the `)` ending a seeding's note is, `rest` being what follows its
+/// [`SEED_NOTE`]: the one closing it before what Git says, else (a `(` in it
+/// cut short, or a lone `)` in a name) the first one Git's words follow,
+/// never past another seeding's note. Else whichever closes it, if any does.
+fn seed_note_end(rest: &str) -> Option<usize> {
+    let closed = closing(rest);
+    let git_says = |at: &usize| rest[*at..].strip_prefix("): ").is_some_and(|said| GIT_SAYS.iter().any(|word| said.starts_with(word)));
+    let own = rest.find(SEED_NOTE).unwrap_or(rest.len());
+    closed.filter(git_says).or_else(|| rest[..own].match_indices("): ").map(|(at, _)| at).find(git_says)).or(closed)
+}
+
+/// Several providers' reasons, joined by `"; "`, each apart: one within
+/// parentheses is part of a reason (`gh on the laptop is offline; connect
+/// the laptop`), never between two. A seeding's note is held together up to
+/// its end ([`seed_note_end`]), though something in it was cut short; any
+/// other `(` never closed holds nothing together.
+fn split_reasons(each: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut from, mut at) = (0, 0);
+    while let Some(next) = each[at..].find(['(', ';']) {
+        let mark = at + next;
+        at = mark + 1;
+        if each[mark..].starts_with('(') {
+            let rest = &each[at..];
+            let end = if each[..at].ends_with(SEED_NOTE) { seed_note_end(rest) } else { closing(rest) };
+            at += end.map_or(0, |end| end + 1);
+        } else if each[mark..].starts_with("; ") {
+            out.push(&each[from..mark]);
+            at += 1;
+            from = at;
+        }
+    }
+    out.push(&each[from..]);
+    out
+}
+
+/// Where in a reason (lowercase) whose clone failed the note of why its
+/// seeding had no token is: up to its end ([`seed_note_end`]), else the
+/// last `): `.
+fn seed_token_note(said: &str) -> Option<std::ops::Range<usize>> {
+    let from = said.find(SEED_NOTE)? + SEED_NOTE.len();
+    let rest = &said[from..];
+    let end = seed_note_end(rest).or_else(|| rest.rfind("): ")).unwrap_or(rest.len());
+    Some(from..from + end)
+}
+
+/// Whether a seeding had no token only for now (`true`) or for good
+/// (`false`), as the note in `said` (lowercase) says. None: no note, or one
+/// that does not say.
+fn seed_token_passes(said: &str) -> Option<bool> {
+    let note = &said[seed_token_note(said)?];
+    let says = |words: &[&str]| words.iter().any(|word| note.contains(word));
+    if says(SEED_TOKEN_REFUSED) {
+        Some(false)
+    } else if says(SEED_TOKEN_PASSING) {
+        Some(true)
+    } else if says(SEED_TOKEN_FAILED) {
+        // What it wrote, without what the hub says to do of it. `(timeout)`:
+        // the state `gh` gives an account it could not check. `did not
+        // answer within`: a profile's machine, of a CLI it waited out.
+        let wrote = note.split("; sign in again").next().unwrap_or(note);
+        Some(wrote.contains("(timeout)") || wrote.contains("did not answer within") || crate::git::is_transient_cli_error(wrote))
+    } else {
+        None
+    }
+}
+
+/// One provider's reason (lowercase) as it is read: its words that say why
+/// its start failed, and, where Git asked for a sign-in, what its seeding's
+/// note says of the token ([`seed_token_passes`]). Of a clone that failed
+/// otherwise the note is left out, so what Git said alone is read; so is one
+/// of a token that did not come for now, whose machine's name is no reason.
+fn read_reason(said: &str) -> (String, Option<Option<bool>>) {
+    let asked = said.contains(GIT_ASKED_FOR_SIGN_IN);
+    let mut words = said.replace(GIT_ASKED_FOR_SIGN_IN, "");
+    let token = asked.then(|| seed_token_passes(&words));
+    if matches!(token, None | Some(Some(true))) {
+        if let Some(note) = seed_token_note(&words) {
+            words.replace_range(note, "");
+        }
+    }
+    (words, token)
+}
+
 /// Whether one provider's reason (lowercase) says its start was refused
-/// for good.
+/// for good: a repository that asked for a sign-in among them, unless its
+/// token did not come only for now, or, its note not saying which, other
+/// words of the reason say that it passes.
 fn sandbox_reason_permanent(said: &str) -> bool {
-    SANDBOX_START_PERMANENT.iter().any(|word| said.contains(word)) || SANDBOX_START_PERMANENT_STATUS.iter().any(|code| has_status(said, code))
+    let (words, token) = read_reason(said);
+    SANDBOX_START_PERMANENT.iter().any(|word| words.contains(word))
+        || SANDBOX_START_PERMANENT_STATUS.iter().any(|code| has_status(&words, code))
+        || token.is_some_and(|passes| !passes.unwrap_or_else(|| words_say_transient(&words)))
 }
 
 /// Whether one provider's reason (lowercase) says its start failed for
 /// now, and nothing in it says for good: a provider paused by its operator
 /// ([`crate::sandboxes::is_provider_paused_text`]) among them, unpaused
-/// with no try of ours.
+/// with no try of ours, and a repository that asked for a sign-in whose
+/// token's machine is away or slow ([`seed_token_passes`]).
 fn sandbox_reason_transient(said: &str) -> bool {
-    !sandbox_reason_permanent(said) && (says_transient(said) || crate::sandboxes::is_provider_paused_text(said))
+    let (words, token) = read_reason(said);
+    !sandbox_reason_permanent(said) && (words_say_transient(&words) || crate::sandboxes::is_provider_paused_text(&words) || token == Some(Some(true)))
 }
 
 /// Whether `said` (lowercase) holds words of a sandbox start or wake that
@@ -736,8 +954,15 @@ fn sandbox_reason_transient(said: &str) -> bool {
 /// that reads its own words for good first
 /// ([`crate::sandbox_links::transfer_wake_passes`], which waits out any
 /// pause nothing for good is said beside; a start or wake waits out only a
-/// provider paused by its operator, [`sandbox_reason_transient`]).
+/// provider paused by its operator, [`sandbox_reason_transient`]). Names in it
+/// say nothing ([`without_names`]).
 pub(crate) fn says_transient(said: &str) -> bool {
+    words_say_transient(&without_names(said))
+}
+
+/// [`says_transient`] of a reason whose names are left out already
+/// ([`sandbox_start_reasons`]).
+fn words_say_transient(said: &str) -> bool {
     SANDBOX_START_TRANSIENT.iter().any(|word| said.contains(word)) || SANDBOX_START_TRANSIENT_STATUS.iter().any(|code| has_status(said, code))
 }
 
@@ -3574,6 +3799,8 @@ mod tests {
             "resume: boat.dev could not be reached: no answer within 25 s",
             "Boat has no room to wake this thread's sandbox now: no other thread's sandbox there is idle to put to sleep (full). It stays asleep and wakes with a later turn.",
             "Boat is busy and cannot wake this thread's sandbox now (rate limited). It stays asleep and wakes with a later turn.",
+            // Stopped again by its provider's operator as it was woken.
+            "Proxmox Threads 1's sandbox stopped while being reached. It stays asleep and wakes with a later turn.",
             "Home Sandbox is at capacity",
             "endpoint: 503 Service Unavailable",
             "create: the plugin did not answer in time",
@@ -3596,6 +3823,8 @@ mod tests {
         let permanent = [
             "auth: create: 401 unauthorized: the key was refused",
             "create: HTTP 403 Forbidden",
+            "Proxmox Threads 1: create: HTTP 403 Forbidden",
+            "Proxmox Threads 1: resume: HTTP 403",
             "create: 404",
             "create: 402 Payment Required",
             "create: invalid api key",
@@ -3691,6 +3920,215 @@ mod tests {
         assert!(!is_transient_sandbox_start_error(named), "{named}");
         assert_eq!(without_addresses("a `https://x.invalid/billing` b http://y.invalid/401"), "a `https://` b http://");
         assert_eq!(without_addresses("the plugin gave no https:// address"), "the plugin gave no https:// address");
+        // What it stands in goes on after it.
+        assert_eq!(without_addresses("a (https://x.invalid/billing): b (http://y.invalid/401); c http://z.invalid; d"), "a (https://): b (http://); c http://; d");
+    }
+
+    /// #itm_01MAMNGEW05CWB8EPT054A7N4A: nor is a repository's name said
+    /// without its address: the folder it is checked out in, of several
+    /// (`crate::sandbox_git::dir_of`), and a required one that cannot be
+    /// seeded, named as its project has it. Each reads as one of any other
+    /// name does.
+    #[test]
+    fn a_repositorys_folder_or_name_never_says_why_a_start_failed() {
+        let several = |why: &str| format!("no sandbox provider could make this thread's sandbox: Lab: {why}; Mock: unauthorized: create: no");
+        for name in ["web", "billing", "authentication", "disabled", "sealed", "unsupported-api", "rate_limit", "timeout", "401", "503"] {
+            let failed = |said: &str| format!("https://github.com/acme/{name}.git could not be seeded: its checkout failed: {said}");
+            // Cut off, or the way to it slow: for now, whatever its folder.
+            for said in [
+                format!("fatal: Unable to create '/home/user/work/{name}/.git/index.lock': File exists. (it exited 137)"),
+                format!("mkdir: cannot create directory \u{2018}/home/user/work/{name}/.git\u{2019}: Connection timed out"),
+                format!("tar: /home/user/work/{name}/.git: Cannot open: Connection timed out"),
+                format!("error: unable to write file (/home/user/work/{name}) (it exited 143)"),
+            ] {
+                for why in [failed(&said), several(&failed(&said))] {
+                    assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+                    assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+                }
+            }
+            // Refused for good beside it still is.
+            for said in [format!("/home/user/work/{name}: 403 forbidden"), format!("rm: '/home/user/work/{name}': unsupported (it exited 137)")] {
+                let why = failed(&said);
+                assert!(is_permanent_sandbox_start_error(&why) && !is_transient_sandbox_start_error(&why), "for good: {why}");
+            }
+            // Neither, whatever its folder or its name.
+            for why in [
+                failed(&format!("fatal: cannot write '/home/user/work/{name}/.git/index': No space left on device")),
+                format!("the project's repository acme/{name} cannot be seeded: its Git account is gone; set one for it in the project's settings"),
+                format!("the project's repository github.com:acme/{name} cannot be seeded: it names no forge profile or Git account; set one for it in the project's settings"),
+                format!("the project's repository acme//{name} cannot be seeded: `acme//{name}` is not a repository's path"),
+            ] {
+                assert!(!is_transient_sandbox_start_error(&why) && !is_permanent_sandbox_start_error(&why), "neither: {why}");
+            }
+        }
+        // What is no name is read as it was: a word with a `/` in it, a
+        // status after one, a path's end.
+        assert_eq!(without_names("read tcp 10.0.0.7: i/o timeout"), "read tcp 10.0.0.7: i/o timeout");
+        assert_eq!(without_names("http/1.1 503; auth/unauthorized"), "http/1.1 503; auth/unauthorized");
+        assert_eq!(without_names("the plugin gave no https:// address"), "the plugin gave no https:// address");
+        assert_eq!(without_names("get /v1/billing: 402, '/w/401' (/w/503); at=/w/sealed"), "get /: 402, '/' (/); at=/");
+        assert_eq!(without_names("a / b //billing/x c /"), "a / b / c /");
+        assert_eq!(without_names("the project's repository acme/billing was archived"), "the project's repository acme/billing was archived");
+    }
+
+    /// A required repository its project names with a `/` last is said again
+    /// without it (`crate::sandbox_git::repo_url`): left out there too.
+    #[test]
+    fn a_repository_named_with_a_slash_last_never_says_why_a_start_failed() {
+        for name in ["web", "billing", "disabled", "timeout", "rate_limit"] {
+            for (named, again) in [
+                (format!("acme//{name}/"), format!("acme//{name}")),
+                (format!("github.com:acme/{name}/"), format!("github.com:acme/{name}")),
+                (format!("acme//{name} /"), format!("acme//{name}")),
+                (format!("acme/./{name}//"), format!("acme/./{name}")),
+            ] {
+                let why = format!("the project's repository {named} cannot be seeded: `{again}` is not a repository's path");
+                assert!(!is_transient_sandbox_start_error(&why) && !is_permanent_sandbox_start_error(&why), "neither: {why}");
+            }
+        }
+        // Nothing but a `/`: no name to leave out.
+        assert_eq!(without_names("the project's repository / cannot be seeded: `` is not a repository's path"), "the project's repository  cannot be seeded: `` is not a repository's path");
+    }
+
+    /// A status said right after a path, in parentheses, is read.
+    #[test]
+    fn a_status_right_after_a_path_is_read() {
+        assert_eq!(without_names("post /v1/billing(403)"), "post /(403)");
+        let refused = "create: POST /v1/sandboxes(403)";
+        assert!(is_permanent_sandbox_start_error(refused) && !is_transient_sandbox_start_error(refused), "{refused}");
+        let down = "create: POST /v1/sandboxes(503)";
+        assert!(is_transient_sandbox_start_error(down) && !is_permanent_sandbox_start_error(down), "{down}");
+    }
+
+    /// What a seeding reads as cut off (`crate::sandbox_git`) is told by the
+    /// failure's words, never by the folder it was in.
+    #[test]
+    fn a_folder_never_says_a_failure_passes() {
+        for name in ["web", "timeout", "rate_limit", "503"] {
+            let lasting = format!("its checkout failed: fatal: cannot write '/workspace/{name}/.git/index': no space left on device");
+            assert!(!says_transient(&lasting), "not for now: {lasting}");
+            for said in ["connection timed out", "(it exited 137)", "503 service unavailable"] {
+                let passing = format!("its checkout failed: tar: /workspace/{name}/.git: {said}");
+                assert!(says_transient(&passing), "for now: {passing}");
+            }
+        }
+        assert!(!says_transient("https://github.com/acme/timeout.git could not be seeded: no space left on device"));
+    }
+
+    /// #itm_01MAQ61WGTNREDX574SESXPS4A: a repository not cloned as the
+    /// machine holding its token was away (reconnecting after the hub
+    /// restarted) or slow failed only for now, for all Git's `terminal
+    /// prompts disabled` and the note's own `; `: its turn parks and is tried
+    /// again. One whose token is refused is for good.
+    #[test]
+    fn a_seeding_whose_tokens_machine_is_away_failed_for_now() {
+        let alone = |note: &str| format!("https://github.com/acme/web.git could not be seeded: its clone failed ({note}): fatal: could not read Username for 'https://github.com': terminal prompts disabled");
+        let of_several = |note: &str| format!("no sandbox provider could make this thread's sandbox: Proxmox Threads 1: {}", alone(note));
+        // As the hub said it, whole (its names changed).
+        let said = "no sandbox provider could make this thread's sandbox: Proxmox Threads 1: https://github.com/Acme-Works/acme-devops.git could not be seeded: its clone failed (gh on Sam’s MacBook Pro is offline; connect Sam’s MacBook Pro or switch this Git account to an app/token sign-in): fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        assert!(is_transient_sandbox_start_error(said) && !is_permanent_sandbox_start_error(said), "{said}");
+        for note in [
+            "gh on the laptop is offline; connect the laptop or switch this Git account to an app/token sign-in",
+            "gh on the laptop (work) is offline; connect the laptop (work) or switch this Git account to an app/token sign-in",
+            "gh on the laptop timed out while retrieving a token",
+            "there was no time left to ask the laptop for a token for github.com",
+            "the laptop is away",
+            crate::files::MACHINE_WENT_AWAY,
+            crate::files::MACHINE_DID_NOT_ANSWER,
+            // A machine about to restart onto an update, or stopping.
+            &pill_proto::integrations_exec::restarting_reason("1.0.4"),
+            &pill_proto::integrations_exec::stopping_reason("told by a signal"),
+            "whether that profile was removed could not be read: database is locked",
+            // A machine named for a word of a refusal, or for a status.
+            "gh on Billing Mac is offline; connect Billing Mac or switch this Git account to an app/token sign-in",
+            "gh on Lab 401 timed out while retrieving a token",
+            // A lone `)` in a name.
+            "gh on Sam :) is offline; connect Sam :) or switch this Git account to an app/token sign-in",
+            "the laptop gave no token for github profile work: gh did not answer within 15 s",
+            "the laptop gave no token for github profile work: gh in this profile gave no token for github.com: error connecting to api.github.com",
+            // An address last within parentheses: its `)` closes them still.
+            "gh on the laptop could not give a token for github.com: service unavailable (https://api.github.com/user)",
+            "gh on the laptop could not give a token for github.com: connection refused (https://api.github.com/user)",
+            "gh on the laptop cannot sign in to github.com as octo (error): bad gateway: the answer is invalid (https://api.github.com/); sign in again there or switch this Git account to an app/token sign-in",
+            // Cut short within an address.
+            "gh on the laptop could not give a token for github.com: HTTP 502: Bad Gateway; tried twice (https://api…",
+            "gh on the laptop could not give a token for github.com: HTTP 502: Bad Gateway (https://api.github.com/user)",
+            "gh on the laptop cannot sign in to github.com as octo (error): Get \"https://api.github.com/\": EOF; sign in again there or switch this Git account to an app/token sign-in",
+            "gh on the laptop cannot sign in to github.com as octo (timeout); sign in again there or switch this Git account to an app/token sign-in",
+        ] {
+            for why in [alone(note), of_several(note)] {
+                assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+                assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+            }
+        }
+        for note in [
+            "the laptop is revoked, so gh there cannot give a token for github.com; pair it again or switch this Git account to an app/token sign-in",
+            "the laptop is not a paired machine, so gh there cannot give a token for github.com; switch this Git account to an app/token sign-in",
+            "gh on the laptop is not signed in to github.com",
+            "gh on the laptop is signed in to github.com as mallory, not octo",
+            "gh on the laptop is too old to hand over its sign-in (needs gh 2.81+); update gh or switch this Git account to an app/token sign-in",
+            "gh on the laptop cannot sign in to github.com as octo (error): HTTP 401: Bad credentials (https://api.github.com/); sign in again there or switch this Git account to an app/token sign-in",
+            "gh on the laptop cannot sign in to github.com as octo (error): The token in GH_TOKEN is invalid.; sign in again there or switch this Git account to an app/token sign-in",
+            "gh on the laptop could not give a token for github.com: HTTP 403: Resource not accessible by integration; timed out",
+            "Git account octo@github.com does not reach this project",
+            "no token is kept for Git account octo@github.com; sign it in again in Settings",
+            "github profile work is not given to this project where this runs, or is not signed in",
+            "the laptop runs a pill.dev from before forge profiles' Git tokens",
+            "the laptop gave something that is not a token for github profile work",
+            "the laptop answered something else when asked for github profile work's token",
+            "the laptop gave no token for github profile work: gh in this profile gave no token for github.com: no oauth token found for github.com",
+            "the laptop gave no token for github profile work: gh in this profile gave no token for github.com",
+            "the token kept for Git account octo@github.com is not one",
+            "the hub cannot ask a Git CLI for a token here; add an app/token Git account in Settings for private repositories",
+            // Refused, whatever passing words come with it.
+            "gh on the laptop is not signed in to github.com (timed out)",
+            // One the hub says that is not known here.
+            "the laptop keeps its tokens elsewhere",
+            // Cut short within an address, a `; ` before it.
+            "gh on the laptop cannot sign in to github.com as octo (error): the token is invalid; see (https://api…",
+        ] {
+            for why in [alone(note), of_several(note)] {
+                assert!(is_permanent_sandbox_start_error(&why), "for good: {why}");
+                assert!(!is_transient_sandbox_start_error(&why), "never for now: {why}");
+            }
+        }
+        // No note of why: for good, unless what is said beside it passes.
+        let bare = "https://github.com/acme/web.git could not be seeded: its clone failed: fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        assert!(!is_transient_sandbox_start_error(bare) && is_permanent_sandbox_start_error(bare), "{bare}");
+        let beside = "https://github.com/acme/web.git could not be seeded: its clone failed: remote: service unavailable\nfatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        assert!(is_transient_sandbox_start_error(beside) && !is_permanent_sandbox_start_error(beside), "{beside}");
+        assert!(is_permanent_sandbox_start_error("the provider is disabled (terminal prompts disabled)"));
+        // Git asked for no sign-in: read by what it said, whatever the note.
+        for note in ["gh on the laptop is not signed in to github.com", "gh on the laptop is offline; connect the laptop", "gh on the laptop timed out while retrieving a token", "gh on the laptop could not give a token for github.com: HTTP 401: Bad credentials"] {
+            let failed = |said: &str| format!("https://github.com/acme/web.git could not be seeded: its clone failed ({note}): {said}");
+            let down = failed("fatal: unable to access 'https://github.com/acme/web.git/': The requested URL returned error: 503");
+            assert!(is_transient_sandbox_start_error(&down) && !is_permanent_sandbox_start_error(&down), "{down}");
+            let gone = failed("fatal: unable to access 'https://github.com/acme/web.git/': The requested URL returned error: 404");
+            assert!(is_permanent_sandbox_start_error(&gone) && !is_transient_sandbox_start_error(&gone), "{gone}");
+            for said in ["fatal: could not write: No space left on device", "fatal: unable to access 'https://github.com/acme/web.git/': SSL certificate problem: self-signed certificate", "fatal: unable to update url base from redirection"] {
+                let why = failed(said);
+                assert!(!is_transient_sandbox_start_error(&why) && !is_permanent_sandbox_start_error(&why), "neither: {why}");
+            }
+        }
+        // Beside another provider's: each read apart, a note's `; ` in one.
+        let offline = of_several("gh on the laptop is offline; connect the laptop");
+        let both = format!("{offline}; Mock Cloud: auth: create: 401 unauthorized");
+        assert!(is_transient_sandbox_start_error(&both) && !is_permanent_sandbox_start_error(&both), "{both}");
+        let revoked = of_several("the laptop is revoked, so gh there cannot give a token for github.com; pair it again");
+        let both = format!("{revoked}; Mock Cloud: auth: create: 401 unauthorized");
+        assert!(is_permanent_sandbox_start_error(&both) && !is_transient_sandbox_start_error(&both), "{both}");
+        assert_eq!(split_reasons("a: x (one; two (three; four)); b: y; c: (cut; d: z (e; f)"), ["a: x (one; two (three; four))", "b: y", "c: (cut", "d: z (e; f)"]);
+        assert_eq!(split_reasons("a;b; "), ["a;b", ""]);
+        // A note cut short is one reason still, up to what Git said, and
+        // never takes in the next provider's.
+        let (cut, next) = ("a: its clone failed (one (two): three; four (https://api…): fatal: no", "b: its clone failed (five; six): fatal: no");
+        assert_eq!(split_reasons(&format!("{cut}; {next}; c: y")), [cut, next, "c: y"]);
+        assert_eq!(split_reasons(&format!("a: its clone failed (one; two; {next}")), ["a: its clone failed (one", "two", next]);
+        let cut = of_several("gh on the laptop cannot sign in to github.com as octo (error): the token is invalid; see (https://api…");
+        for (beside, passes) in [("Mock Cloud: auth: create: 401 unauthorized", false), ("Mock Cloud: network: create: no", true)] {
+            let both = format!("{cut}; {beside}");
+            assert_eq!((is_transient_sandbox_start_error(&both), is_permanent_sandbox_start_error(&both)), (passes, !passes), "{both}");
+        }
     }
 
     /// #44807: a sandbox server reached whose handshake stalled or broke,
@@ -3806,6 +4244,27 @@ mod tests {
                 assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
                 assert!(crate::sandbox_links::transfer_wake_passes(&why), "a transfer waits it out too: {why}");
                 let refused = format!("{why}; auth: exec: 401 unauthorized");
+                assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+                assert!(!crate::sandbox_links::transfer_wake_passes(&refused), "{refused}");
+            }
+        }
+    }
+
+    /// #itm_01MAWQ383KKVVJ1Y6WJT9297ZB: a provider's own server not reached
+    /// over TCP in time (the network between down), its plugin's code not
+    /// said, failed only for now: its turn parks and is tried again. A
+    /// refusal for good beside it still wins.
+    #[test]
+    fn a_sandbox_server_that_took_no_connection_passes() {
+        for why in [
+            "endpoint: home-sandboxd at 100.125.142.63:7420 did not accept a connection within 5000 ms",
+            "status: home-sandboxd at 100.73.175.101:7420 did not accept a connection within 3000 ms",
+        ] {
+            assert!(is_transient_sandbox_start_error(why), "for now: {why}");
+            assert!(!is_permanent_sandbox_start_error(why), "never for good: {why}");
+            assert!(crate::sandbox_links::transfer_wake_passes(why), "a transfer waits it out too: {why}");
+            for refusal in ["auth: exec: 401 unauthorized", "create: invalid_input: no such size"] {
+                let refused = format!("{why}; {refusal}");
                 assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
                 assert!(!crate::sandbox_links::transfer_wake_passes(&refused), "{refused}");
             }

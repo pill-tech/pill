@@ -88,6 +88,14 @@ async fn shown_writing(node: &mut StandIn, thread: &ThreadId, seq: u64, end: Tur
     node.until("the end, acknowledged", |frame| acked(frame, thread, seq + 2)).await;
 }
 
+/// Waits until the hub holds the thread's turn for the gateway, as it logs:
+/// until then the turn is still being prepared, which takes longer than any
+/// set time on a busy machine.
+fn held_for_the_gateway(hub: &HubProcess, thread: &ThreadId) {
+    let said = format!("thread {thread}'s turn was not started: Pill's gateway is not connected to the hub yet");
+    wait("the turn, held for the gateway", Duration::from_secs(20), || hub.log_text().contains(&said).then_some(()));
+}
+
 fn at_rest(client: &mut Client, thread: &str) -> serde_json::Value {
     wait("the turn's end", QUICK, || {
         let (row, _) = client.thread(thread);
@@ -222,7 +230,7 @@ async fn a_gateway_turn_refused_while_the_gateway_was_away_runs_again_and_ends_w
     no_turn(&mut node).await;
 }
 
-/// R3: refused every time, it runs again at most three times in a row and
+/// R3: refused every time, it runs again at most [`MOST`] times in a row and
 /// then fails with why; never once more after that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn past_its_budget_a_gateway_turn_refused_every_time_fails_with_why() {
@@ -258,13 +266,13 @@ async fn a_restart_keeps_the_gateway_turns_count_and_waits_for_the_gateway() {
     client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
     let mut turn = a_turn(&mut node).await;
     let mut seq = 1;
-    for _ in 0..2 {
+    for _ in 0..MOST - 1 {
         node.applied(&turn.id).await;
         shown_writing(&mut node, &tid, seq, failed(NOT_LOGGED_IN)).await;
         seq += 3;
         turn = a_turn(&mut node).await;
     }
-    // The second run again, begun on the node: the hub restarts.
+    // The last run again but one, begun on the node: the hub restarts.
     node.applied(&turn.id).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, seq, started()))).await;
     node.until("the start, acknowledged", |frame| acked(frame, &tid, seq)).await;
@@ -274,7 +282,7 @@ async fn a_restart_keeps_the_gateway_turns_count_and_waits_for_the_gateway() {
     hub.start_again();
     let mut client = hub.client();
     let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &key, std::slice::from_ref(&tid)).await;
-    // Refused in the window the restart left: the third and last run again,
+    // Refused in the window the restart left: the last run again,
     // which waits for the gateway to be back.
     node.send(&NodeFrame::Entry(mark_piece(&tid, seq + 1, failed(NOT_LOGGED_IN)))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, seq + 1)).await;
@@ -282,11 +290,11 @@ async fn a_restart_keeps_the_gateway_turns_count_and_waits_for_the_gateway() {
     nothing_sent(&mut node, Duration::from_secs(2)).await;
     assert_eq!(client.thread(&thread).0["state"], "running", "never failed for waiting");
     let _gateway = gateway_back(&hub).await;
-    let third = a_turn(&mut node).await;
-    assert!(carries_on(&third), "{:?}", third.message.text);
-    node.applied(&third.id).await;
+    let last = a_turn(&mut node).await;
+    assert!(carries_on(&last), "{:?}", last.message.text);
+    node.applied(&last.id).await;
     shown_writing(&mut node, &tid, seq, failed(NOT_LOGGED_IN)).await;
-    // Past three in a row, across the restart: it fails.
+    // Past its budget, across the restart: it fails.
     let row = at_rest(&mut client, &thread);
     assert_eq!(row["last_turn"]["how"], "failed", "{row}");
     no_turn(&mut node).await;
@@ -378,8 +386,9 @@ async fn a_gateway_turn_refused_before_its_harness_wrote_runs_again_with_its_own
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_while_a_turn_waits_for_the_gateway_ends_it_and_it_never_runs() {
     let scratch = Scratch::new("gateway-link-stop");
-    let (hub, mut client, mut node, thread, _tid, _, _) = a_thread(&scratch, ON_API).await;
+    let (hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch, ON_API).await;
     client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    held_for_the_gateway(&hub, &tid);
     nothing_sent(&mut node, Duration::from_millis(1_500)).await;
     client.done("thread.interrupt", json!({ "thread": thread }));
     let row = at_rest(&mut client, &thread);

@@ -66,11 +66,11 @@ test("the ink is one token, said once on :root, mixed from the fault's and the t
 test("every kind of kit row takes it in focus, and only in focus: a list's, a table's, a long table's", () => {
   const takes = RULES.filter(([, body]) => declOf(body, "--u-fault") === `var(${LIT})`);
   // Kit 3's two-line row (`.u-wrow`) among them; its group's heading (`.u-group-t`) is drawn on the tone and holds no red.
-  assert.deepEqual(takes.map(([sel]) => sel), [":is(.u-row, .u-table tbody tr, .u-vt-row):focus-visible", ".u-wrow:focus-visible"]);
+  assert.deepEqual(takes.map(([sel]) => sel), [":is(.u-row, .u-table tbody tr, .u-vt-row):focus-visible", '.u-wrow:focus-visible, .u-wrow[aria-selected="true"]:focus-visible']);
   // Those are all the rows the kit draws on that tone; a new one must take the ink too.
   const lit = RULES.filter(([, body]) => /:\s*var\(--_lit\)/.test(body)).flatMap(([sel]) => sel.split(/,(?![^(]*\))/).map((s) => s.trim()));
   assert.ok(lit.length >= 5, lit.join(" | "));
-  const KIT3 = [".u-wrow:focus-visible", ".u-group-h:focus-visible > .u-group-t"];
+  const KIT3 = [".u-wrow:focus-visible", '.u-wrow[aria-selected="true"]:focus-visible', ".u-group-h:focus-visible > .u-group-t"];
   assert.deepEqual(lit.filter((s) => /^\.u-(?:wrow|group)/.test(s)).sort(), [...KIT3].sort());
   // An agent's card in Light has it for its buttons' own step, no row's tone: a red word on one there is a danger button's, lifted as far.
   const CARD = 'html[data-mode="light"] .u-agent';
@@ -91,7 +91,7 @@ test("on the focus tone the ink reads at 4.5:1 or more in Dark and Light, where 
   });
 });
 
-const VIEWS = packages().map((p) => ({ id: p.manifest.template_id, rules: rulesOf(bare([...p.html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n"))) }));
+const VIEWS = packages().map((p) => ({ id: p.manifest.template_id, kit: p.manifest.kit, rules: rulesOf(bare([...p.html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n"))) }));
 const view = (id) => VIEWS.find((v) => v.id === id).rules;
 const only = (id, sel, prop) => {
   const hit = view(id).filter(([s, body]) => s === sel && declOf(body, prop));
@@ -108,11 +108,12 @@ const TONE = "var(--_lit, var(--u-step))";
  * publish, crates/hub/src/sidebar_page_lint.rs, though the app's own lint does not say so; a `--_*` is the kit's own); and
  * the focus's ink or its tone with nothing to fall back to, for an app whose kit has none yet.
  */
-function refused(rules) {
+function refused(rules, kit = 2) {
   const out = [];
   for (const [sel, body] of rules) {
     for (const d of body.split(";").map((x) => x.trim())) {
       if (/^--(?:u-|_)[\w-]*\s*:/.test(d)) out.push(`${sel} { ${d} }: sets a token of the kit's`);
+      else if (kit >= 3) continue;
       else if (d.replaceAll(INK, "").includes(LIT)) out.push(`${sel} { ${d} }: write it ${INK}`);
       else if (d.replaceAll(TONE, "").includes("--_lit")) out.push(`${sel} { ${d} }: write it ${TONE}`);
     }
@@ -122,9 +123,10 @@ function refused(rules) {
 
 // Whether a row a View draws on that tone holds a red word at all is its markup's to say, not its stylesheet's: many hold
 // none and owe nothing. Each red word that is drawn in one is measured by sidebar-pages-kit-fault-shots.mjs.
+// A View of kit 3 is drawn only by an app whose kit has both tokens, so it owes them no fallback; it sets none of them either.
 test("a Built-In View writes the focus's ink on the word, each of its tokens with a fallback, and never sets a token of the kit's", () => {
-  assert.ok(VIEWS.length >= 50, String(VIEWS.length));
-  for (const { id, rules } of VIEWS) assert.deepEqual(refused(rules), [], id);
+  assert.ok(VIEWS.length >= 56, String(VIEWS.length));
+  for (const { id, kit, rules } of VIEWS) assert.deepEqual(refused(rules, kit), [], id);
 });
 
 test("that check itself: the word's form passes, a row with no red word owes nothing, a token set on a row is refused", () => {
@@ -137,6 +139,9 @@ test("that check itself: the word's form passes, a row with no red word owes not
   assert.equal(of(`${tone} .row:focus-visible { --u-fault: ${INK}; }`), 1);
   assert.equal(of(".row:focus-visible { background: var(--_lit); }"), 1);
   assert.equal(of(`${tone} .row:focus-visible { --u-fault: var(${LIT}); }`), 1);
+  const of3 = (css) => refused(rulesOf(css), 3).length;
+  assert.equal(of3(`.row:focus-visible { background: var(--_lit); } .row:focus-visible .late { color: var(${LIT}); }`), 0, "kit 3 has both");
+  assert.equal(of3(`.row:focus-visible { --u-fault: var(${LIT}); }`), 1, "and still sets neither");
 });
 
 /** Where a rule stands in its sheet: of one weight, the later wins. */
@@ -173,14 +178,15 @@ test("Creative Matrix: a list's row shows its focus when chosen, and its missing
 
 test("Delivery Matrix: a missing file reads on every tone its cell takes, at every width, and focus shows on the one chosen", () => {
   const id = "video_production.delivery_matrix";
-  const focus = ".dm-cell:focus-visible, .dm[data-narrow] .dm-cell:focus-visible";
-  assert.equal(only(id, focus, "background"), TONE);
-  assert.equal(only(id, '.dm-cell:focus-visible > .dm-tok[data-st="missing"]', "color"), INK);
-  reads(INK, "var(--_lit)", "in focus");
-  // Every other tone keeps the plain red, so no layout needs an ink of its own (#64890 P2-1).
-  const tones = view(id).filter(([s, body]) => /\.dm-cell(?:\[aria-selected="true"\]|:hover)?$/.test(s) && declOf(body, "background"));
-  assert.ok(tones.length >= 4, String(tones.length));
-  for (const [sel, body] of tones) if (!/^(?:none|transparent)$/.test(declOf(body, "background"))) reads("var(--u-fault)", declOf(body, "background"), sel);
-  // After the narrow layout's own tones, which weigh the same.
-  for (const [i, [s, body]] of view(id).entries()) if (/\.dm-cell/.test(s) && declOf(body, "background")) assert.ok(i <= at(id, focus), s);
+  // Its cells are the shared sheet's (fixtures/stock-kit3/sheet.css): the word in the text's ink, its icon in the red.
+  const chosen = '.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover', focus = '.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible';
+  assert.equal(only(id, focus, "background"), "var(--_lit)");
+  assert.equal(only(id, ':is(.sk-row, .sk-cell):focus-visible [data-tone="fault"]', "color"), "var(--_fault-lit)");
+  assert.ok(at(id, focus) > at(id, chosen), "focus shows on the one chosen");
+  reads("var(--_fault-lit)", "var(--_lit)", "in focus");
+  reads("var(--u-text)", "var(--_lit)", "its word in focus");
+  for (const sel of [chosen, ".sk-cell[data-fine]:hover"]) reads("var(--u-fault)", only(id, sel, "background"), sel);
+  reads("var(--u-fault)", "var(--u-ground)", "at rest");
+  // The View paints no cell itself, so no layout needs an ink of its own (#64890 P2-1).
+  assert.deepEqual(view(id).filter(([s, body]) => /\.dm-cell/.test(s) && declOf(body, "background")), []);
 });

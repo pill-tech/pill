@@ -352,6 +352,10 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         }),
         C::WaitRemove(a) => wait::remove(ctx, a),
         C::ItemStuck(a) => item::stuck(ctx, a).and_then(|out| retention::tag_items_if(ctx, &out, retention::worded(&a.reason), [&a.item], &a.retention_sources).map(|()| out)),
+        C::ItemUpdate(a) => item::update(ctx, a).and_then(|out| {
+            let worded = retention::worded_opt(a.title.as_deref()) || retention::worded_opt(a.body.as_deref());
+            retention::tag_items_if(ctx, &out, worded, [&a.item], &a.retention_sources).map(|()| out)
+        }),
         C::ItemRank(a) => item::rank(ctx, a),
         C::ItemPark(a) => item::park(ctx, a),
         C::ItemResume(a) => item::resume(ctx, a),
@@ -714,12 +718,15 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::FleetUpdatePause(_) => fleet::pause(ctx),
         C::FleetUpdateResume(_) => fleet::resume(ctx),
         C::FleetUpdateCancel(_) => fleet::cancel(ctx),
+        // The desktop app is the hub's to ask, never the record's.
+        C::FleetDesktopRestart(_) | C::FleetDesktopUpdate(_) | C::FleetDesktopCancelRestart(_) => ctx::invalid("the desktop app is updated and restarted by the hub"),
         C::WorkspaceSetReleaseChannel(a) => fleet::set_channel(ctx, a),
         C::WorkspaceSetAutoUpdate(a) => fleet::set_auto_update(ctx, a),
         C::WorkspaceSetFolderAccess(a) => folder_access::set_workspace(ctx, a),
         C::HubFleetAutoStart(a) => fleet::auto_start(ctx, a),
         C::HubFleetProgress(a) => fleet::progress(ctx, a),
         C::HubUpdateChecked(a) => fleet::update_checked(ctx, a),
+        C::HubDesktopUpdate(a) => fleet::desktop_update(ctx, a),
         C::HubDemoted(a) => places::hub_demoted(ctx, a),
         C::HubAccountLearned(a) => account::learned(ctx, a),
         C::HubAccountRead(a) => account::read(ctx, a),
@@ -789,6 +796,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::SidebarPageStoreSet(a) => sidebar_page::store_set(ctx, a),
         C::SidebarPageDatasetPut(a) => sidebar_page::dataset_put(ctx, a),
         C::SidebarPageSetBadge(a) => sidebar_page::set_badge(ctx, a),
+        C::SidebarPageCustomize(a) => sidebar_page::customize(ctx, a),
         C::HubSidebarPageCalled(a) => sidebar_page::called(ctx, a),
         C::DeliverableRegister(a) => deliverable::register(ctx, a),
         C::DeliverableCommitRevision(a) => deliverable::commit_revision(ctx, a),

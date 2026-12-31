@@ -158,6 +158,15 @@ test("the parts are read in one pass: a part of tags that never close costs its 
   assert.equal(M.parseStylesXml(`<w:styles ${W}><w:style w:type="paragraph" w:styleId="A"/><w:style w:type="paragraph" w:styleId="B"><w:name w:val="b"/></w:style ></w:styles>`).styles.get("B").name, "b");
 });
 
+test("a zip's UTF-16 parts read as their words by their byte-order mark, little and big end, stored or deflated, the mark dropped", async () => {
+  const text = `<?xml version="1.0" encoding="UTF-16"?><w:t>Café — 日本語 🎉</w:t>`;
+  const le = Buffer.from(`\uFEFF${text}`, "utf16le");
+  const be = Buffer.from(le).swap16();
+  const got = await M.zipTexts(zipOf({ "word/le.xml": le, "word/be.xml": be, "word/stored.xml": be, "word/utf8.xml": text }, ["word/stored.xml"]), ["word/le.xml", "word/be.xml", "word/stored.xml", "word/utf8.xml"]);
+  for (const name of ["word/le.xml", "word/be.xml", "word/stored.xml", "word/utf8.xml"]) assert.equal(got.texts.get(name), text, name);
+  assert.equal(got.unreadable.size, 0);
+});
+
 test("a .docx's facts come from its zip: deflated, stored, UTF-16 and any-case parts read; what cannot be read is not called absent", async () => {
   const docx = zipOf({ "[Content_Types].xml": "<Types/>", "word/document.xml": "<w:document/>", "word/styles.xml": STYLES, "word/numbering.xml": NUMBERING }, ["word/numbering.xml"]);
   const f = await M.docxFacts(docx);

@@ -568,6 +568,19 @@ fn a0s_guide_examples_read_and_check() {
     assert!(capabilities.endpoint && capabilities.fields.unwrap()["live_sandboxes"]);
     assert_eq!(serde_json::from_value::<PlaceManifest>(serde_json::to_value(&*place).unwrap()).unwrap(), *place);
 
+    // Left out, neither later capability is said, nor written back; said,
+    // both are read and kept.
+    assert!(!capabilities.bind_all_interfaces && !capabilities.endpoint_revoke);
+    assert_eq!(serde_json::to_value(&*place).unwrap()["capabilities"].get("endpoint_revoke"), None);
+    let mut later: Value = serde_json::from_str(A0_PLACE).unwrap();
+    set(&mut later, &["capabilities", "bind_all_interfaces"], json!(true));
+    set(&mut later, &["capabilities", "endpoint_revoke"], json!(true));
+    let revokes = PlaceManifest::from_value(later).unwrap();
+    assert_eq!(revokes.check(None, false), Ok(()));
+    let said = revokes.capabilities.clone().unwrap();
+    assert!(said.bind_all_interfaces && said.endpoint_revoke);
+    assert_eq!(serde_json::from_value::<PlaceManifest>(serde_json::to_value(&revokes).unwrap()).unwrap(), revokes);
+
     let PluginKindManifest::Sandbox(sandbox) = PluginKindManifest::from_json(A0_SANDBOX).unwrap() else { panic!("a sandbox") };
     assert_eq!(sandbox.check(None, false), Ok(()));
     assert_eq!(serde_json::to_value(&*sandbox).unwrap(), serde_json::from_str::<Value>(A0_SANDBOX).unwrap());
@@ -6492,11 +6505,21 @@ fn levels_allow_only_what_they_list() {
         (json!({ "read_only": [["listen"]] }), "which blocked_subcommands refuses"),
         (json!({ "read_only": [["balance"], ["balance"]] }), "lists an entry twice"),
         (json!({ "read_only": [["balance"], ["customers", "list"]], "standard": [["balance"]] }), "a higher level may do all a lower one may"),
+        // Wider below than above: the higher level would not run all of it.
+        (json!({ "read_only": [["models"]], "standard": [["models", "list"]] }), "a higher level may do all a lower one may"),
+        (json!({ "read_only": [["models", "list"]], "standard": [["models", "info"]] }), "a higher level may do all a lower one may"),
+        (json!({ "read_only": [["models", "list"], ["repos", "list"]], "standard": [["models"]] }), "allows [\"repos\", \"list\"] and runtime.tier_subcommands.standard does not"),
     ];
     for (levels, words) in cases {
         let mut manifest = cli_manifest();
         set(&mut manifest, &["runtime", "tier_subcommands"], levels);
         says(&wrong(manifest), words);
+    }
+    // Narrower below than above: `models` runs `models list` and the rest.
+    for levels in [json!({ "read_only": [["models", "list"]], "standard": [["models"]] }), json!({ "read_only": [["models", "list"], ["balance"]], "standard": [["balance"], ["models"]] })] {
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["runtime", "tier_subcommands"], levels.clone());
+        assert_eq!(parse(manifest).check(None, false), Ok(()), "{levels}");
     }
 }
 
@@ -10289,8 +10312,8 @@ fn alibaba_clouds_colon_form_flags_and_file_params_never_reach_the_host() {
 /// read-only `dia_profiles` call after macOS Automation access is granted.
 #[test]
 fn dia_runs_first_party_bridge_local_host_only() {
-    const URL: &str = "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.15/pill-dia-mcp-v0.1.15.tar.gz";
-    const SHA256: &str = "522b3260f41fb3d5caeb05eaa806114210008f68f85dac57a205091b88ed2689";
+    const URL: &str = "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.16/pill-dia-mcp-v0.1.16.tar.gz";
+    const SHA256: &str = "8a511663eb201322dc19b7362652b4c93ee9e89edd3c94fe4d1fae5e80e5dde7";
     let all = shipped();
     let by: BTreeMap<&str, &IntegrationManifest> = all.iter().map(|(f, m)| (f.as_str(), m)).collect();
     let dia = by["dia"];
@@ -10304,7 +10327,7 @@ fn dia_runs_first_party_bridge_local_host_only() {
     assert_eq!((dia.upstream_repo.as_deref(), dia.binary_name.as_deref(), dia.license.as_str()), (Some("https://github.com/pill-tech/pill-dia-mcp"), Some("pill-dia-mcp"), "MIT"));
 
     let install = dia.install.as_ref().unwrap();
-    assert_eq!((install.strategy, install.version.as_deref(), install.no_auto_update), (InstallStrategy::GithubRelease, Some("0.1.15"), true));
+    assert_eq!((install.strategy, install.version.as_deref(), install.no_auto_update), (InstallStrategy::GithubRelease, Some("0.1.16"), true));
     assert_eq!(install.download_urls.keys().copied().collect::<Vec<_>>(), vec![PlatformTarget::DarwinArm64, PlatformTarget::DarwinX86_64], "macOS only");
     assert!(install.download_urls.values().all(|url| url == URL), "one archive for both Macs: plain JavaScript");
     assert!(install.sha256.values().all(|sum| sum == SHA256), "the audited archive's SHA-256");
@@ -10314,7 +10337,7 @@ fn dia_runs_first_party_bridge_local_host_only() {
     assert!(install.asset_patterns.is_empty());
     for target in [PlatformTarget::DarwinArm64, PlatformTarget::DarwinX86_64] {
         let InstallPlan::Download { url, sha256, version, asset_pattern } = build_manifest_install_plan(dia, target, Path::new(INSTALL_ROOT), true).unwrap() else { panic!("a download") };
-        assert_eq!((url.as_str(), sha256.as_str(), version.as_str(), asset_pattern.as_deref()), (URL, SHA256, "0.1.15", Some("pill-dia-mcp/bin/pill-dia-mcp")));
+        assert_eq!((url.as_str(), sha256.as_str(), version.as_str(), asset_pattern.as_deref()), (URL, SHA256, "0.1.16", Some("pill-dia-mcp/bin/pill-dia-mcp")));
     }
     assert!(build_manifest_install_plan(dia, PlatformTarget::LinuxX86_64, Path::new(INSTALL_ROOT), true).is_err(), "no Linux archive");
 

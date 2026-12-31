@@ -7,7 +7,8 @@
 //! session's own servers instead (`SessionConfig.admitSessionMcpServers`):
 //! the folder's are left out, and the user's own in Muse's settings with
 //! them, as Claude Code's `--strict-mcp-config` does. The folder's rules and
-//! skills still load, and subagents get the same servers.
+//! skills still load, and subagents get the same servers. (In an Isolated VM
+//! the driver never passes the flag: [`super::host::Mode::Session`].)
 //!
 //! The member is experimental: the host must opt in ([`ADMISSION_ENV`] and
 //! `experimentalApi`), and an answer names what was admitted

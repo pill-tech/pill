@@ -31,10 +31,11 @@ use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::ApiError;
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{clean_name, idempotency_key, now_s};
-use pill_sandbox_sdk::{codes, port, shell_line, untar, Deadline, Done, Fail};
+use pill_sandbox_sdk::{codes, failed_create, port, shell_line, untar, Deadline, Done, Fail};
 use proto::Vm;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -462,35 +463,51 @@ impl Made {
     }
 }
 
+/// `create`'s answer for a machine that failed (`why`), by how its
+/// `DestroyVm` ended: `why` once it is gone, else `starting` by `handle`,
+/// which `DestroyVm` takes, for pill to destroy.
+fn undone(handle: &str, image: &str, why: Fail, destroyed: Result<(), Fail>) -> Result<Value, Fail> {
+    let held = [held::always(), held::on_failure()].concat();
+    failed_create(json!({ "id": handle, "state": "starting", "image": image }), why, destroyed, &held.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 /// `create`, all of it (the key's exchange, `CreateVm` and its retries,
 /// the wait to run, the work folder) within one deadline from its start,
 /// less [`CLEANUP`]: a machine made is destroyed on any failure after, with
-/// that time kept for it.
+/// that time kept for it. One that could not be destroyed is `starting`, by
+/// the id (or name) `DestroyVm` takes, for pill to destroy.
 pub fn create(ctx: &Ctx, thread: &str, project: Option<&str>, size: Option<&'static str>, ttl_s: Option<u64>) -> Result<Value, Fail> {
     let end = std::time::Instant::now() + ctx.env.create_wait;
     let deadline = Deadline::within(ctx.env.create_wait.saturating_sub(CLEANUP).max(Duration::from_secs(1)), "create").with_request(Duration::from_secs(60));
     // `default` asks nothing: the org's own default size.
     let sizing = size.filter(|s| *s != DEFAULT_SIZE).and_then(resources).map(|(cpu, gb)| (cpu, u64::from(gb) << 30));
     let labels = labels(thread, project);
-    let made = make_vm(ctx, &labels, sizing, ttl_s, &deadline, end)?;
     let image = size.unwrap_or(DEFAULT_SIZE);
+    let made = match make_vm(ctx, &labels, sizing, ttl_s, image, &deadline, end) {
+        Ok(made) => made,
+        Err(answer) => return answer,
+    };
     match made_ready(ctx, &made, &deadline) {
         Ok(state) => Ok(json!({ "id": made.id, "state": state, "image": image })),
-        Err(fail) => {
-            let _ = destroy_within(ctx, made.handle(), cleanup_time(end));
-            Err(fail)
-        }
+        Err(fail) => undone(made.handle(), image, fail, destroy_within(ctx, made.handle(), cleanup_time(end))),
     }
 }
 
-/// `CreateVm` under a fresh name. A name taken is tried once more, fresh.
-/// An answer lost (none, or a gateway's: the machine may be made) is asked
-/// again under the same name, and that name taken then is the machine the
-/// lost ask made: adopted when it is pill's, for this thread. A lost
-/// answer is asked again twice at most, so a boxd that keeps failing is
-/// told at once and the hub moves on. A machine that may exist when this
-/// gives up is destroyed by its name.
-fn make_vm(ctx: &Ctx, labels: &BTreeMap<String, String>, sizing: Option<(u32, u64)>, ttl_s: Option<u64>, deadline: &Deadline, end: std::time::Instant) -> Result<Made, Fail> {
+/// `CreateVm` under a fresh name; with no machine to go on with, `create`'s
+/// own answer as the error. A name taken is tried once more, fresh.
+/// An answer lost (none, or a gateway's: the machine may be made, see
+/// [`Boxd::may_have_taken`]) is asked again under the same name, and that
+/// name taken then is the machine the lost ask made: adopted when it is
+/// pill's, for this thread, and `starting` by its name when it cannot be
+/// looked at. A call with no answer is asked again twice at most, so a boxd
+/// that keeps failing is told at once and the hub moves on. A machine that
+/// may exist when this gives up is destroyed by its name, and `starting` by
+/// it when that fails. One gap is left: a `CreateVm` that ran out of time
+/// may still make its machine after `DestroyVm` said there is none, and that
+/// machine is left to its time to live (`ttl_s`, which jobs send). To say
+/// `starting` then would not close it: pill's own `status` and `destroy`
+/// would be told the same a moment later.
+fn make_vm(ctx: &Ctx, labels: &BTreeMap<String, String>, sizing: Option<(u32, u64)>, ttl_s: Option<u64>, image: &str, deadline: &Deadline, end: std::time::Instant) -> Result<Made, Result<Value, Fail>> {
     let mut name = machine_name();
     let mut fresh_left = 1;
     let mut lost = false;
@@ -498,25 +515,38 @@ fn make_vm(ctx: &Ctx, labels: &BTreeMap<String, String>, sizing: Option<(u32, u6
     // A machine a lost answer may have made: one `DestroyVm` by its name,
     // never retried (it may not exist, and boxd is failing already).
     let give_up = |name: &str, lost: bool, fail: Fail| {
-        if lost {
-            let _ = ctx.boxd.unary("DestroyVm", proto::vm_request(name), cleanup_time(end));
+        if !lost {
+            return Err(fail);
         }
-        fail
+        let destroyed = match ctx.boxd.unary("DestroyVm", proto::vm_request(name), cleanup_time(end)) {
+            Err(err) if !gone(&err) => Err(err.into()),
+            _ => Ok(()),
+        };
+        undone(name, image, fail, destroyed)
     };
     loop {
         let within = deadline.request().map_err(|fail| give_up(&name, lost, fail))?;
-        match ctx.boxd.unary("CreateVm", proto::create_vm(&name, labels, true, sizing, ttl_s), within) {
+        let asked = ctx.boxd.unary("CreateVm", proto::create_vm(&name, labels, true, sizing, ttl_s), within);
+        lost |= asked.as_ref().is_err_and(ApiError::is_transient) && ctx.boxd.may_have_taken();
+        match asked {
             Ok(bytes) => {
                 let c = decoded(proto::Created::decode(&bytes), "CreateVm").map_err(|fail| give_up(&name, true, fail))?;
                 let status = c.machine.as_ref().map(|m| m.status.clone()).filter(|s| !s.is_empty()).unwrap_or(c.status);
                 return Ok(Made { id: c.vm_id, name, status });
             }
             Err(err) if is(&err, "already_exists") && lost => {
-                let ours = get_vm(ctx, &name, deadline.request()?).ok().filter(|vm| vm.labels.get(THREAD_LABEL) == labels.get(THREAD_LABEL) && vm.labels.contains_key(PILL_LABEL));
-                match ours {
-                    Some(vm) => return Ok(Made { id: vm.vm_id, name, status: vm.status }),
-                    None => return Err(Fail::new(1, codes::CREATE_FAILED, format!("boxd's machine name {name} was taken by a machine not made for this thread"))),
-                }
+                let looked = deadline.request().and_then(|within| get_vm(ctx, &name, within).map_err(Fail::from));
+                return match looked {
+                    Ok(vm) if vm.labels.get(THREAD_LABEL) == labels.get(THREAD_LABEL) && vm.labels.contains_key(PILL_LABEL) => Ok(Made { id: vm.vm_id, name, status: vm.status }),
+                    Ok(_) => Err(Err(Fail::new(1, codes::CREATE_FAILED, format!("boxd's machine name {name} was taken by a machine not made for this thread")))),
+                    // There, and maybe well: pill asks its `status`, and
+                    // destroys it should it never run.
+                    Err(why) => {
+                        // A stderr nobody reads any more is no reason to fail.
+                        let _ = writeln!(std::io::stderr(), "warning: boxd's machine {name} was made and could not be looked at, and is said to be starting: {}", held::hidden(&why.message));
+                        Err(Ok(json!({ "id": name, "state": "starting", "image": image })))
+                    }
+                };
             }
             Err(err) if is(&err, "already_exists") && fresh_left > 0 => {
                 fresh_left -= 1;
@@ -524,11 +554,10 @@ fn make_vm(ctx: &Ctx, labels: &BTreeMap<String, String>, sizing: Option<(u32, u6
             }
             Err(err) if err.is_transient() && retries_left > 0 && deadline.left() > ctx.env.poll + Duration::from_millis(500) => {
                 retries_left -= 1;
-                lost = true;
                 std::thread::sleep(ctx.env.poll);
             }
             Err(err) if is(&err, "resource_exhausted") && !err.to_string().to_ascii_lowercase().contains("rate") => return Err(give_up(&name, lost, Fail::new(1, codes::CAPACITY_EXHAUSTED, err.to_string()))),
-            Err(err) => return Err(give_up(&name, lost || err.is_transient(), err.into())),
+            Err(err) => return Err(give_up(&name, lost, err.into())),
         }
     }
 }

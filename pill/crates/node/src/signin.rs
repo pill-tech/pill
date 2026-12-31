@@ -337,12 +337,31 @@ async fn usage_of(limit: Duration, exe: &Path, env: &BTreeMap<String, String>) -
 /// lock (B127). Given up part way, it is still done whole, or not begun, and
 /// why it failed is said in the log ([`Healed`]).
 pub async fn heal_before_run(settings: &Settings, harness: &str, paths: &Paths) -> Result<(), String> {
+    heal(settings, harness, paths, None).await
+}
+
+/// [`heal_before_run`], for Muse run with `env` ([`cli_env`]) on its home's
+/// own config root, not on a clean one ([`CleanConfig`]): the
+/// `settings.json` it is about to read there names no gateway after
+/// ([`crate::harness_tools::drop_muse_gateway`]). Where one may still be
+/// named, an error: Muse is not to be run.
+async fn heal_for_account(settings: &Settings, harness: &str, paths: &Paths, env: &BTreeMap<String, String>) -> Result<(), String> {
+    heal(settings, harness, paths, env.get("XDG_CONFIG_HOME").map(|config| Path::new(config).join("muse/settings.json"))).await
+}
+
+/// [`heal_before_run`], and the gateway taken out of `no_gateway_in`, where
+/// given ([`heal_for_account`]).
+async fn heal(settings: &Settings, harness: &str, paths: &Paths, no_gateway_in: Option<PathBuf>) -> Result<(), String> {
     let Some(table) = crate::settings::for_harness(settings, harness) else { return Ok(()) };
     let (table, paths, named) = (table.clone(), paths.clone(), harness.to_owned());
     let healed = tokio::task::spawn_blocking(move || {
         let healed = crate::harness_tools::heal_mcp_defaults(&table, &paths);
         if healed == Ok(true) {
             tracing::info!(harness = %named, "its settings file was given the defaults it lacked before it ran");
+        }
+        let healed = healed.and_then(|_| no_gateway_in.map_or(Ok(false), |file| crate::harness_tools::drop_muse_gateway(&table.harness, &file, &paths)));
+        if healed == Ok(true) {
+            tracing::info!(harness = %named, "a gateway an earlier version of the node left in its settings file was taken out before it ran on its account");
         }
         Healed(healed.map(drop).map_err(|why| not_healed(&named, why)))
     });
@@ -511,10 +530,18 @@ fn lane_verdict_at(home: &Path, digest: &str, read: LaneRead, now: Instant) -> R
 /// of the node's own files (`harness-tools.json`, its harnesses' skills, the
 /// servers in their MCP files); an MCP file already there is only given the
 /// top-level defaults it lacks ([`heal_before_run`]), as Muse needs them to
-/// start at all. A look at a home never made says signed out without running
-/// the harness or making anything. A start replies at once with the address
-/// and code; the sign-in then waits in a task of its own until it is
-/// approved, fails, or is called off.
+/// start at all, and rid of a gateway named there. A look at a home never made
+/// says signed out without running the harness or making anything. A start
+/// replies at once with the address and code; the sign-in then waits in a
+/// task of its own until it is approved, fails, or is called off.
+///
+/// Muse runs on its home's own config root here, not on a clean one
+/// ([`CleanConfig`]). A node from before Muse's mode homes may have left a
+/// `settings.json` there that names a gateway (`endpoint_transport`), which
+/// no run reads or writes since. Muse Code 1.5.5 with a key stored asks the
+/// address named there for its models as it starts, whatever it was started
+/// for, and sends the key along: so that is taken out before it is run, and
+/// it is not run where it cannot be ([`heal_for_account`]).
 pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &crate::harness_tools::Paths, order: HarnessSignInOrder) -> HarnessSignInStateFrame {
     let harness = pill_proto::api::harness_id(&order.harness);
     let frame = |state: &str| HarnessSignInStateFrame { id: order.id.clone(), harness: harness.clone(), state: state.to_owned(), ..HarnessSignInStateFrame::default() };
@@ -559,7 +586,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
                 Ok(env) => env,
                 Err(why) => return failed(one_line(format!("{why:#}"))),
             };
-            if let Err(why) = heal_before_run(&settings, &harness, paths).await {
+            if let Err(why) = heal_for_account(&settings, &harness, paths, &env).await {
                 return failed(one_line(why));
             }
             match bounded(limit, account::read(&exe, &env)).await {
@@ -582,7 +609,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
                 Ok(env) => env,
                 Err(why) => return failed(one_line(format!("{why:#}"))),
             };
-            if let Err(why) = heal_before_run(&settings, &harness, paths).await {
+            if let Err(why) = heal_for_account(&settings, &harness, paths, &env).await {
                 return failed(one_line(why));
             }
             match bounded(limit, account::read(&exe, &env)).await {
@@ -631,7 +658,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
             // signed it in meanwhile.
             let (Some(exe), true) = (exe, home.exists()) else { return frame(HARNESS_SIGNED_OUT) };
             let Ok(env) = cli_env(&settings, &harness, paths, false) else { return frame(HARNESS_SIGNED_OUT) };
-            if let Err(why) = heal_before_run(&settings, &harness, paths).await {
+            if let Err(why) = heal_for_account(&settings, &harness, paths, &env).await {
                 tracing::warn!(harness = %harness, "{why}");
                 return frame(HARNESS_SIGNED_OUT);
             }
@@ -653,7 +680,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
                 Ok(env) => env,
                 Err(why) => return failed(one_line(format!("{why:#}"))),
             };
-            if let Err(why) = heal_before_run(&settings, &harness, paths).await {
+            if let Err(why) = heal_for_account(&settings, &harness, paths, &env).await {
                 return failed(one_line(why));
             }
             match bounded(limit, account::logout(&exe, &env)).await {
@@ -1511,7 +1538,7 @@ mod tests {
         /// One thread, and those that may block, each heard.
         fn runtime(&self) -> tokio::runtime::Runtime {
             let heard = self.clone();
-            let hear = move || std::mem::forget(tracing::subscriber::set_default(heard.clone()));
+            let hear = move || std::mem::forget(crate::test_log::listen(heard.clone()));
             tokio::runtime::Builder::new_current_thread().enable_all().on_thread_start(hear).build().unwrap()
         }
     }
@@ -1547,7 +1574,7 @@ mod tests {
     fn a_carry_back_that_fails_is_told_or_logged_and_never_both() {
         const WHY: &str = "Muse's sign-in could not be kept";
         let heard = Heard::default();
-        let _here = tracing::subscriber::set_default(heard.clone());
+        let _here = crate::test_log::listen(heard.clone());
         let runtime = heard.runtime();
         // A folder where the clean root's login is: nothing to read back.
         let failing = |tag: &str| {
@@ -1698,7 +1725,7 @@ mod tests {
     fn a_heal_that_fails_is_told_or_logged_and_never_both() {
         const WHY: &str = "muse's settings file could not be brought up to date";
         let heard = Heard::default();
-        let _here = tracing::subscriber::set_default(heard.clone());
+        let _here = crate::test_log::listen(heard.clone());
         let runtime = heard.runtime();
         // A folder where the settings file is: nothing to read.
         let app = App::new("heal-fails");
@@ -1868,6 +1895,11 @@ mod tests {
         /// How many sign-ins the stand-in started.
         fn started(&self) -> usize {
             std::fs::read_to_string(self.dir.join("bin/logins.log")).unwrap_or_default().lines().count()
+        }
+
+        /// The gateway each run of the stand-in found named in its settings.
+        fn gateways(&self) -> Vec<Value> {
+            std::fs::read_to_string(self.dir.join("bin/gateway.log")).unwrap_or_default().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
         }
 
         fn config(&self) -> std::path::PathBuf {
@@ -2100,6 +2132,156 @@ mod tests {
         assert!(!app.data.join("harness-tools.json").exists());
         assert!(!app.dir.join("realhome").exists());
         assert_eq!(persons_muse(), before);
+    }
+
+    /// A `settings.json` that a node from before Muse's mode homes left
+    /// naming a gateway: a sign-in from the app starts, finishes and is kept
+    /// in the home, then signed out, no run of Muse finding the gateway.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sign_in_from_the_app_finishes_past_an_older_nodes_gateway_settings() {
+        let app = App::new("older-gateway");
+        std::fs::create_dir_all(app.config()).unwrap();
+        let file = app.config().join("settings.json");
+        std::fs::write(&file, API_MODE).unwrap();
+        let waiting = app.ask(HarnessSignInAction::Start).await;
+        assert_eq!(waiting.state, HARNESS_SIGN_IN_WAITING, "{waiting:?}");
+        app.say(&app.config().join("approve"), "");
+        let signed = app.until_settled().await;
+        assert_eq!(signed.state, HARNESS_SIGNED_IN, "{signed:?}");
+        assert!(app.config().join("auth.json").is_file());
+        assert_eq!(app.ask(HarnessSignInAction::Logout).await.state, HARNESS_SIGNED_OUT);
+        assert!(!app.config().join("auth.json").exists());
+        assert_eq!(read_json(&file), json!({ "schema_version": 1 }));
+        assert!(app.gateways().len() == app.runs().len() && app.gateways().iter().all(|named| named == "none"), "{:?}", app.gateways());
+        assert!(std::fs::read_to_string(app.dir.join("bin/api_key.log")).unwrap().lines().all(|key| key == "none"), "never an API key");
+    }
+
+    /// Whatever the app asks of Muse, with a key stored or none, and whether
+    /// or not its settings say where its servers go: Muse never starts on
+    /// settings that name a gateway, which it would send the key to. That
+    /// alone is taken out of the file; the member's own keys stay.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_ask_from_the_app_runs_muse_on_settings_that_name_a_gateway() {
+        use HarnessSignInAction::{Cancel, Logout, Start, Status};
+        for (action, stored, tools) in [(Status, true, true), (Status, true, false), (Start, true, true), (Start, false, true), (Cancel, true, true), (Logout, true, true), (Logout, true, false)] {
+            let case = format!("{action:?}, key stored {stored}, tools {tools}");
+            let mut app = App::new("no-gateway");
+            if !tools {
+                app.settings.harnesses[0].tools = None;
+            }
+            std::fs::create_dir_all(app.config()).unwrap();
+            let file = app.config().join("settings.json");
+            let mut legacy: Value = serde_json::from_str(API_MODE).unwrap();
+            legacy["mcpServers"] = json!({ "mine": { "command": "my-own-mcp" } });
+            legacy["theme"] = json!("dark");
+            std::fs::write(&file, legacy.to_string()).unwrap();
+            if stored {
+                std::fs::write(app.config().join("auth.json"), r#"{"label":"a@example.com"}"#).unwrap();
+            }
+            let said = app.ask(action).await;
+            let expected = match action {
+                Logout => HARNESS_SIGNED_OUT,
+                Start if !stored => HARNESS_SIGN_IN_WAITING,
+                _ => HARNESS_SIGNED_IN,
+            };
+            assert_eq!((said.state.as_str(), said.error), (expected, None), "{case}");
+            let (runs, gateways) = (app.runs(), app.gateways());
+            assert!(!runs.is_empty() && runs.iter().all(|at| Path::new(at) == app.config().parent().unwrap()), "{case}: {runs:?}");
+            assert!(gateways.len() == runs.len() && gateways.iter().all(|named| named == "none"), "{case}: {gateways:?}");
+            assert_eq!(read_json(&file), json!({ "schema_version": 1, "mcpServers": { "mine": { "command": "my-own-mcp" } }, "theme": "dark" }), "{case}");
+        }
+    }
+
+    /// As above, of a real Muse Code (`pill-node install-harness muse`), with
+    /// a made-up key stored and a gateway on this machine: run as it is on
+    /// such settings, it asks the gateway with that key, now and then (as it
+    /// starts, so it may be ended first); asked by the app, never. Best run
+    /// with no network but this machine's, as Muse asks Meta with the key:
+    ///
+    /// ```text
+    /// PATH="<folder of muse>:$PATH" cargo test -p pill-node --lib a_real_muse_asked_by_the_app -- --ignored --nocapture
+    /// ```
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs a real Muse Code on PATH"]
+    async fn a_real_muse_asked_by_the_app_never_asks_an_older_nodes_gateway() {
+        use std::io::{BufRead, BufReader, Write};
+        const KEY: &str = "a-made-up-key";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let noted = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let head: Vec<String> = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+                let key = if head.iter().any(|line| line.contains(KEY)) { "with the key" } else { "without the key" };
+                noted.lock().unwrap().push(format!("{} {key}", head.first().map_or("nothing", String::as_str)));
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+            }
+        });
+        let app = || {
+            let mut app = App::new("real-muse");
+            app.settings.harnesses[0].setup.as_mut().unwrap().command = "muse".into();
+            std::fs::create_dir_all(app.config()).unwrap();
+            let legacy = json!({ "schema_version": 1, "endpoint_transport": { "base_url": address, "auth": "bearer" } });
+            std::fs::write(app.config().join("settings.json"), legacy.to_string()).unwrap();
+            write_private(&app.config().join("auth.json"), json!({ "providers": { "meta": { "api_key": KEY } }, "schema_version": 1 }).to_string().as_bytes()).unwrap();
+            app
+        };
+        let exe = crate::setup::find(app().settings.harnesses[0].setup.as_ref().unwrap()).expect("a real Muse Code on PATH");
+        let mut tries = 0;
+        while asked.lock().unwrap().is_empty() {
+            tries += 1;
+            assert!(tries <= 40, "Muse never asked the gateway: nothing is shown by its not asking below");
+            let app = app();
+            let env = cli_env(&app.settings, "muse", &app.paths, false).unwrap();
+            let who = zeron_harness::muse::account::read(&exe, &env).await.unwrap();
+            assert_eq!(who.state, MUSE_KEY_LANE);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let control = std::mem::take(&mut *asked.lock().unwrap());
+        println!("run as it is, try {tries}: {control:?}");
+        assert!(control.iter().any(|request| request.ends_with("with the key")), "{control:?}");
+        for action in [HarnessSignInAction::Status, HarnessSignInAction::Start, HarnessSignInAction::Cancel, HarnessSignInAction::Logout] {
+            let mut states = Vec::new();
+            for _ in 0..20 {
+                let app = app();
+                let said = app.ask(action).await;
+                states.push(said.error.unwrap_or(said.state));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let requests = std::mem::take(&mut *asked.lock().unwrap());
+            println!("{action:?}, 20 times: {} requests to the gateway, {states:?}", requests.len());
+            assert!(requests.is_empty(), "{action:?}: {requests:?}");
+            let expected = if action == HarnessSignInAction::Logout { HARNESS_SIGNED_OUT } else { HARNESS_SIGNED_IN };
+            assert!(states.iter().all(|state| state == expected), "{action:?}: {states:?}");
+        }
+    }
+
+    /// Settings that speak of a gateway and cannot be read as JSON: it cannot
+    /// be taken out, so Muse is not run, and the file is left as it is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_ask_from_the_app_runs_muse_where_a_gateway_cannot_be_taken_out() {
+        use HarnessSignInAction::{Cancel, Logout, Start, Status};
+        let app = App::new("gateway-stays");
+        std::fs::create_dir_all(app.config()).unwrap();
+        let file = app.config().join("settings.json");
+        let text = format!("// mine\n{API_MODE}");
+        std::fs::write(&file, &text).unwrap();
+        std::fs::write(app.config().join("auth.json"), r#"{"label":"a@example.com"}"#).unwrap();
+        for action in [Status, Start, Cancel, Logout] {
+            let said = app.ask(action).await;
+            // A cancel says no more than how it stands, as for any failure.
+            let expected = if action == Cancel { HARNESS_SIGNED_OUT } else { HARNESS_SIGN_IN_ERROR };
+            assert_eq!(said.state, expected, "{action:?}: {said:?}");
+            assert!(action == Cancel || said.error.as_deref().is_some_and(|why| why.contains("names a gateway")), "{action:?}: {said:?}");
+        }
+        assert!(app.runs().is_empty(), "{:?}", app.runs());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert!(app.config().join("auth.json").is_file());
     }
 
     /// A home whose `settings.json` an API-mode turn left naming the

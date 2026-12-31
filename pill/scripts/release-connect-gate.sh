@@ -144,8 +144,12 @@ if [ "$cmd" = stage ]; then
   slim="$(mktemp -d "${TMPDIR:-/tmp}/rcg.XXXXXX")"
   # Whole, or not there.
   trap 'rm -rf "$slim"; [ "$staged" = 1 ] || rm -rf "$into"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM HUP
+  # The ) on a line of its own is for bash 5.2: see interrupts in
+  # pill/scripts/install.sh.
+  trap 'exit 130
+)' INT
+  trap 'exit 143
+)' TERM HUP
   unpack "$slim" || exit 3
   mkdir -p "$into/connect-gate"
   git -C "$repo" archive --format=tar "$commit" | tar -xf - -C "$into"
@@ -178,8 +182,11 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/rcg.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
+# Their ) as in stage's.
+trap 'exit 130
+)' INT
+trap 'exit 143
+)' TERM HUP
 unpack "$work" || exit 3
 shipped=(--programs "$work/$top" --need "$(IFS=,; echo "${programs[*]}")" --app "$work/$top/app" --expected-commit "$commit")
 if [ "$cmd" = check ]; then

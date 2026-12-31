@@ -610,7 +610,7 @@ impl Transport for HyperTransport {
 
 /// An address as it may be shown: scheme, host and path; never a query,
 /// a fragment or a user.
-fn shown(url: &str) -> String {
+pub(crate) fn shown(url: &str) -> String {
     let cut = url.find(['?', '#']).unwrap_or(url.len());
     let url = &url[..cut];
     match url.split_once("://") {

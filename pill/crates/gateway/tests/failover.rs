@@ -783,6 +783,51 @@ fn a_stream_cut_before_it_says_anything_is_asked_again() {
     assert_eq!(world.records(1)[0].attempts, 2);
 }
 
+/// Claude 5.6 thinking with its thinking withheld, for a caller that did
+/// not ask for it to be counted: empty `thinking_delta`s, about one a
+/// second. Two are still an opening: cut, the answer is asked again. Three
+/// mean the (paid) thinking began: the answer is passed on at once and a cut
+/// reaches the caller, never asked again.
+#[test]
+fn a_run_of_empty_thinking_is_passed_on_and_never_asked_again() {
+    let opening = |pulses: usize| {
+        let mut body = event("message_start", r#"{"type":"message_start","message":{"id":"m0","content":[]}}"#);
+        body.extend(event("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#));
+        for _ in 0..pulses {
+            body.extend(event("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#));
+        }
+        body
+    };
+    // Two: cut, asked again; nothing of the first reaches the caller.
+    let a = Standin::start(move |_, number| match number {
+        0 => vec![Step::Head(200, event_stream()), Step::Piece(opening(2)), Step::Sleep(50), Step::Cut],
+        _ => messages_stream(),
+    });
+    let world = World::start(vec![account("a", "messages", a.addr)], |_| {});
+    let token = world.thread(1);
+    let reply = run(ask_messages(world.addr, &token, true));
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(reply.body(), sent(&messages_stream()), "nothing of the cut opening reached the caller");
+    assert!(!reply.broken);
+    assert_eq!(a.seen().len(), 2);
+    assert_eq!(world.records(1)[0].attempts, 2);
+
+    // Three: passed on as they came, before the provider says more.
+    let a = Standin::start(move |_, _| {
+        vec![Step::Head(200, event_stream()), Step::Piece(opening(3)), Step::Sleep(1_500), Step::Cut]
+    });
+    let world = World::start(vec![account("a", "messages", a.addr)], |_| {});
+    let token = world.thread(1);
+    let reply = run(ask_messages(world.addr, &token, true));
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert!(reply.head_after < ms(1_400), "held back until the cut: {:?}", reply.head_after);
+    assert!(reply.body().starts_with(&opening(3)), "{}", reply.text());
+    assert!(reply.broken, "a cut answer ended as if it were whole");
+    assert_eq!(a.seen().len(), 1, "never asked again");
+    let record = &world.records(1)[0];
+    assert_eq!((record.ended, record.attempts), (Ended::Cut, 1));
+}
+
 /// More of an opening that says nothing than is held back: passed on as it
 /// came, byte for byte, by count of events and by size.
 #[test]

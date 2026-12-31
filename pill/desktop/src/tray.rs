@@ -15,7 +15,8 @@
 //! hub's own origin, with the same navigation guard and start script as
 //! the main window but never `__pillHere` / `__pillHostProof`: Ruling 44
 //! stays the main window's alone), whose right click is a menu (Open Pill,
-//! Quick Capture, Settings…, Quit Pill), and, with `close_to_tray`, closing
+//! Quick Capture, Settings…, Quit Pill; over them, while an update is
+//! ready, a restart into it), and, with `close_to_tray`, closing
 //! the main window hides it while the hub keeps running (the Dock or Open
 //! Pill brings it back). With the Menu Bar off, closing the window quits as
 //! it always did.
@@ -36,7 +37,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::hotkey::{self, Action, Platform, Problem, RegisterError};
-use crate::i18n::{self, t, Choice, DesktopLocale, T};
+use crate::i18n::{self, Choice, DesktopLocale, T};
 use crate::workspace::Page;
 use crate::notify::MAIN;
 
@@ -224,6 +225,8 @@ pub struct Companion {
     tray_reason: Mutex<Option<&'static str>>,
     quitting: AtomicBool,
     pulse: Mutex<(u32, u32)>,
+    /// The version a restart would put in now, which the menu offers.
+    update: Mutex<Option<String>>,
     shown_at: Mutex<Option<Instant>>,
     hidden_at: Mutex<Option<Instant>>,
     /// The page the windows show now.
@@ -272,6 +275,7 @@ impl Companion {
             tray_reason: Mutex::new(None),
             quitting: AtomicBool::new(false),
             pulse: Mutex::new((0, 0)),
+            update: Mutex::new(None),
             shown_at: Mutex::new(None),
             hidden_at: Mutex::new(None),
             page: Mutex::new(None),
@@ -694,18 +698,61 @@ const MENU_OPEN: &str = "pill-tray-open";
 const MENU_CAPTURE: &str = "pill-tray-capture";
 const MENU_SETTINGS: &str = "pill-tray-settings";
 const MENU_QUIT: &str = "pill-tray-quit";
+const MENU_UPDATE: &str = "pill-tray-update";
+
+/// The menu's items in order, by id and what they say in `locale`; `None` is a
+/// separator. `update`: the version a restart would put in now, if any.
+fn menu_items(locale: DesktopLocale, update: Option<&str>) -> Vec<Option<(&'static str, String)>> {
+    let item = |id, key: T| Some((id, key.of(locale).to_owned()));
+    let mut items = Vec::new();
+    if let Some(version) = update {
+        let restart = T::RestartToUpdate.of(locale);
+        let said = if locale == DesktopLocale::En { format!("{restart} ({version})") } else { format!("{restart}（{version}）") };
+        items.extend([Some((MENU_UPDATE, said)), None]);
+    }
+    items.extend([item(MENU_OPEN, T::OpenPill), item(MENU_CAPTURE, T::QuickCapture), item(MENU_SETTINGS, T::Settings), None, item(MENU_QUIT, T::QuitPill)]);
+    items
+}
 
 fn tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
-    Menu::with_items(
-        app,
-        &[
-            &MenuItem::with_id(app, MENU_OPEN, t(T::OpenPill), true, None::<&str>)?,
-            &MenuItem::with_id(app, MENU_CAPTURE, t(T::QuickCapture), true, None::<&str>)?,
-            &MenuItem::with_id(app, MENU_SETTINGS, t(T::Settings), true, None::<&str>)?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, MENU_QUIT, t(T::QuitPill), true, None::<&str>)?,
-        ],
-    )
+    let update = lock(&app.state::<Companion>().update).clone();
+    let menu = Menu::new(app)?;
+    for item in menu_items(i18n::current(), update.as_deref()) {
+        match item {
+            Some((id, said)) => menu.append(&MenuItem::with_id(app, id, said, true, None::<&str>)?)?,
+            None => menu.append(&PredefinedMenuItem::separator(app)?)?,
+        }
+    }
+    Ok(menu)
+}
+
+/// The version a restart would put in now, or none: the menu offers it, drawn
+/// again only where that changed. Never asks the updater anything: it is told
+/// here with the updater's lock held.
+pub fn offer_update<R: Runtime>(app: &AppHandle<R>, version: Option<&str>) {
+    let Some(c) = app.try_state::<Companion>() else { return };
+    {
+        let mut update = lock(&c.update);
+        if update.as_deref() == version {
+            return;
+        }
+        *update = version.map(str::to_owned);
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || redraw(&handle));
+}
+
+/// The menu's restart into the update that is ready. Refused (it moved since
+/// the menu was drawn), Updates opens, which says how it stands.
+fn restart_to_update<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    std::thread::spawn(move || match crate::update::restart_desktop(&app) {
+        Ok(_) => crate::update::leave(&app),
+        Err(_) => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || show_main(&handle, Some("#/settings/updates")));
+        }
+    });
 }
 
 /// The menu and the tooltip of a tray that is up, in the language the shell is in now (`i18n`), and the state said to
@@ -752,6 +799,7 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         MENU_OPEN => show_main(app, None),
         MENU_CAPTURE => show_popover(app, None, true),
         MENU_SETTINGS => show_main(app, Some("#/settings/general")),
+        MENU_UPDATE => restart_to_update(app),
         MENU_QUIT => quit(app),
         _ => {}
     }
@@ -996,7 +1044,7 @@ fn popover<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
     let page = lock(&app.state::<Companion>().page).clone().filter(Page::has_app)?;
     let port = page.port;
     let url = Url::parse(&format!("{}/#/tray", crate::script::origin(port))).ok()?;
-    let builder = WebviewWindowBuilder::new(app, TRAY, WebviewUrl::External(url))
+    let builder = crate::script::freeze_main_frame(WebviewWindowBuilder::new(app, TRAY, WebviewUrl::External(url)))
         .title("Pill")
         .inner_size(POPOVER_W, POPOVER_H)
         .resizable(false)
@@ -1601,6 +1649,32 @@ mod tests {
             assert_eq!(Prefs::load(&d.join(FILE)).opens_in(En), now, "the next launch");
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A restart into an update is offered over everything else, with its
+    /// version, only while one would go in (`control::Snapshot::restarts_to`).
+    #[test]
+    fn the_menu_offers_a_restart_only_while_an_update_is_ready() {
+        use crate::control::Snapshot;
+        use crate::update::{InstallMode, Phase, UpdaterState};
+        use DesktopLocale::{En, ZhCn, ZhTw};
+        let ids = |update: Option<&str>| menu_items(En, update).into_iter().map(|item| item.map(|(id, _)| id)).collect::<Vec<_>>();
+        let rest = [Some(MENU_OPEN), Some(MENU_CAPTURE), Some(MENU_SETTINGS), None, Some(MENU_QUIT)];
+        assert_eq!(ids(None), rest);
+        assert_eq!(ids(Some("1.0.3")), [&[Some(MENU_UPDATE), None][..], &rest[..]].concat());
+        for (locale, said) in [(En, "Restart to update (1.0.3)"), (ZhCn, "重启以更新（1.0.3）"), (ZhTw, "重新啟動以更新（1.0.3）")] {
+            assert_eq!(menu_items(locale, Some("1.0.3"))[0], Some((MENU_UPDATE, said.to_owned())));
+        }
+        let offered = |phase, unproven, held| {
+            let state = UpdaterState { current_version: "1.0.2".into(), channel: "stable".into(), channel_pinned: false, install_mode: InstallMode::SelfUpdate, phase, version: Some("1.0.3".into()), published_at: None, notes: None, bytes_done: None, bytes_total: None, checked_at: None, error_code: None, restart_at: None, restart_auto: false };
+            ids(Snapshot::of(&state, unproven, held, 0).restarts_to()).contains(&Some(MENU_UPDATE))
+        };
+        assert!(offered(Phase::Ready, false, false));
+        assert!(!offered(Phase::Ready, true, false), "on probation");
+        assert!(!offered(Phase::Ready, false, true), "being moved");
+        for phase in [Phase::Idle, Phase::Available, Phase::Downloading, Phase::Restarting, Phase::Error] {
+            assert!(!offered(phase, false, false), "{phase:?}");
+        }
     }
 
     #[test]

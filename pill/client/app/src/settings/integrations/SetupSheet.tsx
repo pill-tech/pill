@@ -89,7 +89,7 @@ import { clampOffered, grantsOf, wholeStart } from "./AccessSheet";
 import { KindBody } from "./SetupKinds";
 import { useLocalAdopt } from "./LocalAdoptPanel";
 import { adoptAccount, attemptId } from "./localAdopt";
-import { entryLetsIn } from "./Detail";
+import { entryLetsIn, triggersOutside } from "./Detail";
 import { saveOthers, sheetEnd, asksForServer, testFailWords, testReachFailure } from "./setupEnd";
 import { AUTH_KINDS } from "./types";
 import { inFlight as creates } from "./inFlight";
@@ -1137,6 +1137,11 @@ function Frame(props: FrameProps): JSX.Element {
    */
   const hostShut = (): HostBlocked => hostBlocked(nodeCapabilities(host()), hostConnected(machine()));
   const shutName = () => machine()?.name || t("settingsInline.setupSheet.machine");
+  /**
+   * Its machine cannot hold a call from elsewhere, but its triggers run outside the sandbox: once it is connected, threads
+   * elsewhere can use those alone, unless other machines are turned off (`othersCannot`, as its page says it).
+   */
+  const triggersOnly = () => proxyOn() && !letsIn() && hostShut() === "cannot" && triggersOutside(e);
   const isHere = () => !phone() && !!here && here === host();
   // A new profile of an entry that keeps a machine for each is put on the machine the member picks (Rulings 8, 43).
   // A retry after a failure never moves: the rows this sheet made are on the machine first chosen.
@@ -2254,7 +2259,8 @@ function Frame(props: FrameProps): JSX.Element {
   const runsLabel = () => (e.tier === "remote" || kind() === "remote_mcp_oauth" ? t("settingsInline.setupSheet.signKept") : t("settingsInline.channels.runs"));
   const kept = () => {
     ver();
-    if (e.local && !proxyMeant()) return t("settingsInline.setupSheet.onlyThreadsMachineCanUse");
+    // Said once: not here where the sentence in the switch's place, just below, says who may use it.
+    if (e.local && !proxyMeant() && !shutSaid()) return triggersOnly() ? t("settingsInline.detail.threadsElsewhereOnlyTriggers", { name: e.name }) : t("settingsInline.setupSheet.onlyThreadsMachineCanUse");
     return parts.kept?.() ?? "";
   };
   /** A hosted server that signs in to nothing (CoinGecko, Kiwi): no sign-in to keep, so no row says where it is kept. */
@@ -2267,6 +2273,8 @@ function Frame(props: FrameProps): JSX.Element {
   };
   // A thread elsewhere sets up an entry a machine runs: the switch, on by default, for the owner to turn off.
   const offerProxy = () => !!req.remote && e.tier !== "remote" && !again;
+  /** The switch gives way to the sentence that says why its machine lets no call from elsewhere in, and who may use it. */
+  const shutSaid = () => offerProxy() && !gone() && !letsIn();
 
   /** The way back to a quiet way's own choice: never to one a profile signed in again cannot take, nor a machine without it. */
   const backTo = () => (quiet && provider() === quiet.other.id && openWays().some((w) => w.id === quiet.main.id) && !telegramLack(host()) ? quiet.main : undefined);
@@ -2384,11 +2392,13 @@ function Frame(props: FrameProps): JSX.Element {
           when={letsIn()}
           fallback={
             <p class="um-int-say">
-              {hostShut() === "cannot"
-                ? t("settingsInline.setupSheet.cannotHoldCallsOtherMachines", { shutName: cap(shutName()), name: e.name })
-                : hostShut() === "offline"
-                  ? t("settingsInline.setupSheet.offlineSoPillCannotConfirm", { shutName: cap(shutName()), name: e.name })
-                  : t("settingsInline.setupSheet.pillHasNotHeardYet", { shutName: shutName(), name: e.name })}
+              {triggersOnly()
+                ? t("settingsInline.setupSheet.cannotHoldCallsOnlyTriggers", { shutName: cap(shutName()), name: e.name })
+                : hostShut() === "cannot"
+                  ? t("settingsInline.setupSheet.cannotHoldCallsOtherMachines", { shutName: cap(shutName()), name: e.name })
+                  : hostShut() === "offline"
+                    ? t("settingsInline.setupSheet.offlineSoPillCannotConfirm", { shutName: cap(shutName()), name: e.name })
+                    : t("settingsInline.setupSheet.pillHasNotHeardYet", { shutName: shutName(), name: e.name })}
             </p>
           }
         >

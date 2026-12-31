@@ -293,8 +293,10 @@ test("Notice Focus, its toast, its brief and its comment read the notice as its 
   assert.match(sheet, /<Show when=\{parts\(\)\.titleMd\} fallback=\{<bdi>\{parts\(\)\.title \|\| "Notice"\}<\/bdi>\}>\s*\{\(md\) => <Words text=\{md\(\)\} plain=\{parts\(\)\.title\} /);
   const words = code(read("md/Words.tsx"));
   assert.match(words, /plain\?: string;/);
-  assert.equal((words.match(/textContent = props\.plain \?\? props\.text;/g) ?? []).length, 2, "both plain paints stand as `plain`");
-  assert.doesNotMatch(words, /textContent = props\.text;/);
+  // Drawn with the element itself, then again on each paint until the renderer is here.
+  assert.match(words, /const first = told\.plain \?\? told\.text;/, "the first plain words stand as `plain`");
+  assert.match(words, />\s*\{first\}\s*<\/div>/, "and are the element's own");
+  assert.deepEqual(words.match(/textContent = (?:told|props|first)\b[^;]*;/g), ["textContent = told.plain ?? told.text;"], "a plain paint stands as `plain`");
   assert.match(view, /<Show when=\{parts\(\)\.body\}>\s*\{\(body\) => \(\s*<div class="akn-words">\s*<Words text=\{body\(\)\} id=\{`akn-\$\{props\.id\}-w`\} class="akm" hubImages project=\{str\(n\(\)\.project\) \|\| undefined\}(?:\s[^>]*)?\/>/);
   // The brief a new thread opens with and the comment's title: the plain title.
   // (Read once as `title()` since a notice delivers several files: each file's brief names the same plain title.)

@@ -977,16 +977,21 @@ const TOPIC_STOPWORDS: &[&str] = &[
     "already", "back", "always", "actually", "ago", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "main", "led", "target", "targets", "code", "approve", "approved", "approving",
     "pass", "passed", "passing", "fail", "failed", "failing", "verify", "verified", "verifying", "status", "round", "rounds", "gate", "gates", "issue", "issues", "tool", "tools", "post", "posts", "path", "paths", "surface",
     "surfaces", "spec", "specs", "receipt", "receipts",
-    // How a piece of work looks or is captured, never what it is about
-    // (a [Pill Issue] of 2026-12-21): a theme, a screenshot's file type, a
-    // viewport or pointer class, a capture. Most UI threads say them all,
-    // so a screenshot named `Row fix - Desktop (Light).png` shares them
-    // with every other. Words that can name a subject (`sheet`, `theme`)
-    // stay topic words: `Share sheet - Tablet (Dark).png` still matches
-    // the share sheet thread on both of its words, and one shared word
-    // alone, without a shared value, never makes a topic match. A size in
-    // pixels is left out too, as a word (`1440x900`, [`is_dimensions`]) and
-    // as a value (`Desktop 1440`, `1440×900`, [`pixel_sizes`]).
+];
+
+/// Words for how a piece of work looks or is captured, never what it is
+/// about (a [Pill Issue] of 2026-12-21): a theme, a screenshot's file type,
+/// a viewport or pointer class, a capture. Left out of a topic match as the
+/// [`TOPIC_STOPWORDS`] are: most UI threads say them all, so a screenshot
+/// named `Row fix - Desktop (Light).png` shares them with every other.
+/// Words that can name a subject (`sheet`, `theme`) stay topic words:
+/// `Share sheet - Tablet (Dark).png` still matches the share sheet thread on
+/// both of its words, and one shared word alone, without a shared or
+/// contradicted value, never makes a topic match. A size in pixels is left
+/// out too, as a word (`1440x900`, [`is_dimensions`]), as a value
+/// (`Desktop 1440`, `1440×900`, [`pixel_sizes`]) and as a file's name
+/// (`desktop-1440.png`, [`names_only_a_size`]).
+const PRESENTATION_WORDS: &[&str] = &[
     "dark", "light", "png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "mp4", "mov", "webm", "desktop", "tablet", "phone", "portrait",
     "landscape", "coarse", "fine", "viewport", "screenshot", "shot",
 ];
@@ -1033,45 +1038,88 @@ const VIEWPORTS: &[(&str, &str)] = &[
 ];
 
 /// Words that make a [`VIEWPORTS`] number right after them a viewport's
-/// (`Desktop 1440`, `iPad at 834`).
-const BEFORE_VIEWPORT: &[&str] = &["desktop", "tablet", "phone", "mobile", "ipad", "iphone", "viewport", "screenshot", "shot", "dark", "light", "portrait", "landscape", "coarse"];
+/// (`Desktop 1440`, `iPad at 834`). No word for a capture, which is counted:
+/// `Screenshots: 900` states an amount.
+const BEFORE_VIEWPORT: &[&str] = &["desktop", "tablet", "phone", "mobile", "ipad", "iphone", "viewport", "dark", "light", "portrait", "landscape", "coarse"];
 
 /// Words that make a [`VIEWPORTS`] number right before them a viewport's
 /// (`1440 dark`). No noun that can be counted: `900 screenshots` and
 /// `844 desktop installs` state an amount.
 const AFTER_VIEWPORT: &[&str] = &["viewport", "wide", "dark", "light", "portrait", "landscape", "coarse"];
 
+/// A width or height without its `px`.
+fn without_px(side: &str) -> &str {
+    side.strip_suffix("px").unwrap_or(side)
+}
+
+/// Whether a number is a width or a height of the [`VIEWPORTS`].
+fn is_viewport_side(number: &str) -> bool {
+    VIEWPORTS.iter().any(|(w, h)| number == *w || number == *h)
+}
+
+/// Whether two numbers are one of the [`VIEWPORTS`], in either order.
+fn is_viewport(a: &str, b: &str) -> bool {
+    VIEWPORTS.iter().any(|(w, h)| (a, b) == (*w, *h) || (a, b) == (*h, *w))
+}
+
+/// The [`VIEWPORTS`] number at `chunks[at]`, if one is there: how many
+/// chunks it takes (`1440 px` is two), and whether it is said in `px`.
+fn viewport_side(chunks: &[&str], at: usize) -> Option<(usize, bool)> {
+    let chunk = chunks.get(at)?;
+    if !is_viewport_side(without_px(chunk)) {
+        return None;
+    }
+    let apart = chunks.get(at + 1) == Some(&"px");
+    Some((1 + usize::from(apart), apart || chunk.ends_with("px")))
+}
+
 /// Which of a phrase's `chunks` are sizes in pixels, never a value two
-/// texts share: both sides of `1440 x 900`, both of a common viewport said
-/// side by side (`1440/900`), and a common viewport's width or height
-/// beside a word that says it is one (`Desktop 1440`, `390/834 dark`). The
-/// same number anywhere else (a port, a count) stays a value.
+/// texts share: both sides of `1440 x 900` (three digits or more, so
+/// `2 x 1440 workers` is a count), both of a common viewport said side by
+/// side (`1440/900`), and a common viewport's width or height beside a word
+/// that says it is one (`Desktop 1440`, `390/834 dark`). In `px`, also
+/// after `at` (`at 1440px`) or alone in its phrase (`1440px, 390px`). The
+/// same number anywhere else (a port, a count, a `320px` sidebar) stays a
+/// value.
 fn pixel_sizes(chunks: &[&str]) -> Vec<bool> {
     let mut sizes = vec![false; chunks.len()];
     for (i, sides) in chunks.windows(3).enumerate() {
-        if sides[1] == "x" && is_dimensions(&sides.concat()) {
+        let (w, h) = (without_px(sides[0]), without_px(sides[2]));
+        if sides[1] == "x" && w.len() >= 3 && h.len() >= 3 && is_dimensions(&format!("{w}x{h}")) {
             (sizes[i], sizes[i + 2]) = (true, true);
         }
     }
-    let is_side = |chunk: &str| VIEWPORTS.iter().any(|(w, h)| chunk == *w || chunk == *h);
-    let is_viewport = |a: &str, b: &str| VIEWPORTS.iter().any(|(w, h)| (a, b) == (*w, *h) || (a, b) == (*h, *w));
     let says = |words: &[&str], word: Option<&str>| word.is_some_and(|word| words.contains(&stem(word).as_str()));
     let mut start = 0;
     while start < chunks.len() {
-        // A run of viewport numbers is read as one: `Desktop 1440/900`.
-        let end = start + chunks[start..].iter().take_while(|chunk| is_side(chunk)).count();
+        // A run of viewport numbers is read as one: `Desktop 1440/900`,
+        // `at 1440px and 390px`.
+        let (mut end, mut in_px, mut sides) = (start, false, Vec::new());
+        loop {
+            let joined = in_px && matches!(chunks.get(end), Some(&("and" | "or")));
+            let at = end + usize::from(joined);
+            match viewport_side(chunks, at) {
+                Some((len, px)) if px || !joined => {
+                    sides.push(at);
+                    end = at + len;
+                    in_px |= px;
+                }
+                _ => break,
+            }
+        }
         if end == start {
             start += 1;
             continue;
         }
         let before = chunks[..start].iter().rev().find(|chunk| **chunk != "at").and_then(|chunk| chunk.rsplit(|c: char| !c.is_alphanumeric()).next());
         let after = chunks.get(end).and_then(|chunk| chunk.split(|c: char| !c.is_alphanumeric()).next());
-        if says(BEFORE_VIEWPORT, before) || says(AFTER_VIEWPORT, after) {
+        let said_in_px = in_px && (chunks[..start].last() == Some(&"at") || end - start == chunks.len());
+        if said_in_px || says(BEFORE_VIEWPORT, before) || says(AFTER_VIEWPORT, after) {
             sizes[start..end].fill(true);
         }
-        for i in start + 1..end {
-            if is_viewport(chunks[i - 1], chunks[i]) {
-                (sizes[i - 1], sizes[i]) = (true, true);
+        for pair in sides.windows(2) {
+            if is_viewport(without_px(chunks[pair[0]]), without_px(chunks[pair[1]])) {
+                (sizes[pair[0]], sizes[pair[1]]) = (true, true);
             }
         }
         start = end;
@@ -1079,13 +1127,27 @@ fn pixel_sizes(chunks: &[&str]) -> Vec<bool> {
     sizes
 }
 
+/// Whether a joined chunk (`1440x900.png`, `desktop-1440.png`) is a size in
+/// pixels and how it was captured, nothing else: no name two texts share.
+/// `issue-1440` and `share-sheet-1440.png` still are.
+fn names_only_a_size(chunk: &str) -> bool {
+    let is_size = |part: &str| is_dimensions(part) || is_viewport_side(without_px(part));
+    let is_capture = |part: &str| {
+        let part = stem(part);
+        PRESENTATION_WORDS.contains(&part.as_str()) || BEFORE_VIEWPORT.contains(&part.as_str()) || AFTER_VIEWPORT.contains(&part.as_str())
+    };
+    let parts = || chunk.split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty());
+    parts().any(is_size) && parts().all(|part| is_size(part) || is_capture(part))
+}
+
 fn is_stopword(word: &str) -> bool {
     STOPWORDS.contains(&word)
 }
 
-/// [`is_stopword`], or one of the [`TOPIC_STOPWORDS`] when `topic`.
+/// [`is_stopword`], or one of the [`TOPIC_STOPWORDS`] or
+/// [`PRESENTATION_WORDS`] when `topic`.
 fn says_nothing(word: &str, topic: bool) -> bool {
-    is_stopword(word) || (topic && TOPIC_STOPWORDS.contains(&word))
+    is_stopword(word) || (topic && (TOPIC_STOPWORDS.contains(&word) || PRESENTATION_WORDS.contains(&word)))
 }
 
 /// Whether a term is shaped like an id, never shown in a notice: a
@@ -1248,13 +1310,13 @@ pub fn terms_of(text: &str) -> Terms {
     terms_with(text, true)
 }
 
-/// [`terms_of`]; `topic`: the [`TOPIC_STOPWORDS`] and [`pixel_sizes`] are
-/// left out too.
+/// [`terms_of`]; `topic`: the [`TOPIC_STOPWORDS`], [`PRESENTATION_WORDS`]
+/// and [`pixel_sizes`] are left out too.
 fn terms_with(text: &str, topic: bool) -> Terms {
     let mut terms = Terms::default();
     let mut lower = text.to_lowercase();
-    if topic && lower.contains('×') {
-        lower = ascii_times(&lower);
+    if topic {
+        lower = bracketed_sizes(&ascii_times(&lower));
     }
     let kept = |c: char| c.is_alphanumeric() || CURRENCIES.contains(&c) || matches!(c, '.' | '%' | '_' | '-' | ',');
     // By phrase, so a number is never read beside another one's word or
@@ -1269,15 +1331,52 @@ fn terms_with(text: &str, topic: bool) -> Terms {
     terms
 }
 
-/// `text` with every `×` before a number written `x`, as a size in pixels
-/// is typed (`1440×900` → `1440x900`); any other parts words, as before.
+/// `text` with the `×` of a size in pixels written `x`, as it is typed
+/// (`1440×900`, `1440 × 900` → `1440x900`): one between two whole numbers,
+/// of three digits or more if spaced. Any other parts words (`×1.334`,
+/// `30× faster`, `3 × 1440 workers`).
 fn ascii_times(text: &str) -> String {
+    let blank = |c: char| c.is_whitespace() && c != '\n';
+    let digit = |c: char| c.is_ascii_digit();
     let mut parts = text.split('×');
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        out.push(if part.trim_start().starts_with(|c: char| c.is_ascii_digit()) { 'x' } else { ' ' });
-        out.push_str(part);
+        let (left, right) = (out.trim_end_matches(blank), part.trim_start_matches(blank));
+        let (before, after) = (left.trim_end_matches(digit), right.trim_start_matches(digit));
+        let (w, h) = (left.len() - before.len(), right.len() - after.len());
+        let whole = !before.ends_with(['.', 'x']) && !after.strip_prefix('.').is_some_and(|rest| rest.starts_with(digit));
+        let least = if left.len() == out.len() && right.len() == part.len() { 1 } else { 3 };
+        if whole && w >= least && h >= least {
+            let end = left.len();
+            out.truncate(end);
+            out.push('x');
+            out.push_str(right);
+        } else {
+            out.push(' ');
+            out.push_str(part);
+        }
     }
+    out
+}
+
+/// `text` with one of the [`VIEWPORTS`] in brackets (`(1440, 900)`) written
+/// `1440x900`, so its comma never parts it in two phrases.
+fn bracketed_sizes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find(['(', '[']) {
+        let (head, tail) = rest.split_at(open + 1);
+        out.push_str(head);
+        rest = tail;
+        let Some(close) = tail.find([')', ']']) else { break };
+        let Some((w, h)) = tail[..close].split_once(',') else { continue };
+        let (w, h) = (without_px(w.trim()).trim_end(), without_px(h.trim()).trim_end());
+        if is_viewport(w, h) {
+            out.push_str(&format!("{w}x{h}"));
+            rest = &tail[close..];
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -1291,7 +1390,7 @@ fn read_chunk(chunk: &str, topic: bool, terms: &mut Terms) {
         terms.identifiers.insert(chunk.to_owned());
         return;
     }
-    if is_identifier(chunk) && !(topic && is_dimensions(chunk)) {
+    if is_identifier(chunk) && !(topic && (is_dimensions(chunk) || names_only_a_size(chunk))) {
         terms.identifiers.insert(chunk.to_owned());
     }
     for word in chunk.split(|c: char| !c.is_alphanumeric()) {
@@ -5087,8 +5186,9 @@ pub struct ActiveWork {
     pub model: Option<String>,
     pub effort: Option<String>,
     /// Its title was given to it (by the member, a thread, or its own
-    /// registration), never only taken from its first message: only then
-    /// do two siblings' titles keep them apart ([`distinct_sibling_titles`]).
+    /// registration), never only taken from its first message nor given by
+    /// the hub's Naming model (`Thread::title_by_hub`): only then do two siblings'
+    /// titles keep them apart ([`distinct_sibling_titles`]).
     pub explicit_title: bool,
 }
 
@@ -5356,8 +5456,8 @@ pub fn title_slice_tokens(title: &str, ignored: &BTreeSet<String>) -> BTreeSet<S
 /// parent's work: each names a token ([`title_slice_tokens`]) the other
 /// does not. `Blind Audit: case-101 (sol)` and `Blind Audit: case-102
 /// (sol)` do; `Totals tests` and `Totals tests too`, one inside the other,
-/// never. Titles taken from a first message never do
-/// ([`ActiveWork::explicit_title`]).
+/// never. Titles taken from a first message, or given by the hub's Naming
+/// model, never do ([`ActiveWork::explicit_title`]).
 pub fn distinct_sibling_titles(a: &ActiveWork, b: &ActiveWork, ignored: &BTreeSet<String>) -> bool {
     slices_apart(&WorkTerms::of(a, &[], ignored), &WorkTerms::of(b, &[], ignored))
 }
@@ -6340,18 +6440,6 @@ fn has_explicit_registration(store: &SqliteStore, thread: &ThreadId) -> bool {
     store.registration_summary(thread).is_ok_and(|summary| summary.has_non_hub_revision)
 }
 
-/// Whether a thread said it works on no paths itself: its registration has
-/// none, and a thread or the member wrote one of its revisions
-/// ([`has_explicit_registration`]). The task paths it inherited from
-/// whoever started it say nothing of this.
-fn registered_no_paths(store: &SqliteStore, thread: &Thread, registration: Option<&pill_proto::ThreadRegistration>) -> bool {
-    let Some(reg) = registration else { return false };
-    if !reg.focus_paths.is_empty() {
-        return false;
-    }
-    has_explicit_registration(store, &thread.id)
-}
-
 /// One thread's [`ActiveWork`], from its row and its registration.
 /// Whether each role read is a project's Hive role, once per view.
 type HiveRoles = HashMap<RoleId, bool>;
@@ -6429,9 +6517,30 @@ fn active_work_of(
     };
     let started_at = registered_at.or(thread.running_since).or_else(|| thread.queued.first().map(|message| message.at)).unwrap_or(Millis::MAX);
     let read_only = crate::runner::reads_only_of(store, thread).unwrap_or(false);
-    let no_paths = registered_no_paths(store, thread, registration);
+    // Whether its registration is its own ([`has_explicit_registration`]),
+    // read at most once, and only where the answer turns on it.
+    let explicit = OnceCell::new();
+    let explicitly_registered = || *explicit.get_or_init(|| has_explicit_registration(store, &thread.id));
+    // It said itself it works on no paths: its own registration has none.
+    // The task paths it inherited from whoever started it say nothing of this.
+    let no_paths = registration.is_some_and(|reg| reg.focus_paths.is_empty()) && explicitly_registered();
+    // A title taken from its words, or given by the hub's Naming model, is
+    // no one's choice: it never tells two siblings apart.
+    let title_chosen = match thread.named_by {
+        pill_proto::NamedBy::Member => true,
+        pill_proto::NamedBy::Hive => !thread.title_by_hub,
+        pill_proto::NamedBy::Auto => false,
+    };
+    // Named by the hub since, a title someone registered is still its own:
+    // never one an untitled registration only carried on. Read only for
+    // such a thread, and not where its registration is known the hub's alone.
+    let reg_title_chosen = || explicit.get() != Some(&false) && store.has_non_hub_registration_title(&thread.id).unwrap_or(false);
     let explicit_title = !title.trim().is_empty()
-        && (thread.named_by != pill_proto::NamedBy::Auto || (registration.is_some_and(|reg| !reg.current_title.trim().is_empty()) && (no_paths || has_explicit_registration(store, &thread.id))));
+        && (title_chosen
+            || (thread.named_by == pill_proto::NamedBy::Hive
+                && thread.title_by_hub
+                && registration.is_some_and(|reg| !reg.current_title.trim().is_empty())
+                && reg_title_chosen()));
     ActiveWork {
         thread_id: thread.id.clone(),
         title,

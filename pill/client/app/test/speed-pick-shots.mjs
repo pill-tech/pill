@@ -28,6 +28,7 @@ import { openApp } from "./browser.mjs";
 import { MP, openPicker, pickRow, search, rowOf, showView } from "./model-picker-ui.mjs";
 import { HARNESS, cmd, routeSpeeds, rows, stageModels } from "./speed-seed.mjs";
 import { load } from "./ts.mjs";
+import { TEAM } from "./np-team.mjs";
 
 // Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
 // told to leave that out.
@@ -231,7 +232,7 @@ for (const d of DEVICES) {
       await home();
       await app.run(`window.__pillNewProject?.open(); true`);
       const plinth = `document.querySelector('.np-role .u-mp-chip')`;
-      await app.until(`document.querySelectorAll('.np-role .u-mp-chip').length >= 2`, 20_000);
+      await app.until(`${TEAM} && document.querySelectorAll('.np-role .u-mp-chip').length >= 2`, 20_000);
       const faces = await app.run(`[...document.querySelectorAll('.np-role .u-mp-chip')].map((c) => c.getAttribute('aria-label'))`);
       await openPicker(app, plinth);
       await search(app, "");

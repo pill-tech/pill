@@ -55,6 +55,7 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// `warm-list-fails-at`: the `warm list` of that number (counted in
 /// `warm-lists`) fails with `unavailable`;
 /// `warm-delete-fails`: `warm delete` fails with `unavailable`;
+/// `warm-delete-hangs`: it answers nothing until that is gone;
 /// `create-as`: a sandbox made with `--ttl 7201` is given the id it holds,
 /// another's though it be;
 /// `tools-only`: `exec`'s `PATH` is this folder's `bin` and `tools` alone
@@ -121,6 +122,7 @@ warm)
     rm -rf "$here/bases/$name"; mkdir -p "$here/bases/$name"; cp -R "$root/$id/home/." "$here/bases/$name/"
     echo "{\"name\":\"$name\",\"id\":\"base-$name\",\"state\":\"ready\"}" ;;
   delete) name=""; prev=""; for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
+    while [ -f "$here/warm-delete-hangs" ]; do sleep 0.05; done
     [ -f "$here/warm-delete-fails" ] && { echo '{"error":{"code":"unavailable","message":"not now"}}'; exit 1; }
     rm -rf "$here/bases/$name"; echo "{\"name\":\"$name\",\"deleted\":true}" ;;
   esac ;;
@@ -394,6 +396,14 @@ async fn setup_with(name: &str, tweak: impl FnOnce(&mut Config)) -> S3 {
     member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": program.display().to_string(), "name": "Lab Sandbox" }));
     let provider = hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Lab Sandbox").unwrap();
     S3 { _scratch: scratch, here, hub, member, conns, provider }
+}
+
+/// [`setup`] with no warm bases, for a test that counts what seeding its
+/// threads' sandboxes asks and clones: the base of a project's repositories,
+/// made off the threads' way once the release's is ready, asks for their
+/// keys and clones them too.
+async fn setup_seeding_alone(name: &str) -> S3 {
+    setup_with(name, |config| config.sandbox_warm_bases = false).await
 }
 
 impl S3 {
@@ -839,9 +849,10 @@ async fn a_projects_base_refused_falls_back_to_the_releases_then_cold_and_is_mad
 
 /// A repository whose checkout never reads as unchanged (a file its commit
 /// holds with the line ends its attributes say to change) is in its project's
-/// base all the same, and each thread from that starts at the forge's `HEAD`,
-/// never at the base's commit. Nor is the base made anew for it each time; and
-/// once the forge refuses the repository, no thread is handed the base's copy.
+/// base beside another all the same, and each thread from that starts at the
+/// forge's `HEAD`, never at the base's commit. Nor is the base made anew for it
+/// each time; and once the forge refuses the repository, no thread is handed
+/// the base's copy. A project with no other has no base: it would spare nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repository_that_reads_as_changed_is_never_left_at_its_bases_commit() {
     let mut s = setup("s3-repo-base-crlf").await;
@@ -854,16 +865,28 @@ async fn a_repository_that_reads_as_changed_is_never_left_at_its_bases_commit() 
         git(&src, &["commit", "-q", "-m", file]);
     }
     let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:none" } }));
+    let release = s.base_ready().await.expect("the release's base");
+    let alone = s.member.created("project.create", json!({ "name": "Alone" }));
+    s.member.done("project.set_repos", json!({ "project": alone, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    for _ in 0..2 {
+        assert_eq!(s.worked(Some(&alone), false).await.1.as_deref(), Some(release.as_str()));
+        assert!(s.repo_bases().await.is_empty(), "of no use to it");
+    }
+    let tried = lines(&s.here.join("created-args")).iter().filter(|line| line.contains(pill_hub::sandbox_warm::REPO_PREFIX)).count();
+    assert_eq!(tried, 1, "nor made again for each thread");
+
+    s.commit("api", "api\n");
     let ours = s.member.created("project.create", json!({ "name": "Ours" }));
-    s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }] }));
-    s.base_ready().await.expect("the release's base");
+    s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }, { "repo": "acme/api", "git_account": account }] }));
     s.worked(Some(&ours), false).await;
     let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
 
     for text in ["two\n", "three\n"] {
         let head = s.commit("site", text);
         let (timing, from, at) = s.worked(Some(&ours), false).await;
-        assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(base.as_str()), false), "sent whole");
+        let at = at.join("site");
+        assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(base.as_str()), true), "the other is spared");
+        assert!(timing.git_checkout_ms > 0, "sent whole");
         assert_eq!((git(&at, &["rev-parse", "HEAD"]), std::fs::read_to_string(at.join("README.md")).unwrap()), (head, text.to_owned()));
         assert_eq!(s.repo_bases().await, std::slice::from_ref(&base), "not made anew for it");
     }
@@ -904,9 +927,19 @@ async fn a_provider_removed_takes_its_projects_bases_with_it() {
         assert_eq!((s.repo_bases().await.len(), noted()), if fails { (1, 1) } else { (0, 0) });
         if fails {
             s.hub.sandbox_links.reap_now().await;
+            s.hub.sandbox_links.cleared_for_tests().await;
             assert_eq!((s.repo_bases().await.len(), noted()), (1, 1), "tried, and kept noted");
+            // One that answers nothing holds up no sweep, nor the next.
+            std::fs::write(s.here.join("warm-delete-hangs"), "").unwrap();
+            for _ in 0..2 {
+                tokio::time::timeout(Duration::from_secs(10), s.hub.sandbox_links.reap_now()).await.expect("never waited for");
+            }
+            assert_eq!(noted(), 1);
+            std::fs::remove_file(s.here.join("warm-delete-hangs")).unwrap();
+            s.hub.sandbox_links.cleared_for_tests().await;
             std::fs::remove_file(s.here.join("warm-delete-fails")).unwrap();
             s.hub.sandbox_links.reap_now().await;
+            s.hub.sandbox_links.cleared_for_tests().await;
             assert_eq!((s.repo_bases().await.len(), noted()), (0, 0));
         }
     }
@@ -920,7 +953,7 @@ async fn a_provider_removed_takes_its_projects_bases_with_it() {
 /// a project gets an empty workspace; a helper works in its parent's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_projects_sandbox_is_seeded_with_no_key_ever_leaving_the_hub() {
-    let mut s = setup("s3-git").await;
+    let mut s = setup_seeding_alone("s3-git").await;
     let key = "ghp_s3cretKeyNeverOnDisk";
     s.hub.keys.put_secret("git:repo-key", key, now_ms()).unwrap();
     let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:repo-key" } }));
@@ -1084,7 +1117,7 @@ fn nowhere_but_the_clone(s: &S3, at: &Path, key: &str) {
 /// contact's conversation asks nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cli_accounts_private_repositories_are_seeded_with_a_token_its_machine_gives() {
-    let mut s = setup("s3-cli-git").await;
+    let mut s = setup_seeding_alone("s3-cli-git").await;
     let key = "gho_cliMintedNeverKept42";
     let laptop = CliNode::pair(&mut s, "the laptop", signed_in("octo", "success", key)).await;
     let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": laptop.id, "program": "gh" } }));
@@ -1128,6 +1161,35 @@ async fn a_cli_accounts_private_repositories_are_seeded_with_a_token_its_machine
     laptop.task.abort();
 }
 
+/// The base of a project's repositories is seeded with a token of its own:
+/// the thread's is dropped once its sandbox is seeded, so a CLI account's
+/// machine is asked once more as that base is made, and no more after but
+/// for each thread's own seeding. The base keeps no key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_base_asks_a_cli_account_for_a_token_of_its_own_once() {
+    let mut s = setup("s3-cli-repo-base").await;
+    s.real_git();
+    s.commit("site", "one\n");
+    let key = "gho_cliBaseNeverKept42";
+    let laptop = CliNode::pair(&mut s, "the laptop", signed_in("octo", "success", key)).await;
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": laptop.id, "program": "gh" } }));
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    let release = s.base_ready().await.expect("the release's base");
+
+    let (_, from, _) = s.worked(Some(&project), false).await;
+    assert_eq!(from.as_deref(), Some(release.as_str()));
+    let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    assert_eq!(laptop.asked(), 2, "once for the thread, once for the base");
+    nowhere_but_the_clone(&s, &s.here.join("bases"), key);
+
+    let (_, from, _) = s.worked(Some(&project), false).await;
+    assert_eq!(from.as_deref(), Some(base.as_str()));
+    assert_eq!(s.repo_bases().await, [base], "none made again");
+    assert_eq!(laptop.asked(), 3, "the thread's own seeding alone");
+    laptop.task.abort();
+}
+
 /// A CLI account out of the project's reach is never asked, and its
 /// repository is cloned with no key; one signed in as someone else, or
 /// failing, or a machine away gives none: a public repository is still
@@ -1135,7 +1197,7 @@ async fn a_cli_accounts_private_repositories_are_seeded_with_a_token_its_machine
 /// is said anywhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cli_account_out_of_reach_or_unable_gives_no_token_and_the_workspace_is_made() {
-    let mut s = setup("s3-cli-git-none").await;
+    let mut s = setup_seeding_alone("s3-cli-git-none").await;
     let key = "gho_wrongPlaceNeverUsed7";
     let laptop = CliNode::pair(&mut s, "the laptop", signed_in("octo", "success", key)).await;
     let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": laptop.id, "program": "gh" } }));
@@ -1945,4 +2007,190 @@ async fn a_kept_sandbox_is_never_destroyed_from_under_a_job_through_the_hub() {
     assert!(row.sandbox_destroyed && row.sandbox_destroying.is_none(), "{row:?}");
     let refused = s.member.cmd("job.start", json!({ "thread": owner, "command": "true", "sandbox": { "sandbox": kept, "upload": false } })).expect_err("never run in once destroyed");
     assert!(refused.to_string().contains("already destroyed"), "{refused}");
+}
+
+/// The stand-in provider on v1.7 of the plugin API: [`PLUGIN`] beside it (as
+/// `pill-sandbox-inner`, which it asks what it does not do itself), staying
+/// running as a daemon, that unpacks archives and gives a sandbox's address as
+/// it is made; it keeps no warm bases. Each daemon started is noted in
+/// `started` (its pid), each request to it in `asked`, each command run by
+/// itself in `cli`, and each archive's folder in `tars`. The server's bootstrap
+/// is refused, as a real one is, where the sandbox has no `pill-node`.
+/// Beside it, `endpoint-fails`: no address is given as a sandbox is made,
+/// saying why; `tar-says`: each archive is refused with the code it holds.
+const PLUGIN_V17: &str = r##"#!/usr/bin/env python3
+import base64, json, os, subprocess, sys, threading
+here = os.path.dirname(os.path.abspath(__file__))
+at = lambda *name: os.path.join(here, *name)
+def read(name):
+    with open(at(name)) as f: return f.read().strip()
+def note(name, text):
+    with open(at(name), "a") as f: f.write(str(text) + "\n")
+def inner(args, stdin=b""): return subprocess.run([at("pill-sandbox-inner")] + args, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def failed(code, message): return {"error": {"code": code, "message": message}}
+def said(args):
+    out = inner(args)
+    return json.loads(out.stdout.decode().strip().splitlines()[-1])
+def describe():
+    out = said(["describe"])
+    del out["fields"]["warm_bases"]
+    out["create"].append("endpoint_port")
+    out["capabilities"].update(daemon=True, upload_tar=True)
+    return out
+def execute(id, command, stdin):
+    if any('cat > "$d/sandbox-secret"' in part for part in command) and not os.path.exists(at("boxes", id, "home/.pill/bin/pill-node")):
+        return 127, b"", b"pill-node is not installed in this sandbox\n"
+    out = inner(["exec", "--", id] + command, stdin)
+    return out.returncode, out.stdout, out.stderr
+def do(method, p):
+    if method == "ping": return {}
+    if method == "create":
+        port = p.pop("endpoint_port", None)
+        args = []
+        for name, value in p.items(): args += ["--" + name.replace("_", "-")] + ([] if value is True else [str(value)])
+        out = said(["create"] + args)
+        if "error" in out: return out
+        out["state"] = "running"
+        if port and os.path.exists(at("endpoint-fails")): out["endpoint_error"] = {"code": "network", "message": "it could not be opened"}
+        elif port: out["endpoint"] = {"url": "http://127.0.0.1:%s/?_token=tok-%s" % (read("port"), out["id"]), "port": port, "public": False}
+        return out
+    if method == "upload_tar":
+        note("tars", p["dest"])
+        if os.path.exists(at("tar-says")): return failed(read("tar-says"), "not this one")
+        os.makedirs(p["dest"], exist_ok=True)
+        subprocess.run(["tar", "-xzof" if p["compression"] == "gzip" else "-xof", p["source_path"], "-C", p["dest"]], check=True)
+        return {"bytes_uploaded": os.path.getsize(p["source_path"]), "extract_ms": 1}
+    if method in ("status", "stop", "resume", "destroy"): return said([method, "--", p["sandbox_id"]])
+    if method == "endpoint": return said(["endpoint", "--", p["sandbox_id"], "--port", str(p["port"])])
+    if method in ("list", "count"): return said([method])
+    return failed("unsupported", "no")
+def answer(asked, lock):
+    p = asked["params"]
+    if asked["method"] == "exec":
+        code, out, err = execute(p["sandbox_id"], p["command"], base64.b64decode(p.get("stdin_b64", "")))
+        frame = {"ok": True, "result": {"exit_code": code, "stdout_b64": base64.b64encode(out).decode(), "stderr_b64": base64.b64encode(err).decode()}}
+    else:
+        out = do(asked["method"], p)
+        frame = {"ok": False, "error": out["error"]} if "error" in out else {"ok": True, "result": out}
+    with lock:
+        sys.stdout.write(json.dumps(dict(frame, id=asked["id"])) + "\n"); sys.stdout.flush()
+args = sys.argv[1:]
+if args == ["describe"]: print(json.dumps(describe())); sys.exit(0)
+if args == ["daemon"]:
+    note("started", os.getpid())
+    print(json.dumps({"ready": True, "api": 1, "protocol": "1.7"})); sys.stdout.flush()
+    lock = threading.Lock()
+    for line in sys.stdin:
+        asked = json.loads(line)
+        if asked["method"] == "cancel": continue
+        note("asked", asked["method"])
+        threading.Thread(target=answer, args=(asked, lock), daemon=True).start()
+    os._exit(0)
+note("cli", args[0])
+if args[0] == "exec":
+    code, out, err = execute(args[2], args[3:], sys.stdin.buffer.read())
+    sys.stdout.buffer.write(out); sys.stderr.buffer.write(err); sys.exit(code)
+out = inner(args); sys.stdout.buffer.write(out.stdout); sys.exit(out.returncode)
+"##;
+
+/// A hub whose provider is [`PLUGIN_V17`], a `pill-node` to put in its
+/// sandboxes, and a project with one repository, reached with `key`: with its
+/// program and the project.
+async fn setup_v17(name: &str, key: &str) -> (S3, PathBuf, String) {
+    let mut s = setup_with(name, |config| {
+        let beside = config.data.parent().unwrap().to_path_buf();
+        let program = beside.join("plugin").join("pill-sandbox-mock");
+        std::fs::rename(&program, program.with_file_name("pill-sandbox-inner")).unwrap();
+        write_program(&program, PLUGIN_V17);
+        node_program(&beside.join("pill-node-to-send"), pill_hub::config::VERSION);
+        config.sandbox_node_bin = Some(beside.join("pill-node-to-send"));
+    })
+    .await;
+    s.real_git();
+    s.commit("site", "one\n");
+    s.hub.keys.put_secret("git:repo-key", key, now_ms()).unwrap();
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:repo-key" } }));
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    let to_send = s.here.parent().unwrap().join("pill-node-to-send");
+    (s, to_send, project)
+}
+
+/// What a sandbox made through [`PLUGIN_V17`] is to have, however it came
+/// there: the hub's `pill-node`, and the project's repository at its `HEAD`;
+/// and nothing left of how they were sent, nor of `key`.
+fn has_all(s: &S3, to_send: &Path, workspace: &Path, key: &str, case: &str) {
+    let home = workspace.parent().unwrap();
+    assert_eq!(std::fs::read(home.join(".pill/bin/pill-node")).unwrap(), std::fs::read(to_send).unwrap(), "{case}");
+    assert_eq!(git(workspace, &["rev-parse", "HEAD"]), git(&s.here.join("repos").join("site"), &["rev-parse", "HEAD"]), "{case}");
+    assert_eq!(git(workspace, &["status", "--short", "--branch"]), "## main...origin/main", "{case}");
+    let mut bin: Vec<String> = std::fs::read_dir(home.join(".pill/bin")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    bin.sort();
+    assert_eq!(bin, [".pill-node.sent", "pill-node"], "{case}");
+    assert!(files_under(&home.join(".pill/seed")).is_empty(), "{case}");
+    for (path, bytes) in files_under(home) {
+        assert!(!String::from_utf8_lossy(&bytes).contains(key), "{case}: {}", path.display());
+    }
+}
+
+/// On v1.7, a thread's sandbox is dialled at the address its `create` gave,
+/// with none asked for after; its `pill-node` and its project's repository each
+/// go there in one call, and nothing in pieces over `exec`; all of it is asked
+/// of one daemon, which is ended as the provider is removed.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_v17_plugins_sandbox_is_given_all_it_needs_in_whole_calls() {
+    let key = "ghp_s3cretKeyNeverSent";
+    let (mut s, to_send, project) = setup_v17("s3-v17", key).await;
+    let (timing, _, workspace) = s.worked(Some(&project), false).await;
+    has_all(&s, &to_send, &workspace, key, "whole");
+    assert_eq!((lines(&s.here.join("endpoints")), timing.endpoint_ms), (Vec::<String>::new(), 0), "its address came as it was made");
+    let asked = lines(&s.here.join("asked"));
+    assert!(!asked.iter().any(|method| method == "endpoint" || method == "status"), "{asked:?}");
+    assert_eq!(asked.iter().filter(|method| *method == "upload_tar").count(), 2, "{asked:?}");
+    let pill = workspace.parent().unwrap().join(".pill").display().to_string();
+    let mut tars = lines(&s.here.join("tars"));
+    tars.sort();
+    assert!(tars.len() == 2 && tars[0].starts_with(&format!("{pill}/bin/.pill-node.tar.")) && tars[1].starts_with(&format!("{pill}/seed/repo-0-")), "{tars:?}");
+    assert!(!text(&s.here.join("exec-log")).contains("base64 -d"), "nothing over `exec` in pieces");
+    let started = lines(&s.here.join("started"));
+    assert_eq!((started.len(), lines(&s.here.join("cli"))), (1, Vec::<String>::new()), "one daemon, asked everything");
+
+    // Removed, its sandboxes are destroyed and its daemon ended at once.
+    let runs = |pid: &str| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with(['Z', 'X']));
+    assert!(runs(&started[0]));
+    s.member.done("sandbox_provider.remove", json!({ "provider": s.provider.id }));
+    wait_for("its daemon to end", || !runs(&started[0])).await;
+    assert_eq!(lines(&s.here.join("destroyed")).len(), 1);
+    assert_eq!(lines(&s.here.join("started")).len(), 1, "none started again");
+}
+
+/// Where an archive is refused, or the way to unpack it fails, the same goes in
+/// pieces over `exec`, once each was tried whole; and where a sandbox's address
+/// could not be given as it was made, it is asked for after, and the sandbox
+/// kept.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_v17_plugin_refuses_is_done_as_before_it() {
+    let key = "ghp_s3cretKeyNeverSent";
+    let (mut s, to_send, project) = setup_v17("s3-v17-refused", key).await;
+    for (n, says) in ["unsafe_archive", "unsupported", "network"].into_iter().enumerate() {
+        for name in ["exec-log", "tars"] {
+            let _ = std::fs::remove_file(s.here.join(name));
+        }
+        std::fs::write(s.here.join("tar-says"), says).unwrap();
+        let (_, _, workspace) = s.worked(Some(&project), false).await;
+        has_all(&s, &to_send, &workspace, key, says);
+        assert_eq!(lines(&s.here.join("tars")).len(), 2, "{says}: each tried whole once");
+        assert_eq!(text(&s.here.join("exec-log")).matches("base64 -d >").count(), 2, "{says}: then each in its one piece");
+        assert!(lines(&s.here.join("endpoints")).is_empty(), "{says}");
+        assert_eq!(lines(&s.here.join("created-ids")).len(), n + 1, "{says}: none made again for it");
+    }
+
+    std::fs::remove_file(s.here.join("tar-says")).unwrap();
+    std::fs::write(s.here.join("endpoint-fails"), "").unwrap();
+    let (_, _, workspace) = s.worked(Some(&project), false).await;
+    has_all(&s, &to_send, &workspace, key, "endpoint");
+    assert_eq!((lines(&s.here.join("endpoints")).len(), lines(&s.here.join("created-ids")).len()), (1, 4), "asked for once, of the one made");
+    assert!(lines(&s.here.join("destroyed")).is_empty());
 }

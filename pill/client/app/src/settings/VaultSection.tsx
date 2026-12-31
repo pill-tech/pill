@@ -63,7 +63,7 @@ export function VaultArea(props: { path: string[]; go: GoTo }): JSX.Element {
   // A source that synced while the page is open brought or changed entries: they are read again, by what its row says.
   const pulled = createMemo(() =>
     vaultSourcesOf(m.workspace())
-      .map((s) => [s.id, s.status.last_pull_at ?? 0, s.status.last_push_at ?? 0, s.status.item_count, s.status.conflict_count, s.status.pending_writebacks].join(":"))
+      .map((s) => [s.id, s.status.last_pull_at ?? 0, s.status.last_push_at ?? 0, s.status.item_count, s.status.conflict_count, s.status.pending_writebacks, s.status.unread].join(":"))
       .join("|"),
   );
   const [lockSheet, setLockSheet] = createSignal<LockSheet>("", { ownedWrite: true });

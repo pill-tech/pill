@@ -207,6 +207,8 @@ export function describe(id, raw, features = trackOf().features) {
     mode: runtime.mode ?? null,
     strategy: install?.strategy ?? "none",
     install_declared: !!install,
+    // An audited built-in that asks for its own release caps: its download or what it unpacks to is past a machine's usual ones.
+    large_install: install?.max_download_bytes != null || install?.max_unpacked_bytes != null,
     os: Array.isArray(runtime.os_support) ? runtime.os_support : [],
     locality: runtime.execution_locality ?? null,
     per_machine: runtime.per_machine === true,

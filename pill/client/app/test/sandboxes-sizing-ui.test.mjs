@@ -59,6 +59,7 @@ const createSignal = (v) => {
 };
 const hubWords = (r, fallback) => str(r) || fallback;
 const sb = await loadTsx("settings/Sandboxes", { "../ui": { str, cap }, "solid-js": { createSignal }, "./AttachPlugin": { hubWords } });
+const badges = await loadTsx("settings/sandboxBadges");
 const S = source("settings/Sandboxes.tsx");
 const P = source("settings/Places.tsx");
 
@@ -256,10 +257,56 @@ test("the page: one macOS switch below Allow GPUs, only where Macs are, its line
   // The lease on the row's own line, seen before the switch is turned on: never behind a help mark.
   assert.match(S, /<Show when=\{mac\(\)\}>\s*\{\(m\) => <LSwitch name="Allow macOS" line=\{macosHelp\(m\(\)\)\} checked=\{!!sizing\(\)\.allow_macos\} refused="Not changed" onChange=\{\(v\) => update\(\{ allow_macos: v \}\)\} \/>\}/);
   assert.doesNotMatch(S, /name="Allow macOS" help=/);
-  // Add cloud sandboxes tells the providers with Macs apart, as with GPUs.
-  assert.match(S, /\.\.\.\(mac \? \[\{ k: "macOS", parts: macosParts\(mac\) \}\] : \[\]\)/);
+  // Add cloud sandboxes tells the providers with Macs apart, as with GPUs, in the words Attach a plugin has.
+  assert.match(S, /const chips = \(\): MetaChipWords\[\] => capabilityChips\(e\(\)\.resources, e\(\)\.capabilities, hasFeature\("sandbox_screens"\)\);/);
   // Nothing but its settings turns macOS on.
   assert.doesNotMatch(S.replace(/update\(\{ allow_macos: v \}\)/, ""), /update\(\{[^}]*allow_macos/);
+});
+
+const WINDOWS = { sizes: [size("large", 8, 16), size("default", 4, 8), size("xlarge", 16, 32)], default_vcpu: 4, default_ram_gb: 8, license_surcharge: true };
+
+test("Windows: off until it is turned on, its sizes smallest to largest and its licence, never a price; Android has no switch", () => {
+  const SCREENS = { ...INSTABOX, resources: { ...INSTABOX.resources, windows: WINDOWS, android: {} }, capabilities: { screen: true, screen_vnc: true } };
+  const WITH = [...INTEGRATED, SCREENS];
+  const res = sb.effectiveResources(row("instabox.sh"), WITH);
+  assert.equal(sb.windowsHelp(res.windows), "4c/8G–16c/32G · License extra");
+  assert.equal(sb.windowsHelp({ sizes: [size("one", 4, 8)] }), "4c/8G", "one size: that one");
+  assert.equal(sb.windowsHelp({ sizes: [] }), "");
+  assert.deepEqual(sb.resourcesOf({ windows: {}, android: {} }), { windows: { sizes: [] }, android: true });
+  assert.deepEqual(sb.resourcesOf({ windows: null, android: [] }), {});
+  // The Providers list: its chip only while it is allowed, on a hub that offers it; neither it nor Android is a Linux size.
+  assert.deepEqual(sb.sizeChips(row("instabox.sh"), WITH), [{ k: "Max", parts: ["default", "4c/8G"] }]);
+  assert.deepEqual(sb.sizeChips(row("instabox.sh", { allow_windows: true }), WITH).at(-1), { k: "Windows", parts: ["4c/8G–16c/32G"] });
+  assert.equal(sb.sizeChips(row("instabox.sh", { allow_windows: true }), WITH, false).length, 1);
+  assert.deepEqual(sb.sizeChips({ kind: "custom", plugin: "/opt/w", resources: { windows: WINDOWS, android: {} } }, WITH), [], "no Linux max job size to show");
+  assert.deepEqual(sb.sizingOf(row("instabox.sh", { allow_windows: true })), { allow_gpu: false, allow_windows: true });
+  // The page: right under Allow macOS, its line in view, sent alone.
+  assert.equal((S.match(/name="Allow Windows"/g) ?? []).length, 1);
+  assert.match(S, /update\(\{ allow_macos: v \}\)\} \/>\}\s*<\/Show>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<Show when=\{windows\(\)\}>\s*\{\(w\) => <LSwitch name="Allow Windows" line=\{windowsHelp\(w\(\)\)\} checked=\{!!sizing\(\)\.allow_windows\} refused="Not changed" onChange=\{\(v\) => update\(\{ allow_windows: v \}\)\} \/>\}/);
+  assert.match(S, /const windows = \(\) => \(offered\(\) \? res\(\)\.windows : undefined\);/);
+  assert.match(S, /gpus\(\) \|\| !!mac\(\) \|\| !!windows\(\);/, "Windows alone still has a Jobs section");
+  assert.doesNotMatch(S, /Allow Android/);
+});
+
+test("Supports: each thing a provider's sandboxes may be, a word; no row for Linux alone with no screens", () => {
+  const words = (r, screens) => sb.supportsWords(sb.resourcesOf(r), screens);
+  assert.deepEqual(words({ ...INSTABOX.resources, windows: WINDOWS, android: {} }, true), ["Linux", "macOS", "Windows", "Android", "Screens"]);
+  assert.deepEqual(words({ sizes: [size("default", 2, 4)] }, false), []);
+  assert.deepEqual(words({}, false), [], "one that says nothing");
+  assert.deepEqual(words({ sizes: [size("default", 2, 4)] }, true), ["Linux", "Screens"]);
+  assert.deepEqual(words({ windows: WINDOWS }, false), ["Windows"], "a Windows-only provider");
+  assert.equal(sb.hasScreens(row("instabox.sh"), [{ id: "instabox.sh", capabilities: { screen: true } }]), true, "a built-in one's, as the hub's list says");
+  assert.equal(sb.hasScreens({ ...row("boat.dev"), capabilities: { screen: true } }, [{ id: "boat.dev" }]), false);
+  assert.equal(sb.hasScreens({ kind: "custom", capabilities: { screen: true } }, []), true, "a plugin's own word");
+  assert.ok(S.indexOf('name="Supports"') > 0 && S.indexOf('name="Supports"') < S.indexOf('name="Used by"'), "before Used by");
+  assert.deepEqual(badges.capabilityChips({ macos: { min_lease_hours: 24 }, windows: WINDOWS, android: {} }, { screen: true }), [
+    { k: "macOS", parts: ["24h min"] },
+    { k: "Windows", parts: ["4c/8G–16c/32G"] },
+    { k: "Android", parts: [] },
+    { k: "Screens", parts: [] },
+  ]);
+  assert.deepEqual(badges.capabilityChips({ windows: WINDOWS, android: {} }, { screen: true }, false), [], "a hub that offers none of it");
+  assert.deepEqual(badges.capabilityChips(undefined, { screen: true }), [{ k: "Screens", parts: [] }]);
 });
 
 test("Max job size and Max GPU: the standard size first as the default, each GPU in order after Any", () => {
@@ -423,7 +470,6 @@ test("threads run on the built-in providers with a private address, in lockstep 
 // The Attach a plugin list (settings/AttachPlugin.tsx): a found sandbox plugin's GPUs and Macs, as its manifest says
 // them (`plugins.available[].resources`), as chips beside its name, in Add cloud sandboxes' words
 // (settings/sandboxBadges.tsx).
-const badges = await loadTsx("settings/sandboxBadges");
 const A = source("settings/AttachPlugin.tsx");
 
 test("Attach a plugin: GPU and macOS badges where a sandbox plugin's manifest says them, in the Providers list's words", () => {
@@ -443,7 +489,7 @@ test("Attach a plugin: GPU and macOS badges where a sandbox plugin's manifest sa
     assert.deepEqual(badges.capabilityChips(e.resources).find((c) => c.k === "macOS")?.parts, sb.macosParts(mac), e.id);
   }
   // Read for sandbox plugins alone, beside each found plugin's name and version (both kinds of row).
-  assert.match(A, /badges: p\.kind === "sandbox" \? capabilityChips\(p\.resources\) : \[\]/);
+  assert.match(A, /badges: p\.kind === "sandbox" \? capabilityChips\(p\.resources, p\.capabilities, hasFeature\("sandbox_screens"\)\) : \[\]/);
   assert.equal((A.match(/<BadgeLine chips=\{p\.badges\} class="apb"( id=\{`\$\{rid\}-b`\})? \/>/g) ?? []).length, 2);
   // The setup-URL row's radio is named by its badges too (a plain row's label holds them).
   assert.match(A, /aria-labelledby=\{p\.badges\.length \? `\$\{rid\}-n \$\{rid\}-b` : `\$\{rid\}-n`\}/);

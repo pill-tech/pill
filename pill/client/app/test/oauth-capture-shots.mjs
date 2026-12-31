@@ -16,9 +16,13 @@
 //   int-idle, int-listening, int-late, int-help, int-help-miss, int-finishing, int-refused, int-closed (a phone's or
 //   tablet's app), int-in-use, int-none (a browser), int-machine (a machine of the member's listens, by the hub's word: a
 //   desktop's alone), int-hub-help (a return to the hub), int-bounce-late, int-bounce-help (to the app's page), int-off
+//   int-open, int-opened: its page held back by the browser (no fresh press, or WebKit), then pressed open
+//   int-open-late, int-open-help, int-bounce-open-help: "Not working?" over a page never opened, and that pressed
+//   int-none-open, int-in-use-open (a phone's or tablet's app): the same, where the link is to be pasted
 // Google Analytics' sheet, a program put on its machine before its sign-in begins (the install held in the page):
 //   setup-quick    just pressed                        setup-slow     the install proved slow
 //   setup-done     the program there: its return waited for, in the same place
+//   setup-open     in a browser, the install outlasting the press: its page is the member's to open
 // The rebuilt setup guide's Connect, Codex open: onb-listening, onb-late, onb-help
 //
 // The minute before "Not working?" is not waited out: the page's own timers of 60 s are kept, and run as asked
@@ -106,11 +110,11 @@ const check = (tag, what, ok, saw) => {
 };
 
 const COPY = "After you approve, the page may not load.";
-/** Pressed as a person presses (`userGesture`): after a script's bare click() a sheet says the page is still to be opened. */
-const press = async (app, re) => {
+/** Pressed as a person presses (`userGesture`). Not `fresh`, a script's bare click(): the browser holds a page back after it. */
+const press = async (app, re, fresh = true) => {
   const expression = `(() => { const root = document.querySelector('.u-sheet') ?? document.querySelector('.onb') ?? document.querySelector('.us-page'); const b = [...(root?.querySelectorAll('button, summary, a.btn') ?? [])].filter((b) => b.getClientRects().length && !b.disabled && ${re}.test(b.textContent.trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`;
   for (const by = Date.now() + 15_000; ; await wait(100)) {
-    if ((await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: true })).result?.value) return;
+    if ((await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: fresh })).result?.value) return;
     if (Date.now() > by) throw new Error(`nothing to press: ${re}`);
   }
 };
@@ -208,7 +212,7 @@ async function account(app, tag, mode, offered, finger) {
   const GONE = ["Auto-capture", "Paste URL", "Finishes automatically", "Paste address", "Not signed in", "Not finished", "Port 1455"];
   // How it stands is said by the panel, never beside the account's name as well.
   const QUIET = [...GONE, "Finish signing in"];
-  const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on. A blank or error page is fine.", "Paste it here."];
+  const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on.", "It's fine if that page doesn't load.", "Paste it here."];
   const sent = "__oac.cmds.filter(([n]) => n === 'account.finish_sign_in').length";
   if (finger) {
     await press(app, "/^Sign in$/");
@@ -402,7 +406,7 @@ async function integration(app, tag, mode, offered, finger) {
     await app.until("!!document.querySelector('.u-sheet input')", 15_000);
     await wait(400);
   };
-  const go = async () => {
+  const go = async (fresh = true) => {
     // A secret's sealed field is found by its own `data-k`, the client ID by its label.
     for (const [found, v] of [
       ["[...document.querySelectorAll('.u-sheet label')].filter((l) => l.textContent.trim().startsWith('Client ID')).map((l) => l.control ?? l.parentElement.querySelector('input'))[0]", "client-1"],
@@ -412,7 +416,9 @@ async function integration(app, tag, mode, offered, finger) {
       await app.send("Input.insertText", { text: v });
       await wait(150);
     }
-    await press(app, offered ? "/^Connect PagerDuty$/" : "/^Continue to PagerDuty$/");
+    // Typing counts as a press too, for seconds after: only once it has worn off does the browser hold a page back.
+    if (!fresh) await app.until("!navigator.userActivation.isActive", 15_000);
+    await press(app, offered ? "/^Connect PagerDuty$/" : "/^Continue to PagerDuty$/", fresh);
   };
   await sheet();
   if (!offered) {
@@ -423,7 +429,7 @@ async function integration(app, tag, mode, offered, finger) {
   }
   await shot(app, "int-idle", tag, { buttons: ["Connect PagerDuty"], says: ["then click Connect PagerDuty"] }, ["Continue to PagerDuty"]);
   const GONE = ["Auto-capture", "Paste URL", "Finishes automatically", "Paste address", "Waiting for approval", "New PagerDuty profile"];
-  const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on. A blank or error page is fine.", "Paste it here."];
+  const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on.", "It's fine if that page doesn't load.", "Paste it here."];
   const turned = "!!document.querySelector('.u-sheet .um-int-steps input[placeholder^=\"Starts with\"]')";
   await go();
   await shot(app, "int-listening", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], buttons: ["Open the page again", "Stop waiting"], without: ["Finish", "Not working?"] }, [...GONE, COPY]);
@@ -473,22 +479,63 @@ async function integration(app, tag, mode, offered, finger) {
     await press(app, "/^Not working\\?$/");
     check(`int-${tag}`, "its page closed, the link can still be pasted", await waitsFor(app, turned), null);
   }
+  /** The page held back, then pressed open: one page for the press. WebKit's always is, unless the app opens it itself. */
+  const opens = async (name) => {
+    const was = await app.run("__oac.windows.length");
+    const foot = await app.run("[...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn.pri')].map((b) => b.textContent.trim()).join('|')");
+    check(`${name}-${tag}`, "opening the page is the one primary, and has the focus", foot === "Open PagerDuty" && (await app.run(FOCUS)) === "Open PagerDuty", [foot, await app.run(FOCUS)]);
+    await press(app, "/^Open PagerDuty$/");
+    check(`${name}-${tag}`, "pressed, the page is opened once", (await waitsFor(app, `${FACTS}.text.includes('Waiting for sign-in')`)) && (await app.run("__oac.windows.length")) === was + 1, null);
+  };
+  const HELD = "Open PagerDuty to approve.";
+  // Come back to the hub itself, in a browser that holds the page back.
+  await sheet("&nobridge");
+  await app.run("(__oac.mode = 'hub', true)");
+  await go(false);
+  await shot(app, "int-open", tag, { chip: "", paste: false, says: [HELD], buttons: ["Open PagerDuty", "Stop waiting"], without: ["Finish", "Open the page again", "Not working?"] }, [...GONE, "Waiting for"]);
+  await opens("int-open");
+  await shot(app, "int-opened", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], buttons: ["Open the page again", "Stop waiting"], without: ["Finish", "Open PagerDuty"] }, [...GONE, HELD]);
+  check(`int-opened-${tag}`, "the button renamed in place keeps the focus, and is no primary", (await app.run(FOCUS)) === "Open the page again" && !(await app.run("!!document.querySelector('.u-sheet .u-sheet-f .u-btn.pri')")), await app.run(FOCUS));
+  // Never opened, a minute on: help offers to open it, never "again".
+  await sheet("&nobridge");
+  await app.run("(__oac.mode = 'hub', true)");
+  await go(false);
+  await waitsFor(app, `${FACTS}.text.includes(${J(HELD)})`);
+  await late(app, "int-open", tag);
+  await shot(app, "int-open-late", tag, { chip: "", paste: false, says: [HELD], buttons: ["Not working?", "Open PagerDuty", "Stop waiting"], without: ["Finish", "Open the page again"] }, [...GONE, "Waiting for"]);
+  await press(app, "/^Not working\\?$/");
+  await shot(app, "int-open-help", tag, { paste: true, says: HELP, buttons: ["Open PagerDuty", "Keep waiting", "Finish"], without: ["Open the page again", "Stop waiting", "Not working?"] }, [...GONE, "Connect PagerDuty", "Waiting for sign-in"]);
+  await press(app, "/^Open PagerDuty$/");
+  check(`int-open-help-${tag}`, "opened from the help, once: its button says again", (await waitsFor(app, `${FACTS}.buttons.includes('Open the page again') && !${FACTS}.buttons.includes('Open PagerDuty')`)) && (await app.run("__oac.windows.length")) === 2, await app.run("__oac.windows.length"));
   await sheet();
   await app.run("(__oac.taken.push(51130), true)");
   await go();
+  if (finger) {
+    await shot(app, "int-in-use-open", tag, { chip: "Port 51130 in use", paste: true, says: [HELD, COPY], buttons: ["Open PagerDuty", "Stop waiting"], without: ["Finish", "Open the page again", "Not working?"] }, [...GONE, "Waiting for"]);
+    await opens("int-in-use-open");
+  }
   await shot(app, "int-in-use", tag, { chip: "Port 51130 in use", paste: true, says: ["Waiting for sign-in", COPY, "Copy its link"], buttons: ["Finish", "Stop waiting"], without: ["Not working?"] }, GONE);
   if (!finger) {
     // The hub's next poll says a machine of the member's listens after all.
     await app.run("(__oac.capture = 'listening', true)");
     await shot(app, "int-machine", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], without: ["Finish"] }, [...GONE, COPY]);
   }
+  if (!finger) {
+    await sheet("&nobridge");
+    await go();
+    await waitsFor(app, `${FACTS}.buttons.includes('Finish')`);
+    check(`int-none-${tag}`, "a fresh press opens the page: never asked for", await app.run(`${FACTS}.text.includes('Waiting for sign-in') && !${FACTS}.buttons.includes('Open PagerDuty')`), null);
+  }
   await sheet("&nobridge");
-  await go();
+  await go(false);
+  await shot(app, "int-none-open", tag, { chip: "", paste: true, says: [HELD, COPY], buttons: ["Open PagerDuty", "Stop waiting"], without: ["Finish", "Open the page again", "Not working?"] }, [...GONE, "Waiting for"]);
+  await opens("int-none-open");
   await shot(app, "int-none", tag, { chip: "", paste: true, says: ["Waiting for sign-in", COPY, "Copy its link"], buttons: ["Finish", "Stop waiting"], without: ["Not working?"] }, GONE);
   // Come back to the hub itself: the same help, its own host.
   await sheet();
   await app.run("(__oac.mode = 'hub', true)");
   await go();
+  if (finger) await press(app, "/^Open PagerDuty$/");
   await waitsFor(app, `${FACTS}.text.includes('Waiting for sign-in')`);
   await late(app, "int-hub", tag);
   await press(app, "/^Not working\\?$/");
@@ -498,6 +545,7 @@ async function integration(app, tag, mode, offered, finger) {
   await sheet();
   await app.run("(__oac.mode = 'bounce', true)");
   await go();
+  if (finger) await press(app, "/^Open PagerDuty$/");
   await waitsFor(app, `${FACTS}.text.includes('Waiting for sign-in')`);
   await late(app, "int-bounce", tag);
   await shot(app, "int-bounce-late", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], buttons: ["Not working?", "Stop waiting"], without: ["Finish"] }, GONE);
@@ -507,28 +555,39 @@ async function integration(app, tag, mode, offered, finger) {
   await press(app, "/^Open the page again$/");
   const again = await waitsFor(app, `${FACTS}.text.includes('Waiting for sign-in') && !${FACTS}.buttons.includes('Not working?')`);
   check(`int-bounce-${tag}`, "opened again: back to waiting, help a minute off", again && (await app.run("__oac.windows.length")) === windows + 1, null);
+  await sheet("&nobridge");
+  await app.run("(__oac.mode = 'bounce', true)");
+  await go(false);
+  await waitsFor(app, `${FACTS}.text.includes(${J(HELD)})`);
+  await late(app, "int-bounce-open", tag);
+  await press(app, "/^Not working\\?$/");
+  await shot(app, "int-bounce-open-help", tag, { paste: false, says: ["Open PagerDuty", "Approve in the browser you started in. Pill can't hear back from another one."], buttons: ["Keep waiting", "Open PagerDuty"], without: ["Finish", "Open the page again"] }, [...GONE, "Paste", "Open the page again"]);
 }
 
 /** A program put on its machine first (`RemoteKind`'s `SettingUp`): nothing of the sign-in is said, or begun, until it is there. */
 async function program(app, tag, mode, offered) {
   if (!offered) return;
-  await open(app, mode, "#/settings/integrations/google-analytics");
-  await app.run(`__pill.integrations.openSetup(${J({ integration: "google-analytics" })})`);
-  await app.until("!!document.querySelector('.u-sheet input')", 15_000);
-  await wait(400);
-  for (const [found, v] of [
-    ["[...document.querySelectorAll('.u-sheet label')].filter((l) => l.textContent.trim().startsWith('OAuth client ID')).map((l) => l.control ?? l.parentElement.querySelector('input'))[0]", "1234-shots.apps.googleusercontent.com"],
-    ["document.querySelector('.u-sheet [data-k=client_secret] :is(.um-secret-in, input, textarea)')", "secret-1"],
-  ]) {
-    if (!(await app.run(`(() => { const i = ${found}; i?.scrollIntoView({ block: 'center' }); i?.focus(); return !!i; })()`))) throw new Error(`no field for ${v}`);
-    await app.send("Input.insertText", { text: v });
-    await wait(150);
-  }
-  await app.run("(__oac.install = [], __oac.mode = 'paste', true)");
-  // Its first moment is shorter than a picture takes: the page's own clock for "slow" waits for this.
-  await app.run("(() => { const set = globalThis.setTimeout; __oac.slowly = []; globalThis.setTimeout = (fn, ms, ...a) => (ms === 650 ? (__oac.slowly.push(() => fn(...a)), 0) : set(fn, ms, ...a)); return true; })()");
-  await press(app, "/^(Connect|Continue to) /");
-  if (!(await waitsFor(app, "__oac.install.length === 1"))) throw new Error("the install was not asked for");
+  /** Its sheet filled in and pressed, the install held. */
+  const begin = async (q = "") => {
+    await open(app, mode, "#/settings/integrations/google-analytics", q);
+    await app.run(`__pill.integrations.openSetup(${J({ integration: "google-analytics" })})`);
+    await app.until("!!document.querySelector('.u-sheet input')", 15_000);
+    await wait(400);
+    for (const [found, v] of [
+      ["[...document.querySelectorAll('.u-sheet label')].filter((l) => l.textContent.trim().startsWith('OAuth client ID')).map((l) => l.control ?? l.parentElement.querySelector('input'))[0]", "1234-shots.apps.googleusercontent.com"],
+      ["document.querySelector('.u-sheet [data-k=client_secret] :is(.um-secret-in, input, textarea)')", "secret-1"],
+    ]) {
+      if (!(await app.run(`(() => { const i = ${found}; i?.scrollIntoView({ block: 'center' }); i?.focus(); return !!i; })()`))) throw new Error(`no field for ${v}`);
+      await app.send("Input.insertText", { text: v });
+      await wait(150);
+    }
+    await app.run("(__oac.install = [], __oac.mode = 'paste', true)");
+    // Its first moment is shorter than a picture takes: the page's own clock for "slow" waits for this.
+    await app.run("(() => { const set = globalThis.setTimeout; __oac.slowly = []; globalThis.setTimeout = (fn, ms, ...a) => (ms === 650 ? (__oac.slowly.push(() => fn(...a)), 0) : set(fn, ms, ...a)); return true; })()");
+    await press(app, "/^(Connect|Continue to) /");
+    if (!(await waitsFor(app, "__oac.install.length === 1"))) throw new Error("the install was not asked for");
+  };
+  await begin();
   const EARLY = ["Waiting for sign-in", "Waiting for Google", "Not working?", "Paste the link", COPY, "Signing in"];
   await shot(app, "setup-quick", tag, { chip: "", paste: false, says: ["Setting up…"], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, [...EARLY, "may take a few minutes"]);
   await app.run("(__oac.slowly.splice(0).forEach((f) => f()), true)");
@@ -537,6 +596,14 @@ async function program(app, tag, mode, offered) {
   check(`setup-${tag}`, "nothing is listened for, begun or opened meanwhile, and one wait is drawn", s.starts === 0 && s.begun === 0 && s.pages === 0 && s.waits === 1, s);
   await app.run("(__oac.install.splice(0).forEach((f) => f()), true)");
   await shot(app, "setup-done", tag, { says: ["Waiting for sign-in"], buttons: ["Stop waiting"] }, ["Setting up", "may take a few minutes"]);
+  await press(app, "/^Stop waiting$/");
+  // In a browser, the install takes longer than a press stays fresh, as Chrome itself says it.
+  await begin("&nobridge");
+  await app.until("!navigator.userActivation.isActive", 15_000);
+  await app.run("(__oac.install.splice(0).forEach((f) => f()), true)");
+  await shot(app, "setup-open", tag, { chip: "", paste: true, says: ["Open Google Analytics to approve."], buttons: ["Open Google Analytics", "Stop waiting"], without: ["Finish", "Open the page again", "Not working?"] }, ["Setting up", "may take a few minutes", "Waiting for"]);
+  await press(app, "/^Open Google Analytics$/");
+  check(`setup-open-${tag}`, "pressed, the page is opened, then its link asked for", await waitsFor(app, `${FACTS}.text.includes('Waiting for sign-in') && ${FACTS}.buttons.includes('Finish') && __oac.windows.length === 2`), null);
   await press(app, "/^Stop waiting$/");
 }
 

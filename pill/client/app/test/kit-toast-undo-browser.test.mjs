@@ -10,10 +10,11 @@
 // - The same words once typed in: the member's, and never the toast's, with the words undone or not.
 // - Untouched words a draft was put in (kept by another tab): their editor has that to undo, so the press is its alone.
 //
-// Z is the letter typed, wherever the layout has it: QWERTZ's Ctrl+Y (QWERTY's Z key) is no Undo.
+// Z is the letter typed, wherever the layout has it: QWERTZ's Ctrl+Y and Dvorak's Ctrl+; (QWERTY's Z key) are no Undo.
 //
-// Each is pressed with both chords the toast hears. Only the device's own is also the editor's, so the other says what
-// the toast alone makes of the focus.
+// The select, the read-only field, and the untouched and typed-in words are pressed with both chords the toast hears.
+// Only the device's own is also the editor's, so the other says what the toast alone makes of the focus. The other
+// layouts' keys and the draft are pressed with the device's own chord alone.
 //
 // Runs on a real hub and a headless Chrome (CHROME=…).
 
@@ -85,12 +86,17 @@ test("⌘Z with an Undo toast up: a select's and typed-in words' stay theirs; a 
       await toasts(app, `${name} in a read-only field`);
     }
 
-    step("the same field, on a QWERTZ keyboard");
+    step("the same field, on a QWERTZ keyboard, then Dvorak");
     await raise(app);
     await press(app, "y", "KeyZ", 89, own);
     await notToasts(app, "Y, where QWERTY has Z");
     await press(app, "z", "KeyY", 90, own);
     await toasts(app, "Z, where QWERTY has Y");
+    await raise(app);
+    await press(app, ";", "KeyZ", 186, own);
+    await notToasts(app, "Dvorak's ;, where QWERTY has Z");
+    await press(app, "z", "Slash", 90, own);
+    await toasts(app, "Z, where QWERTY has /");
     await app.run(`(document.activeElement.blur(), document.getElementById("tu-field").remove(), true)`);
 
     step("a new discussion's untouched words");

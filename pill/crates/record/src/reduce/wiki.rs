@@ -16,7 +16,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::OptionalExtension;
 use serde_json::json;
 
-use crate::ctx::{self, invalid, no, not_allowed, Ctx, R};
+use crate::ctx::{self, invalid, no, not_allowed, Ctx, R, Stop};
 use crate::wiki::Wiki;
 
 /// The project a wiki command is about, for the one sending it
@@ -197,14 +197,33 @@ fn plain_path(path: &str) -> R<&str> {
     }
 }
 
+/// [`plain_path`] for a mark to withdraw, named as the page's `review_paths`
+/// lists it: `owner/name:@scope/a.ts` is one too where the project has no such
+/// repository. It is only compared with the marks, never kept or said back.
+fn marked_path(path: &str) -> R<&str> {
+    match split_watch_path(path) {
+        (Some(repo), inside) if !path_may_be_address(repo) => plain_path(inside),
+        _ => plain_path(path),
+    }
+}
+
+/// What a caller is told of the entry at `at` of its `list`, refused for what
+/// may hold a key: which one it is, as it is never said back.
+fn in_entry<T>(list: &str, at: usize, read: R<T>) -> R<T> {
+    match read {
+        Err(Stop::No(Rejected::Invalid { reason })) => invalid(format!("entry {} of `{list}`: {reason}", at + 1)),
+        read => read,
+    }
+}
+
 /// The paths a page watches, as it keeps them: each normalized, one in a
 /// repository of its own under that repository's key (`owner/name:src/**`).
 fn paths(given: &[String]) -> R<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
-    for path in given {
+    for (at, path) in given.iter().enumerate() {
         let (repo, path) = split_watch_path(path);
-        let repo = repo.map(repo_named).transpose()?;
-        let path = norm_path(plain_path(path)?);
+        let repo = in_entry("watch_paths", at, repo.map(repo_named).transpose())?;
+        let path = norm_path(in_entry("watch_paths", at, plain_path(path))?);
         if path.is_empty() {
             return invalid("a watched path cannot be empty");
         }
@@ -1332,26 +1351,32 @@ fn open_wiki_asks(ctx: &Ctx, of: &WikiOf) -> R<Vec<Command>> {
 /// unpinned page only a single-page move takes stays writable: neither is
 /// held. None when no ask holds it.
 fn open_ask_holding_page(ctx: &Ctx, of: &WikiOf, page: &WikiPage) -> R<Option<String>> {
-    for command in open_wiki_asks(ctx, of)? {
-        match &command {
-            Command::WikiWrite(w) if w.slug.trim() == page.slug => return Ok(Some(page.slug.clone())),
+    Ok(held_by_one_of(&open_wiki_asks(ctx, of)?, page))
+}
+
+/// [`open_ask_holding_page`], for one who looks at many pages and has read
+/// the wiki's open asks once ([`open_wiki_asks`]).
+fn held_by_one_of(asks: &[Command], page: &WikiPage) -> Option<String> {
+    for command in asks {
+        match command {
+            Command::WikiWrite(w) if w.slug.trim() == page.slug => return Some(page.slug.clone()),
             Command::WikiMove(m) => {
                 let (from, to) = (m.from.trim().trim_end_matches('/'), m.to.trim().trim_end_matches('/'));
                 if m.recursive && wiki_under(&page.slug, from) {
-                    return Ok(Some(from.to_owned()));
+                    return Some(from.to_owned());
                 }
                 let named = match &m.expect {
                     Some(expect) => expect.pages.iter().any(|moving| moving.page == page.id) || expect.pinned_links.contains(&page.id),
                     None => !m.recursive && (page.slug == from || page.slug == to),
                 };
                 if page.pinned && named {
-                    return Ok(Some(page.slug.clone()));
+                    return Some(page.slug.clone());
                 }
             }
             _ => {}
         }
     }
-    Ok(None)
+    None
 }
 
 /// The folder of an open ask in the wiki `of` to move a whole folder that a
@@ -2191,7 +2216,7 @@ pub(crate) fn check_watch_paths(ctx: &mut Ctx, a: &WikiCheckWatchPaths) -> R<Out
         return invalid("at most 1000 paths at once");
     }
     let known = known_repos(&project);
-    let (repo, touched) = touched_in(&project, &known, a.repo.as_deref(), &a.paths)?;
+    let (repo, touched) = touched_in(&project, &known, a.repo.as_deref(), &a.paths, plain_path)?;
     let commit = note(a.commit.as_deref());
     let pages = ctx.list::<WikiPage>("project = ? AND archived = 0", &[Sql::Text(project.id.to_string())])?;
     let (mut flagged, mut watched) = (0, 0);
@@ -2255,16 +2280,17 @@ pub(crate) fn check_watch_paths(ctx: &mut Ctx, a: &WikiCheckWatchPaths) -> R<Out
 /// named, a project's only repository is the one they are in, though they
 /// are not said with it. A path names a repository by its address, or by the
 /// call's name or one the project has (`known`): any other `:` is part of a
-/// file's name. One naming another repository than the call's is refused.
-fn touched_in(project: &Project, known: &[String], repo: Option<&str>, paths: &[String]) -> R<(Option<String>, Vec<TouchedPath>)> {
+/// file's name. One naming another repository than the call's is refused, as
+/// is one `plain` refuses ([`plain_path`], [`marked_path`]).
+fn touched_in(project: &Project, known: &[String], repo: Option<&str>, paths: &[String], plain: fn(&str) -> R<&str>) -> R<(Option<String>, Vec<TouchedPath>)> {
     let repo = repo.map(str::trim).filter(|repo| !repo.is_empty()).map(repo_named).transpose()?;
     let only = only_repo(project);
     let names: Vec<String> = known.iter().chain(&repo).cloned().collect();
     let mut touched = Vec::with_capacity(paths.len());
-    for path in paths {
+    for (at, path) in paths.iter().enumerate() {
         let (own, inside) = split_known_path(path, &names);
-        let own = own.map(repo_named).transpose()?;
-        plain_path(inside)?;
+        let own = in_entry("paths", at, own.map(repo_named).transpose())?;
+        in_entry("paths", at, plain(inside))?;
         if own.is_some() && repo.is_some() && own != repo {
             return invalid("one of `paths` names another repository than `repo`: leave out `repo`, and write each path as `owner/name:path`");
         }
@@ -2298,7 +2324,7 @@ pub(crate) fn clear_review(ctx: &mut Ctx, a: &WikiClearReview) -> R<Output> {
         return invalid("at most 1000 paths at once");
     }
     let known = known_repos(&project);
-    let (repo, named) = touched_in(&project, &known, a.repo.as_deref(), &a.paths)?;
+    let (repo, named) = touched_in(&project, &known, a.repo.as_deref(), &a.paths, marked_path)?;
     if a.slug.is_none() && a.paths.is_empty() && repo.is_none() {
         return invalid("name the marks to withdraw: a page's `slug`, the `paths` marked, or their `repo`");
     }
@@ -2307,7 +2333,11 @@ pub(crate) fn clear_review(ctx: &mut Ctx, a: &WikiClearReview) -> R<Output> {
     let only = only_repo(&project);
     let id = project.id.clone();
     let wiki = Wiki::Project(project);
-    let held = held_by_open_asks(ctx, &wiki)?;
+    // Read once, however many pages are marked.
+    let asks = match held_by_open_asks(ctx, &wiki)? {
+        true => open_wiki_asks(ctx, &wiki.of())?,
+        false => Vec::new(),
+    };
     let pages = match &a.slug {
         Some(slug) => {
             let page = need_page(ctx, &wiki, slug)?;
@@ -2342,11 +2372,9 @@ pub(crate) fn clear_review(ctx: &mut Ctx, a: &WikiClearReview) -> R<Output> {
         if cleared.is_empty() && !(whole && remaining.is_empty()) {
             continue;
         }
-        if held {
-            if let Some(on) = open_ask_holding_page(ctx, &wiki.of(), &page)? {
-                left.get_or_insert(on);
-                continue;
-            }
+        if let Some(on) = held_by_one_of(&asks, &page) {
+            left.get_or_insert(on);
+            continue;
         }
         // A full list keeps the newest marks alone: one of another change may
         // have been pushed out, so the page is looked at all the same.
@@ -2359,9 +2387,10 @@ pub(crate) fn clear_review(ctx: &mut Ctx, a: &WikiClearReview) -> R<Output> {
         }
         if !page.needs_review {
             // No mark is left, and no one checked the page for the commits
-            // behind them: a later check for one marks it again.
+            // behind them: a later check for one marks it again, by its full
+            // or its short SHA.
             let unseen = std::mem::take(&mut page.review_commits);
-            page.source_commits.retain(|seen| !unseen.contains(seen));
+            page.source_commits.retain(|seen| !unseen.iter().any(|one| same_commit(seen, one)));
         }
         ctx.put(&mut page)?;
         ctx.emit(
@@ -3019,7 +3048,8 @@ fn rows_told<T: ctx::Stored>(ctx: &Ctx, project: &ProjectId, cond: &str, mut tel
 }
 
 /// An ask in full: its question, the choices it gave, what was answered and
-/// by whom, or why it was withdrawn and the rule that answers it.
+/// by whom, or why it was withdrawn (as a thread is told it,
+/// [`super::run::withdrawal_told`]) and the rule that answers it.
 /// Only one made of plain questions, whose every word fits here; any other (a
 /// draft, a setting's change, a payment, a sign-in, a private answer, blocks,
 /// figures or files) is its tool's to show.
@@ -3070,7 +3100,10 @@ fn ask_told(ask: &Ask) -> R<Told> {
     told["on"] = json!(day(ask.parts.iter().filter_map(|part| part.answer.as_ref().map(|answer| answer.at)).max().unwrap_or(ask.raised.at)));
     told["parts"] = json!(parts);
     if let Some(withdrawn) = &ask.withdrawn {
-        let why = facts(withdrawn, &["note", "rule"])?;
+        let mut why = facts(withdrawn, &["note", "rule"])?;
+        if let Some(serde_json::Value::String(note)) = why.get_mut("note") {
+            *note = super::run::withdrawal_told(note).to_owned();
+        }
         if why.as_object().is_some_and(|why| !why.is_empty()) {
             told["withdrawn"] = why;
         }
@@ -3816,6 +3849,12 @@ mod tests {
         };
         let Told::Whole(told) = ask_told(&dismissed(json!({}))).unwrap() else { panic!("a dismissal in words is told") };
         assert_eq!(told["withdrawn"], json!({ "note": "Not now" }));
+        // Withdrawn with its turn by a hub from before, never why that turn
+        // was cut short.
+        let mut cut = dismissed(json!({ "explicit": false }));
+        cut.withdrawn.as_mut().unwrap().note = "the turn it was asked in was cut short (SECRET Office Mac went away)".into();
+        let Told::Whole(told) = ask_told(&cut).unwrap() else { panic!("one cut short is told") };
+        assert_eq!(told["withdrawn"], json!({ "note": "the turn it was asked in was cut short" }));
         for with in [
             json!({ "note_files": ["att_01M97EWDP5QCEZDEZM20FGYDE0"] }),
             json!({ "note": "", "note_files": ["att_01M97EWDP5QCEZDEZM20FGYDE0"] }),

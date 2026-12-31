@@ -25,12 +25,13 @@
 //! read here is left as it is, and told (`store_failed`), and nothing that
 //! may be it is kept as new; one gone upstream (from a complete listing) is
 //! tombstoned at once, unusable, and let go with its policy after
-//! [`v::VAULT_TOMBSTONE_GRACE_MS`]. One in a vault the source's credential
+//! [`v::VAULT_TOMBSTONE_GRACE_MS`], whether or not its source is pulled again
+//! ([`WayIn::tombstones_let_go`]). One in a vault the source's credential
 //! opens no more is not gone: it is left as it is and the source halts
 //! ([`SHARE_NOT_FOUND`]), until the vault is back or the owner's own sync says
 //! its items may go (`allow_mass`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use pill_proto::vault::{self as v, ExternalItem, SecretKind, SyncDirection, SyncLocality, SyncMode, SyncState, VaultSource, VaultSourceStatus};
@@ -108,7 +109,7 @@ const LOCALITY_MISMATCH: &str = "locality_mismatch";
 /// The error of a source with items in a vault its credential opens no more,
 /// as an adapter says it of one item too. It halts the source
 /// ([`v::error_halts`]).
-const SHARE_NOT_FOUND: &str = "share_not_found";
+const SHARE_NOT_FOUND: &str = vs::SHARE_NOT_FOUND;
 
 /// Whether `provider` is one the hub knows that never runs where a source
 /// of `locality` syncs.
@@ -130,6 +131,12 @@ fn failed(status: &mut VaultSourceStatus, source: &VaultSource, code: &str, halt
     status.halted = halts || v::error_halts(code);
     status.last_error_code = Some(code.to_owned());
     status.last_error_at = Some(now);
+}
+
+/// Whether `status` tells of vaults its source could not open: halted for it,
+/// or, its owner having changed it since, not synced yet to tell otherwise.
+fn tells_lost(status: &VaultSourceStatus) -> bool {
+    status.last_error_code.as_deref() == Some(SHARE_NOT_FOUND) && (status.halted || !status.lost_vaults.is_empty())
 }
 
 /// Refuses a source kept where its provider does not run.
@@ -742,6 +749,8 @@ pub(crate) struct Reconciled {
     /// Items are kept of a vault the pull did not list ([`in_lost_vault`]):
     /// each left as it was.
     pub missing_vault: bool,
+    /// Those vaults, each with how many of its items are kept.
+    pub lost_vaults: Vec<v::LostVault>,
     /// Items kept whose provenance, or whose write-back owed, could not be
     /// read: each left as it was.
     pub unread: u32,
@@ -930,6 +939,145 @@ fn in_lost_vault(source: &VaultSource, prov: &Provenance, listed: Option<&BTreeS
     !prov.tombstoned() && !gone_in_conflict(prov) && vault_unlisted(prov, listed) && !vault_left_out(source, prov)
 }
 
+/// The manager's id of the vault an item is kept from; empty for one whose id
+/// names none.
+fn vault_id_of(prov: &Provenance) -> &str {
+    prov.external_id.split_once(':').map_or("", |(vault, _)| vault.trim())
+}
+
+/// Whether `source`'s scope names the vault an item is kept from, by its name
+/// as last synced.
+fn scope_names(source: &VaultSource, prov: &Provenance) -> bool {
+    prov.vault.as_deref().map(str::trim).filter(|vault| !vault.is_empty()).is_some_and(|vault| source.scope.vaults.iter().any(|name| name.trim().eq_ignore_ascii_case(vault)))
+}
+
+/// The vaults `items` are kept from, by id, each with how many. One's name is
+/// that of its item synced last. Those whose ids name no vault are told apart
+/// by its name, never as one vault: no id says which of them would be let go.
+fn lost_vaults_of<'a>(items: impl Iterator<Item = &'a Provenance>) -> Vec<v::LostVault> {
+    let mut lost: BTreeMap<(&str, String), (v::LostVault, Option<Millis>)> = BTreeMap::new();
+    for prov in items {
+        let id = vault_id_of(prov);
+        let unnamed = if id.is_empty() { prov.vault.as_deref().unwrap_or_default().trim().to_ascii_lowercase() } else { String::new() };
+        let (vault, named_at) = lost.entry((id, unnamed)).or_insert_with(|| (v::LostVault { id: id.to_owned(), ..Default::default() }, None));
+        vault.items = vault.items.saturating_add(1);
+        if let Some(name) = prov.vault.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+            if vault.name.is_empty() || prov.synced_at > *named_at {
+                vault.name = name.to_owned();
+                *named_at = prov.synced_at;
+            }
+        }
+    }
+    lost.into_values().map(|(vault, _)| vault).take(v::LOST_VAULTS_MOST).collect()
+}
+
+/// The vaults a refused pull says the source's scope names and its credential
+/// opens none of by that name (`names`), each with what is kept of it, and
+/// what it is called now where it is among those it does open (`open`). None
+/// of a name the scope has had taken out since (`source`, as it is kept now).
+///
+/// Then those the scope names no more that it opens no more either, whose
+/// logins are here still: nothing lets them go while the pull is refused.
+fn lost_from_scope(keys: &Keys, source: &VaultSource, names: &[String], open: &[vs::OpenVault]) -> Vec<v::LostVault> {
+    let items: Vec<Provenance> = keys.synced_items(&source.id).into_iter().map(|(_, prov)| prov).filter(|prov| !prov.tombstoned() && !gone_in_conflict(prov)).collect();
+    let opened = |id: &str| open.iter().find(|vault| !id.is_empty() && vault.ids.contains(id));
+    let mut lost: Vec<v::LostVault> = Vec::new();
+    for name in names {
+        let is = |other: &str| other.trim().eq_ignore_ascii_case(name);
+        if lost.iter().any(|vault| is(&vault.name)) || !source.scope.vaults.iter().any(|named| is(named)) {
+            continue;
+        }
+        let of_it = lost_vaults_of(items.iter().filter(|prov| prov.vault.as_deref().is_some_and(is)));
+        let none = of_it.is_empty().then(v::LostVault::default);
+        lost.extend(of_it.into_iter().chain(none).map(|vault| {
+            let renamed_to = opened(&vault.id).map(|now| now.name.clone()).filter(|now| !now.is_empty() && !is(now));
+            v::LostVault { name: name.clone(), in_scope: true, renamed_to, ..vault }
+        }));
+    }
+    let named = vaults_named(source, items.iter());
+    lost.extend(lost_vaults_of(items.iter().filter(|prov| {
+        let id = vault_id_of(prov);
+        !id.is_empty() && !named.contains(id) && opened(id).is_none()
+    })));
+    lost.truncate(v::LOST_VAULTS_MOST);
+    lost
+}
+
+/// The ids of the vaults of `items` that `source`'s scope names, by the name
+/// of any item of theirs.
+fn vaults_named<'a>(source: &VaultSource, items: impl Iterator<Item = &'a Provenance>) -> BTreeSet<&'a str> {
+    items.filter(|prov| scope_names(source, prov)).map(vault_id_of).collect()
+}
+
+/// Whether an item in conflict with upstream's version is one with nothing
+/// there once it is let go of: what the owner said settled it as far as it
+/// goes, and is told as a conflict of that sync.
+fn gone_now_in_conflict(prov: &Provenance) -> bool {
+    prov.sync_state == SyncState::Conflict && prov.external_hash.is_some()
+}
+
+/// Lets go of one item kept as `prov`, gone upstream: unusable at once, kept
+/// for its grace. A change made here and owed there is never dropped, but a
+/// conflict from then on; one whose write-back is not read is left as it is.
+fn gone_let_go(keys: &Keys, source: &VaultSource, name: &str, prov: &Provenance, now: Millis, done: &mut Reconciled, unread: &mut BTreeSet<String>) -> Result<(), String> {
+    let mut kept = prov.clone();
+    // A conflict stays one while upstream is gone (VS-1R R2-1): its
+    // local edit stays owed, never let go by a later pull.
+    if prov.sync_state == SyncState::Conflict {
+        if prov.external_hash.is_some() {
+            kept.external_hash = None;
+            // Upstream's side is gone: nothing of it to compare.
+            kept.upstream_meta = None;
+            keys.set_provenance(name, &kept)?;
+        }
+        return Ok(());
+    }
+    // Not read, never "nothing owed": it may be the owner's edit.
+    let owed = match keys.try_writeback_of(&source.id, name) {
+        Ok(owed) => owed,
+        Err(why) => {
+            eprintln!("pill-hub: the write-back of `{name}` owed to source `{}` could not be read, and it is left as it is: {why}", source.id);
+            unread.insert(name.to_owned());
+            return Ok(());
+        }
+    };
+    if matches!(prov.sync_state, SyncState::Pending | SyncState::Failed) && owed.is_some_and(|queued| queued.op == "upsert") {
+        // Edited here, deleted there: the owner settles it.
+        kept.sync_state = SyncState::Conflict;
+        kept.external_hash = None;
+        keys.set_provenance(name, &kept)?;
+        done.conflicts += 1;
+        return Ok(());
+    }
+    kept.sync_state = SyncState::Tombstoned;
+    kept.tombstoned_at = Some(now);
+    keys.set_provenance(name, &kept)?;
+    keys.writeback_done(&source.id, name)?;
+    done.tombstoned += 1;
+    Ok(())
+}
+
+/// Lets go of what is kept of the vaults the owner says are gone for good
+/// (`gone`, by id), where the pull was refused for another its scope names
+/// and read nothing: his word needs none of it. Never one the credential
+/// opens (`open`), nor one the scope names still.
+fn vaults_let_go(keys: &Keys, source: &VaultSource, gone: &BTreeSet<String>, open: &[vs::OpenVault], now: Millis) -> Result<Reconciled, String> {
+    let mut done = Reconciled::default();
+    let kept = kept_of(keys, source)?;
+    let named = vaults_named(source, kept.items.iter().map(|(_, prov)| prov).filter(|prov| !prov.tombstoned()));
+    let mut unread: BTreeSet<String> = kept.unread.iter().map(|item| item.name.clone()).collect();
+    for (name, prov) in &kept.items {
+        let id = vault_id_of(prov);
+        let goes = !id.is_empty() && gone.contains(id) && !named.contains(id) && !open.iter().any(|vault| vault.ids.contains(id));
+        if goes && !prov.tombstoned() {
+            done.conflicts += u32::from(gone_now_in_conflict(prov));
+            gone_let_go(keys, source, name, prov, now, &mut done, &mut unread)?;
+        }
+    }
+    done.unread = unread.len() as u32;
+    Ok(done)
+}
+
 /// Proton Pass's logins moved to another vault: it gives one so moved a new
 /// id there, so the item kept is given that id and vault, and its name, its
 /// policy and what it owes upstream stay. Before anything of the pull is taken.
@@ -994,12 +1142,14 @@ fn adopt_moved_proton_items(keys: &Keys, source: &VaultSource, pulled: &PulledIt
 /// missing (else more than [`MASS_TOMBSTONE_SHARE`]% of a source's live
 /// items missing at once tombstones none: `guarded`), and lets go of those in
 /// a vault the pull did not list (else each is left as it is:
-/// `missing_vault`).
+/// `missing_vault`). [`PulledItems::vaults_gone`] says the last of the vaults
+/// it names alone, and lifts nothing for the rest; those go though the batch
+/// is not whole, as nothing it left out is of a vault it could not open.
 ///
 /// `key`: the vault's, of the owner's own unlocked screen that asked for
 /// this pull; none of a scheduled one's.
 pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<'_>, allow_mass: bool, key: Option<&VaultSecretKey>, now: Millis) -> Result<Reconciled, String> {
-    let PulledItems { salt, items, complete, writeback, vaults_listed } = *pulled;
+    let PulledItems { salt, items, complete, writeback, vaults_listed, vaults_open, vaults_gone } = *pulled;
     // Kept, but not read: an item of the pull told by no id kept may be one of
     // these, and no other's until it is read.
     let before = kept_of(keys, source)?;
@@ -1169,16 +1319,36 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
     let kept = kept_of(keys, source)?;
     unread.extend(kept.unread.iter().map(|item| item.name.clone()));
     let mut synced = kept.items;
+    // One of a vault the owner says is gone goes, however many they are, and
+    // is no part of what the mass guard holds.
+    // Never one the credential opens, whatever is said of it.
+    let said_gone = |prov: &Provenance| {
+        let id = vault_id_of(prov);
+        let shut = match vaults_open {
+            Some(open) => !open.contains(id),
+            None => complete && vault_unlisted(prov, vaults_listed),
+        };
+        shut && !id.is_empty() && !seen.contains(&prov.external_id) && vaults_gone.is_some_and(|gone| gone.contains(id))
+    };
     if complete && !allow_mass {
-        let all = synced.len();
         let all_live = synced.iter().filter(|(_, prov)| !prov.tombstoned()).count() + kept.unread.iter().filter(|item| item.of_source).count();
-        synced.retain(|(_, prov)| seen.contains(&prov.external_id) || !in_lost_vault(source, prov, vaults_listed));
-        done.missing_vault = synced.len() < all;
-        let open: Vec<&(String, Provenance)> = synced.iter().filter(|(_, prov)| !prov.tombstoned()).collect();
+        // By every vault the credential opens, where the pull tells: one it
+        // opens and the scope leaves out is not lost, whatever its name.
+        let lost = |prov: &Provenance| !seen.contains(&prov.external_id) && in_lost_vault(source, prov, vaults_open.or(vaults_listed)) && !said_gone(prov);
+        done.lost_vaults = lost_vaults_of(synced.iter().map(|(_, prov)| prov).filter(|prov| lost(prov)));
+        done.missing_vault = !done.lost_vaults.is_empty();
+        synced.retain(|(_, prov)| !lost(prov));
+        let open: Vec<&(String, Provenance)> = synced.iter().filter(|(_, prov)| !prov.tombstoned() && !said_gone(prov)).collect();
         let missing = open.iter().filter(|(_, prov)| !seen.contains(&prov.external_id)).count();
         if all_live >= MASS_TOMBSTONE_FLOOR && missing * 100 > open.len() * MASS_TOMBSTONE_SHARE {
             done.guarded = true;
         }
+    } else if !complete && tells_lost(&source.status) {
+        // Not whole, it finds none lost anew, nor any lost before mended but
+        // by opening it: those it does not open are lost still.
+        let lost = |prov: &Provenance| !seen.contains(&prov.external_id) && in_lost_vault(source, prov, vaults_open) && !said_gone(prov);
+        done.lost_vaults = lost_vaults_of(synced.iter().map(|(_, prov)| prov).filter(|prov| lost(prov)));
+        done.missing_vault = !done.lost_vaults.is_empty();
     }
     for (name, prov) in synced {
         let missing = !seen.contains(&prov.external_id);
@@ -1187,57 +1357,52 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
         if missing && unplaced.may_have(&prov) {
             continue;
         }
-        let gone = complete && !done.guarded && missing;
+        let gone = missing && (complete && !done.guarded || said_gone(&prov));
         if gone && !prov.tombstoned() {
-            let mut kept = prov.clone();
-            // A conflict stays one while upstream is gone (VS-1R R2-1): its
-            // local edit stays owed, never let go by a later pull.
-            if prov.sync_state == SyncState::Conflict {
-                if prov.external_hash.is_some() {
-                    kept.external_hash = None;
-                    // Upstream's side is gone: nothing of it to compare.
-                    kept.upstream_meta = None;
-                    keys.set_provenance(&name, &kept)?;
-                }
-                continue;
-            }
-            // Not read, never "nothing owed": it may be the owner's edit.
-            let owed = match keys.try_writeback_of(&source.id, &name) {
-                Ok(owed) => owed,
-                Err(why) => {
-                    eprintln!("pill-hub: the write-back of `{name}` owed to source `{}` could not be read, and it is left as it is: {why}", source.id);
-                    unread.insert(name);
-                    continue;
-                }
-            };
-            if matches!(prov.sync_state, SyncState::Pending | SyncState::Failed) && owed.is_some_and(|queued| queued.op == "upsert") {
-                // Edited here, deleted there: the owner settles it.
-                kept.sync_state = SyncState::Conflict;
-                kept.external_hash = None;
-                keys.set_provenance(&name, &kept)?;
-                done.conflicts += 1;
-                continue;
-            }
-            kept.sync_state = SyncState::Tombstoned;
-            kept.tombstoned_at = Some(now);
-            keys.set_provenance(&name, &kept)?;
-            keys.writeback_done(&source.id, &name)?;
-            done.tombstoned += 1;
+            done.conflicts += u32::from(said_gone(&prov) && gone_now_in_conflict(&prov));
+            gone_let_go(keys, source, &name, &prov, now, &mut done, &mut unread)?;
             continue;
         }
         // Not one whose delete here is owed still, and not known to be gone
         // there: what it owes goes with it, and the next pull would add it
         // again.
-        let owes = !gone && matches!(prov.sync_state, SyncState::Pending | SyncState::Failed | SyncState::Conflict);
-        if let Some(at) = prov.tombstoned_at.filter(|_| !owes) {
-            if now.saturating_sub(at) >= v::VAULT_TOMBSTONE_GRACE_MS && keys.drop_secret(&name)? {
-                done.pruned.push(name);
-            }
+        let owes = !gone && owes_upstream(&prov);
+        if !owes && past_grace(&prov, now) && keys.drop_secret(&name)? {
+            done.pruned.push(name);
         }
     }
     unread.extend(owed_unread(keys, &source.id));
     done.unread = unread.len() as u32;
     Ok(done)
+}
+
+/// Whether an item kept as `prov` has something its manager is owed still, or
+/// its owner is to settle.
+fn owes_upstream(prov: &Provenance) -> bool {
+    matches!(prov.sync_state, SyncState::Pending | SyncState::Failed | SyncState::Conflict)
+}
+
+/// Whether an item kept as `prov` was tombstoned longer ago than it is kept.
+fn past_grace(prov: &Provenance, now: Millis) -> bool {
+    prov.tombstoned_at.is_some_and(|at| now.saturating_sub(at) >= v::VAULT_TOMBSTONE_GRACE_MS)
+}
+
+/// Lets go of `source`'s items past their grace, with no pull of it: those
+/// [`reconcile`] would, but for one still owed, which only a pull tells is
+/// gone. While an item of a manager that [`gives_new_ids`] is not read, none
+/// goes: which of them a pull would hold back ([`Unplaced`]) is not known.
+/// The names let go, added to `pruned` as each goes.
+fn past_grace_let_go(keys: &Keys, source: &VaultSource, now: Millis, pruned: &mut Vec<String>) -> Result<(), String> {
+    let kept = kept_of(keys, source)?;
+    if gives_new_ids(source) && !kept.unread.is_empty() {
+        return Ok(());
+    }
+    for (name, prov) in kept.items {
+        if past_grace(&prov, now) && !owes_upstream(&prov) && keys.drop_secret(&name)? {
+            pruned.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// Those of source `id`'s items `names` deleted already: here, which its
@@ -1316,10 +1481,12 @@ fn sealed_for_mode(source: &VaultSource, normal: &Normal) -> Zeroizing<String> {
     }
 }
 
-/// A source's counts now, as its status tells them.
+/// A source's counts now, as its status tells them. One that cannot be read
+/// is counted among its items where it is known to be this source's, as the
+/// vault's list has it.
 pub(crate) fn counts(keys: &Keys, source_id: &str) -> (u32, u32, u32, u32) {
-    let items = keys.synced_items(source_id);
-    let live = items.iter().filter(|(_, prov)| !prov.tombstoned()).count() as u32;
+    let SyncedItems { items, unread } = keys.try_synced_items(source_id).unwrap_or_default();
+    let live = (items.iter().filter(|(_, prov)| !prov.tombstoned()).count() + unread.iter().filter(|item| item.of_source).count()) as u32;
     let conflicts = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Conflict).count() as u32;
     let failed: HashSet<&str> = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Failed).map(|(name, _)| name.as_str()).collect();
     let owed = keys.writebacks_owed(source_id).unwrap_or_default();
@@ -1448,13 +1615,14 @@ impl WayIn {
         // password is on, only from a screen it is unlocked on (as
         // `secret.save` is), and what of the vault that opens, it opens
         // with that screen's key alone. A sync asked for runs either way:
-        // with no such key, a locked edit stays owed.
+        // with no such key, a locked edit stays owed. But one that lets go of
+        // what it would else keep is such a change.
         let (token, needed) = match &mut envelope.command {
             Command::VaultSourceAdd(add) => (add.settings_token.take(), true),
             Command::VaultSourceUpdate(update) => (update.settings_token.take(), true),
             Command::VaultSourceDelete(delete) => (delete.settings_token.take(), true),
             Command::VaultConflictResolve(resolve) => (resolve.settings_token.take(), true),
-            Command::VaultSourceSync(sync) => (sync.settings_token.take(), false),
+            Command::VaultSourceSync(sync) => (sync.settings_token.take(), sync.allow_mass || !sync.gone_vaults.is_empty()),
             _ => (None, false),
         };
         let key = match self.vault_settings_key(&envelope.actor, token.as_ref()) {
@@ -2073,11 +2241,24 @@ impl WayIn {
     }
 
     async fn vault_source_sync(&self, sync: v::VaultSourceSync, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
-        let source = self.vault_source(&sync.id).await?;
+        let mut source = self.vault_source(&sync.id).await?;
         if let Some(why) = self.withheld_reason(source.provider) {
             return Err(Rejected::invalid(why));
         }
-        let report = self.run_source(&source, sync.mode, Asked::Owner { allow_mass: sync.allow_mass }, key).await;
+        if sync.gone_vaults.len() > v::LOST_VAULTS_MOST {
+            return Err(Rejected::invalid(format!("at most {} vaults are said to be gone at once", v::LOST_VAULTS_MOST)));
+        }
+        // None named by an empty id: it would be every vault with none.
+        let gone: BTreeSet<String> = sync.gone_vaults.iter().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()).collect();
+        // What the owner said of them is not lost to a run under way, which
+        // knows nothing of it: this one waits, then takes the source as that
+        // one, or an edit made with this, left it.
+        let mut held = None;
+        if !gone.is_empty() {
+            held = Some(Running::wait(&source.id).await?);
+            source = self.vault_source(&source.id).await?;
+        }
+        let report = self.run_source_without(&source, sync.mode, Asked::Owner { allow_mass: sync.allow_mass }, key, &gone, held).await;
         if let Some(refused) = report.moving {
             return Err(refused);
         }
@@ -2223,7 +2404,7 @@ impl WayIn {
             let unread = keeps_unread(&self.keys, &source);
             self.note_status(&source, |status| {
                 if let_go.is_some() && status.last_error_code == let_go && !tells_unread(status, unread) {
-                    told_or_cleared(status, unwritten, self.clock.now());
+                    told_or_cleared(status, told_beside(unwritten, unread), self.clock.now());
                 }
             })
             .await;
@@ -2436,6 +2617,13 @@ impl WayIn {
     /// the owner's own unlocked screen that asked, which alone opens what a
     /// Vault password locks; a scheduled run has none.
     pub(crate) async fn run_source(&self, source: &VaultSource, mode: v::SyncRunMode, by: Asked, key: Option<&VaultSecretKey>) -> RunReport {
+        self.run_source_without(source, mode, by, key, &BTreeSet::new(), None).await
+    }
+
+    /// [`Self::run_source`], the owner having said the manager's vaults
+    /// `gone` (by id) are gone for good ([`PulledItems::vaults_gone`]). `held`:
+    /// its run, where the caller has it already.
+    async fn run_source_without(&self, source: &VaultSource, mode: v::SyncRunMode, by: Asked, key: Option<&VaultSecretKey>, gone: &BTreeSet<String>, held: Option<Running>) -> RunReport {
         let (asked, allow_mass) = match by {
             Asked::Schedule => (false, false),
             Asked::Owner { allow_mass } => (true, allow_mass),
@@ -2456,7 +2644,7 @@ impl WayIn {
             self.note_misplaced(source).await;
             return report;
         }
-        let Some(_held) = Running::take(&source.id) else {
+        let Some(_held) = held.or_else(|| Running::take(&source.id)) else {
             report.error = Some("already_running".into());
             return report;
         };
@@ -2507,7 +2695,7 @@ impl WayIn {
                     let names = names_held(&self.keys, [source.provider].into()).await;
                     let kept = match self.left_policies_dropped(source.provider).await {
                         Ok(()) => match self.vault_writing().await {
-                            Ok(_writing) => reconcile(&self.keys, source, &PulledItems { salt: &opened.salt, items: &pulled.items, complete: pulled.complete, writeback: pulled.writeback, vaults_listed: pulled.vaults_listed.as_ref() }, allow_mass, key, now),
+                            Ok(_writing) => reconcile(&self.keys, source, &PulledItems { salt: &opened.salt, items: &pulled.items, complete: pulled.complete, writeback: pulled.writeback, vaults_listed: pulled.vaults_listed.as_ref(), vaults_open: pulled.vaults_open.as_ref(), vaults_gone: Some(gone) }, allow_mass, key, now),
                             Err(refused) => {
                                 report.moving = Some(refused);
                                 return report;
@@ -2527,6 +2715,7 @@ impl WayIn {
                     match kept {
                         Ok(done) => {
                             let (guarded, missing_vault) = (done.guarded, done.missing_vault);
+                            let lost_vaults = done.lost_vaults.clone();
                             unread = done.unread > 0 && !missing_vault && !guarded;
                             report.reconciled = done;
                             let node = match pulled.ran {
@@ -2535,7 +2724,8 @@ impl WayIn {
                             };
                             let writeback = pulled.writeback;
                             // The pull ran, but a write-back given up on
-                            // still says why.
+                            // still says why, whatever was not read:
+                            // `unread` tells that beside it.
                             let unwritten = failed_writeback_code(&self.keys, &source.id);
                             self.note_status(source, |status| {
                                 status.last_pull_at = Some(now);
@@ -2546,16 +2736,17 @@ impl WayIn {
                                 status.consecutive_failures = 0;
                                 // Nothing mends a lost vault but the owner.
                                 status.halted = missing_vault;
+                                status.lost_vaults = lost_vaults;
+                                status.unread |= unread;
                                 if missing_vault {
                                     status.last_error_code = Some(SHARE_NOT_FOUND.into());
                                     status.last_error_at = Some(now);
                                 } else if guarded {
                                     status.last_error_code = Some("mass_tombstone_guard".into());
                                     status.last_error_at = Some(now);
-                                } else if unread {
-                                    told_or_cleared(status, Some(STORE_FAILED.into()), now);
                                 } else {
-                                    told_or_cleared(status, unwritten, now);
+                                    let told = told_beside(unwritten, status.unread);
+                                    told_or_cleared(status, told, now);
                                 }
                                 status.active_node = node;
                                 status.supports_writeback = writeback;
@@ -2579,13 +2770,31 @@ impl WayIn {
                 }
                 Err(refused) => {
                     report.error = Some(refused.status_code());
+                    // Refused for another vault, what the owner said of these
+                    // stands all the same: told he stopped them, they stop.
+                    if let (Some(vs::SyncError::VaultsLost { open, .. }), false) = (&refused.1, gone.is_empty()) {
+                        let settled = match self.vault_writing().await {
+                            Ok(_writing) => vaults_let_go(&self.keys, source, gone, open, now),
+                            Err(refused) => {
+                                report.moving = Some(refused);
+                                return report;
+                            }
+                        };
+                        match settled {
+                            Ok(done) => report.reconciled = done,
+                            Err(error) => {
+                                eprintln!("pill-hub: what source `{}` keeps of a vault its owner says is gone was not all let go: {error}", source.id);
+                                report.error = Some(STORE_FAILED.into());
+                            }
+                        }
+                    }
                     if refused.0 == "machine_away" {
                         self.note_behind(source, now).await;
                     } else {
                         // Its fixed detail told; one only the owner can mend
                         // (a mode this machine cannot run) halts it rather
                         // than being tried again forever (VS-1R3 X4).
-                        self.note_refused(source, &refused).await;
+                        self.note_pull_refused(source, &refused).await;
                     }
                 }
             }
@@ -2613,7 +2822,7 @@ impl WayIn {
                 match tokio::time::timeout(hub_adapter_wait(), registry.pull(SyncLocality::Hub, source.provider, &req)).await {
                     Ok(Ok(batch)) => {
                         let writeback = batch.supports_writeback.unwrap_or_else(|| registry.writes_back(source.provider, &req.settings));
-                        Ok(Pulled { complete: batch.complete && !batch.truncated, truncated: batch.truncated, items: batch.items, writeback, vaults_listed: batch.vaults_listed, ran: Ran::Hub })
+                        Ok(Pulled { complete: batch.complete && !batch.truncated, truncated: batch.truncated, items: batch.items, writeback, vaults_listed: batch.vaults_listed, vaults_open: batch.vaults_open, ran: Ran::Hub })
                     }
                     Ok(Err(err)) => Err(NotRun::of(err)),
                     Err(_) => Err(NotRun::new("timed_out")),
@@ -2645,8 +2854,8 @@ impl WayIn {
                     match files.vault_sync_pull(&node, order).await {
                         Ok(mut batch) if batch.ok => {
                             // Held to the same bounds here as on the node.
-                            let held = vs::bounded_for(vs::PullBatch { items: std::mem::take(&mut batch.items), complete: batch.complete, truncated: batch.truncated, supports_writeback: Some(batch.supports_writeback), vaults_listed: None }, source.mode);
-                            return Ok(Pulled { complete: held.complete && !held.truncated, truncated: held.truncated, items: held.items, writeback: batch.supports_writeback, vaults_listed: held.vaults_listed, ran: Ran::Node(node) });
+                            let held = vs::bounded_for(vs::PullBatch { items: std::mem::take(&mut batch.items), complete: batch.complete, truncated: batch.truncated, supports_writeback: Some(batch.supports_writeback), vaults_listed: None, vaults_open: None }, source.mode);
+                            return Ok(Pulled { complete: held.complete && !held.truncated, truncated: held.truncated, items: held.items, writeback: batch.supports_writeback, vaults_listed: held.vaults_listed, vaults_open: held.vaults_open, ran: Ran::Node(node) });
                         }
                         Ok(batch) => return Err(NotRun::said(batch.error.as_deref(), batch.detail.as_deref())),
                         Err(error) if error == crate::files::MACHINE_WENT_AWAY => continue,
@@ -2812,7 +3021,7 @@ impl WayIn {
             self.note_status(&source, |status| {
                 // Told of what was not read, which is let go now with nothing
                 // else unread; a pull that failed so says it still.
-                let mended = !owed.unread.is_empty() && !unread && status.consecutive_failures == 0 && status.last_error_code.as_deref() == Some(STORE_FAILED);
+                let mended = !owed.unread.is_empty() && !unread && !status.halted && status.consecutive_failures == 0 && status.last_error_code.as_deref() == Some(STORE_FAILED);
                 if mended || writeback_told(status, &told, unread) {
                     // What still cannot be read is told in its place.
                     told_or_cleared(status, unread.then(|| STORE_FAILED.into()), now);
@@ -2939,6 +3148,8 @@ impl WayIn {
         let mut stopped: Option<String> = None;
         let mut failed_code: Option<String> = None;
         let mut refused_code: Option<String> = None;
+        // One made ready to send could not be read, whatever else is refused.
+        let mut unread = pushing.unread;
         let mut read_only = false;
         let mut sent = false;
         loop {
@@ -2964,13 +3175,15 @@ impl WayIn {
                     // owner's own sync.
                     Err(_) if queued.attempts >= WRITEBACK_TRIES_MOST && !pushing.asked => {}
                     // Not read here, never "nothing to send": kept owed, its
-                    // try counted and backed off from as a refusal's is.
+                    // try counted and backed off from as a refusal's is. Its
+                    // code stands for no refusal's: `unread` tells of it.
                     Err(why) => {
                         eprintln!("pill-hub: the write-back of `{}` owed to source `{}` could not be read, and is still owed: {why}", queued.name, source.id);
-                        refused_code = Some(STORE_FAILED.into());
+                        unread = true;
+                        refused_code.get_or_insert_with(|| STORE_FAILED.into());
                         if self.writeback_unsent(source, &queued, STORE_FAILED) {
                             report.failed += 1;
-                            failed_code = Some(STORE_FAILED.into());
+                            failed_code.get_or_insert_with(|| STORE_FAILED.into());
                         }
                     }
                 }
@@ -3067,6 +3280,7 @@ impl WayIn {
                     }
                     // A delete of what is gone upstream already is done.
                     Err(NotRun("not_found", _)) if op == WritebackOp::Delete => {
+                        pushed_any = true;
                         report.pushed += 1;
                         let _ = self.keys.writeback_done(&source.id, &queued.name);
                         if self.keys.drop_secret(&queued.name).unwrap_or(false) {
@@ -3138,16 +3352,18 @@ impl WayIn {
             }
         }
         let unwritten = failed_writeback_code(&self.keys, &source.id);
-        let unread = pushing.unread || keeps_unread(&self.keys, source);
+        let unread = unread || keeps_unread(&self.keys, source);
         // As the run ends: a long one's backoff is not over before it is.
         let ended = self.clock.now();
         self.note_status(source, |status| {
-            // A vault its pull did not find is no nearer for a write-back to
-            // another: the next pull tells.
-            let lost_vault = status.halted && status.last_error_code.as_deref() == Some(SHARE_NOT_FOUND);
+            // What its pull met (a vault it did not find, say) is no nearer
+            // for a write-back: the next pull tells.
+            let unproven = pull_unproven(status, &told);
+            // Told beside a write-back's error, which takes the one code.
+            status.unread |= unread;
             if pushed_any {
                 status.last_push_at = Some(now);
-                if mended && !lost_vault {
+                if mended && !unproven {
                     // What halted it is mended: a write-back went through.
                     status.halted = false;
                 }
@@ -3159,15 +3375,17 @@ impl WayIn {
             if let Some(code) = error {
                 // Nor is what halted it forgotten for one that would not: the
                 // next write-back to go through would lift the halt.
-                if !lost_vault || v::error_halts(&code) {
+                if !unproven || v::error_halts(&code) {
+                    // One not read hides none given up on before.
+                    let code = if unread && code == STORE_FAILED { unwritten.unwrap_or(code) } else { code };
                     told_or_cleared(status, Some(code), ended);
-                    // Its backoff runs from this one ([`push_due`]).
-                    status.last_error_at = Some(ended);
                 }
-            } else if !lost_vault && (pushed_any && writeback_told(status, &told, unread) || unread && status.last_error_code.is_none()) {
+                // Its backoff runs from this one ([`push_due`]), told or not.
+                status.last_error_at = Some(ended);
+            } else if !unproven && (pushed_any && writeback_told(status, &told, unread) || unread && status.last_error_code.is_none()) {
                 // Over once one goes through with none left failed (VS-1R M4),
                 // nor any that cannot be read: that is told in its place.
-                told_or_cleared(status, unread.then(|| STORE_FAILED.into()).or(unwritten), ended);
+                told_or_cleared(status, told_beside(unwritten, unread), ended);
             }
         })
         .await;
@@ -3179,7 +3397,8 @@ impl WayIn {
     // ----------------------------------------------------------- status
 
     /// Writes a source's status: `change` applied to the one kept, and its
-    /// counts read again from `keys.db`.
+    /// counts, and whether anything of it cannot be read, read again from
+    /// `keys.db`.
     pub(crate) async fn note_status(&self, source: &VaultSource, change: impl FnOnce(&mut VaultSourceStatus)) {
         self.note_kept(&source.id, |_, status| {
             change(status);
@@ -3193,8 +3412,14 @@ impl WayIn {
     async fn note_kept(&self, id: &str, change: impl FnOnce(&VaultSource, &mut VaultSourceStatus) -> bool) {
         let Ok(kept) = self.vault_source(id).await else { return };
         let mut status = kept.status.clone();
+        status.unread = keeps_unread(&self.keys, &kept);
         if !change(&kept, &mut status) {
             return;
+        }
+        // Of that error alone: over once another is told, or none. An edit
+        // that lifts its halt opens no vault: the next pull tells.
+        if status.last_error_code.as_deref() != Some(SHARE_NOT_FOUND) {
+            status.lost_vaults.clear();
         }
         let (items, conflicts, pending, failed) = counts(&self.keys, id);
         status.item_count = items;
@@ -3250,8 +3475,22 @@ impl WayIn {
 
     /// A run a manager (or the hub) refused: [`Self::note_error`] with its
     /// fixed detail, halted as well when trying again cannot change it.
-    async fn note_refused(&self, source: &VaultSource, refused: &NotRun) {
-        self.note_error_halting(source, &refused.status_code(), refused.permanent() || v::error_halts(refused.0)).await;
+    ///
+    /// Which vaults it lost is told where this refusal says: those an earlier
+    /// pull told of are not known to be lost still.
+    async fn note_pull_refused(&self, source: &VaultSource, refused: &NotRun) {
+        let now = self.clock.now();
+        let code = refused.status_code();
+        let halts = refused.permanent() || v::error_halts(refused.0);
+        self.note_kept(&source.id, |kept, status| {
+            failed(status, source, &code, halts, now);
+            status.lost_vaults = match &refused.1 {
+                Some(vs::SyncError::VaultsLost { named, open }) => lost_from_scope(&self.keys, kept, named, open),
+                _ => Vec::new(),
+            };
+            true
+        })
+        .await;
     }
 
     /// A due pull no machine of the pool could run: owed the moment one
@@ -3299,8 +3538,46 @@ impl WayIn {
     /// The scheduler's tick: each source due (its pull's time come, owed
     /// since its machines were away and one is back, or write-backs owed)
     /// runs once; one due whose machines are all away waits, counted. A
-    /// halted source waits for the owner; a failing one for its backoff.
+    /// halted source waits for the owner; a failing one for its backoff. Then
+    /// what is past its grace goes, of those too.
     pub async fn vault_sync_tick(&self) {
+        self.due_sources_run().await;
+        self.tombstones_let_go().await;
+    }
+
+    /// Lets go of every source's items past their grace, with their policies,
+    /// whether or not it is ever pulled again: one halted, paused, synced only
+    /// when asked, or whose machines are away is not, and the owner was told
+    /// they are deleted by then. After the runs due, so one a pull finds again
+    /// is kept. A source running now is left to the next tick.
+    async fn tombstones_let_go(&self) {
+        let now = self.clock.now();
+        let due: BTreeSet<String> = match self.keys.try_provenances() {
+            Ok(kept) => kept.items.into_values().filter(|prov| past_grace(prov, now) && !owes_upstream(prov)).map(|prov| prov.source_id).collect(),
+            Err(why) => return eprintln!("pill-hub: which synced items are past their grace was not read: {why}"),
+        };
+        for id in due {
+            let Some(_held) = Running::take(&id) else { continue };
+            // As it is under its run: one disconnected since is no more the
+            // record's, and what becomes of its items the owner said then.
+            let Ok(source) = self.vault_source(&id).await else { continue };
+            // Until the policies of what goes are gone too.
+            let _names = names_held(&self.keys, [source.provider].into()).await;
+            let mut pruned = Vec::new();
+            let done = {
+                // A hub being moved, or that has, lets go of nothing.
+                let Ok(_writing) = self.vault_writing().await else { return };
+                past_grace_let_go(&self.keys, &source, now, &mut pruned)
+            };
+            if let Err(why) = done {
+                eprintln!("pill-hub: source `{id}`'s items past their grace were not all let go: {why}");
+            }
+            self.clear_policies_as_owner(&pruned).await;
+        }
+    }
+
+    /// Runs each source due, once ([`Self::vault_sync_tick`]).
+    async fn due_sources_run(&self) {
         let Ok(sources) = self.vault_sources().await else { return };
         let now = self.clock.now();
         for source in sources {
@@ -3316,8 +3593,8 @@ impl WayIn {
             let settled = |queued: &&QueuedWriteback| !matches!(self.keys.try_provenance(&queued.name), Ok(Some(prov)) if prov.sync_state == SyncState::Conflict);
             let written = self.keys.writebacks_owed(&source.id);
             // One owed that cannot be read makes no push due: told here, or it
-            // would wait unsaid for the next pull.
-            if source.status.last_error_code.is_none() && !written.as_ref().is_ok_and(|owed| owed.unread.is_empty()) {
+            // would wait unsaid for the next pull: beside another's error too.
+            if (source.status.last_error_code.is_none() || !source.status.unread) && !written.as_ref().is_ok_and(|owed| owed.unread.is_empty()) {
                 self.note_status(&source, |status| {
                     if status.last_error_code.is_none() {
                         told_or_cleared(status, Some(STORE_FAILED.into()), now);
@@ -3452,6 +3729,11 @@ pub(crate) struct PulledItems<'a> {
     pub writeback: bool,
     /// The vaults read whole ([`vs::PullBatch::vaults_listed`]).
     pub vaults_listed: Option<&'a BTreeSet<String>>,
+    /// Every vault the credential opens ([`vs::PullBatch::vaults_open`]).
+    pub vaults_open: Option<&'a BTreeSet<String>>,
+    /// The vaults the owner says are gone for good, by id
+    /// ([`v::LostVault::id`]).
+    pub vaults_gone: Option<&'a BTreeSet<String>>,
 }
 
 /// How a run sends its write-backs.
@@ -3476,6 +3758,8 @@ struct Pulled {
     /// The vaults read whole, where the manager tells
     /// ([`vs::PullBatch::vaults_listed`]; a machine's pull does not).
     vaults_listed: Option<BTreeSet<String>>,
+    /// Every vault the credential opens ([`vs::PullBatch::vaults_open`]).
+    vaults_open: Option<BTreeSet<String>>,
     ran: Ran,
 }
 
@@ -3538,9 +3822,19 @@ impl BatchTime {
 }
 
 /// Why a write-back of the source's was given up on, the newest queued's,
-/// where one is: what its status says while any is failed.
+/// where one is: what its status says while any is failed. A refusal before
+/// one that could only not be read, which `unread` tells.
 fn failed_writeback_code(keys: &Keys, source_id: &str) -> Option<String> {
-    keys.writebacks(source_id).into_iter().rev().filter(|queued| given_up(keys, queued)).find_map(|queued| queued.last_error)
+    let mut codes: Vec<String> = keys.writebacks(source_id).into_iter().rev().filter(|queued| given_up(keys, queued)).filter_map(|queued| queued.last_error).collect();
+    let first = codes.iter().position(|code| code != STORE_FAILED).unwrap_or(0);
+    (!codes.is_empty()).then(|| codes.swap_remove(first))
+}
+
+/// The one code a source tells once nothing else is wrong with it: why a
+/// write-back was given up on (`unwritten`), or else that something of it
+/// cannot be read, which its status says beside the first (`unread`).
+fn told_beside(unwritten: Option<String>, unread: bool) -> Option<String> {
+    unwritten.or_else(|| unread.then(|| STORE_FAILED.to_owned()))
 }
 
 /// Whether `status` tells an error a write-back may have met: not one that is
@@ -3549,18 +3843,27 @@ fn may_be_writebacks(status: &VaultSourceStatus) -> bool {
     status.last_error_code.as_deref().is_some_and(|code| !matches!(code, "machine_away" | "mass_tombstone_guard" | LOCALITY_MISMATCH))
 }
 
-/// Whether the error `status` tells is a write-back's, of those a write-back
-/// was refused with (`told`: [`told_by_writebacks`]): while its last pull
-/// failed too, no other is taken for one; nor is [`STORE_FAILED`] ever, which
-/// a pull that ran tells of an item it could not read, and which is that
-/// pull's whatever a write-back met while one is `unread` ([`tells_unread`]).
+/// Whether the error `status` tells is a write-back's: one a write-back was
+/// refused with (`told`: [`told_by_writebacks`]), and not what halted the
+/// source, nor of vaults it lost ([`tells_lost`]), which are a pull's. Any other is taken for a pull's, which alone
+/// clears it, though its failures be forgotten as the owner changed the source,
+/// or a restart forgot whose it was. Nor is it [`STORE_FAILED`] while one is
+/// `unread` ([`tells_unread`]): that is of the pull that could not read it,
+/// whatever a write-back met.
 fn writeback_told(status: &VaultSourceStatus, told: &BTreeSet<String>, unread: bool) -> bool {
-    if tells_unread(status, unread) {
-        return false;
+    !status.halted && !tells_lost(status) && !tells_unread(status, unread) && may_be_writebacks(status) && status.last_error_code.as_deref().is_some_and(|code| told.contains(code))
+}
+
+/// Whether the error `status` tells is a pull's that a write-back neither ends
+/// nor stands in for: a vault not found, or one left as the owner's change
+/// lifted its halt or its failures. Told over by a write-back's own, it would
+/// go with that one, and the source read well with no pull made since.
+fn pull_unproven(status: &VaultSourceStatus, told: &BTreeSet<String>) -> bool {
+    let Some(code) = status.last_error_code.as_deref() else { return false };
+    if code == SHARE_NOT_FOUND {
+        return tells_lost(status) || !told.contains(code);
     }
-    let code = status.last_error_code.as_deref();
-    let of_pull = status.consecutive_failures > 0 || code == Some(STORE_FAILED);
-    may_be_writebacks(status) && (!of_pull || code.is_some_and(|code| told.contains(code)))
+    !status.halted && status.consecutive_failures == 0 && code != STORE_FAILED && may_be_writebacks(status) && !told.contains(code)
 }
 
 /// Whether `status` tells of an item that could not be read, and still cannot
@@ -3569,9 +3872,32 @@ fn tells_unread(status: &VaultSourceStatus, unread: bool) -> bool {
     unread && status.last_error_code.as_deref() == Some(STORE_FAILED)
 }
 
-/// Whether an item the source synced, or what it is owed, cannot be read now.
+/// Whether an item the source synced, or what it is owed, cannot be read now:
+/// of one changed here, what would be sent of it too ([`sends_unread`]).
 fn keeps_unread(keys: &Keys, source: &VaultSource) -> bool {
-    kept_of(keys, source).map_or(true, |kept| !kept.unread.is_empty()) || keys.writebacks_owed(&source.id).map_or(true, |owed| !owed.unread.is_empty())
+    kept_of(keys, source).map_or(true, |kept| !kept.unread.is_empty())
+        || keys.writebacks_owed(&source.id).map_or(true, |owed| !owed.unread.is_empty() || owed.items.iter().any(|queued| sends_unread(keys, source, queued)))
+}
+
+/// Whether what a write-back owed would send (its login's kind, label and
+/// value) cannot be read, as [`WayIn::ready_writeback`] has it. One the Vault
+/// password locks is not unread: with no key to try it by, its last try tells.
+fn sends_unread(keys: &Keys, source: &VaultSource, queued: &QueuedWriteback) -> bool {
+    // Its provenance not read is told by `kept_of`; and nothing is sent of
+    // another source's by now, nor of one as upstream has it.
+    let Ok(Some(prov)) = keys.try_provenance(&queued.name) else { return false };
+    if prov.source_id != source.id || matches!(prov.sync_state, SyncState::Synced | SyncState::Tombstoned) {
+        return false;
+    }
+    let Ok(typed) = keys.try_secret_typed(&queued.name) else { return true };
+    if queued.op == "delete" {
+        return false;
+    }
+    match keys.secret_for_upkeep(&queued.name, None) {
+        Ok(value) => typed.is_some_and(|typed| typed.kind == SecretKind::Totp) && value.is_some_and(|value| !crate::vault::is_jit(&value) && crate::vault::totp_uri_of(&value).is_err()),
+        Err(why) if is_vault_locked_err(&why) => queued.last_error.as_deref() == Some(STORE_FAILED),
+        Err(_) => true,
+    }
 }
 
 /// What the source's write-backs were last refused with: each still owed, and

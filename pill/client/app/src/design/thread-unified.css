@@ -150,7 +150,7 @@
 /* Open: the rows, in a list that scrolls inside itself (as .tray-l), so a long queue never crowds out the transcript
    or pushes the composer off the screen. */
 /* Sized by the shell's height (--app-h: the visual viewport, the keyboard taken out), never the window's (vh). */
-.th .th-qnext-l{display:grid;gap:0;min-width:0;max-height:min(264px,calc(var(--app-h,100dvh) * 0.34));margin:0;padding:0 0 4px;overflow-y:auto;overscroll-behavior:contain}
+.th .th-qnext-l{--_l:min(264px,calc(var(--app-h,100dvh) * 0.34),var(--foot-one,100dvh));display:grid;gap:0;min-width:0;max-height:var(--_l);margin:0;padding:0 0 4px;overflow-y:auto;overscroll-behavior:contain}
 /* The list scrolls (it clips at its edge): a row's ring, were one drawn, sits inside it, as .tray-r's. The app draws
    none today (no-focus-outline.css, `!important`); this keeps the list right if that policy ever lifts. */
 .th .th-qnext-l :is(.sys-btn,.sys-go):focus-visible{outline-offset:-2px}
@@ -159,12 +159,51 @@
 /* As .th .msgs>.sys (app.css), one level down. */
 .th .th-qnext-l>.sys{overflow-wrap:anywhere}
 :is(.phn,.phw) .th .th-qnext-h{min-height:44px}
-:is(.phn,.phw) .th .th-qnext-l{max-height:min(308px,calc(var(--app-h,100dvh) * 0.34))}
+:is(.phn,.phw) .th .th-qnext-l{--_l:min(308px,calc(var(--app-h,100dvh) * 0.34),var(--foot-one,100dvh))}
+/* Both lists fade over 24px at an edge they can still scroll to (`rail-fade`, sidebar-ux.css, driven by their own
+   scroll), in place of a bar that covered the rows' chevrons or took their room: one that fits keeps both edges sharp.
+   An engine with no scroll timelines keeps its bar. */
+@supports (animation-timeline:scroll()){
+  .th :is(.th-qnext-l,.tray-l){scrollbar-width:none;
+    -webkit-mask-image:linear-gradient(to bottom,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);
+    mask-image:linear-gradient(to bottom,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);
+    animation:rail-fade linear both;animation-timeline:scroll(self block)}
+  .th :is(.th-qnext-l,.tray-l)::-webkit-scrollbar{display:none}
+}
 /* Queued and the background group both open: they share the foot's room, each list half as tall, so the transcript
    and the composer keep theirs. */
-.th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l){max-height:min(132px,calc(var(--app-h,100dvh) * 0.18))}
-:is(.phn,.phw) .th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l){max-height:min(154px,calc(var(--app-h,100dvh) * 0.18))}
+.th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l){--_l:min(132px,var(--foot-two,100dvh))}
+:is(.phn,.phw) .th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l){--_l:min(154px,var(--foot-two,100dvh))}
 @media (pointer:coarse){.th .th-qnext-h{min-height:44px}}
+/* Never more than the thread has left, or the composer's tool row goes under its edge, and under the keys: an open list
+   gives up its height first (`--foot-one`: the room of one list open; `--foot-two`: of each, both open). Kept: the head as
+   it is measured (`--th-top`, shell/viewport.ts: a title takes one line or two), then 205px: a strip of the turns (24),
+   the line itself (45) and a draft at its least (136); 92px more for the strips over the box, their text whole; 45px for
+   the second line. The draft's own cap counts what an open list takes (app.css `--th-lists`). Under one whole row
+   (`--foot-row`) no list opens there: the line opens a sheet (thread/footRoom.ts, which reads these three as lengths). */
+@property --foot-one{syntax:"<length>";inherits:true;initial-value:0px}
+@property --foot-two{syntax:"<length>";inherits:true;initial-value:0px}
+.th>.th-foot{--foot-row:48px;--_foot-r:calc(var(--th-h,100cqh) - var(--th-top,105px) - 205px - var(--_foot-more,0px) - var(--_foot-2nd,0px));--foot-one:max(0px,var(--_foot-r));--foot-two:max(0px,min(calc(var(--app-h,100dvh) * 0.18),calc(var(--_foot-r) / 2)))}
+.th>.th-foot:has(~.cmp[data-more]){--_foot-more:92px}
+.th>.th-foot:has(>.th-qnext):has(>.tray){--_foot-2nd:45px}
+/* On a phone every row of the two is 56px, and an open list is whole rows of them, then the next one's name going out where
+   there is 32px for it (as the Vault's list, vault-item.css): it reads as more, never a row cut through its words. Its
+   last 24px fade while there is more under them (`data-fade`, thread/footFade.ts); no bar is drawn over the chevrons. */
+:is(.phn,.phw) .th>.th-foot{--foot-row:56px}
+:is(.phn,.phw) .th>.th-foot :is(.th-qnext-l,.tray-l){padding-bottom:0;scrollbar-width:none}
+:is(.phn,.phw) .th>.th-foot .th-qnext-l .sys-btn{min-height:56px}
+:is(.phn,.phw) .th>.th-foot :is(.th-qnext-l,.tray-l)[data-fade]{-webkit-mask-image:linear-gradient(to bottom,var(--text) calc(100% - 24px),transparent);mask-image:linear-gradient(to bottom,var(--text) calc(100% - 24px),transparent)}
+@supports (max-height:round(down,1px,1px)){
+  :is(.phn,.phw) .th>.th-foot :is(.th-qnext-l,.tray-l){max-height:calc(round(down,var(--_l),56px) + min(round(down,mod(var(--_l),56px),32px),round(down,var(--_l),56px)))}
+}
+/* The same rows in the sheet (thread/FootSheet.tsx): one under the other, an opened one's words a tone off its ground. */
+.th .foot-sheet-l{display:grid;min-width:0}
+.th .foot-sheet-l>.act+.act{margin-top:0}
+.th .foot-sheet-l .sys-body{margin-bottom:8px;background:var(--control)}
+/* (A background row's fill reaches 8px past its words: out into the sheet's margin, so they line up with the title.
+   Named by its parent too: a sheet's lists have no margin of their own, unified.css.) */
+.foot-sheet-l>.foot-sheet-u{display:grid;margin:0 -8px;padding:0;list-style:none}
+:is(.phn,.phw) .th .foot-sheet-l .sys-btn{min-height:56px}
 /* A row still waiting reads quieter by its name and its tag alike (--text-2 keeps 4.5:1; never a fade), full again under
    the pointer on a fold that opens, or open. A row with nothing to open (.sys-still) stays flat under the pointer. */
 .th .sys[data-q-wait] :is(.sys-who,.sys-tag){color:var(--text-2)}
@@ -232,6 +271,13 @@
    thread's words, the line is never read through them. */
 .th>.th-foot{flex:none;min-width:0;background:var(--ground)}
 .th>.th-foot:empty{display:none}
+/* Over a phone's keys even the folded line has no room where the same sums come out over the thread's height
+   less its head (shell/viewport.ts `PANE_HEIGHTS`): it steps aside until the keys go, as it does for a comment that records
+   (dictation.css), and the tool row stays whole. One line; two; one with strips over the box; two with them. */
+html[data-u-kb] .bd .app.r27.phn>.th[data-ph~=lt205]>.th-foot,
+html[data-u-kb] .bd .app.r27.phn>.th[data-ph~=lt250]>.th-foot:has(>.th-qnext):has(>.tray),
+html[data-u-kb] .bd .app.r27.phn>.th[data-ph~=lt297]>.th-foot:has(~.cmp[data-more]),
+html[data-u-kb] .bd .app.r27.phn>.th[data-ph~=lt342]>.th-foot:has(>.th-qnext):has(>.tray):has(~.cmp[data-more]){display:none}
 .tray{display:grid;max-width:none;margin:0;border-top:1px solid var(--line,var(--control-g))}
 /* The line and, on a thread with no composer while a turn waits, its Stop: siblings, never one button in another. */
 .tray-bar{display:flex;align-items:center;gap:8px;min-width:0}
@@ -244,7 +290,7 @@
 .tray-h[aria-expanded="true"] .chv{transform:rotate(90deg)}
 /* Open: the lineage's own rows, in a list that scrolls inside itself (five and a half rows at most, and never more than
    two fifths of the window's height). */
-.tray-l{display:grid;max-height:min(264px,40vh);margin:0;padding:0 0 4px;overflow-y:auto;overscroll-behavior:contain;list-style:none}
+.tray-l{--_l:min(264px,calc(var(--app-h,100dvh) * 0.4),var(--foot-one,100dvh));display:grid;max-height:var(--_l);margin:0;padding:0 0 4px;overflow-y:auto;overscroll-behavior:contain;list-style:none}
 .tray-r{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;margin:0;padding:4px 8px;border:0;border-radius:8px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
 .tray-r:hover{background:var(--control)}
 .tray-r:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
@@ -256,35 +302,68 @@
 .tray-s{flex:none;color:var(--text);white-space:nowrap}
 .tray-s.bad{color:var(--fault)}
 :is(.phn,.phw) :is(.tray-h,.tray-stop){min-height:44px}
-:is(.phn,.phw) .tray-l{max-height:min(308px,40vh)}
+:is(.phn,.phw) .tray-l{--_l:min(308px,calc(var(--app-h,100dvh) * 0.4),var(--foot-one,100dvh))}
 :is(.phn,.phw) .tray-r{min-height:56px}
 @media (pointer:coarse){.tray-h,.tray-stop{min-height:44px}}
 
 /* ================= .job-sheet: a tool call's output ================= */
-.job-sheet .js-b{display:grid;gap:16px;min-width:0}
+/* How it ended, why, and Copy are in sight as the sheet opens, however much was printed: the sheet's body is one column,
+   and the output alone gives way in it, down from its own height (a short one stays snug). What stands between the two
+   draws no box of its own, so the output is held to the room the body has left, never cut by a box around it. */
+.job-sheet>.u-sheet-b{display:flex;flex-direction:column}
+.job-sheet :is(.js-b,.js-s:has(>.jo),.jo){display:contents}
+.job-sheet :is(.js-kv,.js-s){flex:none;margin-block-end:16px}
 .job-sheet .js-s{display:grid;gap:8px;min-width:0}
-.job-sheet .js-h{margin:0;font:var(--t-name);color:var(--text)}
+.job-sheet .js-h{flex:none;margin:0;font:var(--t-name);color:var(--text)}
+.job-sheet .js-s:has(>.jo)>.js-h{margin-block-end:8px}
+/* Never under a line: past that the body scrolls. */
+.job-sheet .jop{flex:0 1 auto;min-height:32px;max-height:none}
+.job-sheet .jos{flex:none}
+/* A long command scrolls in its own well, so it leaves the output room: eight lines of it at most, and always half of
+   the next, which says there is more where a scrollbar hides at rest (8px is the block's own room above its first line).
+   A phone gives it what its height can spare. */
+.job-sheet .u-code-b{font:var(--u-t-code);max-height:min(178px,22vh);max-height:calc(8px + round(down,min(8lh,22vh - 8px - .5lh),1lh) + .5lh);overflow-y:auto}
+html[data-u-at="phone"] .job-sheet .u-code-b{max-height:calc(8px + round(down,clamp(2lh,45vh - 208px - .5lh,8lh),1lh) + .5lh)}
+/* "Show all" opens it whole. The body scrolls then, so the output keeps four lines, as below. */
+.job-sheet .u-code:has(>.u-code-more [aria-expanded="true"])>.u-code-b{max-height:none}
+.job-sheet .js-s:has(>.u-code>.u-code-more [aria-expanded="true"])~.js-s .jop{flex:none;max-height:96px}
+/* A phone on its side: there is no room to share, so the output keeps four lines and the body scrolls. */
+@media (max-height:480px){.job-sheet .jop{flex:none;max-height:96px}}
 /* Where a remote command, or one in a folder named, runs: key and value, the key in the second colour. */
-.job-sheet .js-kv{display:grid;grid-template-columns:minmax(64px,max-content) minmax(0,1fr);align-items:baseline;gap:4px 16px;margin:0}
+.job-sheet .js-kv{display:grid;grid-template-columns:minmax(64px,max-content) minmax(0,1fr);align-items:baseline;gap:4px 16px}
 .job-sheet .js-kv>div{display:contents}
 .job-sheet .js-kv dt{color:var(--text-2);font:var(--t-ui)}
 .job-sheet .js-kv dd{margin:0;min-width:0;color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
 /* Two wells of one kind on the sheet: what ran and what it said, the same tone and the same round corners. */
 .job-sheet .u-code{background:var(--ground)}
-.job-sheet .jo{border-radius:var(--u-r-panel);overflow:hidden}
+.job-sheet :is(.jop,.jos){background:var(--ground)}
+.job-sheet .jop{border-radius:var(--u-r-panel) var(--u-r-panel) 0 0}
+.job-sheet .jos{border-radius:0 0 var(--u-r-panel) var(--u-r-panel)}
+.job-sheet .jos:first-child{border-radius:var(--u-r-panel)}
 /* Windows' High Contrast drops their tone: the output takes the edge the kit gives the command's block (unified.css). */
-@media (forced-colors:active){.job-sheet .jo{border:1px solid CanvasText}}
-/* The output's foot in the sheet: why it ended wraps in its own column beside its state, whole, never cut mid-word or
-   pushed past the sheet's edge (a narrow phone scrolled it sideways); the actions keep the line's end. The column gives
-   way down to 6rem before anything drops to a line of its own, so on a 320px phone Copy still stands beside the words. */
-.job-sheet .jos{flex-wrap:wrap;align-items:baseline;align-content:center;row-gap:2px;min-width:0}
-.job-sheet .jos>.q.one{flex:1 1 6rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
-.job-sheet .jos>.joa{margin-inline-start:auto}
+@media (forced-colors:active){
+  .job-sheet .jo>.jop{border:1px solid CanvasText;border-block-end:0}
+  .job-sheet .jo>:is(.jos,.jos:first-child){border:1px solid CanvasText}
+  /* The output's scrollbar is a square box over its round corner: both are cut to the curve, and an outline, drawn over
+     the scrollbar, closes the edge. `!important`: no-focus-outline.css takes it off while the output has the keyboard. */
+  .job-sheet .jo>.jop{clip-path:inset(0 round var(--u-r-panel) var(--u-r-panel) 0 0);outline:1px solid CanvasText !important;outline-offset:-1px}
+}
+/* The foot comes up 1px over the output: at some window heights and pixel ratios the sheet showed between the two as a
+   faint line. In High Contrast that is the outline's own last line, so the two are parted by one line, not two. */
+.job-sheet .jop+.jos{margin-block-start:-1px}
+/* The output's foot, in the sheet and in a reply's command block: why it ended wraps in its own column beside its state,
+   whole, never cut mid-word or pushed past the edge (a narrow phone scrolled the sheet sideways; a reply lost its Copy
+   past the well's end); the actions keep the line's end. The column gives way down to 6rem before anything drops to a
+   line of its own, so on a 320px phone Copy still stands beside the words. */
+.cbk .jos,.job-sheet .jos{flex-wrap:wrap;align-items:baseline;align-content:center;row-gap:2px;min-width:0}
+.cbk .jos>.q.one,.job-sheet .jos>.q.one{flex:1 1 6rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.cbk .jos>.joa,.job-sheet .jos>.joa{margin-inline-start:auto}
 /* The foot's words are level with the copy button's middle, whatever its size: an empty line of words stands in for its baseline. */
-.job-sheet .jop+.jos>.joa::before{content:"\200b";margin-inline-end:-4px}
-.job-sheet .jst{align-items:baseline}
-.job-sheet .jst>.run{align-self:center}
-/* a reason that wraps keeps room under it */
+.cbk .jos>.joa::before,.job-sheet .jop+.jos>.joa::before{content:"\200b";margin-inline-end:-4px}
+.cbk .jst,.job-sheet .jst{align-items:baseline}
+.cbk .jst>.run,.job-sheet .jst>.run{align-self:center}
+/* a reason that wraps keeps room under it; in a reply, whose foot has none of its own by finger, over it too */
+.cbk .jos>.q.one{padding-block:7px}
 .job-sheet .jop+.jos>.q.one{padding-block-end:7px}
 .job-sheet .jo>.jos:first-child{padding-block:8px}
 
@@ -422,6 +501,11 @@
   .th>.desk:not([data-wide])>.desk-band>.desk-dn{--u-clear:4px;box-sizing:border-box;margin-inline-end:-4px;border:4px solid transparent;background-clip:padding-box}
   .th>.desk:not([data-wide])>.desk-band.over:not([data-says])>.desk-dn::after{inset:-4px}
 }
+/* Over messages too short for them (`data-short`, Desk.tsx): no fade as tall as they are, on the header over them. The
+   Desk's own stays, or a card scrolled there ends in a square edge right over the composer: under 44px of them it is 24px
+   tall, which they always are (a phone's own padding, 8 + 16px, app.css; 30px elsewhere). */
+.bd .app.r27>.th>.desk[data-short]:not([data-wide])>.desk-band.over:not([data-says])::before{display:none}
+.bd .app.r27>.th>.desk[data-short=all]::before{height:24px}
 /* A band with words on it (what works, what failed) keeps its ground, and the thread fades into it (canvas.css). */
 /* The thread's own scroll keeps clear of a band laid over its foot (Thread.tsx `msgs-over`, the band 44px, 50px with an
    ask in it): what the keyboard's focus or a find brings into view is brought above the band, never under it (WCAG 2.2

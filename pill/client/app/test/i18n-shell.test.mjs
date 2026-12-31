@@ -102,10 +102,10 @@ test("a Status fix is sent to the agent in English whatever the app speaks; its 
   assert.throws(() => L.inEnglish(() => { throw new Error("x"); }));
   assert.equal(L.localeNow(), "zh-CN");
   // Every Fix is opened through it.
-  const side = readFileSync(new URL("../src/shell/Sidebar.tsx", import.meta.url), "utf8");
-  assert.match(side, /onClick=\{\(\) => props\.onFix\(forAgent\(props\.diagnosis\)\)\}/);
-  assert.equal(side.match(/\bdiscussBrief\(/g).length, 1);
-  assert.match(side, /discussBrief\(fixBrief\(d\)\);/);
+  const panel = readFileSync(new URL("../src/shell/HealthPanel.tsx", import.meta.url), "utf8");
+  assert.match(panel, /onClick=\{\(\) => props\.onFix\(forAgent\(props\.diagnosis\)\)\}/);
+  assert.equal(panel.match(/\bdiscussBrief\(/g).length, 1);
+  assert.match(panel, /discussBrief\(fixBrief\(d\)\);/);
 });
 
 test("a harness added and not set up is named in the agent's checklist, several as each language lists them", () => {

@@ -202,6 +202,50 @@ export function parseQueuedPeerAnswer(raw: string): QueuedPeerAnswer | null {
   return null;
 }
 
+/** One message of several a turn took together: the thread that sent it, its title as the hub said it ("" for none), when, and its words. */
+export interface BatchPart {
+  thread: string;
+  title: string;
+  at: number;
+  text: string;
+}
+
+// The rest of the line a part starts with, after "--- Update i/n · " (`record::reduce::run::coalesce_peers`): whose it
+// is (`peer_label`), then when. The last id on it is the hub's own: a title that spells one stands before it.
+const PART_HEAD = /^(.*)(thr_[0-7][0-9A-HJKMNP-TV-Z]{25})\)? · (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)Z ---$/;
+// Words joined on since (`joined_since`), no sender's of the batch: a line of a sender's own that reads so is quoted.
+const JOINED_SINCE = /^--- Update sent later · /m;
+
+/**
+ * The messages a queued row holds (`batch`), the oldest first, read apart from the lines the hub put around them for the
+ * model; as `record::reduce::run::senders_words` reads them. Null, all or nothing, where a part is missing, is from no
+ * thread in `from`, or more was joined on since: the row is then drawn as it was written, nothing in it hidden.
+ *
+ * Only for a row the queue itself says holds `n` messages of `from`: any agent can write such lines, so words alone
+ * (a transcript's) are never read this way.
+ */
+export function batchParts(text: string, n: number, from: string[]): BatchPart[] | null {
+  if (n < 2 || JOINED_SINCE.test(text)) return null;
+  const parts: BatchPart[] = [];
+  let rest = text;
+  for (let i = 1; i <= n; i++) {
+    const line = `\n\n--- Update ${i}/${n} · `;
+    const at = rest.indexOf(line);
+    const end = at < 0 ? -1 : rest.indexOf("\n", at + line.length);
+    if (end < 0) return null;
+    const last = parts.at(-1);
+    if (last) last.text = rest.slice(0, at);
+    const [, who = "", thread = "", when = ""] = PART_HEAD.exec(rest.slice(at + line.length, end)) ?? [];
+    const sent = Date.parse(`${when.replace(" ", "T")}Z`);
+    if (!from.includes(thread) || !Number.isFinite(sent)) return null;
+    // A title is in quotes and holds none of its own (`pill_proto::untrusted`).
+    parts.push({ thread, title: /^"([^"]*)"/.exec(who)?.[1] ?? "", at: sent, text: "" });
+    rest = rest.slice(end + 1);
+  }
+  parts.at(-1)!.text = rest;
+  return parts;
+}
+
 /** A `consult` entry as its card draws it; null for any other entry, or one with no id, model or question. */
 export function parseConsult(entry: Row, key: string, at: number): ConsultBlock | null {
   if (!entry || entry.kind !== "consult") return null;

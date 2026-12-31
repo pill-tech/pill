@@ -7,7 +7,7 @@
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { cmd, registerKept, rows } from "./deliverables-seed.mjs";
+import { cmd, hubRead, registerKept, rows } from "./deliverables-seed.mjs";
 import { CLOSING, DOCX, docWith, paraXml, tableXml } from "./docs-rtl-fixture.mjs";
 
 const J = JSON.stringify;
@@ -27,7 +27,10 @@ export async function openDocs({ dist = "", signal = null } = {}) {
     const title = `Typing ${Date.now().toString(36)}`;
     cmd(app.hub, "thread.create", { project, title, harness: "claude-code" });
     const thread = rows(app.hub, "thread").find((t) => t.title === title).id;
-    const make = async (name, body) => registerKept(app.hub, { project, thread, name: `${name}.docx`, mime: DOCX, bytes: await docWith(body) });
+    /** A file of `body`, or one made already. */
+    const make = async (name, body) => registerKept(app.hub, { project, thread, name: `${name}.docx`, mime: DOCX, bytes: typeof body === "string" ? await docWith(body) : Buffer.from(body) });
+    /** The file the hub keeps now. */
+    const kept = (id) => Buffer.from(hubRead(app.hub, "attachment.file", { attachment: hubRead(app.hub, "deliverables.get", { deliverable: id }).head.content_ref.attachment }).bytes_b64, "base64");
     const go = (screen) => app.run(`(__pill.go({ project: ${J(project)}, screen: ${J(screen)} }), true)`);
     const device = async (d) => {
       await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 2, mobile: d.mobile });
@@ -57,7 +60,7 @@ export async function openDocs({ dist = "", signal = null } = {}) {
     /** Whether the box in `sel` has the keys, within `ms`. */
     const typing = (sel, ms = 4_000) => app.until(`!!document.activeElement?.matches(${J(`${MAIN} ${sel} :is(input, textarea)`)})`, ms).then(() => true, () => false);
     const words = (sel) => app.run(`(() => { const e = document.querySelector(${J(`${MAIN} ${sel}`)}); return (e?.querySelector("input, textarea")?.value ?? e?.textContent ?? null); })()`);
-    return { app, make, open, device, press, type, escape, typing, words };
+    return { app, make, kept, open, device, press, type, escape, typing, words };
   } catch (e) {
     await app.close();
     throw e;

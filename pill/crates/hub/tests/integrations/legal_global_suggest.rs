@@ -61,6 +61,49 @@ const GOLDEN: &[(&str, &str)] = &[
     ("search US court opinions and dockets", "courtlistener"),
     ("find US court records for a wrongful termination case", "courtlistener"),
     ("Norwegian law on inheritance", "european-law"),
+    // "Find" and "read" say nothing of whose law it is, and "federal" with no
+    // place named is the United States.
+    ("find case law on fair use", "courtlistener"),
+    ("find the text of public law 117-58", "govinfo"),
+    ("read public law 117-58", "govinfo"),
+    ("find the federal statute that governs my retirement plan", "govinfo"),
+    ("find federal regulations on my small business", "govinfo"),
+    ("federal statutes on wiretapping", "govinfo"),
+    ("federal court opinions on qualified immunity", "courtlistener"),
+    // Another country's federal law, named or by its own code, stays its.
+    ("Australian federal statute on retirement plans", "australia-legislation"),
+    ("Canadian federal regulations on small business", "canada-laws"),
+    ("federal Criminal Code on wire fraud", "canada-laws"),
+    ("German federal law on data protection", "european-law"),
+    // "Polish" joined to a law of no place the table names.
+    ("Polish and English contract law", "european-law"),
+    ("compare Polish and English employment law", "european-law"),
+    ("Polish and English statutes on data protection", "european-law"),
+    ("Polish and international tax law", "european-law"),
+    ("Polish and foreign statutes on inheritance", "european-law"),
+    ("Polish or New York contract law", "european-law"),
+    // A text of Polish law is of Poland.
+    ("Polish law summary", "european-law"),
+    ("Polish statute summary", "european-law"),
+    ("Polish employment act summary", "european-law"),
+    ("summarize the polish law report", "european-law"),
+    ("polish statutes report", "european-law"),
+    ("polish court opinion summary", "courtlistener"),
+    ("polish and local copy in my case law summary", "courtlistener"),
+    // "The polish pass" is no Poland's.
+    ("do the polish pass on my case law summary", "courtlistener"),
+    ("run the polish round on the court opinion brief", "courtlistener"),
+    // "Research" and "legislation" are other countries' tags: they never put
+    // five of them before US law, and it out of the cut.
+    ("research legislation on tax rules", "govinfo"),
+    ("research legislation on debt collection notices", "govinfo"),
+    // "Search" and "read" count for US law, and for a place the task names.
+    ("search US cases on fair use", "courtlistener"),
+    ("search cases on qualified immunity", "courtlistener"),
+    ("search for cases on wrongful termination in California", "courtlistener"),
+    ("read the case Miranda v. Arizona", "courtlistener"),
+    ("read filings in the Google antitrust case", "courtlistener"),
+    ("read article 5 of the Polish constitution", "european-law"),
 ];
 
 #[test]
@@ -275,9 +318,16 @@ fn us_law_that_says_another_place_still_offers_us_law() {
         let ranked = ranked(&catalog, task);
         assert!(ranked.iter().any(|(id, _)| id == "courtlistener"), "{task:?}: {ranked:?}");
     }
-    // "polish" joined to another verb or a purpose is still the verb:
-    // CourtListener first, GovInfo still offered.
-    for task in ["help me polish and shorten my summary of court opinions on fair use", "polish and tighten this summary of court opinions on fair use", "polish for clarity: summary of court opinions on fair use"] {
+    // "polish" joined to another verb or a purpose, or before a noun of a
+    // text, is still the verb: CourtListener first, GovInfo still offered.
+    for task in [
+        "help me polish and shorten my summary of court opinions on fair use",
+        "polish and tighten this summary of court opinions on fair use",
+        "polish for clarity: summary of court opinions on fair use",
+        "polish legal brief citing court opinions on fair use",
+        "Polish legal brief citing court opinions on fair use",
+        "polish wording in my summary of court opinions on fair use",
+    ] {
         let ranked = ranked(&catalog, task);
         assert_eq!(ranked.first().map(|(id, _)| id.as_str()), Some("courtlistener"), "{task:?}: {ranked:?}");
         assert!(ranked.iter().any(|(id, _)| id == "govinfo"), "{task:?}: {ranked:?}");
@@ -294,6 +344,31 @@ fn us_law_that_says_another_place_still_offers_us_law() {
     }
     let text = ranked(&catalog, "translate this Polish text into German");
     assert!(!text.iter().any(|(id, _)| LEGAL.contains(&id.as_str()) || id == "courtlistener" || id == "govinfo"), "{text:?}");
+}
+
+/// "Federal" alone puts US law first, and still offers another country's
+/// federal law after it.
+#[test]
+fn federal_law_of_no_named_place_still_offers_other_countries_after_the_us() {
+    let catalog = bundled();
+    for (task, other) in [("find the federal statute that governs my retirement plan", "australia-legislation"), ("find federal regulations on my small business", "canada-laws")] {
+        let ranked = ranked(&catalog, task);
+        let at = |want: &str| ranked.iter().position(|(id, _)| id == want);
+        assert!(at("govinfo").is_some() && at("govinfo") < at(other), "{task:?}: {ranked:?}");
+    }
+}
+
+/// "Research the law on ..." names no place: US law is first and GovInfo
+/// stays offered, never cut behind other countries' laws tagged "research".
+/// Of the two US ones, CourtListener has more of its words as tags.
+#[test]
+fn researching_the_law_of_no_named_place_keeps_us_law_offered() {
+    let catalog = bundled();
+    for task in ["research the law on tenant notices", "research the law on my medical bill"] {
+        let ranked = ranked(&catalog, task);
+        assert_eq!(ranked.first().map(|(id, _)| id.as_str()), Some("courtlistener"), "{task:?}: {ranked:?}");
+        assert!(ranked.iter().any(|(id, _)| id == "govinfo"), "{task:?}: {ranked:?}");
+    }
 }
 
 /// "Northern Irish" is the UK, never Ireland: UK legislation first, and no

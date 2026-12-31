@@ -73,6 +73,7 @@ import {
   moreWords,
   openEntry,
   placeWords,
+  previewSpans,
   previewWord,
   sameFilters,
   shownEntries,
@@ -522,7 +523,11 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
               {/* Its words in a box of their own: the hairline before them stays on the row's side, whichever way they read. */}
               <span class="ih-prw" dir="auto">
                 <Show when={e.deliverable_name}>{(d) => <span class="ih-file">{d()}</span>}</Show>
-                <Show when={previewWord(e)}>{(p) => <span class="ih-pv">{p()}</span>}</Show>
+                <Show when={previewWord(e)}>
+                  <span class="ih-pv">
+                    <For each={previewSpans(e)}>{(p) => (p.left ? <span class="ih-left">{p.text}</span> : <>{p.text}</>)}</For>
+                  </span>
+                </Show>
               </span>
             </span>
           </Show>

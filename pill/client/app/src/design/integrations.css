@@ -2056,6 +2056,19 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
 .um-int-f[data-row="inline"] .um-int-v {
   color: var(--u-text-2);
 }
+/* A vault's address and account are as long as they are: each breaks at its own end of the row, never under its name. */
+.um-int-f[data-row="inline"]:is([data-k="server"], [data-k="account"]) {
+  flex-wrap: nowrap;
+  align-items: baseline;
+}
+.um-int-f[data-row="inline"]:is([data-k="server"], [data-k="account"]) > .um-int-k {
+  flex: none;
+}
+.um-int-f[data-row="inline"]:is([data-k="server"], [data-k="account"]) > .um-int-v {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
 /* A kept level no longer offered, asked about before the sign-in that raises it: Can do's own row, ending in the level
    now and the one it goes to, that one in the text's own ink. Agreed to, the row says the new one alone, in place. */
 .um-int-rise {

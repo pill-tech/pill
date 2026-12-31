@@ -146,7 +146,10 @@ impl Reader {
             ExecTarget::Node { node } => self.told_machine(ctx, node, false),
             ExecTarget::Vm { node } => self.told_machine(ctx, node, true),
             ExecTarget::Sandbox { .. } | ExecTarget::SandboxChain { .. } => targets::providers_told(ctx, target, self.sight.told_providers_by()),
-            ExecTarget::SandboxAuto => Ok(true),
+            // Of the providers it may use where there are any
+            // (`targets::runs_at`): with none, nothing says whose words
+            // these are.
+            ExecTarget::SandboxAuto => Ok(false),
         }
     }
 

@@ -160,36 +160,59 @@ struct Shared {
     short: Arc<Mutex<Vec<usize>>>,
 }
 
-/// A port held for a provider still to come: bound, and never listening
-/// until [`Standin::start_held`], so a connection to it is refused, as at an
-/// address nobody answers, and no other test can take it meanwhile.
-pub struct Held(socket2::Socket);
+/// A port nobody answers at, for as long as this is held or until
+/// [`Standin::start_held`]: a connection to it is refused at once, and no
+/// other test can take it.
+///
+/// It is the port a live connection was made from. Not one only bound:
+/// Linux refuses a connection there, but macOS says nothing, and it times
+/// out. Nor a listener's just closed: another test may take it, or a
+/// process just started hold a copy of it a moment longer. Bound by hand
+/// before it connects: the system may give a port it picks by itself to
+/// another connection too, and on Linux one from the port to itself is
+/// answered.
+pub struct Held {
+    client: socket2::Socket,
+    /// Where the connection goes. Closed, the connection would end.
+    _peer: std::net::TcpListener,
+}
 
 impl Held {
     pub fn port() -> Held {
-        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
-        socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
-        Held(socket)
+        Self::at("127.0.0.1:0".parse().unwrap())
     }
 
     /// The port at `at` held again, as a provider that went away left it
     /// ([`Standin::stop`]): bound at once (its closed connections' ports
     /// reused), so while it refuses no other test can take it.
     pub fn at(at: SocketAddr) -> Held {
-        let socket = socket2::Socket::new(socket2::Domain::for_address(at), socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
-        socket.set_reuse_address(true).unwrap();
-        socket.bind(&at.into()).unwrap();
-        Held(socket)
+        let peer = std::net::TcpListener::bind((at.ip(), 0)).unwrap();
+        let client = Self::socket(at);
+        client.bind(&at.into()).unwrap();
+        client.connect(&peer.local_addr().unwrap().into()).unwrap();
+        Held { client, _peer: peer }
     }
 
     pub fn addr(&self) -> SocketAddr {
-        self.0.local_addr().unwrap().as_socket().unwrap()
+        self.client.local_addr().unwrap().as_socket().unwrap()
     }
 
-    /// Listening from now, on the port it held.
+    /// Listens on the port from now. The connection holds it until then, so
+    /// no other test can take it in between.
     pub fn listen(self) -> std::net::TcpListener {
-        self.0.listen(128).unwrap();
-        self.0.into()
+        let at = self.addr();
+        let listener = Self::socket(at);
+        listener.bind(&at.into()).unwrap();
+        listener.listen(128).unwrap();
+        listener.into()
+    }
+
+    /// Its address may be bound again beside it, as [`Self::listen`] does.
+    /// The system still never picks it for another.
+    fn socket(at: SocketAddr) -> socket2::Socket {
+        let socket = socket2::Socket::new(socket2::Domain::for_address(at), socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
+        socket.set_reuse_address(true).unwrap();
+        socket
     }
 }
 
@@ -238,9 +261,8 @@ impl Standin {
         Self::start_on(at, Some(acceptor), script)
     }
 
-    /// A provider that answers at a port held for it ([`Held`]): the same
-    /// socket, listening from now, so no other test can have taken the
-    /// port in between.
+    /// A provider that answers at a port held for it ([`Held`]): refused
+    /// until now, listening from now, and no other test's in between.
     pub fn start_held(
         held: Held,
         script: impl Fn(&Seen, usize) -> Vec<Step> + Send + Sync + 'static,

@@ -14,10 +14,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  BUILTIN_STEPS,
   BoardState,
   DryBoard,
   FileState,
+  HOSTED_WORKFLOWS,
   HubBoard,
+  MAX_STEP_INCIDENTS,
   MemoryState,
   STATE_KEYS,
   UsageError,
@@ -26,8 +29,11 @@ import {
   decodeIncident,
   firstParentRange,
   fullSuite,
+  githubRepo,
+  hostedVerdict,
   laneOf,
   legacyOf,
+  makeHostedRuns,
   makeRevert,
   makeSuiteVerifier,
   needsOf,
@@ -307,6 +313,23 @@ test("fullSuite / stepsFor: the CI's Boat + Chrome suites by what the tree has; 
   assert.ok(!fullSuite(gated, { suite: ["e2e"] }).some((s) => s.name.includes("boot gate")), "--suite e2e: not the app's gate");
   assert.ok(!fullSuite(has(["pill/client/app/package.json", "pill/scripts/tests/app-boot-gate.sh"])).some((s) => s.name.includes("boot gate")), "no build, no dist: no gate");
   assert.equal(slugOf("client/app: boot gate (Chrome)"), "client-app-boot-gate-chrome");
+
+  // The swipe-back suites again in a full Chrome: chrome.sh's headless shell has no overscroll Back of its own to catch.
+  const full = "client/app: swipe-back (full Chrome)";
+  const fullRunner = "pill/client/app/tools/full-chrome-tests.mjs";
+  const swiped = has(["pill/client/app/package.json", "pill/e2e/scripts/offbox-verify.sh", runner, fullRunner]);
+  assert.deepEqual(fullSuite(swiped).map((s) => s.name), ["e2e: build", "client/app: npm test (Chrome)", full, "e2e: pill-e2e --fast (Chrome)"]);
+  const { needs, cwd, cmd, suite } = fullSuite(swiped).find((s) => s.name === full);
+  assert.deepEqual({ needs, cwd, cmd, suite }, { needs: ["e2e: build"], cwd: "pill/client/app", cmd: "npm run test:full-chrome", suite: "app" });
+  assert.deepEqual(stepsFor(fullSuite(swiped), full).map((s) => s.name), ["e2e: build", full], "a bisect probe of it builds first, and runs no other suite");
+  assert.ok(!fullSuite(swiped, { suite: ["e2e"] }).some((s) => s.name === full), "--suite e2e: not the app's");
+  assert.ok(!fullSuite(all).some((s) => s.name === full), "a commit from before the runner: its chrome.sh knows no --full");
+  assert.ok(!fullSuite(has(["pill/client/app/package.json", fullRunner])).some((s) => s.name === full), "no build, no hub: the suites would skip themselves");
+  assert.equal(slugOf(full), "client-app-swipe-back-full-chrome");
+  // The script it names, and the runner that goes by.
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  assert.match(JSON.parse(readFileSync(join(root, "pill/client/app/package.json"), "utf8")).scripts["test:full-chrome"], /node tools\/full-chrome-tests\.mjs$/);
+  assert.ok(existsSync(join(root, fullRunner)));
 });
 
 test("laneOf: the wiki's lanes, heaviest wins", () => {
@@ -1249,8 +1272,10 @@ test("P1-2 the app step gets Chrome, CI's env and no tokens; e2e: build runs bef
   });
   Object.assign(process.env, { CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_THREAD_TOKEN: "tok_SECRET", PILL_HUB_RELEASE_CHECK_MS: "60000", LANG: "en_US.UTF-8" });
   const env = suiteEnv(process.env, { tip: "abc", lastGreen: "def" });
-  for (const [k, v] of Object.entries({ CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_HUB_RELEASE_CHECK_MS: "0", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", RUST_BACKTRACE: "1", CARGO_PROFILE_TEST_DEBUG: "line-tables-only", CARGO_PROFILE_DEV_DEBUG: "line-tables-only", CI: "1", PILL_GREEN_MAIN_TIP: "abc", PILL_GREEN_MAIN_LAST_GREEN: "def" })) assert.equal(env[k], v, k);
+  for (const [k, v] of Object.entries({ CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_HUB_RELEASE_CHECK_MS: "0", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", RUST_BACKTRACE: "1", CARGO_PROFILE_DEV_DEBUG: "line-tables-only", CI: "1", PILL_GREEN_MAIN_TIP: "abc", PILL_GREEN_MAIN_LAST_GREEN: "def" })) assert.equal(env[k], v, k);
   assert.equal(env.PILL_THREAD_TOKEN, undefined);
+  delete process.env.CARGO_PROFILE_TEST_DEBUG;
+  assert.ok(!("CARGO_PROFILE_TEST_DEBUG" in suiteEnv(process.env)), "left to boat-rust-env.sh, which keeps one already set");
   delete process.env.CHROME;
   delete process.env.PILL_CHROME_BIN;
   assert.equal(suiteEnv(process.env).CHROME, undefined, "unset: the app step finds Chrome itself");
@@ -1757,6 +1782,150 @@ test("Minor #2: CI parity: the hub's gateway end-to-end test and pill-node's doc
   assert.deepEqual([...needsOf([{ name: "a" }, { name: "b", needs: ["a"] }, { name: "c", needs: ["b"] }], "c")], ["b", "a"]);
 });
 
+test("CI parity: pill-node's vault_fill tests in a real Chrome", () => {
+  const script = "pill/scripts/ci/vault-fill-chrome.sh";
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const steps = fullSuite(has(["pill/crates/node/Cargo.toml", script]), { suite: ["rust-node"] });
+  assert.deepEqual(steps.map((s) => s.name), ["rust: pill-node workspace nextest", "rust: pill-node workspace doc tests", "rust: pill-node vault fill (Chrome)"]);
+  const step = steps[2];
+  assert.equal(step.suite, "rust-node");
+  assert.equal(step.needs, undefined, "a bisect probe runs it alone");
+  assert.equal(slugOf(step.name), "rust-pill-node-vault-fill-chrome", "built-in: plain slug");
+  // CI's rust-node job runs the same command, from the same folder.
+  const root = resolve(dirname(SCRIPT), "../..");
+  const [, command] = /&& (bash \S+)$/.exec(step.cmd);
+  assert.equal(join(step.cwd, command.slice("bash ".length)), script);
+  assert.ok(existsSync(join(root, script)));
+  const [, job] = /^  rust-node:\n((?:(?: {4}.*)?\n)+)/m.exec(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
+  assert.ok(job.includes(`working-directory: ${step.cwd}\n`));
+  assert.ok(job.includes(`run: ${command}\n`), command);
+});
+
+test("every built-in step can have an incident open at once, inside the hub's 32 labels a post", () => {
+  assert.ok(BUILTIN_STEPS.filter((s) => s !== "verify-cmd").length <= MAX_STEP_INCIDENTS, "a new step wants room: raise MAX_STEP_INCIDENTS");
+  const lockLabels = 6; // kind, lock, holder, run, claimed_at, head
+  assert.ok(lockLabels + STATE_KEYS.length + MAX_STEP_INCIDENTS <= 32);
+});
+
+test("CI parity: the stamped hub's User-Agent test, last of rust-pill, by the name ci.yml and the test file give it", () => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const file = "pill/crates/hub/tests/fleet/outbound_user_agent.rs";
+  const tree = ["pill/Cargo.toml", "pill/crates/hub/tests/gateway.rs"];
+  const name = "rust: stamped hub's User-Agent";
+  const steps = fullSuite(has([...tree, file]));
+  assert.equal(steps.at(-1).name, name, "after every step that wants pill-hub unstamped");
+  assert.equal(steps.at(-1).cwd, "pill");
+  assert.equal(slugOf(name), "rust-stamped-hub-s-user-agent", "built-in: plain slug");
+  assert.ok(!fullSuite(has(tree)).some((s) => s.name === name), "a commit from before the test has no such step");
+  assert.deepEqual(fullSuite(has([...tree, file]), { suite: ["rust-node"] }), [], "--suite picks");
+  const [, version, asked] = / && PILL_BUILD_VERSION=(\S+) cargo nextest run --locked --no-tests=fail -p pill-hub --test fleet -E 'test\(=(\S+)\)'$/.exec(steps.at(-1).cmd);
+  const root = fileURLToPath(new URL("../../..", import.meta.url));
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  assert.ok(ci.includes(`PILL_BUILD_VERSION: "${version}"`) && ci.includes(`TEST: ${asked}\n`), "the version and test ci.yml's hub-stamped names");
+  assert.ok(readFileSync(join(root, file), "utf8").includes(`async fn ${asked.replace("outbound_user_agent::", "")}()`), "a test there is");
+});
+
+test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a tree without the script runs the workspace whole", (t) => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const base = ["pill/Cargo.toml", "pill/.config/nextest.toml"];
+  const workspace = "rust: pill workspace nextest";
+  const hub = "rust: pill-hub nextest";
+  const steps = fullSuite(has([...base, "pill/scripts/boat-hub-tests.sh"]));
+  assert.deepEqual(steps.map((s) => s.name), [workspace, hub, "rust: pill workspace doc tests"]);
+  assert.ok(steps.every((s) => s.suite === "rust-pill" && s.cwd === "pill" && !s.needs), "one suite, each judged on its own");
+  assert.match(steps[0].cmd, / && cargo nextest run --locked --profile boat --no-fail-fast --workspace --exclude pill-hub$/);
+  const siblings = "cargo build --locked --profile test -p pill-gateway -p pill-watchdog";
+  const examples = "cargo build --locked --profile test -p pill-hub --examples";
+  assert.match(steps[1].cmd, /^bash scripts\/boat-rust-tools\.sh .* && sh scripts\/boat-hub-tests\.sh$/);
+  assert.ok(steps[1].cmd.endsWith(` && ${siblings} && ${examples} && sh scripts/boat-hub-tests.sh`), "the programs its tests run, and its examples, built first");
+  assert.deepEqual(stepsFor(steps, hub).map((s) => s.name), [hub], "a bisect probe runs it alone");
+  assert.equal(slugOf(hub), "rust-pill-hub-nextest", "built-in: plain slug");
+  assert.deepEqual(fullSuite(has([...base, "pill/scripts/boat-hub-tests.sh"]), { suite: ["rust-node"] }), [], "--suite picks");
+
+  const whole = fullSuite(has(base));
+  assert.deepEqual(whole.map((s) => s.name), [workspace, "rust: pill workspace doc tests"]);
+  assert.match(whole[0].cmd, / && cargo nextest run --locked --profile boat --no-fail-fast$/, "no script: pill-hub is not left out");
+
+  // The hub step as sh runs it, its Rust setup, cargo and runner faked: the runner gets no preset debug info and the setup's own
+  // reaches it, the workspace's JUnit is kept beside the batches', and the step's exit is the runner's.
+  const dir = mkdtempSync(join(tmpdir(), "green-main-hub-step-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, "scripts/boat-rust-tools.sh"), "");
+  writeFileSync(join(dir, "scripts/boat-rust-env.sh"), 'if [ -z "${CARGO_PROFILE_TEST_DEBUG:-}" ]; then export CARGO_PROFILE_TEST_DEBUG=0; fi\n');
+  writeFileSync(join(dir, "scripts/boat-hub-tests.sh"), 'echo "debug=$CARGO_PROFILE_TEST_DEBUG"\nexit "$FAKE_EXIT"\n');
+  mkdirSync(join(dir, ".local/bin"), { recursive: true });
+  writeFileSync(join(dir, ".local/bin/cargo"), '#!/bin/sh\necho "cargo $*" >> "$HOME/cargo.log"\n[ "$*" != "$FAKE_BROKEN" ] || { echo "error: could not compile" >&2; exit 101; }\n');
+  chmodSync(join(dir, ".local/bin/cargo"), 0o755);
+  const { CARGO_PROFILE_TEST_DEBUG: _debug, ...clean } = process.env;
+  const step = (extra) => spawnSync("sh", ["-c", steps[1].cmd], { cwd: dir, env: { ...suiteEnv(clean), HOME: dir, ...extra }, encoding: "utf8" });
+  for (const target of ["target", "elsewhere"]) {
+    const env = target === "target" ? {} : { CARGO_TARGET_DIR: join(dir, target) };
+    delete clean.CARGO_TARGET_DIR;
+    const reports = join(dir, target, "nextest/boat");
+    const none = step({ ...env, FAKE_EXIT: "0" });
+    assert.equal(none.status, 0, `no JUnit yet: ${none.stderr}`);
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(join(reports, "junit.xml"), "<workspace/>");
+    const red = step({ ...env, FAKE_EXIT: "1" });
+    assert.equal(red.status, 1, "a failing batch is a red step");
+    assert.equal(red.stdout, "debug=0\n");
+    assert.deepEqual(readdirSync(reports), ["junit-workspace.xml"]);
+    assert.equal(readFileSync(join(reports, "junit-workspace.xml"), "utf8"), "<workspace/>");
+  }
+  assert.deepEqual(readFileSync(join(dir, "cargo.log"), "utf8").trim().split("\n").slice(-2), [siblings, examples]);
+  for (const broken of [siblings, examples]) {
+    const red = step({ FAKE_EXIT: "0", FAKE_BROKEN: broken.slice("cargo ".length) });
+    assert.notEqual(red.status, 0, `red: ${broken}`);
+    assert.equal(red.stdout, "", "no batch ran");
+  }
+});
+
+test("rust-pill: a gateway broken in a merge is that merge's, though each probe finds the red head's build in the worktree", (t) => {
+  // cargo, for the watcher: whatever builds pill-gateway puts this commit's beside the hub's program.
+  const home = mkdtempSync(join(tmpdir(), "green-main-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, ".local/bin"), { recursive: true });
+  writeFileSync(join(home, ".local/bin/cargo"), '#!/bin/sh\ncase "$*" in *"-p pill-gateway"* | *--workspace*) mkdir -p target/debug && cp gateway.txt target/debug/pill-gateway ;; esac\n');
+  chmodSync(join(home, ".local/bin/cargo"), 0o755);
+  const { fx, board, git, tick } = setup(t);
+  const lastGreen = fx.land({
+    ".gitignore": "target\n",
+    "pill/Cargo.toml": "",
+    "pill/gateway.txt": "good\n",
+    "pill/scripts/boat-rust-tools.sh": "",
+    "pill/scripts/boat-rust-env.sh": "",
+    "pill/scripts/boat-hub-tests.sh": 'grep -q good target/debug/pill-gateway || { echo "the gateway beside the hub is broken"; exit 1; }\n',
+  });
+  const logDir = mkdtempSync(join(fx.root, "suite-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  const limits = {};
+  const runStep = (step, { cwd, env, timeoutMs }) => {
+    limits[step.name] = timeoutMs;
+    return run("sh", ["-c", step.cmd], { cwd, env: { ...env, HOME: home }, replaceEnv: true });
+  };
+  const { stepTimeoutMs, breakStaleLockMin } = parseArgs(["--dry-run"], {});
+  const verify = makeSuiteVerifier({ git, worktree, opts: { logDir, stepTimeoutMs }, fsOf: (dir) => ({ exists: (p) => existsSync(join(dir, p)) }), runStep });
+  tick(verify, { lastGreen });
+  assert.equal(board.labels(board.state).last_green, lastGreen);
+  fx.merge("wip/fine", { "a.txt": "a\n" });
+  const bad = fx.merge("wip/breaks-gateway", { "pill/gateway.txt": "bad\n" });
+  fx.merge("wip/after", { "b.txt": "b\n" });
+  tick(verify);
+  const [incident, ...others] = board.posts("ops/deploys", "incident");
+  assert.deepEqual(others, []);
+  assert.equal(incident.labels.severity, "p0", "a regression, not base-red");
+  assert.equal(incident.labels.step, "rust: pill-hub nextest");
+  assert.ok(bad.sha.startsWith(incident.labels.culprit), `${incident.labels.culprit} is the merge that broke the gateway`);
+  assert.match(incident.body, /the gateway beside the hub is broken/);
+
+  // The hub step alone gets a longer limit, and one the watcher's lock outlives: it is refreshed only around a step.
+  assert.equal(limits["rust: pill workspace nextest"], stepTimeoutMs);
+  assert.equal(limits["rust: pill-hub nextest"], stepTimeoutMs * 1.5);
+  assert.ok(limits["rust: pill-hub nextest"] < breakStaleLockMin * 60_000);
+});
+
 test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is bisected alone and files its incident", (t) => {
   const script = "pill/scripts/ci/check-windows-msvc.sh";
   const name = "rust: Windows check and clippy (MSVC)";
@@ -1801,6 +1970,222 @@ test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is b
   assert.match(incident.body, /not green for x86_64-pc-windows-msvc/);
   assert.equal(board.labels(board.state).last_green, lastGreen, "held at the last green commit");
   assert.ok(board.labels(board.state)["inc.rust-windows-check-and-clippy-msvc"]);
+});
+
+// Run `n` starts at minute 10n and takes 5; as GitHub's API gives them (seconds, UTC).
+const hostedAt = (minute) => new Date(Date.UTC(2026, 11, 31, 0, minute)).toISOString().replace(".000Z", "Z");
+const hostedRun = (n, conclusion, over = {}) => ({ id: n, status: "completed", conclusion, run_attempt: 1, created_at: hostedAt(10 * n), run_started_at: hostedAt(10 * n), updated_at: hostedAt(10 * n + 5), head_sha: String(n).padStart(40, "0"), html_url: `https://github.com/o/r/actions/runs/${n}`, ...over });
+/** Cancelled as run `n + 1` took its place: it ends just after that one starts. */
+const hostedReplaced = (n, over = {}) => hostedRun(n, "cancelled", { updated_at: hostedAt(10 * n + 11), ...over });
+/** Not finished: a first attempt, or (`attempt` 2) one run again long after. */
+const hostedRunning = (n, attempt = 1) => hostedRun(n, null, { status: "in_progress", run_attempt: attempt, ...(attempt > 1 ? { run_started_at: hostedAt(10 * n + 300), updated_at: hostedAt(10 * n + 301) } : {}) });
+
+test("hosted: the newest run that passed or failed counts; the first red one since a pass; one replaced by another or skipped says nothing", () => {
+  const of = (...conclusions) => hostedVerdict(conclusions.map((c, i) => (c === "replaced" ? hostedReplaced(100 - i) : hostedRun(100 - i, c))));
+  const ids = (v) => [v.red, v.run.id, v.first?.id ?? null, v.green?.id ?? null];
+  assert.deepEqual(ids(of("success", "failure")), [false, 100, null, 100]);
+  assert.deepEqual(ids(of("failure", "success")), [true, 100, 100, 99]);
+  assert.deepEqual(ids(of("failure", "timed_out", "replaced", "startup_failure", "success", "failure")), [true, 100, 97, 96]);
+  assert.deepEqual(ids(of(null, "replaced", "success", "failure")), [false, 98, null, 98], "a push that took a run's place does not make it red");
+  assert.deepEqual(ids(of(null, "replaced", "failure", "success")), [true, 98, 98, 97], "nor hides a red one");
+  assert.deepEqual(ids(of("failure", "failure")), [true, 100, 99, null], "none that passed among them");
+  assert.equal(of("skipped", "replaced"), null);
+  assert.equal(of(), null);
+});
+
+test("hosted: a run being run again leaves no verdict unless a newer one passed or failed; a first attempt not finished is passed over", () => {
+  const ids = (runs) => ((v) => v && [v.red, v.run.id])(hostedVerdict(runs));
+  const [pass, fail] = [hostedRun(10, "success"), hostedRun(10, "failure")];
+  assert.deepEqual(ids([hostedRunning(12, 2), pass]), [null, 12], "a red run run again: the older pass is not the newest answer");
+  assert.deepEqual(ids([hostedRunning(12, 2), fail]), [null, 12], "a green one run again: nor is the older failure");
+  assert.deepEqual(ids([{ ...hostedRunning(12, 2), status: "queued" }, pass]), [null, 12]);
+  assert.deepEqual(ids([hostedRunning(13), hostedRunning(12, 2), pass]), [null, 12], "with a newer push's run on its way too");
+  assert.deepEqual(ids([hostedRunning(12, 2)]), [null, 12]);
+  assert.deepEqual(ids([hostedRun(13, "failure"), hostedRunning(12, 2), pass]), [true, 13], "a newer answer stands");
+  assert.deepEqual(ids([hostedRun(13, "success"), hostedRunning(12, 2), fail]), [false, 13]);
+  assert.deepEqual(ids([hostedRunning(13), pass]), [false, 10]);
+  assert.deepEqual(ids([hostedRunning(13), fail]), [true, 10]);
+  assert.equal(ids([hostedRunning(13)]), null);
+
+  // Run 12's second attempt, cancelled by push 13: its first answer is gone all the same.
+  const again = hostedRun(12, "cancelled", { run_attempt: 2, run_started_at: hostedAt(128), updated_at: hostedAt(131) });
+  assert.deepEqual(ids([hostedRunning(13), again, pass]), [null, 12]);
+  assert.deepEqual(ids([hostedRun(13, "success"), again, pass]), [false, 13]);
+  // Run again to its end, it counts as any other.
+  assert.deepEqual(ids([hostedRun(12, "success", { run_attempt: 2 }), fail]), [false, 12]);
+  assert.deepEqual(ids([hostedRun(12, "failure", { run_attempt: 2 }), pass]), [true, 12]);
+});
+
+test("hosted: a run cancelled for no other one is red (a job out of time); one another run replaced is not", () => {
+  const ids = (runs) => ((v) => [v.red, v.run.id, v.first?.id ?? null, v.green?.id ?? null])(hostedVerdict(runs));
+  const pass = hostedRun(10, "success");
+  const late = hostedRun(12, "cancelled");
+  assert.deepEqual(ids([late, pass]), [true, 12, 12, 10]);
+  assert.deepEqual(ids([hostedRunning(13), late, pass]), [true, 12, 12, 10], "a push after it ended did not replace it");
+  assert.deepEqual(ids([hostedRun(13, "failure"), late, pass]), [true, 13, 12, 10]);
+  assert.deepEqual(ids([hostedRunning(13), hostedReplaced(12), pass]), [false, 10, null, 10]);
+  assert.deepEqual(ids([hostedRunning(13, 2), hostedRun(14, "success"), hostedReplaced(12), pass].sort((a, b) => b.id - a.id)), [false, 14, null, 14]);
+  // An older run run again replaces the newest one just the same.
+  const older = hostedRun(11, "success", { run_attempt: 2, run_started_at: hostedAt(123), updated_at: hostedAt(128) });
+  assert.deepEqual(ids([late, older]), [false, 11, null, 11]);
+});
+
+test("hosted: a GitHub remote's repository; refusals asked again, then an error, never a verdict", () => {
+  for (const url of ["https://github.com/pill-tech/pill.git", "https://github.com/pill-tech/pill", "https://x-access-token:t@github.com/pill-tech/pill.git\n", "git@github.com:pill-tech/pill.git", "ssh://git@github.com/pill-tech/pill.git"]) assert.equal(githubRepo(url), "pill-tech/pill", url);
+  for (const url of ["", "/tmp/origin.git", "https://example.com/pill-tech/pill.git", "https://github.com.evil.test/a/b", "https://evil.test/github.com/a/b"]) assert.equal(githubRepo(url), null, url);
+
+  const answers = [{ error: "curl: (22) The requested URL returned error: 403" }, { json: { message: "rate limit" } }, { json: { workflow_runs: [hostedRun(1, "success")] } }];
+  const urls = [];
+  let slept = 0;
+  const ask = (tries) => makeHostedRuns({ repo: "o/r", main: "main", tries, sleep: () => slept++, fetchJson: (url) => (urls.push(url), answers[urls.length - 1]) })("windows-smoke.yml");
+  assert.deepEqual(ask(4), { runs: [hostedRun(1, "success")] });
+  assert.equal(urls.length, 3);
+  assert.equal(slept, 2, "a pause between tries alone");
+  assert.equal(urls[0], "https://api.github.com/repos/o/r/actions/workflows/windows-smoke.yml/runs?branch=main&event=push&per_page=20");
+  urls.length = 0;
+  assert.deepEqual(ask(1), { error: "curl: (22) The requested URL returned error: 403" });
+});
+
+test("hosted: a red run on main files one P1, blames and reverts nobody, follows each later red run and is resolved by one that passes, at an idle head too", (t) => {
+  const { fx, board, git, state } = setup(t);
+  const verify = mockVerifier(fx);
+  const [smoke, gateway] = HOSTED_WORKFLOWS;
+  const label = "inc.github-windows-smoke-yml";
+  let answers;
+  const tick = (runs, o = {}) => {
+    answers = { [smoke]: { runs }, [gateway]: { runs: [hostedRun(1, "success")] } };
+    return runTick(opts(fx, { revert: "main", ...o }), { git, board, state, verify, hostedRuns: (file) => answers[file], log: () => {}, sleep: () => {} });
+  };
+  const filed = () => board.posts("ops/deploys", "incident");
+  const green = [hostedRun(10, "success")];
+  assert.equal(tick(green).status, "seeded");
+  assert.deepEqual(filed(), []);
+  const ran = verify.calls.length;
+
+  // The head is idle by the time its Windows run ends: seen all the same.
+  const red = [hostedRun(12, "failure"), hostedRun(11, "failure"), ...green];
+  const s = tick(red);
+  assert.equal(s.status, "idle");
+  assert.equal(s.last_green, fx.originMain(), "main's own suite is green: last_green is not held back");
+  const [incident, ...others] = filed();
+  assert.deepEqual(others, []);
+  assert.deepEqual(s.hosted, [{ workflow: smoke, red: true, run: red[0].html_url, incident: incident.seq }, { workflow: gateway, red: false, run: hostedRun(1).html_url, incident: null }]);
+  assert.equal(incident.labels.severity, "p1");
+  assert.equal(incident.labels.culprit, "unknown");
+  assert.equal(incident.labels.step, `github: ${smoke}`);
+  assert.equal(incident.labels.red_head, red[0].head_sha);
+  assert.equal(incident.labels.last_green, green[0].head_sha);
+  for (const run of red.slice(0, 2)) assert.ok(incident.body.includes(run.html_url), "the newest red run and the first");
+  assert.equal(board.labels(board.state)[label], `${incident.seq}|hosted|${red[0].head_sha}|`);
+  for (const k of ["incident", "red_step", "culprit"]) assert.equal(board.labels(board.state)[k], undefined, `${k} mirrors the suite's own incidents alone`);
+
+  // The same run again says nothing more; a later red one once.
+  tick(red);
+  assert.deepEqual(board.msgs.get(incident.seq).replies, []);
+  const later = [hostedRun(13, "timed_out"), ...red];
+  tick(later);
+  tick(later);
+  assert.equal(board.msgs.get(incident.seq).replies.length, 1);
+  assert.match(board.msgs.get(incident.seq).replies[0], /still red.*runs\/13/);
+
+  // The suite passing on a new head does not resolve it, nor does an answer GitHub refused or a cancelled run.
+  fx.merge("wip/fine", { "a.txt": "a\n" });
+  assert.equal(tick(later).status, "green");
+  assert.equal(tick([hostedRunning(15), hostedReplaced(14)]).status, "idle");
+  answers[smoke] = { error: "403" };
+  const refused = runTick(opts(fx), { git, board, state, verify, hostedRuns: (file) => answers[file], log: () => {}, sleep: () => {} });
+  assert.match(refused.notes.join("\n"), /windows-smoke\.yml: its runs on main could not be read \(403\)/);
+  assert.equal(incident.labels.status, "open");
+  assert.ok(board.labels(board.state)[label]);
+
+  const fixed = [hostedRun(15, "success"), ...later];
+  tick(fixed);
+  assert.equal(incident.labels.status, "resolved");
+  assert.equal(incident.labels.green, fixed[0].head_sha);
+  assert.equal(board.labels(board.state)[label], undefined);
+  assert.equal(filed().length, 1);
+  assert.equal(verify.calls.length, ran + 1, "nothing run here for it but the new head's own suite");
+  assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
+});
+
+test("hosted: running a red run again keeps its one incident until it ends; running a green one again files none", (t) => {
+  const { fx, board, git, state } = setup(t);
+  const verify = mockVerifier(fx);
+  const [smoke] = HOSTED_WORKFLOWS;
+  // GitHub's side: it filters by the address asked, as the API does.
+  let runs;
+  const fetchJson = (url) => {
+    const q = new URL(url).searchParams;
+    return { json: { workflow_runs: url.includes(`/${smoke}/`) ? runs.filter((r) => !q.get("status") || r.status === q.get("status")) : [hostedRun(1, "success")] } };
+  };
+  const hostedRuns = makeHostedRuns({ repo: "o/r", main: "main", fetchJson });
+  const tick = (...now) => {
+    runs = now;
+    return runTick(opts(fx), { git, board, state, verify, hostedRuns, log: () => {}, sleep: () => {} });
+  };
+  const filed = () => board.posts("ops/deploys", "incident");
+  const green = hostedRun(10, "success");
+  const note = /windows-smoke\.yml: https:\S+\/runs\/12 was run again and has not passed or failed yet/;
+
+  tick(hostedRun(12, "failure"), green);
+  const [incident] = filed();
+  assert.match(tick(hostedRunning(12, 2), green).notes.join("\n"), note);
+  assert.equal(incident.labels.status, "open");
+  tick(hostedRun(12, "failure", { run_attempt: 2 }), green);
+  assert.equal(filed().length, 1);
+  assert.deepEqual(board.msgs.get(incident.seq).replies, []);
+  tick(hostedRunning(12, 3), green);
+  tick(hostedRun(12, "success", { run_attempt: 3 }), green);
+  assert.equal(incident.labels.status, "resolved");
+
+  // The reverse: green, run again with an older red one behind it.
+  const red = hostedRun(11, "failure");
+  assert.match(tick(hostedRunning(12, 4), red).notes.join("\n"), note);
+  assert.equal(filed().length, 1);
+
+  // A job out of time: told, and not resolved by the next push's run starting.
+  tick(hostedRun(14, "cancelled"), green);
+  assert.equal(filed().length, 2);
+  const late = filed().find((p) => p !== incident);
+  assert.match(late.body, /runs\/14\)\. The newest run was cancelled with no later push to take its place: a job ran out of time/);
+  tick(hostedRunning(15), hostedRun(14, "cancelled"), green);
+  assert.equal(late.labels.status, "open");
+  assert.deepEqual(board.msgs.get(late.seq).replies, []);
+  tick(hostedRun(15, "cancelled"), hostedRun(14, "cancelled"), green);
+  assert.match(board.msgs.get(late.seq).replies[0], /still red.*runs\/15\)\. The newest run was cancelled/);
+  tick(hostedRun(16, "success"), hostedRun(15, "cancelled"), green);
+  assert.equal(late.labels.status, "resolved");
+  assert.equal(filed().length, 2);
+});
+
+test("hosted: a refused incident post is a failed tick, filed again at the next; a dry run posts nothing; without hostedRuns nothing is asked", (t) => {
+  const { fx, board, git, state } = setup(t);
+  const verify = mockVerifier(fx);
+  const hostedRuns = () => ({ runs: [hostedRun(2, "failure"), hostedRun(1, "success")] });
+  const tick = (over = {}) => runTick(opts(fx), { git, board, state, verify, hostedRuns, log: () => {}, sleep: () => {}, ...over });
+  assert.equal(tick({ hostedRuns: null }).hosted, undefined);
+  const post = board.post.bind(board);
+  board.post = () => ({ ok: false, error: "down" });
+  assert.equal(tick().boardWriteFailed, true);
+  assert.ok(!board.labels(board.state)["inc.github-windows-smoke-yml"]);
+  board.post = post;
+  const dry = new DryBoard();
+  const said = runTick(opts(fx), { git, board: dry, state: new MemoryState(state.read()), verify, hostedRuns, log: () => {}, sleep: () => {} });
+  assert.equal(said.boardWriteFailed, false);
+  assert.equal(said.incidentPosts.length, HOSTED_WORKFLOWS.length);
+  assert.deepEqual(board.posts("ops/deploys", "incident"), []);
+  assert.equal(tick().boardWriteFailed, false);
+  assert.equal(board.posts("ops/deploys", "incident").length, HOSTED_WORKFLOWS.length, "one each");
+});
+
+test("hosted: each workflow watched is there, runs on main's pushes and on GitHub's Windows; its label is plain", () => {
+  const root = resolve(dirname(SCRIPT), "../..");
+  for (const file of HOSTED_WORKFLOWS) {
+    const text = readFileSync(join(root, ".github/workflows", file), "utf8");
+    assert.match(text, /^  push:\n    branches: \[main\]$/m, file);
+    assert.match(text, /^    runs-on: windows-/m, file);
+    assert.equal(slugOf(`github: ${file}`), `github-${file.replace(".", "-")}`);
+  }
 });
 
 test("scripts: every pill/scripts node test runs first by default, as the merge train's step; a red one is bisected alone and files its incident; none found is red", (t) => {
@@ -1862,12 +2247,13 @@ test("scripts: ci.yml's merge-train-guards runs the drift guards by the names th
   const root = resolve(dirname(SCRIPT), "../..");
   const [, job] = /^  merge-train-guards:\n((?:(?: {4}.*)?\n)+)/m.exec(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
   const guards = [.../^ +guards=\((.+)\)$/m.exec(job)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  const workspaces = "#54668 #54823 drift guard";
-  assert.deepEqual(guards, [COMPILED_IN_GUARD.pattern, MOBILE_READS_GUARD.pattern, workspaces]);
-  // The first two patterns are held to their tests' titles in pill-merge-train.test.mjs; the third has no constant there.
+  const unnamed = ["#54668 #54823 drift guard", "#74862 drift guard"];
+  assert.deepEqual(guards, [COMPILED_IN_GUARD.pattern, MOBILE_READS_GUARD.pattern, ...unnamed]);
+  // The first two patterns are held to their tests' titles in pill-merge-train.test.mjs; the others have no constant there.
   assert.equal(COMPILED_IN_GUARD.test, MOBILE_READS_GUARD.test);
   assert.ok(job.includes(` ${COMPILED_IN_GUARD.test} | tee `), "in the file they are in");
-  assert.equal(readFileSync(join(root, COMPILED_IN_GUARD.test), "utf8").split(`\ntest("${workspaces}: `).length - 1, 1, `one test titled ${workspaces}`);
+  const source = readFileSync(join(root, COMPILED_IN_GUARD.test), "utf8");
+  for (const title of unnamed) assert.equal(source.split(`\ntest("${title}: `).length - 1, 1, `one test titled ${title}`);
 });
 
 test("Minor #7: loop mode prunes verify logs past --log-keep or a week old; other files untouched", (t) => {

@@ -185,6 +185,8 @@ pub(crate) use context::{
 };
 #[cfg(test)]
 pub(crate) use context::{with_attachments, with_attachments_spent};
+#[cfg(test)]
+pub(crate) use retry::{gateway_auth_resume_wait, resume_wait};
 pub(crate) use dispatch::kept_through_pause;
 pub(crate) use lifecycle::{harness_output_read, how_of, turn_has_harness_output};
 pub(crate) use retry::{
@@ -197,8 +199,7 @@ pub(crate) use retry::{
     uses_gateway_auth,
     gateway_transient_auth_refusal,
     ResumeKind,
-    gateway_auth_resume_wait,
-    resume_wait,
+    resume_wait_of,
     transient_resume,
     transient_resume_kind,
     stream_chunk_headline,
@@ -341,7 +342,12 @@ pub enum Msg {
     /// model judged it from the project's Rules page or Memory: the
     /// probability it does and who judged, or none where none could judge.
     ActionJudged { thread: ThreadId, ask: AskId, detail: AskDetail, judged: Option<(f64, String)> },
-    Helper { node: NodeId, frame: HelperFrame },
+    /// A node, or a cloud sandbox's link (`of_link`, as the connection it was
+    /// asked on was: that link may be gone by the time this is taken), asks to
+    /// start a helper.
+    Helper { node: NodeId, of_link: bool, frame: HelperFrame },
+    /// A node asks whether a thread may still ask for runs from it.
+    AskerCheck { node: NodeId, frame: wire::AskerCheck },
     /// A node no longer waits to hear whether a helper may start.
     HelperWithdrawn { node: NodeId, frame: wire::HelperWithdrawn },
     /// Durable messages of the hub's own a node held for a thread, its
@@ -574,6 +580,7 @@ impl Msg {
             Msg::QuietDecided { .. } => "msg:quiet_decided",
             Msg::ActionJudged { .. } => "msg:action_judged",
             Msg::Helper { .. } => "msg:helper",
+            Msg::AskerCheck { .. } => "msg:asker_check",
             Msg::HelperWithdrawn { .. } => "msg:helper_withdrawn",
             Msg::HeldReturned { .. } => "msg:held_returned",
             Msg::Gap { .. } => "msg:gap",
@@ -1156,7 +1163,10 @@ pub(crate) struct Runner {
     /// that work woke may still be on its way here: as it runs, holding
     /// none, or at rest while its last turn's end is probed or its pieces
     /// are behind (`!holds_all`: fewer here than it said it wrote; or
-    /// `unwritten`: taken, not yet written). The record is told only once
+    /// `unwritten`: taken, not yet written), or while a turn the hub refused
+    /// there is not known over ([`Runner::refused_begun`]: told of the work
+    /// done, the record weighs the queue, and would let the thread in beside
+    /// that turn). The record is told only once
     /// a turn starts there (its node's start mark, [`TurnMark::Started`],
     /// or the record's own [`EventKind::TurnStarted`], whichever the runner
     /// handles first), or a short grace after the node says it is at rest
@@ -1248,7 +1258,7 @@ pub(crate) struct Runner {
     pub cut_from: HashMap<ThreadId, u64>,
     /// Threads run again after a passing provider fault that wait a
     /// moment before their turn is handed to their node, and until when
-    /// (B69): the 2nd and 3rd runs again in a row. Cut already, the
+    /// (B69): those after the first in a row. Cut already, the
     /// record's turn keeps the thread's room meanwhile. In memory only: a
     /// hub restarted meanwhile hands it over at once. On the monotonic
     /// clock the wait is slept on, never the hub's: a wall clock stepped
@@ -1631,12 +1641,13 @@ const STOP_SETTLE: Duration = Duration::from_secs(1);
 /// How long a thread's word that its background work is done waits, once
 /// its node is at rest after running holding none ([`ClearDefer::Running`]),
 /// while its last turn's end is probed, or with its pieces behind
-/// (`!holds_all` or `unwritten`), for the start of the turn that work woke
-/// to come: above the node's hold of a turn's first piece
+/// (`!holds_all` or `unwritten`), or with a turn the hub refused there not
+/// known over, for the start of the turn that work woke to come: above the node's hold of a turn's first piece
 /// (`MESSAGE_FIRST`, 300ms) and the link's lag, so a short woken turn's
 /// pieces, sent after the node is at rest again, are never overtaken. One
 /// that runs out with pieces still behind waits on for them, never past
-/// [`HOLD_CLEAR_BEHIND_MAX`].
+/// [`HOLD_CLEAR_BEHIND_MAX`], and with that refused turn's end still out for
+/// it, never past [`HOLD_CLEAR_REFUSED_MAX`].
 pub const HOLD_CLEAR_GRACE: Duration = Duration::from_millis(600);
 
 /// How often a grace that ran out while its thread's last end is still
@@ -1649,11 +1660,24 @@ pub const HOLD_CLEAR_GRACE: Duration = Duration::from_millis(600);
 /// piece lost) are waited for up to [`HOLD_CLEAR_BEHIND_MAX`].
 const HOLD_CLEAR_PROBED_AGAIN: Duration = Duration::from_millis(100);
 
+/// How often a grace that waits only for the end of a turn the hub refused
+/// looks again: that end may be long in coming, and the turn let in once it
+/// is tells the work done itself.
+const HOLD_CLEAR_REFUSED_AGAIN: Duration = STOP_SETTLE;
+
 /// The longest a grace waits, from when it was armed, for the pieces its
 /// node said it wrote and the hub does not hold (`!holds_all`): a node that
 /// came back may send a long backlog behind its word ([`WORD_SETTLE`]), but
 /// a piece that never comes must not hold the thread for good.
 const HOLD_CLEAR_BEHIND_MAX: Duration = WORD_SETTLE;
+
+/// The longest a grace waits for the end of a turn of its node's the hub
+/// refused ([`Runner::refused_begun`]), from when it was armed or, its node
+/// away since, from when that node was last seen away: as long as that turn
+/// is itself looked at with nothing new heard of it
+/// ([`lifecycle::RefusedBegun::look_in`]). An end that never comes (its node
+/// restarted and says nothing of the thread, say) must not hold it for good.
+const HOLD_CLEAR_REFUSED_MAX: Duration = Duration::from_secs(64);
 
 /// Why a thread's word that its background work is done waits
 /// ([`Runner::holds_work_clear_deferred`]).
@@ -1664,16 +1688,19 @@ pub enum ClearDefer {
     /// or a grace after its node is at rest again.
     Running,
     /// Its node went to rest from [`ClearDefer::Running`], while its last
-    /// end is probed, or with its pieces behind (`!holds_all` or
-    /// `unwritten`): told after [`HOLD_CLEAR_GRACE`] unless the turn that
+    /// end is probed, with its pieces behind (`!holds_all` or `unwritten`),
+    /// or with a turn the hub refused there not known over
+    /// ([`Runner::refused_begun`]): told after [`HOLD_CLEAR_GRACE`] unless the turn that
     /// work woke starts first. The `token` tells this grace from one armed
     /// later; `behind_until` is when it stops waiting for pieces its node
     /// said it wrote and the hub does not hold ([`HOLD_CLEAR_BEHIND_MAX`]
-    /// from when it was armed); `settled_at` is the last piece the hub held
-    /// as its last look found nothing left to wait for, none until one did
-    /// ([`next_clear_check`]). None of them moves as its node says again
-    /// that it is at rest.
-    Grace { token: u64, behind_until: tokio::time::Instant, settled_at: Option<u64> },
+    /// from when it was armed), and `refused_until` when it stops waiting
+    /// for the end of a turn the hub refused there
+    /// ([`HOLD_CLEAR_REFUSED_MAX`]; put off while its node is away);
+    /// `settled_at` is the last piece the hub held as its last look found
+    /// nothing left to wait for, none until one did ([`next_clear_check`]).
+    /// None of them moves as its node says again that it is at rest.
+    Grace { token: u64, behind_until: tokio::time::Instant, refused_until: tokio::time::Instant, settled_at: Option<u64> },
 }
 
 /// Whether a grace that ran out ([`Runner::on_holds_work_clear_due`]) waits
@@ -1732,6 +1759,20 @@ pub(crate) fn turn_frame_id(thread: &ThreadId, turn: Option<&str>, message: &str
     match turn {
         Some(turn) => format!("turn:{thread}:{turn}:{message}"),
         None => format!("turn:{thread}:{message}"),
+    }
+}
+
+/// The id of the frame that makes a thread on its node for a turn's
+/// message, named for the turn as well, as [`turn_frame_id`] is: a node
+/// does a frame id once and answers it again as it did, so a thread whose
+/// making failed in one turn (a repository with no commit yet, a folder not
+/// mounted, git out of time) must be made afresh under a new id in the
+/// next, never handed that turn's failure again. Its thread stays second,
+/// as [`Runner::on_applied`] reads it.
+pub(crate) fn create_frame_id(thread: &ThreadId, turn: Option<&str>, message: &str) -> String {
+    match turn {
+        Some(turn) => format!("create:{thread}:{turn}:{message}"),
+        None => format!("create:{thread}:{message}"),
     }
 }
 
@@ -2387,15 +2428,19 @@ impl Runner {
                             // already runs on; neither it, its wait for
                             // pieces behind nor what its last look found
                             // is ever changed by each word.
-                        } else if clearing && (self.holds_work_clear_deferred.contains_key(&frame.thread) || self.delegation_probing(&frame.thread) || behind) {
+                        } else if clearing && (self.holds_work_clear_deferred.contains_key(&frame.thread) || self.delegation_probing(&frame.thread) || behind || self.refused_begun.contains_key(&frame.thread)) {
                             // At rest after running a turn the record has
                             // not started, while its last end is probed, or
                             // with its pieces behind: that turn's start may
-                            // still be on its way.
+                            // still be on its way. Or with a turn the hub
+                            // refused there not known over: told now, the
+                            // record would let the thread in before its end
+                            // is in (#48821 M1).
                             self.holds_work_clear_seq += 1;
                             let token = self.holds_work_clear_seq;
-                            let behind_until = tokio::time::Instant::now() + HOLD_CLEAR_BEHIND_MAX;
-                            self.holds_work_clear_deferred.insert(frame.thread.clone(), ClearDefer::Grace { token, behind_until, settled_at: None });
+                            let now = tokio::time::Instant::now();
+                            let grace = ClearDefer::Grace { token, behind_until: now + HOLD_CLEAR_BEHIND_MAX, refused_until: now + HOLD_CLEAR_REFUSED_MAX, settled_at: None };
+                            self.holds_work_clear_deferred.insert(frame.thread.clone(), grace);
                             self.later(HOLD_CLEAR_GRACE, Msg::HoldsWorkClearDue { thread: frame.thread.clone(), token });
                         } else {
                             self.holds_work_clear_deferred.remove(&frame.thread);
@@ -2413,7 +2458,8 @@ impl Runner {
                 Msg::Quiet { node, frame } => Box::pin(self.on_quiet(node, frame)).await,
                 Msg::QuietDecided { thread, turn, stuck, decided } => Box::pin(self.on_quiet_decided(thread, turn, stuck, decided)).await,
                 Msg::ActionJudged { thread, ask, detail, judged } => Box::pin(self.on_action_judged(thread, ask, detail, judged)).await,
-                Msg::Helper { node, frame } => Box::pin(self.on_helper(node, frame)).await,
+                Msg::Helper { node, of_link, frame } => Box::pin(self.on_helper(node, of_link, frame)).await,
+                Msg::AskerCheck { node, frame } => built_on_heap(|| self.on_asker_check(node, frame)).await,
                 Msg::HelperWithdrawn { node, frame } => built_on_heap(|| self.on_helper_withdrawn(node, frame)).await,
                 Msg::HeldReturned { node, thread, messages, host } => built_on_heap(|| self.on_held_returned(node, thread, messages, host)).await,
                 Msg::Gap { node: _, thread, at } => {
@@ -2687,6 +2733,13 @@ impl Runner {
     /// ([`HOLD_CLEAR_BEHIND_MAX`]), so a piece that never comes does not
     /// hold the thread for good.
     ///
+    /// And looked at again, less often, while the thread waits in the queue
+    /// for the end of a turn the hub refused its node
+    /// ([`Runner::clear_waits_for_refused_turn`]): the word that the work is
+    /// done has the record weigh the queue, which would let the thread in
+    /// before that end is in. Once it is, [`Runner::reweigh_after_refusal`]
+    /// has the queue weighed, and a turn let in tells this word as it starts.
+    ///
     /// A look that finds nothing left to wait for may itself have been
     /// queued ahead of the mark of a piece it sees written, so it tells
     /// nothing yet: one more look, [`HOLD_CLEAR_PROBED_AGAIN`] later and so
@@ -2696,8 +2749,8 @@ impl Runner {
     /// which starts again with each run of the hub: an id repeated from an
     /// earlier run would be answered as that run's, and clear nothing.
     async fn on_holds_work_clear_due(&mut self, thread: ThreadId, token: u64) {
-        let (behind_until, settled_at) = match self.holds_work_clear_deferred.get(&thread) {
-            Some(&ClearDefer::Grace { token: active, behind_until, settled_at }) if active == token => (behind_until, settled_at),
+        let (behind_until, mut refused_until, settled_at) = match self.holds_work_clear_deferred.get(&thread) {
+            Some(&ClearDefer::Grace { token: active, behind_until, refused_until, settled_at }) if active == token => (behind_until, refused_until, settled_at),
             _ => return,
         };
         // Whether pieces are still being written is read before the list is:
@@ -2705,14 +2758,32 @@ impl Runner {
         let unwritten = self.transcripts.unwritten(&thread);
         let view = self.transcripts.view(&thread);
         let seq_behind = view.as_ref().is_some_and(|view| !self.holds_all(&thread, view));
-        let wait = should_wait_holds_work_clear(self.delegation_probing(&thread), unwritten, seq_behind, tokio::time::Instant::now(), behind_until);
-        if let ClearCheck::Again { settled_at } = next_clear_check(wait, settled_at, view.map_or(0, |view| view.last_seq)) {
-            self.holds_work_clear_deferred.insert(thread.clone(), ClearDefer::Grace { token, behind_until, settled_at });
-            self.later(HOLD_CLEAR_PROBED_AGAIN, Msg::HoldsWorkClearDue { thread, token });
+        let now = tokio::time::Instant::now();
+        // Its node away, that turn's end comes only once it is back: the
+        // wait for it counts from then.
+        if view.as_ref().and_then(|view| view.runner()).is_some_and(|node| self.away.contains_key(&node)) {
+            refused_until = now + HOLD_CLEAR_REFUSED_MAX;
+        }
+        let settling = should_wait_holds_work_clear(self.delegation_probing(&thread), unwritten, seq_behind, now, behind_until);
+        let refused = !settling && now < refused_until && self.clear_waits_for_refused_turn(&thread, view.as_ref()).await;
+        if let ClearCheck::Again { settled_at } = next_clear_check(settling || refused, settled_at, view.map_or(0, |view| view.last_seq)) {
+            self.holds_work_clear_deferred.insert(thread.clone(), ClearDefer::Grace { token, behind_until, refused_until, settled_at });
+            let again = if refused { HOLD_CLEAR_REFUSED_AGAIN } else { HOLD_CLEAR_PROBED_AGAIN };
+            self.later(again, Msg::HoldsWorkClearDue { thread, token });
             return;
         }
         self.holds_work_clear_deferred.remove(&thread);
         self.tell_holds_work(&thread, false, false, &format!("clear-grace:{}:{token}", self.clock.now())).await;
+    }
+
+    /// Whether the word that `thread`'s background work is done waits for
+    /// the end of a turn the hub refused its node
+    /// ([`Runner::refused_begun`]): only while the thread waits in the queue,
+    /// which that word has weighed (one whose wait was cancelled is let in
+    /// nowhere by it), and never where its list stops at a gap, past which
+    /// that turn is never known over.
+    async fn clear_waits_for_refused_turn(&self, thread: &ThreadId, view: Option<&ThreadView>) -> bool {
+        self.refused_begun.contains_key(thread) && !view.is_some_and(lifecycle::stops_at_a_gap) && self.thread(thread).await.is_some_and(|row| row.state == ThreadState::Queued)
     }
 
     /// Whether a message a line brought waits in `thread`'s queue that its

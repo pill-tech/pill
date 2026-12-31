@@ -14,10 +14,10 @@
 #               folder)
 #
 #   linux    this runner's arch (x86_64 or aarch64). The hub's side
-#            (pill/Cargo.toml: pill-hub, pill-gateway, pill, pill-watchdog,
-#            the channel and sandbox plugins) is glibc, <arch>-unknown-linux-gnu:
-#            pill-hub dlopen()s glibc libraries (its resident dictation
-#            worker). The node's (pill/crates/node: pill-node, pill-shim, pill-printenv) is
+#            (pill/Cargo.toml: pill-hub, pill-dictation-worker, pill-gateway,
+#            pill, pill-watchdog, the channel and sandbox plugins) is glibc,
+#            <arch>-unknown-linux-gnu: pill-dictation-worker, and pill-hub in
+#            its place, dlopen()s glibc libraries. The node's (pill/crates/node: pill-node, pill-shim, pill-printenv) is
 #            static musl, <arch>-unknown-linux-musl (node_targets), so it runs
 #            on any Linux, a cloud sandbox's or a VPS's: both are checked to
 #            be static ELFs (no program interpreter, no NEEDED library),
@@ -67,20 +67,26 @@
 # app (pill/packaging/macos-node): made from that arch's binaries once
 # everything is built (pill/scripts/make-macos-node-app.sh), signed inside
 # out (macos-sign.sh --node-app: ad hoc, or the Developer ID in
-# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh). The Isolated
-# VM's helpers outside it are signed with that Developer ID too
+# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh), then checked
+# again as packed: unpacked from its tarball (packed_node_app), since
+# package.sh sets every file's mode afresh. The Isolated VM's helpers
+# outside it are signed with that Developer ID too
 # (macos-sign.sh --vm-helpers), and each tarball packed is read back: with a
 # Developer ID, every program and library in it, inside PillNode.app and out,
-# must carry PillNode.app's (check-macos-signatures.sh). So one identity signs
+# must carry PillNode.app's (check-macos-signatures.sh), and each
+# pill-dictation-worker is run, to load the pinned library and no other
+# (check-dictation-worker.sh; it downloads that library). So one identity signs
 # it all: a PILL_VM_SIGN_IDENTITY that is not PILL_MACOS_SIGN_IDENTITY, word
-# for word, is refused before anything is built, and so is
-# PILL_VM_SIGN_TIMESTAMP=none beside PILL_MACOS_SIGN_TIMESTAMP=1.
+# for word, is refused before anything is built, and so are
+# PILL_VM_SIGN_TIMESTAMP=none beside PILL_MACOS_SIGN_TIMESTAMP=1 and an arch
+# this Mac cannot run.
 #
 # Determinism: the toolchain is RUSTUP_TOOLCHAIN (pinned by the workflow),
 # Cargo.lock is --locked, SOURCE_DATE_EPOCH is the commit's time, the
 # checkout, CARGO_HOME and RUSTUP_HOME paths are remapped out of the
 # binaries (rustc's, for the host's proc macros too, and the C and C++
-# compilers'), cargo builds through a link at one fixed path
+# compilers'), std's files are named as rustc names them whether or not the
+# rust-src component is installed, cargo builds through a link at one fixed path
 # (/tmp/pill-release-src), one codegen unit, no incremental state. The same for
 # every os, Windows' desktop app too; its installer is packed by Tauri, whose
 # bytes differ from one run to the next around the same files.
@@ -121,12 +127,17 @@
 # (reproducible, and so every stable release) never reads it: libkrun is
 # built clean.
 #
+# CARGO_BUILD_JOBS is 3 for a macos build unless it is set (see below); it
+# changes how much memory the build takes, never its bytes.
+#
 # PILL_RELEASE_PLAN_ONLY=1 prints what would be built (the mode, codegen
 # units, targets and the node's targets, arches packed, each arch's
 # Isolated VM helpers, the path maps rustc and the C and C++ compilers are
 # given, on Linux the node's musl compilers and rustflags and the programs
 # checked static, the node app, the web app and the libkrun cache) and
-# stops before building anything; it installs nothing.
+# stops before building anything; it installs nothing. The maps name rustc's
+# sysroot and commit, so a plan needs the pinned Rust installed, for windows
+# too (PILL_MACOS_PART=join's alone needs none).
 set -euo pipefail
 export LC_ALL=C
 
@@ -277,6 +288,33 @@ trim_slash() { local p="$1"; while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
 repo="$(trim_slash "$repo")"
 cargo_home="$(trim_slash "${CARGO_HOME:-$HOME/.cargo}")"
 rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
+# std's files are /rustc/<commit>/... to rustc, but where they are on disk
+# when the optional rust-src component is installed (rust-analyzer's), which
+# rustup's map would then name /rustup/toolchains/...: named the first way
+# again, so a machine with it makes the bytes of one without. rustc takes the
+# last map that matches, so this one goes after rustup's, here and in the
+# wrapper below. Asked in $pill, as cargo is run, for the same toolchain; and
+# not at all to join parts, which needs no Rust. A plan has rustup install
+# none. A windows build asks once Windows' tools are set up, below: that can
+# install Rust, or put the pinned one in place of the box's own.
+rust_src="" rust_src_as=""
+ask_rust_src() {
+  local sysroot rustc_commit
+  sysroot="$(cd "$pill" && rustc --print sysroot || true)"
+  sysroot="$(trim_slash "$sysroot")"
+  rustc_commit="$(cd "$pill" && rustc -vV | sed -n 's/^commit-hash: //p' || true)"
+  if [ -z "$sysroot" ] || [ -z "$rustc_commit" ]; then
+    echo "build-release.sh: rustc does not say its sysroot ('$sysroot') and commit-hash ('$rustc_commit')" >&2
+    exit 1
+  fi
+  rust_src="$sysroot/lib/rustlib/src/rust" rust_src_as="/rustc/$rustc_commit"
+}
+if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
+  export RUSTUP_AUTO_INSTALL=0
+  [ "$mac_part" = join ] || ask_rust_src
+elif [ "$mac_part" != join ] && [ "$os" != windows ]; then
+  ask_rust_src
+fi
 # Cargo hashes a path dependency (its -C metadata, so every symbol name it
 # has) by its path relative to the workspace root when the crate is under
 # that root, and by its absolute path when it is not. pill-node's workspace
@@ -299,8 +337,11 @@ if [ "$os" = macos ]; then
   export ZERO_AR_DATE=1
   macos_ld_flags="-C link-arg=-Wl,-S -C link-arg=-Wl,-reproducible"
 fi
-RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
-export RUSTFLAGS
+set_rustflags() { # with rust-src's map once ask_rust_src has it
+  RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup${rust_src:+ --remap-path-prefix=$(native "$rust_src")=$rust_src_as} ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
+  export RUSTFLAGS
+}
+set_rustflags
 
 case "$os" in
   windows) [ "$(uname -s)" = Linux ] || [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ] || { echo "build-release.sh: windows is cross-built on Linux (cargo-xwin), not on $(uname -s)" >&2; exit 2; } ;;
@@ -400,10 +441,11 @@ fi
 # Windows: the C runtime linked in, and no PDB named in what is shipped. In
 # the target's own flags, which cargo-xwin adds its linker's to: RUSTFLAGS
 # would take their place, so it is not set.
-if [ "$os" = windows ]; then
+windows_rustflags() { # takes RUSTFLAGS, as set_rustflags leaves it
   export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/DEBUG:NONE ${RUSTFLAGS% }"
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-fi
+}
+[ "$os" != windows ] || windows_rustflags
 
 # GNU tar, as package.sh finds it (gtar on macOS): a part's.
 gnu_tar() {
@@ -470,10 +512,10 @@ vm_parts() { # arch
 
 exe=""
 [ "$os" = windows ] && exe=".exe"
-bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 cua_bins=("cua/cua-driver$exe")
 # The hub workspace's packages that build those of bins that are Windows'.
-windows_pkgs=(pill-plugin pill-hub pill-gateway pill-watchdog pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+windows_pkgs=(pill-plugin pill-hub pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 
 # The node's Linux programs (static_bins) each a static ELF: no program
 # interpreter (PT_INTERP) and no shared library it needs (NEEDED), so they
@@ -587,13 +629,23 @@ if [ "$os" = windows ]; then
   [ "$stamped" = "$version" ] || { echo "build-release.sh: the Windows programs would say they are $stamped, not $version: set PILL_BUILD_VERSION=$version; nothing was built" >&2; exit 2; }
 fi
 
+# Each pill-dictation-worker signed with a Developer ID is run once it is
+# packed (check-dictation-worker.sh, below): an arch this Mac cannot run is said
+# now, not after the build.
+if [ "$os" = macos ] && [ "$mac_identity" != - ] && { [ -z "$mac_part" ] || [ "$mac_part" = join ]; }; then
+  for a in "${arches[@]}"; do
+    case "$a" in aarch64) slice=arm64 ;; x86_64) slice=x86_64 ;; *) continue ;; esac
+    arch "-$slice" /usr/bin/true 2>/dev/null || { echo "build-release.sh: this Mac runs no $slice program, and the signed pill-dictation-worker is run before it is released (Apple silicon needs Rosetta for x86_64: softwareupdate --install-rosetta); nothing was built" >&2; exit 2; }
+  done
+fi
+
 # Proc macros and build scripts are built for the host, and with --target
 # cargo gives the host's rustc no RUSTFLAGS: they were built with the raw
 # paths in them. A proc macro (serde_derive, thiserror-impl, clap_derive, ...)
 # then hashes differently at each path, its hash goes into the metadata of
 # every crate that uses it, and pill-node (thin LTO) came out laid out
 # differently from one checkout to another. So every rustc that cargo runs,
-# the host's and the targets' alike, is given the three maps by a wrapper,
+# the host's and the targets' alike, is given the same maps by a wrapper,
 # which hands on to a RUSTC_WRAPPER (or CARGO_BUILD_RUSTC_WRAPPER) already
 # set (sccache). Joining parts runs no rustc.
 if [ "$mac_part" != join ]; then
@@ -692,14 +744,19 @@ if [ "$mac_part" != join ]; then
 #!/bin/sh
 # build-release.sh's RUSTC_WRAPPER: "$1" is rustc. Every run that names a
 # crate (--crate-name: each compile, and cargo's --print query) gets the
-# checkout (and the link cargo runs through), Cargo home and rustup home
-# remapped; rustc -vV goes through as it is.
+# checkout (and the link cargo runs through), Cargo home, rustup home and
+# rust-src remapped, rust-src last as it is inside rustup's; rustc
+# -vV goes through as it is. While Windows' tools are set up rust-src is not
+# known yet, and has no map: nothing built then is shipped.
 case " $* " in
   *" --crate-name "*)
     set -- "$@" "--remap-path-prefix=$PILL_REMAP_REPO=/build" \
       "--remap-path-prefix=$PILL_REMAP_SRC=/build" \
       "--remap-path-prefix=$PILL_REMAP_CARGO_HOME=/cargo" \
       "--remap-path-prefix=$PILL_REMAP_RUSTUP_HOME=/rustup"
+    if [ -n "$PILL_REMAP_RUST_SRC" ]; then
+      set -- "$@" "--remap-path-prefix=$PILL_REMAP_RUST_SRC=$PILL_REMAP_RUST_SRC_AS"
+    fi
     ;;
 esac
 if [ -n "${PILL_REMAP_INNER_WRAPPER:-}" ]; then exec "$PILL_REMAP_INNER_WRAPPER" "$@"; fi
@@ -707,6 +764,7 @@ exec "$@"
 RUSTC_REMAP
   chmod +x "$remap_dir/rustc-remap"
   export PILL_REMAP_REPO="$repo" PILL_REMAP_SRC="$src_link" PILL_REMAP_CARGO_HOME="$cargo_home" PILL_REMAP_RUSTUP_HOME="$rustup_home"
+  export PILL_REMAP_RUST_SRC="$rust_src" PILL_REMAP_RUST_SRC_AS="$rust_src_as"
   export PILL_REMAP_INNER_WRAPPER="${RUSTC_WRAPPER:-${CARGO_BUILD_RUSTC_WRAPPER:-}}"
   export RUSTC_WRAPPER="$remap_dir/rustc-remap" CARGO_BUILD_RUSTC_WRAPPER="$remap_dir/rustc-remap"
   take_src_link || exit 1
@@ -767,6 +825,11 @@ if [ "$os" = windows ]; then
     command -v "$tool" >/dev/null 2>&1 || { echo "build-release.sh: $tool is not on PATH once Windows' tools are set up" >&2; exit 1; }
   done
   pkg-config --exists ayatana-appindicator3-0.1 || { echo "build-release.sh: pkg-config finds no ayatana-appindicator3-0.1, which the Tauri CLI does not pack without on Linux" >&2; exit 1; }
+  # The Rust that builds is the one on PATH from here on: its maps, now.
+  ask_rust_src
+  set_rustflags
+  windows_rustflags
+  export PILL_REMAP_RUST_SRC="$rust_src" PILL_REMAP_RUST_SRC_AS="$rust_src_as"
 fi
 if [ "$mac_part" != join ]; then
   rustc --version
@@ -848,6 +911,10 @@ if [ "$mac_part" = join ]; then
     "$(gnu_tar)" --no-same-owner -xpf "$part" -C "$out"
   done
 fi
+# With a job a CPU, the one rustc that compiles pill-hub reached 14.2 GiB on a
+# Mac and its resource guard stopped the build; at 3 jobs it peaked at some
+# 9.7 GiB. A CARGO_BUILD_JOBS the caller set is kept.
+if [ "$os" = macos ]; then export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"; fi
 i=0
 for t in ${build_targets[@]+"${build_targets[@]}"}; do
   nt="${node_targets[$i]}"
@@ -866,7 +933,8 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
   # rustc 1.100.1 (identical SHA-256 across independent checkouts; not
   # checked again on 1.101.0) and keeps pill-hub peak RSS at ~9.4-10.5 GiB
   # instead of >16 GiB OOM on public 16 GB Linux runners at CGU=1. Cap Linux
-  # builds at 2 jobs so pill-hub never shares 16 GB RAM with 3 peers.
+  # builds at 3 jobs below 24 GiB so pill-hub never shares 16 GB RAM with
+  # more peers (macOS: above).
   # pill-node (lto="thin", below) keeps
   # CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$codegen_units (1).
   (
@@ -1120,14 +1188,65 @@ if [ "$os" = windows ]; then
   python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" --check-versioninfo --expected-version "$version" "$out/bin/x86_64" || exit 1
 fi
 
+# PillNode.app checked again as packed: package.sh copies the app and sets
+# every file's mode afresh, so the check above, of the app before packing,
+# says nothing of what a Mac unpacks (0.1.1-redpill.35's pill-zoho-cliq
+# passed it and shipped 0644). The packed tarball's app is unpacked into a
+# folder of its own, removed whether it passes or not, and checked whole by
+# check-macos-app.sh: every program and dylib in it executable, Contents/MacOS
+# Mach-O alone, its Info.plist. A failure says what tar or the check said
+# (never kept in a file: the disk may be what is full), and the tarball is
+# removed (refuse_tarballs, below).
+packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why and fail
+  local tarball="$1" top dir said rc=0
+  top="$(basename "$tarball" .tar.gz)"
+  # No folder, no check: never a removal of an empty or unknown path.
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/pill-packed-node-app.XXXXXX")" || return 1
+  [ -n "$dir" ] && [ -d "$dir" ] || return 1
+  mkdir -p "$dir/x"
+  if ! said="$(tar -xzf "$tarball" -C "$dir/x" "$top/PillNode.app" 2>&1)" || [ ! -d "$dir/x/$top/PillNode.app" ]; then
+    printf '%s\n' "${said:-tar said nothing}" | tail -n 20 | sed "s#^#build-release.sh: ${tarball##*/}: #" >&2
+    echo "build-release.sh: no PillNode.app could be unpacked from ${tarball##*/} to check (above)" >&2
+    rc=1
+  elif ! said="$(bash "$here/check-macos-app.sh" "$dir/x/$top/PillNode.app" 2>&1)"; then
+    # All but what passed: its FAIL lines, wherever they came, and any other.
+    printf '%s\n' "$said" | { grep -v '^ok   ' || true; } | sed "s#^#build-release.sh: ${tarball##*/}: #" >&2
+    echo "build-release.sh: ${tarball##*/} packs PillNode.app wrong: as unpacked it fails check-macos-app.sh" >&2
+    rc=1
+  fi
+  rm -rf "$dir" || true
+  return "$rc"
+}
+
+# A tarball that package.sh fails on (it writes straight to the final name, so
+# half of one may be there) or that fails a check is removed, so no later
+# `pill-redpill-release --dist` takes it; and with it those packed before it
+# whose dictation workers are still to be run (below), as they never will be.
+workers=() unrun=()
+refuse_tarballs() { # <tarball>...: removed, with those in unrun, and the build stops
+  rm -f "$@" ${unrun[@]+"${unrun[@]}"}
+  exit 1
+}
 for a in "${arches[@]}"; do
-  bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
+  tarball="$out/dist/pill-v$version-$os-$a.tar.gz"
+  bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist" || refuse_tarballs "$tarball"
+  if [ "$os" = macos ] && [ -d "$out/bin/$a/PillNode.app" ]; then
+    packed_node_app "$tarball" || refuse_tarballs "$tarball"
+  fi
   # What is shipped, not what was signed: with a Developer ID, no program or
   # library left ad hoc or another's, beside PillNode.app or inside it.
   if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then
-    bash "$here/check-macos-signatures.sh" "$out/dist/pill-v$version-macos-$a.tar.gz"
+    bash "$here/check-macos-signatures.sh" "$tarball" || refuse_tarballs "$tarball"
+    # The very file packed. One a dry run could not build is not there to run.
+    if [ -f "$out/bin/$a/pill-dictation-worker" ] || [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" != 1 ]; then
+      workers+=(--arch "$a" "$out/bin/$a/pill-dictation-worker") unrun+=("$tarball")
+    fi
   fi
 done
+# And that its signature lets each dictation worker do its work, and no more:
+# each in the very archs its tarball is named for. One run for them all, so
+# one that fails takes every tarball it was for with it.
+[ "${#workers[@]}" -eq 0 ] || bash "$here/check-dictation-worker.sh" "${workers[@]}" || refuse_tarballs
 
 # The desktop app's installer, around the same programs.
 if [ "$os" = windows ]; then

@@ -2,7 +2,8 @@
 //! for a bounded time (`ttl_s`, eight hours at most) on a provider known to
 //! end it then is kept unasked; the hub says which sandbox a job keeps and
 //! when it is destroyed; that sandbox is run in again unasked by its owner
-//! alone (its thread, or its project's Hive), never by another project's,
+//! alone (its thread, its project's Hive, or the thread that took over the
+//! item its thread held when its job kept it), never by another project's,
 //! and never once destroyed; files a job brings back (`pull`) land unasked
 //! only where a folder could be sent from.
 //!
@@ -294,6 +295,159 @@ fn a_kept_sandbox_is_run_in_again_unasked_by_its_owner_alone() {
     assert!(w.store.kept_sandbox_jobs("sb-nobodys").unwrap().is_empty());
 }
 
+/// A thread that takes over an item another thread let go (its claim
+/// reclaimed after a failed resume, stopped, timed out or handed back)
+/// runs again, unasked, in the sandbox that thread's job kept while it
+/// held the item: a recovery dispatch can read what the failed thread left
+/// without the member's yes. Never one kept after that claim ended, never
+/// once it lets the item go itself, and never for a thread of the project
+/// that did not take the item over.
+#[test]
+fn a_thread_that_takes_over_an_item_runs_in_the_sandbox_its_last_holder_kept_unasked() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (p, _hive, worker) = project(&mut w, "Web");
+    let rescuer = w.thread(Some(&p), "Rescuer");
+    let bystander = w.thread(Some(&p), "Bystander");
+    let o = w.outcome(&p, "Live auth sweep");
+    let item = match w.ok(w.member(), Command::ItemFile(item_under(&o, "Tier 3 sweep"))).output {
+        Output::Filed { item, .. } => item,
+        other => panic!("{other:?}"),
+    };
+    w.claim(&worker, &item, 600_000).unwrap();
+    keeps(&mut w, &worker, &worker, &on, "sb-work");
+    let read_only = |sandbox: &str| JobSandbox { upload: false, ..running(sandbox) };
+    // Before it takes the item over: another thread's sandbox, asked.
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, read_only("sb-work")))), "asked");
+    // The worker's claim ends; the rescuer claims the item.
+    w.now += 1_000;
+    w.ok(World::agent(&worker), Command::ItemRelease(ItemRelease { item: item.clone(), note: Some("resume failed".into()) }));
+    w.now += 1_000;
+    // Kept by the worker after its claim ended: not the item's.
+    keeps(&mut w, &worker, &worker, &on, "sb-later");
+    w.claim(&rescuer, &item, 600_000).unwrap();
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, read_only("sb-work")))), "ran", "named with no provider");
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, JobSandbox { provider: Some(on.clone()), ..read_only("sb-work") }))), "ran", "named on its provider");
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, read_only("sb-later")))), "asked", "kept after the claim ended");
+    // A thread of the project that took nothing over: asked as before.
+    assert_eq!(outcome(&w.ok(World::agent(&bystander), in_sandbox(&bystander, read_only("sb-work")))), "asked");
+    // Its keeper still owns it.
+    assert_eq!(outcome(&w.ok(World::agent(&worker), in_sandbox(&worker, read_only("sb-work")))), "ran");
+    // The rescuer lets the item go: no longer its own.
+    w.ok(World::agent(&rescuer), Command::ItemRelease(ItemRelease { item: item.clone(), note: None }));
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, read_only("sb-work")))), "asked");
+}
+
+/// An item filed under a new outcome of `p`.
+fn item_in(w: &mut World, p: &ProjectId, title: &str) -> ItemId {
+    let o = w.outcome(p, title);
+    match w.ok(w.member(), Command::ItemFile(item_under(&o, title))).output {
+        Output::Filed { item, .. } => item,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn release(w: &mut World, by: &ThreadId, item: &ItemId) {
+    w.ok(World::agent(by), Command::ItemRelease(ItemRelease { item: item.clone(), note: None }));
+}
+
+/// Review 1 P2-1 and M2: only a sandbox its keeper kept while it held the
+/// item, from its claim's start to its end, is taken over; one it kept
+/// before it claimed the item (for other work, or none) stays its own,
+/// and a successor whose own lease ran out (not yet swept) takes over
+/// nothing.
+#[test]
+fn only_a_sandbox_kept_while_its_keeper_held_the_item_is_taken_over() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (p, _hive, worker) = project(&mut w, "Web");
+    let rescuer = w.thread(Some(&p), "Rescuer");
+    let item = item_in(&mut w, &p, "Live auth sweep");
+    keeps(&mut w, &worker, &worker, &on, "sb-before");
+    w.now += 1_000;
+    w.claim(&worker, &item, 600_000).unwrap();
+    w.now += 1_000;
+    keeps(&mut w, &worker, &worker, &on, "sb-during");
+    w.now += 1_000;
+    release(&mut w, &worker, &item);
+    w.now += 1_000;
+    w.claim(&rescuer, &item, 600_000).unwrap();
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-before")), "asked", "kept before its keeper claimed the item");
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-during")), "ran");
+    // Its own lease ran out, the sweep not yet come: nothing taken over.
+    w.now += 600_001;
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-during")), "asked", "a lapsed lease");
+}
+
+/// Review 1 M5: the thread that took the work over is told what its keeper
+/// is told of the sandbox (short of time, being destroyed, or destroyed), refused rather
+/// than asked; a thread that took nothing over is told nothing, and asked.
+#[test]
+fn a_thread_that_took_the_work_over_is_told_the_kept_sandboxs_time_and_end() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (p, _hive, worker) = project(&mut w, "Web");
+    let (rescuer, bystander) = (w.thread(Some(&p), "Rescuer"), w.thread(Some(&p), "Bystander"));
+    let item = item_in(&mut w, &p, "Live auth sweep");
+    w.claim(&worker, &item, 600_000).unwrap();
+    let keeper = keeps(&mut w, &worker, &worker, &on, "sb-work");
+    release(&mut w, &worker, &item);
+    w.claim(&rescuer, &item, 36_000_000).unwrap();
+    // 3200 s of its 7200 s left: the default hour does not fit.
+    w.now = job(&w, &keeper).started.unwrap() + 4_000_000;
+    let why = tried_why(&mut w, &rescuer, running("sb-work"));
+    assert!(why.starts_with("refused:") && why.contains("3200s"), "{why}");
+    assert_eq!(tried_why(&mut w, &rescuer, JobSandbox { timeout_s: Some(1_800), ..running("sb-work") }), "ran");
+    assert_eq!(tried_why(&mut w, &bystander, JobSandbox { timeout_s: Some(1_800), ..running("sb-work") }), "asked");
+    // Its job ends first: a sandbox is not destroyed while one runs in it.
+    let ran: Vec<Job> = w.store.all::<Job>().unwrap().into_iter().filter(|j| j.thread == rescuer).collect();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    w.hub(said(&ran[0].id, JobState::Running, Some(&on), None, false)).unwrap();
+    w.hub(said(&ran[0].id, JobState::Done, None, None, false)).unwrap();
+    // Being destroyed: a job that fits the time left is told so, never
+    // asked (one that does not is told of the time first, as above).
+    let fits = || JobSandbox { timeout_s: Some(1_800), ..running("sb-work") };
+    let mark = |destroying: bool| Command::HubSandboxDestroying(SandboxDestroying { job: keeper.clone(), destroying });
+    assert_eq!(w.hub(mark(true)).unwrap().output, Output::Done);
+    assert_eq!(tried_why(&mut w, &rescuer, fits()), "refused: the sandbox `sb-work` is being destroyed (`sandbox_destroy`): run the job in a new sandbox");
+    assert_eq!(tried_why(&mut w, &bystander, fits()), "asked");
+    assert_eq!(w.hub(mark(false)).unwrap().output, Output::Done);
+    // Destroyed: told so, never asked.
+    w.hub(said(&keeper, JobState::Done, None, None, true)).unwrap();
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-work")), "refused: the sandbox `sb-work` was already destroyed: run the job in a new sandbox");
+    assert_eq!(tried_why(&mut w, &bystander, running("sb-work")), "asked");
+}
+
+/// Review 1 M5: a contact's conversation takes over no kept sandbox, even
+/// holding the item its keeper let go.
+#[test]
+fn a_contacts_conversation_takes_over_no_kept_sandbox() {
+    let dir = std::env::temp_dir().join(format!("pill-kept-contact-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let on = boat(&mut w);
+    let (p, _hive, worker) = project(&mut w, "Web");
+    let rescuer = w.thread(Some(&p), "Rescuer");
+    let item = item_in(&mut w, &p, "Live auth sweep");
+    w.claim(&worker, &item, 600_000).unwrap();
+    keeps(&mut w, &worker, &worker, &on, "sb-work");
+    release(&mut w, &worker, &item);
+    w.claim(&rescuer, &item, 600_000).unwrap();
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-work")), "ran", "taken over, before it is a contact's conversation");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let tag = r#"{"session_context":"message_assistant","contact_id":"ctc_01ARZ3NDEKTSV4RRFFQ69G5FA1","contact_name":"Maya","contact_tier":"trusted","line":"imessage"}"#;
+    raw.execute("UPDATE r_thread SET body = json_set(body, '$.assistant', json(?)) WHERE id = ?", [tag, rescuer.as_str()]).unwrap();
+    drop(raw);
+    assert!(w.store.find::<Thread>(rescuer.as_str()).unwrap().unwrap().contact_conversation());
+    // Asked, or refused outright: never run.
+    if let Ok(applied) = w.store.apply(&Envelope::new(format!("contact-try-{}", rescuer), World::agent(&rescuer), in_sandbox(&rescuer, running("sb-work"))), w.now) {
+        assert_ne!(outcome(&applied), "ran");
+    }
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// How a thread's job start came out, refusals too: `ran`, `asked` or
 /// `refused`.
 fn tried(w: &mut World, by: &ThreadId, sandbox: JobSandbox) -> &'static str {
@@ -446,35 +600,49 @@ fn a_pull_lands_unasked_in_its_threads_own_folder_where_its_machine_keeps_it() {
     assert_eq!(tried(&mut w, &t, sent(format!("{threads}/{other}"))), "refused");
 }
 
-/// A pull that names no folder lands where its thread works: refused before
-/// anything is asked where that is another thread's own folder in Pill's
-/// state, whoever gave it, as its machine would refuse it; the thread's own
-/// lets it through, and another folder named does.
+/// A pull that names no folder lands where its thread's machine runs it. A
+/// thread that only reads shares the folder it was given: refused before
+/// anything is asked where that is another thread's own in Pill's state,
+/// whoever gave it, as its machine would refuse it once the job had run. One
+/// that edits may run in a worktree of its own made from it, so its machine
+/// says (`pill-node`'s `starter_folder_lineage`). Named, the folder is
+/// refused to both; the thread's own lets it through.
 #[test]
-fn a_pull_naming_no_folder_is_refused_where_its_thread_works_in_anothers_own() {
+fn a_pull_naming_no_folder_is_refused_where_a_reader_works_in_anothers_own() {
     const NOT_ITS_OWN: &str = "is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name";
     let mut w = World::new();
     boat(&mut w);
     let parent = w.thread(None, "Parent");
-    let asks = w.store.all::<Ask>().unwrap().len();
     let here = |to: Option<&str>| JobSandbox { upload: false, ..pulls(None, to) };
-    let refused = |w: &mut World, by: Actor, t: &ThreadId, sandbox: JobSandbox| match w.refused(by, in_sandbox(t, sandbox)) {
-        Rejected::Invalid { reason } => assert!(reason.contains(NOT_ITS_OWN) && !reason.contains(parent.as_str()), "{reason}"),
-        other => panic!("{other:?}"),
+    let refused = |w: &mut World, by: Actor, t: &ThreadId, sandbox: JobSandbox| {
+        let asks = w.store.all::<Ask>().unwrap().len();
+        match w.refused(by, in_sandbox(t, sandbox)) {
+            Rejected::Invalid { reason } => assert!(reason.contains(NOT_ITS_OWN) && !reason.contains(parent.as_str()), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "refused, never asked");
     };
+    let reads = w.role("Reader", |role| role.reads_only = true);
     // Its starter's own folder, or one in it, as the starter gave it.
     for folder in [format!("~/.pill/node/threads/{parent}"), format!("/Users/ardud/.pill/node/threads/{parent}/tree"), format!("~/.pill/hub/local-node/data/threads/{parent}")] {
-        let child = at_home(&mut w, World::agent(&parent), Some(&folder));
-        assert_eq!(w.store.find::<Thread>(child.as_str()).unwrap().unwrap().folder.as_deref(), Some(folder.as_str()), "the premise");
+        let reader = at_home_as(&mut w, World::agent(&parent), Some(&reads), Some(&folder));
+        let editor = at_home(&mut w, World::agent(&parent), Some(&folder));
+        for child in [&reader, &editor] {
+            assert_eq!(w.store.find::<Thread>(child.as_str()).unwrap().unwrap().folder.as_deref(), Some(folder.as_str()), "the premise");
+        }
         for sandbox in [here(None), pulls(None, None)] {
-            refused(&mut w, World::agent(&child), &child, sandbox.clone());
+            refused(&mut w, World::agent(&reader), &reader, sandbox.clone());
             // The member's word lands it there no more than the thread's.
             let member = w.member();
-            refused(&mut w, member, &child, sandbox);
+            refused(&mut w, member, &reader, sandbox.clone());
+            assert_eq!(tried(&mut w, &editor, sandbox), "ran", "{folder}: one that edits");
         }
-        assert_eq!(tried(&mut w, &child, here(Some(&format!("~/.pill/node/threads/{child}")))), "ran", "{folder}: its own, named");
-        // Sending it, with nothing brought back, is held as it was.
-        assert_eq!(tried(&mut w, &child, JobSandbox::default()), "ran", "{folder}");
+        for (child, only_reads) in [(&reader, true), (&editor, false)] {
+            for sandbox in [here(Some(&folder)), pulls(None, Some(&folder)), pulls(Some(&folder), None)] {
+                assert_eq!(tried(&mut w, child, sandbox), "refused", "{folder}, named");
+            }
+            assert_eq!(tried(&mut w, child, here(Some(&format!("~/.pill/node/threads/{child}")))), let_through(only_reads), "{folder}: its own, named");
+        }
     }
     // By a lookalike, of its own folder too, no thread is given one to work
     // in, the member's word or not.
@@ -493,42 +661,118 @@ fn a_pull_naming_no_folder_is_refused_where_its_thread_works_in_anothers_own() {
         let t: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
         assert_eq!(tried(&mut w, &t, here(None)), "ran", "{id}{inside}");
     }
-    assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "nothing refused was asked");
 }
 
-/// The same where a machine said it keeps its threads' folders elsewhere:
-/// its thread working in another's there is refused a pull that names no
-/// folder, one working in its own is not.
+/// A job that names no folder sends the one its thread's machine runs it
+/// in, which the folder on its row does not say: a thread that edits, given
+/// its starter's own, runs in a worktree of its own made from it. So it is
+/// never refused for that folder here, whoever starts it: its machine
+/// refuses to pack another's, before the job's command runs. Named, the
+/// folder is refused before anything is asked.
 #[test]
-fn a_pull_naming_no_folder_is_refused_in_anothers_folder_where_its_machine_keeps_them() {
+fn a_job_is_refused_anothers_own_folder_to_send_only_where_it_names_it() {
+    let mut w = World::new();
+    boat(&mut w);
+    let parent = w.thread(None, "Parent");
+    let reads = w.role("Reader", |role| role.reads_only = true);
+    for folder in [format!("~/.pill/node/threads/{parent}"), format!("/Users/ardud/.pill/node/threads/{parent}/tree"), format!("~/.pill/hub/local-node/data/threads/{parent}")] {
+        for role in [None, Some(&reads)] {
+            let child = at_home_as(&mut w, World::agent(&parent), role, Some(&folder));
+            assert_eq!(w.store.find::<Thread>(child.as_str()).unwrap().unwrap().folder.as_deref(), Some(folder.as_str()), "the premise");
+            let own = format!("~/.pill/node/threads/{child}");
+            // Its pull landing in the thread's own folder is held no more.
+            for sandbox in [JobSandbox::default(), pulls(None, Some(&own)), JobSandbox { upload: false, ..JobSandbox::default() }] {
+                assert_eq!(tried(&mut w, &child, sandbox), let_through(role.is_some()), "{folder}, {role:?}: none named");
+            }
+            let member = w.member();
+            let asks = w.store.all::<Ask>().unwrap().len();
+            for by in [World::agent(&child), World::agent(&parent), member] {
+                for sandbox in [JobSandbox { folder: Some(folder.clone()), ..JobSandbox::default() }, pulls(Some(&folder), Some(&own))] {
+                    let refused = w.refused(by.clone(), in_sandbox(&child, sandbox));
+                    assert!(matches!(refused, Rejected::Invalid { .. }), "{folder}, {role:?}, {by:?}: {refused:?}");
+                }
+            }
+            assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "refused, never asked");
+            for named in [own.as_str(), "/srv/data/app"] {
+                assert_eq!(tried(&mut w, &child, JobSandbox { folder: Some(named.into()), ..JobSandbox::default() }), let_through(role.is_some()), "{folder}, {role:?}: {named} sent");
+            }
+        }
+    }
+    // Its own folder in Pill's state, itself or one in it, and none at all.
+    for (id, inside) in [("thr_01JD0000000000000000000031", ""), ("thr_01JD0000000000000000000032", "/repo")] {
+        let mut create = new_thread(None, "Own");
+        create.id = Some(ThreadId::parse(id).unwrap());
+        create.folder = Some(format!("~/.pill/node/threads/{id}{inside}"));
+        let t: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+        assert_eq!(tried(&mut w, &t, JobSandbox::default()), "ran", "{id}{inside}");
+    }
+    assert_eq!(tried(&mut w, &parent, JobSandbox::default()), "ran", "no folder of its own given");
+}
+
+/// The same where a machine said it keeps its threads' folders elsewhere: a
+/// pull that names no folder is refused only a thread that only reads, given
+/// another's there; a job that names none to send, neither. Another's named
+/// is refused to both, and their own never is.
+#[test]
+fn only_a_reader_is_refused_an_unnamed_folder_of_anothers_where_its_machine_keeps_them() {
     let mut w = World::new();
     boat(&mut w);
     let node: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) })));
     let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("its place").id;
     let threads = "/var/lib/pill-hub/local-node/data/threads";
-    let (own, other) = ("thr_01JD0000000000000000000021", w.thread(None, "Other"));
-    let cases = [(format!("{threads}/{own}/repo"), "ran"), (format!("{threads}/{other}"), "refused"), (format!("/var/lib/pill-hub/local-node/data/thread\u{17F}/{other}/out"), "refused"), (threads.to_owned(), "refused")];
-    let made_in: Vec<(ThreadId, &str)> = cases
-        .iter()
-        .enumerate()
-        .map(|(i, (folder, come))| {
+    let other = w.thread(None, "Other");
+    let reads = w.role("Reader", |role| role.reads_only = true);
+    // Each thread, whether it only reads, the folder it was given, and
+    // whether that is another's.
+    let mut children: Vec<(ThreadId, bool, String, bool)> = Vec::new();
+    for (own, role) in [("thr_01JD0000000000000000000021", None), ("thr_01JD0000000000000000000022", Some(&reads))] {
+        let cases = [
+            (format!("{threads}/{own}/repo"), false),
+            (format!("{threads}/{other}"), true),
+            (format!("{threads}/{other}/tree"), true),
+            (format!("/var/lib/pill-hub/local-node/data/thread\u{17F}/{other}/out"), true),
+            (threads.to_owned(), true),
+        ];
+        for (i, (folder, anothers)) in cases.into_iter().enumerate() {
             let mut create = new_thread(None, "Stills");
             create.id = (i == 0).then(|| ThreadId::parse(own).unwrap());
+            create.role = role.cloned();
             create.place = Some(place.clone());
             create.folder = Some(folder.clone());
-            (made(&w.ok(w.member(), Command::ThreadCreate(create))), *come)
-        })
-        .collect();
+            // A member names no role: the hub starts a thread in one, and
+            // says where it comes from.
+            let by = if role.is_some() {
+                create.origin = Some(ThreadOrigin::Hub { why: "Dispatched".into(), hidden: false, scope: None });
+                Actor::Hub
+            } else {
+                w.member()
+            };
+            children.push((made(&w.ok(by, Command::ThreadCreate(create))), role.is_some(), folder, anothers));
+        }
+    }
     let here = JobSandbox { upload: false, ..pulls(None, None) };
-    for (t, _) in &made_in {
-        assert_eq!(tried(&mut w, t, here.clone()), "ran", "nothing said yet");
+    for (t, only_reads, ..) in &children {
+        assert_eq!(tried(&mut w, t, here.clone()), let_through(*only_reads), "nothing said yet");
     }
     w.hub(Command::HubNodeReported(NodeReported { node, os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None })).unwrap();
-    for ((t, come), (folder, _)) in made_in.iter().zip(&cases) {
-        assert_eq!(tried(&mut w, t, here.clone()), *come, "{folder}");
-        // Named, or sent whole, the folder it works in is no more its own.
-        for sandbox in [JobSandbox { upload: false, ..pulls(None, Some(folder)) }, pulls(Some(folder), None)] {
-            assert_eq!(tried(&mut w, t, sandbox), *come, "{folder}, named");
+    for (t, only_reads, folder, anothers) in &children {
+        let named = if *anothers { "refused" } else { let_through(*only_reads) };
+        let unnamed = if *only_reads { named } else { "ran" };
+        for sandbox in [here.clone(), pulls(None, None)] {
+            assert_eq!(tried(&mut w, t, sandbox), unnamed, "{folder}, only reads: {only_reads}");
+        }
+        for sandbox in [JobSandbox::default(), JobSandbox { upload: false, ..JobSandbox::default() }] {
+            assert_eq!(tried(&mut w, t, sandbox), let_through(*only_reads), "{folder}, only reads: {only_reads}, nothing brought back");
+        }
+        // Named, or sent whole, the folder it was given is no more its own.
+        let sent = JobSandbox { folder: Some(folder.clone()), ..JobSandbox::default() };
+        for sandbox in [JobSandbox { upload: false, ..pulls(None, Some(folder)) }, pulls(None, Some(folder)), pulls(Some(folder), None), sent.clone()] {
+            assert_eq!(tried(&mut w, t, sandbox), named, "{folder}, only reads: {only_reads}, named");
+        }
+        if *anothers {
+            let said = tried_why(&mut w, t, sent);
+            assert!(said.contains("nothing is sent from there") && said.contains("`sandbox.folder`") && said.contains("`upload: false`"), "{said}");
+            assert!(!said.contains("works in)") && !said.contains(threads) && !said.contains(other.as_str()), "says what was named, and no path: {said}");
         }
     }
 }
@@ -576,7 +820,8 @@ fn a_projects_threads_never_send_or_pass_on_anothers_folder_where_their_machine_
         };
         let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None }));
         for folder in &beside {
-            assert_eq!(tried(&mut w, &t, sends(folder)), "asked", "{folder}");
+            // Its machine would never pack it: refused, never asked.
+            assert_eq!(tried(&mut w, &t, sends(folder)), "refused", "{folder}");
             match w.refused(World::agent(&t), starts(std::slice::from_ref(folder))) {
                 Rejected::NotAllowed { reason } => assert!(reason.contains("only its own or a folder its line gave it is passed on"), "{folder}: {reason}"),
                 other => panic!("{folder}: {other:?}"),
@@ -1204,9 +1449,21 @@ fn pulls(folder: Option<&str>, to: Option<&str>) -> JobSandbox {
     JobSandbox { folder: folder.map(str::to_owned), pull: Some(JobPull { paths: vec!["out".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() }
 }
 
+/// How a job nothing refuses comes out: one of a thread that only reads is
+/// always asked.
+fn let_through(only_reads: bool) -> &'static str {
+    if only_reads { "asked" } else { "ran" }
+}
+
 /// A thread `by` starts in `folder`, outside every project.
 fn at_home(w: &mut World, by: Actor, folder: Option<&str>) -> ThreadId {
+    at_home_as(w, by, None, folder)
+}
+
+/// [`at_home`], in `role`.
+fn at_home_as(w: &mut World, by: Actor, role: Option<&RoleId>, folder: Option<&str>) -> ThreadId {
     let mut create = new_thread(None, "At home");
+    create.role = role.cloned();
     create.folder = folder.map(str::to_owned);
     made(&w.ok(by, Command::ThreadCreate(create)))
 }
@@ -1242,10 +1499,15 @@ fn a_folder_the_owners_assistant_gives_a_home_thread_takes_its_pulls_unasked() {
 
 /// Fails closed: a Home thread another Home thread started in a folder of
 /// its choosing, one with no folder, and one whose starter is the owner's
-/// assistant no longer at home (moved into a project, open or sealed).
+/// assistant no longer at home (moved into a project, open, or sealed as a
+/// record from before that move was refused left it).
 #[test]
 fn a_folder_no_one_trusted_gave_a_home_thread_never_takes_its_pulls_unasked() {
-    let mut w = World::new();
+    let dir = std::env::temp_dir().join(format!("pill-untrusted-pulls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
     boat(&mut w);
     crate::remote_commands::imessage(&mut w);
     let assistant = crate::remote_commands::owners_assistant(&mut w);
@@ -1274,20 +1536,37 @@ fn a_folder_no_one_trusted_gave_a_home_thread_never_takes_its_pulls_unasked() {
     let said = why(&mut w, &tilde, pulls(None, Some("/Users/ardud/Documents/foo")));
     assert!(said.contains("`/Users/ardud/Documents/foo` is outside") && said.contains("working folder `~/Documents/foo`)"), "{said}");
 
-    // The assistant moved into a project, then into a sealed one: neither
-    // gives a Home thread anything.
+    // The assistant moved into a project, then into a sealed one (refused
+    // now, so its wall is open on disk for the move alone): neither gives a
+    // Home thread anything.
     let given = at_home(&mut w, World::agent(&assistant), Some(GUIDE));
     assert_eq!(tried(&mut w, &given, pulls(None, None)), "ran", "the premise: trusted while it is at home");
     let (open, vault) = (w.project("Office"), w.project("Vault"));
     let wall: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client A".into(), sealed: true })));
-    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(wall) }));
-    for project in [open, vault] {
-        w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: assistant.clone(), project: Some(project.clone()) }));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(wall.clone()) }));
+    let seal = |sealed: bool| {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let changed = raw
+            .execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json(?1)) WHERE id = ?2", rusqlite::params![sealed.to_string(), wall.as_str()])
+            .unwrap();
+        assert_eq!(changed, 1, "{wall} rewritten");
+    };
+    for project in [open, vault.clone()] {
+        let moves = Command::ThreadMove(ThreadMove { thread: assistant.clone(), project: Some(project.clone()) });
+        if project == vault {
+            w.refused(w.member(), moves.clone());
+            seal(false);
+        }
+        w.ok(w.member(), moves);
+        seal(true);
         assert_eq!(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.as_ref(), Some(&assistant), "the premise: still the one named");
         let said = why(&mut w, &given, pulls(None, None));
         assert!(said.contains("is not a trusted write root"), "{said}");
         assert!(!said.contains("Office") && !said.contains("Vault") && !said.contains("Client A"), "{said}");
     }
+    assert!(w.store.find::<Compartment>(wall.as_str()).unwrap().unwrap().sealed, "the premise: sealed");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What a machine says of where it keeps its threads' own folders is where

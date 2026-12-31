@@ -142,7 +142,7 @@ test("first in the wave, a chunk that fails to come is said, and the part after 
   const said = t.mock.method(console, "error", () => {});
   const s = slotOf(true, () => Promise.reject(new Error("no chunk")));
   let next = 0;
-  const wave = ahead({ soon: [s.part, { here: () => false, preload: async () => void next++ }], later: () => [], test: true, settled: () => true, painted: async () => {} });
+  const wave = ahead({ soon: () => [s.part, { here: () => false, preload: async () => void next++ }], later: () => [], test: true, settled: () => true, painted: async () => {} });
   wave.start();
   await wave.soonIn;
   assert.equal(next, 1);

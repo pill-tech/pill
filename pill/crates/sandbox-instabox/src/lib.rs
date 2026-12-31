@@ -4,8 +4,8 @@
 //! v1.1 thread additions (`endpoint`, `resume`), v1.2's resource catalog
 //! and header-authenticated endpoints, v1.3's macOS sandboxes and v1.6's
 //! Windows and Android ones (`create --os`) and screens (`screen-start` and
-//! the rest, [`screen`]; `docs/pill-sandbox-plugin-spec.md`),
-//! over instabox.sh's REST API (`https://api.instabox.sh/v1/openapi.json`):
+//! the rest, [`screen`]) and v1.7's `daemon` and `create --endpoint-port`
+//! (`docs/pill-sandbox-plugin-spec.md`), over instabox.sh's REST API (`https://api.instabox.sh/v1/openapi.json`):
 //!
 //! - Every change of a sandbox (`POST /v1/machines`, `start`, `stop`,
 //!   `suspend`, `resume`, `DELETE`) is sent with an `Idempotency-Key` and
@@ -51,12 +51,12 @@
 //! is sent as `X-API-Key`; it is never printed.
 
 use base64::Engine;
-use pill_sandbox_sdk::args::{after_dashes, count_up_to, flag, no_more, one_of, option, options, ttl_s};
-use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
+use pill_sandbox_sdk::args::{after_dashes, count_up_to, flag, no_more, one_of, option, options, port_of, ttl_s};
+use pill_sandbox_sdk::deadline::{within_time, CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::query;
-use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeAndroid, DescribeMacos, DescribeResources, DescribeWindows, EndpointAnswer, Fields, SizeTier, API};
+use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeAndroid, DescribeMacos, DescribeResources, DescribeWindows, EndpointAnswer, ErrorAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{clean_name, epoch_s, idempotency_key, now_s, positive};
-use pill_sandbox_sdk::{call_timeout, codes, exit_code, port, sandbox_id, segment, shell_line, within_call, Api, ApiError, Auth, Deadline, Done, Fail, Method, Provider};
+use pill_sandbox_sdk::{call_timeout, codes, exit_code, port, sandbox_id, segment, shell_line, Api, ApiError, Asked, Auth, Deadline, Done, Fail, Method, Provider, Ticket};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -202,6 +202,9 @@ pub const TIMED_OUT_EXIT: i32 = 124;
 pub const EXEC_S: u64 = 100;
 /// All of an `exec` (pill gives it 120 s), when pill gives no time.
 const EXEC_WITHIN: Duration = Duration::from_secs(117);
+/// The least time removing a scratch file is given, though its request was let
+/// go of or has none left: within the 3 seconds pill still waits then.
+const TIDY_LEAST: Duration = Duration::from_secs(2);
 /// The least time left worth asking the sandbox once more after a command.
 const READ_BACK_LEAST: Duration = Duration::from_secs(5);
 /// Raw bytes of each of stdout and stderr a command's own answer carries
@@ -245,8 +248,11 @@ const STARTING: &[&str] = &["creating", "starting", "resuming"];
 /// answers `deleting` for a moment after a delete, then 404.
 pub const GOING: &[&str] = &["deleting", "deleted"];
 
-/// Where the plugin runs: its environment, read once.
+/// Where the plugin runs: its environment, read once per command.
 pub struct Env {
+    /// The daemon's client, asking for one request ([`daemon`]); none for a
+    /// command run by itself, which makes its own.
+    client: Option<Api>,
     pub key: Option<String>,
     pub base: String,
     /// [`TEMPLATE_VAR`]'s template, if it names one.
@@ -264,7 +270,8 @@ pub struct Env {
     pub exec_wait: Duration,
     /// All an `exec` may take, its output read back included.
     pub exec_within: Duration,
-    /// All `stop`, `kill`, `destroy` and `count` may take.
+    /// All `stop`, `kill`, `destroy` and `count` may take, within the call's
+    /// time when pill gives one.
     pub overall: Duration,
     /// How long `screen-start` waits for a screen to run.
     pub screen_wait: Duration,
@@ -273,15 +280,23 @@ pub struct Env {
 }
 
 impl Env {
+    /// The environment a command is run with.
     pub fn from_process() -> Env {
+        let call_s = call_timeout(pill_sandbox_sdk::util::var(pill_sandbox_sdk::TIMEOUT_VAR).as_deref());
+        Env::given(call_s.map(Duration::from_secs))
+    }
+
+    /// The environment of a call that begins now and that pill gives `call`
+    /// in all.
+    fn given(call: Option<Duration>) -> Env {
         use pill_sandbox_sdk::util::{first_var, millis, var};
         let started = Instant::now();
-        let call_s = call_timeout(var(pill_sandbox_sdk::TIMEOUT_VAR).as_deref());
         let wait = |name: &str, given: u64, not_given: u64| {
             let asked: Option<u64> = var(name).and_then(|v| v.parse().ok());
-            within_call(Duration::from_millis(asked.unwrap_or(if call_s.is_some() { given } else { not_given })), call_s)
+            within_time(Duration::from_millis(asked.unwrap_or(if call.is_some() { given } else { not_given })), call)
         };
         Env {
+            client: None,
             key: first_var(&[KEY_VAR, CREDENTIAL_VAR]),
             base: var(URL_VAR).unwrap_or_else(|| DEFAULT_URL.to_owned()),
             template: var(TEMPLATE_VAR).map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()),
@@ -290,14 +305,17 @@ impl Env {
             create_wait: wait("PILL_SANDBOX_INSTABOX_CREATE_WAIT_MS", CREATE_WAIT_MS, CREATE_WAIT_MS),
             resume_wait: wait("PILL_SANDBOX_INSTABOX_RESUME_WAIT_MS", RESUME_WAIT_MS, OVERALL_MS),
             exec_wait: millis("PILL_SANDBOX_INSTABOX_EXEC_WAIT_MS", 30_000),
-            exec_within: within_call(EXEC_WITHIN, call_s),
-            overall: millis("PILL_SANDBOX_INSTABOX_DEADLINE_MS", OVERALL_MS),
+            exec_within: within_time(EXEC_WITHIN, call),
+            overall: within_time(millis("PILL_SANDBOX_INSTABOX_DEADLINE_MS", OVERALL_MS), call),
             screen_wait: wait("PILL_SANDBOX_INSTABOX_SCREEN_WAIT_MS", SCREEN_WAIT_MS, SCREEN_WAIT_MS),
             action_within: wait("PILL_SANDBOX_INSTABOX_ACTION_MS", ACTION_WITHIN_MS, ACTION_WITHIN_MS),
         }
     }
 
     fn api(&self) -> Result<Api, Fail> {
+        if let Some(api) = &self.client {
+            return Ok(api.clone());
+        }
         let key = self.key.as_deref().ok_or_else(|| Fail::new(1, codes::NO_CREDENTIAL, format!("no instabox.sh key: set {KEY_VAR} (or {CREDENTIAL_VAR})")))?;
         client(&self.base, key).map_err(|why| Fail::new(1, codes::INTERNAL, why))
     }
@@ -401,6 +419,11 @@ pub fn describe_resources() -> DescribeResources {
     }
 }
 
+/// The options `create` takes besides `image` and `thread`.
+fn create_options() -> Vec<String> {
+    ["project", "ttl", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "endpoint_port"].map(String::from).to_vec()
+}
+
 /// The handshake: no network, no key needed.
 pub fn describe() -> Value {
     let d = Describe {
@@ -408,11 +431,11 @@ pub fn describe() -> Value {
         name: "instabox.sh".into(),
         secrets: vec![KEY_VAR.into()],
         setup_url: Some(SETUP_URL.into()),
-        create: ["project", "ttl", "isolated", "size", "vcpu", "ram_gb", "gpu", "os"].map(String::from).to_vec(),
+        create: create_options(),
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: true, age: true, resources: true, stop_action: true, warm_bases: false },
         // instabox.sh has no inbound modes: a sandbox takes no connection
         // but through its API and the ports it publishes.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, screen: true, screen_stream: true, screen_vnc: true, ..Capabilities::default() }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, screen: true, screen_stream: true, screen_vnc: true, daemon: true, ..Capabilities::default() }),
         resources: Some(describe_resources()),
         tier: None,
     };
@@ -502,7 +525,7 @@ pub fn list_item(machine: &Value, now: i64) -> Option<Value> {
 /// Runs one command. `stdin` is read by `exec` alone.
 pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<Vec<u8>>, Fail>) -> Result<Done, Fail> {
     let Some(command) = args.first() else {
-        return Err(Fail::usage("name a command: describe, count, list, create, status, exec, sync, stop, kill, destroy, endpoint, resume or a screen's (screen-start, screen-action, ...)"));
+        return Err(Fail::usage("name a command: describe, count, list, create, status, exec, sync, stop, kill, destroy, endpoint, resume, daemon or a screen's (screen-start, screen-action, ...)"));
     };
     let rest = &args[1..];
     match command.as_str() {
@@ -517,7 +540,7 @@ pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<
         }
         "create" => {
             let (valued, isolated) = flag(rest, "--isolated")?;
-            let given = options(&valued, &["--image", "--thread", "--project", "--ttl", "--size", "--vcpu", "--ram-gb", "--gpu", "--os"])?;
+            let given = options(&valued, &["--image", "--thread", "--project", "--ttl", "--size", "--vcpu", "--ram-gb", "--gpu", "--os", "--endpoint-port"])?;
             let image = option(&given, "--image").ok_or_else(|| Fail::usage("`create` needs `--image`"))?;
             let thread = label("--thread", option(&given, "--thread").ok_or_else(|| Fail::usage("`create` needs `--thread`"))?)?;
             let project = option(&given, "--project").map(|p| label("--project", p)).transpose()?;
@@ -530,6 +553,7 @@ pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<
                 gpu: option(&given, "--gpu").map(gpu).transpose()?,
                 isolated,
                 os: option(&given, "--os").map(Os::asked).transpose()?.unwrap_or_default(),
+                endpoint_port: option(&given, "--endpoint-port").map(|p| port_of("--endpoint-port", p).and_then(publishable)).transpose()?,
             };
             if opts.size.is_some() && (opts.vcpu.is_some() || opts.ram_gb.is_some()) {
                 return Err(Fail::invalid_input("name a `--size`, or `--vcpu` and `--ram-gb`, not both"));
@@ -574,16 +598,48 @@ pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<
             let opts: Vec<String> = before.iter().chain(more).cloned().collect();
             let (valued, public) = flag(&opts, "--public")?;
             let given = options(&valued, &["--port"])?;
-            let port = port(option(&given, "--port").ok_or_else(|| Fail::usage("`endpoint` needs `--port <p>`"))?)?;
-            if RESERVED_PORTS.contains(&port) {
-                return Err(Fail::invalid_input(format!("port {port} is instabox.sh's own (5901 and 6768 are kept for its desktop and Orca)")));
-            }
+            let port = port(option(&given, "--port").ok_or_else(|| Fail::usage("`endpoint` needs `--port <p>`"))?).and_then(publishable)?;
             endpoint(&env.api()?, env, id, port, public).map(Done::Json)
         }
         _ if command.starts_with("screen-") => screen::run(command, rest, env, stdin),
         "warm" => Err(Fail::unsupported("instabox.sh keeps no warm bases for pill (`warm_bases` is not declared)")),
+        // v1.4's and v1.7's, which it does not declare.
+        "endpoint-revoke" | "upload-tar" => Err(Fail::unsupported(format!("instabox.sh has no `{command}` for pill (it is not declared)"))),
+        "daemon" => Err(Fail::usage("`daemon` is run alone, with nothing after it")),
         other => Err(Fail::unknown_command(other)),
     }
+}
+
+/// `daemon` (v1.7): every command but a screen's, many at once, on one client
+/// whose connections to instabox.sh are kept from one to the next. Its key is
+/// looked at first ([`Api::for_daemon`]).
+fn daemon(env: &Env) -> i32 {
+    let said = pill_sandbox_sdk::Daemon { plugin: "pill-sandbox-instabox", secrets: env.key.iter().cloned().collect(), takes: create_options() };
+    pill_sandbox_sdk::daemon::run(said, || {
+        let api = env.api()?.for_daemon(&format!("/v1/machines?limit=1&metadata={}", query("pill:1")))?;
+        Ok(move |ticket: &Ticket, asked: &Asked| {
+            let env = Env { client: Some(api.with_ticket(ticket.clone())), ..Env::given(ticket.time_left()) };
+            run(&asked.args, &env, &mut || stdin_of(asked))
+        })
+    })
+}
+
+/// What a daemon's `exec` is given on stdin: at most [`STDIN_MOST`] bytes.
+fn stdin_of(asked: &Asked) -> Result<Option<Vec<u8>>, Fail> {
+    let Some(b64) = &asked.stdin_b64 else { return Ok(None) };
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|_| Fail::usage("`stdin_b64` is not base64"))?;
+    if bytes.len() > STDIN_MOST {
+        return Err(Fail::new(1, codes::BAD_STDIN, format!("stdin is past {} MiB", STDIN_MOST / (1024 * 1024))));
+    }
+    Ok(Some(bytes))
+}
+
+/// `port`, unless it is one instabox.sh keeps ([`RESERVED_PORTS`]).
+fn publishable(port: u16) -> Result<u16, Fail> {
+    if RESERVED_PORTS.contains(&port) {
+        return Err(Fail::invalid_input(format!("port {port} is instabox.sh's own (5901 and 6768 are kept for its desktop and Orca)")));
+    }
+    Ok(port)
 }
 
 /// A thread's or project's id as a metadata value: at most 512 characters
@@ -657,17 +713,43 @@ fn is_operation(v: &Value) -> bool {
 /// again once with the same key: instabox.sh makes one change for it. The
 /// outer error is the call's time running out.
 fn change(api: &Api, method: Method, path: &str, body: Option<&Value>, extra: &[(&str, &str)], deadline: &Deadline) -> Result<Result<Value, ApiError>, Fail> {
-    let key = idempotency_key("pill-");
-    let mut headers: Vec<(&str, &str)> = vec![("Idempotency-Key", key.as_str())];
+    change_under(&idempotency_key("pill-"), &mut false, api, method, path, body, extra, deadline)
+}
+
+/// [`change`] under the caller's own `key`: `unsure` is set once an answer was
+/// lost, as the change may have been made then whatever a later answer says.
+#[allow(clippy::too_many_arguments)]
+fn change_under(key: &str, unsure: &mut bool, api: &Api, method: Method, path: &str, body: Option<&Value>, extra: &[(&str, &str)], deadline: &Deadline) -> Result<Result<Value, ApiError>, Fail> {
+    let mut headers: Vec<(&str, &str)> = vec![("Idempotency-Key", key)];
     headers.extend_from_slice(extra);
+    let mut lost = |got: &Result<Value, ApiError>| {
+        let lost = got.as_ref().is_err_and(ApiError::is_transient);
+        *unsure |= lost;
+        lost
+    };
     let got = api.call(method.clone(), path, body, &headers, deadline.request()?);
-    match got {
-        Err(err) if err.is_transient() && deadline.left() > Duration::from_secs(2) => {
-            std::thread::sleep(Duration::from_millis(500));
-            Ok(api.call(method, path, body, &headers, deadline.request()?))
-        }
-        got => Ok(got),
+    if !lost(&got) || deadline.left() <= Duration::from_secs(2) {
+        return Ok(got);
     }
+    api.pause(Duration::from_millis(500));
+    let got = api.call(method, path, body, &headers, deadline.request()?);
+    lost(&got);
+    Ok(got)
+}
+
+/// The codes a hub reads as "nothing was made" (the spec's `--job`), and a
+/// daemon's `cancelled`, which says so too: never given once a sandbox may
+/// have been.
+const REFUSALS: [&str; 9] = ["invalid_input", "unsupported", "size_refused", "unauthorized", "forbidden", "api_key_action_forbidden", "quota_exceeded", "rate_limited", codes::CANCELLED];
+
+/// Why a `create` was not taken. Once `unsure` whether an earlier ask made a
+/// sandbox, a code that says none was ([`REFUSALS`]) is about the last ask
+/// alone: `create_failed`, and the hub looks for the sandbox.
+fn not_made(fail: Fail, unsure: bool) -> Fail {
+    if !unsure || !REFUSALS.iter().any(|c| c.eq_ignore_ascii_case(fail.code.trim())) {
+        return fail;
+    }
+    Fail::new(1, codes::CREATE_FAILED, format!("{}; an earlier answer was lost, so a sandbox may have been made", fail.message))
 }
 
 /// How an operation ended, as far as it was waited for.
@@ -722,7 +804,7 @@ fn wait_op(api: &Api, env: &Env, mut op: Value, deadline: &Deadline, failed: &st
         // look again after the poll's wait, never in a busy loop.
         let quick = env.poll.saturating_sub(asked.elapsed());
         if !quick.is_zero() && !matches!(op.get("state").and_then(Value::as_str), Some("succeeded" | "failed")) {
-            std::thread::sleep(quick.min(deadline.left()));
+            api.pause(quick.min(deadline.left()));
         }
     }
 }
@@ -746,6 +828,9 @@ pub struct CreateOpts<'a> {
     /// v1.3 `--os`: any but Linux is made from its OS's own template, a
     /// Mac's with its lease accepted.
     pub os: Os,
+    /// v1.7 `--endpoint-port`: a port published privately once the sandbox
+    /// runs, its address answered with it.
+    pub endpoint_port: Option<u16>,
 }
 
 impl CreateOpts<'_> {
@@ -913,8 +998,18 @@ fn create_body(image: &str, template: Option<&str>, thread: &str, opts: &CreateO
 }
 
 /// `create`: a sandbox for `thread`, waited for until it takes commands,
-/// its work folder made. Still starting when the time is up: `starting`.
+/// its work folder made and, asked for, [`CreateOpts::endpoint_port`]
+/// published. Still starting when the time is up: `starting`.
+///
+/// Once it has an id it is answered with it: a port that cannot be published
+/// is `endpoint_error` beside it, never a failure, and a request cancelled
+/// from then on (a daemon's) is `starting`, for pill to destroy. Cancelled
+/// before instabox.sh is asked, nothing is made; while it is asked, its answer
+/// is waited for.
 pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
+    let ticket = api.ticket();
+    // What makes a sandbox, or deletes one, is asked to its end.
+    let sure = &api.detached();
     let deadline = env.deadline(env.create_wait, "create");
     let suffix: String = idempotency_key("").chars().take(8).collect();
     let image = image.trim();
@@ -961,17 +1056,27 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
         }
         fail
     };
+    // Whether an answer was lost: a sandbox may be made for the key by then, so
+    // it is asked under that key alone from there on, never for a second.
+    let (mut key, mut unsure) = (idempotency_key("pill-"), false);
     let made = loop {
-        match change(api, Method::POST, "/v1/machines", Some(&body), &[], &deadline)? {
+        // Nothing is made yet, as far as is known.
+        api.go_on().map_err(|err| not_made(fail(err), unsure))?;
+        match change_under(&key, &mut unsure, sure, Method::POST, "/v1/machines", Some(&body), &[], &deadline)? {
             Ok(made) => break made,
             // Too many starts in the last minute (the Free plan allows 3): waited
             // out as instabox.sh asks, while the create's time allows it. A
             // refused create made nothing, so the next ask has a key of its own.
             Err(err) if err.status() == Some(429) && err.code() == "rate_limited" => match retry_after(&err) {
-                Some(wait) if deadline.left() > wait + CREATE_AFTER_WAIT => std::thread::sleep(wait + Duration::from_millis(250)),
-                _ => return Err(fail(err)),
+                Some(wait) if deadline.left() > wait + CREATE_AFTER_WAIT => {
+                    api.pause(wait + Duration::from_millis(250));
+                    if !unsure {
+                        key = idempotency_key("pill-");
+                    }
+                }
+                _ => return Err(not_made(fail(err), unsure)),
             },
-            Err(err) => return Err(refused(err)),
+            Err(err) => return Err(not_made(refused(err), unsure)),
         }
     };
     let id = if is_operation(&made) { made.get("machineId") } else { machine_of(&made).get("id") }
@@ -979,17 +1084,31 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
         .ok_or_else(|| Fail::bad_answer("instabox.sh took the create and named no sandbox"))?
         .to_owned();
     sandbox_id(&id).map_err(|_| Fail::bad_answer("instabox.sh gave a sandbox id pill cannot pass on"))?;
+    ticket.made(&id);
+    let starting = |machine: &Value| Ok(said(json!({ "id": id, "state": "starting" }), machine));
     // A sandbox that failed is deleted with a budget of its own: never
-    // left running up a bill because the create's time was spent.
-    let cleanup = |fail: Fail| {
-        let _ = destroy_within(api, env, &id, REQUEST);
-        fail
+    // left running up a bill because the create's time was spent. One that
+    // could not be deleted is there still, and said so with its id: a failure
+    // would leave it with nothing knowing of it. One whose request was let go
+    // of has not failed: pill is told of it, and destroys it.
+    let failed = |fail: Fail, machine: &Value| {
+        if ticket.is_cancelled() {
+            return starting(machine);
+        }
+        if let Err(undeleted) = destroy_within(sure, env, &id, REQUEST) {
+            let brief = |fail: &Fail| api.brief(&redact_port_tokens(&fail.message), 120);
+            api.warn(&format!("sandbox {id} failed and could not be deleted, and is said to be starting: {}; its delete: {}", brief(&fail), brief(&undeleted)));
+            return starting(machine);
+        }
+        ticket.unmade();
+        Err(fail)
     };
     let mut machine = if is_operation(&made) {
-        match wait_op(api, env, made, &deadline, codes::CREATE_FAILED).map_err(cleanup)? {
-            OpEnd::Succeeded(op) if machine_of(&op).get("id").is_some() => machine_of(&op).clone(),
-            OpEnd::Succeeded(_) => Value::Null,
-            OpEnd::Pending => return Ok(said(json!({ "id": id, "state": "starting" }), &Value::Null)),
+        match wait_op(api, env, made, &deadline, codes::CREATE_FAILED) {
+            Ok(OpEnd::Succeeded(op)) if machine_of(&op).get("id").is_some() => machine_of(&op).clone(),
+            Ok(OpEnd::Succeeded(_)) => Value::Null,
+            Ok(OpEnd::Pending) => return starting(&Value::Null),
+            Err(fail) => return failed(fail, &Value::Null),
         }
     } else {
         machine_of(&made).clone()
@@ -999,49 +1118,67 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
         let state = state_of(&machine);
         if matches!(state, "error" | "deleting" | "deleted" | "stopped" | "stopping" | "suspended") {
             let why = last_error(&machine);
-            return Err(cleanup(Fail::new(1, codes::CREATE_FAILED, format!("instabox.sh's sandbox {id} did not start (it is {state}){why}"))));
+            return failed(Fail::new(1, codes::CREATE_FAILED, format!("instabox.sh's sandbox {id} did not start (it is {state}){why}")), &machine);
         }
         if deadline.left() < env.poll + Duration::from_millis(500) {
-            return Ok(said(json!({ "id": id, "state": "starting" }), &machine));
+            return starting(&machine);
         }
         if !machine.is_null() {
-            std::thread::sleep(env.poll);
+            api.pause(env.poll);
         }
         // The id is known from here on: out of time is `starting` with it,
         // and a refusal deletes the sandbox before it is told.
         let Ok(within) = deadline.request() else {
-            return Ok(said(json!({ "id": id, "state": "starting" }), &machine));
+            return starting(&machine);
         };
         match get(api, &id, within) {
             Ok(now) => machine = now,
             // A moment's trouble, a sandbox not listed yet, or asked too often: look again.
             Err(err) if passing(&err) || gone(&err) || err.status() == Some(429) => machine = json!({ "state": "creating" }),
-            Err(err) => return Err(cleanup(fail(err))),
+            Err(err) => return failed(fail(err), &machine),
         }
     }
+    // It runs: answered with the address asked for, or why there is none.
+    let running = |machine: &Value| {
+        let mut out = json!({ "id": id, "state": "running" });
+        if let Some(port) = opts.endpoint_port {
+            match endpoint_by(api, &id, port, false, &Deadline::within(env.overall.min(deadline.left()), "endpoint")) {
+                Ok(at) => out["endpoint"] = at,
+                Err(_) if ticket.is_cancelled() => return starting(machine),
+                Err(fail) => out["endpoint_error"] = json!(ErrorAnswer::from(fail)),
+            }
+        }
+        Ok(said(out, machine))
+    };
     // `exec` runs in the work folder, and `sync` copies it back. Making it
     // now proves the sandbox takes commands; with too little time left it
     // is left to `exec`, which makes it before every command.
     if deadline.left() < MKDIR_LEAST {
-        let state = if opts.os == Os::Android { "starting" } else { "running" };
-        return Ok(said(json!({ "id": id, "state": state }), &machine));
+        return if opts.os == Os::Android { starting(&machine) } else { running(&machine) };
     }
     let asking = Asking { retry_for: Duration::from_secs(10), poll: env.poll, most: deadline.left(), quiet: true };
     let made_dir = command(api, &id, &format!("mkdir -p {WORK_DIR}"), None, 15, asking);
-    let failed = match made_dir {
+    let broke = match made_dir {
         Ok(done) if done.get("exitCode").and_then(Value::as_i64) == Some(0) => None,
         Ok(done) => Some(format!("it exited {}", done.get("exitCode").map(Value::to_string).unwrap_or_else(|| "without a code".into()))),
+        // Cut short by the create's time alone: as with too little of it left
+        // to begin.
+        Err(_) if deadline.left() < Duration::from_millis(500) => return if opts.os == Os::Android { starting(&machine) } else { running(&machine) },
         Err(fail) => Some(fail.message),
     };
-    if let Some(why) = failed {
-        return Err(cleanup(Fail::new(1, codes::CREATE_FAILED, format!("instabox.sh's sandbox {id} could not make its work folder: {why}"))));
+    if let Some(why) = broke {
+        return failed(Fail::new(1, codes::CREATE_FAILED, format!("instabox.sh's sandbox {id} could not make its work folder: {why}")), &machine);
     }
     // A phone takes `adb` once it has booted, about 20 seconds after its
     // sandbox: until then it is still starting.
-    if opts.os == Os::Android && !adb::booted_within(api, env, &id, &deadline).map_err(cleanup)? {
-        return Ok(said(json!({ "id": id, "state": "starting" }), &machine));
+    if opts.os == Os::Android {
+        match adb::booted_within(api, env, &id, &deadline) {
+            Ok(true) => {}
+            Ok(false) => return starting(&machine),
+            Err(fail) => return failed(fail, &machine),
+        }
     }
-    Ok(said(json!({ "id": id, "state": "running" }), &machine))
+    running(&machine)
 }
 
 /// `status`: a sandbox being deleted, or deleted, is `not_found`, never
@@ -1082,7 +1219,7 @@ pub fn stop(api: &Api, env: &Env, id: &str, kill: bool) -> Result<Value, Fail> {
                     "stopped" | "stopping" | "deleting" | "deleted" => return stopped(),
                     // Paused: stopped without waking it, its memory dropped.
                     "suspended" if body.get("discardMemory").is_none() => body = json!({ "discardMemory": true, "now": true }),
-                    _ if deadline.left() > env.poll + Duration::from_secs(1) => std::thread::sleep(env.poll),
+                    _ if deadline.left() > env.poll + Duration::from_secs(1) => api.pause(env.poll),
                     _ => return Err(fail(err)),
                 }
             }
@@ -1120,7 +1257,7 @@ fn destroy_by(api: &Api, env: &Env, id: &str, deadline: &Deadline, wait: bool) -
             }
             Err(err) if gone(&err) => return destroyed(),
             // Another change is under way: ask again once it may be done.
-            Err(err) if err.code() == "operation_conflict" && deadline.left() > env.poll + Duration::from_secs(1) => std::thread::sleep(retry_after(&err).unwrap_or(env.poll).min(Duration::from_secs(5))),
+            Err(err) if err.code() == "operation_conflict" && deadline.left() > env.poll + Duration::from_secs(1) => api.pause(retry_after(&err).unwrap_or(env.poll).min(Duration::from_secs(5))),
             Err(err) => return Err(fail(err)),
         }
     }
@@ -1148,7 +1285,7 @@ fn wait_gone(api: &Api, env: &Env, id: &str, deadline: &Deadline) {
         if deadline.left() < env.poll + Duration::from_millis(500) {
             return;
         }
-        std::thread::sleep(env.poll);
+        api.pause(env.poll);
     }
 }
 
@@ -1177,7 +1314,7 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                 if deadline.left() < env.poll + Duration::from_millis(200) {
                     return out_of_time(waking);
                 }
-                std::thread::sleep(env.poll);
+                api.pause(env.poll);
                 continue;
             }
             Err(err) => return Err(fail(err)),
@@ -1220,7 +1357,7 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
         if deadline.left() < env.poll + Duration::from_millis(200) {
             return out_of_time(waking);
         }
-        std::thread::sleep(env.poll);
+        api.pause(env.poll);
     }
 }
 
@@ -1267,7 +1404,7 @@ fn command(api: &Api, id: &str, line: &str, stdin: Option<&str>, timeout_s: u64,
         }
         match api.call(Method::POST, &path, Some(&body), &[], Duration::from_secs(timeout_s + 15).min(how.most)) {
             Ok(done) => return Ok(done),
-            Err(err) if not_yet(&err) && started.elapsed() < how.retry_for => std::thread::sleep(how.poll),
+            Err(err) if not_yet(&err) && started.elapsed() < how.retry_for => api.pause(how.poll),
             Err(err) => return Err(fail(err)),
         }
     }
@@ -1421,9 +1558,22 @@ fn staged(api: &Api, id: &str, cmd: &[String], bytes: &[u8], how: Asking, run: R
     };
     let ran = go();
     if ran.is_err() {
-        let _ = command(api, id, &format!("rm -f {file}"), None, 15, how.quiet(Duration::from_secs(30)));
+        tidy(api, id, &file, how);
     }
     ran
+}
+
+/// Removes a scratch file of a call's, whatever became of it, within the
+/// call's time. One that was let go of, or has none left, has [`TIDY_LEAST`]
+/// for it, so it is still answered soon.
+fn tidy(api: &Api, id: &str, file: &str, how: Asking) {
+    let most = Duration::from_secs(30);
+    let how = match api.ticket().answer_left() {
+        _ if api.ticket().is_cancelled() => Asking { retry_for: Duration::ZERO, ..how.quiet(TIDY_LEAST) },
+        Some(left) => how.quiet(most.min(left).max(TIDY_LEAST)),
+        None => how.quiet(most),
+    };
+    let _ = command(&api.detached(), id, &format!("rm -f {file}"), None, 15, how);
 }
 
 /// The flag the sandbox's `base64` decodes with, tried on a known value:
@@ -1569,7 +1719,7 @@ pub fn sync(api: &Api, env: &Env, id: &str, to: &Path) -> Result<Value, Fail> {
     let how = Asking { retry_for: Duration::from_secs(10), poll: env.poll, most: Duration::from_secs(COMMAND_S + 15), quiet: true };
     let file = scratch_file("sync");
     let fetched = fetch(api, id, &file, how);
-    let _ = command(api, id, &format!("rm -f {file}"), None, 15, how.quiet(Duration::from_secs(30)));
+    tidy(api, id, &file, how);
     let Some(gz) = fetched? else {
         return Ok(json!({ "bytes": 0, "files": 0, "skipped": 0 }));
     };
@@ -1691,7 +1841,11 @@ fn scrubbed(mut fail: Fail, held: &[&str]) -> Fail {
 /// and no URL is printed.
 pub fn endpoint(api: &Api, env: &Env, id: &str, port: u16, public: bool) -> Result<Value, Fail> {
     // Both asks within the one call's time pill gives a read.
-    let deadline = env.deadline(env.overall, "endpoint");
+    endpoint_by(api, id, port, public, &env.deadline(env.overall, "endpoint"))
+}
+
+/// [`endpoint`] within `deadline`: `create` gives it what is left of its own.
+fn endpoint_by(api: &Api, id: &str, port: u16, public: bool, deadline: &Deadline) -> Result<Value, Fail> {
     let path = format!("/v1/machines/{}/ports", segment(id));
     let mut body = json!({ "port": port, "access": if public { "public" } else { "private" } });
     let mut got = api.call(Method::POST, &path, Some(&body), &[], deadline.request()?).map_err(|err| scrubbed(fail(err), &[]))?;
@@ -1704,7 +1858,7 @@ pub fn endpoint(api: &Api, env: &Env, id: &str, port: u16, public: bool) -> Resu
         // the publication is still the one it was given for. Rotating it
         // instead would cut every connection that uses it (a WebSocket the
         // hub holds open) and refuse the token pill already has.
-        match publication(&got).and_then(|p| kept_token(api, id, port, p, &deadline)) {
+        match publication(&got).and_then(|p| kept_token(api, id, port, p, deadline)) {
             Some(kept) => got["token"] = json!(kept),
             None => {
                 body["rotateToken"] = json!(true);
@@ -1726,7 +1880,7 @@ pub fn endpoint(api: &Api, env: &Env, id: &str, port: u16, public: bool) -> Resu
     }
     if private && fresh {
         if let (Some(publication), Some(token)) = (publication(&got), token.as_deref()) {
-            keep_token(api, id, port, publication, token, &deadline);
+            keep_token(api, id, port, publication, token, deadline);
         }
     }
     // `Authorization: Bearer` is what instabox.sh's proxy takes on every
@@ -1800,6 +1954,9 @@ pub fn read_stdin() -> Result<Option<Vec<u8>>, Fail> {
 
 /// Runs the plugin as a program would be run: the exit code to leave with.
 pub fn main_with(args: &[String], env: &Env) -> i32 {
+    if args == ["daemon"] {
+        return daemon(env);
+    }
     let secrets: Vec<&str> = env.key.as_deref().into_iter().collect();
     let result = run(args, env, &mut read_stdin);
     pill_sandbox_sdk::finish(result, &secrets, &mut std::io::stdout().lock(), &mut std::io::stderr().lock())
@@ -2166,11 +2323,12 @@ mod tests {
     }
 
     #[test]
-    fn describe_is_v1_6_and_the_hub_reads_it() {
+    fn describe_is_v1_7_and_the_hub_reads_it() {
         let d: Describe = serde_json::from_value(describe()).unwrap();
         assert_eq!((d.api, d.name.as_str(), d.secrets.clone()), (1, "instabox.sh", vec![KEY_VAR.to_owned()]));
         assert!(!d.fields.warm_bases && d.fields.live_sandboxes && d.fields.stop_action);
-        assert_eq!(d.capabilities, Some(Capabilities { endpoint: true, resume: true, screen: true, screen_stream: true, screen_vnc: true, ..Capabilities::default() }));
+        assert_eq!(d.capabilities, Some(Capabilities { endpoint: true, resume: true, screen: true, screen_stream: true, screen_vnc: true, daemon: true, ..Capabilities::default() }));
+        assert!(d.create.iter().any(|c| c == "endpoint_port"));
         assert!(!d.create.iter().any(|c| c == "inbound" || c == "from"));
     }
 }

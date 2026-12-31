@@ -777,7 +777,7 @@ export class Bridge {
   private port: PortLike | null = null;
   private greeted = false;
   /** The latest pushes made before the frame's channel opened, sent as it opens. */
-  private early: { tokens: Record<string, unknown> | null; pick: boolean | null; vouch: boolean } = { tokens: null, pick: null, vouch: false };
+  private early: { tokens: Record<string, unknown> | null; pick: boolean | null; vouch: boolean; customize: string | null } = { tokens: null, pick: null, vouch: false, customize: null };
   /** The app asked the bootstrap to vouch for its document and has not heard `loaded` yet. */
   private vouching = false;
   /** The View's `localStorage` as the member's store holds it, as far as this mount knows. */
@@ -865,9 +865,10 @@ export class Bridge {
     this.port = port;
     port.onmessage = (ev) => this.take(ev.data);
     port.start?.();
-    const { tokens, pick, vouch } = this.early;
-    this.early = { tokens: null, pick: null, vouch: false };
+    const { tokens, pick, vouch, customize } = this.early;
+    this.early = { tokens: null, pick: null, vouch: false, customize: null };
     if (tokens) this.send({ ...tokens, t: "tokens" });
+    if (customize !== null) this.send({ t: "customize", text: customize });
     if (pick !== null) this.send({ t: "pick", on: pick });
     if (vouch) this.send({ t: "vouch" });
     const lsEarly = this.lsEarly;
@@ -1173,6 +1174,16 @@ export class Bridge {
       return;
     }
     this.send({ ...msg, t: "tokens" });
+  }
+
+  /** The page's settings block as it reads now (`customize.ts` `textWith`): the frame puts it in and tells the page. */
+  customize(text: string): void {
+    if (this.revoked) return;
+    if (!this.port) {
+      this.early.customize = text;
+      return;
+    }
+    this.send({ t: "customize", text });
   }
 
   /**

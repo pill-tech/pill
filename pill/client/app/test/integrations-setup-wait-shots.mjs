@@ -207,7 +207,7 @@ const coarse = async (app, finger, more = []) => {
   await app.send("Emulation.setScrollbarsHidden", { hidden: true });
   await app.send("Emulation.setEmulatedMedia", { features: ["hover", "any-hover"].map((name) => ({ name, value: "none" })).concat(["pointer", "any-pointer"].map((name) => ({ name, value: "coarse" })), more) });
 };
-/** The longest form of its own: a guide, two fields and two secrets, with the wait under them. */
+/** The longest form of its own: two fields and two secrets, with the wait under them. */
 const LONG = { id: "contabo", press: /^Test and connect$/, name: "Contabo" };
 const said = (e) => String(e?.message ?? e).slice(0, 300);
 

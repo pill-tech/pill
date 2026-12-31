@@ -141,11 +141,15 @@ pub fn table_of(harness: &Harness) -> HarnessSettings {
 /// name: a harness speaks one format for one model. The workspace's
 /// pill-router, while it is connected and on and a harness that reaches it
 /// through the gateway is put on it (`routing`: the gateway's views of it are
-/// made for those alone), serves each model the member left on in the
-/// format of its first HTTP wire ([`pill_proto::PillRouterModel::format`]);
-/// with none on it, it tells no harness anything.
+/// made for those alone), serves each model the member left on, or one of
+/// those harnesses turned on for itself alone, in the format pill-router's
+/// own rule gives it ([`pill_proto::PillRouterModel::format`]: Messages or
+/// Responses before chat completions, but chat completions where every
+/// upstream behind it speaks nothing else); with none on it, it tells no
+/// harness anything.
 pub fn formats_of(accounts: &[Account], models: &[Model], pill_router: Option<&pill_proto::PillRouter>, routing: &pill_proto::Routing) -> BTreeMap<String, String> {
-    let pill_router = pill_router.filter(|_| !pill_proto::api::pill_router_gateway_harnesses(routing).is_empty());
+    let on_it = pill_proto::api::pill_router_gateway_harnesses(routing);
+    let pill_router = pill_router.filter(|_| !on_it.is_empty());
     let mut spoken: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for account in accounts.iter().filter(|a| !a.serves.own_turns()) {
         let format = pill_proto::request_format(&account.format);
@@ -157,7 +161,8 @@ pub fn formats_of(accounts: &[Account], models: &[Model], pill_router: Option<&p
         }
     }
     if let Some(pr) = pill_router.filter(|pr| pr.enabled) {
-        for model in pr.models.values().filter(|m| m.enabled) {
+        let served = |id: &str| on_it.iter().any(|harness| pill_proto::api::pill_router_serves_for(Some(pr), id, harness, routing));
+        for model in pr.models.values().filter(|m| m.enabled || served(&m.id)) {
             if let Some(format) = model.format() {
                 spoken.entry(model.id.clone()).or_default().insert(format.to_owned());
             }
@@ -780,6 +785,44 @@ mod tests {
         pr.enabled = false;
         assert!(formats_of(&[], &[], Some(&pr), &on_it).is_empty());
         assert!(formats_of(&[], &[], None, &on_it).is_empty());
+    }
+
+    /// A model whose every upstream speaks chat completions alone is told as
+    /// that, though pill-router serves it in every wire; one a subscription
+    /// serves besides, in its first wire's format.
+    #[test]
+    fn a_model_served_from_chat_upstreams_alone_is_told_as_chat() {
+        let model = |id: &str, tiers: serde_json::Value| serde_json::json!({ "id": id, "wires": ["anthropic", "openai_responses", "openai_chat"], "input": { "modalities": ["text"], "tiers": tiers } });
+        let chat = serde_json::json!({ "kind": "api", "provider": "api:openai_chat", "dialect": "openai_chat", "source": "static" });
+        let sub = serde_json::json!({ "kind": "subscription", "provider": "claude_code", "source": "probe" });
+        let pr: pill_proto::PillRouter = serde_json::from_value(serde_json::json!({ "url": "http://127.0.0.1:8317", "models": { "glm-5": model("glm-5", serde_json::json!([chat])), "mixed": model("mixed", serde_json::json!([sub, chat])) } })).unwrap();
+        for harness in ["opencode", "pi"] {
+            let mut routing = pill_proto::Routing::default();
+            routing.harnesses.insert(harness.into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::PillRouter, provider: None });
+            let formats = formats_of(&[], &[], Some(&pr), &routing);
+            assert_eq!((formats["glm-5"].as_str(), formats["mixed"].as_str()), ("chat", "messages"), "{harness}");
+        }
+    }
+
+    /// A model the member has off on pill-router and a harness has on for
+    /// itself is told its format as any other (its node would send it
+    /// Messages, told none); no harness's word, or off it, is told none.
+    #[test]
+    fn a_model_on_for_one_harness_alone_is_told_its_format() {
+        let chat = serde_json::json!({ "kind": "api", "provider": "api:openai_chat", "dialect": "openai_chat", "source": "static" });
+        let pr: pill_proto::PillRouter = serde_json::from_value(serde_json::json!({ "url": "http://127.0.0.1:8317", "models": { "glm-5": { "id": "glm-5", "enabled": false, "wires": ["openai_responses", "openai_chat"], "tier_kinds": ["api"], "input": { "modalities": ["text"], "tiers": [chat] } } } })).unwrap();
+        assert!(!pr.models["glm-5"].enabled);
+        let mut routing = pill_proto::Routing::default();
+        routing.harnesses.insert("pi".into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::PillRouter, provider: None });
+        let told = |routing: &pill_proto::Routing| formats_of(&[], &[], Some(&pr), routing).get("glm-5").cloned();
+        assert_eq!(told(&routing), None, "off for all");
+        let mut word = |harness: &str, on: bool| {
+            routing.harness_models = BTreeMap::from([(harness.to_owned(), BTreeMap::from([(pill_proto::api::SOURCE_PILL_ROUTER.to_owned(), BTreeMap::from([("glm-5".to_owned(), on)]))]))]);
+            told(&routing)
+        };
+        assert_eq!(word("pi", true).as_deref(), Some("chat"));
+        assert_eq!(word("pi", false), None);
+        assert_eq!(word("opencode", true), None, "a harness not on pill-router");
     }
 
     /// An API provider's harness keeps the format its provider serves a
@@ -2168,8 +2211,9 @@ fn opencode_jsonc(have: &BTreeMap<String, String>) -> Option<(&String, &String)>
 
 /// Why `command`, a `harness.set` or `harness.add` of OpenCode over `row`, its
 /// row now, is refused: it would leave the runs through the gateway a settings
-/// file ([`opencode_configs`], each of them) that is not one JSON object, or an
-/// `opencode.jsonc` ([`opencode_jsonc`]) that is none once its comments and
+/// file ([`opencode_configs`], each of them) that is not one JSON object or
+/// whose policies are no list of rules ([`policies_unread`]), or an
+/// `opencode.jsonc` ([`opencode_jsonc`]) that is no object once its comments and
 /// trailing commas are gone, on which the node starts none of them. Said as it
 /// is saved, not when a run fails.
 ///
@@ -2199,8 +2243,12 @@ pub fn opencode_config_refused(command: &pill_proto::Command, row: Option<&Harne
     let named = |key: &str| key.strip_prefix("file.").unwrap_or(key).trim().to_owned();
     let before = opencode_configs(&had);
     for (key, body) in opencode_configs(&have).into_iter().filter(|now| !before.contains(now)) {
-        if let Some(why) = json_object_unread(body) {
-            return Some(format!("OpenCode's settings file `{}` {why}. Its runs through Pill's gateway start only on one JSON object, with no comments or trailing commas", named(key)));
+        let config = match json_object(body) {
+            Ok(config) => config,
+            Err(why) => return Some(format!("OpenCode's settings file `{}` {why}. Its runs through Pill's gateway start only on one JSON object, with no comments or trailing commas", named(key))),
+        };
+        if let Some(policies) = policies_unread(&config) {
+            return Some(format!("`{policies}` in OpenCode's settings file `{}` is not a list of rules. Its runs through Pill's gateway start only where it is one, each rule a JSON object, or is left out", named(key)));
         }
     }
     let (key, body) = opencode_jsonc(&have).filter(|now| opencode_jsonc(&had) != Some(*now))?;
@@ -2210,15 +2258,27 @@ pub fn opencode_config_refused(command: &pill_proto::Command, row: Option<&Harne
     Some(format!("OpenCode's settings file `{}` is not a JSON object. Its runs through Pill's gateway start only on one, though comments and trailing commas are fine in it", named(key)))
 }
 
-/// Why `body`, a settings file as a harness's row holds it, is no JSON object
-/// once a node has filled it in, in words that quote none of it (it may hold a
-/// key). None: it is one.
-fn json_object_unread(body: &str) -> Option<String> {
+/// `body`, a settings file as a harness's row holds it, as the JSON object it
+/// is once a node has filled it in. An error where it is none: why, in words
+/// that quote none of it (it may hold a key).
+fn json_object(body: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     match serde_json::from_str::<serde_json::Value>(&filled_blank(body)) {
-        Ok(serde_json::Value::Object(_)) => None,
-        Ok(_) => Some("is not a JSON object".to_owned()),
-        Err(err) => Some(format!("is not JSON ({err})")),
+        Ok(serde_json::Value::Object(object)) => Ok(object),
+        Ok(_) => Err("is not a JSON object".to_owned()),
+        Err(err) => Err(format!("is not JSON ({err})")),
     }
+}
+
+/// Which of the policies `config`, an OpenCode config, has is no list of rules,
+/// each a JSON object: the node (its `gateway_policies`) cannot keep those to
+/// the gateway's providers, and starts no run through it. None: each it has is
+/// one.
+fn policies_unread(config: &serde_json::Map<String, serde_json::Value>) -> Option<&'static str> {
+    let unread = |policies: Option<&serde_json::Value>| policies.is_some_and(|policies| policies.as_array().is_none_or(|rules| !rules.iter().all(serde_json::Value::is_object)));
+    if unread(config.get("policies")) {
+        return Some("policies");
+    }
+    unread(config.get("experimental").and_then(|experimental| experimental.get("policies"))).then_some("experimental.policies")
 }
 
 /// `body`, a settings file as a harness's row holds it, as a node writes it,
@@ -4360,8 +4420,9 @@ mod upgrade_tests {
     }
 
     /// A save that would leave OpenCode's runs through the gateway a settings
-    /// file that is no JSON object is refused, wherever its home names it and
-    /// whichever of the two changed; anything else is saved as before.
+    /// file that is no JSON object, or whose policies are no list of rules, is
+    /// refused, wherever its home names it and whichever of the two changed;
+    /// anything else is saved as before.
     #[test]
     fn a_save_of_an_opencode_config_the_gateway_cannot_run_on_is_refused() {
         use pill_proto::{command::{HarnessAdd, HarnessSet}, Command};
@@ -4385,7 +4446,24 @@ mod upgrade_tests {
         let add = |settings: BTreeMap<String, String>| Command::HarnessAdd(HarnessAdd { name: "opencode".into(), icon: None, version: LATEST.into(), from: String::new(), settings, available: false });
 
         let wrong = ["// sk-mine\n{}", "{\"a\": 1, /* sk-mine */ \"b\": 2}", "{\"a\": [1,],}", "{\"sk-mine\": ", "[]", "\"sk-mine\"", "null", " \n", "{verbatim}// sk-mine\n{}", "{verbatim}{\"mcp\": {mcp_servers}}"];
-        for body in wrong {
+        // Nor on policies that are no list of rules, in either place.
+        let policies = ["{}", "null", "\"sk-mine\"", "true", "{\"action\": \"sk-mine\"}", "[\"sk-mine\"]", "[null]", "[[]]", "[{\"action\": \"provider.use\"}, \"sk-mine\"]"];
+        let policies: Vec<(&str, String)> = policies
+            .iter()
+            .flat_map(|said| {
+                [
+                    ("`policies`", format!("{{\"policies\": {said}}}")),
+                    ("`policies`", format!("{{\"policies\": {said}, \"experimental\": {{\"policies\": []}}}}")),
+                    ("`experimental.policies`", format!("{{\"policies\": [], \"experimental\": {{\"policies\": {said}}}}}")),
+                    ("`experimental.policies`", format!("{{verbatim}}{{\"experimental\": {{\"policies\": {said}}}}}")),
+                ]
+            })
+            .collect();
+        for (named, body) in &policies {
+            let refused = opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)).unwrap_or_else(|| panic!("saved: {body}"));
+            assert!(refused.starts_with(named) && refused.contains("not a list of rules"), "{body}: {refused}");
+        }
+        for body in wrong.into_iter().chain(policies.iter().map(|(_, body)| body.as_str())) {
             let refused = opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)).unwrap_or_else(|| panic!("saved: {body}"));
             assert!(refused.contains("`{home}/xdg/config/opencode/opencode.json`") && refused.contains("Pill's gateway") && !refused.contains("sk-mine"), "{refused}");
             assert!(opencode_config_refused(&set("OpenCode", &[(OPENCODE_CONFIG, body)]), Some(&have)).is_some(), "however it is named");
@@ -4442,6 +4520,11 @@ mod upgrade_tests {
             "{\"theme\": \"// not a comment, {address}\"}\n",
             "{\"mcp\": {mcp_servers}, \"skills\": {skills}, \"n\": {models.count}, \"x\": {\"y\": \"{env:HOME}\"}}",
             "{verbatim}{\"theme\": \"dark\"}",
+            "{\"policies\": [], \"experimental\": {\"policies\": [{}]}}",
+            "{\"policies\": [{\"action\": \"provider.use\", \"resource\": \"*\", \"effect\": \"deny\"}, {\"action\": 1}]}",
+            // Policies the node looks for nowhere else.
+            "{\"experimental\": [], \"agent\": {\"policies\": {}}}",
+            "{\"experimental\": null}",
         ] {
             assert_eq!(opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)), None, "{body}");
         }
@@ -4517,6 +4600,12 @@ mod upgrade_tests {
         let refused = opencode_config_refused(&set(&[("home", &home), (JSONC, "// mine\n{}")]), Some(&have)).unwrap();
         assert!(refused.contains("no comments or trailing commas"), "{refused}");
         assert_eq!(opencode_config_refused(&set(&[("home", &home), (JSONC, "{}")]), Some(&have)), None);
+        // So are its policies, which the node only reads for what they deny
+        // where it is not.
+        let policies = "{\"policies\": {}}";
+        assert_eq!(opencode_config_refused(&set(&[(JSONC, policies)]), Some(&have)), None);
+        assert!(opencode_config_refused(&set(&[("home", &home), (JSONC, policies)]), Some(&have)).unwrap().starts_with("`policies` in"));
+        assert!(opencode_config_refused(&set(&[("home", &home)]), Some(&row(&with(&[(JSONC, policies)])))).is_some());
     }
 
     /// However a member wrote their Codex config, its remote feature gates

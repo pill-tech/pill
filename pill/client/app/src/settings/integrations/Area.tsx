@@ -168,7 +168,7 @@ export function removedRow(k: ConnectionRow, all: readonly ProfileRow[], machine
 
 /**
  * The row of a connection made before its built-in was held back (`unlistedOf`): its own name and icon, and where it
- * runs, since it still does.
+ * runs when called, since it still can be.
  */
 export function unlistedRow({ k, e }: { k: ConnectionRow; e: Entry }, all: readonly ProfileRow[], machines: readonly Machine[], routines: readonly Row[], places: readonly PlaceRef[], loaded = true): ConnectedRow {
   const ps = all.filter((p) => p.integration_id === k.integration_id);

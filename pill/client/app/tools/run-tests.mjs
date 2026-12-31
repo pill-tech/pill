@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Runs the web app's test files (test/*.test.mjs) in three passes: those that
-// drive no browser and start no hub (tools/list-unit-tests.mjs picks them)
+// Runs the web app's test files (test/*.test.mjs, and the src/**/*.test.mjs
+// none of those imports) in three passes: those that drive no browser and start
+// no hub (tools/list-unit-tests.mjs picks them)
 // side by side; then, one at a time, those of them that read the clock, whose
 // budgets (`assert.ok(ms < 50)`) a busy machine would fail; then the rest,
 // which share Chrome and a hub's memory, one at a time as ever. Each pass runs
@@ -47,6 +48,9 @@ function memoryLimit() {
  */
 export const LONG = ["office-calc-po2b", "drafts-journal", "virtual", "integrations-remote-mcp-oauth", "unified-back-nav", "stock-views-design-creative"].map((n) => `test/${n}.test.mjs`);
 
+/** The browser files full-chrome-tests.mjs runs again in a full Chrome. Kept here: a test that imports that tool is a browser test itself. */
+export const FULL_CHROME = ["phone-root-back", "swipe-back-fidelity", "swipe-back-parity"].map((n) => `test/${n}-browser.test.mjs`);
+
 /** Whether a test's code (not its comments or strings) reads the real clock, so may hold what it tests to a time. */
 export const readsClock = (src) => /\b(?:inTime\s*\(|performance\s*\.\s*now\b|Date\s*\.\s*now\b|process\s*\.\s*(?:hrtime|cpuUsage)\b)/.test(lex(src).code);
 
@@ -69,6 +73,23 @@ export default async function* failures(source) {
     if (data.skip !== undefined || data.todo !== undefined) continue;
     yield `${data.file ? relative(APP, data.file) : "?"}: ${data.name}\n`;
   }
+}
+
+/** Runs each pass whatever the ones before it did, then says last what failed, so the end of a long log names it. */
+export function runPasses(list) {
+  const scratch = mkdtempSync(join(tmpdir(), "pill-app-tests-"));
+  let results;
+  try {
+    results = list.map((p) => run(p, scratch));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  for (const r of results) {
+    for (const n of r.names.slice(0, 40)) console.log(`run-tests: FAILED ${n}`);
+    if (r.names.length > 40) console.log(`run-tests: and ${r.names.length - 40} more failed`);
+    console.log(`run-tests: ${r.name} ${r.ok ? "passed" : `FAILED (${r.how})`} in ${r.seconds}s`);
+  }
+  return results.every((r) => r.ok);
 }
 
 function run({ name, files, concurrency }, scratch) {
@@ -95,18 +116,5 @@ if (runDirectly(import.meta.url)) {
     console.error("usage: node tools/run-tests.mjs [unit|browser]");
     process.exit(2);
   }
-  const scratch = mkdtempSync(join(tmpdir(), "pill-app-tests-"));
-  let results;
-  try {
-    results = passes(which, classify(), unitConcurrency()).map((p) => run(p, scratch));
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-  // Last, so the end of a long log names what failed in any pass.
-  for (const r of results) {
-    for (const n of r.names.slice(0, 40)) console.log(`run-tests: FAILED ${n}`);
-    if (r.names.length > 40) console.log(`run-tests: and ${r.names.length - 40} more failed`);
-    console.log(`run-tests: ${r.name} ${r.ok ? "passed" : `FAILED (${r.how})`} in ${r.seconds}s`);
-  }
-  process.exit(results.every((r) => r.ok) ? 0 : 1);
+  process.exit(runPasses(passes(which, classify(), unitConcurrency())) ? 0 : 1);
 }

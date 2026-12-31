@@ -376,7 +376,7 @@ async fn environment_child() {
     let mut found = false;
     for _ in 0..200 {
         if let Some(pid) = supervisor.watcher_pid(&routine).await {
-            found = crate::process::find_orphans(&mark, None).iter().any(|orphan| orphan.pid == pid as i32);
+            found = crate::process::find_orphans(&mark, None, None).iter().any(|orphan| orphan.pid == pid as i32);
         }
         if found {
             break;

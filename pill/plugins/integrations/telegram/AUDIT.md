@@ -1,13 +1,13 @@
 # Telegram: audit
 
-Audited 2026-12-17. Live checks ran in a clean cloud sandbox: install with the manifest's constraints, provenance, advisory, MCP, setup-probe and vector checks: 32 of 32 harness checks pass, plus the install, `uv tool list` and build-source checks; the 5-platform resolution matrix ran in a separate sandbox run. An earlier run (31 of 31) had five overrides and no constraints. A first run found that `TELEGRAM_SERVER_ROOTS_ONLY` does nothing without server roots (see "Host files"). It has since been dropped.
+Audited 2026-12-17 at 3.5.33, and moved to 3.5.93 on 2026-12-31: see "3.5.33 to 3.5.93". The first audit's live checks ran in a clean cloud sandbox: install with the manifest's constraints, provenance, advisory, MCP, setup-probe and vector checks: 32 of 32 harness checks pass, plus the install, `uv tool list` and build-source checks; the 5-platform resolution matrix ran in a separate sandbox run. An earlier run (31 of 31) had five overrides and no constraints. A first run found that `TELEGRAM_SERVER_ROOTS_ONLY` does nothing without server roots (see "Host files"). It has since been dropped.
 
 | | |
 |---|---|
 | Upstream | https://github.com/chigwell/telegram-mcp |
 | License | `Apache-2.0` (its `LICENSE` and the installed package's metadata) |
 | Program | `telegram-mcp` (open_source_mcp, runtime `stdio_mcp`), Telethon over MTProto |
-| Pin | `uv`, `telegram-mcp` 3.5.33, built from commit `36a598f5abd11036e186bf04ba63a2981d9874d1` of `https://github.com/chigwell/telegram-mcp.git` (tag `v3.5.33`), `allow_scripts: true`, `no_auto_update: true`, with `python-socks==3.2.2` beside it |
+| Pin | `uv`, `telegram-mcp` 3.5.93, built from commit `5d1c740ce810a4e4d43d2302c43b9af63c542f2c` of `https://github.com/chigwell/telegram-mcp.git` (tag `v3.5.93`), `allow_scripts: true`, `no_auto_update: true`, with `python-socks==3.2.2` beside it |
 | Auth | Two ways in. `telegram_login` (first): `qr_code` with `telegram_auth`, the node's own sign-in by a QR or a phone number and code, on Pill's own Telegram app: it asks for nothing. `session_string` (and every profile from before, `auth.legacy_provider`): `api_key_guided`, API ID (field), API hash and session string (secrets). Setup check for both: `get_me` held to `{ "type": "user" }` |
 | Category | `everyday_personal` / `messaging` |
 
@@ -42,7 +42,7 @@ Telegram requires every client to say which *application* it is, by an `api_id` 
 
 ## The node's own sign-in (`telegram_auth`)
 
-`crates/node/src/integrations/telegram_auth.rs` and its driver, `telegram-auth-driver.py`. The driver follows upstream's `session_string_generator.py` at the pinned commit, without its terminal, its `load_dotenv()` or its offer to write a `.env`.
+`crates/node/src/integrations/telegram_auth.rs` and its driver, `telegram-auth-driver.py`. The driver follows upstream's `session_string_generator.py` (the same at the pinned commit but for how it adds to a `.env`), without its terminal, its `load_dotenv()` or its offer to write a `.env`.
 
 | | |
 |---|---|
@@ -102,11 +102,11 @@ PyPI's `telegram-mcp` is an unrelated project (0.6.3, another author). Upstream 
 
 - `git_rev` is a full 40-hex commit SHA. Never a branch or tag, which can move.
 - `git_url` is a plain public `https://` address and must be the manifest's `upstream_repo`. The node fetches it, so the Rust validator holds it as an address Pill is sent to (`check_runtime_public_https`: no private, loopback or link-local address, no `*.local`, `*.internal`, `*.home.arpa` or single-label host). `audit-integrations.mjs` checks the `upstream_repo` match offline.
-- `version` must be the upstream tag whose commit is `git_rev`. A node keeps an install by `<id>/<version>`, and `uv tool list` reads only the version, so a new commit always comes with a new version. Online, `audit-integrations.mjs` resolves `v3.5.33` (an annotated tag, dereferenced) and fails unless it is `36a598f5abd11036e186bf04ba63a2981d9874d1`. Putting the commit in the node's install identity is planned.
+- `version` must be the upstream tag whose commit is `git_rev`. A node keeps an install by `<id>/<version>`, and `uv tool list` reads only the version, so a new commit always comes with a new version. Online, `audit-integrations.mjs` resolves `v3.5.93` (an annotated tag, dereferenced) and fails unless it is `5d1c740ce810a4e4d43d2302c43b9af63c542f2c`. Putting the commit in the node's install identity is planned.
 - `allow_scripts` must be `true`: uv builds the checkout, so the install can never claim to be wheels-only.
 - Built-ins only: a custom manifest is refused by the schema, the Rust validator, `build_manifest_install_plan` and the hub's `plan_install`.
 
-Pill installs it with `uv tool install --no-cache --python 3.12 --constraints <install_dir>/constraints.txt --with python-socks==3.2.2 'telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@36a598f5abd11036e186bf04ba63a2981d9874d1'` and checks it with `uv tool list`, as `installer.rs` plans.
+Pill installs it with `uv tool install --no-cache --python 3.12 --constraints <install_dir>/constraints.txt --with python-socks==3.2.2 'telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@5d1c740ce810a4e4d43d2302c43b9af63c542f2c'` and checks it with `uv tool list`, as `installer.rs` plans.
 
 ### Dependency bounds and platforms
 
@@ -114,7 +114,7 @@ Upstream's own requirements have floors but no ceilings (`telethon>=1.45.0`, `mc
 
 `install.constraints` also holds `cryptography>=50`, as InBody's does. `mcp` 1.x pulls in `cryptography` through `pyjwt[crypto]`, and `cryptography` ships no Intel Mac wheel after 48.0.1, which OSV flags. The floor keeps every platform on a safe version. The cost is that an Intel Mac would have to build `cryptography` from source (`allow_scripts` lets uv try), which needs a Rust toolchain and usually stops, so a tip says "Not on Intel Macs yet".
 
-`uv pip compile` was run on the pin with these constraints (uv 0.12.0). Then every resolved pin except `telegram-mcp` (the git build) and `pyaes` (sdist-only, pure Python) is checked for a wheel with `--no-build --no-deps`:
+`uv pip compile` was run on the pin with these constraints (uv 0.14.0). Then every resolved pin except `telegram-mcp` (the git build) and `pyaes` (sdist-only, pure Python) is checked for a wheel with `--no-build --no-deps`:
 
 | Platform | Python 3.12 and 3.13 |
 |---|---|
@@ -124,14 +124,14 @@ Upstream's own requirements have floors but no ceilings (`telethon>=1.45.0`, `mc
 | `aarch64-unknown-linux-gnu` (Linux arm64) | resolves, 45 packages; every other pin a wheel |
 | `x86_64-pc-windows-msvc` (Windows x86_64) | resolves, 47 packages; every other pin a wheel |
 
-Everywhere: `telethon` 1.46.0, `mcp` 1.30.0, `python-dotenv` 1.2.4, `cryptography` 51.0.1. The live install on Linux x86_64 with the same constraints file installed 45 packages and built only `telegram-mcp` and `pyaes`. These counts are from before `python-socks` was installed beside it, which adds one pure-Python wheel on every platform.
+Everywhere: `telethon` 1.46.0, `mcp` 1.30.0, `python-dotenv` 1.2.5, `cryptography` 51.0.1. `python-socks`, installed beside it, is one more pure-Python wheel on every platform: the live install on Linux x86_64 with the same constraints file installed 46 packages.
 
 ## Provenance
 
-- Commit `36a598f5abd11036e186bf04ba63a2981d9874d1` ("chore(release): bump version to 3.5.33", 2026-12-16) is what tag `v3.5.33` points at, read from a fresh clone.
-- Its `pyproject.toml` says `version = "3.5.33"`, `license = {text = "Apache-2.0"}`, `requires-python = ">=3.11"`.
-- A real install in Pill's cleared install environment (uv 0.12.0, Linux x86_64, Python 3.12.3) exited 0, installing 45 packages, among them `telethon` 1.46.0, `mcp` 1.30.0, `python-dotenv` 1.2.4, `httpx` 0.29.0, `pillow` 13.0.0 and `pypdf` 7.4.0. `uv tool list` shows `telegram-mcp v3.5.33`, the check Pill's node makes.
-- The installed `direct_url.json` records `{"url": "https://github.com/chigwell/telegram-mcp.git", "vcs_info": {"vcs": "git", "commit_id": "36a598f5abd11036e186bf04ba63a2981d9874d1", "requested_revision": "36a598f5abd11036e186bf04ba63a2981d9874d1"}}`, so upstream's install guard passes and the commit is the one pinned.
+- Commit `5d1c740ce810a4e4d43d2302c43b9af63c542f2c` ("chore(release): bump version to 3.5.93", 2026-12-30) is what tag `v3.5.93` points at, read from a fresh clone.
+- Its `pyproject.toml` says `version = "3.5.93"`, `license = {text = "Apache-2.0"}`, `requires-python = ">=3.11"`.
+- A real install with Pill's own words (uv 0.14.0, Linux x86_64, Python 3.12) exited 0, installing 46 packages, among them `telethon` 1.46.0, `mcp` 1.30.0, `python-dotenv` 1.2.5, `httpx` 0.29.0, `pillow` 13.0.0 and `pypdf` 7.4.2. `uv tool list` shows `telegram-mcp v3.5.93`, the check Pill's node makes.
+- The installed `direct_url.json` records `{"url": "https://github.com/chigwell/telegram-mcp.git", "vcs_info": {"vcs": "git", "commit_id": "5d1c740ce810a4e4d43d2302c43b9af63c542f2c", "requested_revision": "5d1c740ce810a4e4d43d2302c43b9af63c542f2c"}}`, so upstream's install guard passes and the commit is the one pinned.
 
 ### Why `allow_scripts: true` is safe here
 
@@ -146,9 +146,38 @@ Residual: `git` itself runs with the host's passthrough `HOME`, so a user's `~/.
 
 ## Advisories
 
-- **OSV**, asked about the commit (`{"commit": "36a598f5abd11036e186bf04ba63a2981d9874d1"}`): `{}`. `audit-integrations.mjs` asks OSV about the commit for a git-pinned uv install. It never asks about PyPI's `telegram-mcp`, which is another project.
+- **OSV**, asked about the commit (`{"commit": "5d1c740ce810a4e4d43d2302c43b9af63c542f2c"}`): `{}`. `audit-integrations.mjs` asks OSV about the commit for a git-pinned uv install. It never asks about PyPI's `telegram-mcp`, which is another project.
+- **OSV, asked about every package installed** (2026-12-31): one, `pillow` 13.0.0, GHSA-rr9w-vmjp-9cg9 (moderate): a crafted TIFF can crash a program that divides it with `ImageMath`. Every release up to 13.0.0, the newest, has it, so there is none to move to. Nothing in the package uses `ImageMath`. 3.5.33 installed the same one.
 - **GitHub repository advisories** (`chigwell/telegram-mcp`): none published.
 - New releases are read from the repository's GitHub Releases, never PyPI (`latestUpstream` in `audit-integrations.mjs`).
+
+## 3.5.33 to 3.5.93 (2026-12-31)
+
+Read as a source diff between the two commits, and run in a clean cloud sandbox: the install, the five platforms, the advisories, and the server over stdio as Pill's node starts it, with only Telethon's network calls replaced.
+
+**Fixed upstream.** A `message_id` of 0 unpinned every message of a chat, and is refused now. State of one tool call (its leave to pass the blocklist) stayed with the update loop after a reconnect. `get_messages` returned the wrong ones past 100. `parse_mode='plain'` failed. `delete_message` said it had deleted what it had not.
+
+Twelve tools are new, and none is gone:
+
+| Tool | Kind | Note |
+|---|---|---|
+| `get_post_comments`, `get_read_status`, `get_sticker_pack`, `get_sticker_sheet` | reads | |
+| `preview_sticker` | read | May keep a copy (`save_path`), inside the client's Roots alone |
+| `wait_for_chat_message` | read | Waits for the next message of one group, in the call. The server gathers them all along, not only then (below) |
+| `get_media_download` | read | How a background download stands; asks for the client's Roots first |
+| `start_media_download` | writes files | Saves one attachment in the first of the client's Roots, and goes on after the call. Its state is in `.telegram-mcp-media-jobs` there. Two at once; ends with the server |
+| `open_mini_app` | acts | Returns a `web_app_url` that signs a browser in as the member (below) |
+| `set_chat_username`, `set_discussion_group`, `set_forum_layout` | change a chat | Seen by others: the notes say to confirm |
+
+- **What the server now also keeps in memory.** From the moment it connects, tool call or not, it holds incoming group messages and channel posts for `wait_for_chat_message`: the newest 200 of each chat, text cut at 500 characters, without bots' (`telegram_mcp/tools/events.py:249,279`). It now listens for read receipts too, and keeps the chat and the last message read, never text. The feed writes neither to disk, on or off. As at 3.5.33, it also keeps details of the last 2,000 messages of private chats and groups (chat, sender's name, time; never text; `:310,408,542`), and a summary of each person's private messages not yet handled (name, how many; never text; `:50`). That summary is all the feed writes when it is on. All of this is gone from memory when the server stops.
+- **New arguments** on tools from before: `clear_draft` (`topic_id`), `create_poll` (`correct_option`), `enable_forum_topics` (`sidebar`), `get_history` (`since`), `send_sticker` (`pack`, `index`, `document_id`). None names a path, an address, a host or a proxy. No tool changed between reading and writing.
+- **A signed Mini App address.** `open_mini_app` opens a bot's Mini App and hands back an address that is a sign-in as the member to that app. `press_inline_button` did so at 3.5.33 already. An app new to the account is opened only with `confirm_first_use`, and may write to the member only with `allow_write_access`. The notes tell agents to treat the address as a password and to open one only when the member asks.
+- **Larger downloads.** `download_media` takes up to 500 MB (200 MB before), in four parts at once, through the same Telethon client, so through the node's proxy where there is one. A download may now run for as long as bytes arrive.
+- **One new variable**, `TELEGRAM_MCP_LOG_LEVEL`: how much is said on stderr. It is unset, which is errors alone, as before.
+- **The trigger's tool is the same**: `list_messages` keeps its words for an empty page and an error, and the fields the trigger passes on. `grouped_id` is a string now; the trigger does not name it. A `limit` of 0 or less is refused; Pill asks for 50.
+- **The setup check is the same**: `get_me` says `"type": "user"`. (A supergroup is now `"group"`, where it was `"channel"`.)
+- **The same**: `install_guard.py`, `singleton.py`, `audit.py`, `video.py`, the requirements and the build. No new process, listening socket or host.
+- **Run again at 3.5.93**: `initialize`, `tools/list` (184, 85 read-only), `get_me` signed in and revoked, the five ways a sign-in fails closed, no listening socket, the feed off, `send_file` with no Root, outside one, through `..`, through a link and inside one, and both background download tools with no Root.
 
 ## Telemetry, updates and local files
 
@@ -166,7 +195,7 @@ Residual: `git` itself runs with the host's passthrough `HOME`, so a user's `~/.
 
 | Variable | Value | Why |
 |---|---|---|
-| `PYTHON_DOTENV_DISABLED` | `"1"` | python-dotenv 1.2.4 (installed) honours it in `load_dotenv`. Upstream calls `load_dotenv()` at import, which would otherwise read the first `.env` in the folders above its own module (see ".env poisoning") |
+| `PYTHON_DOTENV_DISABLED` | `"1"` | python-dotenv 1.2.5 (installed) honours it in `load_dotenv`. Upstream calls `load_dotenv()` at import, which would otherwise read the first `.env` in the folders above its own module (see ".env poisoning") |
 | `TELEGRAM_ALLOW_SERVER_ROOTS_FALLBACK` | `"0"` | Server roots never stand in when a client's roots fail |
 | `TELEGRAM_EVENT_FEED` | `"0"` | The incoming-message feed never starts by itself |
 | `TELEGRAM_EVENT_FEED_FILE` | `""` | No feed path from the environment. Upstream then uses `$XDG_STATE_HOME/telegram-mcp/incoming_feed.jsonl`, which is the profile's own XDG folder (live: `incoming_feed_status` reports `enabled: false` and a path inside the profile) |
@@ -192,10 +221,10 @@ Upstream's CLI (`_configure_allowed_roots_from_cli`) is argparse with `parse_kno
 
 ## MCP tools (live `tools/list`, MCP `2025-06-18`)
 
-172 tools:
+184 tools:
 
-- 78 listed `readOnlyHint: true`, among them `get_me`, `get_chats`, `list_messages`, `search_messages` and `get_participants`;
-- 94 that send, edit, delete, forward, join, leave, ban, change folders, profile, privacy or group settings, or write files.
+- 85 listed `readOnlyHint: true`, among them `get_me`, `get_chats`, `list_messages`, `search_messages` and `get_participants`;
+- 99 that send, edit, delete, forward, join, leave, ban, change folders, profile, privacy or group settings, or write files.
 
 There is no webhook, callback or listener tool, and no tool takes a URL, host, proxy or endpoint parameter. Upstream's webhook registrations (`event_webhooks.py`) exist only behind its HTTP transport (`transport/event_http.py`), which stdio never loads.
 
@@ -225,12 +254,12 @@ The server was started the way Pill's runner starts it: cleared environment, `PA
 
    | Planted in | With `PYTHON_DOTENV_DISABLED=1` (shipped) | Without it (control) |
    |---|---|---|
-   | the working folder | ignored: stdio, 172 tools, no listener, `send_file /etc/passwd` refused | not read either |
+   | the working folder | ignored: stdio, 172 tools (at 3.5.33), no listener, `send_file /etc/passwd` refused | not read either |
    | `$HOME` (not above the install) | ignored, the same way | not read either |
    | a folder above the installed module | ignored, the same way | **read**: the server exits before `initialize` |
 
    When run as a console script, python-dotenv's `find_dotenv()` walks up from `telegram_mcp/runtime.py`, not from the working folder. Pill's install root is in its data folder, normally under `$HOME`, so without the override `~/.env`, or any `.env` between it and the install, would configure the server. With it, none is read.
-2. **Host files.** Pill sets no server roots, and leaves `TELEGRAM_SERVER_ROOTS_ONLY` unset: upstream reads it only when server roots exist (`_get_effective_allowed_roots_with_status`), where it would let a server root override the client's Roots, deny-all included. `POLICIES['dev.pill.telegram']` keeps it unset, with `TELEGRAM_ALLOWED_ROOTS`. So every file tool asks the client for its MCP Roots (`roots/list`) and uses only those. Every path-taking tool was called with `/etc/passwd`, a canary file and a `../` climb: `send_file`, `send_voice`, `send_sticker`, `send_album`, `upload_file`, `set_profile_photo`, `edit_chat_photo`, `edit_message_media`, `download_media`, `download_story`, `open_photo`, `preview_custom_emoji`, `export_chat_history`, `export_unread_messages` and `prepare_upload`.
+2. **Host files.** Pill sets no server roots, and leaves `TELEGRAM_SERVER_ROOTS_ONLY` unset: upstream reads it only when server roots exist (`_get_effective_allowed_roots_with_status`), where it would let a server root override the client's Roots, deny-all included. `POLICIES['dev.pill.telegram']` keeps it unset, with `TELEGRAM_ALLOWED_ROOTS`. So every file tool asks the client for its MCP Roots (`roots/list`) and uses only those. At 3.5.33 every path-taking tool was called with `/etc/passwd`, a canary file and a `../` climb: `send_file`, `send_voice`, `send_sticker`, `send_album`, `upload_file`, `set_profile_photo`, `edit_chat_photo`, `edit_message_media`, `download_media`, `download_story`, `open_photo`, `preview_custom_emoji`, `export_chat_history`, `export_unread_messages` and `prepare_upload`.
    - **A client with no Roots** (Pill's setup check; no `roots` capability, `roots/list` refused): every call is refused ("… is disabled until allowed roots are configured"). Nothing reached Telethon's upload or download, and no local bytes came back.
    - **A client that declares one Root:** only a file inside it reached Telethon. `/etc/passwd`, the canary outside it, `<root>/../canary` and a symlink inside the root pointing at `/etc/passwd` were all refused.
    - **Positive control:** with `TELEGRAM_ALLOWED_ROOTS=/etc`, `send_file /etc/passwd` reached Telethon's upload, so the harness sees uploads.
@@ -244,7 +273,7 @@ Also: the server holds no listening socket, and no feed file is written at start
 
 ## Triggers
 
-Read from the source at the pinned commit (`tools/messages.py`, `sanitize.py`, `runtime.py`), 2026-12-25. Not yet run against a live account.
+Read from the source (`tools/messages.py`, `sanitize.py`, `runtime.py`), 2026-12-25, and again at the pinned commit, 2026-12-31. Not yet run against a live account.
 
 | Trigger | Tool | Every | Reads |
 |---|---|---|---|
@@ -255,7 +284,7 @@ Read from the source at the pinned commit (`tools/messages.py`, `sanitize.py`, `
 - **Words, not JSON.** An empty page is a sentence (`No messages found matching the criteria.`), and so is an error (`An error occurred (code: …)`), with `isError: false`. `empty_text_match` and `error_text_match` tell them apart; any other words fail the poll. A flood wait says `Rate limit exceeded`, and is waited out.
 - **No cursor.** `from_date` is a whole day, so each poll of `messages.new` reads the 50 newest and an id is passed on once. More than 50 in 20 seconds are missed. An edit keeps its id, so it is no new message.
 - **One session at a time.** Upstream locks an account's session on a machine. A poll goes on a thread's live session where there is one. The triggers' own gives way as soon as a thread opens one.
-- **The feed stays off** (`TELEGRAM_EVENT_FEED=0`): the trigger asks, nothing listens.
+- **The feed stays off** (`TELEGRAM_EVENT_FEED=0`): the trigger asks, and uses nothing the server gathers in memory.
 - **Not reachable from a hosted session yet.** See "No host list" below: a session the hub hosts is held to named hosts, and Telegram's data centres have none. The trigger runs exactly as those sessions do, so it connects only once those can.
 
 ## Known gaps

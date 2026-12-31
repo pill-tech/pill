@@ -89,7 +89,7 @@ test("each remaining item still goes where it did", () => {
 test("a project's All views stays reachable from its sidebar slot, not its menu", () => {
   assert.doesNotMatch(head, /kind: "views"/, "the menu goes to no All views");
   const slot = source("views/SidebarSlot.tsx");
-  assert.match(slot, /slotOf\(props\.views\(\), props\.project, viewCap\(phone\(\)\), open\(\), !phone\(\) && props\.project === null, props\.project !== null\)/, "a project's slot draws All views (N) for hidden or suggested rows");
+  assert.match(slot, /slotOf\(props\.views\(\), props\.project, !phone\(\) && props\.project === null, props\.project !== null\)/, "a project's slot draws All views (N) for hidden or suggested rows");
   assert.match(source("App.tsx"), /shown\(\)\.kind === "views"/, "the All views screen is still mounted");
   const search = source("search/Search.tsx");
   assert.ok(search.includes('["common.views", { kind: "views" }]'), "Search (⌘K) goes to Views by name");

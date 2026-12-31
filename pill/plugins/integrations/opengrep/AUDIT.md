@@ -90,3 +90,16 @@ Run on 2026-12-19 in a clean cloud sandbox (Ubuntu 24.04, x86_64), with the mani
 - `opengrep scan src/` and the bare `opengrep src/`, naming no rules, exit `2` at once with "Failed to download config from off/c/p/default: Failure: resolution failed: no scheme". Traced with `strace -f -e trace=connect`, the run made no network connection at all; the same trace with the address pointed at a closed local port records the connection attempt, so the method sees one when it happens.
 - `opengrep validate rules` exits `2` with "Failed to download config from off/c/p/semgrep-rule-lints".
 - `opengrep scan --config ./rules --json src/` finds both planted issues (a hard-coded key and a tainted `eval`), and `opengrep scan -e 'eval(...)' -l python --json src/` matches both `eval` calls.
+
+## Read-only
+
+Read-only runs `scan`, `test` and `show`, subcommand first, and prints what it finds. Beside `--autofix`, refused there and left to
+Standard:
+
+- `--output` / `-o` and the per-format files `--json-output`, `--sarif-output`, `--text-output`, `--vim-output`, `--emacs-output`,
+  `--junit-xml-output`, `--gitlab-sast-output` and `--gitlab-secrets-output`: each writes the path it is given. The formats
+  themselves (`--json`, `--sarif`) print, and run.
+- `--baseline-commit`: runs `git worktree add` (`libs/git_wrapper/Git_wrapper.ml` `run_with_worktree`), and git then runs the
+  scanned repository's own `post-checkout` hook. Checked on the pinned program with a hook that wrote a file: it ran.
+
+A call that leaves out `scan` (`opengrep --config ./rules .`) is refused at Read-only: the subcommand comes first.

@@ -2662,40 +2662,7 @@ impl Runner {
             eprintln!("pill-hub: thread {thread}'s message could not be put back in its queue: refused for a test ({id})");
             return None;
         }
-        let folded = Command::HubSteerFolded(SteerFolded {
-            thread: thread.clone(),
-            text: message.text.clone(),
-            by: message.by.clone(),
-            mentions: message.mentions.clone(),
-            after: None,
-            via: message.via.clone(),
-            via_id: message.via_id.clone(),
-            via_from: message.via_from.clone(),
-            via_group: message.via_group.clone(),
-            via_event: message.via_event,
-            attachments: message.attachments.clone(),
-            front,
-            failed,
-            // What it answers, and each message it joins, kept as they came.
-            via_reply_to: message.via_reply_to.clone(),
-            via_reply_to_text: message.via_reply_to_text.clone(),
-            via_parts: message.via_parts.clone(),
-            via_unproven: message.via_unproven,
-            via_from_name: message.via_from_name.clone(),
-            // Whose run it was stays so (invariant 9), whatever turn the
-            // thread runs by the time it is put back.
-            from_routine: message.from_routine.clone(),
-            // Whether `thread.send_attached` wrote it, kept as it was.
-            local_key: message.local_key,
-            attached: message.attached,
-            opened_file: message.opened_file,
-            coalesced_ids: message.coalesced_ids.clone(),
-            coalesced_from: message.coalesced_from.clone(),
-            sent_at: Some(message.at),
-            // Shown already by the turn it is put back from: the turn that
-            // takes it again shows it no second time.
-            in_transcript: message.in_transcript,
-        });
+        let folded = Command::HubSteerFolded(folded_back(thread, message, front, failed));
         let applied = match self.record.hub(id, folded).await {
             Ok(applied) => applied,
             Err(err) => {
@@ -3065,7 +3032,7 @@ impl Runner {
     /// A sign-in refused through Pill's gateway while it was away
     /// ([`ResumeKind::GatewayAuth`]) shares the same count, and is said as
     /// that: the gateway is asked again about the thread's token, and even
-    /// the first run again waits a moment ([`gateway_auth_resume_wait`]), so
+    /// the first run again waits a moment ([`resume_wait_of`]), so
     /// its runs span the gateway's coming back rather than spend themselves
     /// at once.
     pub(super) async fn resume_transient(&mut self, thread: &ThreadId, seq: u64, error: &str, unanswered: Option<&QueuedMessage>, kind: ResumeKind) -> bool {
@@ -3155,33 +3122,16 @@ impl Runner {
         };
         if again {
             // The first run again goes at once: a single blip. Those after
-            // it wait a moment, longer each time and a little different
-            // from thread to thread, so one provider incident does not use
-            // the whole budget in seconds, nor bring every thread it hit
-            // back at the same moment. The record's turn keeps the
+            // it wait, longer each time and a little different from thread
+            // to thread, so one provider incident does not use the whole
+            // budget in seconds, nor bring every thread it hit back at the
+            // same moment ([`resume_wait_of`]). The record's turn keeps the
             // thread's room meanwhile.
-            let (least, most) = (Duration::from_millis(self.config.retry_least_ms), Duration::from_millis(self.config.retry_most_ms));
-            let wait = match kind {
-                // The gateway it found away is asked again about the
-                // thread's token when it is next used, and is given a
-                // moment to come back first, the first time too.
-                ResumeKind::GatewayAuth => {
-                    self.ask_again(thread);
-                    gateway_auth_resume_wait(attempt, least, most, thread.as_str())
-                }
-                // A refused history is the same after any wait: what gets
-                // past it is the engine's fresh session after two, so each
-                // run again goes at once, still bounded by the count.
-                // A file its provider could not decode is the same after
-                // any wait too: the engine's fresh session, started on the
-                // first refusal, is what gets past it.
-                // A blocked reply is another sampling's to get past, not a
-                // wait's.
-                // A rotated-out lease too: the node holds the new one
-                // already, and a fresh process reads it.
-                ResumeKind::PoisonedHistory | ResumeKind::FileDecode | ResumeKind::ContentBlocked | ResumeKind::LeaseRotated => Duration::ZERO,
-                ResumeKind::Provider | ResumeKind::GatewayRelay | ResumeKind::Silence | ResumeKind::LeaseExpired | ResumeKind::McpInit => resume_wait(attempt, least, most, thread.as_str()),
-            };
+            if kind == ResumeKind::GatewayAuth {
+                // Asked again about the thread's token when it is next used.
+                self.ask_again(thread);
+            }
+            let wait = resume_wait_of(kind, lost_process, attempt, &self.config, thread.as_str());
             if !wait.is_zero() {
                 // Bound to this end and the claims the thread holds now:
                 // checked again when it is due ([`Runner::on_resume_due`]).
@@ -3331,34 +3281,7 @@ impl Runner {
     /// [`Runner::keep_carry_on`] under the command id `id`.
     pub(super) async fn keep_carry_on_as(&mut self, thread: &ThreadId, id: String) -> Option<String> {
         let carry = self.again.remove(thread)?;
-        let folded = Command::HubSteerFolded(SteerFolded {
-            thread: thread.clone(),
-            text: carry.text.clone(),
-            by: carry.by.clone(),
-            mentions: carry.mentions.clone(),
-            after: None,
-            via: carry.via.clone(),
-            via_id: carry.via_id.clone(),
-            via_from: carry.via_from.clone(),
-            via_group: carry.via_group.clone(),
-            via_event: carry.via_event,
-            attachments: carry.attachments.clone(),
-            front: true,
-            failed: false,
-            via_reply_to: carry.via_reply_to.clone(),
-            via_reply_to_text: carry.via_reply_to_text.clone(),
-            via_parts: carry.via_parts.clone(),
-            via_unproven: carry.via_unproven,
-            via_from_name: carry.via_from_name.clone(),
-            from_routine: carry.from_routine.clone(),
-            local_key: carry.local_key,
-            attached: carry.attached,
-            opened_file: carry.opened_file,
-            coalesced_ids: carry.coalesced_ids.clone(),
-            coalesced_from: carry.coalesced_from.clone(),
-            sent_at: Some(carry.at),
-            in_transcript: carry.in_transcript,
-        });
+        let folded = Command::HubSteerFolded(folded_back(thread, &carry, true, false));
         match self.record.hub(id, folded).await {
             // Its summary goes with it to the id the record queued it under.
             Ok(applied) => {
@@ -3640,10 +3563,10 @@ impl Runner {
     /// is watched as that message ([`Runner::watch_taken`]); one its node,
     /// connected and caught up, shows no turn of, silent past the
     /// ghost-turn wait, is watched as a stale turn, so it ends rather than
-    /// hold its room for good. One already watched, waiting for a lease or
-    /// a node, or held after a limit, is left be. One running thread of the
-    /// stale sweep's first part ([`Runner::stale_sweep_step`]), its row
-    /// read fresh for it.
+    /// hold its room for good. One already watched, waiting for a lease, a
+    /// node or the moment of its run again, or held after a limit, is left
+    /// be. One running thread of the stale sweep's first part
+    /// ([`Runner::stale_sweep_step`]), its row read fresh for it.
     pub(super) async fn sweep_stale_thread(&mut self, row: Thread) {
         if self.retrying.get(&row.id).is_some_and(|r| r.held) {
             return;
@@ -3656,9 +3579,11 @@ impl Runner {
         }
         let view = self.transcripts.view(&row.id).unwrap_or_default();
         let waits = self.lease_held.contains_key(&row.id) || self.signin_held.contains_key(&row.id) || self.waiting.contains_key(&row.id);
-        // A pickup not handed waits, unless a turn its node began by itself
-        // overtook it and its end was never told: that end is settled.
-        let again = self.again.contains_key(&row.id) && !(view.ended_seq > view.told_seq && self.overtaken(&row.id, row.turn.as_ref(), &view));
+        // A pickup not handed waits (a carry-on, or a run again whose moment
+        // has not come, its message put back cancelled or not), unless a turn
+        // its node began by itself overtook it and its end was never told:
+        // that end is settled.
+        let again = (self.again.contains_key(&row.id) || self.resume_after.contains_key(&row.id)) && !(view.ended_seq > view.told_seq && self.overtaken(&row.id, row.turn.as_ref(), &view));
         if view.turn_open || waits || again || self.handed_over.contains_key(&row.id) {
             return;
         }
@@ -3963,11 +3888,12 @@ impl Runner {
             return;
         }
         // Something still comes from it, it says the thread is running, or
-        // the turn waits out a limit: looked at again after a whole wait.
-        // Only still catching up on what its node wrote: looked at again
-        // after what is left of the wait, never a whole one anew.
+        // the turn waits out a limit or the moment of its run again: looked
+        // at again after a whole wait. Only still catching up on what its
+        // node wrote: looked at again after what is left of the wait, never
+        // a whole one anew.
         let live = view.live == Some(pill_proto::wire::LiveState::Running);
-        let held = self.retrying.get(&thread).is_some_and(|retry| retry.held);
+        let held = self.retrying.get(&thread).is_some_and(|retry| retry.held) || self.resume_after.contains_key(&thread);
         let moved = live || view.last_seq != handed.last_seq || held;
         if moved || !self.holds_all(&thread, &view) {
             let wait = match row.as_ref().filter(|_| !moved) {
@@ -5080,7 +5006,7 @@ impl Runner {
                 // An end its node wrote that the record was never told
                 // of: held, run again, picked up or ended as it would
                 // have been ([`Runner::settle_untold_end`]).
-                let waits = self.lease_held.contains_key(&row.id) || self.signin_held.contains_key(&row.id) || self.waiting.contains_key(&row.id);
+                let waits = self.lease_held.contains_key(&row.id) || self.signin_held.contains_key(&row.id) || self.waiting.contains_key(&row.id) || self.resume_after.contains_key(&row.id);
                 if self.settle_untold_end(&row, &view, own).await {
                     return None;
                 }
@@ -7360,6 +7286,81 @@ pub async fn prepare_stale_work(record: &Record, batch: StaleBatch) -> Option<Pr
         return None;
     }
     Some(PreparedStaleWork { projects, work_views, changes: prepared, through: 0 })
+}
+
+/// A queued message as the record is asked to queue it again
+/// (`hub.steer_folded`): a failed turn's message put back
+/// ([`Runner::requeue`]) or a cut turn's carry-on kept for a thread that
+/// takes no turn for now ([`Runner::keep_carry_on`]). Everything it came
+/// with goes again as it came: its words, its sender, its channel line and
+/// sender there, what it answers and each message it joins, its tags, its
+/// files, whose run it was (invariant 9), whether `thread.send_attached`
+/// wrote it, whose messages it took and when it was sent. `front` and
+/// `failed` as [`Runner::requeue`] says.
+pub(super) fn folded_back(thread: &ThreadId, message: &QueuedMessage, front: bool, failed: bool) -> SteerFolded {
+    // Every field named: one a queued message gains is decided here, never
+    // dropped unseen. The record gives it a new id and works out
+    // `directed_by` again; `job_ended` and `execution_target` are dropped.
+    let QueuedMessage {
+        id: _,
+        text,
+        by,
+        at,
+        via,
+        via_id,
+        via_from,
+        via_from_name,
+        via_unproven,
+        via_group,
+        via_event,
+        attachments,
+        mentions,
+        via_reply_to,
+        via_reply_to_text,
+        via_parts,
+        from_routine,
+        directed_by: _,
+        local_key,
+        job_ended: _,
+        execution_target: _,
+        attached,
+        opened_file,
+        coalesced_ids,
+        coalesced_from,
+        in_transcript,
+    } = message;
+    SteerFolded {
+        thread: thread.clone(),
+        text: text.clone(),
+        by: by.clone(),
+        mentions: mentions.clone(),
+        after: None,
+        via: via.clone(),
+        via_id: via_id.clone(),
+        via_from: via_from.clone(),
+        via_group: via_group.clone(),
+        via_event: *via_event,
+        attachments: attachments.clone(),
+        front,
+        failed,
+        via_reply_to: via_reply_to.clone(),
+        via_reply_to_text: via_reply_to_text.clone(),
+        via_parts: via_parts.clone(),
+        via_unproven: *via_unproven,
+        via_from_name: via_from_name.clone(),
+        // Whose run it was stays so (invariant 9), whatever turn the thread
+        // runs by the time it is put back.
+        from_routine: from_routine.clone(),
+        local_key: *local_key,
+        attached: *attached,
+        opened_file: *opened_file,
+        coalesced_ids: coalesced_ids.clone(),
+        coalesced_from: coalesced_from.clone(),
+        sent_at: Some(*at),
+        // Shown already by the turn it is put back from: the turn that takes
+        // it again shows it no second time.
+        in_transcript: *in_transcript,
+    }
 }
 
 #[cfg(test)]

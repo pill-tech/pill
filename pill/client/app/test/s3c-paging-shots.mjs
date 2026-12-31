@@ -3,14 +3,17 @@
 // starts cold (its copy let go) on a project, so Home holds its first few threads alone. The seven surfaces:
 //   1. ⌘K: a settled thread older than any first page found by its title on the hub, and a kind alone's Load more;
 //   2. Settings → Access "Which threads": a channel's (ReachSection) and a place's (LReachSection), with Load more;
-//   3. a contact's chat: one with a single conversation (no Show earlier) and one past a page (Show earlier);
+//   3. a contact's chat: one with a single conversation, and one past a page scrolled back to its oldest message (the
+//      chat has no button: earlier conversations come in as it nears its top);
 //   4. a routine's threads: one with a few (no Show more) and one past a page (Show more);
 //   5. an outcome's Check-ins fold: hidden Hive check-ins read from the hub, with Load more;
 //   6. a thread whose turn opened a discussion with Hive, settled in another project: its line, paired;
-//   7. the column's Discussions with a thread another thread started, and Load more.
+//   7. the column's Discussions with a thread another thread started, and Load more: more discussions than the hub sends
+//      of the place on screen (`WORKING_SET_ACTIVE_PLACE_MOST`, 150, crates/sync/src/mirror.rs).
 // Desktop 1440x900, tablet 834x1194 and phone 390x844 (both touch, coarse pointer), Ink (dark) and Paper (light), PNG.
-// Not a test: a step the build lacks is noted, and its picture taken as the screen stands. Each picture's facts (Load
-// more and Show earlier/more drawn, their heights, the page's width against the window's) go to `facts.json`.
+// Not a test: a step the build lacks is noted, and its picture taken as the screen stands; so is a paging control a
+// picture is there to show and does not. Each picture's facts (Load more and Show earlier/more drawn, their heights, how
+// many of the long chat's conversations are drawn, the page's width against the window's) go to `facts.json`.
 // CHROME=… node test/s3c-paging-shots.mjs <folder>
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -34,8 +37,14 @@ const only = (process.env.S3C_SURFACES ?? "").split(",").filter(Boolean);
 const want = (s) => only.length === 0 || only.includes(s);
 const devices = (process.env.S3C_DEVICES ?? "desktop,tablet,phone").split(",");
 const two = (i) => String(i + 1).padStart(2, "0");
+/** Past the 150 of the place on screen the hub sends a cold device, so the column still has some to load. */
+const DISCUSSIONS = 190;
+/** Past the 50 conversations one page of a contact's chat holds. */
+const TRIPS = 60;
+const ROWAN = "+1 415 555 0199";
 
-function seed(hub) {
+async function seed(app) {
+  const hub = app.hub;
   const cobalt = rows(hub, "project").find((p) => p.name === "Cobalt")?.id;
   const tried = (what, fn) => {
     try {
@@ -47,8 +56,21 @@ function seed(hub) {
   };
   const id = (name, args, as) => tried(name, () => made(cmd(hub, name, args, as)));
   // A contact with more conversations than a page holds, made first so Home's first listed threads are others'.
-  const rowan = tried("contact.add", () => cmd(hub, "contact.add", { name: "Rowan", addresses: [{ channel: "iMessage", address: "+1 415 555 0199", kind: "phone" }] })?.result?.output?.contact) ?? rows(hub, "contact").find((c) => c.name === "Rowan")?.id;
-  for (let i = 0; i < 60 && rowan; i++) id("thread.create", { title: `Rowan trip ${two(i)}`, harness: "claude-code", origin: { kind: "channel", channel: "iMessage", contact: rowan } });
+  const rowan = tried("contact.add", () => cmd(hub, "contact.add", { name: "Rowan", addresses: [{ channel: "iMessage", address: ROWAN, kind: "phone" }] })?.result?.output?.contact) ?? rows(hub, "contact").find((c) => c.name === "Rowan")?.id;
+  // Each says something, or the chat has nothing to draw: written into its transcript by the demo's node (as
+  // group-chat-seed.mjs does), so no turn is woken. One at a time, so the chat reads in their order.
+  const place = rows(hub, "place").find((p) => p.name === "This Mac")?.id;
+  for (let i = 0; i < TRIPS && rowan; i++) {
+    const thread = id("thread.create", { title: `Rowan trip ${two(i)}`, harness: "claude-code", place, origin: { kind: "channel", channel: "iMessage", contact: rowan } });
+    if (!thread) continue;
+    const entries = [`Trip ${two(i)}: can you look at trains for the weekend?`, `Trip ${two(i)}: back by Sunday evening if we can`].map((text) => ({ kind: "message", from: { kind: "thread", thread }, text, via: "iMessage", via_from: { kind: "phone", address: ROWAN } }));
+    try {
+      const said = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread, entries }) });
+      if (!said.ok) notes.push(`seed: Rowan trip ${two(i)} said nothing: ${said.status} ${(await said.text()).slice(0, 200)}`);
+    } catch (e) {
+      notes.push(`seed: Rowan trip ${two(i)} said nothing: ${String(e.message ?? e).slice(0, 200)}`);
+    }
+  }
   const noor = rows(hub, "contact").find((c) => c.name === "Noor")?.id ?? null;
   // ⌘K: settled Home threads past any first page, then open ones newer than every conversation.
   const settled = [];
@@ -68,11 +90,12 @@ function seed(hub) {
   const goal = id("outcome.create", { project: cobalt, title: "Juniper launch" });
   for (let i = 0; i < 70 && goal; i++) id("thread.create", { project: cobalt, title: "Hive check-in", harness: "claude-code", origin: { kind: "hub", why: "Hive check-in", hidden: true, scope: { kind: "outcome", outcome: goal } } });
   // A Home thread whose turn opens a discussion; the discussion it started, in Cobalt, settled; and one still open
-  // (a thread another started, in the column's Discussions), with Cobalt's discussions past a page.
+  // (a thread another started, in the column's Discussions), with more of Cobalt's discussions than the
+  // hub sends of the place on screen.
   const lead = id("thread.create", { title: "Juniper lead", harness: "claude-code" });
   const review = lead ? id("thread.create", { project: cobalt, title: "Cobalt launch review", harness: "claude-code", origin: { kind: "thread", thread: lead } }) : null;
   if (review) tried("thread.archive", () => cmd(hub, "thread.archive", { thread: review }));
-  for (let i = 0; i < 70; i++) id("thread.create", { project: cobalt, title: `Cobalt discussion ${two(i)}`, harness: "claude-code" });
+  for (let i = 0; i < DISCUSSIONS; i++) id("thread.create", { project: cobalt, title: `Cobalt discussion ${String(i + 1).padStart(3, "0")}`, harness: "claude-code" });
   if (lead) id("thread.create", { project: cobalt, title: "Cobalt follow-up", harness: "claude-code", origin: { kind: "thread", thread: lead } });
   return { cobalt, goal, rowan, noor, busyRoutine, quietRoutine, lead };
 }
@@ -84,6 +107,7 @@ const factsOf = `(() => {
   const doc = document.documentElement;
   return {
     pagers: pagers.map((e) => [e.textContent.trim().slice(0, 24), Math.round(e.getBoundingClientRect().height)]),
+    trips: new Set([...document.querySelectorAll('.trx .bu')].map((e) => /Trip (\\d+):/.exec(e.textContent)?.[1]).filter(Boolean)).size,
     busy: document.querySelectorAll('[aria-busy=true]').length,
     nothing: [...document.querySelectorAll('*')].some((e) => vis(e) && e.children.length === 0 && /^(No results|Nothing found)$/.test(e.textContent.trim())),
     overflowX: doc.scrollWidth > doc.clientWidth + 1,
@@ -103,19 +127,22 @@ for (const device of devices) {
       notes.push(`${device}: ${what}: ${String(e.message ?? e).slice(0, 240)}`);
     }
   };
-  const both = async (name) => {
+  /** `shows`: the words of the paging control the picture is there to show, noted when it is not drawn. */
+  const both = async (name, shows) => {
     for (const mode of ["ink", "paper"]) {
       await app.run(`(() => { const s = document.querySelector('.scr.app'); if (s) s.dataset.mode = ${J(mode)}; document.documentElement.dataset.mode = ${J(mode)}; })()`);
       await wait(350);
       await app.shot(join(out, `s3c-${device}-${name}-${mode}.png`));
-      facts.push({ device, name, mode, ...(await app.run(factsOf)) });
+      const seen = await app.run(factsOf);
+      facts.push({ device, name, mode, ...seen });
+      if (shows && !seen.pagers.some(([words]) => shows.test(words))) notes.push(`${device}: ${name} (${mode}): no ${shows} drawn`);
     }
   };
   /** Scrolls the nearest scroller of the first control whose words match to its end, so the control is in the picture. */
   const toControl = (re, within = "document") =>
     app.run(`(() => { const b = [...${within}.querySelectorAll('button, [role=option]')].find((e) => ${re}.test(e.textContent.trim())); if (!b) return false; b.scrollIntoView({ block: 'center' }); return true; })()`);
   try {
-    const s = seed(app.hub);
+    const s = await seed(app);
     if (touch) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     const go = async (project, screen = { kind: "none" }) => {
       await app.run(`__pill.go({ project: ${J(project)}, screen: ${J(screen)} })`);
@@ -195,6 +222,14 @@ for (const device of devices) {
         if (s.rowan) {
           await go(null, { kind: "chat", channel: "iMessage", contact: s.rowan });
           await wait(3000);
+          // Back to the first message by hand, a wheel up at a time: the chat reads on by itself only a few times in a row
+          // (`MAX_AUTO_BURSTS`), and the conversations past its first page are the hub's to send.
+          const first = `[...document.querySelectorAll('.trx .bu')].some((e) => e.textContent.includes('Trip 01:'))`;
+          for (let i = 0; i < 80 && !(await app.run(first)); i++) {
+            await app.run(`(() => { const t = document.querySelector('.trx'); if (!t) return false; t.scrollTop = 0; t.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true })); return true; })()`);
+            await wait(250);
+          }
+          if (!(await app.run(first))) notes.push(`${device}: chat: the oldest message was not reached`);
           await app.run(`(() => { const t = document.querySelector('.trx'); if (t) t.scrollTop = 0; return !!t; })()`);
           await wait(500);
           await both("chat-past-a-page");
@@ -253,7 +288,7 @@ for (const device of devices) {
         await wait(1500);
         await app.run(`(() => { const b = [...document.querySelectorAll('.col .row.mo')].find((e) => /^(Load more|Loading)/.test(e.textContent.trim())); if (!b) return false; let s = b.parentElement; while (s && !/(auto|scroll)/.test(getComputedStyle(s).overflowY)) s = s.parentElement; if (s) s.scrollTop = s.scrollHeight; return true; })()`);
         await wait(600);
-        await both("sidebar-discussions");
+        await both("sidebar-discussions", /^Load more/);
       });
     }
   } finally {

@@ -33,6 +33,8 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .al:hover>.alh .na-chip,.th .alh:focus-visible .na-chip{--na-cap:color-mix(in srgb,var(--u-text) 7%,var(--u-control-g))}
 .th .alh-file .na-chip{flex:none;min-width:0}
 .th .al[data-na] .alf{border-radius:var(--u-r-pill,999px);padding-inline:9px 8px}
+/* What a line made (a task, a thread) starts where its words do. */
+.th .al[data-na]>.alx{margin-inline-start:calc(28px + var(--al-bleed,8px))}
 .th .na-delta{display:inline-flex;gap:6px;font-variant-numeric:tabular-nums}
 .th .na-add{color:var(--na-go)}
 .th .na-del{color:var(--na-stop)}
@@ -56,19 +58,43 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na{--na-ctl:24px}
 .th .na-h{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:12px;padding-inline-start:28px}
 .th .na-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0;min-height:var(--na-ctl)}
-.th .na-strip>*{min-height:var(--na-ctl);box-sizing:border-box}
+.th .na-strip>div{display:contents}
+.th .na-strip>div>*{min-height:var(--na-ctl);box-sizing:border-box}
+/* On a narrow pane what it was on is beside Raw, and what it was given under both, as wide as the drawer: beside Raw each
+   chip had a line of its own. With nothing it was on, the chips are there in its place. */
+.th:not([data-pw~="ge600"]) .na-h{row-gap:6px}
+.th:not([data-pw~="ge600"]) .na-strip{display:contents}
+.th:not([data-pw~="ge600"]) .na-strip>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0;min-height:var(--na-ctl)}
+.th:not([data-pw~="ge600"]) .na-strip>div:empty{display:none}
+.th:not([data-pw~="ge600"]) .na-raw{grid-area:1/2}
+.th:not([data-pw~="ge600"]) .na-with{grid-column:1/-1}
+.th:not([data-pw~="ge600"]) .na-lead:empty+.na-with{grid-area:1/1}
+/* A count under a path of two lines is as near it as one under the chips is. */
+.th:not([data-pw~="ge600"]) .na-lead>.na-tally:not(:first-child){min-height:20px}
 .th .na-subj{display:inline-flex;align-items:center;min-width:0;font:var(--u-t-name);overflow-wrap:anywhere}
 .th .na-subj>bdi{min-width:0}
 .th .na-subj .na-mono{font-size:12.5px;font-weight:500}
 .th .na-cmd{color:var(--u-text-2)}
 .th .na-cmd .na-mono{font-size:12px;font-weight:400}
-.th .na-strip>.na-delta{align-items:center;padding-inline:9px;border-radius:12px;background:var(--u-control);font:var(--u-t-small)}
-.th .na-link{position:relative;gap:5px;color:inherit;text-decoration:none}
-.th .na-link>.ic{width:12px;height:12px;flex:none;color:var(--u-text-2)}
+.th .na-with>.na-delta{align-items:center;padding-inline:9px;border-radius:12px;background:var(--u-control);font:var(--u-t-small)}
+/* What opens something is its words and an open mark right after the last of them, on whichever line that is: its room is
+   kept at the words' end, so it is never left at the far side of two lines, nor on one of its own. */
+.th .na-opens,.th .na .ald-file>.ald-fp{padding-inline-end:18px;overflow-wrap:anywhere}
+.th :is(.na-link,.na-path)>.ic,.th .na .ald-file>.ald-fo>.ic{display:inline-block;width:12px;height:12px;margin:0;margin-inline-start:-12px;vertical-align:-1px;color:var(--u-text-2)}
+@media (hover:hover){.th .na :is(.na-link,.na-path,.ald-file):hover .ic{color:var(--u-text)}}
+.th .na-link{position:relative;display:inline-block;padding-block:calc((var(--na-ctl) - 20px)/2);color:inherit;line-height:20px;text-decoration:none}
+/* What leads a strip that has nothing of its own: on its line, its mark in the rail as in a row of its own. */
+.th .na .na-lead>.na-tally{align-items:center;padding-inline-start:0}
+.th .na-lead>:is(.na-r,.na-err){flex:1 1 100%;margin-inline:-28px 0;padding:calc((var(--na-ctl) - 20px)/2) 0}
+/* A thread, a task: by its name, a control as tall as the rest. How it stands now is its own card's, never how this left it. */
+.th .na .ech{min-height:var(--na-ctl);max-width:min(48ch,100%);background:var(--u-control);font:var(--u-t-small)}
+.th .na .ech:is(:hover,:active,:focus-visible){background:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
+.th .na .ech>.echs{display:none}
+.th .na-m>.ech{margin-top:4px}
 /* What was searched for is what the action was about, so it is words as every subject is, its mark in the rail: in a
    capsule it read as one more thing the call was given, and on a phone it wrapped into one with two bulging ends. */
 .th .na-query{position:relative;padding-block:calc((var(--na-ctl) - 20px)/2)}
-.th .na-strip>:is(.na-query,.na-status:first-child)>.ic{position:absolute;inset-block-start:calc((var(--na-ctl) - 14px)/2);inset-inline-start:-25px;width:14px;height:14px}
+.th :is(.na-lead>.na-query,.na-lead:empty+.na-with>.na-status:first-child)>.ic{position:absolute;inset-block-start:calc((var(--na-ctl) - 14px)/2);inset-inline-start:-25px;width:14px;height:14px}
 .th .na-query>.ic{color:var(--u-text-2)}
 /* A fact is short and its chip one line, a capsule. One that is not (a text given to a command as a flag) takes two at most,
    with room over and under them and its name on the first: the whole of it is Raw's. */
@@ -78,6 +104,7 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-status{position:relative;display:inline-flex;align-items:center;gap:4px;color:var(--u-text-2);font:var(--u-t-small)}
 .th .na-status>.ic{width:13px;height:13px;color:var(--na-go)}
 .th .na-flag{white-space:nowrap}
+.th .na-tick{font:500 .9em/1 var(--u-mono);overflow-wrap:anywhere}
 
 /* A face stands in the rail too, centred on it: the name and the address keep the words' edge however they wrap, and the
    name stays on Raw's line with the address under it. */
@@ -128,15 +155,16 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-r>.na-when{grid-area:w;line-height:20px}
 .th .na-m{grid-area:m;display:flex;flex-wrap:wrap;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
 .th .na-m .na-mono{font-size:11.5px;line-height:16px}
-.th .na-m>.na-then::before{content:"·";margin-inline:5px}
+.th .na-m>.na-then:not(:first-child)::before{content:"·";margin-inline:5px}
 .th .na-res{grid-template-areas:"g t w" ". m m" ". s s"}
 .th .na-snip{grid-area:s;display:-webkit-box;margin-top:2px;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;color:var(--u-text-2);overflow-wrap:anywhere}
 
-/* A wide pane: a record is one line, each thing it says in its own column. */
-.th[data-pw~="ge600"] .na-rec{grid-template-columns:20px 40px minmax(0,1fr) 48px 60px 44px;grid-template-areas:"g i t s c w";align-items:center}
+/* A wide pane: a record is one line, each thing it says in its own column. The columns are as wide as what the list says in
+   them, and one no row says anything in is not there (`Records`, sections.tsx): a title has all the room that is left. */
+.th[data-pw~="ge600"] .na-rec{grid-template-columns:var(--na-cols,20px 40px minmax(0,1fr) 60px 60px 44px);grid-template-areas:var(--na-areas,"g i t s c w");align-items:center}
 .th[data-pw~="ge600"] .na-rec>.na-m{display:contents}
 .th[data-pw~="ge600"] .na-rec>.na-m>span{color:var(--u-text-2);font-size:12px;line-height:20px}
-.th[data-pw~="ge600"] .na-rec>.na-m>.na-then::before{content:none}
+.th[data-pw~="ge600"] .na-rec>.na-m>.na-then:not(:first-child)::before{content:none}
 .th[data-pw~="ge600"] .na-rec .na-id{grid-area:i}
 .th[data-pw~="ge600"] .na-rec .na-st{grid-area:s}
 .th[data-pw~="ge600"] .na-rec .na-sha{grid-area:c}
@@ -160,7 +188,8 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-con{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;overflow:hidden;border-radius:10px;background:var(--u-ground)}
 .th .na-con>.na-code{border-radius:0;background:none}
 .th .na-con>.na-code+.na-code>.na-pre{padding-block-start:0}
-.th .na-diff{display:block}
+/* As much room under code as over it: its scrollbar is not drawn, as no code's here is. */
+.th .na-diff{display:block;--diffs-scrollbar-gutter-override:0px}
 .th .na-diff .pz-d{--diffs-font-size:12px;--diffs-line-height:18px;border-radius:0}
 /* Code on the ground as all code here is; the lines it leaves out, a step up from it. */
 .th .na-diff diffs-container{--diffs-bg:var(--u-ground);--diffs-bg-separator-override:var(--u-panel)}
@@ -178,9 +207,19 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 
 .th .na-files{display:grid;gap:10px}
 .th .na-file{display:grid;gap:4px;min-width:0}
-.th .na-path{position:relative;display:inline-flex;align-items:center;gap:6px;justify-self:start;max-width:100%;min-height:24px;margin:0;margin-inline-start:28px;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
-.th .na-path>span{min-width:0;overflow-wrap:anywhere}
-.th .na-path>.ic{flex:none;width:12px;height:12px;color:var(--u-text-2)}
+.th .na-path{position:relative;display:inline-block;justify-self:start;max-width:100%;margin:0;margin-inline-start:28px;padding:2px 0;border:0;background:none;color:var(--u-text);font:var(--u-t-ui);line-height:20px;text-align:start;cursor:pointer}
+/* One file of several: its path, its lines, and whether it is new, gone or moved, over its own change. */
+.th .na-fhead{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0;padding-inline-start:28px}
+.th .na-fhead>.na-path{margin-inline-start:0}
+.th .na-fhead>.na-mono{min-width:0;color:var(--u-text);overflow-wrap:anywhere}
+.th .na-fhead>:is(.na-delta,.na-fnote){font:var(--u-t-small)}
+.th .na-fnote{min-width:0;color:var(--u-text-2);overflow-wrap:anywhere}
+/* A file found, a row that opens it. */
+.th .na-fr{box-sizing:border-box;width:calc(100% + 8px);border:0;background:none;font:var(--u-t-ui);text-align:start}
+.th button.na-fr{cursor:pointer}
+.th .na-fr>.na-t{line-height:20px}
+.th button.na-fr:is(:focus-visible,:active){background:color-mix(in srgb,var(--u-text) 6%,transparent)}
+@media (hover:hover){.th button.na-fr:hover{background:color-mix(in srgb,var(--u-text) 5%,transparent)}}
 .th .na-lines{padding-block:6px;font:400 12px/18px var(--u-mono)}
 .th .na-line{display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:10px;padding-inline-end:12px}
 .th .na-line>code{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -194,8 +233,9 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-table :is(th,td)[data-num]{text-align:end}
 .th .na-table th{padding-block:0 4px;color:var(--u-text-2);font:var(--u-t-small)}
 .th .na-table td{color:var(--u-text-2);overflow-wrap:anywhere}
-.th .na-table td:first-child{color:var(--u-text)}
+.th .na-table td:is(:first-child,[data-main]){color:var(--u-text)}
 .th .na-table [data-time]{text-align:end;white-space:nowrap}
+.th[data-pw~="ge600"] .na-table [data-fit]{white-space:nowrap}
 .th .na-table td .ic{width:13px;height:13px;vertical-align:-2px}
 .th .na-sec[data-kind=table]{padding-inline-start:28px}
 .th .na-sec[data-kind=table]>.na-more{margin-inline-start:0}
@@ -207,12 +247,20 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th:not([data-pw~="ge600"]) .na-table tr{display:flex;flex-wrap:wrap;margin-inline-start:-13px;padding-block:6px}
 .th:not([data-pw~="ge600"]) .na-table td{position:relative;order:2;display:block;padding:0;padding-inline-start:13px;font:var(--u-t-small)}
 .th:not([data-pw~="ge600"]) .na-table td:first-child{order:0;flex:1 0 100%;box-sizing:border-box;font:var(--u-t-ui)}
-.th:not([data-pw~="ge600"]) .na-table tr[data-timed]>td:first-child{flex:1 0 calc(100% - 72px)}
-.th:not([data-pw~="ge600"]) .na-table td[data-time]{order:1;flex:none;width:72px;box-sizing:border-box;line-height:20px}
+.th:not([data-pw~="ge600"]) .na-table tr[data-timed]>td:first-child{flex:1 0 calc(100% - var(--na-when,72px))}
+.th:not([data-pw~="ge600"]) .na-table td[data-time]{order:1;flex:none;width:var(--na-when,72px);box-sizing:border-box;line-height:20px}
 .th:not([data-pw~="ge600"]) .na-table td:not(:first-child,[data-time])::before{content:"·";position:absolute;inset-block-start:0;inset-inline-start:0;width:13px;text-align:center;font-family:var(--u-sans)}
-.th:not([data-pw~="ge600"]) .na-table td .na-mono{font-size:11.5px;line-height:16px}
+.th:not([data-pw~="ge600"]) .na-table td:not(:first-child) .na-mono{font-size:11.5px;line-height:16px}
+/* What a row is read for has a line of its own under who it is of, whose name is then the row's title. */
+.th:not([data-pw~="ge600"]) .na-table td:is([data-main],[data-own]){flex:1 0 100%;box-sizing:border-box}
+.th:not([data-pw~="ge600"]) .na-table td[data-main]{font:var(--u-t-ui)}
+.th:not([data-pw~="ge600"]) .na-table td:is([data-main],[data-own])::before{content:none}
+.th:not([data-pw~="ge600"]) .na-table tr[data-by]>td:first-child{font:var(--u-t-name)}
+/* A number alone says nothing with no column over it. */
+.th:not([data-pw~="ge600"]) .na-table td:not(:first-child)>[data-of]::before{content:attr(data-of) " "}
 /* Yes and No say nothing without their column's name: a yes is that name, a no is left out. */
-.th:not([data-pw~="ge600"]) .na-table td[data-flag=""]{display:none}
+/* One with nothing in it goes, and the dot before it: the rest read on as one line. */
+.th:not([data-pw~="ge600"]) .na-table td:is([data-flag=""],[data-none]){display:none}
 .th:not([data-pw~="ge600"]) .na-table td[data-flag]>*{display:none}
 .th:not([data-pw~="ge600"]) .na-table td[data-flag]::after{content:attr(data-flag)}
 
@@ -222,13 +270,15 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-row::after{content:"";position:absolute;inset:0 -4px;border-radius:8px}
 .th .na-row:is(:focus-visible,:active)::after{background:color-mix(in srgb,var(--u-text) 6%,transparent)}
 @media (hover:hover){.th .na-row:hover::after{background:color-mix(in srgb,var(--u-text) 5%,transparent)}}
-.th .na-href{position:relative;color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 35%,transparent);text-underline-offset:3px}
+.th .na-href{position:relative;display:inline-block;color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 35%,transparent);text-underline-offset:3px}
 @media (hover:hover){.th .na-href:hover{text-decoration-color:currentColor}}
 
-/* What opens a file it was on, first in the strip where a subject is: a control as tall as the rest of it. */
-.th .na .ald-file{position:relative;grid-template-columns:14px minmax(0,1fr) auto;column-gap:8px;width:auto;max-width:100%;min-height:var(--na-ctl);align-content:center;padding:calc((var(--na-ctl) - 20px)/2) 10px;border-radius:calc(var(--na-ctl)/2);background:var(--u-control)}
-.th .na .ald-file:is(:hover,:active,:focus-visible){background:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
-.th .na .ald-file>.ald-fo{height:20px}
+/* What opens the file it was on, first in the strip where a subject is, and set as one: a path, as an edit's is. */
+.th .na .ald-file{position:relative;display:inline-block;width:auto;max-width:100%;min-height:var(--na-ctl);padding:calc((var(--na-ctl) - 20px)/2) 0;border-radius:4px;background:none;line-height:20px}
+.th .na .ald-file:is(:hover,:active,:focus-visible){background:none}
+.th .na .ald-file>.ald-fi{display:none}
+.th .na .ald-file>.ald-fp{font:500 12.5px/20px var(--u-mono)}
+.th .na .ald-file>.ald-fo{display:inline}
 .th .na .ald-files{flex:1 0 100%}
 .th .na .ald-files .alf{border-radius:var(--u-r-pill,999px);background:var(--u-control)}
 
@@ -243,7 +293,8 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-sec[data-kind=raw]{gap:14px}
 .th .na-rawb{display:grid;gap:4px;min-width:0}
 .th .na-rawh{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;padding-inline-start:28px}
-.th .na-rawh>h4{color:var(--u-text-2);font:var(--u-t-small)}
+.th .na-rawh>h4{display:flex;flex-wrap:wrap;gap:0 8px;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
+.th .na-rawh>h4>.na-mono{color:var(--u-text);line-height:16px;overflow-wrap:anywhere}
 .th .na .na-at{padding-inline-start:28px;color:var(--u-text-2);font:var(--u-t-small)}
 
 /* On a wide pane what is wide keeps the words' edge; on a narrow one it has the drawer's whole width. */
@@ -265,9 +316,10 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
   .th .na-table tr[data-go]>td{padding-block:12px}
   .th:not([data-pw~="ge600"]) .na-table tr[data-go]{min-height:44px;box-sizing:border-box;align-content:center}
   .th:not([data-pw~="ge600"]) .na-table tr[data-go]>td{padding-block:0}
-  .th .na-grid>[data-link]>*{padding-block:12px}
+  .th .na-grid>[data-link]+[data-link]>*{padding-block-start:18px}
   .th .na-href::after{content:"";position:absolute;inset:-12px 0}
   .th .na-r{padding-block:8px}
+  .th .na-fr{min-height:44px;padding-block:12px}
   .th[data-pw~="ge600"] .na-rec{padding-block:12px}
 }
 @media (prefers-reduced-motion:reduce){.th :is(.na-chip>span,.na-btn){transition:none}}

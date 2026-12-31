@@ -120,7 +120,7 @@ html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh[data-trail="inline"] {
 html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh[data-trail="inline"] > .u-cr {
   margin-inline: 0 calc(var(--trail-gap, 0px) * -1);
 }
-/* After its trail the name is one word more of the same line, in a pushed bar's voice, as in a kit page's (unified.css); and
+/* After its trail the name is one word more of the same line, in the trail's size (kit/crumbs.css), as in a kit page's; and
    the parent has what a short name leaves, giving way before it. */
 html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh[data-trail="inline"] :is(h1, .tt),
 html[data-u-at="phone"] .bd .app.r27.phn :is(.thh, .amh)[data-trail="inline"] :is(h1, .amt) {

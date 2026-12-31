@@ -126,6 +126,9 @@ const hubSettings = (given, from) => {
   for (const [k, v] of Object.entries(given)) {
     // models.dev's stand-in, on this machine alone: a test's hub never reads the real one.
     if (k === "PILL_MODELS_DEV_URL" && typeof v === "string" && /^http:\/\/127\.0\.0\.1:\d+\//.test(v)) continue;
+    // The desktop app's control server, stood in for on this machine alone (`test/desktop-app.mjs`).
+    if (k === "PILL_DESKTOP_CONTROL_URL" && typeof v === "string" && /^http:\/\/127\.0\.0\.1:\d+$/.test(v)) continue;
+    if (k === "PILL_DESKTOP_CONTROL_TOKEN" && typeof v === "string" && /^[0-9a-f]{64}$/.test(v)) continue;
     if (!(k.startsWith("PILL_HUB_") || k === "PILL_KEYCHAIN") || typeof v !== "string") throw new Error(`${from}: ${k} is no hub setting of text`);
   }
   return given;
@@ -703,6 +706,8 @@ const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_A
 const { richTurn, swarm, RICH_BUSY, RICH_SCRIPTS } = await import("./rich.mjs");
 const { TOUR, TOUR_HELPERS, TOUR_REVIEW, tourWork } = await import("./discussionTour.mjs");
 const { NATIVE_ACTIONS_ASK, nativeActionsWork } = await import("./nativeActions.mjs");
+const { NATIVE_INTEGRATIONS_ASK, nativeIntegrationsWork } = await import("./nativeIntegrations.mjs");
+const { NATIVE_CORE_ASK, nativeCoreWork } = await import("./nativeCoreTools.mjs");
 // The rich workspace's threads say their own script's first turn; it keeps three more of them working.
 const richSeeded = () => !!world.rich;
 // --quiet: none, so nothing is told slowly or asked again.
@@ -821,6 +826,16 @@ async function tell(t, roles) {
     // A turn whose actions open to native drawers (native-actions shots).
     if (t.origin?.kind !== "channel" && asked.includes(NATIVE_ACTIONS_ASK)) {
       await ask("play", { thread: t.id, turn: turn.turn, steps: nativeActionsWork(turn.text, OWNER), hold_ms: 300 });
+      return;
+    }
+    // And one whose actions are flagship integrations' (native-integrations shots).
+    if (t.origin?.kind !== "channel" && asked.includes(NATIVE_INTEGRATIONS_ASK)) {
+      await ask("play", { thread: t.id, turn: turn.turn, steps: nativeIntegrationsWork(turn.text, OWNER), hold_ms: 300 });
+      return;
+    }
+    // The same of the tools every turn uses: files, the board, the Wiki, tasks, jobs, pages (native-core-tools shots).
+    if (t.origin?.kind !== "channel" && asked.includes(NATIVE_CORE_ASK)) {
+      await ask("play", { thread: t.id, turn: turn.turn, steps: nativeCoreWork(turn.text, OWNER, Date.now(), rows("node").find((n) => n.name === "Home server")?.id, { peer: rows("thread").find((r) => r.id !== t.id && r.title && r.state !== "archived")?.id, item: rows("item").find((r) => r.title && r.state === "open")?.id }), hold_ms: 300 });
       return;
     }
     // A turn of Code Mode scripts, and a long one held open at work (code-mode shots).
@@ -1275,6 +1290,42 @@ const step = () => {
 step(); setInterval(step, 1200);
 document.getElementById("go").addEventListener("click", () => { document.getElementById("hero").textContent = document.getElementById("q").value || "Gear for every run"; });
 </script></body></html>`;
+/** The stand-in of a cloud sandbox's own viewer (`/__demo/live-desktop?os=windows|macos|linux|android&w=1280&h=800[&drive=1]`):
+ * a made-up desktop (or a phone's screen) of that size, fitted whole on a clear page, the agent's pointer moving on it
+ * while it is watched and the person's own once it may be driven (`drive=1`). It says nothing to the page that frames it,
+ * as the real one says nothing: the app hears its `load` alone. */
+const LIVE_DESKTOP_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Desktop</title><style>
+html,body{margin:0;height:100%;overflow:hidden;background:none;color:#15181f;font:16px/1.4 system-ui,-apple-system,sans-serif}
+.scr{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;background:linear-gradient(135deg,var(--a),var(--b))}
+.top{height:30px;background:rgba(255,255,255,.78)}
+.win{position:absolute;left:10%;top:9%;width:80%;height:76%;border-radius:10px;background:#fff;overflow:hidden}
+.win header{height:38px;padding:0 18px;background:#e8ecf3;font:500 15px/38px system-ui,sans-serif}
+.win input{display:block;width:calc(100% - 48px);height:42px;margin:20px 24px;padding:0 20px;box-sizing:border-box;border:0;border-radius:21px;background:#eef0f4;font:17px system-ui,sans-serif}
+.row{display:flex;justify-content:space-between;height:48px;margin:0 24px 6px;padding:0 20px;border-radius:10px;font:600 16px/48px system-ui,sans-serif}.row.on{background:#e3ebff}
+.bar{position:absolute;left:0;right:0;bottom:0;height:48px;background:#e4eaf4}
+.cur{position:absolute;width:22px;height:22px;pointer-events:none;transition:transform 900ms cubic-bezier(.4,0,.2,1)}
+</style></head><body><div class="scr" id="scr"><div class="top"></div><div class="win"><header>Ledger</header><input id="q" placeholder="Search" aria-label="Search">
+${["1042", "1043", "1044", "1045", "1046"].map((n) => `<div class="row"><span>Invoice ${n}</span><span>$640.00</span></div>`).join("")}</div><div class="bar"></div>
+<svg class="cur" id="cur" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2l16 10-7 1.5L9 21z" fill="#fff" stroke="#15181f" stroke-width="1.5"/></svg></div><script>
+const q = new URLSearchParams(location.search);
+const w = Number(q.get("w")) || 1280, h = Number(q.get("h")) || 800, os = q.get("os");
+const scr = document.getElementById("scr"), cur = document.getElementById("cur");
+const tone = { windows: ["#1f4e8c", "#6fa8dc"], macos: ["#40356f", "#c98a9b"], linux: ["#2b3440", "#4f6272"], android: ["#dfe8dd", "#f4f6f3"] }[os] || ["#1f4e8c", "#6fa8dc"];
+scr.style.cssText = "width:" + w + "px;height:" + h + "px;--a:" + tone[0] + ";--b:" + tone[1];
+const fit = () => { const s = Math.min(innerWidth / w, innerHeight / h); scr.style.transform = "translate(" + (innerWidth - w * s) / 2 + "px," + (innerHeight - h * s) / 2 + "px) scale(" + s + ")"; };
+addEventListener("resize", fit); fit();
+const drive = q.get("drive") === "1";
+document.documentElement.dataset.mode = drive ? "takeover" : "watch";
+const rows = [...document.querySelectorAll(".row")];
+let i = 0;
+const step = () => {
+  if (drive) { cur.style.display = "none"; return; }
+  rows.forEach((r, k) => r.classList.toggle("on", k === i % rows.length));
+  cur.style.transform = "translate(" + w * 0.5 + "px," + (h * 0.09 + 130 + (i % rows.length) * 54) + "px)";
+  i++;
+};
+step(); setInterval(step, 1200);
+</script></body></html>`;
 /** The stand-in Run Cloud viewer (`/__demo/live-device?platform=ios|android[&device=ipad]&embed=1`): a phone's screen of
  * 390x844 (or an iPad's of 820x1180), fitted whole and centred as Run Cloud's embedded viewer letterboxes its stream, a
  * tap ripple moving on it. It speaks the viewer's `postMessage` to the page that frames it, at that page's origin alone:
@@ -1423,14 +1474,19 @@ const server = createServer(async (req, res) => {
   // What a node writes into a thread's transcript, said as it (`POST /__demo/say {"thread", "entries"}`): the tests put
   // a line's photo, or a message kept by an older node, in a thread this way. It comes in from outside the thread's
   // turns, so it joins the turn still being told there (`join`), never a turn of its own beside it whose end would end
-  // the hub's; and it is answered once written (`wait`), so what the test does next comes after it. `every_ms` and
-  // `chunk`: its pace, for a test that needs a reply slower than 8 characters every 20 ms.
+  // the hub's; and it is answered once the node has sent it all (`wait`), so what the test does next comes after it. Sent,
+  // not yet kept by the hub: a test still waits for it in the transcript. `every_ms` and `chunk`: its pace, for a test
+  // that needs a reply slower than 8 characters every 20 ms. `turn`: the hub's turn it is for, by the id the node knows
+  // it by (its `turn` op's, not the thread row's `trn_…`); one that has ended is not told, and that is a failure (500),
+  // never a quiet `ok`. So is a `turn` that is no id (empty, or no string): never read as none given.
   if (path === "/__demo/say" && req.method === "POST") {
     const raw = await new Promise((done) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => done(b)); });
     try {
       // A body that is no JSON is refused as any other failure, never an unhandled rejection of the demo server.
       const body = JSON.parse(raw || "{}");
-      await ask("say", { thread: body.thread, entries: body.entries, every_ms: body.every_ms ?? 20, chunk: body.chunk ?? 8, join: true, wait: true });
+      if (body.turn !== undefined && !(typeof body.turn === "string" && body.turn.length > 0)) throw new Error(`not said: \`turn\` is no turn's id: ${JSON.stringify(body.turn)}`);
+      const out = await ask("say", { thread: body.thread, turn: body.turn, entries: body.entries, every_ms: body.every_ms ?? 20, chunk: body.chunk ?? 8, join: true, wait: true });
+      if (!out?.started) throw new Error(`not said: the turn ${body.turn} is not open in ${body.thread}`);
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ ok: true }));
     } catch (e) {
@@ -1480,6 +1536,12 @@ const server = createServer(async (req, res) => {
   if (path === "/__demo/live-device" && req.method === "GET") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     return res.end(LIVE_DEVICE_PAGE);
+  }
+  // A cloud sandbox's screen as a test harness frames it (`GET /__demo/live-desktop?os=…`): a stand-in for its provider's
+  // own viewer, served on this origin.
+  if (path === "/__demo/live-desktop" && req.method === "GET") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    return res.end(LIVE_DESKTOP_PAGE);
   }
   if (path === "/__demo/usage-tick" && req.method === "POST") {
     await usageTick();

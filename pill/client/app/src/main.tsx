@@ -33,7 +33,7 @@ import "./shell/health.css";
 import "./design/first-under-settings.css";
 import "./design/r5a-pal.css";
 import "./design/r5a-work.css";
-import "./design/outcome-ledger.css";
+import "./design/first-under-ledger.css";
 import "./design/r5a-core.css";
 import "./design/first-over-settings.css";
 import "./design/r5c-polish.css";
@@ -124,6 +124,7 @@ import { activeLocale, localeSettled, offerUnpaired, startLocale } from "./i18n/
 import { t } from "./i18n/t";
 import { render } from "@solidjs/web";
 import { App, firstScreen, frameReady, screensReady } from "./App";
+import { overviewOf } from "./project/overviewOffered";
 import { DesktopCompanionSync } from "./tray/CompanionSync";
 import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
@@ -285,8 +286,9 @@ async function main() {
   if (isSecretPage(location)) {
     const parts = takeSecretLink(location, (url) => history.replaceState(null, "", url));
     document.body.insertAdjacentHTML("afterbegin", sprite);
-    const [{ SecretForm }] = await Promise.all([import("./secret-form/SecretForm"), lateSheets(), localeSettled()]);
-    render(() => <SecretForm parts={parts} mode={themeMode()} phone={window.matchMedia("(max-width: 600px)").matches} />, mount());
+    const [{ SecretForm, narrowWindow }] = await Promise.all([import("./secret-form/SecretForm"), lateSheets(), localeSettled()]);
+    const phone = narrowWindow();
+    render(() => <SecretForm parts={parts} mode={themeMode()} phone={phone()} />, mount());
     return;
   }
   document.body.insertAdjacentHTML("afterbegin", sprite);
@@ -526,9 +528,11 @@ function upgraded(c: Config): HubConfig {
 }
 
 async function begin(c: Config, mode: "ink" | "paper") {
+  const hub = upgraded(c);
+  overviewOf(hub.cacheName);
   // The screen this page was opened at, where it is a chunk of its own: asked for beside the line, and waited for with it.
-  const first = firstScreen(place().screen);
-  await start(upgraded(c), place().project);
+  const first = firstScreen(place());
+  await start(hub, place().project);
   // The member's Appearance choices, followed and sent on this line from here on.
   joinAppearance();
   // And their language: what this device last spoke is in, or is waited for a moment, before the app is drawn in it.
@@ -613,23 +617,25 @@ async function begin(c: Config, mode: "ink" | "paper") {
       woken: (name: string) => woken[name] ?? 0,
     };
     // A stand-in fleet (`fleet/fixture.ts`, its own chunk): the update fields, `fleet.status`, the commands sent to it.
+    const fixture = () => import("./fleet/fixture");
     const fleet = {
-      fixture: async (opts: Record<string, unknown> = {}) => (await import("./fleet/fixture")).install(opts),
-      finish: async () => (await import("./fleet/fixture")).finish(),
-      clear: async () => (await import("./fleet/fixture")).remove(),
-      held: async () => (await import("./fleet/fixture")).held(),
-      answer: async (n?: number, fail?: boolean) => (await import("./fleet/fixture")).answer(n, fail),
+      fixture: async (opts: Record<string, unknown> = {}) => (await fixture()).install(opts),
+      finish: async () => (await fixture()).finish(),
+      clear: async () => (await fixture()).remove(),
+      held: async () => (await fixture()).held(),
+      answer: async (n?: number, fail?: boolean) => (await fixture()).answer(n, fail),
       sent: () => fleetSent,
       reads: () => fleetReads.n,
     };
     // Cloud sandboxes' live job counts, stood in (`settings/Sandboxes.tsx`): two more providers, jobs waiting, budgets
     // (or, given, each provider's counts in order: threads and jobs running for the rows' pictures);
     // and the words a provider's jobs line and the cap note say for given counts.
+    const sandboxes = () => import("./settings/Sandboxes");
     const sandboxJobs = {
-      fixture: async (counts?: import("@pill/sync").Row[]) => (await import("./settings/Sandboxes")).standInJobs(true, counts),
-      clear: async () => (await import("./settings/Sandboxes")).standInJobs(false),
-      line: async (j: import("@pill/sync").Row, overflows = false) => (await import("./settings/Sandboxes")).jobsLine(j, overflows),
-      note: async (now: import("./settings/Sandboxes").JobsNow) => (await import("./settings/Sandboxes")).capNote(now),
+      fixture: async (counts?: import("@pill/sync").Row[]) => (await sandboxes()).standInJobs(true, counts),
+      clear: async () => (await sandboxes()).standInJobs(false),
+      line: async (j: import("@pill/sync").Row, overflows = false) => (await sandboxes()).jobsLine(j, overflows),
+      note: async (now: import("./settings/Sandboxes").JobsNow) => (await sandboxes()).capNote(now),
     };
     // What's New: opened by hand (a stand-in feed or the hub's), closed, and the decision on load for a stand-in feed.
     // Its sheet and the setup guide are chunks of their own: at once when they are in, else as they come.
@@ -637,6 +643,8 @@ async function begin(c: Config, mode: "ink" | "paper") {
     const guide = whenIn(() => import("./onboarding/Onboarding"));
     const ota = whenIn(() => import("./shell/mobileOta"));
     const showMobileOta = (...a: Parameters<typeof import("./shell/mobileOta").showMobileOta>) => ota((m) => m.showMobileOta(...a));
+    const pushPrompt = whenIn(() => import("./shell/mobilePushPrompt"));
+    const showMobilePushPrompt = (open: boolean) => pushPrompt((m) => m.showMobilePushPrompt(open));
     const whatsNew = {
       auto: (...a: Parameters<typeof import("./shell/WhatsNew").autoWhatsNew>) => whatsNewMod((m) => m.autoWhatsNew(...a)),
       seen: () => whatsNewMod((m) => m.seenNow()),
@@ -703,7 +711,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // for it (test/browser.mjs); a measured launch does not.
     const hooks = { whole: false };
     void screensReady.then(() => (hooks.whole = true));
-    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, tips: { tipFor, isIconControl }, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, showLowBandwidth, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
+    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, tips: { tipFor, isIconControl }, marks, warm, the, openSystem, showUpdate, showMobileOta, showMobilePushPrompt, showUpdating, showSync, showLowBandwidth, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
   }
 }
 

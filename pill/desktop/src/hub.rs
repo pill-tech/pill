@@ -9,8 +9,9 @@
 //!
 //! The programs are the app's sidecars, beside its own executable (Tauri
 //! `externalBin`): `pill-hub`, `pill-node`, `pill-gateway`, `pill-watchdog`,
-//! and the programs they start themselves, found beside them: `pill-shim`
-//! and `pill-printenv` (the node's) and the built-in channel plugins' (`pill-sendblue`,
+//! and the programs they start themselves, found beside them:
+//! `pill-dictation-worker` (the hub's), `pill-shim` and `pill-printenv` (the
+//! node's) and the built-in channel plugins' (`pill-sendblue`,
 //! `pill-linq` and `pill-photon` for iMessage, `pill-whatsapp`,
 //! `pill-telegram`). The web app the hub serves
 //! and its built-in plugins are the app's resources (Tauri
@@ -24,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::control::{Access, TOKEN_ENV, URL_ENV};
 use crate::device_token::{Token, TokenStore, LOCAL};
 
 /// How long the hub gets to come up. Only a migration that keeps
@@ -48,6 +50,9 @@ pub struct Programs {
     pub app: Option<PathBuf>,
     /// The built-in plugins: `plugins/` in the app's resources.
     pub plugins: Option<PathBuf>,
+    /// Where the hub hears of this app's own update and asks for its restart
+    /// (`control`): none when no port could be had for it.
+    pub control: Option<Access>,
 }
 
 impl Programs {
@@ -61,7 +66,7 @@ impl Programs {
             let p = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
             p.is_file().then_some(p)
         };
-        Programs { hub: dir.join(format!("pill-hub{}", std::env::consts::EXE_SUFFIX)), node: at("pill-node"), gateway: at("pill-gateway"), watchdog: at("pill-watchdog"), app: None, plugins: None }
+        Programs { hub: dir.join(format!("pill-hub{}", std::env::consts::EXE_SUFFIX)), node: at("pill-node"), gateway: at("pill-gateway"), watchdog: at("pill-watchdog"), app: None, plugins: None, control: None }
     }
 
     /// The app's resource folder (Tauri's `resource_dir`, on every OS): its
@@ -69,6 +74,12 @@ impl Programs {
     pub fn with_resources(mut self, resources: Option<&Path>) -> Programs {
         self.app = resources.map(|dir| dir.join("app")).filter(|app| app.join("index.html").is_file());
         self.plugins = resources.map(|dir| dir.join("plugins")).filter(|plugins| plugins.is_dir());
+        self
+    }
+
+    /// The app's own control server, for the hub it starts.
+    pub fn with_control(mut self, control: Option<Access>) -> Programs {
+        self.control = control;
         self
     }
 }
@@ -262,6 +273,9 @@ pub fn hub_env(data: &Path, port: u16, programs: &Programs) -> Vec<(String, Stri
     if let Some(plugins) = &programs.plugins {
         env.push(("PILL_HUB_PLUGINS".to_owned(), plugins.display().to_string()));
     }
+    if let Some(control) = &programs.control {
+        env.extend(control.env());
+    }
     env
 }
 
@@ -365,12 +379,16 @@ pub fn say(data: &Path, line: &str) {
 fn own_program(program: &Path, env: &[(String, String)]) -> Command {
     let mut command = Command::new(program);
     crate::update::drop_mount(&mut command, &crate::update::ThisProcess::now());
+    // This launch's alone, given in `env`: never what the app was itself started with.
+    command.env_remove(URL_ENV).env_remove(TOKEN_ENV);
     command.envs(env.iter().map(|(k, v)| (k, v))).env_remove(DEMO_SEATS);
     command
 }
 
 fn run_once(program: &Path, args: &[&str], env: &[(String, String)], data: &Path) -> Result<String, String> {
     let mut command = own_program(program, env);
+    // The hub that runs is given the app's control server, no other program.
+    command.env_remove(URL_ENV).env_remove(TOKEN_ENV);
     // No console window flashes up for `init` or `device`.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win_os::CREATE_NO_WINDOW);
@@ -1065,6 +1083,17 @@ mod tests {
         assert!(env.iter().any(|(k, _)| k == "PILL_HUB_LOCAL_NODE"));
         assert!(env.contains(&("PILL_HUB_DESKTOP_MANAGED".into(), "1".into())));
         assert!(!env.iter().any(|(k, _)| k == "PILL_HUB_APP" || k == "PILL_HUB_PLUGINS"), "no resources given: the hub looks near itself");
+        assert!(!env.iter().any(|(k, _)| k == URL_ENV || k == TOKEN_ENV), "no control server: none is named");
+        // The app's own control server, for the hub that runs and no program run once.
+        let control = crate::control::bind().unwrap().access();
+        let with = p.clone().with_control(Some(control.clone()));
+        let env = hub_env(Path::new("/data"), 7420, &with);
+        assert!(control.env().iter().all(|given| env.contains(given)));
+        let given = |command: &Command, name: &str| command.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v).is_some();
+        let hub = own_program(&with.hub, &env);
+        assert!(given(&hub, URL_ENV) && given(&hub, TOKEN_ENV));
+        let bare = own_program(&with.hub, &hub_env(Path::new("/data"), 7420, &p));
+        assert!(!given(&bare, URL_ENV) && !given(&bare, TOKEN_ENV));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1137,7 +1166,7 @@ mod tests {
         let hub = dir.join("pill-hub");
         let script = format!("#!/bin/sh\necho \"$1\" >>'{0}/ran'\necho \"$*\" >>'{0}/words'\ncase \"$1\" in get) echo '{rows}' ;; device) echo '{device}'; case '{device}' in *'\"ok\":false'*) exit 1 ;; esac ;; esac\n", dir.display());
         crate::test_programs::write_program(&hub, &script);
-        (dir.clone(), Programs { hub, node: None, gateway: None, watchdog: None, app: None, plugins: None })
+        (dir.clone(), Programs { hub, node: None, gateway: None, watchdog: None, app: None, plugins: None, control: None })
     }
 
     #[cfg(unix)]

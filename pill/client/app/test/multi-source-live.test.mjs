@@ -18,6 +18,7 @@ import { openAppWithRoom as openApp } from "./browser.mjs";
 import { LAYER, signedOpenCode } from "./account-layer.mjs";
 import { MP, chipOf, closePicker, isOpen, openPicker, search, setEffort, settle } from "./model-picker-ui.mjs";
 import { FULL, SONNET, seedSources, startRouter } from "./multi-source-seed.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -214,6 +215,33 @@ for (const [offered, features] of [[true, "multi_source_harnesses"], [false, ""]
   });
 }
 
+test("offered: a role's source picked, then its own gone back to before the hub has answered: both are said, and its own holds", async (t) => {
+  const at = await start(t, "multi_source_harnesses");
+  const { app, cmd, eventually, sent } = at;
+  try {
+    cmd("harness.set_sources", FULL);
+    const { row, chip } = await role(at);
+    const said = `(${chip}).querySelector('.u-mp-chip-src')?.textContent`;
+    await app.until(`${said} === 'OpenRouter'`, 10_000);
+    await app.run(`(() => { const p = __pill.the(), o = p.send; window.__held = []; p.send = (n, a, x) => { if (n !== 'role.update') return o(n, a, x); const free = new Promise((res) => window.__held.push(res)); return { id: '', answer: free.then(() => o(n, a, x).answer) }; }; return true; })()`);
+    await openPicker(app, chip);
+    await pickSource(app, "pill-router");
+    await app.until(`window.__held.length === 1 && ${said} === 'pill-router'`, 10_000);
+    await pickSource(app, "OpenRouter");
+    await app.until(`window.__held.length === 2 && ${said} === 'OpenRouter'`, 10_000);
+    await shut(app);
+    await app.run(`(window.__held[0](), true)`);
+    await eventually(() => row().source === "pill_router", "the first pick taken");
+    await wait(600);
+    assert.equal(await app.run(said), "OpenRouter", "the first pick's row never shows over the second");
+    await app.run(`(window.__held[1](), true)`);
+    await eventually(() => row().source === PIN, () => `its own again: ${row().source}`);
+    assert.deepEqual((await sent("role.update")).map((a) => a.source), ["pill_router", PIN]);
+  } finally {
+    await at.close();
+  }
+});
+
 test("not offered: an effort leaves a thread's source as it is, and its chip says none", async (t) => {
   const at = await start(t);
   const { app, cmd, eventually, sent } = at;
@@ -238,6 +266,7 @@ test("a new project's roles are made on the sources picked for them", async (t) 
   try {
     await app.run(`location.hash = '#/settings/projects/add'`);
     const hive = `document.querySelector('.np-role[data-role=hive] .u-mp-chip')`;
+    await app.until(`${TEAM} && !!${hive}`, 20_000);
     await openPicker(app, hive, 20_000);
     await pickSource(app, "OpenRouter");
     await shut(app);
@@ -444,7 +473,7 @@ test("a picker opened before the accounts are in, the rest of the catalogue ther
         await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${hash}` });
         await app.until(`typeof __pill !== 'undefined' && !!window.__letGo && __pill.the().status.caughtUp`, 30_000);
         if (hash === "#/") await app.run(`(__pill.go({ project: null, screen: { kind: "new" } }), true)`);
-        await app.until(`!!${chip} && ${come("harness", "name")} && ${come("model", "name")} && ${come("workspace")} && __held() > 0`, 20_000);
+        await app.until(`${TEAM} && !!${chip} && ${come("harness", "name")} && ${come("model", "name")} && ${come("workspace")} && __held() > 0`, 20_000);
         await openPicker(app, chip);
         await wait(300);
         const early = await app.run(`[...document.querySelectorAll('${MP} .u-mp-row')].map((r) => r.innerText.replace(/\\s+/g, ' '))`);

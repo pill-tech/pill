@@ -61,3 +61,15 @@ OSV query for `PyPI:zizmor` (the same releases are published to PyPI) on 2026-12
 
 - The same program also audits `action.yml` composite actions, `dependabot.yml` and pre-commit configs (`--collect`).
 - Findings exit with codes 11 to 14 by highest severity (`registry.rs` `exit_code`) unless `--no-exit-codes` is given or the format is SARIF; 0 means nothing was found.
+
+## Read-only
+
+zizmor has no subcommands, so its first input stands in for one: Read-only runs calls that start with `.`, then the absolute path to
+audit, then flags (`zizmor . /absolute/path --format=json`). Every run starts in a new, empty folder
+(`crates/node/src/integrations.rs`), so `.` holds nothing and adds nothing; it is only the word the level's list can name. Checked on the
+pinned program from an empty folder: `zizmor . /absolute/path` audits that path, `zizmor .` alone exits 3 ("no inputs collected"), and
+`zizmor .github` is an invalid input. A call that starts with a path or a flag is refused at Read-only and runs at Standard.
+`ZIZMOR_OFFLINE` still holds, so an `owner/repo` given after the `.` fails instead of reaching GitHub. zizmor takes no abbreviated flag
+(`--fi` is an error).
+
+The setup check is `zizmor . --version`, which prints the version and audits nothing.

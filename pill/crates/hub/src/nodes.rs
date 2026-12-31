@@ -151,6 +151,17 @@ pub struct NodeNow {
     /// a node from before. The hub's own, never shown.
     #[serde(skip)]
     pub boot_id: Option<String>,
+    /// The node's own last look at its disk, logs and stores
+    /// ([`NodeFrame::Diagnostics`]), bounded as it was read. Kept while the
+    /// node is away and across its connections, so a node in trouble can
+    /// still be read (`node.diagnostics`); shown nowhere else. Cleared at a
+    /// hello that no longer says [`pill_proto::wire::NODE_DIAGNOSTICS_FEATURE`],
+    /// and gone when the hub restarts (held in memory alone).
+    #[serde(skip)]
+    pub diagnostics: Option<pill_proto::node_diag::NodeDiagnostics>,
+    /// When the hub read `diagnostics`, by its clock.
+    #[serde(skip)]
+    pub diagnostics_read: Option<Millis>,
 }
 
 /// Whether `hello` is of another process of its node than the one welcomed
@@ -167,12 +178,15 @@ fn is_another_process(before: Option<&str>, hello: &Hello) -> bool {
 
 /// Whether the record has a thread living anywhere but on the machine `node`:
 /// on another, or in a cloud sandbox of its own (never both,
-/// `Thread::sandbox_provider`). One it names nowhere for lives nowhere yet.
+/// `Thread::sandbox_provider`). One it names nowhere for lives nowhere yet. One
+/// whose last turn the hub placed on no machine (`Thread::turn_off_machines`)
+/// lives on none until its next is placed, whatever else its row names.
 pub(crate) fn lives_elsewhere(row: &pill_proto::Thread, node: &NodeId) -> bool {
-    match &row.node {
-        Some(named) => named != node,
-        None => row.sandbox_provider.is_some(),
-    }
+    row.turn_off_machines.is_some()
+        || match &row.node {
+            Some(named) => named != node,
+            None => row.sandbox_provider.is_some(),
+        }
 }
 
 /// What a read says of a node's update from its last word on it
@@ -217,6 +231,7 @@ pub struct Refusal {
 /// module, so it reads the links as they stand.
 #[path = "remote_cua.rs"]
 mod remote_cua;
+pub(crate) use remote_cua::thread_refusal as cua_thread_refusal;
 
 /// When each machine was last seen ([`node_seen`]): a child of this module,
 /// so it reads the nodes as they stand.
@@ -1050,10 +1065,20 @@ impl Lanes {
             let task = tokio::spawn(async move {
                 let _open = open;
                 while let Some((frame, taking)) = rx.recv().await {
+                    // A link's was cut to its own threads' as it was handed
+                    // to its lane: theirs still, though its sandbox was let
+                    // go since.
+                    let frame = match frame {
+                        NodeFrame::Usage(usage) if of_link => {
+                            inner.take_usage(&node, usage, true).await;
+                            continue;
+                        }
+                        frame => frame,
+                    };
                     // None of these frames closes the connection. It may
                     // have ended by now: how a source stood on it is then
                     // passed over ([`Msg::SourceState`]).
-                    let _ = inner.take_frame(&node, &sent, Some(conn), frame, false).await;
+                    let _ = inner.take_frame(&node, &sent, Some(conn), frame, false, of_link).await;
                     drop(taking);
                 }
             });
@@ -1070,7 +1095,8 @@ impl Lanes {
             // A harness's models go into the record: never ahead of, nor
             // behind, a heartbeat or a turn's frames.
             NodeFrame::Usage(_) | NodeFrame::Sessions(_) | NodeFrame::SourceState(_) | NodeFrame::HarnessModels(_) => Some(&self.stores),
-            // A pack's frames are only handed to whoever waits for them.
+            // A pack's frames are only handed to whoever waits for them,
+            // most as they are read ([`Inner::pack_read`]).
             NodeFrame::JobOut(out) if !inner.files.jobs().is_some_and(|jobs| jobs.is_pack(&out.job)) => Some(&self.jobs),
             _ => None,
         }
@@ -1254,6 +1280,16 @@ impl<T> Lane<T> {
 
 /// The tag of a job's frame ([`NodeFrame::JobOut`]) as it is written.
 const JOB_OUT_TAG: &str = "job_out";
+
+/// The tag of a piece of a file ([`NodeFrame::FilePiece`]) as it is written.
+const FILE_PIECE_TAG: &str = "file_piece";
+
+/// Whose a job's frame is ([`NodeFrame::JobOut`]), read without keeping what
+/// it printed.
+#[derive(serde::Deserialize)]
+struct JobSaid {
+    job: pill_proto::JobId,
+}
 
 /// The tag of a frame, when it leads its text as a node writes it
 /// (`{"frame":"<tag>",…}`) and is plain: none (to be parsed whole) when the
@@ -1646,7 +1682,7 @@ async fn drain_reading<S, E, T, F, St>(
 ) -> Drained
 where
     S: futures_util::Stream<Item = Result<Message, E>> + Unpin,
-    E: std::fmt::Debug,
+    E: std::fmt::Display,
     T: FnMut(String, bool) -> F,
     F: std::future::Future<Output = Option<String>>,
     St: std::future::Future<Output = Stop>,
@@ -1706,7 +1742,7 @@ async fn take_reading<S, E, St>(
 ) -> Option<String>
 where
     S: futures_util::Stream<Item = Result<Message, E>> + Unpin,
-    E: std::fmt::Debug,
+    E: std::fmt::Display,
     St: std::future::Future<Output = Stop>,
 {
     let mut taking = std::pin::pin!(taking);
@@ -1735,7 +1771,7 @@ where
                     },
                     Some(Ok(Message::Ping(_))) => pong(),
                     Some(Err(err)) => {
-                        ahead.error = Some(format!("{err:?}"));
+                        ahead.error = Some(err.to_string());
                         ahead.ended = true;
                     }
                     Some(Ok(Message::Close(_))) | None => ahead.ended = true,
@@ -3402,21 +3438,20 @@ impl Inner {
     }
 
     /// Where each thread a node's usage names is, as the record has it:
-    /// only the node's own threads. A thread of another node's, or one the
-    /// record cannot place, is left out, and its events count as the rest.
-    async fn usage_places(&self, node: &NodeId, frame: &pill_proto::wire::UsageFrame) -> HashMap<String, crate::usage::Placed> {
+    /// only the node's own threads, or all of them for a sandbox's link
+    /// (`of_link`), whose usage names none but those it ran though no row
+    /// says so. A thread of another node's, or one the record cannot place,
+    /// is left out, and its events count as the rest.
+    async fn usage_places(&self, node: &NodeId, frame: &pill_proto::wire::UsageFrame, of_link: bool) -> HashMap<String, crate::usage::Placed> {
         let threads: std::collections::BTreeSet<String> = frame.events.iter().filter_map(|event| event.thread.clone()).collect();
         let Some(record) = self.record.get().filter(|_| !threads.is_empty()) else { return HashMap::new() };
-        // The threads a sandbox link runs: theirs, though no row names it.
-        let links: std::collections::BTreeSet<String> = threads.iter().filter(|t| ThreadId::parse(t).ok().and_then(|t| self.transcripts.view(&t)).is_some_and(|v| v.link.as_ref() == Some(node))).cloned().collect();
         let node = node.clone();
         let read = record
             .read(move |store| {
                 let mut places = HashMap::new();
                 for thread in threads {
                     let Some(row) = store.find::<pill_proto::Thread>(&thread)? else { continue };
-                    let linked = links.contains(&thread);
-                    if row.node.as_ref() != Some(&node) && !linked {
+                    if row.node.as_ref() != Some(&node) && !of_link {
                         continue;
                     }
                     let reaching = crate::reach::reaching(store, &row)?;
@@ -3866,6 +3901,13 @@ impl Inner {
                     // Its files' and skills' gates were noted with its line
                     // ([`Inner::note_and_put`]).
                     now.features = features_now;
+                    // One that no longer looks at itself (put back to a version
+                    // from before node diagnostics) has no look: what an earlier
+                    // version looked is not kept as if it still held.
+                    if !now.features.iter().any(|f| f == pill_proto::wire::NODE_DIAGNOSTICS_FEATURE) {
+                        now.diagnostics = None;
+                        now.diagnostics_read = None;
+                    }
                     // A machine that syncs password managers is back (VS-1 P2-9):
                     // the scheduler looks for a pull it owes at once.
                     if now.sandbox.is_none() && now.features.iter().any(|f| f == pill_proto::vault::VAULT_SYNC_FEATURE) {
@@ -4078,7 +4120,7 @@ impl Inner {
                                 let (inner, node, sent, lanes, stop) = (&*self, &node, &sent, &lanes, &stop);
                                 drain_reading(
                                     text,
-                                    |text: &str| inner.note_state_read(node, Some(conn), text),
+                                    |text: &str| inner.read_from_node(node, Some(conn), text),
                                     |mut text: String, state_noted: bool| async move {
                                         let taken = inner.take(node, sent, Some(conn), lanes, &text, state_noted, Some(stop)).await;
                                         wipe_vault_text(&mut text);
@@ -5038,7 +5080,50 @@ impl Inner {
         ReadAhead::StateNoted
     }
 
-    /// As [`Inner::note_state_read`], of a sandbox's link: a frame of its
+    /// A frame of a node's or a sandbox's link, the moment it is read: what
+    /// it says of a thread is noted ([`Inner::note_state_read`]), and what a
+    /// folder's pack waits for is taken whole ([`Inner::pack_read`]).
+    fn read_from_node(&self, node: &NodeId, conn: Option<u64>, text: &str) -> ReadAhead {
+        match self.note_state_read(node, conn, text) {
+            ReadAhead::Pass if self.pack_read(node, text) => ReadAhead::Taken,
+            said => said,
+        }
+    }
+
+    /// Takes a frame a folder's pack waits for as it is read: what the pack
+    /// says ([`crate::jobs::Jobs::is_pack`]: its start, what it printed, its
+    /// end) and a piece of a file, its archive's among them. Each only goes
+    /// to whoever waits for it, by its own id, and needs nothing said before
+    /// it but the pack's own frames, taken here in their order. So a pack's
+    /// start never waits behind a transcript's write or a full lane until its
+    /// time to start runs out ("Its machine did not start it"). A sandbox's
+    /// link may say both ([`Inner::said_by_link`]). Any other job's frame, one
+    /// whose tag does not lead its text and one that cannot be read are left
+    /// to be taken in their turn. Never waits.
+    fn pack_read(&self, node: &NodeId, text: &str) -> bool {
+        match frame_tag(text) {
+            Some(JOB_OUT_TAG) => {
+                let Some(jobs) = self.files.jobs() else { return false };
+                if !serde_json::from_str::<JobSaid>(text).is_ok_and(|said| jobs.is_pack(&said.job)) {
+                    return false;
+                }
+                let Ok(NodeFrame::JobOut(out)) = serde_json::from_str::<NodeFrame>(text) else { return false };
+                // A pack's is handed over with nothing to wait on. One given
+                // up in this very moment is no pack any more, and its frame
+                // is let go: whoever gave it up has its machine stop it.
+                let _ = futures_util::FutureExt::now_or_never(jobs.out(node, out));
+                true
+            }
+            Some(FILE_PIECE_TAG) => {
+                let Ok(frame @ NodeFrame::FilePiece(_)) = serde_json::from_str::<NodeFrame>(text) else { return false };
+                self.files.answered(node, frame);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// As [`Inner::read_from_node`], of a sandbox's link: a frame of its
     /// gateway tunnel is handed to `tunnel` whole as it is read, so a model
     /// request's body never waits behind a transcript's write or a full lane
     /// while the gateway waits for it. Both happen in the order the sandbox
@@ -5046,7 +5131,7 @@ impl Inner {
     /// One that cannot be read is left to be taken in its turn, and counted
     /// then ([`Inner::parsed`]).
     fn read_from_link(&self, link: &NodeId, conn: u64, tunnel: Option<(&crate::gateway_tunnel::GatewayTunnelForwarder, &mpsc::Sender<HubFrame>)>, text: &str) -> ReadAhead {
-        let noted = self.note_state_read(link, Some(conn), text);
+        let noted = self.read_from_node(link, Some(conn), text);
         let Some((forwarder, answers)) = tunnel else { return noted };
         if noted != ReadAhead::Pass || !says_gateway_tunnel(text) {
             return noted;
@@ -5549,9 +5634,10 @@ impl Inner {
 
     /// What [`Inner::take_within`] does with a frame once parsed, `bytes`
     /// long as read. A sandbox link's is cut to what a link may say here, as
-    /// it is read, before a lane has it: its sandbox may be let go while it
-    /// waits there, and [`Inner::take_frame`] would then take it as a
-    /// machine's.
+    /// it is handed to its lane, not as it is read: its sandbox may be let go
+    /// while it waits there, and [`Inner::take_frame`] would then take it as a
+    /// machine's. Its usage is not cut again as its lane takes it
+    /// ([`Inner::take_usage`]): a thread let go in between still used it.
     #[allow(clippy::too_many_arguments)]
     async fn take_parsed(
         &self,
@@ -5574,10 +5660,13 @@ impl Inner {
         if let NodeFrame::Helper(asked) = &mut frame {
             asked.in_vm = asked.in_vm.filter(|in_vm| *in_vm || lanes.helper_in_vm);
         }
+        if let NodeFrame::AskerCheck(asked) = &mut frame {
+            asked.in_vm = asked.in_vm.filter(|in_vm| *in_vm || lanes.helper_in_vm);
+        }
         match lanes.hand(self, node, frame, bytes, until, stop).await {
             Hand::Queued | Hand::LetGo => Ok(None),
             Hand::Late => Err(Late),
-            Hand::Take(frame) => Ok(self.take_frame(node, sent, conn, frame, state_noted).await),
+            Hand::Take(frame) => Ok(self.take_frame(node, sent, conn, frame, state_noted, lanes.of_link).await),
         }
     }
 
@@ -5703,6 +5792,8 @@ impl Inner {
                 | NodeFrame::PermissionBlocked(_)
                 // Its disk goes with the sandbox: no machine's to clean.
                 | NodeFrame::Storage(_)
+                // Nor its health a machine's of the workspace's.
+                | NodeFrame::Diagnostics(_)
                 // A sandbox hosts none of the hub's MCP servers.
                 | NodeFrame::McpProxyReply(_)
                 | NodeFrame::McpProxyServerNotice(_)
@@ -5727,13 +5818,46 @@ impl Inner {
         Some(frame)
     }
 
+    /// Keeps the usage a node said, and tells it the last batch held.
+    /// `of_link`: it is a sandbox's link's, cut to the threads the link ran as
+    /// it was handed to its lane ([`Inner::said_by_link`]). They are not
+    /// looked at again: the link may have let them go while it waited there.
+    async fn take_usage(&self, node: &NodeId, frame: pill_proto::wire::UsageFrame, of_link: bool) {
+        // The prompt cache lifetimes each thread's harness was seen
+        // writing: what its pre-expiry compaction is timed against
+        // first.
+        for (thread, ttl, at) in crate::runner::idle_compaction::observed_cache_ttls(&frame.events) {
+            let _ = self.runner.send(Msg::CacheTtlObserved { node: node.clone(), thread, ttl, at });
+        }
+        let Some(store) = self.usage.get().cloned() else { return };
+        let places = self.usage_places(node, &frame, of_link).await;
+        let (on, now, epoch) = (node.to_string(), self.clock.now(), frame.epoch.clone());
+        match tokio::task::spawn_blocking(move || store.import_leased(&on, &frame, now, &places)).await {
+            Ok(Ok((upto, leased))) => {
+                self.outbox.send(node, &HubFrame::UsageAck(pill_proto::wire::UsageAck { upto, epoch }));
+                // What the node's leased Antigravity accounts used
+                // of what was newly counted: told pill-router, in
+                // the background, where it takes it.
+                if !leased.events.is_empty() {
+                    if let Some(grants) = self.grants.get() {
+                        let _ = grants.report_leased_usage(node, leased, now);
+                    }
+                }
+            }
+            Ok(Err(err)) => eprintln!("pill-hub: usage from a node could not be kept: {err}"),
+            Err(err) => eprintln!("pill-hub: usage from a node could not be kept: {err}"),
+        }
+    }
+
     /// Takes one frame, read. `conn`: the connection it was read on, which
     /// may have ended by the time a lane takes its frame (a node's state
     /// never goes to one). `state_noted`: what it says of a thread was
     /// taken into the thread's seat already, as it was read
-    /// ([`Inner::note_state_read`]), and is not again. Returns a reason when
-    /// the connection is to be closed.
-    async fn take_frame(&self, node: &NodeId, sent: &SentCatalogs, conn: Option<u64>, frame: NodeFrame, state_noted: bool) -> Option<String> {
+    /// ([`Inner::note_state_read`]), and is not again. `of_link`: that
+    /// connection was a cloud sandbox's link's ([`Lanes::of_link`]), which the
+    /// hub may have let go of by now. Returns a reason when the connection is to
+    /// be closed.
+    async fn take_frame(&self, node: &NodeId, sent: &SentCatalogs, conn: Option<u64>, frame: NodeFrame, state_noted: bool, of_link: bool) -> Option<String> {
         let mut frame = frame;
         if self.outbox.is_sandbox_link(node) {
             frame = self.said_by_link(node, frame)?;
@@ -5867,7 +5991,10 @@ impl Inner {
                 let _ = self.runner.send(Msg::State { node: node.clone(), conn, frame });
             }
             NodeFrame::Helper(frame) => {
-                let _ = self.runner.send(Msg::Helper { node: node.clone(), frame });
+                let _ = self.runner.send(Msg::Helper { node: node.clone(), of_link, frame });
+            }
+            NodeFrame::AskerCheck(frame) => {
+                let _ = self.runner.send(Msg::AskerCheck { node: node.clone(), frame });
             }
             // A thread's draining slot is done (NH-3): its lease goes.
             NodeFrame::SlotDrained(frame) => {
@@ -5923,6 +6050,23 @@ impl Inner {
                     now.heartbeat = Some(beat);
                 });
                 self.write_seen(self.seen.saw(node, at, false));
+            }
+            // Its own look at its disk, logs and stores: kept, bounded, for
+            // `node.diagnostics` alone, and only from one whose connection
+            // speaks of it: a frame still in hand from a connection since
+            // replaced never puts back a look its newer hello cleared. A
+            // sandbox's link keeps nothing.
+            NodeFrame::Diagnostics(look) => {
+                let at = self.clock.now();
+                let look = look.bounded();
+                self.with_now(node, |now| {
+                    if !now.features.iter().any(|f| f == pill_proto::wire::NODE_DIAGNOSTICS_FEATURE) {
+                        return;
+                    }
+                    now.last_seen = Some(at);
+                    now.diagnostics_read = Some(at);
+                    now.diagnostics = Some(look);
+                });
             }
             // Only a node that said it runs one speaks of its Isolated VM.
             NodeFrame::UpdateState(report) => {
@@ -6134,32 +6278,7 @@ impl Inner {
             }
             // Usage read from transcripts: kept once, and the node told the
             // last batch held, so it lets go of it.
-            NodeFrame::Usage(frame) => {
-                // The prompt cache lifetimes each thread's harness was seen
-                // writing: what its pre-expiry compaction is timed against
-                // first.
-                for (thread, ttl, at) in crate::runner::idle_compaction::observed_cache_ttls(&frame.events) {
-                    let _ = self.runner.send(Msg::CacheTtlObserved { node: node.clone(), thread, ttl, at });
-                }
-                let store = self.usage.get().cloned()?;
-                let places = self.usage_places(node, &frame).await;
-                let (on, now, epoch) = (node.to_string(), self.clock.now(), frame.epoch.clone());
-                match tokio::task::spawn_blocking(move || store.import_leased(&on, &frame, now, &places)).await {
-                    Ok(Ok((upto, leased))) => {
-                        self.outbox.send(node, &HubFrame::UsageAck(pill_proto::wire::UsageAck { upto, epoch }));
-                        // What the node's leased Antigravity accounts used
-                        // of what was newly counted: told pill-router, in
-                        // the background, where it takes it.
-                        if !leased.events.is_empty() {
-                            if let Some(grants) = self.grants.get() {
-                                let _ = grants.report_leased_usage(node, leased, now);
-                            }
-                        }
-                    }
-                    Ok(Err(err)) => eprintln!("pill-hub: usage from a node could not be kept: {err}"),
-                    Err(err) => eprintln!("pill-hub: usage from a node could not be kept: {err}"),
-                }
-            }
+            NodeFrame::Usage(frame) => self.take_usage(node, frame, self.outbox.is_sandbox_link(node)).await,
             // What setup reads: the harnesses on the node's machine, and
             // how an install goes. Kept for clients to ask.
             NodeFrame::Found(frame) => self.setup.found(node, frame),
@@ -6647,6 +6766,7 @@ fn link_scope(frame: &NodeFrame) -> Option<ThreadId> {
         NodeFrame::Entry(piece) => &piece.thread,
         NodeFrame::State(frame) => &frame.thread,
         NodeFrame::Helper(frame) => &frame.parent,
+        NodeFrame::AskerCheck(frame) => &frame.parent,
         NodeFrame::HelperWithdrawn(frame) => &frame.parent,
         NodeFrame::Quiet(frame) => &frame.thread,
         NodeFrame::Context(frame) => &frame.thread,
@@ -7399,7 +7519,7 @@ mod reading_ahead {
     use crate::outbox::TOO_FAR_BEHIND;
     use std::sync::atomic::AtomicUsize;
 
-    type Said = Result<Message, ()>;
+    type Said = Result<Message, &'static str>;
     type Source = std::pin::Pin<Box<dyn futures_util::Stream<Item = Said> + Send>>;
 
     /// A node's line, as the hub reads it: what is sent down `tx`.
@@ -7610,6 +7730,24 @@ mod reading_ahead {
         let rest: Vec<String> = (READ_AHEAD..READ_AHEAD + 5).map(|n| format!("frame {n}")).collect();
         assert_eq!(texts(&ahead), rest);
         assert!(ahead.ended, "its close read: the line ends once these are taken");
+    }
+
+    /// A line that broke while a frame of it was being taken: why is kept in
+    /// the words the reader logs for one that breaks while it waits.
+    #[tokio::test(start_paused = true)]
+    async fn an_error_read_ahead_is_kept_as_it_is_shown() {
+        let (node, mut source) = line();
+        node.send(Err("the peer went away")).unwrap();
+        let (mut ahead, mut stall, mut stopped) = (Ahead::default(), Stall::default(), None);
+        let mut stopping = never();
+        let quiet = || {};
+        let slow = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            None
+        };
+        assert_eq!(take_reading(slow, &mut source, &mut ahead, &mut stall, stopping.as_mut(), &mut stopped, &unread, &quiet, &quiet, &quiet).await, None);
+        assert!(ahead.ended);
+        assert_eq!(ahead.error.as_deref(), Some("the peer went away"), "never as it is debugged");
     }
 
     /// A burst longer than the read ahead, each frame taken a little slowly
@@ -8733,7 +8871,7 @@ mod silent_cut_tests {
     async fn link_takes(inner: &Arc<Inner>, link: &NodeId, conn: u64, frame: NodeFrame) -> (Option<String>, mpsc::Receiver<Out>) {
         let (line, rx) = inner.outbox.line();
         inner.outbox.put(link, conn, line);
-        let taken = inner.take_frame(link, &SentCatalogs::default(), Some(conn), frame, false).await;
+        let taken = inner.take_frame(link, &SentCatalogs::default(), Some(conn), frame, false, true).await;
         if taken.is_some() && inner.outbox.take(link, conn) {
             inner.link_went_away(link);
         }
@@ -8843,7 +8981,7 @@ mod silent_cut_tests {
             async move {
                 let (line, _rx) = inner.outbox.line();
                 inner.outbox.put(&node, conn, line);
-                let taken = inner.take_frame(&node, &SentCatalogs::default(), Some(conn), ahead_of(&thread), false).await;
+                let taken = inner.take_frame(&node, &SentCatalogs::default(), Some(conn), ahead_of(&thread), false, false).await;
                 if taken.is_some() {
                     assert!(inner.outbox.take(&node, conn));
                 }
@@ -8911,18 +9049,19 @@ mod silent_cut_tests {
 
         let world = World::start("missing-address").await;
         let mcp = with_mcp(&world);
-        let at = {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap()
-        };
+        // Any free port, known once it is held: one picked before could be
+        // taken by another test meanwhile. Where every 127.* address is this
+        // machine's, one the other tests' ports are not on.
+        let free = if cfg!(target_os = "linux") { "127.0.0.2:0" } else { "127.0.0.1:0" };
+        let at: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
         let there = Arc::new(AtomicBool::new(false));
         let waits: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
         let listening = tokio::spawn({
-            let (nodes, there, waits) = (world.nodes.clone(), there.clone(), waits.clone());
+            let (nodes, at, there, waits) = (world.nodes.clone(), at.clone(), there.clone(), waits.clone());
             async move {
-                let hold = || {
-                    let address = if there.load(Ordering::Acquire) { at.to_string() } else { "192.0.2.1:7421".to_owned() };
-                    async move { HeldPort::hold(&address).await }
+                let hold = || async {
+                    let address = if there.load(Ordering::Acquire) { free } else { "192.0.2.1:7421" };
+                    HeldPort::hold(address).await.inspect(|held| *at.lock().unwrap() = Some(held.socket.local_addr().unwrap()))
                 };
                 nodes.listen_once_there(Duration::from_millis(20), hold, |why| waits.lock().unwrap().push(why)).await;
             }
@@ -8930,15 +9069,17 @@ mod silent_cut_tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let said = waits.lock().unwrap().clone();
         assert!(matches!(&said[..], [Some(why)] if why.starts_with("192.0.2.1:7421: ")), "said once, however often it is tried: {said:?}");
-        assert!(tokio::net::TcpStream::connect(at).await.is_err());
+        assert_eq!(*at.lock().unwrap(), None, "nothing is held yet");
         assert!(!mcp.listening(), "no host can dial back in yet");
         there.store(true, Ordering::Release);
         let within = tokio::time::Instant::now() + Duration::from_secs(10);
-        while tokio::net::TcpStream::connect(at).await.is_err() {
-            assert!(tokio::time::Instant::now() < within, "nodes are never taken");
+        // Told only once it listens, a moment after a dial could get in.
+        while waits.lock().unwrap().last() != Some(&None) {
+            assert!(tokio::time::Instant::now() < within, "it waits still: {:?}", waits.lock().unwrap());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(waits.lock().unwrap().last(), Some(&None), "it waits no more");
+        let at = at.lock().unwrap().expect("held");
+        tokio::net::TcpStream::connect(at).await.expect("nodes are taken");
         assert!(mcp.listening(), "MCP hosts are awaited from now");
         listening.abort();
         let _ = listening.await;
@@ -9165,7 +9306,7 @@ mod silent_cut_tests {
         let sent = SentCatalogs::default();
         let end = || failed_end(THREAD, 1, Some(pill_proto::wire::TurnEnd::Failed), BANNER, &grant);
 
-        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false).await, None);
+        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false, false).await, None);
         // At once, on the reader's own task.
         assert_eq!(spoiled_out(&grants, &node), Some(("ag-1".to_owned(), "ya29.one".to_owned(), true)), "let go as the end was read");
         let next = grants.lease_needed(&sibling, "antigravity", &Default::default(), &[], &turn(SIBLING, "s1"), now).expect("another node's turn leases");
@@ -9197,7 +9338,7 @@ mod silent_cut_tests {
         assert_eq!(feedback_told(&router).len(), 1, "no second report");
 
         // Its node sends the end again: taken already.
-        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false).await, None);
+        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false, false).await, None);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(feedback_told(&router).len(), 1, "a repeat is not told");
         world.end().await;
@@ -9234,7 +9375,7 @@ mod silent_cut_tests {
             ("a refused request", failed, REFUSED, &leased, None),
             ("no limit", failed, "the model said something wrong", &leased, None),
         ];
-        let take = |frame: NodeFrame| world.nodes.inner.take_frame(&node, &sent, None, frame, false);
+        let take = |frame: NodeFrame| world.nodes.inner.take_frame(&node, &sent, None, frame, false, false);
         for (n, (what, how, error, grant, meta)) in cases.into_iter().enumerate() {
             let id = format!("thr_01JD000000000000000000001{n}");
             granted_on_lease(&grants, &node, turn(&id, "m1"), now).await;
@@ -10293,6 +10434,200 @@ mod silent_cut_tests {
         // Never said up on the turned-away line; said away once.
         assert_eq!(said_up_down(&mut world, &node), (0, 1));
         listening.abort();
+        world.end().await;
+    }
+
+    /// DUR-3d P2-2/P2-3: a node's look at itself, driven through the hub's
+    /// own nodes and read back through `node.diagnostics` as each reader
+    /// reads it: kept and bounded, kept while it is away, cleared when it
+    /// comes back on a version without node diagnostics, and never kept
+    /// from a sandbox's link. Which rows each reader reads (Agent-Managed
+    /// servers, sandboxes) is the test after this one, and
+    /// `node_diag::tests`' matrix.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_nodes_look_is_kept_bounded_and_read_as_each_reader_sees_it() {
+        use pill_proto::node_diag::{FileSize, NodeDiagnostics, StoreSize, MOST_LOGS, MOST_NAME_CHARS};
+        let world = World::start("node-diagnostics").await;
+        let nodes = world.hub.nodes.clone();
+        let (address, listening) = nodes.listen("127.0.0.1:0").await.unwrap();
+        let node = world.node.clone();
+        let me = Actor::Member { member: world.owner.clone() };
+        let make = |id: &'static str, command: Command| {
+            let (record, me) = (world.hub.record.clone(), me.clone());
+            async move {
+                match record.apply(Envelope::new(id, me, command)).await.unwrap().output {
+                    Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let project = make("diag-project", Command::ProjectCreate(serde_json::from_value(serde_json::json!({ "name": "Spring launch" })).unwrap())).await;
+        let in_project: ThreadId = make("diag-worker", Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "project": project, "title": "Builds" })).unwrap())).await.parse().unwrap();
+        let home: ThreadId = make("diag-home", Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "Errands" })).unwrap())).await.parse().unwrap();
+        let readers = [me.clone(), Actor::Thread { thread: in_project }, Actor::Thread { thread: home }];
+        let read = |actor: Actor| {
+            let (record, places, now) = (world.hub.record.clone(), world.hub.places.clone(), world.clock.now());
+            async move {
+                let with = crate::registry::ReadWith { now, transcripts: None, past: None, places: Some(&*places), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+                crate::board::read(&record, &with, &actor, pill_proto::reads::NODE_DIAGNOSTICS_READ, serde_json::json!({})).await.unwrap()
+            }
+        };
+        let look_of = |answer: &serde_json::Value| answer["nodes"].as_array().unwrap().iter().find(|n| n["node"] == serde_json::json!(node)).cloned();
+        let dial = |features: &'static [&'static str]| {
+            let node = node.clone();
+            async move {
+                let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+                let mut said: serde_json::Value = serde_json::from_str(&hello(&node)).unwrap();
+                said["features"] = serde_json::json!(features);
+                socket.send(Message::Text(said.to_string())).await.unwrap();
+                let welcome = tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        match socket.next().await {
+                            Some(Ok(Message::Text(text))) => return serde_json::from_str::<HubFrame>(&text).ok(),
+                            Some(Ok(_)) => continue,
+                            _ => return None,
+                        }
+                    }
+                })
+                .await
+                .expect("an answer to the hello");
+                assert!(matches!(welcome, Some(HubFrame::Welcome(_))), "welcomed");
+                socket
+            }
+        };
+        let held = |nodes: &Nodes| nodes.list().into_iter().find(|r| r.id == node).and_then(|r| r.now.diagnostics);
+        let until_online = |want: bool| {
+            let (nodes, node) = (nodes.clone(), node.clone());
+            async move {
+                let until = Instant::now() + Duration::from_secs(10);
+                while nodes.online().contains(&node) != want {
+                    assert!(Instant::now() < until, "{node} shows connected = {want}");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+
+        // A look past its bounds is kept bounded.
+        let mut socket = dial(&[pill_proto::wire::NODE_DIAGNOSTICS_FEATURE]).await;
+        until_online(true).await;
+        let sent = NodeDiagnostics {
+            at: 7,
+            logs: (0..MOST_LOGS + 4).map(|i| FileSize { name: format!("{i}-{}", "l".repeat(300)), bytes: 1_000 - i as u64, modified: None }).collect(),
+            stores: vec![StoreSize { name: "s".repeat(400), bytes: 9, ..Default::default() }],
+            ..Default::default()
+        };
+        socket.send(Message::Text(serde_json::to_string(&NodeFrame::Diagnostics(sent)).unwrap())).await.unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while held(&nodes).is_none() {
+            assert!(Instant::now() < until, "the look is kept");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        for actor in readers.clone() {
+            let answer = read(actor.clone()).await;
+            let one = look_of(&answer).unwrap_or_else(|| panic!("{actor:?} reads the workspace's machine: {answer}"));
+            let look: NodeDiagnostics = serde_json::from_value(one["look"].clone()).unwrap();
+            assert_eq!(look.logs.len(), MOST_LOGS, "{actor:?}");
+            assert!(look.logs.iter().all(|f| f.name.chars().count() == MOST_NAME_CHARS), "{actor:?}");
+            assert_eq!(look.stores[0].name.chars().count(), MOST_NAME_CHARS, "{actor:?}");
+            assert_eq!(one["link"]["connected"], true);
+        }
+
+        // Away: the last look is kept, said with the away flag.
+        drop(socket);
+        until_online(false).await;
+        let away = look_of(&read(me.clone()).await).unwrap();
+        assert!(away["look"].is_object(), "kept while away: {away}");
+        assert!(away["flags"].as_array().unwrap().iter().any(|f| f["code"] == "away"), "{away}");
+
+        // Back on a version without node diagnostics: the look is cleared,
+        // and it reads as an older node.
+        let socket = dial(&[]).await;
+        until_online(true).await;
+        assert!(held(&nodes).is_none(), "a rollback hello clears the look");
+        let older = look_of(&read(me.clone()).await).unwrap();
+        assert_eq!(older["look"], serde_json::Value::Null);
+        assert_eq!(older["flags"][0]["code"], "no_look");
+        assert_eq!(older["flags"][0]["detail"], crate::node_diag::OLDER_NODE);
+        // A look still in hand from the connection before is not put back.
+        let late = NodeFrame::Diagnostics(NodeDiagnostics { at: 8, ..Default::default() });
+        assert_eq!(nodes.inner.take_frame(&node, &SentCatalogs::default(), None, late, false, false).await, None);
+        assert!(held(&nodes).is_none(), "a late look stays cleared");
+        drop(socket);
+        until_online(false).await;
+
+        // A sandbox's link: what it says of itself is never kept.
+        let inner = nodes.inner.clone();
+        let mut ids = pill_proto::IdGen::new();
+        let link: NodeId = ids.id(1);
+        inner.outbox.register_sandbox(&link, ids.id(1), "sb-diag".into(), ids.id(1));
+        let _ = link_takes(&inner, &link, 3, NodeFrame::Diagnostics(NodeDiagnostics { at: 1, ..Default::default() })).await;
+        assert!(!inner.now.lock().unwrap().contains_key(&link), "a sandbox's link keeps no look");
+        listening.abort();
+        world.end().await;
+    }
+
+    /// DUR-3d m1: `node.diagnostics` over rows in the record: a workspace
+    /// machine, `Shop`'s Agent-Managed server and a provider's sandbox, each
+    /// paired with the hub. The member reads the machine and the server, a
+    /// thread of `Shop` the same, one of another project (and one of none)
+    /// the machine alone; the sandbox, no one. What a reader is not shown is
+    /// refused by id word for word as an id nothing is paired as.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agent_managed_server_is_read_by_its_own_project_and_the_member_alone() {
+        let world = World::start("node-diagnostics-scope").await;
+        let (_, ours) = project_with_thread(&world, "Shop").await;
+        let (_, theirs) = project_with_thread(&world, "Other").await;
+        let home = Actor::Thread { thread: thread_made(&world, "Errands", serde_json::json!({})).await };
+        let server = server_of(&world, &ours).await;
+        applied(&world, "provider", "sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })).await;
+        let sandbox = match applied(&world, "sandbox", "node.pair", serde_json::json!({ "name": "boat-1", "public_key": crate::keys::digest("the sandbox's own key") })).await {
+            Output::Created { row } => NodeId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let provider = world.hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
+        let said = pill_proto::command::NodeReported { node: sandbox.clone(), os: String::new(), capacity: None, sandbox: Some(provider), threads_dir: None, home: None };
+        world.hub.record.hub("sandbox-said", Command::HubNodeReported(said)).await.unwrap();
+        crate::mirror(&world.hub.record, &world.hub.keys).await.unwrap();
+
+        let rows = world.hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap();
+        let row = |id: &NodeId| rows.iter().find(|row| &row.id == id).unwrap();
+        assert!(row(&server).agent_managed.is_some() && row(&sandbox).sandbox.is_some() && row(&world.node).is_machine(), "the premise: one of each");
+        let paired: Vec<NodeId> = world.hub.nodes.list().into_iter().map(|report| report.id).collect();
+        assert!([&world.node, &server, &sandbox].iter().all(|id| paired.contains(id)), "the premise: the hub holds all three");
+
+        let read = |actor: &Actor, args: serde_json::Value| {
+            let (record, places, now, actor) = (world.hub.record.clone(), world.hub.places.clone(), world.clock.now(), actor.clone());
+            async move {
+                let with = crate::registry::ReadWith { now, transcripts: None, past: None, places: Some(&*places), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+                crate::board::read(&record, &with, &actor, pill_proto::reads::NODE_DIAGNOSTICS_READ, args).await
+            }
+        };
+        let ghost: NodeId = pill_proto::IdGen::new().id(99);
+        let me = Actor::Member { member: world.owner.clone() };
+        for (who, actor, sees_server) in [("the member", &me, true), ("its project's thread", &ours, true), ("another project's thread", &theirs, false), ("a thread of no project", &home, false)] {
+            let answer = read(actor, serde_json::json!({})).await.unwrap();
+            let mut told: Vec<String> = answer["nodes"].as_array().unwrap().iter().map(|node| node["node"].as_str().unwrap().to_owned()).collect();
+            let mut want = vec![world.node.to_string()];
+            want.extend(sees_server.then(|| server.to_string()));
+            told.sort();
+            want.sort();
+            assert_eq!(told, want, "{who}: {answer}");
+            assert_eq!(answer.to_string().contains(SERVER), sees_server, "{who}: {answer}");
+
+            let unknown = read(actor, serde_json::json!({ "node": ghost })).await.unwrap_err();
+            for (id, shown) in [(&world.node, true), (&server, sees_server), (&sandbox, false)] {
+                match read(actor, serde_json::json!({ "node": id })).await {
+                    Ok(one) => {
+                        assert!(shown, "{who} reads {id}: {one}");
+                        assert_eq!((one["nodes"].as_array().unwrap().len(), one["nodes"][0]["node"].as_str()), (1, Some(id.as_str())), "{who}");
+                    }
+                    Err(why) => {
+                        assert!(!shown, "{who} is refused {id}: {why}");
+                        assert_eq!(why.replace(id.as_str(), "it"), unknown.replace(ghost.as_str(), "it"), "{who}");
+                    }
+                }
+            }
+        }
         world.end().await;
     }
 
@@ -11560,13 +11895,13 @@ mod silent_cut_tests {
         let carries = |installed: bool| NodeFrame::Carries(serde_json::from_value(serde_json::json!({ "harnesses": [{ "name": "x", "installed": installed }] })).unwrap());
         let (older, mut older_rx) = inner.outbox.line();
         inner.outbox.put(&node, 1, older);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false, false).await, None);
         assert_eq!(kinds_sent(&mut older_rx), ["harness"], "ordered what it lacks, on its own connection");
 
         let (newer, mut newer_rx) = inner.outbox.line();
         inner.outbox.put(&node, 2, newer);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), carries(true), false).await, None);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), carries(true), false, false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false, false).await, None);
         assert!(world.nodes.carries(&node).unwrap().harnesses[0].installed, "what the newer one carries stays");
         assert!(inner.settings.orders(&node).is_empty(), "among the settings too");
         assert!(kinds_sent(&mut newer_rx).is_empty(), "nothing is ordered of it");
@@ -11684,15 +12019,15 @@ mod silent_cut_tests {
         let (newer, _newer_rx) = inner.outbox.line();
         inner.outbox.put(&node, 2, newer);
         let open = || inner.transcripts.may_be_open_on(&node);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), begins(&thread), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), begins(&thread), false, false).await, None);
         inner.transcripts.flush().await;
         assert!(open().is_empty(), "never taken: {:?}", open());
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&thread), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&thread), false, false).await, None);
         inner.transcripts.flush().await;
         assert_eq!(open().get(&thread), Some(&1), "said again on the newer one");
 
         assert!(inner.outbox.take(&node, 2));
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false, false).await, None);
         inner.transcripts.flush().await;
         assert_eq!(open().get(&alone), Some(&1), "its last words are heard");
         world.end().await;
@@ -11750,7 +12085,7 @@ mod silent_cut_tests {
             // Said later on each: the older one's, read late, is passed over.
             let (_, vm, cua) = machine_said("the older one", &old_holder);
             for late in [NodeFrame::Vm(vm), NodeFrame::Cua(cua)] {
-                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn - 1), late, false).await, None);
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn - 1), late, false, false).await, None);
             }
 
             // Reports are kept in the order they are said: once another
@@ -11776,7 +12111,7 @@ mod silent_cut_tests {
             // The newer one's own word later is kept.
             let (_, vm, cua) = machine_said("the newer one, later", &new_holder);
             for later in [NodeFrame::Vm(vm), NodeFrame::Cua(cua)] {
-                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), later, false).await, None);
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), later, false, false).await, None);
             }
             let until = Instant::now() + Duration::from_secs(10);
             let (_, vm, cua) = said_by("the newer one, later");
@@ -13040,6 +13375,34 @@ mod silent_cut_tests {
         assert_eq!(busy, Ok(true), "the hub said it was busy while held up");
     }
 
+    /// Every reader of the record, held until the flag is let go.
+    async fn readers_held(world: &World) -> (Arc<AtomicBool>, Vec<tokio::task::JoinHandle<Result<(), crate::record::RecordError>>>) {
+        let (hold, inside) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(0)));
+        let holding = (0..16)
+            .map(|_| {
+                let (record, hold, inside) = (world.hub.record.clone(), hold.clone(), inside.clone());
+                tokio::spawn(async move {
+                    record
+                        .read(move |_| {
+                            inside.fetch_add(1, Ordering::SeqCst);
+                            while hold.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            Ok(())
+                        })
+                        .await
+                })
+            })
+            .collect();
+        let until = Instant::now() + Duration::from_secs(10);
+        while inside.load(Ordering::SeqCst) < world.hub.record.readers() {
+            assert!(Instant::now() < until, "the record's readers, all held");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        (hold, holding)
+    }
+
     /// `itm_01MANGAC6PTZFBZCW98HZ6JJQG`: a cloud sandbox's link, as a node's
     /// line (`tests/nodes/node_lanes.rs`). While every reader of the record
     /// is held, its usage and a job's frames, whose taking reads the record,
@@ -13085,30 +13448,7 @@ mod silent_cut_tests {
         .await;
         let barrier = barrier.unwrap();
 
-        // Every reader of the record, held.
-        let (hold, inside) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(0)));
-        let holding: Vec<_> = (0..16)
-            .map(|_| {
-                let (record, hold, inside) = (world.hub.record.clone(), hold.clone(), inside.clone());
-                tokio::spawn(async move {
-                    record
-                        .read(move |_| {
-                            inside.fetch_add(1, Ordering::SeqCst);
-                            while hold.load(Ordering::SeqCst) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            Ok(())
-                        })
-                        .await
-                })
-            })
-            .collect();
-        let until = Instant::now() + Duration::from_secs(10);
-        while inside.load(Ordering::SeqCst) < world.hub.record.readers() {
-            assert!(Instant::now() < until, "the record's readers, all held");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (hold, holding) = readers_held(&world).await;
 
         // Its usage and the job's frames, then all the rest behind them.
         let whole: pill_proto::wire::UsageFrame = serde_json::from_str(include_str!("../../node/tests/fixtures/usage_frame.json")).unwrap();
@@ -13401,8 +13741,102 @@ mod silent_cut_tests {
         world.end().await;
     }
 
-    /// What a sandbox's link may say is settled as it is read, before a
-    /// lane has it: its sandbox let go meanwhile, nothing only a machine
+    /// `itm_01MAQCZGCAFTWAWDSHZQB27GQA`: a piece of a file read behind a
+    /// frame the link's reader is held up on (a transcript's write, a full
+    /// lane) goes to whoever waits for it as it is read (a folder's pack
+    /// too: `tests/nodes/node_lanes.rs`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_hands_a_piece_over_while_its_reader_is_held_up() {
+        use crate::jobs::NodeReads;
+        use pill_proto::wire::{FilePiece, ReadFile};
+        let world = World::start("link-piece-ahead").await;
+        let slow = Duration::from_millis(3_000);
+        world.nodes.set_slow_reader(Duration::from_millis(150), slow);
+        let (link, _) = link_with_thread(&world).await;
+        let (mut sandbox, serving, welcomed) = sandbox_dialling(&world, &link, crate::config::VERSION, &[]).await;
+        assert!(welcome_of(welcomed).await.is_ok());
+        let reading = {
+            let (files, link) = (world.nodes.inner.files.clone(), link.clone());
+            tokio::spawn(async move { files.piece(&link, ReadFile { id: "a-read".into(), path: "/work/a".into(), ..Default::default() }).await })
+        };
+        hear_until(&mut sandbox, "the read, sent", Duration::from_secs(10), |frame| matches!(frame, HubFrame::ReadFile(order) if order.id == "a-read")).await;
+        let began = Instant::now();
+        held_up_with(&mut sandbox, &[NodeFrame::FilePiece(FilePiece { id: "a-read".into(), path: "/work/a".into(), ..Default::default() })]).await;
+        assert!(tokio::time::timeout(slow, reading).await.expect("the piece, the reader held up").unwrap().is_ok());
+        assert!(began.elapsed() < slow, "before the frame ahead of it was taken: {:?}", began.elapsed());
+        drop(sandbox);
+        over(serving).await;
+        world.end().await;
+    }
+
+    /// `itm_01MAQCZGCAFTWAWDSHZQB27GQA`: usage waiting in a link's lane as
+    /// its sandbox is torn down is kept as its thread's, in its project:
+    /// once the thread is off the link and its sandbox not yet destroyed,
+    /// and once the link is forgotten too. Before, the first dropped it, and
+    /// the second counted it as no thread's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn usage_in_a_links_lane_outlives_its_threads_sandbox() {
+        use pill_proto::usage::{UsageFilter, UsageGroup, UsageRange, UsageSets};
+        for forgotten in [false, true] {
+            let world = World::start(if forgotten { "link-usage-forgotten" } else { "link-usage-unlinked" }).await;
+            world.nodes.set_usage(world.hub.usage.clone());
+            let (link, thread) = link_with_thread(&world).await;
+            let id = thread.clone();
+            let project = world.hub.record.read(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.unwrap().unwrap().project.unwrap();
+            let (mut sandbox, serving, welcomed) = sandbox_dialling(&world, &link, crate::config::VERSION, &[]).await;
+            assert!(welcome_of(welcomed).await.is_ok());
+
+            // The first is being taken, the second behind it in the lane, by
+            // the time the ping after them is answered.
+            let (hold, holding) = readers_held(&world).await;
+            let whole: pill_proto::wire::UsageFrame = serde_json::from_str(include_str!("../../node/tests/fixtures/usage_frame.json")).unwrap();
+            for at in 0..2 {
+                let mut one = whole.clone();
+                one.upto = at as u64 + 1;
+                one.events = vec![whole.events[at].clone()];
+                one.events[0].thread = Some(thread.to_string());
+                say(&mut sandbox, &NodeFrame::Usage(one)).await;
+            }
+            sandbox.send(Message::Ping(b"there?".to_vec())).await.unwrap();
+            let ponged = tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Ok(message)) = sandbox.next().await {
+                    if matches!(&message, Message::Pong(said) if said == b"there?") {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await;
+            assert_eq!(ponged, Ok(true), "both read");
+
+            world.hub.transcripts.set(&thread, Meta::Link(None));
+            if forgotten {
+                world.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed");
+            }
+            hold.store(false, Ordering::SeqCst);
+            for held in holding {
+                held.await.unwrap().unwrap();
+            }
+
+            let filter = UsageFilter { include: UsageSets { projects: vec![project.to_string()], ..UsageSets::default() }, ..UsageFilter::default() };
+            let ask = crate::usage::read::Ask { range: UsageRange::D30, tz: Some("UTC".into()), group_by: UsageGroup::Model, filter, now: whole.events[1].at + 60_000, scope: None };
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let counted = world.hub.usage.dashboard(&ask).unwrap()["totals"]["events"].clone();
+                if counted == 2 {
+                    break;
+                }
+                assert!(Instant::now() < until, "both kept as the project's (link forgotten: {forgotten}): {counted}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            drop(sandbox);
+            over(serving).await;
+            world.end().await;
+        }
+    }
+
+    /// What a sandbox's link may say is settled as it is handed to its
+    /// lane: its sandbox let go meanwhile, nothing only a machine
     /// says waits there, nor usage of a thread it does not run, to be taken
     /// as a machine's.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

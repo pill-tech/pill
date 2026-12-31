@@ -244,6 +244,7 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "item.resume",
     "item.set_scope",
     "item.stuck",
+    "item.update",
     "item.wait",
     "job",
     "mcp_server",
@@ -288,7 +289,14 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "settings",
     "sidebar_page.action_approve",
     "sidebar_page.archive",
+    // Its own settings are chosen by whoever may change the View, and read
+    // by it: never chosen by its own code.
+    "sidebar_page.customize",
     "sidebar_page.delete",
+    // No command or read of the record's: the hub's own tool, an agent's
+    // alone (`crate::sidebar_pages::patch`). Refused by name should it ever
+    // be made one.
+    "sidebar_page.patch",
     "sidebar_page.ready_ack",
     "sidebar_page.report_error",
     "sidebar_page.revert",
@@ -1748,6 +1756,36 @@ mod tests {
         }
     }
 
+    /// A View reads what was chosen for it and never chooses: refused by
+    /// name, by either name a View may write it, in neither list of what a
+    /// View sends, and carried for no thread.
+    #[test]
+    fn a_page_never_changes_its_own_settings() {
+        const NAME: &str = "sidebar_page.customize";
+        assert!(BLOCKED_COMMANDS.contains(&NAME), "refused by name");
+        assert_eq!(command_scope(NAME), None);
+        assert!(!pill_proto::SIDEBAR_PAGE_SENDS.contains(&NAME));
+        for said in [NAME, "sidebar_page_customize"] {
+            assert_eq!(resolve(said), Some((NAME, false)), "{said}");
+        }
+        assert!(!carried_for_a_thread(NAME));
+    }
+
+    /// A View never edits a page, its own or another: the tool that does is
+    /// none a View's bridge finds, by either name, for a member's View or a
+    /// thread's call through one.
+    #[test]
+    fn a_page_never_patches_a_page() {
+        const NAME: &str = "sidebar_page.patch";
+        assert_eq!(crate::sidebar_pages::PATCH_TOOL, NAME.replace('.', "_"));
+        for said in [NAME, crate::sidebar_pages::PATCH_TOOL] {
+            assert_eq!(resolve(said), None, "{said}");
+            assert_eq!((command_scope(said), read_scope(said)), (None, None), "{said}");
+            assert!(!pill_proto::SIDEBAR_PAGE_SENDS.contains(&said) && !carried_for_a_thread(said), "{said}");
+        }
+        assert!(BLOCKED_COMMANDS.contains(&NAME), "refused by name too");
+    }
+
     #[test]
     fn an_item_a_page_files_names_no_row_unchecked() {
         assert!(item_file_held(&json!({ "title": "Ship", "waits_on": [], "source": null, "paths": [] })).is_ok());
@@ -2506,7 +2544,7 @@ pub struct NeverClosed {
             (
                 RowCollection::Threads,
                 &[
-                    "id", "project", "handle", "hue", "title", "named_by", "ask", "role", "model", "harness", "source", "effort", "speed", "chosen", "follows_assistant", "place", "paths", "state", "account", "origin", "parent", "outcomes", "sent_with", "context", "peer_turn",
+                    "id", "project", "handle", "hue", "title", "named_by", "title_by_hub", "ask", "role", "model", "harness", "source", "effort", "speed", "chosen", "follows_assistant", "place", "paths", "state", "account", "origin", "parent", "outcomes", "sent_with", "context", "peer_turn",
                     "pinned", "no_auto_settle", "prompt_cache_ttl", "rank", "bumped_rev", "snoozed_until", "last_seq", "last_line", "last_at", "holds_work", "holds_work_drains", "session_started_at", "rotation_nudged_at", "rotation_pending", "session_generation", "started_by", "settle_after_at", "pinned_place",
                     "turn", "running_since", "turn_message", "turn_unsaid", "turn_by", "joined_at", "project_setup", "last_member_at", "granted_models", "cut_for", "last_turn", "wait_cancelled_at", "quiet", "peer_questions", "waiting_on", "waits_on_helpers", "helper_wait_mode", "helper_wait_indefinite",
                     "helper_wait_armed", "helper_answers_pending", "helper_answers_pending_directed", "helper_wake_on_blocked", "helper_wait_until", "settlement", "helper_turns_told", "helper_blocks_told", "helper_of_turn", "reply_on", "turn_reply_on", "heard", "sent", "reply_sent",

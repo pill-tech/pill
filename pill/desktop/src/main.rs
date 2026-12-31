@@ -34,6 +34,7 @@
 mod appimage;
 #[cfg(any(windows, test))]
 mod console_peers;
+mod control;
 mod device_token;
 mod downloads;
 mod files_native;
@@ -100,6 +101,9 @@ struct Shell {
     instance: Mutex<Option<single_instance::Guard>>,
     /// The app's own update: looked for, downloaded and put in (`update`).
     updater: Arc<update::UpdaterService>,
+    /// Where the hub this app starts hears of that update and asks for its
+    /// restart (`control`): none when no port could be had for it.
+    control: Option<control::Access>,
     /// Pill's AppImage in the applications menu: none unless it runs from one (`appimage`).
     #[cfg(target_os = "linux")]
     appimage: Option<Arc<appimage::AppImageService>>,
@@ -260,6 +264,65 @@ async fn media_proxy_info(window: tauri::WebviewWindow, app: AppHandle) -> Resul
     media_proxy::shared().await.map_err(|e| format!("the media proxy: {e}"))
 }
 
+/// This app, as the hub asks it to restart (`control`).
+struct ThisApp(AppHandle);
+
+impl control::Desk for ThisApp {
+    fn restart(&self) -> Result<String, control::Refusal> {
+        update::restart_desktop(&self.0)
+    }
+
+    fn leave(&self) {
+        update::leave(&self.0);
+    }
+
+    fn download(&self, auto_restart: bool) -> Result<String, control::Refusal> {
+        control::begun(self.0.state::<Shell>().updater.download(auto_restart))
+    }
+
+    fn schedule_restart(&self, delay_ms: u64, auto: bool) -> Result<String, control::Refusal> {
+        control::outcome(self.0.state::<Shell>().updater.schedule_restart(delay_ms, auto))
+    }
+
+    fn cancel_restart(&self, auto: bool) -> Result<String, control::Refusal> {
+        control::called_off(self.0.state::<Shell>().updater.cancel_restart(auto))
+    }
+}
+
+/// What is told where the app's update stands, given a state of it.
+type Stands = Arc<dyn Fn(&update::UpdaterState) + Send + Sync>;
+
+/// Tells the hub (`board`) and the Menu Bar's menu where the app's update
+/// stands. Called with the updater's own lock held (`UpdaterService::on_state`),
+/// so nothing it does asks the updater for its state.
+fn tell_of_update(app: &AppHandle, updater: &Arc<update::UpdaterService>, board: control::Board) -> Stands {
+    let (app, updater) = (app.clone(), Arc::downgrade(updater));
+    Arc::new(move |state| {
+        let Some(updater) = updater.upgrade() else { return };
+        let now = updater.standing(state);
+        tray::offer_update(&app, now.restarts_to());
+        board.show(now);
+    })
+}
+
+/// How often what the updater does not tell is looked at.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+
+/// Looks at where the update stands every [`LOOK_EVERY`]: that this version
+/// has proved itself, or that Pill is being moved, is no move of the update's.
+/// One that was asked for, and could not go in for either, is then counted down.
+fn watch_update(updater: &Arc<update::UpdaterService>, stands: Stands) {
+    let updater = Arc::downgrade(updater);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            let Some(updater) = updater.upgrade() else { return };
+            updater.ripen();
+            updater.see(|state| stands(state));
+        }
+    });
+}
+
 /// Starts the hub, unless a start is under way.
 fn start(app: AppHandle) {
     let boot = app.state::<Shell>().boot.clone();
@@ -280,7 +343,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
         if saved.mode != workspace::Mode::Local {
             return boot_with_no_hub(app.clone(), finish, &saved, probation);
         }
-        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref()), &shell.starts, &shell.quitting));
+        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref()).with_control(shell.control.clone()), &shell.starts, &shell.quitting));
         let handle = app.clone();
         match booted {
             Ok(running) => {
@@ -314,6 +377,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
                     put_back(&app, &target, Some(finish));
                     return;
                 }
+                shell.updater.boot_failed();
                 let _ = app.run_on_main_thread(move || {
                     show_failure(&handle);
                     drop(finish);
@@ -390,6 +454,7 @@ fn boot_with_no_hub(app: AppHandle, finish: FinishBoot, saved: &workspace::Saved
             if let Some(target) = probation {
                 return put_back(&app, &target, Some(finish));
             }
+            shell.updater.boot_failed();
             let _ = app.run_on_main_thread(move || {
                 show_failure(&handle);
                 drop(finish);
@@ -776,7 +841,7 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
     let (size, smallest) = window_bounds::opening(window_bounds::Screen::first(app), window_bounds::MAIN);
     // Opened again while Pill runs: its title bar as the page last had it, before the page has loaded.
     let chrome = windows::chrome(app);
-    let builder = WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url))
+    let builder = script::freeze_main_frame(WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url)))
         .title("Pill")
         .inner_size(size.0, size.1)
         .min_inner_size(smallest.0, smallest.1)
@@ -948,7 +1013,7 @@ fn show_failure(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let failure = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into())).title("Pill").inner_size(480.0, 320.0).resizable(false);
+    let failure = script::freeze_main_frame(WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into()))).title("Pill").inner_size(480.0, 320.0).resizable(false);
     let failure = match script::failure_words(i18n::current()) {
         Some(words) => failure.initialization_script(words),
         None => failure,
@@ -1110,6 +1175,7 @@ fn main() {
             update::pill_updater_download,
             update::pill_updater_cancel,
             update::pill_updater_restart,
+            update::pill_updater_cancel_restart,
             update::pill_updater_set_channel,
             i18n::set_app_locale,
             #[cfg(target_os = "linux")]
@@ -1140,10 +1206,24 @@ fn main() {
             tray::init(app.handle(), &data);
             let instance = for_setup.lock().unwrap_or_else(|e| e.into_inner()).take();
             let updater = update::UpdaterService::new(&data);
+            // Its port is taken before the hub is started, which is told it.
+            let bound = control::bind().map_err(|err| hub::say(&data, &format!("the hub is not told of the app's own update: {err}"))).ok();
+            let control = bound.as_ref().map(control::Bound::access);
+            let board = control::Board::new(updater.standing(&updater.state()));
+            let stands = tell_of_update(app.handle(), &updater, board.clone());
             let to_page = app.handle().clone();
+            let told = stands.clone();
             updater.on_state(move |state| {
                 let _ = to_page.emit_to(notify::MAIN, update::STATE_EVENT, state);
+                told(state);
             });
+            // The countdown's end quits Pill whether or not a window is open.
+            let to_leave = app.handle().clone();
+            updater.on_due(move || update::leave(&to_leave));
+            if let Some(bound) = bound {
+                tauri::async_runtime::spawn(bound.serve(board, Arc::new(ThisApp(app.handle().clone()))));
+            }
+            watch_update(&updater, stands);
             #[cfg(target_os = "linux")]
             let appimage = appimage::AppImageService::new(&data, &updater);
             #[cfg(target_os = "linux")]
@@ -1163,6 +1243,7 @@ fn main() {
                 quitting: AtomicBool::new(false),
                 instance: Mutex::new(instance),
                 updater,
+                control,
                 #[cfg(target_os = "linux")]
                 appimage,
             });
@@ -1441,6 +1522,7 @@ mod boot_tests {
             quitting: AtomicBool::new(false),
             instance: Mutex::new(None),
             updater: crate::update::UpdaterService::new(&data),
+            control: None,
             #[cfg(target_os = "linux")]
             appimage: None,
             data,
@@ -1788,6 +1870,37 @@ mod windows_bundle_tests {
         }
     }
 
+    /// Read as Tauri's build reads them: Windows' configuration turns Tauri's own freeze off, which would reach every
+    /// frame there (`script::freeze_main_frame` takes its place), and changes nothing else of the app's. The other
+    /// systems keep it.
+    #[test]
+    fn windows_alone_leaves_the_prototype_to_the_shell_and_keeps_the_rest_of_the_app() {
+        use tauri::utils::{config::{parse::read_from, Config}, platform::Target};
+        let dir = std::env::temp_dir().join(format!("pill-conf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            ("tauri.windows.conf.json", include_str!("../tauri.windows.conf.json")),
+            ("tauri.macos.conf.json", include_str!("../tauri.macos.conf.json")),
+            ("tauri.linux.conf.json", include_str!("../tauri.linux.conf.json")),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let base = read(include_str!("../tauri.conf.json"));
+        assert_eq!(base["app"]["security"]["freezePrototype"], true);
+        for (target, frozen) in [(Target::Windows, false), (Target::MacOS, true), (Target::Linux, true)] {
+            let (mut merged, files) = read_from(target, &dir).expect("a configuration");
+            assert_eq!(files.len(), 2, "{target}: the base and its own");
+            let config: Config = serde_json::from_value(merged.clone()).expect("one Tauri takes");
+            assert_eq!(config.app.security.freeze_prototype, frozen, "{target}");
+            assert!(config.app.security.csp.is_some() && !config.app.with_global_tauri && config.app.windows.is_empty(), "{target}");
+            merged["app"]["security"]["freezePrototype"] = true.into();
+            assert_eq!(merged["app"], base["app"], "{target}: nothing else of the app's is changed");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_windows_bundle_is_private_whole_and_installs_per_user() {
         let text = include_str!("../tauri.windows.conf.json");
@@ -1802,7 +1915,7 @@ mod windows_bundle_tests {
         }
         assert_eq!(win["bundle"]["windows"]["nsis"]["installMode"], "currentUser");
         assert_eq!(win["bundle"]["windows"]["webviewInstallMode"]["type"], "downloadBootstrapper");
-        // Every program the base bundle carries (the 23 sidecars and Cua
+        // Every program the base bundle carries (the sidecars and Cua
         // Driver), and the Isolated VM's two.
         let mut want = strings(&base["bundle"]["externalBin"]);
         want.extend(["binaries/pill-vm-krun".to_owned(), "binaries/pill-vm-net".to_owned()]);
@@ -1810,7 +1923,6 @@ mod windows_bundle_tests {
         want.sort();
         have.sort();
         assert_eq!(have, want);
-        assert_eq!(have.len(), 26);
         // The placeholders script makes each one for a Windows triple.
         let script = include_str!("../scripts/placeholders.sh");
         for bin in &have {

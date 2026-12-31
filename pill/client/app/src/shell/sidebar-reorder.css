@@ -54,6 +54,16 @@ li.trw.dpa::after,.rail>button.dpa::after{bottom:-1px}
 .rail>button.drg{opacity:.4}
 /* A project's name in the sidebar drags as a reference once pressed with nothing selected. */
 .pj .pjn[draggable="true"]{cursor:grab}
+/* Where the name is the way to the project's Overview: a pill that starts where the rows do and hugs the words, on the
+   ground a row takes under the pointer, the keyboard and as the current one, its words where they stood. It drags as a reference still, as a whole (the rows' own
+   three rules for WebKit, below). */
+.pj .pjn.pjl{display:flex;overflow:visible;margin-inline-start:calc(-1*var(--side-in))}
+.pjl>a{box-sizing:border-box;min-width:0;max-width:100%;height:var(--u-tap);padding:0 var(--side-in);overflow:hidden;border-radius:var(--u-r-pill);color:inherit;font:inherit;line-height:var(--u-tap);text-decoration:none;text-overflow:ellipsis;white-space:nowrap;-webkit-user-drag:none;-webkit-tap-highlight-color:transparent}
+.pjl>a:is([aria-current],:focus-visible){background:var(--u-control-g)}
+@media (hover:hover){.pjl>a:hover{background:var(--u-control-g)}}
+@media (pointer:coarse){.pjl>a{height:44px;line-height:44px}}
+.pjl[draggable="true"]{-webkit-user-drag:element}
+@media (any-pointer:coarse){.pjl,.pjl>a{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}
 /* The two halves (S8): a half's head folds from its name, its count and the chevron after them, one press; the grip
    "Move {name}" at its end, 24px on the desktop on hover and keyboard focus, always shown on the phone at 44px. */
 .cl-h.hh{gap:4px}

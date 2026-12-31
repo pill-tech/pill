@@ -647,11 +647,17 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_upstream_is_a_quick_502() {
-        // A port nothing listens on, held for the test: bound, never
-        // listened on, so a connection is refused. One merely let go could
-        // be taken by another test's socket meanwhile, and answer.
+        // The port a held connection was made from: nothing ever listened
+        // there, so one more is refused, and it is no one else's to take.
+        // Not one only bound: macOS says nothing to a connection there. Nor
+        // a listener's just closed: another test may take it, or a process
+        // just started hold a copy of it a moment longer. Bound by hand: the
+        // system may give a port it picks by itself to another connection
+        // too, and on Linux one from the port to itself is answered.
+        let peer = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let held = tokio::net::TcpSocket::new_v4().unwrap();
         held.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let held = held.connect(peer.local_addr().unwrap()).await.unwrap();
         let dead = held.local_addr().unwrap();
         let proxy = GatewayLoopbackProxy::start().await.unwrap();
         *proxy.upstream.write().unwrap() = Some(format!("http://{dead}"));

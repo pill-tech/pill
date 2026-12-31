@@ -604,13 +604,14 @@ test("channel paths: a level over 32 characters is refused by its length", () =>
 // draws the whole sidebar.
 const { lineFault } = await load("shell/link");
 const { lagWords } = await load("shell/lag");
+const { placeState } = await load("settings/placesWords");
 const { fault, faultEnd } = (() => {
   const side = readFileSync(new URL("../src/shell/Sidebar.tsx", import.meta.url), "utf8");
-  const from = side.indexOf("function placeState("), to = side.indexOf("/** Opens a new Home thread whose brief is the fix");
+  const from = side.indexOf("/** What is wrong, in a few words beside the mark"), to = side.indexOf("/** The rollout of Pill to its machines under way now");
   assert.ok(from > 0 && to > from, "fault and what it reads stand together");
   const js = ts.transpileModule(asEnglish(side.slice(from, to)), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export function /gm, "function ");
   const str = (v) => (typeof v === "string" ? v : "");
-  return new Function("lineFault", "lagWords", "harnessName", "str", "hhmm", "t", `${js}\nreturn { fault, faultEnd };`)(lineFault, lagWords, (n) => n, str, String, (key, given = {}) => englishWords().get(key).replace(/\{(\w+)\}/g, (_, k) => given[k]));
+  return new Function("lineFault", "lagWords", "harnessName", "str", "placeState", "t", `${js}\nreturn { fault, faultEnd };`)(lineFault, lagWords, (n) => n, str, placeState, (key, given = {}) => englishWords().get(key).replace(/\{(\w+)\}/g, (_, k) => given[k]));
 })();
 
 test("health's fault names a machine that is offline, never one updating or reconnecting", () => {

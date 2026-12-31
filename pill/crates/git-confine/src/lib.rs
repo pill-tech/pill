@@ -43,12 +43,18 @@
 //!
 //! A caller that keeps to one folder ([`hold_within`]) says so: a repository
 //! elsewhere is refused, whatever a link put in the way since the caller looked
-//! leads to, and it is told which folders git may write ([`Held::writes`]),
-//! held open, to have the system keep git to them. git goes to its working
-//! tree by its path, which may be a link by then; no look at it closes that.
-//! One that only reads there, and passes on what it read ([`hold_reading`]),
-//! is told which it may read as well ([`Held::reads`]): another repository's
-//! commits, by a link put in the way, would be passed on as this one's.
+//! leads to, and it is told which folders git may write ([`Held::writes`]) and
+//! read ([`Held::reads`]), held open, to have the system keep git to them. git
+//! goes to its working tree, and to each file of its git folder, by a path,
+//! which may lead elsewhere by then; no look at it closes that. Another
+//! repository's commits would be checked out here, or passed on as this one's
+//! by a run that only reads ([`hold_reading`]). The gits run here to look for
+//! other repositories are kept so too, by a caller that says how ([`Wall`]).
+//!
+//! What that leaves: where the system keeps git to nothing (Windows, a Linux
+//! kernel without Landlock) a link put in the way after a look is followed; and
+//! a hard link is looked for before the run alone, and on Windows not at all
+//! ([`hold_within`]).
 //!
 //! Submodules: `git status` and `git diff` start another git *in* each one,
 //! which reads that one's own config, and so does a `git checkout` that says
@@ -61,6 +67,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -124,7 +131,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// may be written after a look at it.)
 ///
 /// `orderFile`: only the order files are listed in, by a file git ends for the
-/// want of, where it may not read it ([`hold_reading`]).
+/// want of, where it may not read it ([`hold_within`]).
 ///
 /// `submoduleSummary`, and each `recurse`: the member's own config may ask for
 /// a git in every submodule, which runs what that one's config names (its
@@ -198,6 +205,8 @@ pub struct Repo {
 /// The repository `dir` is in, if any. Refused when its `.git` leads out of
 /// the folder it is in to a repository that does not name that folder back:
 /// whoever writes the folder may point it at any repository of this machine.
+/// Refused as well where that is not told in 30 s ([`LISTED_WAIT`]): how long it
+/// takes is up to whoever wrote the folders and the disk they are on.
 pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
     find_repo_in(dir, None)
 }
@@ -205,9 +214,9 @@ pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
 /// [`find_repo`] for a caller that keeps to the folder `within`: where `dir`
 /// is by now neither in it nor a folder it is in, nothing there is read.
 /// (`within` is a path as it really is, canonical, as `dir` is made here: one
-/// by way of a link has nothing in it.)
+/// by way of a link has nothing in it.) Refused after 30 s, as there.
 pub fn find_repo_in(dir: &Path, within: Option<&Path>) -> Result<Option<Repo>, String> {
-    found_in(dir, within, Above::until(None))
+    found_in(dir, within, Above::until(Instant::now() + LISTED_WAIT))
 }
 
 /// How far the repository a checkout is in may still be looked for, which may
@@ -216,12 +225,12 @@ pub fn find_repo_in(dir: &Path, within: Option<&Path>) -> Result<Option<Repo>, S
 struct Above {
     /// Through how many more checkouts.
     left: usize,
-    /// Until when, if there is an end to it.
-    until: Option<Instant>,
+    /// Until when.
+    until: Instant,
 }
 
 impl Above {
-    fn until(until: Option<Instant>) -> Above {
+    fn until(until: Instant) -> Above {
         Above { left: ABOVE_MOST, until }
     }
 }
@@ -412,14 +421,16 @@ fn checkout_kept(repo: &Repo, within: &Path) -> Result<(), String> {
 }
 
 /// Whether [`hold_within`] would let a `checkout` be run in `dir`, for a
-/// caller to say so before it does anything there: why not, where not.
+/// caller to say so before it does anything there: why not, where not. So it
+/// is where the repository is not found in 30 s ([`find_repo`]).
 pub fn may_check_out(dir: &Path, within: &Path) -> Result<(), String> {
     find_repo_in(dir, Some(within))?.map_or(Ok(()), |repo| checkout_kept(&repo, within))
 }
 
 /// The common folder of the repository `dir` is in, held open: where its
 /// `shallow` is, for a caller that writes that itself. As [`hold_within`]
-/// where `within` is given.
+/// where `within` is given. Refused where the repository is not found in 30 s
+/// ([`find_repo`]).
 pub fn common_folder(dir: &Path, within: Option<&Path>) -> Result<Folder, String> {
     let repo = find_repo_in(dir, within)?.ok_or_else(|| format!("not a git repository: {}", dir.display()))?;
     kept_within(&repo, within)?;
@@ -580,16 +591,20 @@ pub const MADE_WITH: [(&str, Option<&str>); 2] = [("GIT_DEFAULT_REF_FORMAT", Som
 
 /// Refuses a repository some part of which is not in it: git reads and writes
 /// through a link as if what it leads to were there. `common` and `git_dir`
-/// are its two folders, held open.
-fn contained(repo: &Repo, common: &Folder, git_dir: &Folder) -> Result<(), String> {
-    looked_through(repo, common, git_dir, None)?;
+/// are its two folders, held open. Refused as well where that is not told by
+/// `until`: how long it takes is up to whoever wrote the links in them.
+/// (`alone`: git is to write in no other folder, so no file it may write is
+/// another's too, [`Look::through`].)
+fn contained(repo: &Repo, common: &Folder, git_dir: &Folder, until: Instant, alone: bool) -> Result<(), String> {
+    looked_through(repo, common, git_dir, false, until, alone)?;
     // (git finds none of those other folders in ours: said here all the same.)
-    head_in_refs(common, git_dir, None)?;
+    head_in_refs(common, git_dir, until)?;
     borrows_none(common)
 }
 
-/// Refuses a repository, by its common folder, that borrows objects.
-fn borrows_none(common: &Folder) -> Result<(), String> {
+/// Refuses a repository, by its common folder, that borrows objects: for a
+/// caller that has a repository of its own borrow this one's, too.
+pub fn borrows_none(common: &Folder) -> Result<(), String> {
     // Objects borrowed from another repository are that one's. None may be
     // borrowed from a folder of its own either: git goes on to what that one
     // borrows, `git fetch` starts a git in it that reads its config, and
@@ -622,9 +637,9 @@ fn unfit(at: &Path, why: &str) -> String {
 }
 
 /// Refuses a repository with a link out of it, a pipe, or a reftable, among
-/// the files its refs and the rest are read from. (`nested`: one in another's
-/// working tree, none of whose objects are read: until when it may be looked
-/// through.)
+/// the files its refs and the rest are read from, or one that is not looked
+/// through by `until`. (`nested`: one in another's working tree, none of whose
+/// objects are read.)
 ///
 /// A folder that was listed may be gone as it is opened: git's own upkeep,
 /// which 2.54 may leave running after a commit or a fetch, takes away each
@@ -638,20 +653,21 @@ fn unfit(at: &Path, why: &str) -> String {
 /// for its own folders too, held open all along: a look at one that was taken
 /// away meets nothing, whatever was put in its place. So each is to be the one
 /// at its path still ([`in_place`]) once a look is done.
-fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: Option<Instant>) -> Result<(), String> {
+fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: bool, until: Instant, alone: bool) -> Result<(), String> {
     let mut own = vec![common];
     if repo.git_dir != repo.common_dir {
         own.push(git_dir);
     }
     let (mut looks, mut wait) = (1, LOOK_AGAIN);
     loop {
-        let mut look = Look { own: &own, nested, looked: 0 };
-        match own.iter().try_for_each(|base| look.through(base, 0, false)) {
+        let mut look = Look { own: &own, nested, until, looked: 0 };
+        match own.iter().try_for_each(|base| look.through(base, 0, false, alone)) {
             Ok(()) => return own.iter().try_for_each(|base| in_place(base)),
             Err(Unlooked::Gone(_)) if looks < LOOKS_MOST => {}
             Err(Unlooked::Gone(why) | Unlooked::Refused(why)) => return Err(why),
         }
-        std::thread::sleep(wait);
+        // (No longer than there is: the next look then says it took too long.)
+        std::thread::sleep(wait.min(until.saturating_duration_since(Instant::now())));
         looks += 1;
         wait *= 2;
     }
@@ -669,7 +685,22 @@ fn in_place(held: &Folder) -> Result<(), String> {
     if same { Ok(()) } else { Err(not_told(held.path(), &"another folder was put in its place as it was looked through")) }
 }
 
+/// Said of a file that is another folder's too.
+const SHARED: &str = "is a hard link, to a file that may be another folder's too";
+
+/// Whether the file at `at` has another name too, by how many it was told to
+/// have (`names`). One gone by now is written by no one; where it cannot be told
+/// otherwise, it is refused.
+fn is_shared(at: &Path, names: std::io::Result<u64>) -> Result<bool, Unlooked> {
+    match names {
+        Ok(names) => Ok(names > 1),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Unlooked::at(at, &e)),
+    }
+}
+
 /// Why a look did not end well.
+#[derive(Debug)]
 enum Unlooked {
     /// Something it had listed was gone: another look may end otherwise.
     Gone(String),
@@ -694,15 +725,16 @@ impl Unlooked {
 struct Look<'a> {
     /// Its common folder, and its git folder where that is another.
     own: &'a [&'a Folder],
-    nested: Option<Instant>,
+    nested: bool,
+    until: Instant,
     /// How many entries were looked at.
     looked: usize,
 }
 
 impl Look<'_> {
-    /// Refuses to go on once a nested one has taken too long.
+    /// Refuses to go on once it has taken too long.
     fn in_time(&self) -> Result<(), String> {
-        in_time(self.nested, self.own[0].path())
+        in_time(self.until, self.own[0].path())
     }
 
     /// Every folder of it is looked through, whatever its name: git reads more
@@ -710,11 +742,22 @@ impl Look<'_> {
     /// that ignores case (a Mac's, Windows's) opens `REFS` as `refs`. Each is
     /// opened in the one it is in, once that one's list is closed: no more are
     /// open at a time than this one is deep.
-    fn through(&mut self, folder: &Folder, depth: usize, no_links: bool) -> Result<(), Unlooked> {
+    ///
+    /// `alone`: refused where a file has another name too (a hard link), which
+    /// may be in any folder. git adds to a log that is there, whatever its
+    /// config says of logs, and writes over a `FETCH_HEAD`: the file itself,
+    /// not one put in its place, and the system, which holds git to its folders
+    /// by their paths, lets it. (Not so in `objects`, where a local clone has
+    /// such files and git writes over none, nor in what Git LFS keeps, nor in
+    /// the submodules of a linked worktree, `worktrees/<name>/modules`: each has
+    /// `objects` of its own, and is looked through when git is run in it.)
+    fn through(&mut self, folder: &Folder, depth: usize, no_links: bool, alone: bool) -> Result<(), Unlooked> {
         #[cfg(test)]
         tests::met(folder.path(), false);
         self.in_time()?;
-        let mut folders: Vec<(OsString, bool)> = Vec::new();
+        let mut folders: Vec<(OsString, bool, bool)> = Vec::new();
+        let shared = |folder: &Folder, name: &OsStr| if alone { is_shared(&folder.path().join(name), folder.names(name)) } else { Ok(false) };
+        let of_worktree = depth == 2 && folder.path().parent().and_then(Path::file_name).is_some_and(|name| name.eq_ignore_ascii_case("worktrees"));
         // (One more than may be looked at: it is refused for that one.)
         for (name, kind) in folder.entries(ENTRIES_MOST + 1 - self.looked).map_err(|e| Unlooked::at(folder.path(), &e))? {
             // (For each: a link may take long to be followed.)
@@ -730,13 +773,14 @@ impl Look<'_> {
             // Its hooks are not run; a submodule's own git folder is looked
             // through when git is run in that one. (Nor do a nested one's refs
             // lead into any of these: [`head_in_refs`].)
-            if named("hooks") || (named("modules") && kind == Kind::Folder) || (self.nested.is_some() && named("objects") && kind == Kind::Folder) {
+            if named("hooks") || (named("modules") && kind == Kind::Folder) || (self.nested && named("objects") && kind == Kind::Folder) {
                 continue;
             }
             match kind {
                 Kind::Folder => {
                     let no_links = no_links || named("logs") || named("worktrees");
-                    folders.push((name, no_links));
+                    let alone = alone && !named("objects") && !named("lfs") && !(of_worktree && name.eq_ignore_ascii_case("modules"));
+                    folders.push((name, no_links, alone));
                 }
                 // A link to a file of its own is one git may have made (an old
                 // `HEAD`).
@@ -744,21 +788,29 @@ impl Look<'_> {
                     let at = folder.path().join(&name);
                     #[cfg(test)]
                     tests::met(&at, false);
-                    if no_links || own_file(self.own, &at).is_none() {
+                    let Some((in_folder, file)) = own_file(self.own, &at).filter(|_| !no_links) else {
                         return Err(unfit(&at, "is a link that leads out of its repository").into());
+                    };
+                    if shared(&in_folder, &file)? {
+                        return Err(unfit(&at, SHARED).into());
+                    }
+                }
+                Kind::File => {
+                    if shared(folder, &name)? {
+                        return Err(unfit(&folder.path().join(&name), SHARED).into());
                     }
                 }
                 // (git's own file watcher leaves a socket there.)
-                Kind::File | Kind::Socket => {}
+                Kind::Socket => {}
                 // (A pipe is waited on for ever.)
                 Kind::Other => return Err(unfit(&folder.path().join(&name), "is not a regular file").into()),
             }
         }
         #[cfg(test)]
         tests::met(folder.path(), true);
-        for (name, no_links) in folders {
+        for (name, no_links, alone) in folders {
             let inner = folder.inner(&name).map_err(|e| Unlooked::at(&folder.path().join(&name), &e))?;
-            self.through(&inner, depth + 1, no_links)?;
+            self.through(&inner, depth + 1, no_links, alone)?;
         }
         Ok(())
     }
@@ -831,6 +883,22 @@ fn names_in(listed: &[u8]) -> impl Iterator<Item = &[u8]> {
     listed.split(|b| *b == 0).filter(|name| !name.is_empty())
 }
 
+/// How many names of a listing are gone through between two looks at the time:
+/// some milliseconds' worth.
+const NAMES_AT_ONCE: usize = 1 << 16;
+
+/// Has `look` look at each name in `listed` that is not in `but`, which is in
+/// order. Refuses to go on with what is at `top` after `until`: there may be
+/// millions of names, and none of them one to look at.
+fn each_but(but: &[&[u8]], listed: &[u8], until: Instant, top: &Path, mut look: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+    names_in(listed).enumerate().try_for_each(|(n, name)| {
+        if n % NAMES_AT_ONCE == 0 {
+            in_time(until, top)?;
+        }
+        if but.binary_search(&name).is_ok() { Ok(()) } else { look(name) }
+    })
+}
+
 fn unlisted(top: &Path, e: &dyn std::fmt::Display) -> String {
     format!("the files of {} could not be listed: {e}", top.display())
 }
@@ -848,13 +916,12 @@ fn not_told(at: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}, so {REFUSED}", at.display())
 }
 
-/// Refuses to go on with what is at `at` after `until`, if there is an end.
-fn in_time(until: Option<Instant>, at: &Path) -> Result<(), String> {
-    if until.is_some_and(|until| Instant::now() >= until) { Err(too_long(at)) } else { Ok(()) }
-}
-
-fn too_long(at: &Path) -> String {
-    not_told(at, &format!("it took more than {} s to look through", LISTED_WAIT.as_secs()))
+/// Refuses to go on with what is at `at` after `until`.
+fn in_time(until: Instant, at: &Path) -> Result<(), String> {
+    if Instant::now() < until {
+        return Ok(());
+    }
+    Err(not_told(at, &format!("it took more than {} s to look through", LISTED_WAIT.as_secs())))
 }
 
 /// A look for other repositories in a working tree, from one path listed there
@@ -883,10 +950,12 @@ impl<'a> Walk<'a> {
         Walk { top, held: Vec::new(), until }
     }
 
-    /// What `listed` gives: git's time to list is bounded by itself, and is
-    /// not taken from what is left to look at what it lists. No folder is held
+    /// What `listed` gives: git's time to list has an end of its own
+    /// ([`Listing`]), and is not taken from what is left to look at what it
+    /// lists. Where nothing is left of that, git is not asked. No folder is held
     /// meanwhile: one that git finds there may be in the place of one that was.
-    fn beside<T>(&mut self, listed: impl FnOnce() -> T) -> T {
+    fn beside<T>(&mut self, listed: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        in_time(self.until, self.top.path())?;
         self.held.clear();
         let from = Instant::now();
         let given = listed();
@@ -925,8 +994,8 @@ const SYMREFS_MOST: usize = 5;
 /// is not in its `refs`: git opens a name as a file of the git folder,
 /// whichever folder of it that is in, and not all are looked through
 /// ([`looked_through`], which is asked first: no link in `refs` leads out).
-/// (`until`: for a nested one, as there.)
-fn head_in_refs(common: &Folder, git_dir: &Folder, until: Option<Instant>) -> Result<(), String> {
+/// (`until`: as there.)
+fn head_in_refs(common: &Folder, git_dir: &Folder, until: Instant) -> Result<(), String> {
     let in_refs = |name: &[u8]| name.strip_prefix(b"refs/").is_some_and(|rest| rest.split(|b| *b == b'/').all(|part| !part.is_empty() && part[0] != b'.' && part.iter().all(|b| *b > b' ' && !matches!(b, b'\\' | b':' | 0x7f))));
     let mut names = std::collections::BTreeSet::from([b"HEAD".to_vec()]);
     for _ in 0..=SYMREFS_MOST {
@@ -934,8 +1003,10 @@ fn head_in_refs(common: &Folder, git_dir: &Folder, until: Option<Instant>) -> Re
         // (Some are read from the one folder, some from the other: each is
         // looked for in both.)
         for (name, base) in names.iter().flat_map(|name| [git_dir, common].map(|base| (name, base))) {
-            in_time(until, common.path())?;
             let at = base.path().join(path_of(name));
+            #[cfg(test)]
+            tests::met(&at, false);
+            in_time(until, common.path())?;
             let (folder, file) = match ref_in(base, name).map_err(|e| not_told(&at, &e))? {
                 None | Some((_, _, Kind::Folder)) => continue,
                 // By its text if that is a name, else by what it leads to.
@@ -1158,8 +1229,9 @@ fn listed_settings(listed: &[u8]) -> Settings {
 /// told nothing by the member's own config.
 const BY_NO_CONFIG: &[&str] = &["bundle", "cat-file", "for-each-ref", "merge-base", "rev-list", "rev-parse", "symbolic-ref", "worktree"];
 
-/// The settings of the member's own config a run that only reads is not told:
-/// it reaches no network, and any of these may hold a password or a token.
+/// The settings of the member's own config a run that is kept to a folder is
+/// not told: it reaches no network, and any of these may hold a password or a
+/// token.
 const NOT_TOLD: [&str; 5] = ["http.", "url.", "credential.", "sendemail.", "imap."];
 
 /// The commands that go to a remote, or say which there are. Those that are to
@@ -1231,13 +1303,14 @@ fn told_addresses(addresses: &std::collections::BTreeSet<String>, common_dir: &P
 /// which may lead to another repository's by then. So where any is there, git
 /// is asked again in a repository of ours that has this one's `HEAD`, read in
 /// the folder held open, and that answer is taken: `gitdir:` is of none then.
-/// So it is where the first ended badly: that may be of another repository's
-/// folder, and what git said of it is not told.
+/// So it is where the first ended badly, or another folder is in this one's
+/// place by the time it has: that answer may be of another repository's folder,
+/// and what git said of it is not told.
 ///
 /// Where one asks for a remote's address (`hasconfig:`), git is asked again
 /// with those the repository has, `addresses`: what it then includes is told,
 /// and not the addresses.
-fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path, addresses: &std::collections::BTreeSet<String>, common_dir: &Path) -> Result<String, String> {
+fn member_config(git: &Path, listing: &Listing, git_dir: &Folder, outer: &Path, own: &Path, addresses: &std::collections::BTreeSet<String>, common_dir: &Path) -> Result<String, String> {
     let said = |e: &dyn std::fmt::Display| format!("your own git config could not be read: {e}");
     // (Within: what a git that ended badly said.)
     let list_told = |git_dir: &Path, common: Option<&Path>, told: &[(&'static str, Option<OsString>)]| -> Result<Result<Settings, String>, String> {
@@ -1250,7 +1323,7 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path, address
         }
         give(&mut command, told);
         // (`HEAD` may be a pipe by now, waited on for ever.)
-        let out = ended_within(&mut command, LISTED_WAIT, LISTED_MOST).map_err(|e| said(&e))?;
+        let out = listing.ended(&mut command).map_err(|e| said(&e))?;
         if !out.status.success() {
             return Ok(Err(said(&String::from_utf8_lossy(&out.stderr).trim())));
         }
@@ -1277,7 +1350,7 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path, address
         Ok(listed) if !by_branch(&listed) => by_remote(listed, git_dir.path(), Some(own))?.ok().filter(|listed| !by_branch(listed)),
         _ => None,
     };
-    let listed = if let Some(listed) = by_path {
+    let listed = if let Some(listed) = by_path.filter(|_| in_place(git_dir).is_ok()) {
         listed
     } else {
         let ours = outer.join("told");
@@ -1285,10 +1358,11 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path, address
         made.map_err(|e| said(&e))?;
         by_remote(list_told(&ours, None, &[])??, &ours, None)??
     };
-    let attributes = member_attributes(git, &listed, outer, member_folder())?;
+    let attributes = member_attributes(git, listing, &listed, outer, member_folder())?;
     let told = |key: &str| !key.starts_with("include.") && !key.starts_with("includeif.") && !key.starts_with(TOLD_REMOTE) && key != "core.attributesfile" && !NOT_TOLD.iter().any(|section| key.starts_with(section));
     let mut text: String = listed.iter().filter(|(key, _)| told(key)).filter_map(|(key, value)| written(key, value.as_deref().unwrap_or("true"))).collect();
-    // (What is ignored is not asked for, by a run that only reads.)
+    // (What is ignored is not asked for, by a run that only reads. A checkout
+    // writes over no file for the member's word that it is ignored.)
     for (key, at) in [("core.attributesFile", attributes.to_string_lossy()), ("core.excludesFile", "/dev/null".into())] {
         text.push_str(&written(key, &at).unwrap_or_default());
     }
@@ -1306,7 +1380,7 @@ fn member_folder() -> Option<PathBuf> {
 /// config (`listed`) names, else the one in `folder`. Where the copy is;
 /// `/dev/null` where there is none. One named by no full path is of the
 /// working tree, and left for git to read there.
-fn member_attributes(git: &Path, listed: &Settings, outer: &Path, folder: Option<PathBuf>) -> Result<PathBuf, String> {
+fn member_attributes(git: &Path, listing: &Listing, listed: &Settings, outer: &Path, folder: Option<PathBuf>) -> Result<PathBuf, String> {
     // git's own limit, past which it reads none.
     const MOST: u64 = 100 << 20;
     let failed = |e: &dyn std::fmt::Display| format!("your own git attributes could not be read: {e}");
@@ -1318,7 +1392,7 @@ fn member_attributes(git: &Path, listed: &Settings, outer: &Path, folder: Option
             std::fs::write(&file, written("core.attributesFile", named).unwrap_or_default()).map_err(|e| failed(&e))?;
             let mut command = config_command(git, outer);
             command.arg("--file").arg(plain(&file)).args(["--path", "--get", "core.attributesFile"]);
-            let out = ended_within(&mut command, LISTED_WAIT, LISTED_MOST).map_err(|e| failed(&e))?;
+            let out = listing.ended(&mut command).map_err(|e| failed(&e))?;
             Some(path_in(&out.stdout, Path::new(""))).filter(|at| !at.as_os_str().is_empty())
         }
     };
@@ -1516,13 +1590,42 @@ impl Drop for Private {
     }
 }
 
-/// The longest git is waited for to list files: it reads any `.gitignore`, and
-/// waits on a pipe by that name for ever.
+/// The longest git is waited for to list what one run is asked for, however
+/// many times it is asked ([`Listing`]): it reads any `.gitignore`, and waits on
+/// a pipe by that name for ever. So long, too, a repository may take to be
+/// found and looked through, and so long those in its working tree.
 const LISTED_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 
 /// The most a git that lists files may write to be read here: more than the
 /// names of [`ENTRIES_MOST`] files.
 const LISTED_MOST: u64 = 256 << 20;
+
+/// How long git may still take to list what one run is asked for. How many
+/// times it is asked is up to whoever wrote the repository (a commit for each
+/// remote that has a branch), so it is given [`LISTED_WAIT`] in all. (No
+/// `Cell`: a [`Held`] may be shared between threads.)
+#[derive(Debug)]
+struct Listing(Mutex<Duration>);
+
+impl Listing {
+    fn new() -> Listing {
+        Listing(Mutex::new(LISTED_WAIT))
+    }
+
+    /// [`ended_within`] what is left, which is then less by what it took. Not
+    /// even started where nothing is.
+    fn ended(&self, command: &mut Command) -> std::io::Result<Output> {
+        let late = || std::io::Error::new(std::io::ErrorKind::TimedOut, format!("git did not end in {} s in all", LISTED_WAIT.as_secs()));
+        let mut left = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if left.is_zero() {
+            return Err(late());
+        }
+        let from = Instant::now();
+        let ended = ended_within(command, *left, LISTED_MOST);
+        *left = left.saturating_sub(from.elapsed());
+        ended.map_err(|e| if e.kind() == std::io::ErrorKind::TimedOut { late() } else { e })
+    }
+}
 
 /// What `command` wrote, once it ended. One that has not within `wait`, or
 /// that writes more than `most` bytes to either pipe, is killed, with what it
@@ -1667,6 +1770,22 @@ fn mount_point(target: &[u16]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// How a caller has the system keep a git to its folders: the git at a path,
+/// to be given its arguments, that reads in the first folders and the second
+/// alone, beside what it needs of the system's, and writes in the second. They
+/// may be closed before it is started.
+pub type Wall<'a> = dyn Fn(&Path, &[&Folder], &[&Folder]) -> Result<Command, String> + 'a;
+
+/// What the gits are run by that look for other repositories in a working tree
+/// ([`Confined::asked`]).
+struct By<'a> {
+    /// The caller's own variables.
+    env: &'a [(OsString, OsString)],
+    /// Where the run is kept to a folder, and its caller says how: the folders
+    /// they read in, those of the run, and ours, the one they write in.
+    kept: Option<(&'a Wall<'a>, &'a [Folder], Folder)>,
+}
+
 /// One run of git in a repository whose config is not read.
 #[derive(Debug)]
 struct Confined {
@@ -1682,14 +1801,16 @@ struct Confined {
     config: String,
     /// Where a worktree is to be made.
     adds: Option<PathBuf>,
-    /// It only reads: the member's own config is the file `.gitconfig` in
-    /// `outer`.
+    /// It only reads.
     reading: bool,
-    /// It is kept to a folder.
+    /// It is kept to a folder: the member's own config is the file `.gitconfig`
+    /// in `outer`.
     kept: bool,
     /// Where its remotes are, as git is told it ([`told_addresses`]): empty
     /// where the member's own config does not ask.
     told: Vec<(&'static str, Option<OsString>)>,
+    /// What is left of git's time to list, before it is run.
+    listing: Listing,
     /// The repository's common folder, held open since it was found: what is
     /// brought there once git has ended goes there, not where a link put in
     /// its place leads.
@@ -1706,14 +1827,16 @@ impl Confined {
     /// that are carried over). None when it is in no repository.
     fn open(git: &Path, dir: &Path, asks: Asks<'_>, adds: Option<PathBuf>, keep: Option<Keep<'_>>, command: &str) -> Result<Option<Confined>, String> {
         let within = keep.map(|keep| keep.within);
-        let Some(repo) = find_repo_in(dir, within)? else { return Ok(None) };
+        // (For the look for it and the one through it together.)
+        let until = Instant::now() + LISTED_WAIT;
+        let Some(repo) = found_in(dir, within, Above::until(until))? else { return Ok(None) };
         kept_within(&repo, within)?;
         let reading = keep.is_some_and(|keep| keep.reading);
         let common = Folder::open(&repo.common_dir).map_err(|e| not_told(&repo.common_dir, &e))?;
         let linked = repo.git_dir != repo.common_dir;
         let git_dir = if linked { Folder::open(&repo.git_dir) } else { common.try_clone() }.map_err(|e| not_told(&repo.git_dir, &e))?;
         let work_tree = repo.work_tree.as_deref().map(|at| Folder::open(at).map_err(|e| not_told(at, &e))).transpose()?;
-        contained(&repo, &common, &git_dir)?;
+        contained(&repo, &common, &git_dir, until, keep.is_some() && !reading)?;
         let outer = Private::make()?;
         let own = outer.0.join(".git");
         std::fs::create_dir(&own).map_err(|e| format!("{}: {e}", own.display()))?;
@@ -1769,17 +1892,20 @@ impl Confined {
             link(&repo.common_dir.join(name), &own.join(name), false).map_err(|e| failed(name, e))?;
         }
         let addresses = addresses(&read, &of_worktree);
-        if reading {
-            let member = if BY_NO_CONFIG.contains(&command) { String::new() } else { member_config(git, &git_dir, &outer.0, &own, &addresses, &repo.common_dir)? };
+        let listing = Listing::new();
+        // (A `worktree add` reads files by the member's config: the others that
+        // read objects and refs alone do not.)
+        let by_no_config = BY_NO_CONFIG.contains(&command) && (reading || command != "worktree");
+        if keep.is_some() {
+            let member = if by_no_config { String::new() } else { member_config(git, &listing, &git_dir, &outer.0, &own, &addresses, &repo.common_dir)? };
             std::fs::write(outer.0.join(".gitconfig"), member).map_err(|e| failed(".gitconfig", e))?;
         }
         std::fs::write(own.join("config"), &config).map_err(|e| failed("config", e))?;
         let copied = if cfg!(windows) { FILES.iter().map(|name| (*name, std::fs::read(own.join(name)).ok())).collect() } else { Vec::new() };
-        let mut confined = Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds, reading, kept: keep.is_some(), told: Vec::new(), common, git_dir, work_tree };
-        // (A run that only reads has it in the member's config it is given. A
-        // `worktree add` reads files by that config; the others that read
-        // objects and refs alone do not.)
-        let asks_none = reading || TO_A_REMOTE.contains(&command) || (BY_NO_CONFIG.contains(&command) && command != "worktree");
+        let mut confined = Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds, reading, kept: keep.is_some(), told: Vec::new(), listing, common, git_dir, work_tree };
+        // (A run that is kept to a folder has it in the member's config it is
+        // given.)
+        let asks_none = confined.kept || TO_A_REMOTE.contains(&command) || by_no_config;
         if !asks_none && !addresses.is_empty() && confined.includes_by_remote()? {
             confined.told = told_addresses(&addresses, &confined.repo.common_dir)?;
         }
@@ -1796,7 +1922,7 @@ impl Confined {
         quiet(&mut command);
         give(&mut command, &self.env());
         command.args(["config", "--name-only", "--get-regexp", r"^includeif\.hasconfig:"]).current_dir(&self.outer.0);
-        let out = ended_within(&mut command, LISTED_WAIT, LISTED_MOST).map_err(|e| format!("your own git config could not be read: {e}"))?;
+        let out = self.listing.ended(&mut command).map_err(|e| format!("your own git config could not be read: {e}"))?;
         // (git ends so where it finds none.)
         Ok(out.status.code() != Some(1))
     }
@@ -1805,10 +1931,10 @@ impl Confined {
     /// as `looks` says, and that is not whole in itself: git goes by that
     /// one's own config, `commondir` and links, and by its `.git` wherever it
     /// leads.
-    fn nested(&self, looks: &Looks, env: &[(OsString, OsString)]) -> Result<(), String> {
+    fn nested(&self, looks: &Looks, by: &By<'_>) -> Result<(), String> {
         let (Some(held), true) = (&self.work_tree, *looks != Looks::Nowhere) else { return Ok(()) };
         let top = held.path();
-        let index = self.listed(top, &["ls-files", "-z", "--cached"], env)?;
+        let index = self.listed(top, &["ls-files", "-z", "--cached"], by)?;
         let mut tracked: Vec<&[u8]> = names_in(&index).collect();
         tracked.sort_unstable();
         tracked.dedup();
@@ -1819,12 +1945,17 @@ impl Confined {
         // folders that are each the same few objects. (One listing is kept at
         // a time, and no path of it on its own.)
         let mut left = ENTRIES_MOST;
-        for commit in walk.beside(|| self.commits(top, looks, env))? {
-            let listed = walk.beside(|| self.listed(top, &["ls-tree", "-r", "-z", "--full-tree", "--name-only", &commit], env))?;
-            let more = || names_in(&listed).filter(|path| tracked.binary_search(path).is_err());
+        for commit in walk.beside(|| self.commits(top, looks, by))? {
+            let listed = walk.beside(|| self.listed(top, &["ls-tree", "-r", "-z", "--full-tree", "--name-only", &commit], by))?;
+            #[cfg(test)]
+            tests::met(Path::new(&commit), true);
+            let until = walk.until;
             // (Told before any is looked at: that takes far longer.)
-            left = left.checked_sub(more().take(left + 1).count()).ok_or_else(|| not_told(top, &format!("what it goes to has more than {ENTRIES_MOST} files that are not in the index")))?;
-            more().try_for_each(|path| self.nested_at(&mut walk, path))?;
+            each_but(&tracked, &listed, until, top, |_| {
+                left = left.checked_sub(1).ok_or_else(|| not_told(top, &format!("what it goes to has more than {ENTRIES_MOST} files that are not in the index")))?;
+                Ok(())
+            })?;
+            each_but(&tracked, &listed, until, top, |path| self.nested_at(&mut walk, path))?;
         }
         let others: &[&str] = match looks {
             Looks::Everywhere { ignored: true } | Looks::Moves { .. } => &["ls-files", "-z", "--others"],
@@ -1839,7 +1970,7 @@ impl Confined {
             Looks::Tracked | Looks::Source(_) | Looks::Nowhere => return Ok(()),
         };
         // (A repository among them is said by its folder, `at/`.)
-        let listed = walk.beside(|| self.listed(top, others, env))?;
+        let listed = walk.beside(|| self.listed(top, others, by))?;
         let mut others = names_in(&listed).filter(|path| path.ends_with(b"/"));
         others.try_for_each(|path| self.nested_at(&mut walk, path))
     }
@@ -1854,7 +1985,7 @@ impl Confined {
     /// of its name (a tag's commit is told first, and is not gone to). Where a
     /// word names nothing, git makes a branch by it of the one that a remote
     /// has, wherever the `fetch` of that remote says it is kept.
-    fn commits(&self, top: &Path, looks: &Looks, env: &[(OsString, OsString)]) -> Result<std::collections::BTreeSet<String>, String> {
+    fn commits(&self, top: &Path, looks: &Looks, by: &By<'_>) -> Result<std::collections::BTreeSet<String>, String> {
         let mut all = std::collections::BTreeSet::new();
         let (words, branches, moves) = match looks {
             Looks::Source(words) => (words, true, false),
@@ -1862,7 +1993,7 @@ impl Confined {
             _ => return Ok(all),
         };
         let mut names = |name: &str| -> Result<bool, String> {
-            let out = self.asked(top, &["rev-parse", "--verify", "--quiet", name], env)?;
+            let out = self.asked(top, &["rev-parse", "--verify", "--quiet", name], by)?;
             match out.status.code() {
                 Some(0) => Ok({
                     all.insert(String::from_utf8_lossy(&out.stdout).trim().to_owned());
@@ -1885,7 +2016,7 @@ impl Confined {
                 let branch = format!("refs/heads/{word}");
                 named |= names(&branch)?;
                 if !named && moves {
-                    for at in self.kept_by_remotes(top, &branch, env)? {
+                    for at in self.kept_by_remotes(top, &branch, by)? {
                         names(&at)?;
                     }
                 }
@@ -1898,8 +2029,8 @@ impl Confined {
     }
 
     /// Where the branch `branch` of each remote is kept ([`kept_at`]).
-    fn kept_by_remotes(&self, top: &Path, branch: &str, env: &[(OsString, OsString)]) -> Result<std::collections::BTreeSet<String>, String> {
-        let told = self.asked(top, &["config", "--null", "--get-regexp", r"^remote\..*\.fetch$"], env)?;
+    fn kept_by_remotes(&self, top: &Path, branch: &str, by: &By<'_>) -> Result<std::collections::BTreeSet<String>, String> {
+        let told = self.asked(top, &["config", "--null", "--get-regexp", r"^remote\..*\.fetch$"], by)?;
         // (git ends with 1 where it finds none.)
         if !matches!(told.status.code(), Some(0 | 1)) {
             return Err(not_told(top, &"where its remotes' branches are kept could not be told"));
@@ -1915,9 +2046,9 @@ impl Confined {
     /// other repository's refs.
     /// Where the run is kept to a folder, what git said as it ended badly is
     /// not told: it may be of another repository, whose folder is there by then.
-    fn listed(&self, top: &Path, args: &[&str], env: &[(OsString, OsString)]) -> Result<Vec<u8>, String> {
+    fn listed(&self, top: &Path, args: &[&str], by: &By<'_>) -> Result<Vec<u8>, String> {
         let failed = |e: &dyn std::fmt::Display| unlisted(top, e);
-        let out = self.asked(top, args, env)?;
+        let out = self.asked(top, args, by)?;
         if !out.status.success() && self.kept {
             return Err(failed(&format!("git ended with {}", out.status)));
         }
@@ -1927,13 +2058,18 @@ impl Confined {
         Ok(out.stdout)
     }
 
-    /// What git answers there. Not waited for longer than [`LISTED_WAIT`].
-    fn asked(&self, top: &Path, args: &[&str], env: &[(OsString, OsString)]) -> Result<Output, String> {
-        let mut command = Command::new(&self.git);
+    /// What git answers there, in what is left of its time ([`Listing`]). It
+    /// goes there by paths, as the run itself will, and is kept to the same
+    /// folders ([`By`]).
+    fn asked(&self, top: &Path, args: &[&str], by: &By<'_>) -> Result<Output, String> {
+        let mut command = match &by.kept {
+            Some((wall, reads, writes)) => wall(&self.git, &reads.iter().collect::<Vec<_>>(), &[writes]).map_err(|e| unlisted(top, &e))?,
+            None => Command::new(&self.git),
+        };
         quiet(&mut command);
         give(&mut command, &self.env());
-        command.env("GIT_OPTIONAL_LOCKS", "0").envs(env.iter().map(|(var, value)| (var, value)));
-        ended_within(command.args(args).current_dir(plain(top)), LISTED_WAIT, LISTED_MOST).map_err(|e| unlisted(top, &e))
+        command.env("GIT_OPTIONAL_LOCKS", "0").envs(by.env.iter().map(|(var, value)| (var, value)));
+        self.listing.ended(command.args(args).current_dir(plain(top))).map_err(|e| unlisted(top, &e))
     }
 
     /// The repository whose `.git` is in the folder `path` of the working tree
@@ -1948,7 +2084,7 @@ impl Confined {
     /// folder held open, and never told: only what is found there is. Refused
     /// once `walk` has taken too long.
     fn nested_at(&self, walk: &mut Walk<'_>, path: &[u8]) -> Result<(), String> {
-        in_time(Some(walk.until), walk.top.path())?;
+        in_time(walk.until, walk.top.path())?;
         let path = path_of(path);
         // (An index may be written with any name in it: git checks none.)
         if !path.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
@@ -1961,7 +2097,6 @@ impl Confined {
     /// where one with a link on the way led, and is to have none.
     fn nested_by(&self, walk: &mut Walk<'_>, path: &Path, followed: bool) -> Result<(), String> {
         let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
-        let again = |held: &Folder| held.try_clone().map_err(|e| not_told(held.path(), &e));
         let (top, until) = (walk.top, walk.until);
         let mut parts = walk.back_to(path).iter().peekable();
         let at = loop {
@@ -1969,7 +2104,7 @@ impl Confined {
             #[cfg(test)]
             tests::met(at.path(), false);
             // (For each: a path may be of any number of folders.)
-            in_time(Some(until), top.path())?;
+            in_time(until, top.path())?;
             let Some(part) = parts.next() else { break again(at)? };
             match at.kind(part) {
                 Ok(Kind::Folder) => {
@@ -2012,11 +2147,11 @@ impl Confined {
         let (held, at) = (&at, at.path());
         let repo = Repo { common_dir: common_of(&git_dir).map_err(|e| format!("{e}, so {REFUSED}"))?, git_dir: git_dir.path().to_path_buf(), work_tree: Some(at.to_path_buf()) };
         if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
-            names_back(&repo, held, Some(top.path()), Above::until(Some(until)))?;
+            names_back(&repo, held, Some(top.path()), Above::until(until))?;
         }
         let common = if repo.git_dir == repo.common_dir { again(&git_dir)? } else { open(&repo.common_dir)? };
-        looked_through(&repo, &common, &git_dir, Some(until))?;
-        head_in_refs(&common, &git_dir, Some(until))?;
+        looked_through(&repo, &common, &git_dir, true, until, false)?;
+        head_in_refs(&common, &git_dir, until)?;
         let config = repo.common_dir.join("config");
         let bytes = match common.read(OsStr::new("config"), CONFIG_MOST) {
             Ok(bytes) => bytes,
@@ -2070,7 +2205,7 @@ impl Confined {
             // in `.access`: CVE-2026-105803).
             ("GIT_LFS_SKIP_SMUDGE", Some("1".into())),
         ]);
-        if self.reading {
+        if self.kept {
             env.extend([("GIT_CONFIG_NOSYSTEM", Some("1".into())), ("GIT_CONFIG_SYSTEM", None), ("GIT_CONFIG_GLOBAL", Some(plain(&self.outer.0.join(".gitconfig")).into()))]);
             // A git before 2.32 knows the last by no name: it goes by the home
             // folder. (Every Mac's is later.)
@@ -2137,35 +2272,35 @@ impl Confined {
         if self.reading || command == "status" {
             return Ok(vec![open(&self.outer.0)?]);
         }
-        let common = || self.common.try_clone().map_err(|e| not_told(&self.repo.common_dir, &e));
-        let is_common = self.repo.git_dir == self.repo.common_dir;
-        let mut writes = vec![open(&self.outer.0)?, if is_common { common()? } else { open(&self.repo.git_dir)? }];
+        // (Each the one that was looked through, held open since: by its path,
+        // another may be there by now.)
+        let mut writes = vec![open(&self.outer.0)?, again(&self.git_dir)?];
         if command != "checkout" {
-            if !is_common {
-                writes.push(common()?);
+            if self.repo.git_dir != self.repo.common_dir {
+                writes.push(again(&self.common)?);
             }
             return Ok(writes);
         }
         checkout_kept(&self.repo, within).map_err(|why| format!("{why}, so {REFUSED}"))?;
-        if let Some(work_tree) = &self.repo.work_tree {
-            writes.push(open(work_tree)?);
+        if let Some(work_tree) = &self.work_tree {
+            writes.push(again(work_tree)?);
         }
         Ok(writes)
     }
 
-    /// The folders a run that only reads may read in, each held open: `within`,
+    /// The folders a run kept to `within` may read in, each held open: `within`,
     /// ours, and what is not in `within` of the repository found, as it was
     /// checked to be one `within` is of or a checkout of ([`find_repo`],
-    /// [`kept_within`]).
+    /// [`kept_within`]): those that were looked through, held open since.
     fn reads(&self, within: &Path) -> Result<Vec<Folder>, String> {
         let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
         let mut reads = vec![open(within)?, open(&self.outer.0)?];
         if !self.repo.common_dir.starts_with(within) {
-            reads.push(self.common.try_clone().map_err(|e| not_told(&self.repo.common_dir, &e))?);
+            reads.push(again(&self.common)?);
         }
-        for at in std::iter::once(&self.repo.git_dir).chain(&self.repo.work_tree) {
-            if !at.starts_with(within) && *at != self.repo.common_dir {
-                reads.push(open(at)?);
+        for held in std::iter::once(&self.git_dir).chain(&self.work_tree) {
+            if !held.path().starts_with(within) && held.path() != self.repo.common_dir {
+                reads.push(again(held)?);
             }
         }
         Ok(reads)
@@ -2263,6 +2398,11 @@ impl Confined {
         }
         text
     }
+}
+
+/// The folder `held`, held open once more.
+fn again(held: &Folder) -> Result<Folder, String> {
+    held.try_clone().map_err(|e| not_told(held.path(), &e))
 }
 
 fn replaced(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
@@ -3093,12 +3233,14 @@ pub struct Held {
 }
 
 /// What a run is kept to.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Keep<'a> {
     /// The folder, a path as it really is.
     within: &'a Path,
     /// It only reads there, and no more than that.
     reading: bool,
+    /// How the system keeps the gits run here to that ([`By`]).
+    wall: Option<&'a Wall<'a>>,
 }
 
 /// `args` (git's own options, a command and its arguments) for the git at
@@ -3109,8 +3251,10 @@ struct Keep<'a> {
 /// that looks at the working tree, about as long as a `git status` there. Where
 /// folders of a repository go as it is looked through, it is looked through up
 /// to [`LOOKS_MOST`] times, with 0.62 s of waiting in all: for each repository
-/// that is looked at. Refused where those in the working tree take more than
-/// [`LISTED_WAIT`] in all to be looked for, git's own listings apart.
+/// that is looked at. Refused where one of three things takes more than
+/// [`LISTED_WAIT`] in all: that repository to be found and looked through, those
+/// in the working tree to be looked for, and git to list what is asked of it for
+/// both.
 ///
 /// `config` is only asked one setting (`--get`), and is answered without the
 /// repository's includes.
@@ -3124,24 +3268,47 @@ pub fn hold<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S]) -> Result<Held,
 
 /// [`hold`] for a caller that keeps to the folder `within` (a path as it
 /// really is), which `dir` was in when it looked: refused where the repository
-/// `dir` is in now is not in `within` (nor `within` in it), and git is to write
-/// in the folders of [`Held::writes`] alone. An `init` makes nothing but the
-/// repository, in `dir` as it is by its own path.
+/// `dir` is in now is not in `within` (nor `within` in it), or a file git may
+/// write there is another folder's too (a hard link), and git is to write in
+/// the folders of [`Held::writes`] alone, and to read in those of
+/// [`Held::reads`], beside the system's own. An `init` makes nothing but the
+/// repository, in `dir` as it is by its own path (and in a folder of ours: what
+/// it reads is not held).
+///
+/// The caller has the system keep git to those: nothing here does. A link put
+/// in a folder's place after this looked is then followed out of none of them.
+/// A hard link put there after is not seen: it is no way out for one who can
+/// make none to a file outside (a VM's guest, a program the system keeps to
+/// `within`). On Windows none is seen, before or after: a file is not asked how
+/// many names it has there.
+///
+/// The member's own config and attributes are told to git in files of ours:
+/// all but what has to do with a network ([`NOT_TOLD`]), so no remote that asks
+/// who it is is reached by such a run, and `gitdir:` conditions where there are
+/// `onbranch:` ones ([`member_config`]). What else a setting names is not there
+/// for git to read: a filter whose program is in the member's home folder
+/// fails, and with it a `status` or a `checkout` that needs it.
 pub fn hold_within<S: AsRef<OsStr>>(git: &Path, within: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
-    held_in(git, dir, args, &[], None, Some(Keep { within, reading: false }))
+    held_in(git, dir, args, &[], None, Some(Keep { within, reading: false, wall: None }))
+}
+
+/// [`hold_within`] for a caller that has the system keep git to its folders by
+/// `wall`: so are the gits run here to look for other repositories, between
+/// the look through this one and the run itself.
+pub fn hold_within_walled<S: AsRef<OsStr>>(git: &Path, within: &Path, dir: &Path, args: &[S], wall: &Wall<'_>) -> Result<Held, String> {
+    held_in(git, dir, args, &[], None, Some(Keep { within, reading: false, wall: Some(wall) }))
 }
 
 /// [`hold_within`] for a run that only reads, and whose caller passes on what
-/// it says: git is to read in the folders of [`Held::reads`] alone, beside the
-/// system's own, and to write in none of the repository's.
-///
-/// The member's own config and attributes are told to git in files of ours:
-/// all but what has to do with a network ([`NOT_TOLD`]), and `gitdir:`
-/// conditions where there are `onbranch:` ones ([`member_config`]). What else a
-/// setting names is not there for git to read: a filter whose program is in the
-/// member's home folder fails, and with it a `status` that needs it.
+/// it says: git is to write in none of the repository's folders. (So a file in
+/// them that is another folder's too is no matter.)
 pub fn hold_reading<S: AsRef<OsStr>>(git: &Path, within: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
-    held_in(git, dir, args, &[], None, Some(Keep { within, reading: true }))
+    held_in(git, dir, args, &[], None, Some(Keep { within, reading: true, wall: None }))
+}
+
+/// [`hold_reading`], as [`hold_within_walled`] is to [`hold_within`].
+pub fn hold_reading_walled<S: AsRef<OsStr>>(git: &Path, within: &Path, dir: &Path, args: &[S], wall: &Wall<'_>) -> Result<Held, String> {
+    held_in(git, dir, args, &[], None, Some(Keep { within, reading: true, wall: Some(wall) }))
 }
 
 /// [`hold`] for a run the caller gives variables of its own (`env`, set after
@@ -3197,9 +3364,13 @@ fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString
     let looks = Looks::of(command, args.get(at + 1..).unwrap_or_default(), literal);
     Ok(match Confined::open(git, dir, asks, adds.flatten(), keep, command)? {
         Some(confined) => {
-            confined.nested(&looks, env)?;
+            let reads = keep.map(|keep| confined.reads(keep.within)).transpose()?;
+            let kept = match (keep.and_then(|keep| keep.wall), &reads) {
+                (Some(wall), Some(reads)) => Some((wall, &reads[..], Folder::open(&confined.outer.0).map_err(|e| not_told(&confined.outer.0, &e))?)),
+                _ => None,
+            };
+            confined.nested(&looks, &By { env, kept })?;
             let writes = keep.map(|keep| confined.writes(command, keep.within)).transpose()?;
-            let reads = keep.filter(|keep| keep.reading).map(|keep| confined.reads(keep.within)).transpose()?;
             held(args.to_vec(), confined.env(), Some(confined), writes, reads)
         }
         // In none: said by git, which finds none made since either.
@@ -3207,7 +3378,7 @@ fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString
             let mut env = scrubbed();
             env.push(("GIT_DIR", Some("/dev/null/none".into())));
             let mut reads = None;
-            if let Some(keep) = keep.filter(|keep| keep.reading) {
+            if let Some(keep) = keep {
                 env.extend([("GIT_CONFIG_NOSYSTEM", Some("1".into())), ("GIT_CONFIG_SYSTEM", None), ("GIT_CONFIG_GLOBAL", Some("/dev/null".into()))]);
                 if cfg!(not(target_os = "macos")) {
                     env.extend([("HOME", Some("/dev/null/none".into())), ("XDG_CONFIG_HOME", Some("/dev/null/none".into()))]);
@@ -3222,14 +3393,17 @@ fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString
 impl Held {
     /// The folders this run of git writes in, held open, for the caller to
     /// have the system keep it to them: git goes by paths, any of which may
-    /// be a link elsewhere by the time it does. Of [`hold_within`] alone.
+    /// be a link elsewhere by the time it does. Of [`hold_within`] and
+    /// [`hold_reading`] alone.
     pub fn writes(&self) -> Option<&[Folder]> {
         self.writes.as_deref()
     }
 
     /// The folders this run of git reads in, held open as [`Held::writes`]
     /// are, for the caller to have the system keep it to them, those it writes
-    /// in and what it needs of the system's. Of [`hold_reading`] alone.
+    /// in and what it needs of the system's. Of [`hold_within`] and
+    /// [`hold_reading`] alone, and of no `init`, which is run in a folder of
+    /// ours.
     pub fn reads(&self) -> Option<&[Folder]> {
         self.reads.as_deref()
     }

@@ -54,6 +54,16 @@ const REPLACE_GRACE: Duration = Duration::from_secs(3);
 /// port), and that socket keeps the port for its `TIME_WAIT`, a minute,
 /// whatever `SO_REUSEADDR` says.
 const BIND_RETRY: Duration = Duration::from_secs(75);
+/// The most bytes the kernel holds unsent on a hub's connection
+/// ([`cap_unsent`]): two of the line's bulk turns
+/// ([`crate::link::BULK_TURN_BYTES`]).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const UNSENT_MAX: libc::c_int = 256 * 1024;
+#[cfg(target_os = "linux")]
+const TCP_NOTSENT_LOWAT: libc::c_int = libc::TCP_NOTSENT_LOWAT;
+/// As macOS's `<netinet/tcp.h>` has it: the `libc` crate leaves it out.
+#[cfg(target_os = "macos")]
+const TCP_NOTSENT_LOWAT: libc::c_int = 0x201;
 /// The variable naming the file written once the server listens, so the
 /// hub's bootstrap knows it started (it is taken out of the environment).
 pub const READY_FILE_VAR: &str = "PILL_SANDBOX_READY_FILE";
@@ -244,6 +254,18 @@ impl Server {
         self.listener.local_addr()
     }
 
+    /// The next connection, its socket set up. An option the kernel refuses
+    /// is done without: the connection is taken all the same.
+    async fn accept(&self) -> std::io::Result<tokio::net::TcpStream> {
+        let (stream, _) = self.listener.accept().await?;
+        let _ = stream.set_nodelay(true);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Err(err) = cap_unsent(&stream) {
+            tracing::debug!(error = %err, "sandbox server: a connection's unsent bytes could not be capped");
+        }
+        Ok(stream)
+    }
+
     /// Take connections for as long as the node runs.
     pub async fn serve(self, node: Arc<Node>) {
         if let Ok(addr) = self.listener.local_addr() {
@@ -251,15 +273,14 @@ impl Server {
         }
         let sessions = Arc::new(Sessions::default());
         loop {
-            let stream = match self.listener.accept().await {
-                Ok((stream, _)) => stream,
+            let stream = match self.accept().await {
+                Ok(stream) => stream,
                 Err(err) => {
                     tracing::debug!(error = %err, "sandbox server: a connection could not be accepted");
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 }
             };
-            let _ = stream.set_nodelay(true);
             let (node, secret, sessions) = (node.clone(), self.secret.clone(), sessions.clone());
             tokio::spawn(async move {
                 let service = hyper::service::service_fn(move |request| {
@@ -273,6 +294,25 @@ impl Server {
             });
         }
     }
+}
+
+/// Caps what the kernel takes from the node before it is sent
+/// (`TCP_NOTSENT_LOWAT`, [`UNSENT_MAX`]). The line sends its frames in order
+/// of priority, but only those it still holds: once in the send buffer
+/// (megabytes, when the way to the hub is slow) a turn's words wait behind
+/// all the bulk written before them. What is sent and not yet acknowledged
+/// is not counted, so a long way to the hub keeps its throughput.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn cap_unsent(stream: &tokio::net::TcpStream) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let (most, len) = (UNSENT_MAX, size_of::<libc::c_int>() as libc::socklen_t);
+    // SAFETY: the socket is open for as long as `stream` is borrowed, and the
+    // kernel reads one `c_int`, of the length given, from a live local.
+    let set = unsafe { libc::setsockopt(stream.as_raw_fd(), libc::IPPROTO_TCP, TCP_NOTSENT_LOWAT, (&raw const most).cast(), len) };
+    if set != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Binds `listen`, trying a port in use again (backing off to a second)
@@ -975,6 +1015,53 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every connection the server takes has its unsent bytes capped, and one
+    /// whose other end is gone before it is taken stops nothing: the next is
+    /// taken, set up and carries bytes both ways.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn every_connection_taken_has_its_unsent_bytes_capped() {
+        use std::os::fd::AsRawFd as _;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        fn unsent_max(stream: &tokio::net::TcpStream) -> libc::c_int {
+            let (mut value, mut len): (libc::c_int, _) = (0, size_of::<libc::c_int>() as libc::socklen_t);
+            // SAFETY: an open socket, and a `c_int` with its length to write to.
+            let got = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::IPPROTO_TCP, TCP_NOTSENT_LOWAT, (&raw mut value).cast(), &raw mut len) };
+            assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
+            value
+        }
+
+        let secret = Secret::new("0123456789abcdef0123").unwrap();
+        let server = Server::bind(Options { listen: addr("127.0.0.1:0"), secret, ready_file: None }).await.unwrap();
+        let at = server.local_addr().unwrap();
+
+        // Reset while it waits to be taken. Linux hands it over all the same;
+        // elsewhere the accept or the option may fail, which `serve` outlives.
+        let gone = tokio::net::TcpStream::connect(at).await.unwrap();
+        socket2::SockRef::from(&gone).set_linger(Some(Duration::ZERO)).unwrap();
+        drop(gone);
+        let taken = tokio::time::timeout(Duration::from_secs(5), server.accept()).await.expect("answered at once");
+        #[cfg(target_os = "linux")]
+        taken.expect("a connection already reset is taken");
+        #[cfg(not(target_os = "linux"))]
+        drop(taken);
+
+        for _ in 0..2 {
+            let mut hub = tokio::net::TcpStream::connect(at).await.unwrap();
+            assert_ne!(unsent_max(&hub), UNSENT_MAX, "the kernel's own default is another");
+            let mut taken = tokio::time::timeout(Duration::from_secs(5), server.accept()).await.expect("taken").unwrap();
+            assert_eq!(unsent_max(&taken), UNSENT_MAX);
+            assert!(taken.nodelay().unwrap());
+            let mut got = [0; 4];
+            hub.write_all(b"ping").await.unwrap();
+            taken.read_exact(&mut got).await.unwrap();
+            taken.write_all(b"pong").await.unwrap();
+            hub.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"pong");
+        }
     }
 
     #[test]

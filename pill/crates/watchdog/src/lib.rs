@@ -485,7 +485,7 @@ pub const GATEWAY_UNHEALTHY_GRACE: Duration = Duration::from_secs(10);
 
 /// The programs a swap puts in the install folder. Anything else in a
 /// release's folder (`LICENSE`, `README.md`) is left out.
-pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
+pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-dictation-worker", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
 /// The folders a release carries beside its programs. The app and the
 /// plugins go where `PILL_HUB_APP` and `PILL_HUB_PLUGINS` say, when set
 /// ([`OVERRIDES`]), else where the hub would look for them first
@@ -5330,7 +5330,7 @@ mod tests {
         fs::write(dir.join("share/pill/app/index.html"), "old app").unwrap();
         fs::write(staged.join("app/index.html"), "new app").unwrap();
         fs::create_dir_all(staged.join("plugins")).unwrap();
-        for name in ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph", "pill-hub.exe"] {
+        for name in ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-dictation-worker", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph", "pill-hub.exe"] {
             fs::write(staged.join(name), name).unwrap();
         }
         for name in ["LICENSE", "README.md", "notes"] {
@@ -5340,8 +5340,8 @@ mod tests {
         let plan = plan_with_overrides(&install, &staged, None, None, None).unwrap();
         let planned: Vec<String> = plan.iter().map(|(_, to)| to.clone()).collect();
         assert!(!planned.iter().any(|to| to.contains("LICENSE") || to.contains("README") || to == "notes"), "{planned:?}");
-        // Every sandbox provider's program goes beside the hub, which runs it from there.
-        for program in ["pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"] {
+        // The dictation worker and every sandbox provider's program go beside the hub, which runs them from there.
+        for program in ["pill-dictation-worker", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"] {
             assert!(planned.iter().any(|to| to == program), "{program}: {planned:?}");
         }
         assert!(planned.contains(&"../share/pill/app".to_owned()) && planned.contains(&"../share/pill/plugins".to_owned()), "{planned:?}");

@@ -3,7 +3,7 @@
   "id": "dev.pill.zizmor",
   "name": "zizmor",
   "aliases": ["GitHub Actions security", "CI security", "workflow audit", "Dependabot"],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -66,6 +66,11 @@
       { "flag": "--zizmor-github-token" },
       { "flag": "--gh-hostname" }
     ],
+    "tier_subcommands": {
+      "read_only": [
+        ["."]
+      ]
+    },
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
     "capability_tiers": ["read_only", "standard"]
@@ -88,7 +93,7 @@
         "required": false
       }
     ],
-    "test_args": ["--version"]
+    "test_args": [".", "--version"]
   },
   "triggers_policy": "none",
   "triggers_none_reason": "stateless_local_tool",
@@ -97,13 +102,13 @@
     "recommend_when": "Use to audit CI for supply-chain risk: GitHub Actions workflows and actions for template injection, dangerous triggers, excessive permissions, unpinned uses and credential leaks. Not for application code (Opengrep) or dependency CVEs (OSV-Scanner).",
     "capability_tags": ["security", "github-actions", "ci", "supply-chain", "workflows", "static-analysis"],
     "quick_examples": [
-      "zizmor --format=json /absolute/path/to/repo",
-      "zizmor --format=sarif /absolute/path/to/repo/.github/workflows/release.yml",
-      "zizmor --min-severity=medium --persona=auditor /absolute/path/to/repo",
-      "zizmor --fix=safe /absolute/path/to/repo/.github/workflows/ci.yml"
+      "zizmor . /absolute/path/to/repo --format=json",
+      "zizmor . /absolute/path/to/repo/.github/workflows/release.yml --format=sarif",
+      "zizmor . /absolute/path/to/repo --min-severity=medium --persona=auditor",
+      "zizmor . /absolute/path/to/repo/.github/workflows/ci.yml --fix=safe"
     ],
     "safety_notes": [
-      "Read-only runs are forced offline (ZIZMOR_OFFLINE): local files only, no GitHub calls and no owner/repo inputs.",
+      "Read-only runs are forced offline (ZIZMOR_OFFLINE): local files only, no GitHub calls and no owner/repo inputs. Start the call with `.`, then the absolute path to audit, then flags: `zizmor . /absolute/path --format=json`. Every run starts in an empty folder, so `.` alone finds no inputs.",
       "--fix rewrites workflow files and is refused at read-only; --lsp is blocked; a GitHub token is never passed on the command line (--gh-token and its aliases are blocked) and --gh-hostname is blocked."
     ]
   },

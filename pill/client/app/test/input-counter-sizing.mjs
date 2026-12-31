@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PHONE_MAX } from "./browser.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -104,7 +105,7 @@ export const ROUTES = (ids) => [
   { name: "integrations", hash: "#/settings/integrations", ready: `${PAGE} && !!document.querySelector('.us-page .u-search')` },
   ...(ids.project ? [{ name: "roles", hash: `#/p/${ids.project}/roles`, ready: `!!document.querySelector('.rlp .nst')`, page: ".rlp" }] : []),
   // Its opener's own chunk loads after the page: pressed before it is there, nothing opens.
-  { name: "new-project", hash: "", ready: `typeof __pill !== 'undefined' && !!(document.querySelector('.rail button.npr') || window.__pillNewProject)`, page: ".np-sh", open: `(document.querySelector('.rail button.npr') ? (document.querySelector('.rail button.npr').click(), true) : (window.__pillNewProject?.open(), true))`, opened: `!!document.querySelector('.u-sheet.np-sh .nst')`, blur: true },
+  { name: "new-project", hash: "", ready: `typeof __pill !== 'undefined' && !!(document.querySelector('.rail button.npr') || window.__pillNewProject)`, page: ".np-sh", open: `(document.querySelector('.rail button.npr') ? (document.querySelector('.rail button.npr').click(), true) : (window.__pillNewProject?.open(), true))`, opened: `${TEAM} && !!document.querySelector('.u-sheet.np-sh .nst')`, blur: true },
 ];
 
 /** A finger or a mouse, then the page at that size and mode, waited on until it is drawn (uux-coarse-fit.mjs's `at`). */

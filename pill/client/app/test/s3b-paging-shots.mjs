@@ -2,10 +2,11 @@
 // set reads the rest a page at a time. Seeded past one page (Home threads open and settled, older notices, an outcome's
 // tasks), then the device starts cold (its copy let go) so it takes the working set, not every row. Each surface of
 // #23664: the column's Threads list and Settled fold (opened, "Load more"), the Inbox's Notices (desktop group, phone
-// tabs) and a notice opened by its link, Agent Activity, the project's page and an outcome's tasks, a thread with its
+// tabs) and a notice opened by its link, Agent Activity, an outcome's tasks and the project's page, a thread with its
 // helpers, and ⌘K's Tasks. Desktop 1440x900, tablet 834x1194 and phone 390x844 (both touch, coarse pointer), Ink (dark)
-// and Paper (light). Not a test: a step the build lacks is noted, and its picture taken as the screen stands. Each
-// picture's facts (Load more drawn, its words, the page's width against the window's) go to `facts.json`.
+// and Paper (light). Not a test: a step the build lacks is noted, and its picture taken as the screen stands; so is a
+// Load more a picture is there to show and does not. Each picture's facts (Load more drawn, its words, the page's width
+// against the window's) go to `facts.json`.
 // CHROME=… node test/s3b-paging-shots.mjs <folder> [webp]
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -61,7 +62,7 @@ const factsOf = `(() => {
   const more = [...document.querySelectorAll('button, [role=option]')].filter((e) => vis(e) && /^(Load more|Show more|Show all)/.test(e.textContent.trim())).map((e) => e.textContent.trim());
   const doc = document.documentElement;
   // Each paging control's drawn height: on a finger, never under 44.
-  const taps = [...document.querySelectorAll('button, [role=option]')].filter((e) => vis(e) && /^(Load more|Loading|Show \d+ more|Show more|Show earlier|Show all)/.test(e.textContent.trim())).map((e) => [e.textContent.trim().slice(0, 18), Math.round(e.getBoundingClientRect().height)]);
+  const taps = [...document.querySelectorAll('button, [role=option]')].filter((e) => vis(e) && /^(Load more|Loading|Show \\d+ more|Show more|Show earlier|Show all)/.test(e.textContent.trim())).map((e) => [e.textContent.trim().slice(0, 18), Math.round(e.getBoundingClientRect().height)]);
   return { more, taps, busy: document.querySelectorAll('[aria-busy=true]').length, loading: [...document.querySelectorAll('.pgw')].filter(vis).length, overflowX: doc.scrollWidth > doc.clientWidth + 1, ws: !!window.__pill?.the?.().workingSetActive };
 })()`;
 
@@ -76,7 +77,8 @@ for (const device of devices) {
       notes.push(`${device}: ${what}: ${String(e.message ?? e).slice(0, 240)}`);
     }
   };
-  const both = async (name) => {
+  /** `shows`: the words of the paging control the picture is there to show, noted when it is not drawn. */
+  const both = async (name, shows) => {
     for (const mode of ["ink", "paper"]) {
       await app.run(`(() => { const s = document.querySelector('.scr.app'); if (s) s.dataset.mode = ${J(mode)}; document.documentElement.dataset.mode = ${J(mode)}; })()`);
       await wait(350);
@@ -85,7 +87,9 @@ for (const device of devices) {
         const g = await app.send("Page.captureScreenshot", { format: "webp", quality: Number(process.env.S3B_Q ?? 40) });
         writeFileSync(file, Buffer.from(g.data, "base64"));
       } else await app.shot(file);
-      facts.push({ device, name, mode, ...(await app.run(factsOf)) });
+      const seen = await app.run(factsOf);
+      facts.push({ device, name, mode, ...seen });
+      if (shows && !seen.more.some((words) => shows.test(words))) notes.push(`${device}: ${name} (${mode}): no ${shows} drawn`);
     }
   };
   try {
@@ -141,16 +145,22 @@ for (const device of devices) {
         await both("agent-activity");
       });
     }
+    // Before the project's page, never after it: that page reads up to four pages of the project's open tasks
+    // (Project.tsx), all of these, and the outcome would have none left to load.
+    if (want("outcome")) {
+      await step("outcome", async () => {
+        await go(s.cobalt, { kind: "outcome", id: s.goal });
+        await wait(1500);
+        await app.run(`(() => { const b = [...document.querySelectorAll('.main button')].find((e) => /^Load more/.test(e.textContent.trim())); if (!b) return false; b.scrollIntoView({ block: 'center' }); return true; })()`);
+        await wait(500);
+        await both("outcome", /^Load more/);
+      });
+    }
     if (want("project")) {
       await step("project", async () => {
         await go(s.cobalt);
         await wait(2500);
         await both("project");
-        await go(s.cobalt, { kind: "outcome", id: s.goal });
-        await wait(1500);
-        await app.run(`(() => { const b = [...document.querySelectorAll('.main button')].find((e) => /^Load more/.test(e.textContent.trim())); if (!b) return false; b.scrollIntoView({ block: 'center' }); return true; })()`);
-        await wait(500);
-        await both("outcome");
       });
     }
     if (want("thread")) {

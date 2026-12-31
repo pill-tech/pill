@@ -139,6 +139,100 @@ fn every_choice_changed_is_told_to_the_screens() {
     }
 }
 
+/// What a command that moved the workspace row said, once it is seen to have
+/// moved the revision on to the row's, as a screen needs to be told of it.
+fn told(world: &World, before: Revision, done: &Applied) -> Vec<(EventKind, serde_json::Value)> {
+    let row = ws(world);
+    assert!(matches!(done.output, Output::Done), "{:?}", done.output);
+    assert!(done.revision > before && row.rev == done.revision && world.store.revision() == row.rev, "{before:?}, {:?}, {:?}", done.revision, row.rev);
+    done.events.iter().map(|e| (e.kind, e.detail.clone())).collect()
+}
+
+/// A switch of tracks is told to the screens with nothing on offer as with a
+/// release on offer, which is said gone besides.
+#[test]
+fn every_switch_of_tracks_is_told_to_the_screens() {
+    let mut world = World::new();
+    let member = world.member();
+    let to = |channel: &str| Command::WorkspaceSetReleaseChannel(SetReleaseChannel { release_channel: channel.into() });
+    let switched = |channel: &str| (EventKind::ReleaseChannelSet, serde_json::json!({ "release_channel": channel }));
+
+    for channel in ["redpill", "stable"] {
+        assert!(ws(&world).update_available.is_none());
+        let before = world.store.revision();
+        let done = world.ok(member.clone(), to(channel));
+        assert_eq!(told(&world, before, &done), [switched(channel)]);
+
+        let again = world.ok(member.clone(), to(channel));
+        skipped_with(&again, "it is that already");
+        assert!(again.events.is_empty() && again.revision == done.revision);
+    }
+
+    found(&mut world, "0.2.0", false, true);
+    let before = world.store.revision();
+    let done = world.ok(member, to("redpill"));
+    let gone = (EventKind::UpdateAvailable, serde_json::json!({ "version": "0.2.0", "cleared": true }));
+    assert_eq!(told(&world, before, &done), [switched("redpill"), gone]);
+}
+
+/// Each step the hub reports of a rollout is told to the screens, and never
+/// as a rollout started or steered.
+#[test]
+fn every_step_of_a_rollout_is_told_to_the_screens() {
+    let mut world = World::new();
+    let member = world.member();
+    world.ok(member, Command::FleetUpdateStart(pill_proto::fleet::FleetUpdateStart { version: Some("0.2.0".into()), include_hub: true }));
+    let started_at = ws(&world).fleet.unwrap().started_at;
+    let step = |state, wave, done| FleetProgress { target_version: "0.2.0".into(), state, wave, halted: None, halted_code: None, counts: FleetCounts { nodes: 3, done, ..FleetCounts::default() }, resumed_at: 0, started_at };
+    let steps = [
+        (step(RolloutState::Rolling, 1, 0), "rolling"),
+        // The counts alone moved.
+        (step(RolloutState::Rolling, 1, 1), "rolling"),
+        (FleetProgress { halted: Some("too many failed".into()), ..step(RolloutState::Halted, 1, 1) }, "halted"),
+        (step(RolloutState::Done, 2, 3), "done"),
+    ];
+    for (report, state) in steps {
+        let before = world.store.revision();
+        let done = world.hub(Command::HubFleetProgress(report.clone())).expect("taken");
+        assert_eq!(told(&world, before, &done), [(EventKind::FleetProgressed, serde_json::json!({ "version": "0.2.0", "state": state, "wave": report.wave }))]);
+
+        let again = world.hub(Command::HubFleetProgress(report)).expect("not an error");
+        skipped_with(&again, "it is that already");
+        assert!(again.events.is_empty() && again.revision == done.revision);
+    }
+}
+
+/// A look that moves the row with the same release on offer, or none before
+/// and after, is told to the screens, but not as a release to notify of.
+#[test]
+fn every_look_that_moves_the_row_is_told_to_the_screens() {
+    let mut world = World::new();
+    let look = |version: Option<&str>, manifest_seq, updates_nodes, running: &str| {
+        let available = version.map(|v| UpdateAvailable { version: v.into(), manifest_seq, published_at: 1, notes: String::new(), checked_at: 1, interrupts_threads: false, updates_nodes, updates_hub: true });
+        Command::HubUpdateChecked(UpdateChecked { available, running: running.into(), channel: Some("stable".into()) })
+    };
+    let looks = [
+        // Nothing on offer: the hub's own version alone.
+        (look(None, 0, false, "0.1.0"), EventKind::UpdateChecked, serde_json::json!({ "version": null, "running": "0.1.0" })),
+        (look(Some("0.2.0"), 7, false, "0.1.0"), EventKind::UpdateAvailable, serde_json::json!({ "version": "0.2.0", "channel": "stable", "updates_hub": true, "updates_nodes": false, "interrupts_threads": false })),
+        // The same release: another scope, manifest, build, then hub.
+        (look(Some("0.2.0"), 7, true, "0.1.0"), EventKind::UpdateChecked, serde_json::json!({ "version": "0.2.0", "running": "0.1.0" })),
+        (look(Some("0.2.0"), 8, true, "0.1.0"), EventKind::UpdateChecked, serde_json::json!({ "version": "0.2.0", "running": "0.1.0" })),
+        (look(Some("v0.2.0+abc"), 8, true, "0.1.0"), EventKind::UpdateChecked, serde_json::json!({ "version": "0.2.0", "running": "0.1.0" })),
+        (look(Some("v0.2.0+abc"), 8, true, "0.1.1"), EventKind::UpdateChecked, serde_json::json!({ "version": "0.2.0", "running": "0.1.1" })),
+        (look(None, 0, false, "0.2.0"), EventKind::UpdateAvailable, serde_json::json!({ "version": "0.2.0", "cleared": true })),
+    ];
+    for (command, kind, detail) in looks {
+        let before = world.store.revision();
+        let done = world.hub(command.clone()).expect("taken");
+        assert_eq!(told(&world, before, &done), [(kind, detail)]);
+
+        let again = world.hub(command).expect("not an error");
+        skipped_with(&again, "nothing new");
+        assert!(again.events.is_empty() && again.revision == done.revision);
+    }
+}
+
 /// The record holds the hub's own start to the schedule, whatever the hub
 /// read; a member's start never is. The test's clock stands at 09:00 UTC.
 #[test]

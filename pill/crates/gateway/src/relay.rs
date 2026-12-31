@@ -92,6 +92,14 @@ const TELL_EVERY: Duration = Duration::from_secs(1);
 const PEEK_MAX_BYTES: usize = 256 * 1024;
 /// The most events of it held back.
 const PEEK_MAX_EVENTS: usize = 200;
+/// How many of the provider's signs that it is working on the answer
+/// ([`Format::pulse`]) end the holding back: about a second each, a run
+/// this long means the model is thinking (and its thinking is paid for),
+/// not that the answer is still opening. Less than this, and an answer cut
+/// is still asked again; more, and a caller that did not ask for thinking
+/// to be counted waits up to [`PEEK_MAX_EVENTS`] of them for its answer to
+/// begin, and has it sent again (paid for again) when it is cut.
+const PEEK_PULSES: usize = 3;
 /// How many sends one request may take whose answers ended, or were cut,
 /// before they said anything.
 const PEEK_ATTEMPTS: u32 = 2;
@@ -1886,6 +1894,8 @@ enum Peeked {
 /// another account, or of the same one again, and is never passed off as a
 /// whole one. What it reads is held, at most [`PEEK_MAX_BYTES`] or
 /// [`PEEK_MAX_EVENTS`], and passed on byte for byte in front of the rest.
+/// A run of [`PEEK_PULSES`] of the provider's signs that it is working on
+/// the answer ends it too.
 ///
 /// Comments (`: ping`) keep a line open and say nothing: they do not end a
 /// silence.
@@ -1904,6 +1914,7 @@ async fn peek_stream(
     let mut held: Vec<u8> = Vec::new();
     let mut scan = SseScan::default();
     let mut events = 0usize;
+    let mut pulses = 0usize;
     let mut said = false;
     // When something other than a comment last came.
     let mut live_at: Option<Instant> = None;
@@ -1932,12 +1943,13 @@ async fn peek_stream(
                     scan.feed(&data, |name, event| {
                         events += 1;
                         said |= format.peek_event_kept(name, event) == PeekEvent::Substantive;
+                        pulses += usize::from(!said && event.joined().is_some_and(|whole| format.pulse(name, &whole)));
                     });
                     if scan.live() > live {
                         live_at = Some(Instant::now());
                     }
                     held.extend_from_slice(&data);
-                    if said || held.len() >= PEEK_MAX_BYTES || events >= PEEK_MAX_EVENTS {
+                    if said || pulses >= PEEK_PULSES || held.len() >= PEEK_MAX_BYTES || events >= PEEK_MAX_EVENTS {
                         return commit(held, Some(body));
                     }
                 }

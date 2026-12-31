@@ -988,6 +988,9 @@ fn a_sandbox_plugin_shows_only_what_it_reports_pages_on_the_hub_and_stops_a_sand
     let modal = places["integrated_sandbox_providers"].as_array().unwrap().iter().find(|p| p["id"] == "modal.com").unwrap();
     assert_eq!(modal["setup"].as_array().map(Vec::len), Some(2), "{modal}");
     assert_eq!(modal["resources"]["gpus"][0], "T4", "{modal}");
+    // Which of them have screens, for the badge of one not set up yet.
+    let screens: Vec<&str> = places["integrated_sandbox_providers"].as_array().unwrap().iter().filter(|p| p["capabilities"]["screen"] == true).filter_map(|p| p["id"].as_str()).collect();
+    assert_eq!(screens, ["instabox.sh"], "{places}");
     // A provider set up with several fields is checked whole, by its fields.
     client.get("secret", json!({ "name": "modal-half", "value": "{\"token_id\":\"ak-0123456789\"}" }));
     let half = client.cmd("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "modal.com", "credential": "modal-half" })).expect_err("its secret is missing");

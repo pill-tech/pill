@@ -264,12 +264,9 @@ pub struct NotStarted {
 /// Asked before a run that one thread's agent starts in another thread.
 #[async_trait::async_trait]
 pub trait StartGate: Send + Sync + 'static {
-    /// Whether the thread `chat` may run as it is when `asker`'s agent asks:
-    /// it was started through the hub and holds its token, and neither is
-    /// kept off this machine by an Isolated VM. False where that cannot be
-    /// told: [`StartGate::may_start`] then says why not.
-    fn ready(&self, asker: &str, chat: &str) -> bool;
-    /// Whether the run may start. This waits for the hub.
+    /// Whether the run may start. This waits for the hub, for a thread that
+    /// holds its token too: whether the one that asks still runs here is the
+    /// hub's to say.
     async fn may_start(&self, ask: StartAsk) -> Result<(), NotStarted>;
 }
 
@@ -1924,6 +1921,8 @@ impl Hooked {
         // So is the program a harness is started by: the node names one only
         // for a run in an Isolated VM, the launcher that puts it there
         // (`crate::vm::VmManager::env_for`). Any other would start in its place.
+        // And so is where Codex Security is in that VM
+        // ([`zeron_harness::codex_security::GUEST_INSTALL_ENV`]).
         crate::vm::exec::without_programs(&mut request.env);
         if !extras.env.contains_key(zeron_harness::ISOLATED_VM_ENV) {
             crate::vm::exec::without_programs(&mut extras.env);
@@ -2009,9 +2008,10 @@ impl Hooked {
 ///
 /// **The hub decides a run one thread's agent starts in another.** A helper
 /// is a thread like any other. So the first prompt an agent gives a thread
-/// it made, and any later prompt that would start a run in a thread that
-/// holds no token, waits here until the hub has said whether it may start
-/// ([`StartGate`]). Refused, or not answered in time, the call fails with
+/// it made, and any later prompt, into a turn that runs too, waits here until
+/// the hub has said whether it may start ([`StartGate`]): one for a thread
+/// that holds its token, only whether the thread that asks is still this
+/// machine's to ask for. Refused, or not answered in time, the call fails with
 /// the reason, which the agent reads as the error of its tool, and a thread
 /// made for the run is taken out of the engine again.
 ///
@@ -2116,7 +2116,7 @@ impl Door {
     /// Hold a run that `asker`'s agent wants to start in `target` until the
     /// hub has allowed it.
     async fn allowed(&self, asker: &str, target: &str, text: &str) -> Result<(), RpcError> {
-        if asker == target || self.gate.ready(asker, target) {
+        if asker == target {
             return Ok(());
         }
         // A thread the engine does not hold: the engine says so itself.
@@ -2505,9 +2505,6 @@ mod tests {
         struct Open;
         #[async_trait::async_trait]
         impl StartGate for Open {
-            fn ready(&self, _asker: &str, _chat: &str) -> bool {
-                true
-            }
             async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
                 Ok(())
             }
@@ -3326,7 +3323,7 @@ print('accepted', flush=True)";
             assert_eq!(prompt, format!("{note}\n\n{quoted}"));
         }
         // The node's own placement, after its opening's paragraphs: told.
-        let block = "<pill_instructions>\nPill wrote this block.\n\nYour role.\n\nRules:\n- be brief\n</pill_instructions>";
+        let block = "<pill_instructions>\nPill put this block here.\n\nYour role.\n\nRules:\n- be brief\n</pill_instructions>";
         let opened = format!("{block}\n\n{note}\n\nhi");
         assert!(says_lazy_note(&opened, note));
         let mut told = opened.clone();
@@ -3503,28 +3500,33 @@ print('accepted', flush=True)";
         }
     }
 
-    /// Which Isolated VM a run is in, and the servers added there to Muse
-    /// Code's, are the node's to say: a request's never reach its driver.
+    /// Which Isolated VM a run is in, the servers added there to Muse Code's
+    /// and where Codex Security is there are the node's to say: a request's never
+    /// reach its driver, nor a setting's for a run on the machine.
     #[tokio::test]
     async fn only_the_node_says_a_run_is_in_an_isolated_vm() {
-        use zeron_harness::{ISOLATED_VM_ENV, muse::GUEST_SERVERS_ENV};
+        use zeron_harness::{ISOLATED_VM_ENV, codex_security::GUEST_INSTALL_ENV, muse::GUEST_SERVERS_ENV};
         struct Isolates;
         impl RunHook for Isolates {
             fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
                 let mut extras = RunExtras::default();
                 if chat == Some("isolated") {
-                    extras.env.extend([(ISOLATED_VM_ENV, "vm-1"), (GUEST_SERVERS_ENV, r#"["pill"]"#)].map(|(name, value)| (name.to_owned(), value.to_owned())));
+                    extras.env.extend([(ISOLATED_VM_ENV, "vm-1"), (GUEST_SERVERS_ENV, r#"["pill"]"#), (GUEST_INSTALL_ENV, "/data/x\n/opt/x")].map(|(name, value)| (name.to_owned(), value.to_owned())));
+                } else {
+                    extras.env.insert("Zeron_Codex_Security_Guest".to_owned(), "/a/settings\n/opt/x".to_owned());
                 }
                 Ok(extras)
             }
         }
         let registry = zeron_engine::registry::HarnessRegistry::new();
         registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Isolates))));
-        for (chat, said) in [("thread", [None, None]), ("isolated", [Some("vm-1"), Some(r#"["pill"]"#)])] {
+        for (chat, said) in [("thread", [None, None, None]), ("isolated", [Some("vm-1"), Some(r#"["pill"]"#), Some("/data/x\n/opt/x")])] {
             let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null })).unwrap();
-            request.env.extend([(ISOLATED_VM_ENV, "vm-forged"), (GUEST_SERVERS_ENV, r#"["folders"]"#)].map(|(name, value)| (name.to_owned(), value.to_owned())));
+            request.env.extend([(ISOLATED_VM_ENV, "vm-forged"), (GUEST_SERVERS_ENV, r#"["folders"]"#), (GUEST_INSTALL_ENV, "/a/requests\n/opt/x"), ("zeron_codex_security_guest", "/a/requests\n/opt/x")].map(|(name, value)| (name.to_owned(), value.to_owned())));
             registry.prepare_run(zeron_engine::HarnessId::Muse, Some(chat), &mut request).await.unwrap();
-            assert_eq!([ISOLATED_VM_ENV, GUEST_SERVERS_ENV].map(|name| request.env.get(name).map(String::as_str)), said, "{chat}");
+            assert_eq!([ISOLATED_VM_ENV, GUEST_SERVERS_ENV, GUEST_INSTALL_ENV].map(|name| request.env.get(name).map(String::as_str)), said, "{chat}");
+            let installs = request.env.keys().filter(|name| name.eq_ignore_ascii_case(GUEST_INSTALL_ENV)).count();
+            assert_eq!(installs, usize::from(chat == "isolated"), "{chat}: in no other case");
         }
     }
 
@@ -3582,6 +3584,7 @@ print('accepted', flush=True)";
             Err(RpcError::Failed(why)) => why,
             other => panic!("the run was not refused: {other:?}"),
         };
+        node.link.set_hub_checks_askers(false);
         door.allowed(&asker.chat, &target.chat, "hi").await.expect("the target holds its token");
 
         node.shared.vm.keep_in(asker.thread.as_str()).unwrap();
@@ -3604,6 +3607,28 @@ print('accepted', flush=True)";
 
         node.shared.vm.let_out(asker.thread.as_str()).unwrap();
         door.allowed(&asker.chat, &target.chat, "hi").await.expect("let out, it asks as before");
+
+        // A hub that answers who may ask is asked, the token held or not.
+        node.link.set_hub_checks_askers(true);
+        for (ok, reason) in [(false, "it moved"), (true, "")] {
+            let answering = async {
+                let id = loop {
+                    if let [pill_proto::wire::NodeFrame::AskerCheck(asked)] = node.helpers.ask_again().as_slice() {
+                        break asked.id.clone();
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                };
+                crate::helpers::checked(&node, pill_proto::wire::AskerChecked { id, ok, reason: reason.into() });
+            };
+            let within = std::time::Duration::from_secs(20);
+            let (answer, ()) = tokio::time::timeout(within, async { tokio::join!(door.allowed(&asker.chat, &target.chat, "hi"), answering) }).await.expect("the hub was not asked");
+            if ok {
+                answer.expect("the hub said yes");
+            } else {
+                assert_eq!(refused(answer), format!("{NOT_STARTED}it moved"));
+                assert!(held(&target.chat), "a thread there already is never taken away");
+            }
+        }
         node.engine.shutdown().await;
     }
 
@@ -3662,9 +3687,6 @@ print('accepted', flush=True)";
         struct Asked(std::sync::atomic::AtomicUsize);
         #[async_trait::async_trait]
         impl StartGate for Asked {
-            fn ready(&self, _asker: &str, _chat: &str) -> bool {
-                false
-            }
             async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(())

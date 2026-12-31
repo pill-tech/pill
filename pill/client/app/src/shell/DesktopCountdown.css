@@ -1,0 +1,82 @@
+/* The desktop app about to restart into its update (`DesktopCountdown.tsx`): the kit's sheet, held by its tone alone, as
+   the app's own update is (`MobileOtaModal.css`). Its facts are rows of a name and a value, the seconds the largest. */
+html[data-u-at] .u-sheet.u-sheet-in.dcd {
+  width: min(400px, calc(100% - 32px));
+  box-shadow: none;
+}
+html[data-u-at="phone"] .u-sheet.u-sheet-in.dcd {
+  width: 100%;
+}
+.dcd-b {
+  display: grid;
+  gap: 12px;
+  outline: 0;
+}
+.dcd-r {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.dcd-r > b {
+  flex: none;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+}
+.dcd-r > b[data-seconds] {
+  font: var(--u-t-title);
+  font-variant-numeric: tabular-nums;
+}
+.dcd-p {
+  display: block;
+  height: 6px;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 14%, transparent);
+  overflow: hidden;
+}
+/* It slides out rather than shrinks: its moving end stays as round as the bar. */
+.dcd-p > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--u-text);
+  transform: translateX(calc((var(--dcd-left) - 1) * 100%));
+}
+.dcd-p > span:is([dir="rtl"], [dir="rtl"] *) {
+  transform: translateX(calc((1 - var(--dcd-left)) * 100%));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dcd-p > span {
+    animation: dcd-run var(--dcd-all) linear var(--dcd-gone) both;
+  }
+  .dcd-p > span:is([dir="rtl"], [dir="rtl"] *) {
+    animation-name: dcd-run-rtl;
+  }
+}
+@keyframes dcd-run {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+@keyframes dcd-run-rtl {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+/* The two fill the foot, one width each, as the app's own update does (`MobileOtaModal.css`): Restart now and Restarting
+   never move Cancel. A phone's are the kit's, one over the other. */
+html:not([data-u-at="phone"]) .dcd > .u-sheet-f > .u-btn {
+  flex: 1 1 0;
+  justify-content: center;
+  min-width: 0;
+}

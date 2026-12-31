@@ -229,19 +229,6 @@ button.u-row { border: 0; background: none; text-align: start; cursor: pointer; 
    an important rule here is over a View's. So it takes a taller one's down to that too: a View that wants more there asks
    with padding, or with `!important` on a stronger selector. */
 :where(html[data-pointer="coarse"], html[data-frame="phone"]) .u-btn { min-height: var(--u-tap) !important; }
-/* Windows' High Contrast (forced colors), as the app's own button (design/unified.css): the system's colours, read by
-   every rule above through the button's own tokens, on the edge it always has. */
-@media (forced-colors: active) {
-  .u-btn {
-    forced-color-adjust: none; border-color: ButtonBorder;
-    --u-step: ButtonFace; --u-panel: ButtonFace; --u-ground: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; --_fault-hov: ButtonText;
-  }
-  .u-btn.pri, .u-btn[data-kind="pri"], .u-btn[data-kind="primary"] { --u-text: Highlight; --u-ground: HighlightText; border-color: transparent; }
-  .u-btn.quiet:not(:hover, :focus-visible), .u-btn[data-kind="quiet"]:not(:hover, :focus-visible) { border-color: transparent; }
-  .u-btn.u-btn:is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; --_fault-hov: GrayText; opacity: 1; border-color: GrayText; }
-  .u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):is(:disabled, [aria-disabled="true"]) { --u-text: ButtonFace; --u-ground: GrayText; }
-  .u-btn.u-btn:is(.quiet, [data-kind="quiet"]):is(:disabled, [aria-disabled="true"]) { border-color: transparent; }
-}
 
 /* Segmented control. One too wide for the page scrolls inside its track, with no bar drawn in it: an end fades while there
    is more past it, as the app's own strips, and a choice pressed comes to the middle (switches.ts marks the ends and
@@ -478,6 +465,8 @@ html[data-frame="phone"] .u-table td.u-num { grid-column: 2; grid-row: 1; }
 .u-kcard { padding: 8px 10px; border-radius: var(--u-r); background: var(--u-ground); cursor: grab; }
 .u-kcard[aria-grabbed="true"], .u-kcard[data-dragging="true"] { opacity: 0.5; }
 .u-kcol[data-drop="true"] { background: var(--u-step); }
+/* Pressed by a finger: the board's script drags the card, never the browser (nor a picture in it), and a long hold selects no words. */
+.u-kcard[data-press="true"], .u-kcard[data-press="true"] * { -webkit-user-drag: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .u-kanban-seg { display: none; }
 html[data-frame="phone"] .u-kanban-seg { display: inline-flex; }
 html[data-frame="phone"] .u-kanban { grid-auto-flow: row; grid-auto-columns: auto; overflow: visible; }
@@ -673,9 +662,25 @@ html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[
 /* Pressed, each of these is one tone past what it takes under the pointer, as a button with a fill is (above). A mouse's
    press is its hover too, so this stands after every one of those, and names the button three times to be over a View's own
    (`.v .u-btn.quiet:hover`). One that is off takes none. The fault's ink is lifted there, to read (4.5). */
-.u-btn.u-btn.u-btn:is(.quiet, .soft, .line, .danger, [data-kind="quiet"], [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
-:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
+.u-btn.u-btn.u-btn:is(.quiet, .soft, .line, .danger, [data-kind="quiet"], [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
 .u-btn.u-btn.u-btn:is(.danger, [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { color: color-mix(in srgb, var(--u-fault) 50%, var(--u-text)); }
+/* Windows' High Contrast (forced colors), as the app's own button (design/unified.css): the system's colours, read by
+   every rule above through the button's own tokens, on the edge it always has. */
+@media (forced-colors: active) {
+  .u-btn {
+    forced-color-adjust: none; border-color: ButtonBorder;
+    --u-step: ButtonFace; --u-panel: ButtonFace; --u-ground: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; --_fault-hov: ButtonText;
+  }
+  .u-btn.pri, .u-btn[data-kind="pri"], .u-btn[data-kind="primary"] { --u-text: Highlight; --u-ground: HighlightText; border-color: transparent; }
+  .u-btn.quiet:not(:hover, :focus-visible), .u-btn[data-kind="quiet"]:not(:hover, :focus-visible) { border-color: transparent; }
+  .u-btn.u-btn:is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; --_fault-hov: GrayText; opacity: 1; border-color: GrayText; }
+  .u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):is(:disabled, [aria-disabled="true"]) { --u-text: ButtonFace; --u-ground: GrayText; }
+  .u-btn.u-btn:is(.quiet, [data-kind="quiet"]):is(:disabled, [aria-disabled="true"]) { border-color: transparent; }
+  /* In High Contrast the ground, the panel and the step are one colour, so on the page too a button takes a panel's steps. */
+  .u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):is(:hover, :focus-visible):where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+  .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
+}
 .u-panel .u-fail { padding: 0; background: transparent; }
 
 /* Timeline: ordered events, each its tabular time and its words. The column of times is the line: nothing is drawn. */
@@ -799,7 +804,7 @@ html[data-pointer="coarse"] .u-bar-q > .u-input { min-height: var(--u-tap); }
 .u-ago { min-width: 4ch; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; text-align: end; }
 .u-wrow:hover { background: var(--u-panel); }
 .u-wrow[aria-selected="true"], .u-wrow[aria-selected="true"]:hover { --u-text-3: var(--u-text-2); background: var(--u-step); }
-.u-wrow:focus-visible { --u-text-3: var(--u-text-2); --u-ok: var(--_ok-lit); --u-warn: var(--_warn-lit); --u-fault: var(--_fault-lit); --u-info: var(--_info-lit); --u-merged: var(--_merged-lit); --u-added: var(--_added-lit); --u-deleted: var(--_deleted-lit); background: var(--_lit); }
+.u-wrow:focus-visible, .u-wrow[aria-selected="true"]:focus-visible { --u-text-3: var(--u-text-2); --u-ok: var(--_ok-lit); --u-warn: var(--_warn-lit); --u-fault: var(--_fault-lit); --u-info: var(--_info-lit); --u-merged: var(--_merged-lit); --u-added: var(--_added-lit); --u-deleted: var(--_deleted-lit); background: var(--_lit); }
 .u-wrow[data-unread] > .u-wrow-t { font-weight: 600; }
 /* A row the keyboard comes to stops clear of the heading that stays over it. A list too long to draw at once places its
    rows itself (pill.ui.groupedList). */
@@ -946,6 +951,10 @@ html[data-kit="3"] .u-diff-row:focus-visible .u-diff-g { color: var(--u-text); }
 .u-split[data-stack] .u-file { scroll-margin-top: var(--_bar); }
 .u-split[data-stack] > .u-split-detail > .u-bar:first-child { position: sticky; top: 0; z-index: 2; }
 .u-wb > .u-split[data-stack][data-show="detail"] { row-gap: 0; }
+/* The `⋯` that ends a pane's first bar stands under the app's own: 32px in on a desk, 38 on a tablet, 22 on a phone. */
+.u-wb > .u-split > .u-split-detail > .u-bar:first-child > .u-ib:last-child, .u-split[data-stack] > .u-pane > .u-bar:first-child > .u-ib:last-child { margin-inline-end: 0; }
+.u-split[data-stack] > .u-pane > .u-bar:first-child { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] > .u-pane > .u-bar:first-child { padding-inline-end: 0; }
 /* The kit's own Back, for a detail with none in its bar: clear of the screen's edge, as the bar under it is. */
 .u-wb > .u-split > .u-split-back { margin: 6px 8px 0; }
 .u-bar-back { display: none; }

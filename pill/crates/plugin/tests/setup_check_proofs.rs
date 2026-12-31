@@ -10,15 +10,27 @@
 //! facts: Nextcloud Files' MCP read in `nextcloud_files_integration.rs`,
 //! Shopify's `--no-input` in `integration_manifest.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::installer::InstallStrategy;
 use pill_plugin::integration::IntegrationManifest;
 use regex::Regex;
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "argocd" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/argocd/pill-plugin.json"),
+        "better-stack" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/better-stack/pill-plugin.json"),
+        "github" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/github/pill-plugin.json"),
+        "splunk" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/splunk/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn built_in(id: &str) -> IntegrationManifest {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(id).join("pill-plugin.json");
-    let manifest: IntegrationManifest = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|why| panic!("{id}: {why}"));
+    let manifest: IntegrationManifest = serde_json::from_str(&std::fs::read_to_string(manifest_of(id)).unwrap()).unwrap_or_else(|why| panic!("{id}: {why}"));
     assert_eq!(manifest.check(None, true), Ok(()), "{id}");
     manifest
 }

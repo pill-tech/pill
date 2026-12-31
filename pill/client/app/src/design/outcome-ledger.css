@@ -1,15 +1,9 @@
-/* Outcome and task detail as a structured ledger (Direction A, waves/active #31562). Loaded right after r5a-work.css,
-   whose Wave I block stays as it is: this file only adds to it. Tokens only: the ground, its panel and controls, the one
+/* Outcome and task detail as a structured ledger (Direction A, waves/active #31562). Stands after r5a-work.css,
+   whose Wave I block stays as it is: this file only adds to it. It comes with the first later screen (late.ts), but for
+   what the first screen has of it (first-under-ledger.css). Tokens only: the ground, its panel and controls, the one
    hairline, the two text colours, the fault word, mono for codes. No fill on a ledger panel, no shadow, no status dot,
    and no colour but the fault word's. */
 
-/* ── The phone's bar holds still ──────────────────────────────────────────────────────────────────────────────────
-   On a phone the outcome's bar and the task's bar stay at the top of the page as it scrolls, opaque, over a hairline:
-   what scrolls goes under the bar, never up under the status bar (the frame keeps the safe area above the page). */
-.bd .app.r27.phn>.main.s10e>.pgh.wrh{position:sticky;top:0;z-index:4;background:var(--u-ground,var(--ground));border-bottom:1px solid var(--u-rule,var(--line))}
-/* A held bar is two lines of title at most, the whole title its tooltip: a long one never pins a fifth of the screen.
-   No room under the lines (the 9px below is a margin): a cut line never shows through in the box's own padding. */
-.bd .app.r27.phn>.main.s10e>.pgh.wrh>h1.tt.who{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-block:0 9px;padding-block:9px 0}
 /* The task's bar names the screen ("Task"), and the task's code beside it, so a reader far down still knows which. */
 .s10e .pgh.wrh>.who.wr{display:flex;align-items:center;gap:8px;min-width:0}
 .s10e .pgh.wrh>.who.wr>.tk-bar-code{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis}
@@ -44,10 +38,7 @@
 .phn .s10e .oc-srch-drawer>.srch{padding-inline-end:0}
 .phn .s10e .oc-srch-drawer .oc-clr{width:44px;height:44px}
 
-/* ── The statement folds to two or three lines ─────────────────────────────────────────────────────────────────────
-   Folded long words show `--ltx-fold` of themselves (LongText's `foldHeight`: 140px for a brief, 80px for an outcome's
-   statement) under a short fade, so Show more sits right under the last words, never under an empty band. */
-.s10e .ltx[data-long]:not([data-open])>.ltxb{max-height:var(--ltx-fold,140px);-webkit-mask-image:linear-gradient(to bottom,currentColor calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,currentColor calc(100% - 18px),transparent)}
+/* The statement that folds (its fold is first-under-ledger.css's). */
 .s10e .ltx.stm{gap:0}
 
 /* ── The lane strip ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -124,10 +115,6 @@ html[data-u-at="phone"] .s10e .oc-ng .ar.ot>.bn{align-self:start;margin-top:6px;
 .s10e .oc-ng .wg+.wg{margin-top:4px;border-top:1px solid var(--u-rule,var(--line))}
 @media (any-hover:none),(pointer:coarse){.s10e .oc-ng .gp>div>.al,.s10e .oc-ng .wg>div>.al{margin-top:-6px}}
 html[data-u-at="phone"] .s10e .oc-ng :is(.gp,.wg)>div>.al{margin-top:-6px}
-
-/* Show more under folded words: its label at the top of its target, right under the fade, never centred in a 44px
-   band below it. */
-.s10e .ltx>.ltxm{align-items:flex-start;padding-top:6px}
 
 /* ── The task's facts: a two-column ledger on every screen ─────────────────────────────────────────────────────────
    Each fact a row of 40px at least, its name in a narrow column and its value beside it, the one hairline between rows
@@ -209,7 +196,5 @@ html[data-u-at="phone"] .s10e .tkd .hb-n.tkn .hb-w>.q{flex:1 0 100%;white-space:
    codes reads as words, not a row of boxes. */
 .hb-l code{padding:0 4px;border-radius:4px;background:var(--u-control,var(--control));color:var(--u-text,var(--text));font:500 .92em/1 var(--pd-mono);overflow-wrap:anywhere}
 .s10e .hb-l code{padding:0;border-radius:0;background:none;color:var(--u-text,var(--text));font:500 .92em/1.35 var(--pd-mono)}
-/* Code in a statement or a brief: a soft panel, not the control's heavier fill. */
-.s10e .ltx .pz-w :not(pre)>[data-markdown=code]{padding:1px 4px;border-radius:4px;background:var(--u-panel,var(--panel))}
 .hb-l b{color:var(--u-text,var(--text));font-weight:600}
 .hb-n.tkn .hb-l{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}

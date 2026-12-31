@@ -103,7 +103,7 @@ test("U5-A's contract: every area is an AreaDef drawn by SettingsAt, which draws
   const pl = source("settings/Places.tsx");
   assert.match(pl, /<Show when=\{nodeById\(a\)\}>/, "a node is found as its rows come, not tested once untracked");
   assert.doesNotMatch(pl, /untrack\(\(\) => nodeById\(a\)\)/);
-  assert.match(pl, /const \{ rows: nodeRows, loaded: nodeRowsLoaded \} = useRowsLoaded\("node"/);
+  assert.match(pl, /const \{ rows: nodeRows, loaded: nodeRowsLoaded \} = useRowsIn\("node"/);
   // Wide where the page is a table (ruling 25).
   assert.match(pl, /wide: \(path\) => \(path\[0\] === "sandboxes" \? sandboxesWide\(path\.slice\(1\)\) : path\.length === 0\)/);
 });
@@ -781,7 +781,7 @@ test("CUA permissions: Restart computer use is offered while macOS charges the d
 test("Delta 2: Add node and Move hub are pages, run to their end as shipped, and Call off and Revoke token ask first", () => {
   const s = source("settings/Places.tsx");
   assert.match(s, /if \(a === "add"\)\s+return \(\s+<LPage>\s+<AddNode toSandbox=\{\(\) => props\.go\("places", \["sandboxes", "add"\]\)\} \/>/);
-  assert.match(s, /if \(a === "move"\)\s+return \(\s+<LPage>[\s\S]{0,240}<Show when=\{nodeRowsLoaded\(\)\}>\s*<MoveHub /);
+  assert.match(s, /if \(a === "move"\)\s+return \(\s+<LPage>[\s\S]{0,320}<Once when=\{nodeRowsLoaded\(\) && status\(\)\?\.caughtUp === true\}>\s*<MoveHub /);
   assert.doesNotMatch(s, /<Drawer\b/, "no drawer is left");
   assert.match(s, /aria-label="Call off the hub's move" onClick=\{\(\) => setCallingOff\(true\)\}/);
   assert.equal((s.match(/title="Call off the move\?"/g) ?? []).length, 2);
@@ -790,7 +790,8 @@ test("Delta 2: Add node and Move hub are pages, run to their end as shipped, and
   for (const w of ["Try again", "New command"]) assert.ok(s.includes(w), w);
   // A refused "Revoke token" is said beside the command too (P2-8), and Move hub waits for the rows (P2-2).
   assert.match(s, /New command\s*<\/button>\s*<\/Show>\s*\{\/\*[^*]*\*\/\}\s*<Why why=\{why\(\)\} \/>/);
-  assert.match(s, /<Show when=\{nodeRowsLoaded\(\)\}>\s*<MoveHub /);
+  assert.match(s, /<Once when=\{nodeRowsLoaded\(\) && status\(\)\?\.caughtUp === true\}>\s*<MoveHub /, "and for the hub's own, never a copy kept from before");
+  assert.match(s, /function Once\([\s\S]{0,120}createMemo<boolean>\(\(was\) => !!was \|\| props\.when\)/, "open, it stays: a line that drops loses no step");
   for (const c of ["node.join_token", "token.revoke", "hub.move_preflight", "workspace.move_hub"]) assert.ok(s.includes(`"${c}"`), c);
 });
 
@@ -1607,7 +1608,7 @@ test("Settings ends a row one way: marks on the column's edge, a group's values 
   assert.match(s2, /\n\.us-row-go > \.ic > use \{\s*translate: calc\(var\(--u-tap\) \/ 2 - 2\.4px\);/);
   assert.match(s2, /\.us-row\.us-press > \.us-row-go:is\(:hover, :active\):not\(:disabled\) \{\s*background: none;/);
   // A plain value in a group that has a chevron ends on the same line.
-  assert.match(s2, /\.us-row:not\(\.us-press\) > \.us-row-e:has\(> \.us-row-v:last-child\) \{\s*margin-inline-end: var\(--u-row-mark\);/);
+  assert.match(s2, /\.us-row:not\(\.us-press\) > \.us-row-e:has\(> :is\(\.us-row-v, code, \.um-int-tool\):last-child\) \{\s*margin-inline-end: var\(--u-row-mark\);/);
   // No sheet stands a chevron in from the edge again, but in the one pill that has its own (a long choice's).
   const inset = (f) => [...source(f).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*)\{[^{}]*margin-inline(?:-end)?:[^;}]*\b11px/g)].map((m) => m[1].trim());
   for (const f of ["design/settings2.css", "design/settings-next.css", "design/settings-surfaces.css", "design/places2.css", "design/vault.css"]) assert.deepEqual(inset(f), [], f);

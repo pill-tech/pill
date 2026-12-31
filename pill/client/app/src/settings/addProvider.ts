@@ -6,7 +6,8 @@ import type { Row } from "@pill/sync";
 import { wireName } from "./authModel";
 import type { ApiPresetInfo, ApiWire } from "./authModel";
 import { speaks } from "./harnessAuth";
-import { modelFamily, runsFamily } from "../thread/modelFamily";
+import { modelFamily } from "../thread/modelFamily";
+import { runsOnProvider } from "../thread/modelHarnesses";
 
 /** The harness a provider is added for: its card or page names it, so the form never asks. */
 export interface ForHarness {
@@ -32,7 +33,7 @@ export function wiresOf(preset: ApiPresetInfo, harness?: string): ApiWire[] {
 
 /** The models a preset starts with in a format, less those of a maker the harness may not run. */
 export function startsWith(preset: ApiPresetInfo, wire: ApiWire, harness?: string): string[] {
-  return preset.models.filter((m) => m.wire === wire && (harness === undefined || runsFamily(harness, modelFamily(m.id)))).map((m) => m.id);
+  return preset.models.filter((m) => m.wire === wire && (harness === undefined || runsOnProvider(harness, modelFamily(m.id)))).map((m) => m.id);
 }
 
 /** A maker's own API: it serves that maker's models alone, so a harness of another maker's has no use for it. */

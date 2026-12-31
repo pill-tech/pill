@@ -2353,8 +2353,9 @@ pub async fn run_cancellable_saying<D: Future<Output = ()>>(ctx: &Ctx, order: &U
 
 /// [`run_cancellable_saying`], the node still said to drain ([`draining`])
 /// once it swapped, for as long as the [`Draining`] given back is held: held
-/// until the restart closes the node ([`request_restart`]), no job comes in
-/// between the drain and the stop ([`crate::jobs::arrival_refusal`]). Called
+/// until the restart closes the node ([`request_restart`]), no remote command
+/// comes in between the drain and the stop. Any other job sent then is still
+/// taken, and cut by the restart ([`crate::jobs::arrival_refusal`]). Called
 /// off or failed, the node drains no more by the time it returns.
 pub async fn run_cancellable_holding<D: Future<Output = ()>>(ctx: &Ctx, order: &UpdateOrder, report: &Report<'_>, progress: &Progress<'_>, drain: D, cancel: &Cancel) -> Option<(Restart, Draining)> {
     if ctx.sandbox {
@@ -2666,8 +2667,9 @@ pub fn take(node: &Arc<Node>, order: UpdateOrder) {
         };
         let held = run_cancellable_holding(&ctx, &order, &report, &progress, drain, &cancel).await;
         // Swapped: held until the restart. Otherwise `ending` lets go. The
-        // node still drains until the restart has closed it: a job sent
-        // between the two is refused, never taken and cut.
+        // node still drains until the restart has closed it: a remote
+        // command sent between the two is refused, never taken and cut. Any
+        // other job sent then is taken, and cut by the restart.
         if let Some((plan, draining)) = held {
             ending.0 = None;
             request_restart(&node, plan, format!("the node is restarting on version {}", order.version));
@@ -3734,7 +3736,7 @@ mod tests {
         for name in ["pill-node", "pill-shim", "pill", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-node.exe", "pill-shim.exe", "pill.exe", "pill-zoho-cliq.exe", "pill-dropbox-sign.exe", "pill-quickbooks.exe", "pill-printenv.exe"] {
             assert!(swappable(name), "{name}");
         }
-        for name in ["pill-hub", "pill-hub.exe", "pill-watchdog", "pill-gateway", "pill-gateway.exe", "pill-hub.prev", "pill-node.prev", "pill-release", ""] {
+        for name in ["pill-hub", "pill-hub.exe", "pill-dictation-worker", "pill-watchdog", "pill-gateway", "pill-gateway.exe", "pill-hub.prev", "pill-node.prev", "pill-release", ""] {
             assert!(!swappable(name), "{name}");
         }
     }

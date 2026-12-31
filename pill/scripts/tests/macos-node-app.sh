@@ -9,10 +9,12 @@
 # verifies deep and strict, as dev.pill.node; pill-deploy node --app stages,
 # swaps and moves a LaunchAgent into it (on macOS, against a stand-in
 # launchctl); package.sh packs it with every program in Contents/MacOS,
-# Helpers and Frameworks 0755. The bin folder is laid out as
-# a real release's (the VM's programs, libkrun and their licences and
-# notices). Stand-in programs: copies of /usr/bin/true on macOS (real
-# Mach-O, Apple-signed); elsewhere small files that begin as Mach-O does.
+# Helpers and Frameworks 0755, found rather than listed (the top of each
+# folder, and Mach-O code below it), and the rest 0644. The bin folder is
+# laid out as a real release's (the VM's programs, libkrun and their
+# licences and notices). Stand-in programs: copies of /usr/bin/true on macOS
+# (real Mach-O, Apple-signed); elsewhere small files that begin as Mach-O
+# does.
 # Runs under macOS's /bin/bash 3.2 too.
 #
 #   bash pill/scripts/tests/macos-node-app.sh
@@ -196,6 +198,43 @@ exits "check: a licence in MacOS fails" 1 bash "$here/check-macos-app.sh" "$brok
 has "  ... naming it" "$tmp/err" "LICENSES-pill-vm-net.txt"
 mkapp; mkdir "$broken/Contents/MacOS/lib"
 exits "check: a folder in MacOS fails" 1 bash "$here/check-macos-app.sh" "$broken"
+# Every program executable, found rather than listed: those the app has with
+# no line of their own in the check, and one it may gain.
+for f in MacOS/pill-shim MacOS/pill-vm-krun MacOS/pill-vm-darwin MacOS/pill-vm-net MacOS/pill-new-helper Helpers/pill-new-helper; do
+  mkapp; program "$broken/Contents/$f"
+  exits "check: $f 0755 passes" 0 bash "$here/check-macos-app.sh" "$broken"
+  chmod 0644 "$broken/Contents/$f"
+  exits "  ... 0644 fails" 1 bash "$here/check-macos-app.sh" "$broken"
+  has "  ... naming it" "$tmp/err" "not executable files in Contents: $f ("
+  [ "$(grep -c '^FAIL ' "$tmp/err")" = 1 ] && ok "  ... for that alone" || bad "  ... for that alone: $(cat "$tmp/err")"
+done
+for f in libkrun.1.dylib libextra.1.dylib; do
+  mkapp; program "$broken/Contents/Frameworks/$f"; chmod 0644 "$broken/Contents/Frameworks/$f"
+  exits "check: Frameworks/$f 0644 fails" 1 bash "$here/check-macos-app.sh" "$broken"
+  has "  ... naming it" "$tmp/err" "not executable files in Contents/Frameworks: $f ("
+done
+# What is no program there may stay 0644, a nested app's Info.plist too.
+mkapp; printf 'readme' >"$broken/Contents/Frameworks/README"
+mkdir -p "$broken/Contents/Helpers/Nested.app/Contents"; printf '<plist/>' >"$broken/Contents/Helpers/Nested.app/Contents/Info.plist"
+chmod 0644 "$broken/Contents/Frameworks/README" "$broken/Contents/Helpers/Nested.app/Contents/Info.plist"
+exits "check: a README in Frameworks and a nested app's Info.plist, 0644, pass" 0 bash "$here/check-macos-app.sh" "$broken"
+mkapp; ln -s cua-driver "$broken/Contents/Helpers/alias"
+exits "check: a link in Helpers fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... naming it" "$tmp/err" "not executable files in Contents: Helpers/alias ("
+mkapp; ln -s libkrun.1.dylib "$broken/Contents/Frameworks/libkrun.dylib"
+exits "check: a linked dylib in Frameworks fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... naming it" "$tmp/err" "not executable files in Contents/Frameworks: libkrun.dylib ("
+mkapp; mv "$broken/Contents/Frameworks" "$broken/Contents/Resources/fw"; ln -s Resources/fw "$broken/Contents/Frameworks"
+exits "check: Frameworks as a link fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... saying so" "$tmp/err" "Contents/Frameworks is a symbolic link"
+# Pill.app's programs are held to it; its libkrun is not (a CI artifact's
+# 0644, which macOS loads).
+cp "$pill/desktop/Info.plist" "$pillapp/Contents/Info.plist"
+chmod 0644 "$pillapp/Contents/Frameworks/libkrun.1.dylib"
+exits "check: Pill.app with libkrun 0644 passes" 0 bash "$here/check-macos-app.sh" "$pillapp"
+chmod 0644 "$pillapp/Contents/MacOS/pill-shim"
+exits "check: Pill.app with a program 0644 fails" 1 bash "$here/check-macos-app.sh" "$pillapp"
+has "  ... naming it" "$tmp/err" "not executable files in Contents: MacOS/pill-shim ("
 
 # ------------------------------------------------------------ signing it
 if [ "$mac" = 1 ]; then
@@ -404,9 +443,22 @@ if "$gtar" --version 2>/dev/null | grep -q 'GNU tar'; then
   pb="$tmp/pkg-bin"
   mkdir -p "$pb" "$tmp/pkg-dist" "$tmp/pkg-out"
   cp -R "$app" "$pb/PillNode.app"
-  # One more helper, as the app may gain: kept executable without a list
-  # naming it.
+  # More programs, as the app may gain: kept executable without a list
+  # naming them, in MacOS, Helpers and Frameworks alike.
   program "$pb/PillNode.app/Contents/MacOS/pill-new-helper"
+  program "$pb/PillNode.app/Contents/Helpers/pill-new-helper"
+  program "$pb/PillNode.app/Contents/Frameworks/libextra.1.dylib"
+  # What is no program stays 0644 wherever it is: a file in Frameworks that
+  # is no dylib, a nested app's Info.plist and a framework's resources (below
+  # the top of Helpers and Frameworks). Their Mach-O code, found by its first
+  # bytes, is 0755: a nested app's executable, a framework's binary.
+  printf 'readme' >"$pb/PillNode.app/Contents/Frameworks/README"
+  mkdir -p "$pb/PillNode.app/Contents/Helpers/Nested.app/Contents" "$pb/PillNode.app/Contents/Frameworks/Extra.framework/Versions/A/Resources"
+  printf '<plist/>' >"$pb/PillNode.app/Contents/Helpers/Nested.app/Contents/Info.plist"
+  program "$pb/PillNode.app/Contents/Helpers/Nested.app/Contents/MacOS/nested"
+  printf '<plist/>' >"$pb/PillNode.app/Contents/Frameworks/Extra.framework/Versions/A/Resources/Info.plist"
+  printf 'not code' >"$pb/PillNode.app/Contents/Frameworks/Extra.framework/Versions/A/Resources/data.dylib"
+  program "$pb/PillNode.app/Contents/Frameworks/Extra.framework/Versions/A/Extra"
   # Modes lost on the way in (a umask, a filesystem): package.sh fixes them.
   find "$pb/PillNode.app" -type f -exec chmod 0644 {} +
   printf '<!doctype html>' >"$tmp/pkg-dist/index.html"
@@ -417,11 +469,11 @@ if "$gtar" --version 2>/dev/null | grep -q 'GNU tar'; then
   mode_of() { # <path in the app>: its mode string in the tarball
     awk -v p="pill-v0.1.1-redpill.36-macos-aarch64/PillNode.app/Contents/$1" '$NF == p { print $1 }' "$tmp/pkg-list"
   }
-  for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net MacOS/pill-new-helper Helpers/cua-driver Frameworks/libkrun.1.dylib; do
+  for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net MacOS/pill-new-helper Helpers/cua-driver Helpers/pill-new-helper Frameworks/libkrun.1.dylib Frameworks/libextra.1.dylib Helpers/Nested.app/Contents/MacOS/nested Frameworks/Extra.framework/Versions/A/Extra; do
     m="$(mode_of "$f")"
     [ "$m" = -rwxr-xr-x ] && ok "  ... $f packed 0755" || bad "  ... $f packed ${m:-not at all}, not -rwxr-xr-x"
   done
-  for f in Info.plist PkgInfo Resources/LICENSE-cua-driver Resources/LICENSES-pill-vm-net.txt; do
+  for f in Info.plist PkgInfo Resources/LICENSE-cua-driver Resources/LICENSES-pill-vm-net.txt Frameworks/README Helpers/Nested.app/Contents/Info.plist Frameworks/Extra.framework/Versions/A/Resources/Info.plist Frameworks/Extra.framework/Versions/A/Resources/data.dylib; do
     m="$(mode_of "$f")"
     [ "$m" = -rw-r--r-- ] && ok "  ... $f packed 0644" || bad "  ... $f packed ${m:-not at all}, not -rw-r--r--"
   done

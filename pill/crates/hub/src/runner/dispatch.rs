@@ -2577,7 +2577,7 @@ impl Runner {
     /// since. A record that cannot be read gives none.
     pub(super) async fn turn_mcp_servers(&self, row: &Thread, judged: Judged, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedMcpServer> {
         if !self.mcp_hub.speaks(node) {
-            self.mcp_hub.give(node, &row.id, None, None, &[]);
+            self.mcp_hub.give(node, &row.id, row.turn.as_ref().map(|turn| (turn, judged)), None, &[]);
             return Vec::new();
         }
         let provider = provider.filter(|_| in_sandbox);
@@ -3827,6 +3827,10 @@ impl Runner {
         // accounts and models), so a turn's start never queues behind the
         // shared queue's long reads; each part that fails holds the turn
         // with its own words, as two reads did.
+        // And, in the same read, for a thread whose harness is given no
+        // `pill_cua`, where a `computer_use` ask would set computer use up
+        // (`computer_use_setup_of`): only a hint, so a failure to read it
+        // never holds the turn; it is left out of this turn's opening.
         let start = {
             let (of, on, wanted) = (row.clone(), node.clone(), runs.model.clone());
             let screens = self.tools.way().offers_feature(crate::sandbox_screens::FEATURE);
@@ -3836,12 +3840,20 @@ impl Runner {
                         Ok(rules) => rules,
                         Err(err) => return Ok(Err(StartRead::HeavyJobs(err.to_string()))),
                     };
-                    Ok(signin_of(store, wanted.as_deref()).map(|signin| (heavy_jobs, signin)).map_err(|err| StartRead::Signin(err.to_string())))
+                    let cua_setup = computer_use_setup_of(store, &of.id, &on).map_err(|err| err.to_string());
+                    Ok(signin_of(store, wanted.as_deref()).map(|signin| (heavy_jobs, cua_setup, signin)).map_err(|err| StartRead::Signin(err.to_string())))
                 })
                 .await
         };
-        let (heavy_jobs, (workspace, accounts, model_row, models)) = match start {
-            Ok(Ok(read)) => read,
+        let (heavy_jobs, cua_setup, (workspace, accounts, model_row, models)) = match start {
+            Ok(Ok((heavy_jobs, cua_setup, signin))) => (
+                heavy_jobs,
+                cua_setup.unwrap_or_else(|err| {
+                    eprintln!("pill-hub: where a computer_use ask would set computer use up for {thread} could not be read; its opening says nothing of it: {err}");
+                    None
+                }),
+                signin,
+            ),
             // The record not answering at all fails where the heavy jobs'
             // read, the first of the two, did.
             Err(err) => {
@@ -4171,7 +4183,10 @@ impl Runner {
             if let Some(quick) = by_model {
                 self.hold_naming(thread, &message, rename, quick);
             }
-            let id = format!("create:{thread}:{}", message.id);
+            // Named for this turn: one whose making failed before is made
+            // afresh, and what was said of that failure is let go with it.
+            let id = create_frame_id(thread, row.turn.as_ref().map(ToString::to_string).as_deref(), &message.id);
+            self.unmade.remove(thread);
             // Readers share the folder it was started in; a thread that
             // edits gets a worktree of its own made from it. A thread is
             // never made from an imported past session: those are Memory
@@ -4250,6 +4265,10 @@ impl Runner {
         // turn from the record as it is now, so the opening's digest
         // follows them.
         let reads = recall_held && self.tools.offers_recall_to(&caller);
+        // Then, given no `pill_cua`, the ask that sets computer use up: said
+        // once, and gone once it is set up.
+        let mut heavy_jobs = heavy_jobs;
+        heavy_jobs.extend(cua_setup.map(|setup| fit_reachable(&computer_use_off_rule(&setup), &exposed)).filter(|said| !said.is_empty()));
         let opening = with_static_rules(opening, reads.then(|| fit(RECALL_INSTRUCTION, &exposed)), heavy_jobs);
         // A turn that begins a version (`thread.edit`) starts its harness
         // afresh, given only the conversation before the edited message:
@@ -5404,8 +5423,9 @@ impl Runner {
     /// [`Runner::send_kept`]): the start is let go, its message leaves the
     /// queue (a parked thread's stays), a member's stopped message is said
     /// into its thread (`asked`), and a turn still running ends Interrupted.
-    /// Said twice (a late answer after it was settled), it changes nothing
-    /// of what the hub handed since.
+    /// One whose turn alone was stopped ([`steer::StoppedTake::turn_alone`])
+    /// and never began stays queued. Said twice (a late answer after it was
+    /// settled), it changes nothing of what the hub handed since.
     pub(super) async fn settle_stopped_start(&mut self, thread: &ThreadId, row: Option<&Thread>, frame_turn: Option<&str>, message: &str, again: bool, asked: bool) {
         let state = row.map(|row| row.state);
         self.openings.remove(message);
@@ -5474,7 +5494,12 @@ impl Runner {
             }
             return;
         }
-        if !again {
+        // The turn stopped where it was to run, and not its message (its
+        // machine turned off): nobody stopped that, and it stays queued. One
+        // its node began was run, and is never run twice.
+        let turn = frame_turn.or_else(|| row.and_then(|row| row.turn.as_ref()).map(pill_proto::TurnId::as_str));
+        let left = !began && state != Some(ThreadState::Archived) && turn.is_some_and(|turn| self.stopped_take(thread, turn).is_some_and(|take| take.turn_alone));
+        if !again && !left {
             // Stopped, not archived nor gone: what was sent stays in the
             // thread, though no turn wrote it there.
             if asked && !began && !handed_since && state.is_some_and(|state| state != ThreadState::Archived) {
@@ -5508,20 +5533,7 @@ impl Runner {
             return;
         }
         let system = self.transcripts.view(thread).and_then(|view| view.runner()).is_some_and(|node| self.outbox.speaks(&node).system_message);
-        let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref(), queued.via_unproven);
-        // Its files are drawn as chips beside its words, as a turn's are.
-        let entry = pill_proto::transcript::EntryBody::Message {
-            from: from_of(&queued.by, thread, &queued.text, system),
-            text: queued.text.clone(),
-            mentions: queued.mentions.clone(),
-            files: message_files(&queued.attachments),
-            via: entry_via(&queued.by, queued.via.as_deref()),
-            in_app: in_app(&queued.by, queued.via.as_deref()),
-            via_from,
-            sender_name,
-            attached: queued.attached,
-        };
-        self.tools.peer_entries().say(thread, &format!("stopped:{}", queued.id), entry);
+        self.tools.peer_entries().say(thread, &format!("stopped:{}", queued.id), stopped_entry(thread, queued, system));
     }
 
     /// Whether a member or an agent asked to stop `thread`'s turn `turn`
@@ -5590,27 +5602,53 @@ impl Runner {
     /// not placed itself yet that began in that machine's Isolated VM, where
     /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
-    ///
-    /// Let run over the link of the thread it helps, that link is where it last
-    /// ran ([`crate::transcripts::ThreadView::last_host`]): no turn the hub
-    /// sends would say so, and a hub started again tells by it a helper run
-    /// there last from one noted there once
-    /// ([`crate::sandbox_links::SandboxLinks::start`]).
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
-        let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
-        let on_sandbox = self.outbox.is_sandbox_link(&link);
-        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
-        let in_vm = self.sent_to_vm_of(thread, &link);
-        if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
-            return Ok(());
+        let Some(view) = self.transcripts.view(thread) else { return Ok(()) };
+        // What is noted as the thread's link is a sandbox's, let go of since or
+        // not (`SandboxLinks::forget_expired` leaves its thread on it): its id is
+        // never taken for a machine's.
+        let (on, on_sandbox) = match (view.node, view.link) {
+            (Some(node), _) => {
+                let on_sandbox = self.outbox.is_sandbox_link(&node);
+                (node, on_sandbox)
+            }
+            (None, Some(link)) => (link, true),
+            (None, None) => return Ok(()),
+        };
+        if self.note_begun_on(thread, &on, on_sandbox).await? {
+            self.note_ran_over(thread, &on);
         }
-        let Some(turn) = row.turn.clone() else { return Ok(()) };
+        Ok(())
+    }
+
+    /// Let run over the link of the thread it helps, that `link` is where
+    /// `thread` last ran ([`crate::transcripts::ThreadView::last_host`]): no turn
+    /// the hub sends would say so, and a hub started again tells by it a helper
+    /// run there last from one noted there once
+    /// ([`crate::sandbox_links::SandboxLinks::start`]).
+    pub(super) fn note_ran_over(&self, thread: &ThreadId, link: &NodeId) {
+        if self.sandbox_links.as_ref().is_some_and(|links| links.helper_link(thread).as_ref() == Some(link)) {
+            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Sandbox(link.clone())));
+        }
+    }
+
+    /// [`Self::note_begun_on_link`], on `link`, a sandbox's or not (`on_sandbox`)
+    /// as its caller knows it: one let go of since is never told as a machine.
+    /// Whether there was anything to tell of it: where it last ran is then its
+    /// caller's to note ([`Self::note_ran_over`]).
+    pub(super) async fn note_begun_on(&self, thread: &ThreadId, link: &NodeId, on_sandbox: bool) -> Result<bool, String> {
+        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(false) };
+        let in_vm = self.sent_to_vm_of(thread, link);
+        if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
+            return Ok(false);
+        }
+        let Some(turn) = row.turn.clone() else { return Ok(false) };
         let (provider, sandbox_workspace) = match on_sandbox {
-            true => self.placed_on_link(thread, &row, &link).await,
+            true => self.placed_on_link(thread, &row, link).await,
             false => (None, None),
         };
         let at = match &provider {
-            _ if !on_sandbox => begun_at(&link, in_vm),
+            _ if !on_sandbox => begun_at(link, in_vm),
             Some(provider) => format!("sandbox:{provider}"),
             None => "sandbox".to_owned(),
         };
@@ -5630,8 +5668,8 @@ impl Runner {
         });
         // Keyed as the dispatch's own for the same turn and place: told
         // there already, it is answered as it was.
-        let let_run = match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
-            Ok(_) | Err(Rejected::IdReused { .. }) => Ok(()),
+        match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
+            Ok(_) | Err(Rejected::IdReused { .. }) => Ok(true),
             Err(Rejected::Invalid { reason }) if placement_refusal(&reason).is_some() => {
                 let on = if on_sandbox { "a sandbox link" } else { "a machine" };
                 eprintln!("pill-hub: thread {thread}'s turn its node began on {on} may not run there ({reason}): it is ended and stopped");
@@ -5639,14 +5677,9 @@ impl Runner {
             }
             Err(err) => {
                 eprintln!("pill-hub: where thread {thread}'s turn its node began runs was not told: {err}");
-                Ok(())
+                Ok(true)
             }
-        };
-        let helps_there = self.sandbox_links.as_ref().is_some_and(|links| links.helper_link(thread).as_ref() == Some(&link));
-        if let_run.is_ok() && helps_there {
-            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Sandbox(link)));
         }
-        let_run
     }
 
     /// Where what runs over the sandbox `link` for `row`'s thread runs: that
@@ -8794,6 +8827,27 @@ pub(super) const PROJECT_STOPPED: &str = "its project was stopped";
 /// names none) ([`Runner::settle_stopped_start`]).
 pub(super) fn ended_by_park(last: Option<&pill_proto::TurnOver>, frame_turn: Option<&str>) -> bool {
     last.is_some_and(|last| last.how == HowEnded::Interrupted && last.reason.as_deref() == Some(PROJECT_STOPPED) && frame_turn.is_none_or(|turn| turn == last.turn.to_string()))
+}
+
+/// A message stopped while its turn's files were copied, as it is said
+/// into its thread ([`Runner::say_stopped_message`]): as it was sent, by
+/// whom, on what channel and from whom there, with its tags, its files
+/// drawn as chips beside its words as a turn's are, and whether
+/// `thread.send_attached` wrote it. `system`: whether the thread's node
+/// draws the hub's own messages as the system's.
+pub(super) fn stopped_entry(thread: &ThreadId, queued: &QueuedMessage, system: bool) -> pill_proto::transcript::EntryBody {
+    let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref(), queued.via_unproven);
+    pill_proto::transcript::EntryBody::Message {
+        from: from_of(&queued.by, thread, &queued.text, system),
+        text: queued.text.clone(),
+        mentions: queued.mentions.clone(),
+        files: message_files(&queued.attachments),
+        via: entry_via(&queued.by, queued.via.as_deref()),
+        in_app: in_app(&queued.by, queued.via.as_deref()),
+        via_from,
+        sender_name,
+        attached: queued.attached,
+    }
 }
 
 /// Whether the record knows no provider whose cloud sandbox `row` runs in:

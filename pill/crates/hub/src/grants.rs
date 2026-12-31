@@ -948,20 +948,37 @@ fn leave_out(recent_failed: &Mutex<HashMap<(LeaseSource, String), Millis>>, key:
 ///
 /// What is out is held in memory only. A grant the hub no longer remembers
 /// (the hub restarted, or the node was away when it was taken back) is
-/// taken back all the same: every turn of an account harness that is not
-/// to run on a grant of its account carries a `revoked` before it, which a
-/// node holding nothing of the harness passes over.
+/// taken back all the same: the first turn of an account harness since its
+/// node was welcomed that is not to run on a grant of its account carries a
+/// `revoked` before it, which a node holding nothing of the harness passes
+/// over; and every such turn does where the node was ever granted the
+/// harness ([`Grants::take_back_once`]).
+///
+/// Locked in this order, never another: `out`, `taken_back`, `granted`.
 #[derive(Default)]
 pub struct Grants {
     out: Mutex<HashMap<(NodeId, String), Sent>>,
     /// The node's harnesses the node was told were taken back since it was
-    /// last welcomed: a refused turn with none out sends them no other
-    /// `revoked`, once per welcome ([`Grants::take_back_once`]). A mark
-    /// outlives a grant made since, which is safe: what is out is looked at
-    /// first, and a grant out is always taken back. Forgotten for a node as
-    /// it is welcomed again, before it shows connected
+    /// last welcomed: a turn off a grant with none out sends them no other
+    /// `revoked`, once per welcome ([`Grants::take_back_once`]). A mark says
+    /// a take-back was made, never that the node holds nothing: a grant made
+    /// before it may reach the node after it, so a mark alone never keeps a
+    /// harness in `granted` from being taken back again. Forgotten for a
+    /// node as it is welcomed again, before it shows connected
     /// ([`Grants::node_welcomed`]), and empty as the hub starts.
     taken_back: Mutex<HashSet<(NodeId, String)>>,
+    /// The node's harnesses a grant was ever put out for
+    /// ([`Grants::put_out`]), though taken back since: one made for a turn,
+    /// or renewed, may still be on its way as it is taken back (the turn
+    /// waits on its thread's line, or its frame left after the take-back's)
+    /// and is written behind it. Which turn that is, and whether it got
+    /// there, is not known here, so each turn off the grant takes it back
+    /// again. Kept as the node is welcomed again (a turn waiting on a
+    /// desktop node outlives the connection); let go once the node is known
+    /// to have taken a sleep's take-back, which nothing before it is written
+    /// behind ([`Grants::confirm_revoked`]), and with the node
+    /// ([`Grants::forget_node`]).
+    granted: Mutex<HashSet<(NodeId, String)>>,
     /// Which nodes say the leased grant each turn ran on
     /// ([`Grants::node_reports_grants`]), by node: learnt from the first
     /// leased [`TurnGrant`] a node says, kept while it is welcomed again on
@@ -1105,6 +1122,15 @@ struct BrokerSlot {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The `revoked` of what was `sent` for `key`, at the version after it; or
+/// where none is remembered, of `account` (any, to the node) at version 0.
+fn taken_back_of(key: &(NodeId, String), sent: Option<Sent>, account: Option<&str>) -> HarnessGrant {
+    match sent {
+        Some(sent) => revoked(&key.1, &sent.account, sent.version + 1),
+        None => revoked(&key.1, account.unwrap_or_default(), 0),
+    }
 }
 
 impl Grants {
@@ -1524,7 +1550,7 @@ impl Grants {
             refused: false,
         };
         let noted = LedgerEntry { lease: leased.lease.clone(), node: node.clone(), model: leased.model.clone(), session: leased.session.clone(), source: leased.source, fetched_at: now, expires_at };
-        out.insert(key, Sent { account: leased.lease.account(), version, last_turn: now, leased: Some(leased) });
+        self.put_out(&mut out, key, Sent { account: leased.lease.account(), version, last_turn: now, leased: Some(leased) });
         drop(out);
         lock(&self.rehydrate_backoff).remove(node);
         self.note_in_ledger(noted);
@@ -2374,8 +2400,8 @@ impl Grants {
 
     /// `node` is welcomed again (called before it shows connected), on
     /// `version` (its hello's): what it was told was taken back while it
-    /// was away may never have reached it, so its next refused turn takes
-    /// it back once more. Whether it says the grant each turn ran on is
+    /// was away may never have reached it, so its next turn off a grant
+    /// takes it back once more. Whether it says the grant each turn ran on is
     /// kept only while it comes back on the same version: on another (an
     /// update, or one back to before it said them) it is learnt again.
     pub fn node_welcomed(&self, node: &NodeId, version: &str) {
@@ -2451,9 +2477,11 @@ impl Grants {
     /// neither granted again nor used by a turn since (a turn may write it
     /// again at the same version, after the answer), is forgotten as out,
     /// and every harness of the plan is marked taken back since the node
-    /// was last welcomed: under `out`, as [`Grants::take_back`] does. The
-    /// take-back still holds off leases leased for the node as it comes
-    /// back until [`Grants::revoke_ended`].
+    /// was last welcomed: under `out`, as [`Grants::take_back`] does. One
+    /// with no grant left out is as if never granted (`granted`): the node
+    /// writes nothing it took before that order behind it. The take-back
+    /// still holds off leases leased for the node as it comes back until
+    /// [`Grants::revoke_ended`].
     pub fn confirm_revoked(&self, node: &NodeId, plan: &RevokePlan) {
         let mut out = lock(&self.out);
         for (harness, version, last_turn) in &plan.out {
@@ -2463,11 +2491,17 @@ impl Grants {
             }
         }
         let mut taken_back = lock(&self.taken_back);
+        let mut granted = lock(&self.granted);
         for frame in &plan.frames {
             if let HubFrame::Grant(grant) = frame {
-                taken_back.insert((node.clone(), grant.harness.clone()));
+                let key = (node.clone(), grant.harness.clone());
+                if !out.contains_key(&key) {
+                    granted.remove(&key);
+                }
+                taken_back.insert(key);
             }
         }
+        drop(granted);
         drop(taken_back);
         drop(out);
     }
@@ -2496,13 +2530,18 @@ impl Grants {
     }
 
     /// Forgets what is held of `node` here: what is out on it, what it was
-    /// told was taken back, and that it is connected. For a cloud thread
+    /// ever granted and told was taken back, and that it is connected. For a cloud thread
     /// sandbox let go or destroyed, whose link never comes back. What its
     /// threads' turns were handed (`leases`, the lease ledger) still names
     /// it, bounded and let go by the upkeep as any other's is. Its lease
     /// timeline (its tokens) goes now.
     pub fn forget_node(&self, node: &NodeId) {
-        lock(&self.out).retain(|(n, _), _| n != node);
+        {
+            // Together, so none is ever out that is not in `granted`.
+            let mut out = lock(&self.out);
+            out.retain(|(n, _), _| n != node);
+            lock(&self.granted).retain(|(n, _)| n != node);
+        }
         lock(&self.lease_timeline).remove(node);
         lock(&self.taken_back).retain(|(n, _)| n != node);
         lock(&self.rehydrate_backoff).remove(node);
@@ -2707,7 +2746,7 @@ impl Grants {
             refused: false,
         };
         let noted = LedgerEntry { lease: leased.lease.clone(), node: node.clone(), model: leased.model.clone(), session: leased.session.clone(), source: leased.source, fetched_at: now, expires_at };
-        out.insert(key, Sent { account: leased.lease.account(), version, last_turn: last_turn.min(now), leased: Some(leased) });
+        self.put_out(&mut out, key, Sent { account: leased.lease.account(), version, last_turn: last_turn.min(now), leased: Some(leased) });
         drop(out);
         lock(&self.rehydrate_backoff).remove(node);
         self.note_in_ledger(noted);
@@ -2733,9 +2772,11 @@ impl Grants {
     /// How `harness`'s turn on `node` is signed in, and the grant it carries.
     /// An account harness not to run on a grant of its account has whatever
     /// grant the node holds of it taken back (`revoked`, sent before the
-    /// turn), remembered here or not: before every turn that runs, and
-    /// before a refused one once per welcome of its node where nothing is
-    /// out ([`Grants::take_back_once`]); a grant out is always taken back.
+    /// turn), remembered here or not: once per welcome of its node where
+    /// nothing is out, whether the turn runs or is refused
+    /// ([`Grants::take_back_once`]); a grant out is always taken back. The
+    /// caller sends what this gives whatever came of the turn's sign-in: it
+    /// is not given again.
     ///
     /// Never waits on the network for a token still good at `now`: the
     /// grant is made from what is held, and [`Grants::run`] renews it ahead
@@ -2854,7 +2895,7 @@ impl Grants {
                 if let Some(thread) = turn.thread {
                     lock(&self.leases).remove(thread);
                 }
-                let back = (!turn.keeps_grant).then(|| self.take_back(&key, None));
+                let back = (!turn.keeps_grant).then(|| self.take_back_once(&key, None)).flatten();
                 return (Ok(TurnAuth::Api), back);
             }
         }
@@ -2872,7 +2913,7 @@ impl Grants {
             // Its account, still to be signed in, or nothing set up: a
             // sign-in of its own on the node is used as it is, once what
             // the hub granted there is taken back.
-            EffectiveAuth::Account { account: None } | EffectiveAuth::NotSetUp => return (Ok(TurnAuth::Account { grant: None }), Some(self.take_back(&key, None))),
+            EffectiveAuth::Account { account: None } | EffectiveAuth::NotSetUp => return (Ok(TurnAuth::Account { grant: None }), self.take_back_once(&key, None)),
             // On API with no provider it can run on (the one chosen is gone,
             // or an older route named none): refused, never sent to fail.
             EffectiveAuth::Api { provider: None } => return (Err(no_provider(&id)), self.take_back_once(&key, None)),
@@ -2882,15 +2923,15 @@ impl Grants {
                 let why = self.pill_router_refusal().unwrap_or_else(|| "pill-router cannot run this turn now: connect it again in Settings → Harnesses".to_owned());
                 return (Err(why), self.take_back_once(&key, None));
             }
-            EffectiveAuth::Api { .. } => return (Ok(TurnAuth::Api), (!turn.keeps_grant).then(|| self.take_back(&key, None))),
+            EffectiveAuth::Api { .. } => return (Ok(TurnAuth::Api), (!turn.keeps_grant).then(|| self.take_back_once(&key, None)).flatten()),
         };
         let Some(feed) = feed else { return (Ok(TurnAuth::Account { grant: None }), None) };
         let Some(view) = feed.accounts_now().iter().find(|v| v.name == name && v.kind == AccountKind::SignIn).cloned() else {
-            return (Ok(TurnAuth::Account { grant: None }), Some(self.take_back(&key, Some(&name))));
+            return (Ok(TurnAuth::Account { grant: None }), self.take_back_once(&key, Some(&name)));
         };
         let Some((held, version)) = feed.held_of(&view) else {
             // Signed out: nothing to grant, and nothing granted stays.
-            return (Ok(TurnAuth::Account { grant: None }), Some(self.take_back(&key, Some(&name))));
+            return (Ok(TurnAuth::Account { grant: None }), self.take_back_once(&key, Some(&name)));
         };
         // A key the hub mints, on a sign-in that needs signing in again
         // (its key refused, and no new one could be minted): refused, and
@@ -2908,7 +2949,7 @@ impl Grants {
             let grant = fresh(feed, &id, &view, now).await;
             match grant {
                 Some(grant) => {
-                    lock(&self.out).insert(key, Sent { account: name, version: grant.version, last_turn: now, leased: None });
+                    self.put_out(&mut lock(&self.out), key, Sent { account: name, version: grant.version, last_turn: now, leased: None });
                     return (Ok(TurnAuth::Account { grant: Some(grant) }), None);
                 }
                 None => {
@@ -2936,11 +2977,18 @@ impl Grants {
         // Another account than the one granted before: what that wrote is
         // taken back as the new one is written over it.
         if let Some(grant) = &grant {
-            out.insert(key, Sent { account: name, version: grant.version, last_turn: now, leased: None });
+            self.put_out(&mut out, key, Sent { account: name, version: grant.version, last_turn: now, leased: None });
         } else if let Some(sent) = out.get_mut(&key) {
             sent.last_turn = now;
         }
         (Ok(TurnAuth::Account { grant }), None)
+    }
+
+    /// Puts `sent` out for `key`: the one way a grant is, so each is noted as
+    /// ever granted (`granted`) under the same hold of `out`.
+    fn put_out(&self, out: &mut HashMap<(NodeId, String), Sent>, key: (NodeId, String), sent: Sent) {
+        lock(&self.granted).insert(key.clone());
+        out.insert(key, sent);
     }
 
     /// The grant taking back what the hub granted a node's harness: of the
@@ -2959,23 +3007,35 @@ impl Grants {
         let sent = out.remove(key);
         lock(&self.taken_back).insert(key.clone());
         drop(out);
-        match sent {
-            Some(sent) => revoked(&key.1, &sent.account, sent.version + 1),
-            None => revoked(&key.1, account.unwrap_or_default(), 0),
-        }
+        taken_back_of(key, sent, account)
     }
 
-    /// As [`Grants::take_back`], for a refused turn: none where nothing is
-    /// out and the node was already told so since it was last welcomed. A
-    /// refused message is tried again on every change that may lift its
-    /// refusal, and each try would otherwise send the node another
-    /// `revoked` of nothing.
+    /// As [`Grants::take_back`], for a turn: none where nothing is out, the
+    /// node was already told so since it was last welcomed, and it was never
+    /// granted the harness. Every turn off a grant (and every new try of a
+    /// refused message) would otherwise send the node another `revoked` of
+    /// nothing, and a sandbox's node ends its harness's warm consults on one.
+    ///
+    /// Where it was granted (`granted`), each such turn takes it back again:
+    /// a grant on its way as it was taken back may be written behind that
+    /// take-back, and only another clears it. Else the turns after it would
+    /// run on a sign-in taken back.
+    ///
+    /// Looked at and marked under one hold of `out`, then `taken_back`, then
+    /// `granted`: of two turns at once on a node never granted it, one alone
+    /// is given the take-back, and a grant put out meanwhile is either taken
+    /// back here or put out after it.
     fn take_back_once(&self, key: &(NodeId, String), account: Option<&str>) -> Option<HarnessGrant> {
-        let out = lock(&self.out).contains_key(key);
-        if !out && lock(&self.taken_back).contains(key) {
+        let mut out = lock(&self.out);
+        let sent = out.remove(key);
+        let mut taken_back = lock(&self.taken_back);
+        if sent.is_none() && taken_back.contains(key) && !lock(&self.granted).contains(key) {
             return None;
         }
-        Some(self.take_back(key, account))
+        taken_back.insert(key.clone());
+        drop(taken_back);
+        drop(out);
+        Some(taken_back_of(key, sent, account))
     }
 
     /// Looks at each grant out: renews it about ten minutes before it lapses
@@ -3782,6 +3842,9 @@ pub(crate) mod tests {
         assert!(back.is_some_and(|b| b.revoked && b.harness == "opencode"));
         let mut opencode = routing.clone();
         opencode.harnesses.insert("opencode".into(), HarnessAuth { mode: AuthMode::Api, provider: Some("Router".into()) });
+        // Told already since its node was welcomed: nothing more to take back.
+        assert_eq!(grants.for_turn(None, &node, "opencode", &opencode, &accounts, TurnOf::default(), NOW).await, (Ok(TurnAuth::Api), None));
+        grants.node_welcomed(&node, VERSION);
         let (auth, back) = grants.for_turn(None, &node, "opencode", &opencode, &accounts, TurnOf::default(), NOW).await;
         assert_eq!(auth, Ok(TurnAuth::Api));
         assert!(back.is_some_and(|b| b.revoked && b.harness == "opencode"));
@@ -4059,12 +4122,14 @@ pub(crate) mod tests {
         let (auth, back) = grants.for_turn(Some(&feed), &node(), "codex", &Routing::default(), &accounts, TurnOf::default(), NOW).await;
         assert_eq!(auth, Ok(TurnAuth::Account { grant: None }));
         assert!(back.is_some_and(|b| b.revoked && b.harness == "codex"));
-        // Its account signed out (nothing held): taken back.
+        // Its account signed out (nothing held): taken back, its node welcomed since.
+        grants.node_welcomed(&node(), VERSION);
         let (auth, back) = grants.for_turn(Some(&feed), &node(), "claude-code", &Routing::default(), &accounts, TurnOf::default(), NOW).await;
         assert_eq!(auth, Ok(TurnAuth::Account { grant: None }));
         assert!(back.is_some_and(|b| b.revoked && b.account == "Claude Max"));
         // Its account gone from what the gateway holds: taken back.
         let (_dir2, _keys2, empty) = feed_of(&[], &[]);
+        grants.node_welcomed(&node(), VERSION);
         let (_, back) = grants.for_turn(Some(&empty), &node(), "claude-code", &Routing::default(), &accounts, TurnOf::default(), NOW).await;
         assert!(back.is_some_and(|b| b.revoked));
         // A harness with no account of its own holds no grant: nothing sent.
@@ -4371,15 +4436,15 @@ pub(crate) mod tests {
         let back = back.expect("taken back with nothing remembered");
         assert!(back.revoked && back.version == 0 && back.harness == "antigravity");
         // A grant out: taken back past its version.
-        grants.out.lock().unwrap().insert((node(), "antigravity".into()), Sent { account: "Antigravity".into(), version: 3, last_turn: NOW, leased: None });
+        grants.put_out(&mut lock(&grants.out), (node(), "antigravity".into()), Sent { account: "Antigravity".into(), version: 3, last_turn: NOW, leased: None });
         let (auth, back) = grants.for_turn(Some(&feed), &node(), "agy", &routing, &accounts, TurnOf::default(), NOW).await;
         assert_eq!(auth, Ok(TurnAuth::Api));
         let back = back.expect("taken back");
         assert!(back.revoked && back.version == 4 && back.account == "Antigravity");
         assert_eq!(grants.version_out(&node(), "antigravity"), None);
         // An older `gemini: api_only` route (on API, none named), or a provider of another wire named:
-        // refused, never run on its account nor sent to the gateway to fail. Nothing is out and the
-        // node was told since it was welcomed: no other `revoked` (#2407 Minor 3).
+        // refused, never run on its account nor sent to the gateway to fail. Nothing is out, but the
+        // node was granted it: taken back again, in case that grant came behind the take-back.
         let legacy: Routing = serde_json::from_value(json!({ "api": { "gemini": { "policy": "api_only" } } })).unwrap();
         let mut other = Routing::default();
         other.harnesses.insert("antigravity".into(), HarnessAuth { mode: AuthMode::Api, provider: Some("Antigravity".into()) });
@@ -4387,7 +4452,7 @@ pub(crate) mod tests {
             let (auth, back) = grants.for_turn(Some(&feed), &node(), "antigravity", &routing, &accounts, TurnOf::default(), NOW).await;
             let why = auth.expect_err("refused");
             assert!(why.contains("Antigravity has no API provider it can run on") && why.contains("Settings → Harnesses"), "{why}");
-            assert_eq!(back, None, "told once per welcome");
+            assert!(back.is_some_and(|b| b.revoked && b.version == 0 && b.harness == "antigravity"), "granted before");
         }
         // Claude Code too, its provider removed.
         let (auth, _) = grants.for_turn(Some(&feed), &node(), "claude-code", &on_api("Gone"), &accounts, TurnOf::default(), NOW).await;
@@ -4544,8 +4609,9 @@ pub(crate) mod tests {
 
     /// m4: a refused turn with no grant out sends the node a `revoked` of
     /// nothing once (the hub may have restarted with one out), never again
-    /// on each retry; a grant out is always taken back; and a node
-    /// welcomed again is told once more. Another node is no matter.
+    /// on each retry; and a node welcomed again is told once more. A grant
+    /// out is always taken back, and from then on each retry takes it back
+    /// again: it may have come behind the first. Another node is no matter.
     #[tokio::test]
     async fn a_refused_turn_with_nothing_out_takes_back_once() {
         let claude = account("Claude Max", AccountKind::SignIn, "claude");
@@ -4580,16 +4646,18 @@ pub(crate) mod tests {
         let version = grants.version_out(&node(), "claude-code").expect("out");
         let back = refuse(node()).await.expect("taken back");
         assert!(back.revoked && back.version == version + 1, "{back:?}");
-        assert_eq!(refuse(node()).await, None);
-        // Welcomed again: told once more, then never again.
-        grants.node_welcomed(&node(), VERSION);
-        assert!(refuse(node()).await.is_some_and(|b| b.revoked && b.version == 0));
-        assert_eq!(refuse(node()).await, None);
+        assert!(refuse(node()).await.is_some_and(|b| b.revoked && b.version == 0), "granted before: again");
+        // The other node, never granted, is told once more as it is welcomed.
+        let other = NodeId::parse("nod_01JD0000000000000000000002").unwrap();
+        assert_eq!(refuse(other.clone()).await, None);
+        grants.node_welcomed(&other, VERSION);
+        assert!(refuse(other.clone()).await.is_some_and(|b| b.revoked && b.version == 0));
+        assert_eq!(refuse(other).await, None);
     }
 
     /// #2407 Minor 3: refused on API with no provider it can run on, as m4:
-    /// what is out is always taken back, and with nothing out the node is
-    /// told once per welcome, never on each retry.
+    /// a node never granted the harness is told once per welcome, never on
+    /// each retry; what is out is always taken back, and again on each retry.
     #[tokio::test]
     async fn a_turn_on_a_provider_that_is_gone_takes_back_once() {
         let claude = account("Claude Max", AccountKind::SignIn, "claude");
@@ -4605,15 +4673,191 @@ pub(crate) mod tests {
                 back
             }
         };
+        for _ in 0..2 {
+            assert!(refuse().await.is_some_and(|b| b.revoked && b.version == 0));
+            for _ in 0..3 {
+                assert_eq!(refuse().await, None);
+            }
+            grants.node_welcomed(&node(), VERSION);
+        }
         granted(&grants, &feed, &Routing::default(), &on).await;
         let version = grants.version_out(&node(), "claude-code").expect("out");
         assert!(refuse().await.is_some_and(|b| b.revoked && b.version == version + 1));
         for _ in 0..3 {
-            assert_eq!(refuse().await, None);
+            assert!(refuse().await.is_some_and(|b| b.revoked && b.version == 0));
         }
-        grants.node_welcomed(&node(), VERSION);
-        assert!(refuse().await.is_some_and(|b| b.revoked && b.version == 0));
-        assert_eq!(refuse().await, None);
+    }
+
+    /// A turn that runs off a grant (through the gateway to an API provider
+    /// or pill-router, on its node's own sign-in with nothing set up, or on
+    /// an account signed out or gone) sends its node a `revoked` of nothing
+    /// once per welcome, never before every turn: a sandbox's node ended its
+    /// harness's warm consults on each. A grant put out since is always
+    /// taken back, at its next version, and again before every turn after
+    /// it, welcomed again or not: one on its way as it was taken back may be
+    /// written behind that. Once a sleep's take-back is confirmed, which
+    /// nothing is written behind, it is once per welcome again.
+    #[tokio::test]
+    async fn a_turn_that_runs_off_a_grant_takes_back_once_per_welcome() {
+        let claude = account("Claude Max", AccountKind::SignIn, "claude");
+        let router = account("Router", AccountKind::Key, "custom");
+        let accounts = vec![claude.clone(), router.clone()];
+        let (_dir, _keys, feed) = feed_of(&[&claude, &router], &[("account:Claude Max", not_renewable("sk-ant-oat01-good", NOW + HOUR))]);
+        let (_dir2, _keys2, signed_out) = feed_of(&[&claude, &router], &[]);
+        let (_dir3, _keys3, gone) = feed_of(&[&router], &[]);
+        let own = TurnAuth::Account { grant: None };
+        type Case<'a> = (&'a str, &'a Feed, Routing, &'a [Account], TurnAuth, &'a str);
+        let cases: [Case<'_>; 5] = [
+            ("pill-router", &feed, on_pill_router_with("claude-code"), &accounts, TurnAuth::Api, ""),
+            ("an API provider", &feed, on_api("Router"), &accounts, TurnAuth::Api, ""),
+            ("nothing set up", &feed, Routing::default(), &[], own.clone(), ""),
+            ("signed out", &signed_out, Routing::default(), &accounts, own.clone(), "Claude Max"),
+            ("its account gone", &gone, Routing::default(), &accounts, own, "Claude Max"),
+        ];
+        for (name, on, routing, listed, want, of) in cases {
+            let grants = Grants::default();
+            grants.reconfigure_pill_router(Some(&pill_router_at("https://router.example", true, false)), None);
+            let run = || {
+                let (grants, routing, want) = (&grants, &routing, &want);
+                async move {
+                    let (auth, back) = grants.for_turn(Some(on), &node(), "claude-code", routing, listed, TurnOf::default(), NOW).await;
+                    assert_eq!(auth.as_ref(), Ok(want), "{name}");
+                    back
+                }
+            };
+            // (a) Told once, then never again.
+            let back = run().await.unwrap_or_else(|| panic!("{name}: told once"));
+            assert!(back.revoked && back.version == 0 && back.harness == "claude-code" && back.account == of, "{name}: {back:?}");
+            for _ in 0..3 {
+                assert_eq!(run().await, None, "{name}: told already");
+            }
+            // (b) Welcomed again: told once more.
+            grants.node_welcomed(&node(), VERSION);
+            assert!(run().await.is_some_and(|b| b.revoked && b.version == 0), "{name}: welcomed again");
+            assert_eq!(run().await, None, "{name}");
+            // (c) A grant put out since the mark: taken back all the same.
+            granted(&grants, &feed, &Routing::default(), &accounts).await;
+            let version = grants.version_out(&node(), "claude-code").expect("out");
+            let back = run().await.unwrap_or_else(|| panic!("{name}: a grant out is taken back"));
+            assert!(back.revoked && back.account == "Claude Max" && back.version == version + 1, "{name}: {back:?}");
+            assert_eq!(grants.version_out(&node(), "claude-code"), None, "{name}");
+            // (d) And before every turn after it, across a welcome.
+            for welcomed in [false, true] {
+                if welcomed {
+                    grants.node_welcomed(&node(), VERSION);
+                }
+                for _ in 0..2 {
+                    assert!(run().await.is_some_and(|b| b.revoked && b.version == 0 && b.harness == "claude-code"), "{name}: again, welcomed {welcomed}");
+                }
+            }
+            // The sandbox's sleep takes every harness's back, told or not.
+            // Not confirmed, nothing is let go.
+            let plan = grants.plan_revoke_node(&node());
+            assert!(plan.frames.iter().any(|f| matches!(f, HubFrame::Grant(g) if g.revoked && g.harness == "claude-code")), "{name}: a sleep's take-back");
+            grants.revoke_ended(&node());
+            grants.node_welcomed(&node(), VERSION);
+            for _ in 0..2 {
+                assert!(run().await.is_some(), "{name}: a sleep not confirmed");
+            }
+            // (e) Confirmed: once per welcome again.
+            let plan = grants.plan_revoke_node(&node());
+            grants.confirm_revoked(&node(), &plan);
+            grants.revoke_ended(&node());
+            assert_eq!(run().await, None, "{name}: marked as the sleep's take-back was confirmed");
+            grants.node_welcomed(&node(), VERSION);
+            assert!(run().await.is_some_and(|b| b.revoked && b.version == 0), "{name}: woken");
+            assert_eq!(run().await, None, "{name}: woken, told once");
+        }
+    }
+
+    /// Every way a grant is put out notes its harness as granted, so each
+    /// turn off it takes it back again: a lease of the broker's for a turn,
+    /// and one as its node came back (a sign-in's is
+    /// [`a_turn_that_runs_off_a_grant_takes_back_once_per_welcome`]'s). Its
+    /// node alone, and that harness alone.
+    #[tokio::test]
+    async fn a_lease_put_out_is_taken_back_on_every_turn_off_it() {
+        let own = account("Antigravity", AccountKind::SignIn, "google-antigravity");
+        let mut off = own.clone();
+        off.state = AccountState::Off;
+        let other = NodeId::parse("nod_01JD0000000000000000000002").unwrap();
+        for back_with_work in [false, true] {
+            let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
+            let grants = router.grants(None, None);
+            if back_with_work {
+                grants.node_up(&node(), NOW);
+                grants.rehydrate_node_lease(&node(), &Routing::default(), &[], Some("gemini-4-neon-high"), NOW, NOW).await.expect("leased");
+            } else {
+                granted_on_lease(&grants, &node(), turn(THREAD, "m1"), NOW).await;
+            }
+            let refuse = |node: NodeId, harness: &'static str| {
+                let (grants, off) = (&grants, &off);
+                async move {
+                    let (auth, back) = grants.for_turn(None, &node, harness, &Routing::default(), std::slice::from_ref(off), turn(THREAD, "m2"), NOW).await;
+                    assert_eq!(auth.is_err(), harness == "antigravity", "{harness}: {auth:?}");
+                    back
+                }
+            };
+            assert!(refuse(node(), "antigravity").await.is_some_and(|b| b.revoked && b.version > 0), "{back_with_work}");
+            for _ in 0..2 {
+                assert!(refuse(node(), "antigravity").await.is_some_and(|b| b.revoked && b.version == 0), "{back_with_work}");
+            }
+            for (node, harness) in [(node(), "codex"), (other.clone(), "antigravity")] {
+                assert!(refuse(node.clone(), harness).await.is_some(), "{harness}");
+                assert_eq!(refuse(node, harness).await, None, "{harness}: never granted");
+            }
+        }
+    }
+
+    /// (d) A turn that keeps its harness's grant changes neither what is out
+    /// nor what its node was told was taken back.
+    #[tokio::test]
+    async fn a_turn_that_keeps_its_grant_touches_neither_what_is_out_nor_what_was_taken_back() {
+        let router = account("Router", AccountKind::Key, "custom");
+        let accounts = std::slice::from_ref(&router);
+        let kept = TurnOf { keeps_grant: true, ..TurnOf::default() };
+        for routing in [on_api("Router"), on_pill_router_with("claude-code")] {
+            let grants = Grants::default();
+            grants.reconfigure_pill_router(Some(&pill_router_at("https://router.example", true, false)), None);
+            assert_eq!(grants.for_turn(None, &node(), "claude-code", &routing, accounts, kept, NOW).await, (Ok(TurnAuth::Api), None));
+            assert!(lock(&grants.taken_back).is_empty(), "not marked: the next turn off it is still told");
+            lock(&grants.out).insert((node(), "claude-code".into()), Sent { account: "Claude Max".into(), version: 3, last_turn: NOW, leased: None });
+            assert_eq!(grants.for_turn(None, &node(), "claude-code", &routing, accounts, kept, NOW).await, (Ok(TurnAuth::Api), None));
+            assert_eq!(grants.version_out(&node(), "claude-code"), Some(3));
+            assert!(lock(&grants.taken_back).is_empty());
+            let (_, back) = grants.for_turn(None, &node(), "claude-code", &routing, accounts, TurnOf::default(), NOW).await;
+            assert!(back.is_some_and(|b| b.revoked && b.version == 4), "one that does not keep it");
+        }
+    }
+
+    /// Of many turns at once on a node never granted their harness, one alone
+    /// is given the take-back: looked at and marked in one step. Where a
+    /// grant was out, one alone takes that back, and every other takes back
+    /// again whatever of it may still come.
+    #[test]
+    fn turns_at_once_take_back_once_between_them() {
+        for out in [None, Some(7)] {
+            let grants = Grants::default();
+            let key = (node(), "claude-code".to_owned());
+            if let Some(version) = out {
+                grants.put_out(&mut lock(&grants.out), key.clone(), Sent { account: "Claude Max".into(), version, last_turn: NOW, leased: None });
+            }
+            let start = std::sync::Barrier::new(8);
+            let given: Vec<HarnessGrant> = std::thread::scope(|scope| {
+                let turns: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            grants.take_back_once(&key, None)
+                        })
+                    })
+                    .collect();
+                turns.into_iter().filter_map(|turn| turn.join().unwrap()).collect()
+            });
+            let mut versions: Vec<u64> = given.iter().map(|g| g.version).collect();
+            versions.sort_unstable();
+            assert_eq!(versions, out.map_or(vec![0], |version| [vec![0; 7], vec![version + 1]].concat()));
+        }
     }
 
     /// #2407 Minor 1: a grant the upkeep renews is sent only while it is
@@ -6508,10 +6752,10 @@ pub(crate) mod tests {
             let (auth, back) = grants.for_turn(None, &node(), "agy", &routing, &off, turn(THREAD, "m3"), NOW + 2_000).await;
             let why = auth.expect_err("refused");
             assert!(why.contains("`pill-router-antigravity` is switched off") && why.contains("Settings"), "{why}");
-            // The upkeep took the lease back already: the node is told nothing again.
-            assert_eq!(back, None, "{routing:?}");
+            // The upkeep took the lease back already, but that lease may have come behind it: once more.
+            assert!(back.is_some_and(|b| b.revoked && b.version == 0), "{routing:?}");
         }
-        // Welcomed again, the node may have missed that: its next refused turn takes it back once more.
+        // Welcomed again, the node may have missed that: its next refused turn takes it back too.
         grants.node_welcomed(&node(), VERSION);
         let (auth, back) = grants.for_turn(None, &node(), "agy", &routing, &off, turn(THREAD, "m3"), NOW + 2_000).await;
         assert!(auth.is_err(), "{auth:?}");
@@ -6601,6 +6845,13 @@ pub(crate) mod tests {
 
     fn pill_router_at(url: &str, enabled: bool, has_key: bool) -> pill_proto::PillRouter {
         pill_proto::PillRouter { url: url.to_owned(), enabled, has_key, status: None, models: Default::default() }
+    }
+
+    /// `harness` alone put on the workspace's pill-router.
+    fn on_pill_router_with(harness: &str) -> Routing {
+        let mut routing = Routing::default();
+        routing.harnesses.insert(harness.into(), HarnessAuth { mode: AuthMode::PillRouter, provider: None });
+        routing
     }
 
     fn on_pill_router() -> Routing {
@@ -6725,7 +6976,7 @@ pub(crate) mod tests {
         let (auth, back) = grants.for_turn(Some(&feed), &node(), "antigravity", &routing, accounts, turn(THREAD, "m5"), NOW + 6_000).await;
         let why = auth.expect_err("refused");
         assert!(why.contains("pill-router is switched off") && why.contains("Settings → Harnesses"), "{why}");
-        assert_eq!(back, None, "taken back by the upkeep already");
+        assert!(back.is_some_and(|b| b.revoked && b.version == 0), "taken back by the upkeep already, and again: that lease may have come behind it");
         assert_eq!(leases(&second).len(), 1);
 
         // On again: leased again.
@@ -6965,6 +7216,8 @@ pub(crate) mod tests {
         // account harness has what the hub granted its node taken back; one
         // with no account of its own was granted nothing.
         grants.reconfigure_pill_router(Some(&pill_router_at("https://router.example", true, false)), None);
+        // Their nodes welcomed since they were refused, so told once more.
+        grants.node_welcomed(&node(), VERSION);
         // OpenCode is an account harness now: it too has what the hub
         // granted taken back.
         for harness in ["claude-code", "codex", "muse", "opencode"] {
@@ -8206,9 +8459,9 @@ pub(crate) mod tests {
         let other = NodeId::parse("nod_01JD0000000000000000000002").unwrap();
         {
             let mut out = grants.out.lock().unwrap();
-            out.insert((node(), "codex".into()), sent("ChatGPT", 4));
-            out.insert((node(), "claude-code".into()), sent("Claude Max", 1));
-            out.insert((other.clone(), "claude-code".into()), sent("Claude Max", 2));
+            grants.put_out(&mut out, (node(), "codex".into()), sent("ChatGPT", 4));
+            grants.put_out(&mut out, (node(), "claude-code".into()), sent("Claude Max", 1));
+            grants.put_out(&mut out, (other.clone(), "claude-code".into()), sent("Claude Max", 2));
         }
         let plan = grants.plan_revoke_node(&node());
         // Granted again between the plan and its confirmation.
@@ -8223,6 +8476,8 @@ pub(crate) mod tests {
             marked
         };
         assert_eq!(marked, vec!["antigravity", "claude-code", "codex", "codex-security", "muse", "opencode"]);
+        // As if never granted, but for the one still out and another node's.
+        assert_eq!(*lock(&grants.granted), HashSet::from([(node(), "codex".to_owned()), (other.clone(), "claude-code".to_owned())]));
         assert!(!lock(&grants.taken_back).contains(&(other.clone(), "claude-code".to_owned())));
     }
 
@@ -8278,8 +8533,8 @@ pub(crate) mod tests {
         let other = NodeId::parse("nod_01JD0000000000000000000002").unwrap();
         {
             let mut out = grants.out.lock().unwrap();
-            out.insert((node(), "claude-code".into()), sent("Claude Max", 1));
-            out.insert((other.clone(), "claude-code".into()), sent("Claude Max", 2));
+            grants.put_out(&mut out, (node(), "claude-code".into()), sent("Claude Max", 1));
+            grants.put_out(&mut out, (other.clone(), "claude-code".into()), sent("Claude Max", 2));
         }
         lock(&grants.taken_back).insert((node(), "codex".into()));
         lock(&grants.taken_back).insert((other.clone(), "codex".into()));
@@ -8289,6 +8544,7 @@ pub(crate) mod tests {
         assert_eq!(grants.version_out(&node(), "claude-code"), None);
         assert!(!lock(&grants.taken_back).iter().any(|(n, _)| *n == node()));
         assert!(!lock(&grants.connected).contains(&node()));
+        assert_eq!(*lock(&grants.granted), HashSet::from([(other.clone(), "claude-code".to_owned())]));
         assert_eq!(grants.version_out(&other, "claude-code"), Some(2));
         assert!(lock(&grants.taken_back).contains(&(other.clone(), "codex".to_owned())));
         assert!(lock(&grants.connected).contains(&other));

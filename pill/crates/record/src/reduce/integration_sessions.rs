@@ -120,6 +120,19 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
             return skipped("it was kept so already");
         }
         ctx.put(&mut row)?;
+        // The workspace's revision, which every screen is sent changes by,
+        // moves with an event alone.
+        ctx.emit(
+            EventKind::IntegrationSessionUpdated,
+            ctx::row_ref(&row),
+            json!({
+                "session": row.id,
+                "kind": row.kind,
+                "live_stream_mode": row.live_stream_mode,
+                "controller": row.controller,
+                "agent_paused": row.agent_paused,
+            }),
+        );
         return Ok(Output::Done);
     }
     let idle_ttl_ms = a.idle_ttl_ms.unwrap_or(INTEGRATION_SESSION_IDLE_TTL_MS).clamp(INTEGRATION_SESSION_IDLE_TTL_LEAST_MS, INTEGRATION_SESSION_HARD_TTL_MS);
@@ -220,6 +233,7 @@ pub(crate) fn heartbeat(ctx: &mut Ctx, a: &IntegrationSessionHeartbeat) -> R<Out
         return skipped("nothing new was done with it");
     }
     ctx.put(&mut row)?;
+    ctx.emit(EventKind::IntegrationSessionUpdated, ctx::row_ref(&row), json!({ "session": row.id, "frame_count": row.frame_count }));
     Ok(Output::Done)
 }
 

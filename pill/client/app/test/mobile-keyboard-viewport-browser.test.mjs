@@ -30,6 +30,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp, synced } from "./browser.mjs";
 import { seedDeliverables } from "./deliverables-seed.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -491,7 +492,7 @@ async function openPicker() {
   await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
   const plus = await app.until(`!!document.querySelector('.rail button.npr')`, 8_000).catch(() => false);
   await app.run(plus ? `document.querySelector('.rail button.npr').click()` : `window.__pillNewProject?.open(); true`);
-  await app.until(`document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2`, 15_000);
+  await app.until(`${TEAM} && document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2`, 15_000);
   await sleep(400);
   await app.run(`document.querySelector('.u-sheet.np-sh .np-role[data-role=hive] .u-mp-chip').click(), true`);
   await app.until(`!!document.querySelector('.u-mp .u-mp-q input, .u-mp input.u-mp-q')`, 10_000);

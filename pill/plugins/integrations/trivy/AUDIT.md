@@ -55,6 +55,40 @@ OSV query for `Go:github.com/aquasecurity/trivy@0.77.0` on 2026-12-13: no known 
 
 - CVE-2026-33634 (GHSA-69fq-xp46-6x23, published 2026-03-24, critical): Trivy's release pipeline was compromised. Affected: Trivy **= 0.69.4** only, plus `trivy-action` < 0.35.0 and `setup-trivy` < 0.2.6. v0.77.0 (2026-12-01) is an immutable GitHub release outside that range, and the SHA-256 pin keeps any re-tag out. OSV reports no advisory affecting 0.77.0.
 
+## Read-only
+
+Read-only runs `fs` / `filesystem`, `rootfs`, `config`, `image`, `repo` / `repository`, `sbom`, `convert` and `version`, and
+prints the report. Refused there, and left to Standard:
+
+- `--output` / `-o`: writes a file, or runs a plugin (`--output plugin=NAME`, `pkg/flag/options.go` `OutputWriter`).
+- `--generate-default-config`: writes `trivy-default.yaml`.
+- `--cache-dir`, `--cache-backend`: write the cache to a folder or a Redis server the call names.
+- `--server`: sends what was scanned to the server the call names.
+- `--module-dir`, `--enable-modules`: load WebAssembly modules.
+- `--config` / `-c`: a `trivy.yaml` sets any of these flags, and its `output`, `format` and `template` keys write any text to any path.
+- `--ignore-policy`, `--config-check` (old names `--config-policy`, `--policy`) and `--checks-bundle-repository` (old name
+  `--policy-bundle-repository`): run Rego the call names. Trivy compiles it with every OPA builtin (`pkg/iac/rego/load.go`), and
+  `http.send` sends any request to any host or unix socket. A bundle also stays in the cache for a day, where a later run without the
+  flag runs it again.
+- `--db-repository`, `--java-db-repository`: download the vulnerability database from a registry the call names. It is cached the same
+  way, so it could hide findings from later scans (read in the source, not run).
+
+The old names are aliases the pinned program still accepts (`pkg/flag/rego_flags.go`, `misconf_flags.go`). Without these flags, `.rego`
+files in the scanned folder do not run. Standard may still pass them, and what it caches is what a Read-only run then uses.
+
+**`trivy.yaml`.** Trivy loads `./trivy.yaml` from its working folder by itself, but every run starts in a new, empty folder
+(`crates/node/src/integrations.rs`), so one in a scanned folder is never loaded. Checked on the pinned program: from an empty folder, a
+scan of a folder whose `trivy.yaml` names an `output` wrote nothing; with `--config` or `-c` naming that file, it wrote it. Standard
+takes `--config /absolute/path/trivy.yaml`.
+
+For the same reason paths are absolute: `trivy fs .` scans the empty folder and reports nothing found.
+
+Left to Standard: `kubernetes` / `k8s` (deploys a node-collector job into the cluster), `clean`, `registry`, `vex`, `plugin`,
+`module` and the experimental `vm`. Trivy's flag parser takes no abbreviated long flag. A one-letter flag's value goes in its
+own word (`-f json`): attached, its letters read as flags (`-fjson` holds `-o`).
+
+The first scan still downloads the vulnerability database into the profile's own cache.
+
 ## Windows (added 2026-12-27)
 
 `windows_x86_64` is [trivy_0.77.0_windows-64bit.zip](https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_windows-64bit.zip), SHA-256 `a9edb7f1fa8cc1617368dc9012a949448f37e0649f3995028bf15d0915115ceb`, computed over the download and equal to the one its publisher gives. The program is `trivy.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.

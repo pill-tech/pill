@@ -138,25 +138,24 @@ article.me[data-bub]>.me-tl{margin:0 -7px -8px 0}
    pointer needs no finger's 44px. The last
    turn's row stays in the flow (its room over the composer is kept, whole inside the list), as does a versioned
    message's row, which always shows. A dictated message's row is a typed one's: only its mark, in the bubble, shows at rest.
-   Here the last is asked of the page itself, never of `data-last`: that is told just after the change that drew it, and
-   whatever reads the page in between would find a reply just ended with its row out of the flow, the thread 12px short,
-   and pull up the screen of a reader parked near its end. Elsewhere the row is in the flow either way. */
+   The last is `data-last`, here too: it moves in the update that draws the turns, so a reply just ended is never read
+   with its row out of the flow, the thread 12px short and the screen of a reader parked near its end pulled up. */
 @media (any-hover:hover){
-  .th .msgs>:is(.ag,article.me[data-bub]):not(:nth-last-child(1 of :not(.sr))){position:relative}
-  .th .msgs>:is(.ag,article.me[data-bub]):not(:nth-last-child(1 of :not(.sr))):is(:hover,:focus-within){z-index:2}
-  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl{position:absolute;top:100%;left:var(--ag-tl-x,0px);width:max-content;height:22px;gap:0;padding:0 3px;margin:-2px 0 0 -7px;pointer-events:none;z-index:2}
-  .msgs>article.me[data-bub]:not(:nth-last-child(1 of :not(.sr)))>.me-tl:not([data-vsw]){position:absolute;top:100%;right:0;width:max-content;height:24px;gap:0;padding:2px 3px 0;margin:0 -7px 0 0;pointer-events:none;z-index:2}
-  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))[data-over]>.ag-tl{pointer-events:auto}
-  .msgs>article.me[data-bub]:not(:nth-last-child(1 of :not(.sr))):is(:hover,:focus-within)>.me-tl:not([data-vsw]){pointer-events:auto}
-  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl::before,.msgs>article.me[data-bub]:not(:nth-last-child(1 of :not(.sr)))>.me-tl:not([data-vsw])::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:11px;background:var(--ground)}
-  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl>.ib,.msgs>article.me[data-bub]:not(:nth-last-child(1 of :not(.sr)))>.me-tl:not([data-vsw])>.ib{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center}
-  .msgs>.ag[data-tl]:not(:nth-last-child(1 of :not(.sr)))>.btw:nth-last-child(2){margin-bottom:2px}
+  .th .msgs>:is(.ag,article.me[data-bub]):not([data-last][data-last]){position:relative}
+  .th .msgs>:is(.ag,article.me[data-bub]):not([data-last][data-last]):is(:hover,:focus-within){z-index:2}
+  .msgs>.ag:not([data-last][data-last])>.ag-tl{position:absolute;top:100%;left:var(--ag-tl-x,0px);width:max-content;height:22px;gap:0;padding:0 3px;margin:-2px 0 0 -7px;pointer-events:none;z-index:2}
+  .msgs>article.me[data-bub]:not([data-last][data-last])>.me-tl:not([data-vsw]){position:absolute;top:100%;right:0;width:max-content;height:24px;gap:0;padding:2px 3px 0;margin:0 -7px 0 0;pointer-events:none;z-index:2}
+  .msgs>.ag:not([data-last][data-last])[data-over]>.ag-tl{pointer-events:auto}
+  .msgs>article.me[data-bub]:not([data-last][data-last]):is(:hover,:focus-within)>.me-tl:not([data-vsw]){pointer-events:auto}
+  .msgs>.ag:not([data-last][data-last])>.ag-tl::before,.msgs>article.me[data-bub]:not([data-last][data-last])>.me-tl:not([data-vsw])::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:11px;background:var(--ground)}
+  .msgs>.ag:not([data-last][data-last])>.ag-tl>.ib,.msgs>article.me[data-bub]:not([data-last][data-last])>.me-tl:not([data-vsw])>.ib{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center}
+  .msgs>.ag[data-tl]:not([data-last][data-last])>.btw:nth-last-child(2){margin-bottom:2px}
   .msgs>.ag>.hd{margin-top:max(0px,18px - var(--u-gap-turn,20px))}
   .msgs>.ag>.hd:is(.hd-g,:has(>.aav)){margin-top:max(0px,22px - var(--u-gap-turn,20px))}
-  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl>.ib:first-child{margin-left:0}
-  .msgs>article.me[data-bub]:not(:nth-last-child(1 of :not(.sr)))>.me-tl:not([data-vsw])>.me-ts+.ib{margin-left:5px}
-  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl>.ib:is(:hover,:focus-visible),.msgs>article.me[data-bub]:not(:nth-last-child(1 of :not(.sr)))>.me-tl:not([data-vsw])>.ib:is(:hover,:focus-visible){background:var(--step)}
-  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl>.ib::before,.msgs>article.me[data-bub]:not(:nth-last-child(1 of :not(.sr)))>.me-tl:not([data-vsw])>.ib::before{display:none}
+  .msgs>.ag:not([data-last][data-last])>.ag-tl>.ib:first-child{margin-left:0}
+  .msgs>article.me[data-bub]:not([data-last][data-last])>.me-tl:not([data-vsw])>.me-ts+.ib{margin-left:5px}
+  .msgs>.ag:not([data-last][data-last])>.ag-tl>.ib:is(:hover,:focus-visible),.msgs>article.me[data-bub]:not([data-last][data-last])>.me-tl:not([data-vsw])>.ib:is(:hover,:focus-visible){background:var(--step)}
+  .msgs>.ag:not([data-last][data-last])>.ag-tl>.ib::before,.msgs>article.me[data-bub]:not([data-last][data-last])>.me-tl:not([data-vsw])>.ib::before{display:none}
 }
 
 /* On a phone, a message with versions takes two rows: its time on the first, the switcher and its controls on the

@@ -15,6 +15,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { drawingsIn } from "../../../assets/brand/icon-system/tools/drawings.mjs";
+import * as train from "../pill-merge-train.mjs";
 import {
   AGENT_SKILL_PKG,
   CliBoard,
@@ -27,6 +28,8 @@ import {
   mobileTestReads,
   ICONS_PATH,
   PILL_DEPLOY_SURFACE,
+  SIGN_MACOS_SURFACE,
+  SIGN_MACOS_TEST,
   PILL_DEPLOY_TEST,
   OFFICE_WASM_SOURCES,
   OFFICE_WASM_SOURCES_TEST,
@@ -43,6 +46,8 @@ import {
   CLIENT_LICENSES,
   PDF_FONT_PINS,
   touchesClientLicenses,
+  BRAND_DRAWINGS,
+  SCRIPT_TESTS_IMPORT,
   BRAND_ICONS,
   BRAND_ICONS_OUTSIDE,
   MOBILE_OTA_COMPAT,
@@ -63,6 +68,7 @@ import {
   INLINE_FILES_MAX,
   backoffMs,
   buildVerifyEnv,
+  changedFiles,
   failureTail,
   makeVerifier,
   makeWorktree,
@@ -77,6 +83,7 @@ import {
   runtimeReadTarget,
   cargoTargetTables,
   treeFs,
+  unwrappedSrcTests,
   crateOf,
   makeGit,
   mergedRepo,
@@ -132,8 +139,10 @@ import {
   hubCallOf,
   neverCompiledIn,
   COMPILED_IN_DIRS,
+  CLIENT_VECTORS,
   COMPILED_IN_ELSEWHERE,
   COMPILED_IN_FILES,
+  EXCLUDED_CRATES,
   COMPILED_IN_GUARD,
   compiledInBy,
   FRAME_TEST,
@@ -490,7 +499,7 @@ test("planVerification: path-scoped steps (client build + related tests, integra
   const lock = planVerification(["pill/client/app/package-lock.json"], fs);
   assert.equal(lock[0].forceCi, true, "a lockfile change asks for a fresh install");
 
-  const integ = planVerification(["pill/plugins/integrations/stripe/pill-plugin.json"], fs);
+  const integ = planVerification(["pill/plugins/integrations/int-x/pill-plugin.json"], fs);
   assert.deepEqual(integ.map((s) => s.name), ["integrations: offline audit", "integrations: roster.gen.ts check"]);
   assert.match(integ[0].cmd, /audit-integrations\.mjs --offline --require-icons$/, "a missing icon is an error");
 
@@ -551,6 +560,62 @@ test("planVerification: a changed client script that says iframe plans the frame
   const added = `${app}/src/NewFrame.tsx`;
   const steps = planVerification([added], { ...tree, readText: (p) => (p === added ? "<iframe />" : tree.readText(p)) });
   assert.ok(steps.some((s) => s.cmd.includes(FRAME_TEST.test)), steps.map((s) => s.name).join(", "));
+});
+
+test("planVerification: a client test kept in src/ that no file in test/ imports is planned as one in test/ is", async () => {
+  const { pkg, test: older } = MOBILE_OLD_APP;
+  const files = {
+    [`${pkg}/package.json`]: JSON.stringify({ scripts: { build: "vite build" } }),
+    [`${pkg}/src/shell/updater.test.mjs`]: 'const U = await load("shell/updater");\nconst read = source("App.tsx");',
+    [`${pkg}/src/files/deep/save.test.mjs`]: 'readFileSync(new URL("./save.ts", import.meta.url)); readFileSync(new URL("../../theme.ts", import.meta.url));',
+    [`${pkg}/src/shell/keys.test.mjs`]: 'await load("shell/keys");',
+    [`${pkg}/test/keys.test.mjs`]: '// Its own tests.\nimport "../src/shell/keys.test.mjs";',
+    [`${pkg}/test/lists.test.mjs`]: "const tree = {\n  \"test/c.test.mjs\": \"import '../src/shell/updater.test.mjs';\",\n};",
+    [`${pkg}/${older}`]: 'await loadMany(["platform/native"]);',
+  };
+  const planned = (rels, tree = files) => {
+    const step = planVerification(rels.map((r) => `${pkg}/${r}`), fakeFs(tree)).find((s) => s.name.includes("node tests"));
+    return step ? step.cmd.split(" ").filter((w) => w.endsWith(".test.mjs")) : [];
+  };
+  assert.deepEqual(unwrappedSrcTests(pkg, fakeFs(files)), ["src/files/deep/save.test.mjs", "src/shell/updater.test.mjs"], "but the one with a wrapper, and the one with its own step");
+  // Itself changed. (`lists` names it in full, so is planned for it as for any source.)
+  assert.deepEqual(planned(["src/files/deep/save.test.mjs"]), ["src/files/deep/save.test.mjs"]);
+  assert.deepEqual(planned(["src/shell/updater.test.mjs"]), ["src/shell/updater.test.mjs", "test/lists.test.mjs"]);
+  assert.deepEqual(planned(["src/shell/keys.test.mjs"]), ["test/keys.test.mjs"], "through its wrapper alone, so once");
+  assert.deepEqual(planned(["src/shell/gone.test.mjs"]), [], "a deleted one");
+  assert.deepEqual(planned([older, "src/platform/native.ts"]), [], "its own step runs it");
+  // A source it names, from src/ or from itself.
+  assert.deepEqual(planned(["src/App.tsx"]), ["src/shell/updater.test.mjs"]);
+  assert.deepEqual(planned(["src/files/deep/save.ts"]), ["src/files/deep/save.test.mjs"]);
+  assert.deepEqual(planned(["src/theme.ts"]), ["src/files/deep/save.test.mjs"]);
+  assert.deepEqual(planned(["src/shell/theme.ts", "src/shell/update.ts", "src/other/updater.ts", "src/theme.css"]), [], "names like those it names");
+  // The limit on related tests does not drop them.
+  const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${pkg}/test/a${i}.test.mjs`, 'import "../src/theme.ts";']));
+  const all = planned(["src/theme.ts"], { ...files, ...many });
+  assert.equal(all.length, 24);
+  assert.ok(all.includes("src/files/deep/save.test.mjs"), all.join(" "));
+
+  // The tree's own: the same as the app's test runner has, read as code there and by its imports' lines here.
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  if (!existsSync(join(root, pkg, "package.json"))) return; // not run from a pill checkout
+  const { importSpecifiers, lex } = await import("../../client/app/tools/list-unit-tests.mjs");
+  const inSrc = readdirSync(join(root, pkg, "src"), { recursive: true }).filter((f) => f.endsWith(".test.mjs")).map((f) => `src/${f}`);
+  const imported = new Set();
+  for (const name of readdirSync(join(root, pkg, "test")).filter((n) => n.endsWith(".test.mjs"))) {
+    const text = readFileSync(join(root, pkg, "test", name), "utf8");
+    if (!text.includes("/src/") || !text.includes(".test.mjs")) continue; // names none of them: not worth the reading
+    const { code, literals } = lex(text);
+    for (const spec of importSpecifiers(code, literals)) imported.add(join("test", spec));
+  }
+  const own = unwrappedSrcTests(pkg, treeFs(root));
+  assert.deepEqual(own, inSrc.filter((f) => !imported.has(f) && f !== older).sort());
+  for (const t of own) {
+    const source = [".ts", ".tsx"].map((ext) => t.replace(/\.test\.mjs$/, ext)).filter((f) => existsSync(join(root, pkg, f)));
+    for (const changed of [t, ...source]) {
+      const steps = planVerification([`${pkg}/${changed}`], treeFs(root));
+      assert.ok(steps.some((s) => s.name.includes("node tests") && s.cmd.split(" ").includes(t)), `${changed}: ${steps.map((s) => s.name).join(", ")}`);
+    }
+  }
 });
 
 test("planVerification: a change to what the prebuilt Office WASM is built from runs client-wasm-sources.sh --check (no build)", () => {
@@ -875,6 +940,34 @@ test("planVerification: a change to anything the brand icon gate reads runs it, 
   }
 });
 
+test("planVerification: a file outside pill/scripts that its node tests load, by a static or a dynamic import, runs them", async () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  if (!existsSync(join(root, "pill/client/app/package.json"))) return; // not run from a pill checkout
+  const { importSpecifiers, lex } = await import("../../client/app/tools/list-unit-tests.mjs");
+  // From each test, through every file it imports.
+  const nodeTests = readdirSync(join(root, "pill/scripts/tests")).filter((n) => n.endsWith(".test.mjs")).map((n) => `pill/scripts/tests/${n}`);
+  const loaded = new Set(nodeTests);
+  for (const file of loaded) {
+    const { code, literals } = lex(readFileSync(join(root, file), "utf8"));
+    assert.doesNotMatch(code, /(?:^|[^\w$.])import\s*\(\s*(?!"@L\d+@"\s*\))/, `${file}: import() a path written out in full, or this test cannot follow it`);
+    for (const spec of importSpecifiers(code, literals)) {
+      if (spec.startsWith(".")) loaded.add(relative(root, resolve(root, dirname(file), spec)).replaceAll("\\", "/"));
+    }
+  }
+  assert.ok(loaded.has("pill/scripts/pill-merge-train.mjs"), [...loaded].join());
+  assert.deepEqual([...loaded].filter((f) => !f.startsWith("pill/scripts/")).sort(), [...SCRIPT_TESTS_IMPORT].sort(), "SCRIPT_TESTS_IMPORT is what they load");
+
+  const step = "pill/scripts: node tests";
+  for (const file of SCRIPT_TESTS_IMPORT) {
+    const planned = planVerification([file], treeFs(root)).find((s) => s.name === step);
+    assert.ok(planned && nodeTests.every((n) => planned.cmd.includes(n)), file);
+  }
+  const fs = fakeFs({ "pill/scripts/tests/pill-merge-train.test.mjs": "", [BRAND_ICONS]: "" });
+  const names = (file) => planVerification([file], fs).map((s) => s.name);
+  assert.deepEqual(names(BRAND_DRAWINGS), ["brand icons: every icon and mark as its master", step]);
+  assert.deepEqual(names("assets/brand/icon-system/tools/audit-icons.mjs"), ["brand icons: every icon and mark as its master"], "a tool none of them loads");
+});
+
 test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh, the entitlements, install.mjs or the suite runs pill-deploy.test.mjs", () => {
   const tree = {
     [PILL_DEPLOY_TEST]: "",
@@ -908,6 +1001,29 @@ test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh
   }
   const { [PILL_DEPLOY_TEST]: _t, ...noSuite } = tree;
   assert.deepEqual(planVerification(["pill/scripts/pill-deploy"], fakeFs(noSuite)), [], "a tree without the suite plans nothing for it");
+});
+
+test("planVerification: pill-dictation-worker's entitlements, or macos-sign.sh, run the signing scripts' test, once, and no crate's", () => {
+  const plist = "pill/crates/dictation-worker/pill-dictation-worker.entitlements";
+  const tree = {
+    [SIGN_MACOS_TEST]: "",
+    [plist]: "",
+    "pill/scripts/macos-sign.sh": "",
+    "pill/scripts/sign-macos-tarballs.sh": "",
+    "pill/Cargo.toml": "[workspace]\n",
+    "pill/crates/dictation-worker/Cargo.toml": '[package]\nname = "pill-dictation-worker"\n',
+  };
+  const fs = fakeFs(tree);
+  assert.deepEqual([...SIGN_MACOS_SURFACE], [plist, "pill/scripts/macos-sign.sh"]);
+  for (const files of [[plist], ["pill/scripts/macos-sign.sh"], [plist, "pill/scripts/macos-sign.sh", "pill/scripts/sign-macos-tarballs.sh"]]) {
+    const steps = planVerification(files, fs);
+    assert.deepEqual(steps.map((s) => [s.name, s.cmd, s.cwd]), [["pill/scripts: sign-macos-tarballs.sh", "bash pill/scripts/tests/sign-macos-tarballs.sh", "."]], files.join(" "));
+    assert.deepEqual(steps[0].keys, ["scripts:sign-macos-tarballs"]);
+  }
+  const { [SIGN_MACOS_TEST]: _t, ...noTest } = tree;
+  assert.deepEqual(planVerification([plist], fakeFs(noTest)), [], "a tree without the test plans nothing for it");
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  for (const file of [SIGN_MACOS_TEST, ...SIGN_MACOS_SURFACE]) assert.ok(existsSync(resolve(root, file)), file);
 });
 
 test("planVerification: the desktop's Chinese alone runs the phones' check of it, and never beside all of theirs", () => {
@@ -949,6 +1065,8 @@ test("planVerification: a file outside pill/mobile that its checks read runs tho
     ["pill/client/app/src/platform/native.ts", "clipboard-contract", "file-save-contract", "oauth-capture-contract", "ota-compat-guard", "quick-reply-contract", "selection-menu-contract", "share-intents-contract"],
     ["pill/crates/release/keys/root.json", "ota-contract", "store-hardening", "sync-web"],
     ["pill/client/app/public/licenses/NOTICE", "store-hardening"],
+    ["fastlane/metadata/android/en-US/title.txt", "store-hardening"],
+    ["fastlane/metadata/android/zh-CN/title.txt", "store-hardening"],
   ]) for (const lane of [undefined, "A", "B", "C", "C-leaf"]) assert.deepEqual(ours([file], fs, { lane }), [step(...tests)], `${file} (lane ${lane})`);
   assert.deepEqual(ours(["pill/desktop/Info.plist", "pill/desktop/src/notify.rs"]), [step("quick-reply-contract", "transport-rules")], "one step for them all");
   assert.deepEqual(ours(["pill/desktop/Info.plist", "pill/mobile/capacitor.config.ts"]).map((s) => s.name), ["pill/mobile: static checks"], "all of them have it");
@@ -1126,8 +1244,8 @@ test("planVerification: a change to what pill-agent.mjs is built from runs pill/
   const step = { name: "pill/agent-skill: check", cwd: "pill/agent-skill", cmd: "npm test", pkg: "pill/agent-skill", prepPkgs: ["pill/agent-skill"], keys: ["js:pill/agent-skill"] };
   const want = { ...step, forceCi: false };
 
-  // SKILL.md is bundled into pill-agent.mjs (src/mcp.ts imports it).
-  for (const rel of ["src/main.ts", "build.mjs", "pill-agent.mjs", "tsconfig.json", "test/agent.test.mjs", "SKILL.md"]) {
+  // SKILL.md is bundled into pill-agent.mjs (src/mcp.ts imports it), and any other Markdown but the README could be.
+  for (const rel of ["src/main.ts", "build.mjs", "pill-agent.mjs", "tsconfig.json", "test/agent.test.mjs", "SKILL.md", "src/HELP.md", "src/README.md"]) {
     assert.deepEqual(planVerification([`pill/agent-skill/${rel}`], fs), [want], rel);
   }
   for (const rel of ["package.json", "package-lock.json"]) {
@@ -1167,22 +1285,20 @@ test("planVerification: a change to what pill-agent.mjs is built from runs pill/
   ]);
   assert.equal(reverifyOverlap(laneA, planVerification(["pill/agent-skill/src/line.ts"], fs, { lane: "A" })), "js:pill/agent-skill");
 
-  // The real package: its test script still compares the built file, and all it takes from outside itself plans this check.
-  assert.match(JSON.parse(manifest).scripts.test, /\bnpm run check\b/);
-  const outside = new Set();
-  const visit = (file) => {
-    for (const [, spec] of readFileSync(file, "utf8").matchAll(/(?:\bfrom|\bimport|\bload\()\s*"(\.{1,2}\/[^"]+)"/g)) {
-      // The tests' load() takes a path from the package's folder.
-      const at = resolve(file.includes("/test/") && spec.endsWith(".ts") ? join(root, AGENT_SKILL_PKG) : dirname(file), spec.replace(/\.js$/, ".ts"));
-      const rel = relative(root, at);
-      if (rel.startsWith(`${AGENT_SKILL_PKG}/`) || outside.has(rel)) continue;
-      outside.add(rel);
-      visit(at);
-    }
-  };
-  for (const dir of ["src", "test"]) for (const n of readdirSync(join(root, AGENT_SKILL_PKG, dir))) if (/\.(ts|mjs)$/.test(n)) visit(join(root, AGENT_SKILL_PKG, dir, n));
-  assert.ok(outside.has("pill/client/sync/src/frames.ts") && outside.has("pill/client/sync/src/pill_link/tunnel.ts"), [...outside].join());
-  for (const file of outside) assert.ok(touchesAgentSkill(file), `${file} is built into pill-agent.mjs: touchesAgentSkill must say so`);
+  // The real package: its tests, which the branches that change what is bundled run, still compare the built file and
+  // hold touchesAgentSkill to esbuild's own list of inputs. They do not run for a change to touchesAgentSkill alone, so
+  // it is held here to the files the committed pill-agent.mjs names (esbuild heads each module with its path).
+  assert.match(JSON.parse(manifest).scripts.test, /\bnpm run check\b.*\btest\/\*\.test\.mjs/);
+  const guard = readFileSync(join(root, AGENT_SKILL_PKG, "test/inputs-coverage.test.mjs"), "utf8");
+  // What it imports from the train, in any order: a rename here that forgets it would leave its import unresolved.
+  const [, names] = /import\s*\{([^}]*)\}\s*from "\.\.\/\.\.\/scripts\/pill-merge-train\.mjs"/.exec(guard) || assert.fail("the guard imports from the merge train");
+  const imported = names.split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean);
+  assert.ok(imported.length > 0, "by name");
+  for (const name of imported) assert.ok(name in train, `test/inputs-coverage.test.mjs imports ${name}, which pill-merge-train.mjs does not export`);
+  const built = readFileSync(join(root, AGENT_SKILL_PKG, "pill-agent.mjs"), "utf8");
+  const bundled = [...built.matchAll(/^\/\/ (\S+\.(?:ts|md))$/gm)].map(([, path]) => join(AGENT_SKILL_PKG, path));
+  for (const file of ["pill/agent-skill/SKILL.md", "pill/agent-skill/src/main.ts", "pill/client/sync/src/frames.ts", "pill/client/sync/src/pill_link/tunnel.ts"]) assert.ok(bundled.includes(file), `${file} in ${bundled.join()}`);
+  for (const file of bundled) assert.ok(touchesAgentSkill(file), `${file} is built into pill-agent.mjs: touchesAgentSkill must say so`);
   const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
   assert.match(ci, /^\s+npm --prefix pill\/agent-skill test$/m);
 });
@@ -1896,15 +2012,61 @@ test("merge (non-squash): a branch with an AI trailer or an AI author/committer 
   }
   const r102 = board.replies.find((r) => r.seq === 102).body;
   assert.ok(r102.includes(AI_TRAILER) && r102.includes("wip-push.sh") && !r102.includes("--reset-author"));
+  const from = before.slice(0, 12);
+  assert.ok(r102.includes(`\n2. \`git rebase -i ${from}\` and mark each named commit \`edit\`, them alone`), r102);
+  assert.ok(r102.includes("\n3. at each stop run `git commit --amend`, deleting its AI trailer lines, then"), r102);
   const r103 = board.replies.find((r) => r.seq === 103).body;
-  const oldest = sh(fx.dev, "rev-parse", "fix/ident~1").slice(0, 12);
-  // Onto origin/main, never from the oldest hit (`<sha>^`), which would replay a merged main's commits (Review 1 P2-2).
-  assert.ok(r103.includes("`git fetch origin && git rebase origin/main --exec 'git commit --amend --no-edit --reset-author'`"), r103);
-  assert.ok(!r103.includes("^ --exec") && !r103.includes(oldest + "^"), r103);
+  // The named commits alone, from where the branch left main: no `--exec` over every commit, whoever wrote it.
+  assert.ok(r103.includes(`\n2. \`git rebase -i ${from}\` and mark each named commit \`edit\`, them alone`), r103);
+  assert.ok(r103.includes("\n3. at each stop run `git commit --amend --no-edit` (adding `--reset-author` where an AI author is named), then"), r103);
+  assert.ok(!r103.includes("--exec") && !r103.includes("--rebase-merges") && !r103.includes("git diff"), r103);
   assert.ok(r103.includes("committer: Codex CLI <codex@openai.com>"));
   const history = mainHistory(fx, before);
   assert.ok(!/anthropic|openai|claude|codex/i.test(history), history);
   assert.ok(!fx.has(fx.originMain(), "t1.txt") && !fx.has(fx.originMain(), "i1.txt"));
+});
+
+test("ejected for AI attribution under a merged main: merges kept, the files checked after, every commit at fault named", (t) => {
+  const fx = fixture(t);
+  const ai = ["Claude Code", "noreply@anthropic.com"];
+  branchOf(fx, "fix/merged", Array.from({ length: 23 }, (_, n) => ({ files: { [`f${n}.txt`]: `${n}\n` }, message: `fix: number ${n}\n`, author: ai })));
+  const main = branchOf(fx, "elsewhere", [{ files: { "theirs.txt": "theirs\n" }, message: "fix: someone else's\n" }]);
+  sh(fx.dev, "push", "--quiet", "origin", `${main}:refs/heads/main`);
+  sh(fx.dev, "checkout", "--quiet", "fix/merged");
+  sh(fx.dev, "merge", "--quiet", "--no-ff", "-m", "merge main", main);
+  const head = sh(fx.dev, "rev-parse", "HEAD");
+  sh(fx.dev, "push", "--quiet", "--force", "origin", "fix/merged:refs/heads/fix/merged");
+  sh(fx.dev, "checkout", "--quiet", "main");
+  const board = new MockBoard([post(101, "fix/merged", head)]);
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "ai-attribution"]]);
+  const body = board.replies.find((r) => r.seq === 101).body;
+  // The lead-in fits whatever the steps say, a branch not to be rewritten where it is too.
+  assert.ok(body.includes("\nTo fix, on the branch:\n\n1. set your own"), body);
+  assert.ok(body.includes(`\n2. keep the branch's head from before the rebase: \`git update-ref refs/worktree/pre-rebase HEAD\`\n3. \`git rebase -i --rebase-merges ${main.slice(0, 12)}\` and mark each named commit \`edit\` (for a merge,`), body);
+  assert.ok(body.includes("\n4. at each stop run `git commit --amend --no-edit --reset-author`, then"), body);
+  assert.ok(body.includes("\n5. before you push, check that `git diff refs/worktree/pre-rebase HEAD` is empty"), body);
+  // Past the 20 shown, by id and what is at fault: only what is named is rewritten.
+  assert.match(body, /\(and 3 more: [0-9a-f]{12} author, [0-9a-f]{12} author, [0-9a-f]{12} author\)/);
+  for (const sha of sh(fx.dev, "rev-list", "--no-merges", `${main}..${head}`).split("\n")) assert.ok(body.includes(sha.slice(0, 12)), sha);
+});
+
+test("ejected for more than 20 AI trailers: an AI author past them is named as one", (t) => {
+  const fx = fixture(t);
+  const ai = ["Claude Code", "noreply@anthropic.com"];
+  // A trailer on each of 21; the first is by an AI author too, and one more has an AI committer alone.
+  const head = branchOf(fx, "fix/many", [
+    ...Array.from({ length: 21 }, (_, n) => ({ files: { [`f${n}.txt`]: `${n}\n` }, message: `fix: number ${n}\n\n${AI_TRAILER}\n`, ...(n === 20 ? { author: ai } : {}) })),
+    { files: { "c.txt": "c\n" }, message: "fix: committed by a tool\n", committer: ai },
+  ]);
+  const board = new MockBoard([post(101, "fix/many", head)]);
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "ai-attribution"]]);
+  const body = board.replies.find((r) => r.seq === 101).body;
+  const at = (n) => sh(fx.dev, "rev-parse", `${head}~${n}`).slice(0, 12);
+  assert.ok(body.includes("(adding `--reset-author` where an AI author is named)"), body);
+  assert.ok(body.includes(`- \`${at(1)} ${AI_TRAILER}\``) && !body.includes(" author: "), body);
+  assert.ok(body.includes(`\n- (and 3 more: ${at(21)} trailer, ${at(0)} committer, ${at(1)} author)\n`), body);
 });
 
 test("squash: AI trailers (single or multi-commit) and AI identities are refused, not squashed away", (t) => {
@@ -2061,15 +2223,32 @@ test("the re-author reply leaves a merged main's commits alone (Review 1 P2-2 re
   const s = runBatch(opts(fx), deps(fx, board));
   assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "ai-attribution"]]);
   const body = board.replies.find((r) => r.seq === 101).body;
-  const cmd = body.match(/`(git fetch origin && git rebase origin\/main --exec '[^']+')`/)?.[1];
-  assert.ok(cmd, body);
+  const told = (re) => body.match(re)?.[1] ?? assert.fail(body);
+  const rebase = told(/^3\. `(git rebase -i --rebase-merges [0-9a-f]{12})`/m);
+  const amend = told(/^4\. at each stop run `(git commit [^`]+)`, then/m);
+  const check = told(/^5\. before you push, check that `(git diff [^` ]+ HEAD)` is empty/m);
+  const keep = told(/^2\. keep the branch's head from before the rebase: `(git update-ref [^`]+)`$/m);
 
-  // Follow it verbatim, as an agent would.
+  // Follow it as an agent would: its commands as said, `edit` on the one named commit. The branch has moved past
+  // the reviewed commit by now: what came after is not a file the rebase lost.
   sh(fx.dev, "checkout", "--quiet", "feat");
-  execFileSync("bash", ["-c", cmd], { cwd: fx.dev, stdio: ["pipe", "pipe", "pipe"] });
-  const log = sh(fx.dev, "log", "--format=%s|%an", "origin/main..HEAD").split("\n");
-  assert.deepEqual(log, ["feat: two|Test", "feat: one|Test"], "only the branch's own commits, re-authored; main's left out");
+  write(fx.dev, { "later.txt": "later\n" });
+  sh(fx.dev, "add", "-A");
+  sh(fx.dev, "commit", "--quiet", "-m", "feat: later");
+  const named = told(/^- `([0-9a-f]{12}) author: /m);
+  const todo = join(fx.dev, ".git", "todo.sh");
+  writeFileSync(todo, `awk -v at=${named} '$1 == "pick" && index(at, $2) == 1 { sub(/^pick/, "edit") } { print }' "$1" >"$1.new" && mv "$1.new" "$1"\n`);
+  const follow = (cmd) => execFileSync("bash", ["-c", cmd], { cwd: fx.dev, encoding: "utf8", env: { ...process.env, GIT_SEQUENCE_EDITOR: `sh '${todo}'`, GIT_EDITOR: "true" }, stdio: ["pipe", "pipe", "pipe"] });
+  follow(keep);
+  follow(rebase);
+  assert.equal(sh(fx.dev, "log", "-1", "--format=%s"), "feat: one", "stopped at the named commit");
+  follow(`${amend} && git rebase --continue`);
+  assert.equal(sh(fx.dev, "status", "--porcelain=v2", "--branch").match(/^# branch\.head (.*)$/m)[1], "feat", "one stop, then done");
+  const log = sh(fx.dev, "log", "--no-merges", "--topo-order", "--format=%s|%an", "origin/main..HEAD").split("\n");
+  assert.deepEqual(log, ["feat: later|Test", "feat: two|Test", "feat: one|Test"], "the AI's commit re-authored; main's left out");
   assert.equal(sh(fx.dev, "log", "-1", "--format=%an", "origin/main"), "Other Person");
+  sh(fx.dev, "merge-base", "--is-ancestor", "origin/main", "HEAD");
+  assert.equal(follow(check), "", "no file changed");
   sh(fx.dev, "checkout", "--quiet", "main");
 });
 
@@ -2978,6 +3157,28 @@ test("rosterGuard: a branch adding an integration without the generated files is
   assert.equal(guard("origin/main", r.commit).status, "clean");
 });
 
+// d07ceaed was merged by hand, its checks picked by hand: client/sync's and the web app's, not pill/agent-skill's, which
+// the train plans for client/sync/src/frames.ts. pill-agent.mjs was behind on main until 82fa5a56.
+test("rosterGuard: lists the checks the train would run on a hand merge, pill/agent-skill's for a client/sync change", (t) => {
+  const fx = fixture(t);
+  fx.landOnMain({
+    "pill/agent-skill/package.json": JSON.stringify({ scripts: { test: "true" } }),
+    "pill/client/sync/package.json": JSON.stringify({ scripts: { build: "true" } }),
+    "pill/client/sync/src/frames.ts": "export const VERSION = 1;\n",
+  }, "packages");
+  const tip = fx.branch("feat/frames", { "pill/client/sync/src/frames.ts": "export const VERSION = 2;\n" });
+  const { guard } = guardRig(t, fx);
+  const r = guard("origin/main", tip);
+  assert.equal(r.ok, true, "listed, not run: the exit code is the roster's alone");
+  assert.deepEqual(r.checks.map((c) => c.name), ["pill/client/sync: build", "pill/agent-skill: check"]);
+  assert.deepEqual(r.checks[1], { name: "pill/agent-skill: check", cwd: "pill/agent-skill", cmd: "npm test" });
+
+  const cli = spawnSync(process.execPath, [SCRIPT, "--roster-guard", "--tip", tip], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, PILL_THREAD: "" } });
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+  assert.match(cli.stdout, /the train would run 2 check\(s\) on [0-9a-f]{10}\.\.[0-9a-f]{10}; none is run here/);
+  assert.match(cli.stdout, /^ {2}pill\/agent-skill: check: \(cd pill\/agent-skill && npm test\)$/m);
+});
+
 test("rosterGuard: a drift main already carries is reported (inherited) on a tip that touches no integration", (t) => {
   const fx = fixture(t, { roster: true });
   // A hand merge landed a manifest without the roster: every later tip inherits it.
@@ -2989,6 +3190,31 @@ test("rosterGuard: a drift main already carries is reported (inherited) on a tip
   assert.equal(r.touched, false);
   assert.equal(r.inherited, true);
   assert.deepEqual(r.generated, [ROSTER_PATH]);
+
+  // The tip alone plans nothing: the checks listed are the regenerated commit's, and the line names that range.
+  assert.deepEqual(planVerification(["README.md"], gitTreeFs(makeGit(fx.runner), tip)), []);
+  assert.deepEqual(r.checks.map((c) => c.name), ["integrations: roster.gen.ts check"]);
+  const cli = spawnSync(process.execPath, [SCRIPT, "--roster-guard", "--tip", tip], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, PILL_THREAD: "" } });
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+  const fixed = /or push ([0-9a-f]{40}),/.exec(cli.stdout)?.[1];
+  assert.ok(fixed && fixed !== tip, cli.stdout);
+  assert.ok(cli.stdout.includes(`the train would run 1 check(s) on ${r.base.slice(0, 10)}..${fixed.slice(0, 10)}; none is run here`), cli.stdout);
+});
+
+test("rosterGuard: the checks are planned from its worktree, as from the commit's tree, not a git process a file", (t) => {
+  const fx = fixture(t, { icons: true });
+  const tip = fx.branch("feat/gamma", { "pill/plugins/integrations/gamma/pill-plugin.json": '{"id":"gamma"}\n', "pill/scripts/tests/x.test.mjs": "" });
+  const { git } = guardRig(t, fx);
+  const calls = [];
+  const counted = Object.assign((args, o) => (calls.push(args), git(args, o)), { try: (args, o) => (calls.push(args), git.try(args, o)) });
+  const wt = makeWorktree(counted, fx.root);
+  t.after(() => wt.dispose());
+  const r = rosterGuard({ git: counted, worktree: wt, base: "origin/main", tip });
+  assert.equal(r.status, "drift");
+  assert.deepEqual(calls.filter(([cmd, flag]) => cmd === "ls-tree" || (cmd === "cat-file" && flag === "blob")), []);
+  const want = planVerification(changedFiles(git, r.base, r.commit), gitTreeFs(git, r.commit)).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
+  assert.ok(want.length > 1, JSON.stringify(want));
+  assert.deepEqual(r.checks, want);
 });
 
 test("rosterGuard: a failing generator or a leftover conflict marker is an error, never clean", (t) => {
@@ -3006,6 +3232,42 @@ test("rosterGuard: a failing generator or a leftover conflict marker is an error
   assert.equal(m.status, "error");
   assert.equal(m.ok, false);
   assert.match(m.error, /conflict markers in .*icons\.gen\.ts/);
+  assert.ok(m.checks.length > 0, "what the train would run is listed all the same");
+
+  // A worktree that cannot be made is reported as an error too, not thrown.
+  const { git } = guardRig(t, fx2);
+  const broken = { checkout: () => { throw new Error("no space left"); } };
+  const w = rosterGuard({ git, worktree: broken, base: "origin/main", tip: marked });
+  assert.deepEqual([w.status, w.ok, w.error, w.checks], ["error", false, "no space left", []]);
+});
+
+test("rosterGuard: a checkout that fails once the drift is known is an error that keeps the regenerated commit", (t) => {
+  const fx = fixture(t, { icons: true });
+  const tip = fx.branch("feat/gamma", { "pill/plugins/integrations/gamma/pill-plugin.json": '{"id":"gamma"}\n' });
+  const { git } = guardRig(t, fx);
+  const wt = makeWorktree(git, fx.root);
+  t.after(() => wt.dispose());
+  // The tip is checked out (its plan, then the generator); the regenerated commit is not.
+  const full = { checkout: (sha) => { if (sha !== tip) throw new Error("no space left"); return wt.checkout(sha); } };
+  const r = rosterGuard({ git, worktree: full, base: "origin/main", tip });
+  assert.deepEqual([r.status, r.ok, r.error, r.checks], ["error", false, "no space left", []]);
+  assert.notEqual(r.commit, tip);
+  assert.equal(git(["rev-parse", `${r.commit}^`]).trim(), tip);
+  assert.deepEqual(r.generated, [ROSTER_PATH]);
+
+  // From the command line, by a hook that refuses that checkout: reported, the commit named, nothing moved.
+  writeFileSync(join(fx.runner, ".git/hooks/post-checkout"), `#!/bin/sh\n[ "$2" = ${tip} ] || { echo "no space left" >&2; exit 1; }\n`, { mode: 0o755 });
+  sh(fx.runner, "branch", "--quiet", "batch", tip);
+  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, "--roster-guard", "--tip", "batch", "--fix", ...args], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, PILL_THREAD: "" } });
+  const said = cli();
+  assert.equal(said.status, 1, said.stdout + said.stderr);
+  assert.match(said.stdout, /^roster-guard: FAILED: .*no space left/m);
+  assert.match(said.stdout, /^roster-guard: .*roster\.gen\.ts behind the plugins, written again in [0-9a-f]{40}; .*rerun$/m);
+  assert.doesNotMatch(said.stdout, /the train would run/);
+  const json = JSON.parse(cli("--json").stdout);
+  assert.equal(json.status, "error");
+  assert.equal(sh(fx.runner, "rev-parse", `${json.commit}^`), tip);
+  assert.equal(sh(fx.runner, "rev-parse", "batch"), tip);
 });
 
 test("rosterGuard: a base with no merge base with the tip is still reported as a commit SHA", (t) => {
@@ -3029,6 +3291,12 @@ test("rosterGuard: a tree without the roster generator has nothing to check", (t
   assert.equal(r.status, "no-generator");
   assert.equal(r.ok, true);
   assert.equal(r.touched, true);
+
+  // Its checkout failing is an error too, not thrown.
+  const { git } = guardRig(t, fx);
+  const broken = { checkout: () => { throw new Error("no space left"); } };
+  const w = rosterGuard({ git, worktree: broken, base: "origin/main", tip });
+  assert.deepEqual([w.status, w.ok, w.error, w.commit, w.checks], ["error", false, "no space left", tip, []]);
 });
 
 test("parseArgs --roster-guard: no lane or holder; --base/--tip/--fix are its alone", () => {
@@ -4926,7 +5194,7 @@ test("#32818 M2 files beside the crates (pill/harnesses, pill/providers, pill/fo
   // A consumer whose crate is not in this tree is skipped, never guessed (pill-release is not in it here).
   assert.deepEqual(names(["pill/changelog/redpill.json"]), []);
   // Built-in integrations as a whole stay the offline audit's (lane C-leaf): no Rust for a manifest-only change.
-  assert.deepEqual(names(["pill/plugins/integrations/stripe/pill-plugin.json"]), []);
+  assert.deepEqual(names(["pill/plugins/integrations/int-x/pill-plugin.json"]), []);
   // Nor anything else beside the crates.
   assert.deepEqual(names(["pill/docs/guide.md", "pill/packaging/other.json", "pill/harnesses-old/x.json"]), []);
   // C-leaf: an outside file is never a test target, so its crates run their whole suites.
@@ -4942,6 +5210,62 @@ test("#74653 each pill-link vectors file on its own plans the crypto crate's cli
   for (const file of ["vectors.json", "vectors-v2.json", "vectors-v3.json"]) {
     const plan = planVerification([`pill/vendor/pill-link/web/test/${file}`], fs);
     assert.deepEqual(plan.map((s) => s.name), ["rust: clippy pill-link-crypto", "rust: tests pill-link-crypto"], file);
+  }
+});
+
+test("each pill-link vectors file plans the client tests that read it, on every lane, and no others", () => {
+  const web = "vendor/pill-link/web/test";
+  const [sync, app] = ["pill/client/sync", "pill/client/app"];
+  const fs = fakeFs({
+    [`${sync}/package.json`]: JSON.stringify({ scripts: { build: "tsc -p ." } }),
+    [`${sync}/test/v1.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors.json"))`,
+    [`${sync}/test/v2.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors-v2.json"))`,
+    [`${sync}/test/v3.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors-v3.json")); readFileSync(resolve(PILL, "${web}/vectors-v2.json"))`,
+    [`${sync}/test/none.test.ts`]: 'import "../src/feed.js";',
+    [`${sync}/test/helper.ts`]: `"${web}/vectors-v2.json"`,
+    [`${app}/package.json`]: JSON.stringify({ scripts: { build: "vite build" } }),
+    [`${app}/tsconfig.json`]: JSON.stringify({ compilerOptions: { paths: { "@pill/sync": ["../sync/src/index.ts"] } } }),
+    [`${app}/test/join.test.mjs`]: `new URL("../../../${web}/vectors.json", import.meta.url)`,
+    [`${app}/test/widget.test.mjs`]: '"../../../mobile/test-vectors/widget-vectors.json"',
+  });
+  const step = (pkg, n) => `${pkg}: tests that read pill-link's vectors (${n})`;
+  const ran = (plan, pkg) => (plan.find((s) => s.name.startsWith(`${pkg}: tests that read`))?.cmd.match(/\S+\.test\.m?js/g)) ?? [];
+  for (const [file, inSync, inApp] of [
+    ["vectors.json", ["dist/test/v1.test.js"], ["test/join.test.mjs"]],
+    ["vectors-v2.json", ["dist/test/v2.test.js", "dist/test/v3.test.js"], []],
+    ["vectors-v3.json", ["dist/test/v3.test.js"], []],
+  ]) {
+    for (const lane of ["A", "B", "C", "C-leaf"]) {
+      const plan = planVerification([`pill/${web}/${file}`], fs, { lane });
+      // Built first: the sync tests run from dist/. The app's need no build of it.
+      const want = [...(inApp.length ? [step(app, inApp.length)] : []), `${sync}: build`, step(sync, inSync.length)];
+      assert.deepEqual(plan.map((s) => s.name), want, `${file} ${lane}`);
+      assert.deepEqual(ran(plan, sync), inSync, file);
+      assert.deepEqual(ran(plan, app), inApp, file);
+      for (const s of plan) assert.deepEqual([s.cwd, s.pkg, s.keys], s.name.startsWith(app) ? [app, app, [`js:${app}`]] : [sync, sync, [`js:${sync}`]], s.name);
+      if (inApp.length) assert.deepEqual(plan[0].prepPkgs, [sync, app], "its sibling's node_modules too");
+    }
+  }
+  // Beside a change to the package itself: one build, before the tests.
+  assert.deepEqual(planVerification([`pill/${web}/vectors-v3.json`, `${sync}/src/relay.ts`], fs).map((s) => s.name), [`${sync}: build`, step(sync, 1)]);
+  assert.deepEqual(planVerification([`pill/${web}/other.json`, "pill/vendor/pill-link/docs/protocol.md"], fs), []);
+});
+
+test("the client tests that read pill-link's vectors, in this tree: each version's, with those that start a real hub left out by name", () => {
+  const fs = checkoutFs();
+  const cmds = (file) => planVerification([`pill/vendor/pill-link/web/test/${file}`], fs, { lane: "A" }).filter((s) => s.name.includes("tests that read pill-link's vectors")).map((s) => s.cmd).join("\n");
+  assert.match(cmds("vectors-v3.json"), /dist\/test\/relay-early\.test\.js/);
+  assert.match(cmds("vectors-v2.json"), /dist\/test\/pill-link-v2-vectors\.test\.js/);
+  assert.match(cmds("vectors-v2.json"), /dist\/test\/relay-early\.test\.js/, "it reads version 2's reply too");
+  const v1 = cmds("vectors.json");
+  assert.match(v1, /dist\/test\/relay\.test\.js/);
+  assert.match(v1, / test\/hub-config\.test\.mjs/);
+  // No Rust is built for them: a planned sync test that starts the real hub must say so in its name, or it fails for want of one.
+  for (const [, name] of v1.matchAll(/dist\/test\/(\S+)\.test\.js/g)) {
+    const text = fs.readText(`pill/client/sync/test/${name}.test.ts`);
+    for (const body of text.split(/^(?=test\()/m).slice(1)) {
+      if (/\bRealHub\.start\(/.test(body)) assert.ok(body.split("\n", 1)[0].includes(CLIENT_VECTORS.skip), `${name}.test.ts: ${body.split("\n", 1)[0]}`);
+    }
   }
 });
 
@@ -5051,6 +5375,61 @@ test(GUARD_TITLE, () => {
   // And each reader runs where it is planned: a target its Cargo.toml has, its module declared (#33453 R1-M-b).
   const problems = [...new Set(RUNTIME_READS.flatMap(([, srcs]) => srcs))].map((src) => readerTargetProblem(src, tree)).filter(Boolean);
   assert.deepEqual(problems, [], "fix runtimeReadTarget, or the reader's entry in RUNTIME_READS");
+});
+
+test("#74862 a change to the vendored keepass, which its workspace excludes, plans pill-vault-sync's clippy and tests, not its own", () => {
+  const vaultSync = ["rust: clippy pill-vault-sync", "rust: tests pill-vault-sync"];
+  const fs = fakeFs({
+    "pill/Cargo.toml": '[workspace]\nmembers = ["crates/vault-sync"]\nexclude = ["vendor/keepass"]\n',
+    "pill/crates/vault-sync/Cargo.toml": '[package]\nname = "pill-vault-sync"\n',
+    "pill/vendor/keepass/Cargo.toml": '[package]\nname = "keepass"\n',
+    "pill/vendor/keepass-other/Cargo.toml": '[package]\nname = "keepass-other"\n',
+  });
+  const rust = (files, lane, tree = fs) => planVerification(files, tree, { lane }).filter((s) => /^rust: (clippy|tests) /.test(s.name));
+  const names = (...args) => rust(...args).map((s) => s.name);
+  for (const lane of [undefined, "A", "B", "C", "C-leaf"]) {
+    for (const file of ["src/format/xml_db/entry.rs", "src/lib.rs", "Cargo.toml", "README.md"]) {
+      const steps = rust([`pill/vendor/keepass/${file}`], lane);
+      assert.deepEqual(steps.map((s) => s.name), vaultSync, `${file}, lane ${lane}`);
+      // From pill/, where pill-vault-sync is a member, and its whole suite, lane C-leaf's too.
+      assert.match(steps[0].cmd, /^cd pill && cargo clippy --locked -p pill-vault-sync --all-targets /);
+      assert.match(steps[1].cmd, /^cd pill && .*cargo nextest run --locked -p pill-vault-sync --no-tests=pass; else cargo test --locked -p pill-vault-sync; fi$/);
+      for (const { cmd } of steps) assert.doesNotMatch(cmd, /keepass/);
+    }
+    assert.deepEqual(names(["pill/vendor/keepass/PILL.md"], lane), [], "its notes are compiled into nothing");
+    assert.deepEqual(names(["pill/vendor/keepass/src/lib.rs", "pill/crates/vault-sync/src/lib.rs"], lane), vaultSync, "both changed: once");
+    assert.deepEqual(names(["pill/vendor/keepass-other/src/lib.rs"], lane), ["rust: clippy keepass-other", "rust: tests keepass-other"], "a folder's name, whole");
+  }
+
+  // The tree's own: the same, and pill-node, which links it through pill-vault-sync, is still checked off lane A.
+  const tree = checkoutFs();
+  if (!tree.exists("pill/vendor/keepass/Cargo.toml")) return; // not run from a pill checkout, or upstream has the fix
+  for (const lane of ["A", "C"]) {
+    const plan = planVerification(["pill/vendor/keepass/src/lib.rs"], tree, { lane }).map((s) => s.name);
+    assert.deepEqual(plan.filter((n) => /^rust: (clippy|tests) /.test(n)), vaultSync, `lane ${lane}`);
+    assert.equal(plan.includes(`rust: cargo check ${NODE_WORKSPACE}`), lane !== "A", `lane ${lane}`);
+  }
+});
+
+test("#74862 drift guard: EXCLUDED_CRATES is each crate a workspace excludes that is none of its own, by the member that builds it by path", () => {
+  const fs = checkoutFs();
+  if (!fs.exists("pill/crates/hub/Cargo.toml")) return; // not run from a pill checkout
+  const excludes = (manifest) => {
+    const list = /^exclude\s*=\s*\[([^\]]*)\]/m.exec(fs.readText(manifest).replace(/#.*$/gm, ""))?.[1] || "";
+    return [...list.matchAll(/"([^"]+)"/g)].map((m) => normPath(`${dirname(manifest)}/${m[1]}`));
+  };
+  const excluded = workspacesUnder(".", fs).flatMap(excludes);
+  assert.ok(excluded.length > 0, "no workspace excludes any: is it reading the tree?");
+  const text = (dir) => fs.readText(`${dir}/Cargo.toml`) || "";
+  const bare = excluded.filter((dir) => packageName(text(dir)) && !/^\[workspace\]/m.test(text(dir)));
+  assert.deepEqual(EXCLUDED_CRATES.map(([dir]) => dir).sort(), bare.sort(), "EXCLUDED_CRATES in pill-merge-train.mjs");
+  for (const [dir, testedBy] of EXCLUDED_CRATES) {
+    const paths = [...text(testedBy).matchAll(/\bpath\s*=\s*"([^"]+)"/g)].map((m) => normPath(`${testedBy}/${m[1]}`));
+    assert.ok(paths.includes(dir), `${testedBy} builds ${dir} by path`);
+    const { workspace } = crateOf(`${testedBy}/Cargo.toml`, fs);
+    assert.ok(workspaceMembers(workspace, fs).includes(packageName(text(testedBy))), `${testedBy} is a member of ${workspace}`);
+    assert.ok(!excluded.includes(testedBy), `${testedBy} is not excluded itself`);
+  }
 });
 
 test("#33453 M1 COMPILED_IN_GUARD.pattern names exactly one test of this file, the drift guard", () => {
@@ -6097,7 +6476,7 @@ test("#32818 M2 Step 4 a .rs or Cargo.toml change (or a file COMPILED_IN_ELSEWHE
     assert.equal(guard([f]).length, 1, f);
   }
   // Nothing that cannot add an include: Cargo.lock, docs, client code, a manifest the table does not name.
-  for (const f of ["pill/Cargo.lock", "pill/crates/hub/README.md", "pill/client/app/src/main.ts", "pill/plugins/integrations/stripe/pill-plugin.json"]) {
+  for (const f of ["pill/Cargo.lock", "pill/crates/hub/README.md", "pill/client/app/src/main.ts", "pill/plugins/integrations/int-x/pill-plugin.json"]) {
     assert.deepEqual(guard([f]), [], f);
   }
   // Once, however many files; and not beside the scripts' node tests, which run it already.

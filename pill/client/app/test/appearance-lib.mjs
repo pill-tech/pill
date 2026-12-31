@@ -23,7 +23,7 @@ registerHooks({
     if (at.parentURL.includes("/sync/src/")) return next(name.replace(/^(\..*)\.js$/, "$1.ts"), at);
     if (name === "solid-js") return next(browserSolid(), at);
     // The catalogs have a namespace of that name, which is only words.
-    if (name === "./platform" && !at.parentURL.includes("/i18n/catalogs/")) return { url: PLATFORM, format: "module", shortCircuit: true };
+    if ((name === "./platform" || name === "../platform/index") && !at.parentURL.includes("/i18n/catalogs/")) return { url: PLATFORM, format: "module", shortCircuit: true };
     return next(/^\.\.?\/[\w./-]*[\w-]$/.test(name) && !/\.(?:[cm]?[jt]sx?|json|css|svg)$/.test(name) ? `${name}.ts` : name, at);
   },
 });

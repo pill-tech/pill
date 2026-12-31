@@ -90,12 +90,15 @@ test("a held key's repeats, a press an input method composes with, and one alrea
   }
 });
 
-test("a Latin letter decides by itself: Dvorak's B and Colemak's K at QWERTY's N are not, n anywhere is", () => {
+test("a Latin layout's character decides by itself: Dvorak's B, Colemak's K and bépo's ' at QWERTY's N are not, n anywhere is", () => {
   for (const [apple, mod] of [[true, { metaKey: true }], [false, { ctrlKey: true }]]) {
     // Dvorak: B sits where QWERTY's N is.
     assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "b", code: "KeyN" }), apple), false);
     // Colemak: K sits there (⌘K / Ctrl+K is Search's): never New thread.
     assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "k", code: "KeyN" }), apple), false);
+    // Bépo: an apostrophe sits there, straight or curly.
+    assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "'", code: "KeyN" }), apple), false);
+    assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "’", code: "KeyN" }), apple), false);
     // Dvorak's N is where QWERTY's L is: its letter decides.
     assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "n", code: "KeyL" }), apple), true);
     // Caps Lock: N.
@@ -107,6 +110,8 @@ test("another script's letter (Cyrillic, Greek) goes by N's place; a dead or unn
   for (const [apple, mod] of [[true, { metaKey: true }], [false, { ctrlKey: true }]]) {
     assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "т", code: "KeyN" }), apple), true);
     assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "ν", code: "KeyN" }), apple), true);
+    // Thai's is a vowel sign, no letter.
+    assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "ื", code: "KeyN" }), apple), true);
     assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "Unidentified", code: "KeyN" }), apple), true);
     // Elsewhere, not.
     assert.equal(S.isNewThreadShortcut(press({ ...mod, key: "т", code: "KeyL" }), apple), false);

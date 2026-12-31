@@ -66,6 +66,8 @@ const HEAD = `(() => {
     },
   };
 })()`;
+/** Whether the hub offers the redesigned Overview: a phone's outcomes, "Other" among them, then stand under it. */
+const V2 = /\bproject_overview_v2\b/.test(process.env.PILL_DEMO_HUB_ENV ?? "");
 const UNDER = (name, title = "Overview") => ({ trail: [name], title, under: "", current: "title" });
 const ALONE = (title, under = "") => ({ trail: [], title, under, current: "" });
 
@@ -177,12 +179,13 @@ for (const width of [360, 480])
 test("a phone: a project's Other under its project, a long name cut and never the title, its buttons beside it", LIVE, (t) =>
   opened(t, PHONE, async ({ app, short, long, load, reads }) => {
     const other = (p) => `#/p/${p.id}/o/other`;
+    const want = (name) => (V2 ? { ...UNDER("Overview", "Other"), trail: ["…", "Overview"] } : UNDER(name, "Other"));
     await load(other(short));
-    await reads(UNDER(short.name, "Other"), "a short name");
+    await reads(want(short.name), "a short name");
     await load(other(long));
-    assert.equal((await reads(UNDER(LONG, "Other"), "a long name", "phone-dark-other-long-name")).crumbCut, true);
+    assert.equal((await reads(want(LONG), "a long name", "phone-dark-other-long-name")).crumbCut, !V2);
     await narrowest(app);
-    await reads(UNDER(LONG, "Other"), "a long name on the narrowest phone");
+    await reads(want(LONG), "a long name on the narrowest phone");
   }));
 
 test("a phone: a Queue names whose it is once, on its crumb's line, a project's and Home's", LIVE, (t) =>

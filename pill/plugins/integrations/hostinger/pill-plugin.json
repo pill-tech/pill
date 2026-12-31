@@ -70,7 +70,7 @@
         "env": "HOSTINGER_API_TOKEN",
         "label": "API token",
         "create_url": "https://hpanel.hostinger.com/profile/api",
-        "create_note": "Account, API: choose Generate token, pick an expiry, and copy it once.",
+        "create_note": "Under API tokens, choose New token and pick an expiry. The token is shown only once.",
         "hint": "A Hostinger API token reaches the whole account: VPS, hosting, domains and billing."
       }
     ],

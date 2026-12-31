@@ -76,8 +76,14 @@ for (const p of POINTERS)
         await app.run(SHAPE(dir, pane));
         const m = await app.run(MEASURE);
         assert.deepEqual([m.hover, m.coarse], [p.hover, p.coarse], `${where}: the pointer is ${p.name}`);
-        if (screen.outcomes && !m.phone) assert.equal(m.copies, p.hover ? screen.outcomes : 0, `${where}: each outcome's Copy ID with a pointer that hovers, none under a finger alone`);
+        // Redesigned, a finger's rows have none, with a trackpad beside it or not: its handle stands at their end.
+        if (screen.outcomes) (m.v2 ? assert.equal(m.copies, p.coarse || m.phone ? 0 : screen.outcomes, `${where}: each outcome's Copy ID with a mouse alone`) : m.phone || assert.equal(m.copies, p.hover ? screen.outcomes : 0, `${where}: each outcome's Copy ID with a pointer that hovers, none under a finger alone`));
         for (const w of wrongs(m)) failures.push(`${where} (pane ${m.pane}, list ${m.list}): ${w}`);
+        // Its other lists of now, each in turn.
+        for (let i = 1; m.v2 && i < (await app.run(`document.querySelectorAll('.nb-seg > button').length`)); i++) {
+          await app.run(`(document.querySelectorAll('.nb-seg > button')[${i}].click(), new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
+          for (const w of wrongs(await app.run(MEASURE))) if (!/long answer beside/.test(w)) failures.push(`${where}, list ${i + 1} (pane ${m.pane}, list ${m.list}): ${w}`);
+        }
         return m;
       };
       for (const d of p.devices)

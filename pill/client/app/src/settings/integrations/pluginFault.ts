@@ -128,8 +128,9 @@ export function fileFault(reason: string): string {
   if (!FIELD.test(raw)) return sentence(raw);
 
   const said = raw.replace(FIELD, "");
-  // `auth.providers[0].kind: ` before serde's words, where the hub says it.
-  const at = /^([\w$-]+(?:\[\d+\]|\.[\w$-]+)*): /.exec(said);
+  // `auth.providers[0].kind: ` before serde's words, where the hub says it: each name as the file has it, so a map's own
+  // key too (`adapters.work.items@1`).
+  const at = /^([^\s:]+): /.exec(said);
   const path = at?.[1] ?? "";
   const why = at ? said.slice(at[0].length) : said;
 

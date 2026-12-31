@@ -40,6 +40,23 @@ test("a View is named in a message only where the hub both takes a reference to 
   }
 });
 
+test("an agent is told of a View's sections only by the word a hub that has them says, the hello's and the hub's own", () => {
+  const said = (features) => ((globalThis.__features.status = features && { features }), F.viewSectionsOffered());
+  try {
+    assert.equal(said(null), false, "before the first welcome");
+    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill")]), false, "a hub from before them");
+    assert.equal(said([...WIRE, "feat:view_sections"]), false, "no part of the app, with a stage");
+    assert.equal(said([...WIRE, "view_sections"]), true);
+  } finally {
+    globalThis.__features.status = null;
+  }
+  const frames = readFileSync(resolve(HERE, "../../sync/src/frames.ts"), "utf8");
+  assert.ok(frames.includes(`export const VIEW_SECTIONS = "${F.VIEW_SECTIONS_FEATURE}";`));
+  assert.match(frames, /export const FEATURES[^\n]*\bVIEW_SECTIONS\b/, "said in the hello: a hub welcomes with what both sides say");
+  assert.ok(readFileSync(resolve(HERE, "../../../crates/proto/src/client.rs"), "utf8").includes(`VIEW_SECTIONS_FEATURE: &str = "${F.VIEW_SECTIONS_FEATURE}"`));
+  assert.ok(!hubTable().some((f) => f.id === F.VIEW_SECTIONS_FEATURE));
+});
+
 test("the ids are the hub's own, one for one and in its order", () => {
   const ids = hubTable().map((f) => f.id);
   assert.ok(ids.length > 0);
@@ -119,7 +136,10 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "views_kit_3", stage: "Stable" },
     { id: "asks_notices_ux_v2", stage: "Stable" },
     { id: "vault_card_save", stage: "Stable" },
-    { id: "sandbox_provider_pinned_only", stage: "Redpill" },
+    { id: "sandbox_screens", stage: "Redpill" },
+    { id: "desktop_update_control", stage: "Stable" },
+    { id: "sandbox_provider_pinned_only", stage: "Stable" },
+    { id: "project_overview_v2", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -408,7 +428,7 @@ test("Inbox History: its link, its page and search's entry each wait for the hub
     assert.doesNotMatch(code.replace(/^const drawnAs = .*$/m, ""), /\b(?:s|screen)\.history\b|\)\.history\b/, `${file} reads the address alone`);
   }
   const search = source("search/Search.tsx");
-  assert.match(search, /const screenOffered = \(screen: Screen\): boolean => !terminalAway\(screen\) && \(!\(screen\.kind === "needs" && screen\.history\) \|\| hasFeature\("inbox_history"\)\);/);
+  assert.match(search, /const screenOffered = \(screen: Screen\): boolean => !terminalAway\(screen\) && \(screen\.kind !== "overview" \|\| overviewOffered\(\)\) && \(!\(screen\.kind === "needs" && screen\.history\) \|\| hasFeature\("inbox_history"\)\);/);
   assert.match(search, /screens: SCREENS\.filter\(\(\[, screen\]\) => screenOffered\(screen\)\)\.map\(/, "Go to");
   assert.match(search, /if \(!baseName \|\| !screen \|\| !screenOffered\(screen\)\) return null;/, "Recent");
 });
@@ -749,7 +769,7 @@ test("low-bandwidth mode is said by no hub of its own accord, and everything tha
   assert.equal(away(), null, "and it is no answer yet: open, it waits for the welcome as any other");
   globalThis.__low.status = { line: "open", slowLink: true, features: said };
   assert.equal(away(), true);
-  for (const path of ["settings/DeviceConnections.tsx", "shell/Sidebar.tsx", "md/LocalImage.tsx", "chat/InAppChat.tsx", "asks/ReviewBlocks.tsx", "asks/AskAttached.tsx", "asks/NoticeView.tsx", "thread/DeliverableCard.tsx", "deliverables/DeliverablesIndex.tsx", "thread/LiveSessionPreview.tsx"]) {
+  for (const path of ["settings/DeviceConnections.tsx", "shell/Sidebar.tsx", "shell/HealthPanel.tsx", "md/LocalImage.tsx", "chat/InAppChat.tsx", "asks/ReviewBlocks.tsx", "asks/AskAttached.tsx", "asks/NoticeView.tsx", "thread/DeliverableCard.tsx", "deliverables/DeliverablesIndex.tsx", "thread/LiveSessionPreview.tsx"]) {
     const src = source(path);
     assert.match(src, /from "\.\.\/lowBandwidth"/, path);
     assert.doesNotMatch(src, /slowLink|low_bandwidth_mode/, `${path} reads neither the line nor the hub's word itself`);

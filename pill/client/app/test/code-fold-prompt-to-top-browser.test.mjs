@@ -6,8 +6,8 @@
 //   - code right after a line of words, on a desktop: its later lines are in sight, so it stays open;
 //   - the same after nine short paragraphs: only its first lines are in sight, so it is cut;
 //   - a thread's first message, on a tall window: open;
-//   - a phone, under a finger: its lines are in sight down into the fade a cut would draw over them (`CUT_FADE`), short of
-//     the cut itself: open; after nine short paragraphs: cut;
+//   - a phone, under a finger: on one 874 tall its lines are in sight down into the fade a cut would draw over them
+//     (`CUT_FADE`), short of the cut itself: open; after nine short paragraphs: cut;
 //   - Jump to latest pressed as the reply streams: followed again, so it is cut, the thread at its end.
 //
 // In every one but the last, the message sent stays within 2px of where it landed in every frame drawn, the reply's end
@@ -16,7 +16,7 @@
 //   CHROME=/path/to/chrome node --test test/code-fold-prompt-to-top-browser.test.mjs
 //
 // With PLAYWRIGHT_DIR (as test/code-fold-end-browser.test.mjs) the first two are run in WebKit too.
-// CODE_FOLD_SHOTS=<dir>: 48 and 200 lines right after a line of words, at 1440x900 in Ink and Paper, and 48 at 390x844
+// CODE_FOLD_SHOTS=<dir>: 48 and 200 lines right after a line of words, at 1440x900 in Ink and Paper, and 48 at 402x874
 // under a finger, drawn as the reply has ended and again after Jump to latest, with what was drawn in shots.json.
 // CODE_FOLD_DIST=<built app>: another build's app drawn there instead, held to nothing.
 
@@ -36,6 +36,8 @@ const DIST = (SHOTS && process.env.CODE_FOLD_DIST) || "";
 const DESKTOP = { width: 1440, height: 900 };
 const TALL = { width: 1440, height: 1200 };
 const PHONE = { width: 390, height: 844, finger: true };
+/** A phone whose screen ends in the fade of a cut, about its middle (at 390x844 it ends a few pixels above the fade). */
+const PHONE_FADE = { width: 402, height: 874, finger: true };
 
 const MSGS = `document.querySelector('.th .msgs')`;
 const JUMP = ".th .desk-dn";
@@ -203,14 +205,15 @@ describe("in Chrome", () => {
     assert.ok(left.gap <= 2 && !left.jump && !left.anchor, `at its end: ${J(left)}`);
   });
 
-  test("390x844 under a finger, 48 lines, in sight down into a cut's fade: open as the reply ends, the message still", async () => {
-    const id = await open(page, PHONE, "ink", titled(), true);
+  test("402x874 under a finger, 48 lines, in sight down into a cut's fade: open as the reply ends, the message still", async () => {
+    const id = await open(page, PHONE_FADE, "ink", titled(), true);
     const { left, frames } = await (await send(page, id, 48, false)).ended();
     still(frames);
-    isOpen(left);
-    // The band itself: short of the cut (448px, board9a.css), within its fade's 56.
+    // The band itself: short of the cut (448px, board9a.css), within its fade's 56. Asked first: out of it, whether the
+    // block is open says nothing of the fade, and the size above is what to look at.
     const seen = left.view - left.preTop;
     assert.ok(seen > 448 - 56 && seen <= 448, `the lines in sight end in the fade: ${seen}px of ${J(left)}`);
+    isOpen(left);
   });
 
   test("390x844 under a finger, 48 lines after nine short paragraphs: cut as the reply ends, the message still", async () => {
@@ -224,7 +227,7 @@ describe("in Chrome", () => {
     mkdirSync(SHOTS, { recursive: true });
     const shots = [];
     for (const [mode, theme] of [["ink", "dark"], ["paper", "light"]]) {
-      for (const [what, size, lines] of [["desktop", DESKTOP, 48], ["desktop", DESKTOP, 200], ["phone", PHONE, 48]]) {
+      for (const [what, size, lines] of [["desktop", DESKTOP, 48], ["desktop", DESKTOP, 200], ["phone", PHONE_FADE, 48]]) {
         const id = await open(page, size, mode, "Roll out the release", true);
         const { left, frames } = await (await send(page, id, lines, false)).ended();
         const shot = async (when, state) => {

@@ -1,9 +1,12 @@
 // An overview's parts: what waits on the member, what is being worked on now, and the latest notices. A project's page shows
 // its own (`project/Project.tsx`), Home every project's (`App.tsx`). Each part is drawn only while it has something to
 // say, so a quiet project reads quiet. Rows the device holds, the Inbox's own answers (`answerOf`, `answerRows`: the
-// same toast, the same Undo), and no part of it asks the hub for anything.
+// same toast, the same Undo), and no part of it asks the hub for anything. What each lists (`useAsksHere`, `useAtWork`,
+// `useTold`) and its rows are apart from the part round them: a project's redesigned Overview draws the same rows under one
+// switch (`project/NowBand.tsx`).
 
 import { For, Show, createEffect, createMemo } from "solid-js";
+import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { fromChannel } from "../asks/AskOrigin";
@@ -152,15 +155,19 @@ function AskLine(props: { ask: Row; everywhere: boolean }): JSX.Element {
 }
 
 /** What waits on the member here (`project`), or anywhere: work held up by an answer first, as the Inbox orders it. */
-export function WaitingOnYou(props: { project: string | null; most?: number }): JSX.Element {
+export function useAsksHere(props: { project: string | null }): Accessor<Row[]> {
   const m = useModel();
   // The toast after an answer says which thread and project the ask was of, as it does from the Inbox.
   nameAsksWith(m);
-  const asks = createMemo(() => {
+  return createMemo(() => {
     const mine = m.asks().filter((a) => !fromChannel(m.askThreads().get(str(a.thread))) && (!props.project || m.projectOf(a) === props.project));
     return groupsOf(mine).flatMap((g) => g.asks);
   });
-  const shown = createMemo(() => asks().slice(0, props.most ?? 3));
+}
+
+/** Asks as rows, each with its answer in one press where it has one. */
+export function AskRows(props: { asks: readonly Row[]; everywhere: boolean }): JSX.Element {
+  const shown = () => props.asks;
   // Each shown row's place and what its button says: a row whose either changed (the one above it answered and gone,
   // a new ask landed, another answer) is held a moment before its press counts, and every row of a list just drawn.
   let placed: Map<string, string> | null = null;
@@ -173,19 +180,34 @@ export function WaitingOnYou(props: { project: string | null; most?: number }): 
     },
   );
   return (
+    <ul class="gl-l">
+      <For each={shown()} keyed={(a) => str(a.id)}>
+        {(a) => <AskLine ask={a()} everywhere={props.everywhere} />}
+      </For>
+    </ul>
+  );
+}
+
+/** What waits on the member, as an overview's part. */
+export function WaitingOnYou(props: { project: string | null; most?: number }): JSX.Element {
+  const asks = useAsksHere(props);
+  const shown = createMemo(() => asks().slice(0, props.most ?? 3));
+  return (
     <Show when={asks().length}>
       <Part id="gl-you" name={t("home.glance.waitingOnYou")} more={t("common.inbox")} onMore={() => go({ project: props.project, screen: { kind: "needs" } })}>
-        <ul class="gl-l">
-          <For each={shown()} keyed={(a) => str(a.id)}>
-            {(a) => <AskLine ask={a()} everywhere={!props.project} />}
-          </For>
-        </ul>
+        <AskRows asks={shown()} everywhere={!props.project} />
       </Part>
     </Show>
   );
 }
 
-function WorkLine(props: { thread: Row; everywhere: boolean }): JSX.Element {
+/** The outcome a thread works on, where the list says it: its place in the order, and its name. */
+export interface Ranked {
+  rank: number;
+  title: string;
+}
+
+function WorkLine(props: { thread: Row; everywhere: boolean; rankOf?: ((thread: Row) => Ranked | null) | undefined }): JSX.Element {
   const role = useRow("role", () => str(props.thread.role) || null);
   const who = () => cap(str(role()?.name)) || (props.thread.project ? "Hive" : "");
   const line = () => doing(props.thread);
@@ -201,6 +223,13 @@ function WorkLine(props: { thread: Row; everywhere: boolean }): JSX.Element {
             <span class="gl-s" dir="auto">{line()}</span>
           </Show>
         </span>
+        <Show when={props.rankOf}>
+          {(of) => (
+            <span class="gl-n num" title={of()(props.thread)?.title}>
+              <Show when={of()(props.thread)}>{(r) => <bdi>#{r().rank}</bdi>}</Show>
+            </span>
+          )}
+        </Show>
         <span class="gl-e" dir="auto">{who()}</span>
         <span class="gl-a num">
           <bdi>{shortAgo(Number(props.thread.running_since) || null, now())}</bdi>
@@ -210,10 +239,26 @@ function WorkLine(props: { thread: Row; everywhere: boolean }): JSX.Element {
   );
 }
 
-/** The threads at work now, the longest running first, each with the last thing it said it was doing. */
-export function WorkingNow(props: { project: string | null; most?: number }): JSX.Element {
+/** The threads at work now, the longest running first. */
+export function useAtWork(props: { project: string | null }): Accessor<Row[]> {
   const rows = useRows("thread", () => ({ kind: "thread", where: { state: "running", ...(props.project ? { project: props.project } : {}) } }));
-  const working = createMemo(() => atWork(rows()));
+  return createMemo(() => atWork(rows()));
+}
+
+/** Threads at work as rows, each with the last thing it said it was doing and, where `rankOf` says one, its outcome's rank. */
+export function WorkRows(props: { threads: readonly Row[]; everywhere: boolean; rankOf?: (thread: Row) => Ranked | null }): JSX.Element {
+  return (
+    <ul class="gl-l">
+      <For each={props.threads} keyed={(row) => str(row.id)}>
+        {(row) => <WorkLine thread={row()} everywhere={props.everywhere} rankOf={props.rankOf} />}
+      </For>
+    </ul>
+  );
+}
+
+/** The threads at work now, as an overview's part. */
+export function WorkingNow(props: { project: string | null; most?: number }): JSX.Element {
+  const working = useAtWork(props);
   // Home's part is every project's work, so its Queue opens on all of them, never on Home's own alone.
   const toQueue = () => {
     if (!props.project) setEverywhere(true);
@@ -222,11 +267,7 @@ export function WorkingNow(props: { project: string | null; most?: number }): JS
   return (
     <Show when={working().length}>
       <Part id="gl-now" name={t("home.glance.workingNow")} more={t("common.queue")} onMore={toQueue}>
-        <ul class="gl-l">
-          <For each={working().slice(0, props.most ?? 4)} keyed={(row) => str(row.id)}>
-            {(row) => <WorkLine thread={row()} everywhere={!props.project} />}
-          </For>
-        </ul>
+        <WorkRows threads={working().slice(0, props.most ?? 4)} everywhere={!props.project} />
       </Part>
     </Show>
   );
@@ -262,20 +303,35 @@ function NoticeLine(props: { notice: Row; project: string; everywhere: boolean }
   );
 }
 
-/** What was told and asks nothing, newest first: the Inbox's notices. */
-export function Notices(props: { project: string | null; most?: number }): JSX.Element {
+/** What was told and asks nothing, newest first: the Inbox's notices, and the project each is of. `listed`: with those dismissed
+    here and held back for an Undo, as the hub counts them until it hears of it. */
+export function useTold(props: { project: string | null }): { told: Accessor<Row[]>; listed: Accessor<Row[]>; projectOf: (notice: Row) => string } {
   const rows = useRows("notice", () => ({ kind: "notice", order: [{ field: "at", desc: true }] }));
   // Each notice's project as the Inbox files it: the one it names, else its thread's (`noticeProject.ts`).
   const { projectOf } = useNoticeProject(rows);
-  const told = createMemo(() => rows().filter((n) => listedNotice(n) && !heldNotices().has(str(n.id)) && (!props.project || projectOf(n) === props.project)));
+  const listed = createMemo(() => rows().filter((n) => listedNotice(n) && (!props.project || projectOf(n) === props.project)));
+  const told = createMemo(() => listed().filter((n) => !heldNotices().has(str(n.id))));
+  return { told, listed, projectOf };
+}
+
+/** Notices as rows. */
+export function NoticeRows(props: { notices: readonly Row[]; projectOf: (notice: Row) => string; everywhere: boolean }): JSX.Element {
+  return (
+    <ul class="gl-l">
+      <For each={props.notices} keyed={(n) => str(n.id)}>
+        {(n) => <NoticeLine notice={n()} project={props.projectOf(n())} everywhere={props.everywhere} />}
+      </For>
+    </ul>
+  );
+}
+
+/** What was told, as an overview's part. */
+export function Notices(props: { project: string | null; most?: number }): JSX.Element {
+  const { told, projectOf } = useTold(props);
   return (
     <Show when={told().length}>
       <Part id="gl-told" name={t("common.notices")} more={t("common.inbox")} onMore={() => go({ project: props.project, screen: { kind: "needs" } })}>
-        <ul class="gl-l">
-          <For each={told().slice(0, props.most ?? 3)} keyed={(n) => str(n.id)}>
-            {(n) => <NoticeLine notice={n()} project={projectOf(n())} everywhere={!props.project} />}
-          </For>
-        </ul>
+        <NoticeRows notices={told().slice(0, props.most ?? 3)} projectOf={projectOf} everywhere={!props.project} />
       </Part>
     </Show>
   );

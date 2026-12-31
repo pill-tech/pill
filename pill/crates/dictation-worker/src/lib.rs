@@ -1,8 +1,20 @@
-//! `pill-hub dictation-worker`: a Parakeet model kept loaded between
-//! recordings, in a child process of the hub's own, crash-isolated from it.
+//! A Parakeet model kept loaded between recordings, in a child process of
+//! the hub's own, crash-isolated from it.
 //!
-//! The hub starts it as `pill-hub dictation-worker --lib <path>` (its own
-//! program, `std::env::current_exe()`), with anonymous pipes for standard
+//! It is run as `pill-dictation-worker`, the program beside `pill-hub`, or,
+//! where that is not installed (a hub run from its sources, an older
+//! install), as `pill-hub dictation-worker`: the same code, started the same
+//! way.
+//!
+//! It is a program of its own for macOS's sake. There every program of
+//! Pill's has the hardened runtime, whose library validation refuses
+//! sherpa-onnx's libraries: they are signed by no team. The hub holds the
+//! member's keys and record, so it never gives that up. This program holds
+//! nothing, and alone is signed to do without it
+//! (`pill-dictation-worker.entitlements`); in its place it checks the two
+//! libraries itself, against the SHA-256 of each ([`pins`]).
+//!
+//! The hub starts it with `--lib <path>` and anonymous pipes for standard
 //! input and output and nothing else: no port, no socket, no scratch file.
 //! It loads `k2-fsa/sherpa-onnx`'s C library (`libsherpa-onnx-c-api`, the
 //! pinned v2.0.3, and the `libonnxruntime` beside it) with `dlopen`,
@@ -27,10 +39,9 @@
 //! to a descriptor of its own and descriptor 1 pointed at standard error,
 //! so nothing a C or C++ library prints can ever be read as an answer.
 //!
-//! `pill-hub dictation-worker --check-lib <path>` loads the library the
-//! same way, checks its version and every symbol, and answers
-//! `{"ok":true,"version":"2.0.3"}`: how the hub checks a library it
-//! installs before it is kept.
+//! `--check-lib <path>` loads the library the same way, checks its version
+//! and every symbol, and answers `{"ok":true,"version":"2.0.3"}`: how the hub
+//! checks a library it installs before it is kept.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::io::{BufRead, Read, Write};
@@ -39,7 +50,10 @@ use std::process::ExitCode;
 
 use serde_json::{json, Value};
 
-/// The hub's hidden subcommand for the worker.
+pub mod pins;
+
+/// The hub's hidden subcommand for the worker, which `pill-dictation-worker`
+/// takes before its arguments too.
 pub const SUBCOMMAND: &str = "dictation-worker";
 
 /// The only `SherpaOnnxGetVersionStr()` the structures here match.
@@ -47,7 +61,7 @@ pub const ABI_VERSION: &str = "2.0.3";
 
 /// The most samples one recording may hold: ten minutes at 16 kHz. The hub
 /// hands a longer one over in segments of about five
-/// ([`crate::dictation::SEGMENT_SECS`]), so the worker never holds hours.
+/// (`pill_hub::dictation::SEGMENT_SECS`), so the worker never holds hours.
 pub const SAMPLES_MOST: u64 = 600 * 16_000;
 
 /// The rates a recording may come at.
@@ -333,7 +347,7 @@ unsafe fn dl_sym<F: Copy>(handle: *mut c_void, name: &str) -> Result<F, String> 
     }
     assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*mut c_void>());
     // SAFETY: a function pointer is a data pointer's size on every platform
-    // the hub runs on (checked above), and the caller names its signature.
+    // the worker runs on (checked above), and the caller names its signature.
     Ok(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&found) })
 }
 
@@ -341,20 +355,20 @@ unsafe fn dl_sym<F: Copy>(handle: *mut c_void, name: &str) -> Result<F, String> 
 /// symbol resolved and its version checked: [`ABI_VERSION`] alone. Windows
 /// loads none yet: the worker fails closed there.
 #[cfg(windows)]
-fn load(lib: &Path) -> Result<Api, String> {
+fn load(lib: &Path, _libraries: Libraries) -> Result<Api, String> {
     Err(format!("{}: the local dictation worker is not supported on Windows yet", lib.display()))
 }
 
 /// The C library at `lib`, its ONNX Runtime beside it loaded first, every
-/// symbol resolved and its version checked: [`ABI_VERSION`] alone.
+/// symbol resolved and its version checked: [`ABI_VERSION`] alone. A pinned
+/// one is never loaded without the ONNX Runtime beside it: the C library
+/// would have the loader look for another.
 #[cfg(unix)]
-fn load(lib: &Path) -> Result<Api, String> {
-    if let Some(dir) = lib.parent() {
-        for name in ORT_NAMES {
-            let ort = dir.join(name);
-            if ort.is_file() {
-                dl_open(&ort, libc::RTLD_NOW | libc::RTLD_GLOBAL)?;
-            }
+fn load(lib: &Path, libraries: Libraries) -> Result<Api, String> {
+    for name in ORT_NAMES {
+        let ort = lib.with_file_name(name);
+        if libraries == Libraries::Pinned || ort.is_file() {
+            dl_open(&ort, libc::RTLD_NOW | libc::RTLD_GLOBAL)?;
         }
     }
     let handle = dl_open(lib, libc::RTLD_NOW | libc::RTLD_LOCAL)?;
@@ -390,7 +404,7 @@ fn load(lib: &Path) -> Result<Api, String> {
 // ----------------------------------------------------------- protocol
 
 /// The worker's first line.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug)]
 pub struct Init {
     pub op: String,
     pub encoder: String,
@@ -398,18 +412,27 @@ pub struct Init {
     pub joiner: String,
     pub tokens: String,
     pub threads: i32,
-    #[serde(default = "nemo_transducer")]
+    /// `nemo_transducer` unless it says.
     pub model_type: String,
-    #[serde(default = "cpu")]
+    /// `cpu` unless it says.
     pub provider: String,
 }
 
-fn nemo_transducer() -> String {
-    "nemo_transducer".into()
-}
-
-fn cpu() -> String {
-    "cpu".into()
+impl Init {
+    fn read(line: &Value) -> Result<Init, String> {
+        let text = |key: &str| line[key].as_str().map(str::to_owned).ok_or_else(|| format!("`{key}` is missing, or is no text"));
+        let text_or = |key: &str, unsaid: &str| if line.get(key).is_none() { Ok(unsaid.to_owned()) } else { text(key) };
+        Ok(Init {
+            op: text("op")?,
+            encoder: text("encoder")?,
+            decoder: text("decoder")?,
+            joiner: text("joiner")?,
+            tokens: text("tokens")?,
+            threads: line["threads"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("`threads` is missing, or is no number of them")?,
+            model_type: text_or("model_type", "nemo_transducer")?,
+            provider: text_or("provider", "cpu")?,
+        })
+    }
 }
 
 /// What writes speech down in the worker: the C library, or a stand-in in
@@ -524,7 +547,7 @@ pub fn serve(engine: &mut impl Engine, input: &mut impl BufRead, out: &mut impl 
         Ok(None) => return Ok(()),
         Err(why) => return fail(out, why),
     };
-    let init: Init = match serde_json::from_value(first) {
+    let init = match Init::read(&first) {
         Ok(init) => init,
         Err(err) => return fail(out, format!("not an init line: {err}")),
     };
@@ -596,27 +619,58 @@ pub fn protect_stdout() -> std::io::Result<std::fs::File> {
     }
 }
 
-/// `pill-hub dictation-worker <args>`: `--lib <path>` serves, `--check-lib
+/// Which libraries a worker may load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Libraries {
+    /// Any at the path given: `pill-hub`'s own subcommand, which macOS's
+    /// library validation still holds to Pill's own team where the hub is
+    /// signed.
+    Any,
+    /// The release's own two files, neither without the other, and on macOS
+    /// the pinned ones alone ([`pins`]): `pill-dictation-worker`, which macOS
+    /// does not hold so.
+    Pinned,
+}
+
+impl Libraries {
+    /// The path to load for `lib`, once it is one this worker may load.
+    #[cfg(target_os = "macos")]
+    fn check(self, lib: &Path) -> Result<PathBuf, String> {
+        match self {
+            Libraries::Any => Ok(lib.to_owned()),
+            Libraries::Pinned => pins::check_here(lib),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn check(self, lib: &Path) -> Result<PathBuf, String> {
+        Ok(lib.to_owned())
+    }
+}
+
+/// The worker, given its arguments: `--lib <path>` serves, `--check-lib
 /// <path>` checks a library.
-pub fn main(args: &[String]) -> ExitCode {
+pub fn main(args: &[String], libraries: Libraries) -> ExitCode {
     let mut proto = match protect_stdout() {
         Ok(proto) => proto,
         Err(err) => {
-            eprintln!("pill-hub: dictation-worker: {err}");
+            eprintln!("dictation-worker: {err}");
             return ExitCode::from(2);
         }
     };
     let (flag, lib) = match args {
         [flag, lib] if flag == "--lib" || flag == "--check-lib" => (flag.as_str(), PathBuf::from(lib)),
         _ => {
-            eprintln!("usage: pill-hub dictation-worker --lib <libsherpa-onnx-c-api> | --check-lib <libsherpa-onnx-c-api>");
+            eprintln!("usage: dictation-worker --lib <libsherpa-onnx-c-api> | --check-lib <libsherpa-onnx-c-api>");
             return ExitCode::from(2);
         }
     };
-    let api = match load(&lib) {
+    // Checked before anything of it is loaded: a library's own code runs as
+    // it is.
+    let api = match libraries.check(&lib).and_then(|lib| load(&lib, libraries)) {
         Ok(api) => api,
         Err(why) => {
-            eprintln!("pill-hub: dictation-worker: {why}");
+            eprintln!("dictation-worker: {why}");
             let _ = answer(&mut proto, &json!({ "ok": false, "error": why }));
             return ExitCode::from(1);
         }
@@ -636,7 +690,7 @@ pub fn main(args: &[String]) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("pill-hub: dictation-worker: {why}");
+            eprintln!("dictation-worker: {why}");
             ExitCode::from(1)
         }
     }

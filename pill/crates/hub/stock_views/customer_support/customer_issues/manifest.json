@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "customer_support.customer_issues",
-  "template_version": "1.0.1",
+  "template_version": "2.0.0",
   "niche": "customer_support",
   "title": "Customer Issues",
   "icon": "bug",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     {
       "slot": "issues",

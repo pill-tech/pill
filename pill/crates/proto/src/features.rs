@@ -269,6 +269,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.
     hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
+    // The hub waits for it too (`sidebar_pages::STOCK_VIEW_EDITS_FEATURE`):
+    // unsaid, it lists no edited View among the updates, refuses
+    // `view_offer.update_check`, `view_offer.reset`, `keep_edits` and
+    // `takes_update`, and no agent is told of the last.
+    hidden("stock_view_edits", "An edited built-in View's updates, its edits kept, and Reset to built-in"),
     // Each is made of commands and rows every hub has, whatever is said
     // here: this is only whether the app offers them. The rest of the
     // redesign (the list's groups, a routine's page, its form's order) is
@@ -389,6 +394,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // (`SidebarPage::author`) whatever is said here. Unsaid, the app refuses
     // `pill.open` an address, and the guide has a View copy it.
     hidden("view_open_links", "Views: a web page opened from a press, asked about the first time for each site"),
+    // The hub waits for it too (`sidebar_pages::VIEW_CUSTOMIZE_FEATURE`):
+    // unsaid, it changes no View's settings, whoever asks, `sidebar_page.read`
+    // and the guide say nothing of them, and no agent is offered the tool. A
+    // View's `pill-customize` block is held to its lint rule either way.
+    hidden("view_customize", "Views: settings of a View's own, changed with no new version, and Customize in its bar"),
     // The app's alone: nothing new is asked of the hub. The rest of the redesign
     // (the answers at an ask's head, its figures and money first, one foot to
     // answer in) is drawn whatever is said here. Unsaid, files stand under each
@@ -403,20 +413,31 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // one that does not say it names the kind in no tool, and raises none
     // (`vault::VAULT_CARD_SAVE_FEATURE`).
     stable("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
-    // Its tools and its takeover are the hub's now, and offered only where
-    // this is said; the app draws none of it yet. It moves on once a
-    // sandbox's screen can be watched and taken over from the app.
-    hidden("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
+    // Its tools and its takeover are the hub's, and offered only where this is
+    // said, as is what the app draws of them: a screen in its thread, watched
+    // and taken over, and Windows, allowed in Settings. Unsaid, a session's row
+    // draws nothing.
+    redpill("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
+    // The hub tells where the desktop app's update stands, and takes
+    // `fleet.desktop_restart`, `fleet.desktop_update` and
+    // `fleet.desktop_cancel_restart`, whatever is said here; a hub from before them
+    // does neither, so there the app says only that the update is the desktop
+    // app's.
+    stable("desktop_update_control", "The desktop app's own update on every screen: how it stands, and taking it or restarting into it from another device"),
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.
     hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),
     // The record takes and keeps a provider's routing, and the scheduler holds
     // to it, whatever is said here; a hub from before it drops the fields
     // unsaid, so the app draws and sends them only where this is said.
-    redpill("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
+    stable("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
     // Unsaid, an action's line and what it opens to read as they did; its
     // entry's `row_hint` is sent and kept either way.
     hidden("native_action_ui", "An action's line with what it was about and how much came back, opened to a view in the shape of its answer"),
+    // The app's alone: the page reads what the sidebar's list did, and puts
+    // it in order with the same `outcome.reorder`. Unsaid, the sidebar lists
+    // the outcomes and a project's Overview is as it was.
+    redpill("project_overview_v2", "A project's Overview redesigned: what waits and works now in one band, and every outcome in priority order, put in order there"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -600,7 +621,7 @@ mod tests {
             "outward_email_cal_drafts", "vault_login_anywhere", crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE, crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE,
             "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
             crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls", "vault_ask_replace_unlock", "views_kit_3",
-            crate::ui_prefs::I18N_CHINESE_FEATURE,
+            crate::ui_prefs::I18N_CHINESE_FEATURE, "sandbox_provider_pinned_only",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -613,6 +634,20 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
+        }
+    }
+
+    /// A sandbox's screen, until it has been lived with on Redpill: a public
+    /// build offers neither its tools nor what the app draws of it.
+    #[test]
+    fn a_sandboxs_screen_is_offered_by_a_redpill_build_and_no_public_one() {
+        let id = crate::sandbox_jobs::SANDBOX_SCREENS_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let token = format!("{FEATURE_PREFIX}{id}");
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
+        assert!(offers("1.0.3-redpill.1", None) && !offers("1.0.3-redpill.1", Some("-sandbox_screens")));
+        for public in ["1.0.3", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(id)), "{public}");
         }
     }
 
@@ -687,6 +722,31 @@ mod tests {
         for channel in [Stable, Redpill] {
             assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
             assert!(says(channel, Some("view_open_links")) && !says(channel, Some("all,-view_open_links")), "{channel:?}");
+        }
+    }
+
+    /// Merged ahead of its panel: on neither track until that is whole and
+    /// the owner has seen it, and only where a hub is told to by name.
+    #[test]
+    fn view_customize_is_a_hidden_feature_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "view_customize").expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:view_customize");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
+            assert!(says(channel, Some("view_customize")) && !says(channel, Some("all,-view_customize")), "{channel:?}");
+        }
+    }
+
+    /// Merged ahead of its screens, and apart from the update of an unedited
+    /// View, which may graduate by itself.
+    #[test]
+    fn stock_view_edits_is_a_hidden_feature_on_every_track_until_named() {
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "stock_view_edits").map(|feature| feature.stage), Some(FeatureStage::Hidden));
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:stock_view_edits");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("stock_view_updates")), "{channel:?}");
+            assert!(says(channel, Some("stock_view_edits")) && !says(channel, Some("all,-stock_view_edits")), "{channel:?}");
         }
     }
 

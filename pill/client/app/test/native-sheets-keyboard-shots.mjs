@@ -36,6 +36,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { chipOf, openPicker } from "./model-picker-ui.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const J = JSON.stringify;
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -591,7 +592,7 @@ for (const [device, width, height, finger] of quick
           await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
           const plus = await app.until(`!!document.querySelector('.rail button.npr')`, 8_000).catch(() => false);
           await app.run(plus ? `document.querySelector('.rail button.npr').click()` : `window.__pillNewProject?.open(); true`);
-          await app.until(`document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2`, 15_000);
+          await app.until(`${TEAM} && document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2`, 15_000);
           await openPicker(app, chipOf(".u-sheet.np-sh .np-role[data-role=hive]"));
           await wait(700);
           // Its search has the focus (the keys come with a field alone), then the keys; once more should the first miss it.
@@ -822,7 +823,7 @@ for (const [device, width, height, finger] of quick
             await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
             const plus = await app.until(`!!document.querySelector('.rail button.npr')`, 8_000).catch(() => false);
             await app.run(plus ? `document.querySelector('.rail button.npr').click()` : `window.__pillNewProject?.open(); true`);
-            await app.until(`document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2`, 15_000);
+            await app.until(`${TEAM} && document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2`, 15_000);
             await wait(400);
             await openPicker(app, chipOf(".u-sheet.np-sh .np-role[data-role=hive]"));
             await wait(700);

@@ -986,3 +986,270 @@ fn a_caret_between_two_links_removes_the_one_it_ends() {
     let (kind, why) = refusal(remove_link(&before, 2, 4).unwrap_err());
     assert_eq!(kind, "invalid", "{why}");
 }
+
+// -- 4. words in and beside a link -------------------------------------------
+
+/// `See [our site][top] now`, a picture and a note's mark after it: a link
+/// of two runs to an address, and one to a place in the file.
+const RICH: &str = r#"<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink r:id="rId9" w:history="1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">our </w:t></w:r><w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:b/></w:rPr><w:t>site</w:t></w:r></w:hyperlink><w:hyperlink w:anchor="top"><w:r><w:t>top</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> now</w:t></w:r><w:r><w:drawing/></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>"#;
+
+/// A one-cell table of `para`, whose `rId9` is a link's address.
+fn linked_cell(para: &str) -> Vec<u8> {
+    let parts = parts_of(&doc_with(&table(&[para])));
+    zip_of(&edit(parts, RELS, |s| {
+        s.replace(
+            "</Relationships>",
+            &format!(r#"<Relationship Id="rId9" Type="{HYPERLINK_TYPE}" Target="https://old.example/" TargetMode="External"/></Relationships>"#),
+        )
+    }))
+}
+
+/// `start..end` of the cell's paragraph made `new`.
+fn type_in(before: &[u8], start: usize, end: usize, new: &str) -> Result<Vec<u8>, PatchError> {
+    let have: String = cells(before, 0)[0][0]
+        .chars()
+        .skip(start)
+        .take(end - start)
+        .collect();
+    apply_patches(
+        before,
+        &ops(json!([{ "op": "docx_replace_table_cell_text_range", "block_index": 0, "row": 0, "col": 0, "para_index": 0, "start": start, "end": end, "expect_text": have, "new_text": new }])),
+    )
+    .map(|r| r.bytes)
+}
+
+/// The cell as its file has it: `[`…`]` round each link's words, `#` for a
+/// picture, `^` for a note's mark.
+fn shape(bytes: &[u8]) -> String {
+    shape_of(&table_xml(bytes))
+}
+
+fn shape_of(xml: &str) -> String {
+    let mut out = String::new();
+    for tag in xml.split('<').skip(1) {
+        let (name, text) = tag.split_once('>').unwrap_or((tag, ""));
+        match name.split([' ', '/']).find(|s| !s.is_empty()) {
+            Some("w:hyperlink") => out.push(if name.starts_with('/') { ']' } else { '[' }),
+            Some("w:drawing") => out.push('#'),
+            Some("w:footnoteReference") => out.push('^'),
+            Some("w:t") if !name.starts_with('/') => out.push_str(text),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn words_in_a_link_are_rewritten_in_it_and_words_at_its_edge_beside_it() {
+    let before = linked_cell(RICH);
+    assert_eq!(cells(&before, 0)[0][0], "See our sitetop now");
+    assert_eq!(shape(&before), "See [our site][top] now#^");
+    for (start, end, new, want) in [
+        // Inside: across its runs, and at a caret.
+        (6, 11, "r pag", "See [our page][top] now#^"),
+        (4, 12, "the plan", "See [the plan][top] now#^"),
+        (7, 7, " own", "See [our own site][top] now#^"),
+        // Its start: always beside it. "y" may be the start of a word.
+        (4, 4, "all ", "See all [our site][top] now#^"),
+        (4, 4, "y", "See y[our site][top] now#^"),
+        // Its end: beside it, but for what carries on its last word.
+        (12, 12, "s", "See [our sites][top] now#^"),
+        (12, 12, "s and ", "See [our sites] and [top] now#^"),
+        (15, 15, "s, right", "See [our site][tops], right now#^"),
+        (15, 15, "s見る", "See [our site][tops]見る now#^"),
+        (15, 15, "e\u{301}e!", "See [our site][tope\u{301}e]! now#^"),
+        (15, 15, ".", "See [our site][top]. now#^"),
+        (15, 15, "ic", "See [our site][topic] now#^"),
+        // Between two links there is no other run to go on.
+        (12, 12, ", ", "See [our site], [top] now#^"),
+        // Words of a script that leaves no spaces never join it.
+        (15, 15, "見る", "See [our site][top]見る now#^"),
+        // Emptied, a link goes; what holds no words stays.
+        (4, 12, "", "See [top] now#^"),
+        (16, 19, "", "See [our site][top] #^"),
+    ] {
+        let out = type_in(&before, start, end, new).unwrap_or_else(|e| panic!("{want}: {e}"));
+        assert_eq!(shape(&out), want, "{start}..{end} {new:?}");
+    }
+    // Its runs keep their look, and the words beside a link take none of its.
+    let xml = table_xml(&type_in(&before, 9, 12, "ong").unwrap());
+    assert!(
+        xml.contains(r#"<w:rPr><w:rStyle w:val="Hyperlink"/><w:b/></w:rPr><w:t>song</w:t>"#),
+        "{xml}"
+    );
+    let xml = table_xml(&type_in(&before, 12, 12, ", ").unwrap());
+    assert!(
+        xml.contains(r#"</w:hyperlink><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">, </w:t></w:r><w:hyperlink w:anchor="top">"#),
+        "{xml}"
+    );
+    // The address goes with the last link to it, and only then.
+    assert_eq!(
+        hyperlink_rels(&type_in(&before, 4, 11, "").unwrap()).len(),
+        1
+    );
+    assert!(hyperlink_rels(&type_in(&before, 4, 12, "").unwrap()).is_empty());
+    // Across an edge of one, as across a picture: refused, nothing written.
+    for (start, end) in [(2, 6), (10, 14), (13, 17), (0, 19)] {
+        let (kind, why) = refusal(type_in(&before, start, end, "x").unwrap_err());
+        assert_eq!(kind, "unsupported", "{start}..{end}: {why}");
+        assert!(why.contains("w:hyperlink"), "{why}");
+    }
+}
+
+#[test]
+fn a_cell_that_is_only_a_link_takes_words_before_in_and_after_it() {
+    let link = |look: &str| {
+        format!(
+            r#"<w:p><w:hyperlink r:id="rId9"><w:r>{look}<w:t>Plan</w:t></w:r></w:hyperlink></w:p>"#
+        )
+    };
+    let before = linked_cell(&link(
+        r#"<w:rPr><w:rFonts w:ascii="Arial"/><w:color w:val="1155CC"/><w:u w:val="single"/></w:rPr>"#,
+    ));
+    for (start, end, new, want) in [
+        (0, 0, "The ", "The [Plan]"),
+        (4, 4, " B", "[Plan] B"),
+        (4, 4, "s", "[Plans]"),
+        (0, 4, "Map", "[Map]"),
+        (0, 4, "", ""),
+    ] {
+        assert_eq!(shape(&type_in(&before, start, end, new).unwrap()), want);
+    }
+    let xml = table_xml(&type_in(&before, 4, 4, " B").unwrap());
+    assert!(
+        xml.contains(r#"</w:hyperlink><w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t xml:space="preserve"> B</w:t></w:r></w:p>"#),
+        "{xml}"
+    );
+    let plain = linked_cell(&link(r#"<w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>"#));
+    let xml = table_xml(&type_in(&plain, 4, 4, " B").unwrap());
+    assert!(
+        xml.contains(r#"<w:r><w:t xml:space="preserve"> B</w:t></w:r></w:p>"#),
+        "{xml}"
+    );
+}
+
+#[test]
+fn what_a_link_holds_beside_words_is_kept() {
+    let link = |inner: &str| {
+        linked_cell(&format!(
+            r#"<w:p><w:r><w:t xml:space="preserve">A </w:t></w:r><w:hyperlink r:id="rId9">{inner}</w:hyperlink></w:p>"#
+        ))
+    };
+    // A picture in it: its words go, the link stays round the picture.
+    let b = link("<w:r><w:drawing/></w:r><w:r><w:t>cap</w:t></w:r>");
+    assert_eq!(shape(&type_in(&b, 2, 5, "").unwrap()), "A [#]");
+    assert_eq!(hyperlink_rels(&type_in(&b, 2, 5, "").unwrap()).len(), 1);
+    // A bookmark in it: the link goes, the bookmark stays.
+    let b = link(
+        r#"<w:bookmarkStart w:id="3" w:name="b"/><w:r><w:t>cap</w:t></w:r><w:bookmarkEnd w:id="3"/>"#,
+    );
+    let xml = table_xml(&type_in(&b, 2, 5, "").unwrap());
+    assert!(
+        xml.contains(r#"<w:bookmarkStart w:id="3" w:name="b"/><w:bookmarkEnd w:id="3"/></w:p>"#)
+            && !xml.contains("w:hyperlink"),
+        "{xml}"
+    );
+    // A field's result, or a tracked change, in it is still not rewritten.
+    for inner in [
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>123</w:t></w:r></w:fldSimple>"#,
+        r#"<w:ins w:id="1" w:author="A"><w:r><w:t>123</w:t></w:r></w:ins>"#,
+    ] {
+        let (kind, why) = refusal(type_in(&link(inner), 2, 4, "x").unwrap_err());
+        assert_eq!(kind, "unsupported", "{why}");
+    }
+    // Nor is a link that is a field's result (a table of contents).
+    let toc = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>TOC</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:hyperlink w:anchor="a"><w:r><w:t>One</w:t></w:r></w:hyperlink><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let (kind, _) = refusal(type_in(&linked_cell(toc), 1, 2, "x").unwrap_err());
+    assert_eq!(kind, "unsupported");
+}
+
+/// `See [our site] now` as a paragraph of its own; `inner` is the link's.
+fn linked_line(inner: &str) -> Vec<u8> {
+    doc_with(&format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink w:anchor="top">{inner}</w:hyperlink><w:r><w:t xml:space="preserve"> now</w:t></w:r></w:p>"#
+    ))
+}
+
+/// `new` typed at `at` of block 0.
+fn type_at(before: &[u8], at: usize, new: &str) -> Result<Vec<u8>, PatchError> {
+    apply_patches(
+        before,
+        &ops(json!([{ "op": "docx_replace_text_range", "block_index": 0, "start": at, "end": at, "expect_text": "", "new_text": new }])),
+    )
+    .map(|r| r.bytes)
+}
+
+fn line_shape(bytes: &[u8]) -> String {
+    let xml = entry_text(bytes, DOC);
+    shape_of(&xml[..xml.find("</w:p>").unwrap()])
+}
+
+#[test]
+fn a_pause_never_moves_words_typed_beside_a_link_into_it() {
+    let run = "<w:r><w:t>our site</w:t></w:r>";
+    let line = linked_line(run);
+    let cell = linked_cell(&format!(
+        r#"<w:p><w:hyperlink r:id="rId9">{run}</w:hyperlink></w:p>"#
+    ));
+    assert_eq!(line_shape(&line), "See [our site] now");
+    // Saved at any point while it is typed, or letter by letter: the same.
+    let pauses = |new: &str| -> Vec<Vec<String>> {
+        let letters: Vec<char> = new.chars().collect();
+        let mut out = vec![letters.iter().map(char::to_string).collect()];
+        for k in 1..=letters.len() {
+            let (a, b) = letters.split_at(k);
+            out.push(vec![a.iter().collect(), b.iter().collect()]);
+        }
+        out
+    };
+    for (at, new, want) in [
+        (4, "all ", "See all [our site] now"),
+        (4, "every page of ", "See every page of [our site] now"),
+        (12, "s and more", "See [our sites] and more now"),
+        (12, " for all", "See [our site] for all now"),
+        (12, ", then", "See [our site], then now"),
+    ] {
+        for parts in pauses(new) {
+            let (mut b, mut at) = (line.clone(), at);
+            for part in parts.iter().filter(|x| !x.is_empty()) {
+                b = type_at(&b, at, part).unwrap();
+                at += part.chars().count();
+            }
+            assert_eq!(line_shape(&b), want, "{parts:?}");
+        }
+    }
+    for (at, new, want) in [
+        (0, "Go to ", "Go to [our site]"),
+        (8, "s and more", "[our sites] and more"),
+    ] {
+        for parts in pauses(new) {
+            let (mut b, mut at) = (cell.clone(), at);
+            for part in parts.iter().filter(|x| !x.is_empty()) {
+                b = type_in(&b, at, at, part).unwrap();
+                at += part.chars().count();
+            }
+            assert_eq!(shape(&b), want, "{parts:?}");
+        }
+    }
+}
+
+#[test]
+fn a_letter_after_a_link_that_ends_in_no_plain_run_goes_beside_it() {
+    for inner in [
+        r#"<w:ins w:id="1" w:author="Maya"><w:r><w:t>site</w:t></w:r></w:ins>"#,
+        r#"<w:smartTag w:element="x"><w:r><w:t>site</w:t></w:r></w:smartTag>"#,
+        r#"<w:r><w:t xml:space="preserve">page </w:t></w:r><w:fldSimple w:instr="PAGE"><w:r><w:t>12</w:t></w:r></w:fldSimple>"#,
+        r#"<w:r><w:t>site</w:t><w:softHyphen/></w:r>"#,
+    ] {
+        let b = linked_line(inner);
+        let was = line_shape(&b);
+        let (link, _) = was.split_once(" now").unwrap();
+        let end = link.chars().filter(|c| !"[]".contains(*c)).count();
+        for new in ["s", "s and more"] {
+            let out = type_at(&b, end, new).unwrap_or_else(|e| panic!("{inner}: {e}"));
+            assert_eq!(line_shape(&out), format!("{link}{new} now"), "{inner}");
+        }
+        let out = type_at(&b, 4, "all").unwrap_or_else(|e| panic!("{inner}: {e}"));
+        assert_eq!(line_shape(&out), was.replace("See ", "See all"), "{inner}");
+    }
+}

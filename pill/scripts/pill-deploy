@@ -10,7 +10,7 @@
 #   pill/scripts/pill-deploy warm [--ref <git-ref>] [--snapshot <name>] [--type <size>] [--dry-run]
 #       Builds a fresh, cold VM (home-rust new --cold) at <git-ref> (default
 #       origin/main): the tools (home-rust's, pill/scripts/boat-rust-tools.sh),
-#       the release programs (pill-hub,
+#       the release programs (pill-hub, pill-dictation-worker,
 #       pill, pill-sendblue, pill-linq, pill-photon, pill-whatsapp,
 #       pill-telegram, and every sandbox provider's program: pill-sandbox-boat,
 #       pill-sandbox-instabox, pill-sandbox-daytona, pill-sandbox-e2b,
@@ -30,7 +30,7 @@
 #       not signalled: it serves the new files as they are.
 #
 #   pill/scripts/pill-deploy hub --host <user@host> [--ref <git-ref> | --dir <path>]
-#                                [--targets hub,cli,sendblue,linq,photon,whatsapp,telegram,sandbox-boat,sandbox-instabox,
+#                                [--targets hub,dictation-worker,cli,sendblue,linq,photon,whatsapp,telegram,sandbox-boat,sandbox-instabox,
 #                                 sandbox-daytona,sandbox-e2b,sandbox-boxd,sandbox-sprites,sandbox-modal,sandbox-blaxel,
 #                                 sandbox-morph,web]
 #                                [--bin-dir /opt/pill/bin] [--web-dir /opt/pill/web] [--plugins-dir /opt/pill/plugins]
@@ -38,8 +38,11 @@
 #                                [--health-url http://127.0.0.1:7420/healthz | none] [--keep-backups 5]
 #                                [--snapshot <name>] [--type <size>] [--version <X.Y.Z[-pre]>]
 #                                [--allow-dirty] [--keep-sandbox] [--dry-run]
-#       Builds only the targets named (default all seventeen) and installs them:
+#       Builds only the targets named (default all eighteen) and installs them:
 #         hub          pill-hub          into <bin-dir>
+#         dictation-worker
+#                      pill-dictation-worker into <bin-dir> (the hub runs the
+#                                        one beside its own, else itself)
 #         cli          pill              into <bin-dir>
 #         sendblue     pill-sendblue     into <bin-dir> (the hub runs a built-in
 #                                        plugin's program from beside its own),
@@ -57,8 +60,8 @@
 #                      pill-sandbox-<provider> the same
 #         web          the web app       into <web-dir>
 #       Then --reload:
-#         hup       (the default when hub, a channel plugin or a sandbox-* is
-#                   deployed) finds the one pill-hub process in <service>'s
+#         hup       (the default when hub, dictation-worker, a channel
+#                   plugin or a sandbox-* is deployed) finds the one pill-hub process in <service>'s
 #                   cgroup and sends it HUP. It drains and exits 75, and
 #                   whatever starts it (pill-watchdog, or systemd) starts the
 #                   new one; the service's main process (pill-watchdog under
@@ -164,8 +167,9 @@
 #       plugin it added is removed; any other is left alone), and the web
 #       folder. What it replaces is kept as <dir>.bak-<now>, so a rollback
 #       can be rolled back. --reload defaults to hup when it puts back or
-#       takes away pill-hub, a channel plugin's program (pill-sendblue,
-#       pill-linq, pill-photon, pill-whatsapp, pill-telegram),
+#       takes away pill-hub, pill-dictation-worker, a channel plugin's
+#       program (pill-sendblue, pill-linq, pill-photon, pill-whatsapp,
+#       pill-telegram),
 #       a sandbox provider's program (pill-sandbox-*) or a plugin, else
 #       none (the CLI and the web app need no reload); then the same health
 #       check as a deploy, which waits for the watchdog's next pill-hub when
@@ -187,8 +191,8 @@
 # VM's source by content (rsync -c): an unchanged file is not touched, so
 # cargo and node_modules keep their builds, and target/ and node_modules/
 # are never moved or copied.
-# Every build names warm's packages (-p pill-hub -p pill-plugin and each
-# -p pill-sandbox-<provider>), so a subset of targets keeps warm's features too.
+# Every build names warm's packages (-p pill-hub -p pill-dictation-worker
+# -p pill-plugin and each -p pill-sandbox-<provider>), so a subset of targets keeps warm's features too.
 # The VM boots from the warm base --snapshot (default pill-deploy-warm), else
 # cold, with the tools put in (home-rust new: only when the base is not
 # there; any other failure stops). A Home Sandbox that is full or paused is
@@ -235,10 +239,10 @@ reload_wait="${PILL_DEPLOY_RELOAD_WAIT:-120}"
 node_wait="${PILL_DEPLOY_NODE_WAIT:-30}"
 home_wait="${PILL_DEPLOY_HOME_WAIT_S:-600}"
 health_hold="${PILL_DEPLOY_HEALTH_HOLD:-2}"
-all_targets="hub cli sendblue linq photon whatsapp telegram sandbox-boat sandbox-instabox sandbox-daytona sandbox-e2b sandbox-boxd sandbox-sprites sandbox-modal sandbox-blaxel sandbox-morph web"
+all_targets="hub dictation-worker cli sendblue linq photon whatsapp telegram sandbox-boat sandbox-instabox sandbox-daytona sandbox-e2b sandbox-boxd sandbox-sprites sandbox-modal sandbox-blaxel sandbox-morph web"
 # Warm's packages: every build names them all, so cargo resolves the same
 # features as warm did and reuses its build.
-warm_pkgs="pill-hub pill-plugin pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph"
+warm_pkgs="pill-hub pill-dictation-worker pill-plugin pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph"
 stamp_re='^[0-9]{8}T[0-9]{6}Z(-[0-9a-f]{4})?$'
 
 die() { echo "pill-deploy: $*" >&2; exit 2; }   # how it was asked
@@ -377,8 +381,8 @@ EOF
   cat <<'EOF'
 echo "pill-deploy: node $(node --version), npm $(npm --version)" >&2
 cargo fetch --locked
-time cargo build --release --locked -p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph \
-  --bin pill-hub --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph
+time cargo build --release --locked -p pill-hub -p pill-dictation-worker -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph \
+  --bin pill-hub --bin pill-dictation-worker --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph
 npm_ready client/sync
 npm_ready client/app
 # A VM booted from a saved base may read file times cut to the second, and
@@ -843,7 +847,7 @@ smoke() { # dir
       fail "$name cannot run here: $(grep 'not found' <<<"$libs" | head -n 3 | tr '\n' ' '); nothing changed"
     fi
     case "$name" in
-      pill) want=0; set -- --version ;;
+      pill|pill-dictation-worker) want=0; set -- --version ;;
       # 0 and `pill-hub <version>`. A hub built before it had --version
       # (f8155570a: a --ref, or a --dir checkout, that old) takes it for an
       # unknown switch and prints its usage, `pill-hub init ...`: 2.
@@ -1001,7 +1005,7 @@ case "$mode" in
       how=none
       [ -z "$plugins_back$plugins_away" ] || how=hup
       for n in $put_back $take_away; do
-        case "$n" in pill-hub|pill-sendblue|pill-linq|pill-photon|pill-whatsapp|pill-telegram|pill-sandbox-*) how=hup ;; esac
+        case "$n" in pill-hub|pill-dictation-worker|pill-sendblue|pill-linq|pill-photon|pill-whatsapp|pill-telegram|pill-sandbox-*) how=hup ;; esac
       done
       say "--reload $how"
     fi
@@ -1086,7 +1090,7 @@ deploy_linux() { # archive reload
       hub) bins="$bins pill-hub" ;;
       cli) bins="$bins pill" ;;
       sendblue|linq|photon|whatsapp|telegram) bins="$bins pill-$t"; plugins="$plugins $t" ;;
-      sandbox-*) bins="$bins pill-$t" ;;
+      dictation-worker|sandbox-*) bins="$bins pill-$t" ;;
       web) web=1 ;;
     esac
   done
@@ -1127,8 +1131,12 @@ deploy_linux() { # archive reload
   id=""
   tmp=""
   trap cleanup_box EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  # The ) on a line of its own is for bash 5.2: see interrupts in
+  # pill/scripts/install.sh.
+  trap 'exit 130
+)' INT
+  trap 'exit 143
+)' TERM
   new_tmp
   make_source
   start_box "$src_dir"
@@ -1293,7 +1301,7 @@ case "$cmd" in
       echo "pill-deploy warm (dry run)"
       echo "  source:   $ref = $sha (git archive of the commit, by home-rust new)"
       echo "  sandbox:  pill/scripts/home-rust new --cold --size $size (waits up to ${home_wait} s for room)"
-      echo "  build:    home-rust's tools (pill/scripts/boat-rust-tools.sh); cargo build --release --locked -p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph"
+      echo "  build:    home-rust's tools (pill/scripts/boat-rust-tools.sh); cargo build --release --locked -p pill-hub -p pill-dictation-worker -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill-dictation-worker --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph"
       echo "  web:      npm ci in client/sync and client/app, stamped node_modules/.pill-lock.sha256"
       echo "  saves:    home-rust save --base $snapshot, then deletes the VM"
       exit 0
@@ -1309,8 +1317,11 @@ case "$cmd" in
       return "$rc"
     }
     trap cleanup_warm EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    # Their ) as in deploy_linux's.
+    trap 'exit 130
+)' INT
+    trap 'exit 143
+)' TERM
     new_tmp
     make_source
     ttl=10800
@@ -1376,10 +1387,10 @@ case "$cmd" in
         case " $all_targets " in *" $t "*) ;; *) die "--targets: unknown target $t (one of: $all_targets)" ;; esac
       done
       if [ -z "$reload" ]; then
-        # Only a new hub, plugin program or sandbox program needs the hub
+        # Only a new hub, or a program it starts, needs the hub
         # started again; the web app and the CLI do not.
         reload=none
-        for t in $targets; do case "$t" in hub|sendblue|linq|photon|whatsapp|telegram|sandbox-*) reload=hup ;; esac; done
+        for t in $targets; do case "$t" in hub|dictation-worker|sendblue|linq|photon|whatsapp|telegram|sandbox-*) reload=hup ;; esac; done
       fi
       archive=artifacts.tar.gz
       resolve_source "$allow_dirty"
@@ -1393,7 +1404,7 @@ case "$cmd" in
           hub) echo "  build:    pill-hub (cargo build --release --locked -p ${warm_pkgs// / -p } --bin pill-hub) -> $bin_dir/pill-hub" ;;
           cli) echo "  build:    pill (--bin pill) -> $bin_dir/pill" ;;
           sendblue|linq|photon|whatsapp|telegram) echo "  build:    pill-$t (--bin pill-$t) -> $bin_dir/pill-$t; plugins/$t -> $plugins_dir/$t" ;;
-          sandbox-*) echo "  build:    pill-$t (--bin pill-$t) -> $bin_dir/pill-$t" ;;
+          dictation-worker|sandbox-*) echo "  build:    pill-$t (--bin pill-$t) -> $bin_dir/pill-$t" ;;
           web) echo "  build:    npm ci in client/sync, client/app only when package-lock.json changed; npm run build; pill-build.json checked -> $web_dir" ;;
         esac
       done
@@ -1767,8 +1778,11 @@ case "$cmd" in
       [ "$(uname -s)" = Darwin ] || fail "PillNode.app is made, signed and run on macOS"
       tmp=""
       trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
-      trap 'exit 130' INT
-      trap 'exit 143' TERM
+      # Their ) as in deploy_linux's.
+      trap 'exit 130
+)' INT
+      trap 'exit 143
+)' TERM
       new_tmp
       mkdir -p "$app_dir"
       if [ "$use_staged" = 0 ]; then
@@ -1994,8 +2008,11 @@ case "$cmd" in
     fi
     tmp=""
     trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    # Their ) as in deploy_linux's.
+    trap 'exit 130
+)' INT
+    trap 'exit 143
+)' TERM
     new_tmp
     mkdir -p "$(dirname "$bin")"
     if [ "$use_staged" = 0 ]; then

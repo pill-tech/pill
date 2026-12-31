@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,7 +52,8 @@ test("a press lands on the innermost kind: a chip in a message is the chip's, a 
   for (const row of [".akr[data-ask]", ".akno-face[data-notice]"]) assert.equal(M.findTarget(el([], el([row]))).kind, "inbox", row);
   assert.equal(M.findTarget(el(["div"])), null);
   assert.equal(M.findTarget(null), null);
-  assert.deepEqual(M.CTX_TARGETS.map(([k]) => k), ["entity", "deliverable", "thread", "project", "message", "inbox"]);
+  assert.deepEqual(M.CTX_TARGETS.map(([k]) => k), ["entity", "deliverable", "thread", "project", "message", "inbox", "view"]);
+  assert.equal(M.findTarget(el([], el(["button[data-view][data-view-menu]"]))).kind, "view");
 });
 
 test("the browser's own menu wins with Shift, in a field or code, over selected words, on a link, or once taken", () => {
@@ -66,7 +67,7 @@ test("the browser's own menu wins with Shift, in a field or code, over selected 
 });
 
 test("a held finger opens every kind's menu but a message's: its words are the device's to select, a chip in it still its own", () => {
-  assert.deepEqual(M.CTX_TARGETS.map(([k]) => [k, M.allowTouchHold(k)]), [["entity", true], ["deliverable", true], ["thread", true], ["project", true], ["message", false], ["inbox", false]]);
+  assert.deepEqual(M.CTX_TARGETS.map(([k]) => [k, M.allowTouchHold(k)]), [["entity", true], ["deliverable", true], ["thread", true], ["project", true], ["message", false], ["inbox", false], ["view", true]]);
   for (const mark of ["article.ag[data-k]", "article.me[data-k]"]) {
     const msg = el([mark]);
     const held = (e) => M.allowTouchHold(M.findTarget(e).kind);
@@ -512,9 +513,9 @@ test("the row's More, matched: Don't auto settle where Thread.tsx offers it, Sno
   assert.match(host, /import \{ ContextMenuLayer, POPOVER_MENU, [^}]*\} from "\.\/ContextMenu";/);
   assert.doesNotMatch(host, /const POPOVER_MENUS? =/, "no copy of the selector in the host");
   assert.doesNotMatch(host, /['"]\.(?:upop|rmn|snz)[,'"]/, "no hand-kept popover selector string in the host");
-  // A hover tip (`.tipp`, a `.upop` too: settings/Form.tsx) opening never closes the context menu; a menu does.
+  // A hover tip (`.tipp`, a `.upop` too: settings/Tip.tsx) opening never closes the context menu; a menu does.
   assert.match(host, /newState !== "open" \|\| !t\?\.matches\?\.\(POPOVER_MENU\) \|\| t\.matches\("\.tipp"\) \|\| t\.closest\("\.cxm-layer, \[data-u-leave\]"\)\) return;/);
-  assert.match(src("settings/Form.tsx"), /class=\{props\.class \? `tipp upop \$\{props\.class\[1\]\}` : "tipp upop"\}/, "the tip this passes over");
+  assert.match(src("settings/Tip.tsx"), /class=\{props\.class \? `tipp upop \$\{props\.class\[1\]\}` : "tipp upop"\}/, "the tip this passes over");
   // A kit menu keeps its own open state: closed by its own Escape at its root (never hidden under it, which would leave
   // it thinking it is open, its trigger dead); only a plain popover is hidden.
   assert.match(menu, /if \(el\.matches\("\[data-nested\]"\)\) continue;/);
@@ -564,10 +565,104 @@ test("a held finger's page: nothing selected or lifted while it holds or its men
   // The browser's own drag is stopped at the window, before the row's own drag on its pointer hears it and lets go.
   assert.match(host, /window\.addEventListener\("dragstart", onNativeDrag, true\);/);
   assert.match(host, /const onNativeDrag = [\s\S]*?e\.preventDefault\(\);\n\s*e\.stopImmediatePropagation\(\);/);
-  const rail = src("shell/sidebar-reorder.css");
-  const lift = rail.indexOf('{-webkit-user-drag:element}');
-  const none = rail.search(/@media \(any-hover:none\) and \(any-pointer:coarse\)\{\.rail>button\[draggable="true"\],\.col li\.trw\[draggable="true"\],\.col li\.og\[draggable="true"\]\{-webkit-user-drag:none\}\}/);
-  assert.ok(lift > 0 && none > lift, "no lift of the browser's own where there is only a finger");
+});
+
+/** A sheet's text a character at a time, a string or an escape whole. */
+const CSS_PARTS = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|[\s\S]/g;
+/** `text` cut at each `sep` that stands in no string, parenthesis or bracket. */
+function cut(text, sep) {
+  const out = [""];
+  let deep = 0;
+  for (const [part] of text.matchAll(CSS_PARTS)) {
+    if (part === sep && !deep) {
+      out.push("");
+      continue;
+    }
+    if (part === "(" || part === "[") deep++;
+    else if (part === ")" || part === "]") deep--;
+    out[out.length - 1] += part;
+  }
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+
+/** Each `-webkit-user-drag` a sheet sets, in order: the at-rules it stands in, one selector (nesting resolved), its value. */
+function userDrags(css) {
+  const tidy = (x) => x.trim().replace(/\s+/g, " ").replace(/\s*([,>])\s*/g, "$1");
+  const out = [];
+  const open = [{ at: [], sels: [] }];
+  let said = "";
+  const declare = () => {
+    const [, value] = /^-webkit-user-drag\s*:\s*([\s\S]+)$/i.exec(said.trim()) ?? [];
+    if (value) for (const sel of open.at(-1).sels) out.push({ at: open.at(-1).at.join(" "), sel, value: value.toLowerCase().replace(/\s*!\s*important$/, "!important") });
+    said = "";
+  };
+  for (const [part] of css.replace(/\/\*[\s\S]*?\*\//g, " ").matchAll(CSS_PARTS)) {
+    if (part === "{") {
+      const { at, sels } = open.at(-1);
+      const head = said.trim();
+      if (head.startsWith("@")) open.push({ at: [...at, tidy(head).replace(/: /g, ":")], sels });
+      else {
+        const own = cut(head, ",").map(tidy);
+        open.push({ at, sels: sels.length ? sels.flatMap((p) => own.map((o) => (o.includes("&") ? o.replaceAll("&", p) : `${p} ${o}`))) : own });
+      }
+      said = "";
+    } else if (part === "}") {
+      declare();
+      open.pop();
+    } else if (part === ";") declare();
+    else said += part;
+  }
+  assert.equal(open.length, 1, "every brace closed");
+  return out;
+}
+
+const FINGER_ALONE = "@media (any-hover:none) and (any-pointer:coarse)";
+/** What a sheet lets the browser lift, and which of it is not let go, by the same selector further down, where there is only a finger. */
+function nativeLifts(css) {
+  const all = userDrags(css);
+  const lifts = all.filter((d) => /^element\b/.test(d.value));
+  const kept = lifts.filter((l) => !all.slice(all.indexOf(l) + 1).some((d) => d.sel === l.sel && d.value === l.value.replace("element", "none") && d.at === `${l.at} ${FINGER_ALONE}`.trim()));
+  const names = (of) => [...new Set(of.map((d) => d.sel))];
+  return { lifts: names(lifts), kept: names(kept) };
+}
+
+test("what the browser may lift is let go where there is only a finger, in every sheet", () => {
+  const lifts = {};
+  const kept = {};
+  for (const f of readdirSync(SRC, { recursive: true }).filter((f) => f.endsWith(".css")).sort()) {
+    const found = nativeLifts(src(f));
+    if (found.lifts.length) lifts[f] = found.lifts;
+    if (found.kept.length) kept[f] = found.kept;
+  }
+  assert.deepEqual(lifts, {
+    // An outcome's row in the ledger.
+    "outcome/ledger.css": ['.led-r[draggable="true"]'],
+    // A project's heading, then its button, a discussion, an outcome, a View in the sidebar and in its index.
+    "shell/sidebar-reorder.css": ['.pjl[draggable="true"]', '.rail>button[draggable="true"]', '.col li.trw[draggable="true"]', '.col li.og[draggable="true"]', '.col li.vw-li[draggable="true"]', 'li.vw-irow[draggable="true"]'],
+  }, "what the browser may lift");
+  // The heading alone keeps it: it has no menu and no drag on its pointer for the browser's to take.
+  assert.deepEqual(kept, { "shell/sidebar-reorder.css": ['.pjl[draggable="true"]'] }, "no lift of the browser's own where there is only a finger");
+});
+
+test("a lift is found whatever else its rule says, and let go only by its own selector, after it, for a finger alone", () => {
+  const off = (sel) => `@media (any-hover: none) and (any-pointer: coarse) { ${sel} { color: red; -webkit-user-drag: none } }`;
+  const kept = (css) => nativeLifts(css).kept;
+  for (const rule of [
+    ".new{-webkit-user-drag:element}",
+    ".new{-webkit-user-drag:element;cursor:grab}",
+    ".new {\n  cursor: grab;\n  -webkit-user-drag: element;\n}",
+    '.new{content:"};";/* } */-webkit-user-drag:ELEMENT}',
+    "@media (hover:hover){.new{cursor:grab;-webkit-user-drag:element}}",
+    ".new{&:hover{color:red}-webkit-user-drag:element}",
+  ]) assert.deepEqual(kept(rule), [".new"], rule);
+  assert.deepEqual(kept(".a{cursor:grab;& .b,>.c{-webkit-user-drag:element}}"), [".a .b", ".a >.c"], "nested");
+  assert.deepEqual(kept(`.a :hover{-webkit-user-drag:element}${off(".a:hover")}`), [".a :hover"], "another selector's");
+  const lift = ".a,.b:is(.c,.d){-webkit-user-drag:element;cursor:grab}";
+  assert.deepEqual(kept(lift + off(".a,.b:is(.c,.d)")), []);
+  assert.deepEqual(kept(lift + off(".a")), [".b:is(.c,.d)"], "one of two let go");
+  assert.deepEqual(kept(off(".a,.b:is(.c,.d)") + lift), [".a", ".b:is(.c,.d)"], "let go before it is lifted");
+  assert.deepEqual(kept(`${lift}@media (any-pointer:coarse){.a,.b:is(.c,.d){-webkit-user-drag:none}}`), [".a", ".b:is(.c,.d)"], "a trackpad's too");
+  assert.deepEqual(kept(`.a{-webkit-user-drag:element!important}${off(".a")}`), [".a"], "outweighed");
 });
 
 /**

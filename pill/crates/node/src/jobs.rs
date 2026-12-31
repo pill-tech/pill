@@ -1,8 +1,29 @@
 //! Jobs: a command run for a thread, in the thread's folder, with `sh -c`,
 //! as the member's Play on a command block or his terminal asks. Its output
 //! streams back to the hub as it comes; a stop ends it and everything it
-//! started (its own process group). It inherits the node's mark, so what a
-//! crash leaves of it is stopped at the node's next start.
+//! started (its own process group).
+//!
+//! It inherits the node's mark and carries its own
+//! ([`crate::process::JOB`]). On Unix each job is recorded from its start to
+//! its end in the node's folder ([`LEDGER_DIR`]): what a crash (or a stop
+//! that ran out of time) leaves of one that had not ended, its shell, its
+//! process group, what else of it is still in its session (`timeout` leads a
+//! group of its own there) and what descends from them, is stopped at the
+//! node's next start ([`recorded_orphans`], through
+//! [`crate::process::stop_orphans`]). A stop ends the same.
+//! What a job left running on purpose, in a session of its own (`setsid`) or
+//! still there once the job had ended (`nohup ... &`), is no part of that,
+//! and outlives the node's restarts. A systemd service's (Linux) does too:
+//! a stop, restart or crash of its unit has systemd end all that is left in
+//! the unit's cgroup (`KillMode=mixed`), so each job starts in a scope of its
+//! own, out of it ([`crate::systemd_scope::start_job`]). Where no scope
+//! starts, only an update's `exec` in place spares it.
+//!
+//! What a job detached may still hold the job's output open. A job no one
+//! stopped runs until that is closed too; one stopped ends once all that is
+//! its own is gone ([`LAST_OUTPUT`]), and what is printed there after it is
+//! read and let go, so whatever prints it is not ended by a closed pipe
+//! while the node runs.
 //!
 //! A thread that runs in an Isolated VM never runs a job here: its
 //! commands run only inside its VM, never on the machine instead.
@@ -44,6 +65,8 @@ const GATHER: Duration = Duration::from_millis(60);
 /// for its shell's own clean-up (a `trap` that ends what it started on
 /// another machine). The node's own stop waits less ([`stop_these`]).
 const GRACE: Duration = Duration::from_secs(10);
+/// The same once the node itself stops ([`stop_these`]).
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 
 #[cfg(test)]
 thread_local! {
@@ -64,6 +87,24 @@ fn grace() -> Duration {
 #[cfg(unix)]
 const GROUP_POLL: Duration = Duration::from_millis(25);
 const GROUP_CLEAR: Duration = Duration::from_millis(500);
+/// How often the group of a job no one stopped is looked at once its shell is
+/// gone, for as long as something still holds its output.
+#[cfg(unix)]
+const GROUP_WATCH: Duration = Duration::from_secs(1);
+/// The least time what a stopped job left in its session has between its
+/// SIGTERM and its SIGKILL, however late its shell went ([`reap_session`]):
+/// short, as the node's stop has little left by then ([`CUT_FLUSH`]).
+#[cfg(unix)]
+const SESSION_ASK: Duration = Duration::from_millis(250);
+/// How long a stopped job's output is still read once all that was the job's
+/// is gone, for what it printed last: less where nothing more comes for
+/// [`GATHER`], or it is closed. What still holds it open then is what the job
+/// detached (`setsid`), which is no part of it.
+#[cfg(unix)]
+const LAST_OUTPUT: Duration = Duration::from_millis(250);
+/// How much of what a stream first gave is kept: enough for `systemd-run` to
+/// say why it started no scope.
+const FIRST: usize = 1024;
 /// How many stops of jobs not (yet) here are remembered.
 const EARLY_MOST: usize = 1024;
 
@@ -76,18 +117,20 @@ const SIGTERM: i32 = 15;
 #[cfg(windows)]
 const SIGKILL: i32 = 9;
 
-/// Where a job is. `shutdown` is why the node's own stop cut it
-/// ([`stop_all_because`]: [`pill_proto::wire::job_stopping_reason`] for one
-/// still starting, which never ran, [`pill_proto::wire::job_stopped_reason`]
-/// for one running), never set for one a member stopped first: such a job
-/// fails for that reason, its output up to the cut kept, where one a member
-/// stopped ends as stopped.
+/// Where a job is. `shutdown` is why the node stopped, as it said it, where
+/// its own stop cut the job ([`stop_all_because`]), never set for one a member
+/// stopped first: such a job fails for it, in the words of where the job is as
+/// it ends ([`stopped_end`]), its output up to the cut kept, where one a
+/// member stopped ends as stopped. The node's stop is noted for either
+/// (`node_stop`, `node_stop_at`): it leaves both the same short time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Run {
     /// Taken, its process not made yet.
-    Starting { stopped: bool, shutdown: Option<String> },
-    /// Its process group, and when its SIGTERM was sent once stopped.
-    Running { group: i32, stopped_at: Option<tokio::time::Instant>, shutdown: Option<String> },
+    Starting { stopped: bool, shutdown: Option<String>, node_stop: bool },
+    /// Its process group while any process is in it: none once it is empty
+    /// ([`group_left`]), as its id may be another's from then. When its
+    /// SIGTERM was sent once stopped, and when the node itself began to stop.
+    Running { group: Option<i32>, stopped_at: Option<tokio::time::Instant>, shutdown: Option<String>, node_stop_at: Option<tokio::time::Instant> },
 }
 
 impl Run {
@@ -100,14 +143,93 @@ impl Run {
             Run::Starting { shutdown, .. } | Run::Running { shutdown, .. } => shutdown.as_deref(),
         }
     }
+
+    /// It runs now, in `group`: as stopped as it was while it started, its
+    /// time from now. Whether it was.
+    fn start(&mut self, group: i32) -> bool {
+        let now = tokio::time::Instant::now();
+        let stopped = self.stopped();
+        let node_stop = matches!(self, Run::Starting { node_stop: true, .. });
+        let shutdown = self.shutdown().map(str::to_owned);
+        *self = Run::Running { group: Some(group), stopped_at: stopped.then_some(now), shutdown, node_stop_at: node_stop.then_some(now) };
+        stopped
+    }
+
+    /// How it was stopped, once it runs.
+    fn stop(&self) -> Option<Stop> {
+        match self {
+            Run::Running { stopped_at: Some(at), node_stop_at, .. } => Some(Stop { at: *at, node_at: *node_stop_at }),
+            _ => None,
+        }
+    }
+}
+
+/// When a running job was stopped, and when the node's own stop came, first
+/// or after a member's.
+#[derive(Clone, Copy, Debug)]
+struct Stop {
+    at: tokio::time::Instant,
+    node_at: Option<tokio::time::Instant>,
+}
+
+impl Stop {
+    /// When what is left of the job is killed: its grace after its stop, or
+    /// the node's shorter one after the node's, whichever is up first.
+    fn kill_at(self) -> tokio::time::Instant {
+        let own = self.at + grace();
+        self.node_at.map_or(own, |at| own.min(at + SHUTDOWN_GRACE.min(grace())))
+    }
+}
+
+/// [`Stop::kill_at`] of a stopped job in the table, as it stands: the node's
+/// stop may bring it forward while it is waited for, so whoever waits asks
+/// again. Now, for one not there or not stopped.
+fn kill_at(job: &JobId) -> tokio::time::Instant {
+    table().running.get(job).and_then(Run::stop).map_or_else(tokio::time::Instant::now, Stop::kill_at)
+}
+
+/// Whether a job in the table still has `group`: false once that is empty, or
+/// the job is gone or running anew. Asked, and acted on, under the table's
+/// lock, so no group is signalled once it was let go ([`group_left`] says
+/// when that is).
+fn holds(t: &Table, job: &JobId, group: i32) -> bool {
+    matches!(t.running.get(job), Some(Run::Running { group: Some(held), .. }) if *held == group)
+}
+
+/// Whether any process is still in a job's group. Once none is seen there,
+/// the job lets it go: the group's id may be given to another's then, so it
+/// is never looked at nor signalled for this job again.
+///
+/// It is let go when seen empty, not as it empties. The group of a job no one
+/// stopped, its shell gone, is looked at only every [`GROUP_WATCH`]: were it
+/// to empty and its id be another group's by the next look, the job would
+/// hold on to that one, and a later stop would signal it. For that the pids
+/// must wrap around within that second.
+#[cfg(unix)]
+fn group_left(job: &JobId, group: i32) -> bool {
+    let mut t = table();
+    if !holds(&t, job, group) {
+        return false;
+    }
+    if group_alive(group) {
+        return true;
+    }
+    if let Some(Run::Running { group, .. }) = t.running.get_mut(job) {
+        *group = None;
+    }
+    false
 }
 
 /// How a job that was stopped ends: failed for why the node's stop cut it,
-/// if it did ([`Run::shutdown`]), else ended as stopped.
+/// if it did ([`Run::shutdown`]), else ended as stopped. One whose process
+/// was never made never ran ([`pill_proto::wire::job_stopping_reason`]); one
+/// whose was did ([`pill_proto::wire::job_stopped_reason`]), though the stop
+/// came while it was being made.
 fn stopped_end(run: Option<&Run>, exit_code: Option<i32>) -> JobOutKind {
-    match run.and_then(Run::shutdown) {
-        Some(reason) => JobOutKind::Failed { reason: reason.to_owned() },
-        None => JobOutKind::Ended { exit_code, stopped: true },
+    match run {
+        Some(Run::Starting { shutdown: Some(why), .. }) => JobOutKind::Failed { reason: pill_proto::wire::job_stopping_reason(why) },
+        Some(Run::Running { shutdown: Some(why), .. }) => JobOutKind::Failed { reason: pill_proto::wire::job_stopped_reason(why) },
+        _ => JobOutKind::Ended { exit_code, stopped: true },
     }
 }
 
@@ -123,6 +245,386 @@ struct Table {
 fn table() -> std::sync::MutexGuard<'static, Table> {
     static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
     TABLE.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The folder in the node's own where each run of the node keeps its ledger
+/// of the jobs it runs (`<node pid>-<node start>.json`).
+pub const LEDGER_DIR: &str = "job-processes";
+
+/// What the ledgers in a node's folder say an earlier run left of its jobs
+/// ([`recorded_orphans`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RecordedJobs {
+    /// The shells of jobs that had not ended, provably still the ones
+    /// recorded: same pid and start time.
+    pub pids: Vec<i32>,
+    /// Those jobs' process groups (more than 1, never this process's own):
+    /// one whose shell is gone only when no process holds the group's pid,
+    /// so its members can only be what that group was (a pid is never given
+    /// out again while a group holds it).
+    pub pgids: Vec<i32>,
+    /// Those jobs, each with the session its shell ran in, whatever became
+    /// of the shell: the node's own as a rule, so only what also carries the
+    /// job's mark there is the job's ([`crate::process::JOB`]).
+    pub sessions: Vec<(String, i32)>,
+}
+
+/// A process as the ledger names it: its start time tells it apart from an
+/// unrelated one that later gets the same pid.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LedgerNode {
+    pid: i32,
+    start: u64,
+}
+
+/// One job as recorded at its start.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LedgerJob {
+    job: JobId,
+    /// Its shell.
+    pid: i32,
+    start: u64,
+    pgid: i32,
+    /// The session it runs in, where that can be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sid: Option<i32>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct LedgerFile {
+    node: LedgerNode,
+    /// The boot it was written in (Linux): start times count from boot, so
+    /// one from an earlier boot names no process running now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot_id: Option<String>,
+    jobs: Vec<LedgerJob>,
+}
+
+/// The folders this process's jobs are recorded in ([`attach_ledger`]), and
+/// its jobs that have not ended.
+#[cfg(unix)]
+#[derive(Default)]
+struct LedgerState {
+    dirs: Vec<std::path::PathBuf>,
+    jobs: Vec<LedgerJob>,
+}
+
+/// A lock of its own, held across the ledger's writes so they land in order:
+/// never taken with the table's held, nor the table's under it.
+#[cfg(unix)]
+fn ledger() -> std::sync::MutexGuard<'static, LedgerState> {
+    static LEDGER: OnceLock<Mutex<LedgerState>> = OnceLock::new();
+    LEDGER.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// When a process started, as the system's process table says it: in ticks
+/// since boot on Linux, in microseconds since 1970 on macOS. One that has
+/// ended and is not yet waited for still says.
+#[cfg(unix)]
+pub(crate) fn start_time(pid: i32) -> Option<u64> {
+    if pid <= 0 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        start_in_stat(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a zeroed `proc_bsdinfo` is a valid value to fill, and the
+        // call fills at most the size said. (Its `1`: one that has ended is
+        // told of too.)
+        let (info, whole) = unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let len = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&mut info as *mut libc::proc_bsdinfo).cast(), size);
+            (info, len == size)
+        };
+        whole.then(|| info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The start time in a `/proc/<pid>/stat`: field 22, counted from the third,
+/// as the name before it, in brackets, may hold anything, a character cut in
+/// two by its 15 bytes too.
+#[cfg(target_os = "linux")]
+fn start_in_stat(stat: &[u8]) -> Option<u64> {
+    let after = stat.iter().rposition(|byte| *byte == b')')? + 1;
+    std::str::from_utf8(&stat[after..]).ok()?.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// This boot, as Linux names it; none elsewhere, or unreadable.
+#[cfg(unix)]
+fn this_boot() -> Option<&'static str> {
+    static BOOT: OnceLock<Option<String>> = OnceLock::new();
+    BOOT.get_or_init(|| {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty())
+    })
+    .as_deref()
+}
+
+/// This process, as its ledger names it. An `exec` in place (an update)
+/// keeps both its pid and its start time.
+#[cfg(unix)]
+fn this_node() -> Option<LedgerNode> {
+    static NODE: OnceLock<Option<LedgerNode>> = OnceLock::new();
+    *NODE.get_or_init(|| {
+        let pid = std::process::id() as i32;
+        start_time(pid).map(|start| LedgerNode { pid, start })
+    })
+}
+
+#[cfg(unix)]
+impl LedgerNode {
+    fn file(self) -> String {
+        format!("{}-{}.json", self.pid, self.start)
+    }
+
+    /// The node a ledger's file (or its half-written `.tmp`) is named for.
+    fn of_file(name: &str) -> Option<LedgerNode> {
+        let (pid, start) = name.split('.').next()?.split_once('-')?;
+        Some(LedgerNode { pid: pid.parse().ok()?, start: start.parse().ok()? })
+    }
+
+    /// Whether it is another process than this one, and still runs: its
+    /// ledger is its own. One that has ended and only waits for its parent
+    /// to take note of it runs no more.
+    fn runs_elsewhere(self) -> bool {
+        self.pid != std::process::id() as i32 && start_time(self.pid) == Some(self.start) && crate::process::alive(self.pid)
+    }
+}
+
+#[cfg(unix)]
+impl LedgerFile {
+    fn of_another_boot(&self) -> bool {
+        matches!((self.boot_id.as_deref(), this_boot()), (Some(theirs), Some(ours)) if theirs != ours)
+    }
+}
+
+/// Writes this process's ledger in each folder it is recorded in, or, with
+/// no job left, removes it.
+#[cfg(unix)]
+fn write_ledger(state: &LedgerState) {
+    if state.dirs.is_empty() {
+        return;
+    }
+    let Some(node) = this_node() else {
+        tracing::warn!("the node's own start time can't be read, so its jobs are not recorded");
+        return;
+    };
+    let file = LedgerFile { node, boot_id: this_boot().map(str::to_owned), jobs: state.jobs.clone() };
+    for (at, dir) in state.dirs.iter().enumerate() {
+        if state.dirs[..at].contains(dir) {
+            continue;
+        }
+        let path = dir.join(LEDGER_DIR).join(node.file());
+        if let Err(err) = write_ledger_file(&path, &file) {
+            tracing::warn!(path = %path.display(), error = %err, "the node's jobs could not be recorded");
+        }
+    }
+}
+
+/// In one step, so never read half written. Not synced: a power loss ends
+/// every job anyway.
+#[cfg(unix)]
+fn write_ledger_file(path: &std::path::Path, file: &LedgerFile) -> std::io::Result<()> {
+    if file.jobs.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = std::path::PathBuf::from(temp);
+    let written = std::fs::write(&temp, serde_json::to_vec(file)?).and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
+/// Records a job whose shell, `pid`, leads its group in the session `sid`,
+/// before the shell is waited for.
+#[cfg(unix)]
+fn record_job(job: &JobId, pid: i32, sid: Option<i32>) {
+    let Some(start) = start_time(pid).filter(|_| pid > 1) else {
+        tracing::warn!(job = %job, pid, "a job's start time can't be read, so it is not recorded");
+        return;
+    };
+    let mut state = ledger();
+    state.jobs.retain(|recorded| recorded.pid != pid);
+    state.jobs.push(LedgerJob { job: job.clone(), pid, start, pgid: pid, sid });
+    write_ledger(&state);
+}
+
+/// Takes a job that has ended out of the ledger: only from [`end_job_with`],
+/// never as its shell exits (what it started may still be in its group) nor
+/// as its task is dropped (the node's next start stops what is left of it).
+/// By its shell's `pid` too: the same job may be running anew by now.
+#[cfg(unix)]
+fn forget_job(job: &JobId, pid: i32) {
+    let mut state = ledger();
+    let before = state.jobs.len();
+    state.jobs.retain(|recorded| recorded.job != *job || recorded.pid != pid);
+    if state.jobs.len() != before {
+        write_ledger(&state);
+    }
+}
+
+/// Windows: a job ends with its Job Object, whatever becomes of the node.
+#[cfg(not(unix))]
+fn forget_job(_job: &JobId, _pid: i32) {}
+
+/// The ledgers in a node's folder, each with its path; one that cannot be
+/// read whole has none.
+#[cfg(unix)]
+fn ledgers_in(data_dir: &std::path::Path) -> Vec<(std::path::PathBuf, Option<LedgerFile>)> {
+    let Ok(entries) = std::fs::read_dir(data_dir.join(LEDGER_DIR)) else { return Vec::new() };
+    let paths = entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "json"));
+    paths
+        .map(|path| {
+            let file = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            (path, file)
+        })
+        .collect()
+}
+
+/// What earlier runs of the node on `data_dir` left of jobs that had not
+/// ended. Read only: no ledger is changed, nothing is signalled.
+///
+/// For the node's start, before it takes any job: a ledger of this very
+/// process is then an earlier run's too, since an update's `exec` in place
+/// keeps the pid and start time. One of a node that still runs is left to
+/// it, and one from an earlier boot names nothing.
+#[cfg(unix)]
+pub fn recorded_orphans(data_dir: &std::path::Path) -> RecordedJobs {
+    // SAFETY: getpgid(0) only reads this process's own group.
+    let ours = unsafe { libc::getpgid(0) };
+    let mut found = RecordedJobs::default();
+    for file in ledgers_in(data_dir).into_iter().filter_map(|(_, file)| file) {
+        if file.of_another_boot() || file.node.runs_elsewhere() {
+            continue;
+        }
+        for job in file.jobs.iter().filter(|job| job.pid > 1) {
+            if let Some(sid) = job.sid.filter(|sid| *sid > 0) {
+                found.sessions.push((job.job.as_str().to_owned(), sid));
+            }
+            let now = start_time(job.pid);
+            let live = now == Some(job.start);
+            if live {
+                found.pids.push(job.pid);
+            }
+            // With another process at its pid, neither: the group is that
+            // one's by now.
+            let leader_gone = if job.pgid == job.pid { now.is_none() } else { start_time(job.pgid).is_none() };
+            if job.pgid > 1 && job.pgid != ours && (live || leader_gone) {
+                found.pgids.push(job.pgid);
+            }
+        }
+    }
+    for pids in [&mut found.pids, &mut found.pgids] {
+        pids.sort_unstable();
+        pids.dedup();
+    }
+    found.sessions.sort_unstable();
+    found.sessions.dedup();
+    found
+}
+
+/// Windows keeps no ledger: a job ends with its Job Object, whatever becomes
+/// of the node.
+#[cfg(not(unix))]
+pub fn recorded_orphans(_data_dir: &std::path::Path) -> RecordedJobs {
+    RecordedJobs::default()
+}
+
+/// While held, this process's jobs are recorded in the node's folder.
+#[must_use]
+pub struct LedgerAttachment {
+    #[cfg(unix)]
+    dir: std::path::PathBuf,
+}
+
+/// Records this process's jobs in `data_dir` from now on, and removes the
+/// ledgers earlier runs left there: call it once what they name is stopped
+/// ([`crate::process::stop_orphans`]). That of a node that still runs is
+/// left alone.
+#[cfg(unix)]
+pub fn attach_ledger(data_dir: &std::path::Path) -> LedgerAttachment {
+    let me = std::process::id() as i32;
+    let mut state = ledger();
+    for (path, file) in ledgers_in(data_dir) {
+        let stale = match &file {
+            None => true,
+            Some(file) if file.of_another_boot() => true,
+            // This very process's, before its `exec`: written anew below if
+            // it has jobs by now.
+            Some(file) if file.node.pid == me => state.jobs.is_empty() || Some(file.node) != this_node(),
+            Some(file) => !file.node.runs_elsewhere(),
+        };
+        if stale {
+            remove_stale(&path);
+        }
+    }
+    // What a node that ended while writing one left of it.
+    for entry in std::fs::read_dir(data_dir.join(LEDGER_DIR)).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".tmp") && !LedgerNode::of_file(&name).is_some_and(LedgerNode::runs_elsewhere) {
+            remove_stale(&entry.path());
+        }
+    }
+    let dir = data_dir.to_path_buf();
+    state.dirs.push(dir.clone());
+    if !state.jobs.is_empty() {
+        write_ledger(&state);
+    }
+    LedgerAttachment { dir }
+}
+
+#[cfg(unix)]
+fn remove_stale(path: &std::path::Path) {
+    if let Err(err) = std::fs::remove_file(path) {
+        tracing::warn!(path = %path.display(), error = %err, "an earlier run's record of its jobs could not be removed");
+    }
+}
+
+/// Windows keeps no ledger ([`recorded_orphans`]).
+#[cfg(not(unix))]
+pub fn attach_ledger(_data_dir: &std::path::Path) -> LedgerAttachment {
+    LedgerAttachment {}
+}
+
+/// Its ledger stays while any job in it has not ended, for the node's next
+/// start to stop what is left.
+#[cfg(unix)]
+impl Drop for LedgerAttachment {
+    fn drop(&mut self) {
+        let mut state = ledger();
+        if let Some(at) = state.dirs.iter().position(|dir| *dir == self.dir) {
+            state.dirs.remove(at);
+        }
+        if state.jobs.is_empty()
+            && !state.dirs.contains(&self.dir)
+            && let Some(node) = this_node()
+        {
+            let _ = std::fs::remove_file(self.dir.join(LEDGER_DIR).join(node.file()));
+        }
+    }
 }
 
 /// How many jobs are taken and not ended: an update's drain waits for
@@ -170,12 +672,15 @@ fn failed(job: JobId, reason: &str) -> JobOut {
 /// in words the hub knows to send it again by once the node is back
 /// ([`pill_proto::wire::is_node_shutdown_job_failure`]): any job while the
 /// node is stopping (`closing`, for `stop_why`), as it never ran; and while
-/// it drains for an update, a remote command (`remote`, for a thread on
-/// another machine), which would hold the drain up or be cut by the
-/// restart, saying how the drain stands (`drain`,
-/// [`crate::update::draining_detail`]; empty: nothing more to say). A job of the hub's own for a thread here (bringing back or
-/// packing a sandbox's files, a clean-up) still runs while it drains: the
-/// drain waits for it ([`running_count`]).
+/// it drains for an update, a remote command (`remote`: a job on another
+/// machine than its thread's own), which would hold the drain up or be cut
+/// by the restart, saying how the drain stands (`drain`,
+/// [`crate::update::draining_detail`]; empty: nothing more to say). Any other
+/// job still runs while it drains: the hub's own (bringing back or packing a
+/// sandbox's files, a clean-up), a member's (Play, a terminal's) and a
+/// thread's `job_start` on its own machine, named or not. The drain waits for
+/// those that come before it ends ([`running_count`]); one that comes after, as the
+/// binary is swapped, is taken and cut by the restart.
 pub fn arrival_refusal(closing: bool, draining: bool, remote: bool, stop_why: impl FnOnce() -> String, drain: impl FnOnce() -> String) -> Option<String> {
     if closing {
         Some(pill_proto::wire::job_stopping_reason(&stop_why()))
@@ -472,7 +977,7 @@ fn claim<S: Sink>(sink: &S, job: &JobId) -> bool {
     if t.running.contains_key(job) {
         return false;
     }
-    t.running.insert(job.clone(), Run::Starting { stopped: false, shutdown: None });
+    t.running.insert(job.clone(), Run::Starting { stopped: false, shutdown: None, node_stop: false });
     true
 }
 
@@ -510,43 +1015,52 @@ async fn run_claimed<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
 /// end, and its group with it once stopped.
 #[cfg(unix)]
 async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, folder: std::path::PathBuf, env: Vec<(String, String)>) {
-    let mut cmd = tokio::process::Command::new("/bin/sh");
-    cmd.arg("-c").arg(&command).current_dir(&folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    // Colours stay on for tools that check, and nothing waits for a
-    // person to type.
-    cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env("PILL_JOB", job.as_str());
-    // The shell's own libraries are looked for before the command's first
-    // word: never in the folder, whose writer may have put some there.
-    for (var, kept) in pill_git_confine::loader_vars() {
-        match kept {
-            Some(kept) => cmd.env(var, kept),
-            None => cmd.env_remove(var),
+    // Out of the node's own unit where it is a systemd service's, in place:
+    // the same pid, group, streams and environment either way.
+    let (spawned, scope) = crate::systemd_scope::start_job(&env, |scope| {
+        const SHELL: &str = "/bin/sh";
+        let mut cmd = match scope {
+            Some(scope) => scope.command(job.as_str(), SHELL),
+            None => tokio::process::Command::new(SHELL),
         };
-    }
-    cmd.envs(env);
-    #[cfg(unix)]
-    cmd.process_group(0);
-    let mut child = match cmd.spawn() {
+        cmd.arg("-c").arg(&command).current_dir(&folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        // Colours stay on for tools that check, and nothing waits for a
+        // person to type.
+        cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env(crate::process::JOB, job.as_str());
+        // The shell's own libraries are looked for before the command's first
+        // word: never in the folder, whose writer may have put some there.
+        for (var, kept) in pill_git_confine::loader_vars() {
+            match kept {
+                Some(kept) => cmd.env(var, kept),
+                None => cmd.env_remove(var),
+            };
+        }
+        cmd.envs(env.iter().map(|(name, value)| (name, value)));
+        cmd.process_group(0);
+        cmd.spawn()
+    });
+    let mut child = match spawned {
         Ok(child) => child,
         Err(err) => {
             tracing::warn!(job = %job, error = %err, "a job could not be started");
             return give_up(&sink, &job, "The command couldn't be started");
         }
     };
+    let began = std::time::Instant::now();
     let group = child.id().map(|p| p as i32).unwrap_or(0);
+    // Before it is waited for, so even one that has ended already still has
+    // its session and its start time to be told by. On macOS `getsid` says
+    // ESRCH of a child that exited and is not waited for yet, so then the
+    // node's own: the shell begins none, and always inherits it.
+    let sid = child.id().and_then(crate::process::sid_of).or_else(|| crate::process::sid_of(std::process::id()));
+    record_job(&job, group, sid);
     // A stop that came while it started ends it now.
     let stopped = {
         let mut t = table();
-        let now = tokio::time::Instant::now();
         match t.running.get_mut(&job) {
-            Some(run) => {
-                let stopped = run.stopped();
-                let shutdown = run.shutdown().map(str::to_owned);
-                *run = Run::Running { group, stopped_at: stopped.then_some(now), shutdown };
-                stopped
-            }
+            Some(run) => run.start(group),
             None => {
-                t.running.insert(job.clone(), Run::Running { group, stopped_at: Some(now), shutdown: None });
+                t.running.insert(job.clone(), Run::Running { group: Some(group), stopped_at: Some(tokio::time::Instant::now()), shutdown: None, node_stop_at: None });
                 true
             }
         }
@@ -556,20 +1070,76 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     } else {
         sink.send(JobOut { job: job.clone(), out: JobOutKind::Started });
     }
-    let out = child.stdout.take().map(|o| tokio::spawn(pump(sink.clone(), job.clone(), JobStream::Stdout, o)));
-    let err = child.stderr.take().map(|e| tokio::spawn(pump(sink.clone(), job.clone(), JobStream::Stderr, e)));
+    let (let_go, letting_go) = tokio::sync::watch::channel(None);
+    let out = child.stdout.take().map(|o| read_out(sink.clone(), job.clone(), JobStream::Stdout, o, letting_go.clone()));
+    let err = child.stderr.take().map(|e| read_out(sink.clone(), job.clone(), JobStream::Stderr, e, letting_go));
     let status = child.wait().await;
-    for pump in [out, err].into_iter().flatten() {
-        let _ = pump.await;
-    }
-    // Stopped, its shell may be gone while what it started lives on in its
-    // group with its output elsewhere (a pack's `tar` writing to a pipe of
-    // its own and to a file): the job stays in the table, so the group is
-    // still killed once its grace is up, and ends only once the group is
-    // gone. A group already empty ends it at once, nothing signalled.
-    if let Some(stopped_at) = end_job(&sink, &job, group, &status, true) {
-        reap_group(group, stopped_at).await;
+    let ran = began.elapsed();
+    // What it first said on stderr, once all it printed is handed over.
+    let pumps = async {
+        if let Some(out) = out {
+            let _ = out.await;
+        }
+        match err {
+            Some(err) => err.await.unwrap_or_default(),
+            None => String::new(),
+        }
+    };
+    tokio::pin!(pumps);
+    // From the moment its shell is gone, its group may empty, and is let go
+    // at the next look ([`GROUP_WATCH`]) that finds it so, though what the
+    // job detached holds its output for hours.
+    let emptied = async {
+        while group_left(&job, group) {
+            tokio::time::sleep(GROUP_WATCH).await;
+        }
+        std::future::pending().await
+    };
+    // Stopped, its shell may be gone while what it started lives on, in its
+    // group or in one of its own in its session (`timeout`): with the job's
+    // output held open, so it is reaped before that is read to its end, or
+    // with its output elsewhere (a pack's `tar` writing to a pipe of its own
+    // and to a file). The job stays in the table (and the ledger) either way
+    // until what is left has been reaped. Then only what it detached can
+    // still hold its output, which it does not wait for.
+    let said = tokio::select! {
+        biased;
+        never = emptied => never,
+        said = &mut pumps => Some(said),
+        () = until_stopped(&job) => {
+            reap(&job, group, sid).await;
+            let_go.send_replace(Some(tokio::time::Instant::now() + LAST_OUTPUT));
+            pumps.await;
+            None
+        }
+    };
+    if !end_job(&sink, &job, group, &status, said.is_some()) {
+        reap(&job, group, sid).await;
         end_job(&sink, &job, group, &status, false);
+    } else if let (Some(said), Some(scope), Ok(status)) = (said, scope, &status) {
+        // It ended by itself. How one that was stopped ended says nothing of
+        // the scope, so jobs all stopped before `systemd-run` gives up on a
+        // manager that does not answer leave scopes on (a known limit:
+        // `crate::systemd_scope`).
+        scope.ended(status.code(), ran, &said);
+    }
+}
+
+/// Told of every stop, for [`until_stopped`].
+#[cfg(unix)]
+static STOPS: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Waits for a running job to be stopped; for ever if it never is.
+#[cfg(unix)]
+async fn until_stopped(job: &JobId) {
+    loop {
+        // Before the look: a stop right after it is still told of.
+        let told = STOPS.notified();
+        let stopped = table().running.get(job).and_then(Run::stop).is_some();
+        if stopped {
+            return;
+        }
+        told.await;
     }
 }
 
@@ -597,7 +1167,7 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
         .env("CLICOLOR_FORCE", "1")
         .env("FORCE_COLOR", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("PILL_JOB", job.as_str())
+        .env(crate::process::JOB, job.as_str())
         .envs(env);
     let mut tree = match crate::process::spawn_tree(spec) {
         Ok(tree) => tree,
@@ -616,16 +1186,10 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     let stopped = {
         let mut t = table();
         cuts().insert(group, cut);
-        let now = tokio::time::Instant::now();
         match t.running.get_mut(&job) {
-            Some(run) => {
-                let stopped = run.stopped();
-                let shutdown = run.shutdown().map(str::to_owned);
-                *run = Run::Running { group, stopped_at: stopped.then_some(now), shutdown };
-                stopped
-            }
+            Some(run) => run.start(group),
             None => {
-                t.running.insert(job.clone(), Run::Running { group, stopped_at: Some(now), shutdown: None });
+                t.running.insert(job.clone(), Run::Running { group: Some(group), stopped_at: Some(tokio::time::Instant::now()), shutdown: None, node_stop_at: None });
                 true
             }
         }
@@ -635,8 +1199,10 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     } else {
         sink.send(JobOut { job: job.clone(), out: JobOutKind::Started });
     }
-    let out = tree.take_async_stdout().ok().flatten().map(|o| tokio::spawn(pump(sink.clone(), job.clone(), JobStream::Stdout, o)));
-    let err = tree.take_async_stderr().ok().flatten().map(|e| tokio::spawn(pump(sink.clone(), job.clone(), JobStream::Stderr, e)));
+    // Never let go of early: nothing outlives the Job to hold them.
+    let (_let_go, letting_go) = tokio::sync::watch::channel(None);
+    let out = tree.take_async_stdout().ok().flatten().map(|o| read_out(sink.clone(), job.clone(), JobStream::Stdout, o, letting_go.clone()));
+    let err = tree.take_async_stderr().ok().flatten().map(|e| read_out(sink.clone(), job.clone(), JobStream::Stderr, e, letting_go));
     // The cut is seen as nothing more (its value's guard is never held
     // across the termination's wait, which would keep the task off other
     // threads). One whose sender went never comes.
@@ -767,27 +1333,25 @@ fn powershell_script(command: &str) -> String {
 
 /// [`end_job_with`] for a shell's exit status.
 #[cfg(unix)]
-fn end_job<S: Sink>(sink: &S, job: &JobId, group: i32, status: &std::io::Result<std::process::ExitStatus>, wait_for_group: bool) -> Option<tokio::time::Instant> {
-    end_job_with(sink, job, group, status.as_ref().map(std::process::ExitStatus::code), wait_for_group)
+fn end_job<S: Sink>(sink: &S, job: &JobId, group: i32, status: &std::io::Result<std::process::ExitStatus>, reap_first: bool) -> bool {
+    end_job_with(sink, job, group, status.as_ref().map(std::process::ExitStatus::code), reap_first)
 }
 
-/// Says how a job whose shell ended ended, and lets it leave the table,
-/// unless `wait_for_group` and it was stopped while what it started is
-/// still in its group: then nothing is said, it stays, and when its
-/// SIGTERM was sent is given back. The group is looked at under the
-/// table's lock, so a stop that comes as its shell ends is never missed.
+/// Says how a job whose shell ended ended, and lets it leave the table;
+/// whether it did. Not if `reap_first` and it was stopped: then nothing is
+/// said and it stays, for what it left to be reaped ([`reap`]) before this
+/// is asked again. That is looked at under the table's lock, so a stop that
+/// comes as its shell ends is never missed. (Not on Windows, where all of a
+/// job is gone with its Job Object by now.)
 /// Its end is handed to the line before it leaves the table, under the
 /// same lock: a hello made at any moment names the job, as running or as
-/// waiting to say how it ended. `code` is none for a shell a signal
-/// ended, or one cut on Windows.
-fn end_job_with<S: Sink>(sink: &S, job: &JobId, group: i32, code: Result<Option<i32>, &std::io::Error>, wait_for_group: bool) -> Option<tokio::time::Instant> {
+/// waiting to say how it ended. Only then is it taken out of the ledger
+/// ([`forget_job`]), the table's lock let go. `code` is none for a shell a
+/// signal ended, or one cut on Windows.
+fn end_job_with<S: Sink>(sink: &S, job: &JobId, group: i32, code: Result<Option<i32>, &std::io::Error>, reap_first: bool) -> bool {
     let mut t = table();
-    let lingering = match t.running.get(job) {
-        Some(Run::Running { stopped_at: Some(at), .. }) if wait_for_group && group_alive(group) => Some(*at),
-        _ => None,
-    };
-    if lingering.is_some() {
-        return lingering;
+    if cfg!(unix) && reap_first && t.running.get(job).is_some_and(Run::stopped) {
+        return false;
     }
     // Its output is all handed over by now (its pumps ended first): one
     // the node's stop cut fails for why after it, never as stopped.
@@ -803,28 +1367,62 @@ fn end_job_with<S: Sink>(sink: &S, job: &JobId, group: i32, code: Result<Option<
     };
     sink.send(JobOut { job: job.clone(), out: end });
     t.running.remove(job);
-    None
+    drop(t);
+    forget_job(job, group);
+    true
 }
 
-/// Reads one stream, sending what it gives in pieces.
-async fn pump<S: Sink, R: AsyncRead + Unpin>(sink: S, job: JobId, stream: JobStream, mut from: R) {
+/// Reads one stream of a job's as [`pump`] does, on a task of its own; told
+/// once all of it is handed over, with what it first gave ([`FIRST`]). One
+/// let go of while something the job detached still holds it is read on, to
+/// nowhere, until that closes it: its next word there would otherwise end it
+/// (SIGPIPE).
+fn read_out<S: Sink, R: AsyncRead + Unpin + Send + 'static>(sink: S, job: JobId, stream: JobStream, mut from: R, let_go: LetGo) -> tokio::sync::oneshot::Receiver<String> {
+    let (done, told) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (first, closed) = pump(sink, job, stream, &mut from, let_go).await;
+        let _ = done.send(first);
+        if !closed {
+            let _ = tokio::io::copy(&mut from, &mut tokio::io::sink()).await;
+        }
+    });
+    told
+}
+
+/// By when a job's output is read no more, once it is let go of
+/// ([`LAST_OUTPUT`]).
+type LetGo = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
+
+/// Reads one stream, sending what it gives in pieces: to its end, or, let go
+/// of, until nothing more is there or its time is up. What it first gave
+/// ([`FIRST`]), and whether it came to its end.
+async fn pump<S: Sink, R: AsyncRead + Unpin>(sink: S, job: JobId, stream: JobStream, from: &mut R, let_go: LetGo) -> (String, bool) {
     let mut buf = vec![0u8; PIECE];
     let mut held: Vec<u8> = Vec::new();
-    loop {
+    let mut first: Vec<u8> = Vec::new();
+    let closed = loop {
         let read = tokio::time::timeout(GATHER, from.read(&mut buf)).await;
+        let let_go = *let_go.borrow();
+        let up = let_go.is_some_and(|by| tokio::time::Instant::now() >= by);
         match read {
-            Ok(Ok(0)) | Ok(Err(_)) => break,
+            Ok(Ok(0)) | Ok(Err(_)) => break true,
             Ok(Ok(n)) => {
+                first.extend_from_slice(&buf[..n.min(FIRST - first.len())]);
                 held.extend_from_slice(&buf[..n]);
-                if held.len() < PIECE {
+                if held.len() < PIECE && !up {
                     continue;
                 }
             }
+            Err(_) if let_go.is_some() => break false,
             Err(_) => {}
         }
+        if up {
+            break false;
+        }
         send_held(&sink, &job, stream, &mut held, false);
-    }
+    };
     send_held(&sink, &job, stream, &mut held, true);
+    (String::from_utf8_lossy(&first).into_owned(), closed)
 }
 
 /// Sends what is held, keeping back the end of a character cut in two.
@@ -892,47 +1490,203 @@ fn group_alive(group: i32) -> bool {
     }
 }
 
-/// Waits for a stopped job's group, its shell already gone, to leave by
-/// itself until its grace from `stopped_at` is up; then kills what is left
-/// and gives the kernel a moment to clear it. Its job stays in the table
-/// throughout. Each signal is sent only right after [`group_alive`] said a
-/// process (running, or a zombie not yet read by its parent) is still in
-/// the group: while any is, POSIX keeps the group's id from being reused,
-/// so the group signalled is still the job's own. Once it is empty, the
-/// group is never signalled again.
+/// Ends what a stopped job, its shell already gone, left running: its group
+/// ([`reap_group`]), then what else of it is in its session
+/// ([`reap_session`]), both by when its grace is up ([`kill_at`]). Its job
+/// stays in the table and the ledger throughout.
 #[cfg(unix)]
-async fn reap_group(group: i32, stopped_at: tokio::time::Instant) {
-    let deadline = stopped_at + grace();
-    while group_alive(group) && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(GROUP_POLL).await;
+async fn reap(job: &JobId, group: i32, sid: Option<i32>) {
+    reap_group(job, group).await;
+    if let Some(sid) = sid {
+        reap_session(job, sid).await;
     }
-    if !group_alive(group) {
+}
+
+/// Ends what a stopped job started that is still in its session `sid`
+/// ([`crate::process::Look::in_jobs_session`]), its group gone: what moved
+/// to a group of its own, where the stop's SIGTERM never reached it. SIGTERM,
+/// then once its grace is up ([`kill_at`], no sooner than [`SESSION_ASK`])
+/// SIGKILL for what is there then, begun meanwhile or not, with a moment for
+/// the kernel to clear it. What began a session (`setsid`) is not looked at.
+#[cfg(unix)]
+async fn reap_session(job: &JobId, sid: i32) {
+    use crate::process::alive;
+    use pill_platform::process::os::Signal;
+    static LOOKS: Looks = Looks::new();
+    let asked = LOOKS.signal(job, sid, Signal::Terminate).await;
+    if asked.is_empty() {
         return;
     }
-    signal_group(group, SIGKILL);
-    let by = tokio::time::Instant::now() + GROUP_CLEAR;
-    while group_alive(group) && tokio::time::Instant::now() < by {
+    let least = tokio::time::Instant::now() + SESSION_ASK;
+    while asked.iter().any(|pid| alive(*pid)) && tokio::time::Instant::now() < kill_at(job).max(least) {
         tokio::time::sleep(GROUP_POLL).await;
+    }
+    let clear = tokio::time::Instant::now() + GROUP_CLEAR;
+    while !LOOKS.signal(job, sid, Signal::Kill).await.is_empty() && tokio::time::Instant::now() < clear {
+        tokio::time::sleep(GROUP_POLL).await;
+    }
+}
+
+/// The looks for what stopped jobs left in their sessions. Each reads every
+/// process's environment, so jobs stopped at once (the node's stop) share
+/// them: one look at a time, for all who asked before it began, so what it
+/// finds is never older than the asking.
+#[cfg(unix)]
+struct Looks {
+    asked: Mutex<Asked>,
+    /// How many were taken.
+    #[cfg(test)]
+    taken: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(unix)]
+struct Asked {
+    waiting: Vec<Ask>,
+    /// Whether a [`Looker`] is at it: it takes what is asked meanwhile too.
+    looking: bool,
+}
+
+/// One job's: what is found is signalled, and named to `found`.
+#[cfg(unix)]
+struct Ask {
+    job: JobId,
+    sid: i32,
+    signal: pill_platform::process::os::Signal,
+    found: tokio::sync::oneshot::Sender<Vec<i32>>,
+}
+
+#[cfg(unix)]
+impl Looks {
+    const fn new() -> Self {
+        Looks {
+            asked: Mutex::new(Asked { waiting: Vec::new(), looking: false }),
+            #[cfg(test)]
+            taken: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn asked(&self) -> std::sync::MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Sends `signal` to what `job` left in its session `sid`; which that
+    /// was. None if the look stopped short.
+    async fn signal(&'static self, job: &JobId, sid: i32, signal: pill_platform::process::os::Signal) -> Vec<i32> {
+        let (found, told) = tokio::sync::oneshot::channel();
+        let looking = {
+            let mut asked = self.asked();
+            asked.waiting.push(Ask { job: job.clone(), sid, signal, found });
+            std::mem::replace(&mut asked.looking, true)
+        };
+        if !looking {
+            // Off the runtime's threads. Made here: a look the runtime's end
+            // never lets begin is given up as one that stopped is.
+            let looker = Looker { looks: self, done: false };
+            tokio::task::spawn_blocking(move || looker.look());
+        }
+        told.await.unwrap_or_default()
+    }
+}
+
+/// Looks for as long as any ask waits. Dropped before that (a panic, the
+/// runtime's end), it answers those that wait with nothing, and the next to
+/// ask begins again.
+#[cfg(unix)]
+struct Looker {
+    looks: &'static Looks,
+    done: bool,
+}
+
+#[cfg(unix)]
+impl Looker {
+    fn look(mut self) {
+        loop {
+            let asks = {
+                let mut asked = self.looks.asked();
+                if asked.waiting.is_empty() {
+                    asked.looking = false;
+                    self.done = true;
+                    return;
+                }
+                std::mem::take(&mut asked.waiting)
+            };
+            #[cfg(test)]
+            self.looks.taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let look = crate::process::Look::now();
+            for ask in asks {
+                // Each looked at again as it is found, and signalled right
+                // after, so its pid is still its own.
+                let found = look.in_jobs_session(ask.job.as_str(), ask.sid);
+                for pid in &found {
+                    crate::process::signal_pid(*pid, ask.signal);
+                }
+                let _ = ask.found.send(found);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Looker {
+    fn drop(&mut self) {
+        if !self.done {
+            let mut asked = self.looks.asked();
+            asked.looking = false;
+            let unanswered = std::mem::take(&mut asked.waiting);
+            drop(asked);
+            drop(unanswered);
+        }
+    }
+}
+
+/// Waits for a stopped job's group, its shell already gone, to leave by
+/// itself until its grace is up ([`kill_at`]); then kills what is left
+/// and gives the kernel a moment to clear it. Its job stays in the table
+/// throughout, its group only until that is seen empty ([`group_left`]).
+/// While any process (running, or a zombie not yet read by its parent) is
+/// in the group, POSIX keeps the group's id from being reused, so the group
+/// signalled is still the job's own; once it is seen empty, it is never
+/// signalled again.
+#[cfg(unix)]
+async fn reap_group(job: &JobId, group: i32) {
+    while group_left(job, group) && tokio::time::Instant::now() < kill_at(job) {
+        tokio::time::sleep(GROUP_POLL).await;
+    }
+    if !group_left(job, group) {
+        return;
+    }
+    kill_group(&table(), job, group);
+    let by = tokio::time::Instant::now() + GROUP_CLEAR;
+    while group_left(job, group) && tokio::time::Instant::now() < by {
+        tokio::time::sleep(GROUP_POLL).await;
+    }
+}
+
+/// SIGKILL for a job's group, if the job still has it and any process is in
+/// it. The table is the caller's, locked, so it is not let go meanwhile.
+fn kill_group(t: &Table, job: &JobId, group: i32) {
+    if holds(t, job, group) && group_alive(group) {
+        signal_group(group, SIGKILL);
     }
 }
 
 /// Ends a job's group: SIGTERM, then SIGKILL if it is still there. A shell
 /// that holds on past its SIGTERM is killed here; what outlives a shell
-/// that ended is killed as its job ends ([`reap_group`]). The SIGKILL goes
-/// only while the job is still in the table under that group (checked under
-/// the table's lock) and [`group_alive`] says a process still occupies the
-/// group, so its id cannot have been reused (POSIX) by another's.
+/// that ended is killed as its job ends ([`reap_group`]). Either goes only
+/// while the job is still in the table with that group ([`holds`], under the
+/// table's lock): one it let go of may be another's by now. (The node's
+/// stop, should it come meanwhile, kills it sooner itself: [`stop_these`].)
 fn end_group(job: JobId, group: i32) {
-    signal_group(group, SIGTERM);
-    let grace = grace();
-    tokio::spawn(async move {
-        tokio::time::sleep(grace).await;
-        // Under the table's lock: its job still holds the group, and a
-        // process still in it keeps its id from being reused.
+    {
         let t = table();
-        if matches!(t.running.get(&job), Some(Run::Running { group: g, .. }) if *g == group) && group_alive(group) {
-            signal_group(group, SIGKILL);
+        if holds(&t, &job, group) {
+            signal_group(group, SIGTERM);
         }
+    }
+    let by = kill_at(&job);
+    tokio::spawn(async move {
+        tokio::time::sleep_until(by).await;
+        kill_group(&table(), &job, group);
     });
 }
 
@@ -949,7 +1703,12 @@ pub fn stop(order: &StopJob) {
             *stopped_at = Some(tokio::time::Instant::now());
             let group = *group;
             drop(t);
-            end_group(order.job.clone(), group);
+            #[cfg(unix)]
+            STOPS.notify_waiters();
+            // None left: its shell is gone, and all that was in its group.
+            if let Some(group) = group {
+                end_group(order.job.clone(), group);
+            }
         }
         None => {
             if t.early.insert(order.job.clone()) {
@@ -982,56 +1741,57 @@ pub async fn stop_all_because(why: &str) {
 const CUT_FLUSH: Duration = Duration::from_secs(1);
 const CUT_POLL: Duration = Duration::from_millis(20);
 
-/// Stops the jobs `which` picks, as [`stop`] does, each that no member
+/// Stops the jobs `which` picks, as [`stop`] does, but with the short grace
+/// of the node's stop, one a member stopped before too; each that no member
 /// stopped first cut for why the node stops (`cut`, said as [`Run`] says)
 /// if given; then waits, bounded, for every one of them (started or still
 /// starting) to leave the table.
 async fn stop_these(which: impl Fn(&JobId) -> bool, cut: Option<&str>) {
-    let (ids, groups): (Vec<JobId>, Vec<i32>) = {
+    // Those that run are told apart: only they are waited for and killed.
+    let (ids, running): (Vec<JobId>, Vec<(JobId, Option<i32>)>) = {
         let mut t = table();
         let mut ids = Vec::new();
-        let mut groups = Vec::new();
+        let mut running = Vec::new();
         for (job, run) in t.running.iter_mut().filter(|(job, _)| which(job)) {
             if !run.stopped()
                 && let Some(why) = cut
             {
-                match run {
-                    Run::Starting { shutdown, .. } => *shutdown = Some(pill_proto::wire::job_stopping_reason(why)),
-                    Run::Running { shutdown, .. } => *shutdown = Some(pill_proto::wire::job_stopped_reason(why)),
-                }
+                let (Run::Starting { shutdown, .. } | Run::Running { shutdown, .. }) = run;
+                *shutdown = Some(why.to_owned());
             }
             ids.push(job.clone());
             match run {
-                Run::Running { group, stopped_at, .. } => {
-                    if stopped_at.is_none() {
-                        *stopped_at = Some(tokio::time::Instant::now());
+                Run::Running { group, stopped_at, node_stop_at, .. } => {
+                    let now = tokio::time::Instant::now();
+                    stopped_at.get_or_insert(now);
+                    node_stop_at.get_or_insert(now);
+                    // Under the table's lock, as every signal to a job's
+                    // group is: one the job let go of gets none.
+                    if let Some(group) = group {
+                        signal_group(*group, SIGTERM);
                     }
-                    groups.push(*group);
+                    running.push((job.clone(), *group));
                 }
-                Run::Starting { stopped, .. } => *stopped = true,
+                Run::Starting { stopped, node_stop, .. } => (*stopped, *node_stop) = (true, true),
             }
         }
-        (ids, groups)
+        (ids, running)
     };
     if ids.is_empty() {
         return;
     }
-    for group in &groups {
-        signal_group(*group, SIGTERM);
-    }
-    // Until every job has ended: a stopped job stays in the table until
-    // its whole group is gone, even once its shell is ([`reap_group`]). A
-    // group is killed only while its job still holds it in the table
-    // (under the table's lock) and [`group_alive`] says a process still
-    // occupies it, which keeps its id from being reused (POSIX); one let go
-    // is never signalled again, as its id may be another's by then.
-    let held = |t: &Table, g: i32| t.running.values().any(|r| matches!(r, Run::Running { group, .. } if *group == g));
-    if !groups.is_empty() {
-        let by = tokio::time::Instant::now() + Duration::from_millis(1500);
+    #[cfg(unix)]
+    STOPS.notify_waiters();
+    // Until every job has ended: a stopped job stays in the table until all
+    // that is its own is gone, its group and what else is in its session,
+    // even once its shell is ([`reap`]). A group is killed only while its job
+    // still has it ([`kill_group`]).
+    if !running.is_empty() {
+        let by = tokio::time::Instant::now() + SHUTDOWN_GRACE;
         loop {
             let waiting = {
                 let t = table();
-                groups.iter().any(|g| held(&t, *g))
+                running.iter().any(|(job, _)| t.running.contains_key(job))
             };
             if !waiting || tokio::time::Instant::now() >= by {
                 break;
@@ -1039,9 +1799,9 @@ async fn stop_these(which: impl Fn(&JobId) -> bool, cut: Option<&str>) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let t = table();
-        for group in &groups {
-            if held(&t, *group) && group_alive(*group) {
-                signal_group(*group, SIGKILL);
+        for (job, group) in &running {
+            if let Some(group) = group {
+                kill_group(&t, job, *group);
             }
         }
     }
@@ -1194,7 +1954,7 @@ mod tests {
     /// A job's process group, once it runs.
     async fn group_of(job: &JobId) -> i32 {
         for _ in 0..400 {
-            if let Some(Run::Running { group, .. }) = table().running.get(job).cloned() {
+            if let Some(Run::Running { group: Some(group), .. }) = table().running.get(job).cloned() {
                 return group;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1290,7 +2050,7 @@ mod tests {
         let _ = std::fs::remove_file(&marker);
         // Taken, and stopped before its process is made.
         spawn(seen.clone(), id(4), format!("sleep 1; touch '{}'", marker.display()), std::env::temp_dir());
-        assert_eq!(table().running.get(&id(4)).cloned(), Some(Run::Starting { stopped: false, shutdown: None }));
+        assert_eq!(table().running.get(&id(4)).cloned(), Some(Run::Starting { stopped: false, shutdown: None, node_stop: false }));
         stop(&StopJob { job: id(4) });
         let got = seen.until_ended().await;
         assert!(!got.iter().any(|o| matches!(o.out, JobOutKind::Started)), "a stopped job is never said to start: {got:?}");
@@ -1442,9 +2202,960 @@ mod tests {
         seen.0.lock().unwrap().clone()
     }
 
+    /// Runs the test `name` again in a process of its own, where no other
+    /// test's jobs are in the ledger, and in a session of its own, as a
+    /// service runs the node; false there, where the test is to run. Without
+    /// the marks of a node's job this run may itself be in.
+    #[cfg(unix)]
+    fn ran_on_its_own(name: &str) -> bool {
+        const AGAIN: &str = "PILL_TEST_JOB_LEDGER";
+        if std::env::var_os(AGAIN).is_some() {
+            return false;
+        }
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args([&format!("jobs::tests::{name}"), "--exact", "--nocapture"]).env(AGAIN, "1").env_remove(crate::process::MARK).env_remove(crate::process::JOB);
+        // SAFETY: `setsid` is async-signal-safe, and touches no memory.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            again.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        let out = again.output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        true
+    }
+
+    /// A node's folder of a test's own; gone with it, as are the processes
+    /// the test names.
+    #[cfg(unix)]
+    struct Ground {
+        dir: std::path::PathBuf,
+        mark: String,
+        ends: Vec<i32>,
+    }
+
+    #[cfg(unix)]
+    impl Ground {
+        fn new() -> Self {
+            let name = format!("pill-job-ledger-{}", uuid::Uuid::new_v4());
+            let dir = std::env::temp_dir().join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self { dir, mark: name, ends: Vec::new() }
+        }
+
+        fn at(&self, name: &str) -> std::path::PathBuf {
+            self.dir.join(name)
+        }
+
+        /// Runs `command` as a job with this node's own mark.
+        fn job(&self, job: JobId, command: String) -> Seen {
+            let seen = Seen::default();
+            spawn_with(seen.clone(), job, command, self.dir.clone(), vec![(crate::process::MARK.to_owned(), self.mark.clone())]);
+            seen
+        }
+
+        /// The pid written to `name`, ended with the test.
+        async fn pid(&mut self, name: &str) -> i32 {
+            let pid = pid_in(&self.at(name)).await;
+            self.ends.push(pid);
+            pid
+        }
+
+        /// This process's own ledger here.
+        fn ledger(&self) -> std::path::PathBuf {
+            self.at(LEDGER_DIR).join(this_node().unwrap().file())
+        }
+
+        /// The shell and group this process's ledger here records `job` with.
+        fn recorded(&self, job: &JobId) -> Option<(i32, i32)> {
+            let file: LedgerFile = serde_json::from_slice(&std::fs::read(self.ledger()).ok()?).unwrap();
+            file.jobs.iter().find(|recorded| recorded.job == *job).map(|recorded| (recorded.pid, recorded.pgid))
+        }
+
+        /// A job's end is said before it leaves the ledger.
+        async fn until_forgotten(&self, job: &JobId) {
+            for _ in 0..400 {
+                if self.recorded(job).is_none() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("{job} ended and is still recorded");
+        }
+
+        /// What the node's next start stops.
+        fn stopped(&self) -> Vec<i32> {
+            crate::process::stop_orphans(&self.mark, None, Some(&self.dir)).iter().map(|orphan| orphan.pid).collect()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Ground {
+        fn drop(&mut self) {
+            for pid in &self.ends {
+                // SAFETY: a signal to a process this test started.
+                unsafe { libc::kill(*pid, libc::SIGKILL) };
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Runs what follows in a session of its own.
+    #[cfg(target_os = "linux")]
+    const SETSID: &str = "setsid";
+    #[cfg(all(unix, not(target_os = "linux")))]
+    const SETSID: &str = "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'";
+
+    /// Shell that leaves a `sleep` in a session of its own, its parent gone,
+    /// its pid in the file `detached`.
+    #[cfg(target_os = "linux")]
+    const DETACH: &str = "(setsid sleep 120 >/dev/null 2>&1 </dev/null & echo $! > detached)";
+    #[cfg(all(unix, not(target_os = "linux")))]
+    const DETACH: &str = "(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sleep 120 >/dev/null 2>&1 </dev/null & echo $! > detached)";
+
+    /// Shell that runs a `sleep` in a process group of its own but in the
+    /// job's session, as `timeout` does, its pid in the file `moved`.
+    #[cfg(target_os = "linux")]
+    const MOVED: &str = "timeout 120 sh -c 'echo $$ > moved; exec sleep 120'";
+    #[cfg(all(unix, not(target_os = "linux")))]
+    const MOVED: &str = "perl -MPOSIX -e 'POSIX::setpgid(0, 0); exec @ARGV' sh -c 'echo $$ > moved; exec sleep 120'";
+
+    /// That `pid` left the job's `group`, yet not its session.
+    #[cfg(unix)]
+    fn assert_moved(pid: i32, group: i32) {
+        // SAFETY: a read-only syscall.
+        let its_own = unsafe { libc::getpgid(pid) };
+        assert!(its_own > 0 && its_own != group, "{pid} is in {its_own}, its job in {group}");
+        assert_eq!(crate::process::sid_of(pid as u32), our_session());
+    }
+
+    /// This process's session, which its jobs run in.
+    #[cfg(unix)]
+    fn our_session() -> Option<i32> {
+        let ours = crate::process::sid_of(std::process::id());
+        assert!(ours.is_some(), "this test is in no session it can name");
+        ours
+    }
+
+    /// Waits for a detached process to lead a group of its own.
+    #[cfg(unix)]
+    async fn until_detached(pid: i32) {
+        for _ in 0..400 {
+            // SAFETY: a read-only syscall.
+            if unsafe { libc::getpgid(pid) } == pid {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{pid} never left its job's group");
+    }
+
+    /// A job is in the ledger from its start to its end, and what it
+    /// detached (`setsid`) or left behind (`nohup`) outlives the node's next
+    /// start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_is_recorded_until_it_ends_and_what_it_left_running_survives_a_restart() {
+        if ran_on_its_own("a_job_is_recorded_until_it_ends_and_what_it_left_running_survives_a_restart") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        let command = format!("{DETACH}; nohup sleep 120 >/dev/null 2>&1 </dev/null & echo $! > left; until [ -e go ]; do sleep 0.05; done");
+        let seen = ground.job(id(95), command);
+        let (detached, left) = (ground.pid("detached").await, ground.pid("left").await);
+        until_detached(detached).await;
+        let group = group_of(&id(95)).await;
+        assert_eq!(ground.recorded(&id(95)), Some((group, group)));
+        assert_eq!(recorded_orphans(&ground.dir), RecordedJobs { pids: vec![group], pgids: vec![group], sessions: vec![(id(95).to_string(), our_session().unwrap())] });
+
+        std::fs::write(ground.at("go"), "").unwrap();
+        assert_eq!(seen.until_ended().await.last().unwrap().out, JobOutKind::Ended { exit_code: Some(0), stopped: false });
+        ground.until_forgotten(&id(95)).await;
+        assert!(!ground.ledger().exists(), "a ledger of no job is removed");
+        for _ in 0..2 {
+            assert_eq!(ground.stopped(), Vec::<i32>::new());
+            assert!(alive(detached) && alive(left), "what the job left running was stopped");
+        }
+    }
+
+    /// The node's own stop ends a job's whole group and takes it out of the
+    /// ledger; what the job had detached before is spared by it and by the
+    /// next start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_nodes_stop_ends_a_recorded_job_and_spares_what_it_detached() {
+        if ran_on_its_own("the_nodes_stop_ends_a_recorded_job_and_spares_what_it_detached") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        let seen = ground.job(id(96), format!("{DETACH}; sleep 120 & echo $! > grouped; wait"));
+        let (detached, grouped) = (ground.pid("detached").await, ground.pid("grouped").await);
+        until_detached(detached).await;
+        assert!(ground.recorded(&id(96)).is_some());
+        stop_all_because(RESTART).await;
+        assert!(matches!(seen_now(&seen).last().unwrap().out, JobOutKind::Failed { .. }));
+        ground.until_forgotten(&id(96)).await;
+        assert!(!ground.ledger().exists());
+        assert!(!alive(grouped), "a process of the job's group outlived the node's stop");
+        assert!(alive(detached), "the node's stop ended what the job had detached");
+        assert_eq!(ground.stopped(), Vec::<i32>::new());
+        assert!(alive(detached), "the node's next start ended what the job had detached");
+    }
+
+    /// A stopped job whose shell is gone stays recorded while what it
+    /// started is still in its group.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_job_stays_recorded_until_its_group_is_gone() {
+        if ran_on_its_own("a_stopped_job_stays_recorded_until_its_group_is_gone") {
+            return;
+        }
+        TEST_GRACE.set(Some(Duration::from_secs(2)));
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        let command = "trap 'exit 143' TERM; sh -c 'trap \"\" TERM; echo $$ > holds; exec sleep 120' >/dev/null 2>&1 & wait";
+        let seen = ground.job(id(97), command.into());
+        ground.pid("holds").await;
+        let group = group_of(&id(97)).await;
+        stop(&StopJob { job: id(97) });
+        for _ in 0..100 {
+            if start_time(group).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(start_time(group), None, "its shell ends at its SIGTERM");
+        assert_eq!(ground.recorded(&id(97)), Some((group, group)));
+        let recorded = recorded_orphans(&ground.dir);
+        assert!(!recorded.pids.contains(&group) && recorded.pgids.contains(&group), "{recorded:?}");
+        seen.until_ended().await;
+        ground.until_forgotten(&id(97)).await;
+    }
+
+    /// A job whose task the runtime's end drops is still recorded, though
+    /// the node lets go of its ledger: the next start stops what is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_cut_with_the_runtime_stays_recorded_for_the_next_start() {
+        if ran_on_its_own("a_job_cut_with_the_runtime_stays_recorded_for_the_next_start") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let attached = attach_ledger(&ground.dir);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (detached, grouped) = runtime.block_on(async {
+            ground.job(id(98), format!("{DETACH}; sleep 120 & echo $! > grouped; wait"));
+            let pids = (ground.pid("detached").await, ground.pid("grouped").await);
+            until_detached(pids.0).await;
+            pids
+        });
+        runtime.shutdown_timeout(Duration::from_secs(2));
+        assert!(ground.recorded(&id(98)).is_some());
+        drop(attached);
+        assert!(ground.recorded(&id(98)).is_some(), "an unfinished job's record is never erased");
+        assert!(alive(grouped));
+        assert!(ground.stopped().contains(&grouped));
+        for _ in 0..100 {
+            if !alive(grouped) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(grouped), "what the cut job left in its group outlived the next start");
+        assert!(alive(detached), "the next start ended what the job had detached");
+    }
+
+    /// What a cut job runs in a group of its own but in the job's session
+    /// (`timeout`) is stopped by the node's next start, by the ledger, its
+    /// shell gone; what began a session of its own is spared.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_cut_job_left_in_its_session_is_stopped_by_the_next_start() {
+        if ran_on_its_own("what_a_cut_job_left_in_its_session_is_stopped_by_the_next_start") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let attached = attach_ledger(&ground.dir);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (detached, moved, group) = runtime.block_on(async {
+            ground.job(id(92), format!("{DETACH}; {MOVED}; :"));
+            let (detached, moved) = (ground.pid("detached").await, ground.pid("moved").await);
+            until_detached(detached).await;
+            (detached, moved, group_of(&id(92)).await)
+        });
+        assert_moved(moved, group);
+        // The shell goes with the runtime, its task dropped.
+        runtime.shutdown_timeout(Duration::from_secs(2));
+        drop(attached);
+        assert!(alive(moved), "the cut itself ended it: nothing is shown");
+        assert_eq!(recorded_orphans(&ground.dir).sessions, [(id(92).to_string(), our_session().unwrap())]);
+        assert!(ground.stopped().contains(&moved));
+        for _ in 0..100 {
+            if !alive(moved) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(moved), "what the cut job left in its session outlived the next start");
+        assert!(alive(detached), "the next start ended what the job had detached");
+    }
+
+    /// A stop ends what a job runs in a group of its own but in the job's
+    /// session (`timeout`), before the job is said to have ended: with its
+    /// output elsewhere, so nothing but the look finds it once the shell and
+    /// its group are gone, or held open, which would hold the job up. By a
+    /// member's stop and the node's, the latter in the time it has, and one
+    /// that ignores SIGTERM too. What began a session of its own is spared.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_ends_what_a_job_left_in_its_session_and_spares_what_it_detached() {
+        if ran_on_its_own("a_stop_ends_what_a_job_left_in_its_session_and_spares_what_it_detached") {
+            return;
+        }
+        for (out, by_node, holds_on) in [(" >log 2>&1", false, false), ("", false, false), (" >log 2>&1", true, false), ("", true, false), (" >log 2>&1", false, true), (" >log 2>&1", true, true)] {
+            let case = format!("output{out:?}, by the node's stop: {by_node}, ignoring SIGTERM: {holds_on}");
+            // By the node's own bound where it is the one that stops.
+            TEST_GRACE.set((!by_node).then_some(Duration::from_secs(1)));
+            let mut ground = Ground::new();
+            let _attached = attach_ledger(&ground.dir);
+            let moved = if holds_on { MOVED.replace("echo $$", "trap \"\" TERM; echo $$") } else { MOVED.to_owned() };
+            let seen = ground.job(id(93), format!("{DETACH}; {moved}{out}; :"));
+            let (detached, moved) = (ground.pid("detached").await, ground.pid("moved").await);
+            until_detached(detached).await;
+            assert_moved(moved, group_of(&id(93)).await);
+            let began = std::time::Instant::now();
+            if by_node {
+                stop_all_because(RESTART).await;
+                assert!(began.elapsed() < Duration::from_millis(2500), "{case}: it took {:?}", began.elapsed());
+                assert!(matches!(seen_now(&seen).last().unwrap().out, JobOutKind::Failed { .. }), "{case}: {:?}", seen_now(&seen));
+            } else {
+                stop(&StopJob { job: id(93) });
+                let got = seen.until_ended().await;
+                assert!(matches!(got.last().unwrap().out, JobOutKind::Ended { stopped: true, .. }), "{case}: {got:?}");
+            }
+            assert!(!alive(moved), "{case}: it outlived its job's end");
+            if holds_on {
+                assert!(began.elapsed() >= if by_node { SHUTDOWN_GRACE } else { grace() }, "{case}: killed with no grace, after {:?}", began.elapsed());
+            }
+            ground.until_forgotten(&id(93)).await;
+            assert!(alive(detached), "{case}: the stop ended what the job had detached");
+            assert_eq!(ground.stopped(), Vec::<i32>::new(), "{case}");
+            assert!(alive(detached), "{case}: the next start ended what the job had detached");
+        }
+    }
+
+    /// The node's stop cuts short the grace of a job a member stopped just
+    /// before: what of it is still in its session, its shell gone, is killed
+    /// in the node's time, and the stop returns once it is. The job still
+    /// ends as stopped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_nodes_stop_shortens_the_grace_of_a_job_a_member_stopped() {
+        if ran_on_its_own("the_nodes_stop_shortens_the_grace_of_a_job_a_member_stopped") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        let seen = ground.job(id(80), format!("{} >log 2>&1; :", MOVED.replace("echo $$", "trap \"\" TERM; echo $$")));
+        let moved = ground.pid("moved").await;
+        let group = group_of(&id(80)).await;
+        assert_moved(moved, group);
+        stop(&StopJob { job: id(80) });
+        for _ in 0..200 {
+            if !group_alive(group) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Well into its wait for the grace a member's stop gives.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!group_alive(group) && alive(moved) && running_ids().contains(&id(80)));
+        let began = std::time::Instant::now();
+        stop_all_because(RESTART).await;
+        let took = began.elapsed();
+        assert!(!running_ids().contains(&id(80)), "the stop returned before the job ended, after {took:?}");
+        assert!(took >= SHUTDOWN_GRACE && took < Duration::from_millis(2500), "it took {took:?}");
+        assert!(matches!(seen_now(&seen).last().unwrap().out, JobOutKind::Ended { stopped: true, .. }), "{:?}", seen_now(&seen));
+        assert!(!alive(moved), "it outlived the node's stop");
+    }
+
+    /// However a job was stopped as it started, it has its time from when it
+    /// runs: a member's, or the node's shorter one.
+    #[test]
+    fn a_job_stopped_as_it_started_has_its_grace_from_its_start() {
+        for (stopped, node_stop, grace) in [(false, false, None), (true, false, Some(GRACE)), (true, true, Some(SHUTDOWN_GRACE))] {
+            let mut run = Run::Starting { stopped, shutdown: None, node_stop };
+            let before = tokio::time::Instant::now();
+            assert_eq!(run.start(7), stopped);
+            let after = tokio::time::Instant::now();
+            assert_eq!(run.stopped(), stopped);
+            match (run.stop().map(Stop::kill_at), grace) {
+                (None, None) => {}
+                (Some(at), Some(grace)) => assert!(at >= before + grace && at <= after + grace, "{run:?}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A stopped job ends once all that is its own is gone, though what it
+    /// detached holds its output open, silent or never still; and that runs
+    /// on, what it prints from then read and let go, never ended by a closed
+    /// pipe. What was printed up to the cut is kept, a line cut short too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_job_never_waits_for_what_it_detached_to_let_go_of_its_output() {
+        if ran_on_its_own("a_stopped_job_never_waits_for_what_it_detached_to_let_go_of_its_output") {
+            return;
+        }
+        for (prints, by_node) in [("exec sleep 120", false), ("exec sleep 120", true), ("while :; do echo tick; echo tock >&2; sleep 0.02; done", false), ("while :; do echo tick; echo tock >&2; sleep 0.02; done", true)] {
+            let case = format!("{prints:?}, by the node's stop: {by_node}");
+            let mut ground = Ground::new();
+            let _attached = attach_ledger(&ground.dir);
+            let seen = ground.job(id(81), format!("printf partial; ({SETSID} sh -c 'echo $$ > detached; {prints}' </dev/null &); sleep 120"));
+            let detached = ground.pid("detached").await;
+            until_detached(detached).await;
+            let began = std::time::Instant::now();
+            if by_node {
+                stop_all_because(RESTART).await;
+            } else {
+                stop(&StopJob { job: id(81) });
+            }
+            let got = seen.until_ended().await;
+            assert!(began.elapsed() < Duration::from_secs(2), "{case}: it took {:?}", began.elapsed());
+            assert!(text(&got, JobStream::Stdout).starts_with("partial"), "{case}: {got:?}");
+            // It prints on, past what a pipe holds unread and what ends it.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(alive(detached), "{case}: what the job detached ended with its output");
+            assert_eq!(seen_now(&seen).len(), got.len(), "{case}: nothing is said of a job after its end");
+            ground.until_forgotten(&id(81)).await;
+        }
+    }
+
+    /// A job lets its group go once it is seen empty, and it is never
+    /// signalled again: its id may be another's by then. Such another stands
+    /// in at the end: every path to a signal is given its group for a job that
+    /// has let its own go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_group_let_go_is_never_signalled_again() {
+        if ran_on_its_own("a_group_let_go_is_never_signalled_again") {
+            return;
+        }
+        let held = |job: &JobId| match table().running.get(job) {
+            Some(Run::Running { group, .. }) => *group,
+            other => panic!("{other:?}"),
+        };
+        let let_go = async |job: &JobId| {
+            for _ in 0..400 {
+                if held(job).is_none() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("{job} never let its group go");
+        };
+        // Its shell gone, what it detached holds its output open: it runs on
+        // with no group, whether that emptied with the shell or only later.
+        for (n, left) in [(60, ""), (61, "sleep 1.5 & ")] {
+            for by_node in [false, true] {
+                let mut ground = Ground::new();
+                let _attached = attach_ledger(&ground.dir);
+                let seen = ground.job(id(n), format!("{left}({SETSID} sh -c 'echo $$ > detached; exec sleep 120' </dev/null &); until [ -s detached ]; do sleep 0.02; done"));
+                let group = group_of(&id(n)).await;
+                let detached = ground.pid("detached").await;
+                let_go(&id(n)).await;
+                assert!(!group_alive(group) && running_ids().contains(&id(n)));
+                if by_node {
+                    stop_all_because(RESTART).await;
+                } else {
+                    stop(&StopJob { job: id(n) });
+                }
+                seen.until_ended().await;
+                assert!(alive(detached), "{left:?}, by the node's stop: {by_node}");
+                ground.until_forgotten(&id(n)).await;
+            }
+        }
+        // Whoever still names a group its job let go of ends no one's: every
+        // path to a signal asks the table.
+        let mut other = std::process::Command::new("sleep");
+        std::os::unix::process::CommandExt::process_group(&mut other, 0);
+        let mut other = other.arg("120").spawn().unwrap();
+        let theirs = other.id() as i32;
+        TEST_GRACE.set(Some(Duration::from_millis(100)));
+        let now = tokio::time::Instant::now();
+        table().running.insert(id(62), Run::Running { group: None, stopped_at: Some(now), shutdown: None, node_stop_at: None });
+        end_group(id(62), theirs);
+        reap_group(&id(62), theirs).await;
+        stop_these(|job| *job == id(62), None).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        table().running.remove(&id(62));
+        let ended = other.try_wait().unwrap();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert_eq!(ended, None, "a process in no job's group was signalled");
+    }
+
+    /// The SIGKILL a stop set for later goes to no group its job let go of
+    /// meanwhile, though the job itself still waits for more of its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_job_waiting_for_its_session_has_let_its_group_go() {
+        if ran_on_its_own("a_stopped_job_waiting_for_its_session_has_let_its_group_go") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        let seen = ground.job(id(63), format!("{} >log 2>&1; :", MOVED.replace("echo $$", "trap \"\" TERM; echo $$")));
+        let moved = ground.pid("moved").await;
+        let group = group_of(&id(63)).await;
+        assert_moved(moved, group);
+        stop(&StopJob { job: id(63) });
+        for _ in 0..200 {
+            if !group_alive(group) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(alive(moved));
+        assert!(matches!(table().running.get(&id(63)), Some(Run::Running { group: None, stopped_at: Some(_), .. })), "{:?}", table().running.get(&id(63)));
+        // The node's stop still waits for the job, though it has no group.
+        stop_all_because(RESTART).await;
+        assert!(matches!(seen_now(&seen).last().unwrap().out, JobOutKind::Ended { stopped: true, .. }), "{:?}", seen_now(&seen));
+        assert!(!alive(moved));
+    }
+
+    /// A stream says whether it came to its end, which leaves nothing to read
+    /// on, and what it first gave, no more than [`FIRST`] of it.
+    #[tokio::test]
+    async fn a_stream_says_whether_it_ended_and_what_it_first_gave() {
+        let (let_go, letting_go) = tokio::sync::watch::channel(None);
+        let long = "x".repeat(FIRST * 3);
+        let seen = Seen::default();
+        let mut whole = long.as_bytes();
+        assert_eq!(pump(seen.clone(), id(36), JobStream::Stderr, &mut whole, letting_go.clone()).await, (long[..FIRST].to_owned(), true));
+        assert_eq!(text(&seen_now(&seen), JobStream::Stderr), long);
+        let (mut held, mut from) = tokio::io::duplex(64);
+        tokio::io::AsyncWriteExt::write_all(&mut held, b"some").await.unwrap();
+        let_go.send_replace(Some(tokio::time::Instant::now() + Duration::from_secs(5)));
+        assert_eq!(pump(Seen::default(), id(36), JobStream::Stderr, &mut from, letting_go).await, ("some".to_owned(), false));
+    }
+
+    /// Jobs stopped at once share the looks through every process, each
+    /// still finding its own and no other's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn jobs_stopped_at_once_share_their_looks() {
+        if ran_on_its_own("jobs_stopped_at_once_share_their_looks") {
+            return;
+        }
+        use pill_platform::process::os::Signal;
+        static LOOKS: Looks = Looks::new();
+        let mut ground = Ground::new();
+        let jobs: Vec<JobId> = (60..80).map(id).collect();
+        let mut moved = Vec::new();
+        for (at, job) in jobs.iter().enumerate() {
+            ground.job(job.clone(), MOVED.replace("moved", &format!("moved{at}")));
+            moved.push(ground.pid(&format!("moved{at}")).await);
+        }
+        let sid = our_session().unwrap();
+        let mut asks = tokio::task::JoinSet::new();
+        for (at, job) in jobs.iter().cloned().enumerate() {
+            asks.spawn(async move { (at, LOOKS.signal(&job, sid, Signal::Kill).await) });
+        }
+        while let Some(told) = asks.join_next().await {
+            let (at, found) = told.unwrap();
+            // `timeout` leads the group, what it runs beside it.
+            assert!(found.contains(&moved[at]), "{at}: {found:?}");
+            assert!(!moved.iter().enumerate().any(|(other, pid)| other != at && found.contains(pid)), "{at}: {found:?}");
+        }
+        let taken = LOOKS.taken.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(taken <= 3, "{taken} looks for {} jobs", jobs.len());
+        // Nothing waits: the next to ask begins a look of its own.
+        assert!(LOOKS.signal(&id(59), sid, Signal::Kill).await.is_empty());
+        assert_eq!(LOOKS.taken.load(std::sync::atomic::Ordering::Relaxed), taken + 1);
+        // It answers before it sees that no more is asked.
+        for _ in 0..400 {
+            if !LOOKS.asked().looking {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!LOOKS.asked().looking);
+        stop_all_because(RESTART).await;
+    }
+
+    /// A look that never began or stopped short answers those that wait, and
+    /// the next to ask begins another.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_that_stops_short_holds_up_no_job() {
+        static LOOKS: Looks = Looks::new();
+        let (found, told) = tokio::sync::oneshot::channel();
+        *LOOKS.asked() = Asked { waiting: vec![Ask { job: id(58), sid: 1, signal: pill_platform::process::os::Signal::Kill, found }], looking: true };
+        drop(Looker { looks: &LOOKS, done: false });
+        assert!(told.await.is_err());
+        assert!(LOOKS.signal(&id(58), i32::MAX, pill_platform::process::os::Signal::Kill).await.is_empty());
+        assert_eq!(LOOKS.taken.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    /// Where the node starts scopes, a job's shell starts in one of its own,
+    /// in place: the pid its group and ledger go by, in its folder, with its
+    /// environment, its command as it was written; and a stop ends it as it
+    /// ends any, sparing what it detached.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_job_starts_in_a_scope_of_its_own_and_is_stopped_as_any() {
+        if ran_on_its_own("a_job_starts_in_a_scope_of_its_own_and_is_stopped_as_any") {
+            return;
+        }
+        use crate::systemd_scope::{Manager, Scope, set_test_jobs, tests::linux::fake_run};
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        set_test_jobs(Some(Scope { run: fake_run(&ground.dir, false), manager: Manager::User, bus: vec![("PILL_TEST_BUS".into(), "here".into())], literal: true, before: None }));
+        let seen = ground.job(id(82), format!("echo \"$$ $PILL_JOB $PILL_TEST_BUS $PWD\"; {DETACH}; {MOVED}; :"));
+        let (detached, moved) = (ground.pid("detached").await, ground.pid("moved").await);
+        until_detached(detached).await;
+        let group = group_of(&id(82)).await;
+        assert_moved(moved, group);
+        assert_eq!(ground.recorded(&id(82)), Some((group, group)));
+        let said = std::fs::read_to_string(ground.at("said")).unwrap();
+        assert_eq!(said.lines().take(9).collect::<Vec<_>>(), ["--user", "--scope", "--quiet", "--collect", "--expand-environment=no", &format!("--description=Pill job {}", id(82)), "--", "/bin/sh", "-c"]);
+        stop(&StopJob { job: id(82) });
+        let got = seen.until_ended().await;
+        assert_eq!(text(&got, JobStream::Stdout), format!("{group} {} here {}\n", id(82), ground.dir.canonicalize().unwrap().display()));
+        assert!(matches!(got.last().unwrap().out, JobOutKind::Ended { stopped: true, .. }), "{got:?}");
+        assert!(!alive(moved) && alive(detached));
+        ground.until_forgotten(&id(82)).await;
+        set_test_jobs(None);
+    }
+
+    /// A job runs though no scope does: directly at once where `systemd-run`
+    /// is gone; where it says it started none, that job says so, and those
+    /// after it run directly. One that fails for its own reasons keeps the
+    /// scope for the next.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_job_runs_directly_where_no_scope_starts() {
+        use crate::systemd_scope::{Manager, Scope, set_test_jobs, tests::linux::fake_run};
+        let ground = Ground::new();
+        let scope = |run| Some(Scope { run, manager: Manager::System, bus: Vec::new(), literal: false, before: None });
+        let ran = async |n: u8, command: &str| {
+            let got = ground.job(id(n), command.into()).until_ended().await;
+            (text(&got, JobStream::Stdout), got.last().unwrap().out.clone())
+        };
+        let ended = |code| JobOutKind::Ended { exit_code: Some(code), stopped: false };
+        set_test_jobs(scope(ground.at("gone")));
+        assert_eq!(ran(83, "echo ran").await, ("ran\n".into(), ended(0)));
+
+        set_test_jobs(scope(fake_run(&ground.dir, false)));
+        assert_eq!(ran(84, "echo own; exit 1").await, ("own\n".into(), ended(1)));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        std::fs::remove_file(ground.at("said")).unwrap();
+        assert_eq!(ran(85, "echo ran").await, ("ran\n".into(), ended(0)));
+        assert!(ground.at("said").exists(), "the next job still through systemd-run");
+        // One told of another bus never asks that for a scope.
+        std::fs::remove_file(ground.at("said")).unwrap();
+        let seen = Seen::default();
+        spawn_with(seen.clone(), id(88), "echo $XDG_RUNTIME_DIR".into(), ground.dir.clone(), vec![("XDG_RUNTIME_DIR".into(), "/elsewhere".into())]);
+        assert_eq!(text(&seen.until_ended().await, JobStream::Stdout), "/elsewhere\n");
+        assert!(!ground.at("said").exists(), "systemd-run was run with the job's own bus");
+
+        set_test_jobs(scope(fake_run(&ground.dir, true)));
+        assert_eq!(ran(86, "echo ran").await, (String::new(), ended(1)));
+        for _ in 0..400 {
+            if crate::systemd_scope::for_jobs().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(ran(87, "echo ran").await, ("ran\n".into(), ended(0)));
+        set_test_jobs(None);
+    }
+
+    /// A `systemd-run` that gives up only long after it was started, as with a
+    /// manager that does not answer: that job says so, and those after it run
+    /// directly.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_scope_that_fails_late_turns_later_jobs_direct() {
+        use crate::systemd_scope::{Manager, Scope, for_jobs, set_test_jobs, tests::linux::script_run};
+        let ground = Ground::new();
+        // A check (`true` alone, no `-c`) is told at once.
+        let run = script_run(&ground.dir, "case \"$*\" in *' -c '*) sleep 5.3;; esac\necho 'Failed to start transient scope unit: Connection timed out' >&2\nexit 1\n");
+        set_test_jobs(Some(Scope { run, manager: Manager::System, bus: Vec::new(), literal: false, before: None }));
+        let got = ground.job(id(25), "echo ran".into()).until_ended().await;
+        assert_eq!(got.last().unwrap().out, JobOutKind::Ended { exit_code: Some(1), stopped: false });
+        for _ in 0..400 {
+            if for_jobs().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(for_jobs().is_none(), "the scope was never checked again");
+        let got = ground.job(id(26), "echo ran".into()).until_ended().await;
+        assert_eq!(text(&got, JobStream::Stdout), "ran\n");
+        set_test_jobs(None);
+    }
+
+    /// Jobs that end with 1 for their own reasons have the scope checked
+    /// once, however many end so while that goes on or soon after; one that
+    /// was stopped never has it checked, whatever it ends with, and whether
+    /// its output closed with it or what it detached still holds that open.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn failing_jobs_share_one_check_and_a_stopped_one_asks_for_none() {
+        use crate::systemd_scope::{Manager, Scope, for_jobs, set_test_jobs, tests::linux::script_run};
+        let mut ground = Ground::new();
+        let dir = ground.dir.clone();
+        let checks = move || std::fs::read_to_string(dir.join("checks")).unwrap_or_default().lines().count();
+        let body = format!("case \"$*\" in *' -c '*) ;; *) echo check >> '{}'; sleep 1;; esac\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n", ground.at("checks").display());
+        set_test_jobs(Some(Scope { run: script_run(&ground.dir, &body), manager: Manager::System, bus: Vec::new(), literal: false, before: None }));
+        for (n, by_node, held) in [(27, false, false), (28, true, false), (17, false, true), (18, true, true)] {
+            for file in ["up", "detached"] {
+                let _ = std::fs::remove_file(ground.at(file));
+            }
+            let holds = if held { format!("({SETSID} sh -c 'echo $$ > detached; exec sleep 120' </dev/null &); ") } else { String::new() };
+            let seen = ground.job(id(n), format!("trap 'exit 1' TERM; {holds}echo > up; while :; do sleep 0.02; done"));
+            for _ in 0..400 {
+                if ground.at("up").exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let holder = if held { Some(ground.pid("detached").await) } else { None };
+            if let Some(holder) = holder {
+                until_detached(holder).await;
+            }
+            if by_node {
+                stop_these(|job| *job == id(n), Some(RESTART)).await;
+            } else {
+                stop(&StopJob { job: id(n) });
+            }
+            let got = seen.until_ended().await;
+            let end = &got.last().unwrap().out;
+            assert!(if by_node { matches!(end, JobOutKind::Failed { .. }) } else { *end == JobOutKind::Ended { exit_code: Some(1), stopped: true } }, "{got:?}");
+            assert!(holder.is_none_or(alive), "what holds the output ended with the job: {got:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(checks(), 0, "a stopped job had the scope checked");
+        let jobs: Vec<Seen> = (29..35).map(|n| ground.job(id(n), "exit 1".into())).collect();
+        for seen in &jobs {
+            seen.until_ended().await;
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(checks(), 1, "one check at a time");
+        ground.job(id(35), "exit 1".into()).until_ended().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(checks(), 1, "one that went well stands for a while");
+        assert!(for_jobs().is_some());
+        set_test_jobs(None);
+    }
+
+    /// The node's part in [`a_units_restart_spares_what_a_job_detached`]: run
+    /// by systemd as a service, it starts as the node does (what an earlier
+    /// run left is swept, then the ledger, then the scopes) and runs one job,
+    /// in a folder named for how many times it has started, until its SIGTERM;
+    /// then how that job ended is in `ended` there.
+    #[cfg(target_os = "linux")]
+    fn serve_as_a_unit(dir: &std::path::Path) {
+        let mark = std::env::var(crate::process::MARK).unwrap();
+        crate::process::stop_orphans(&mark, None, Some(dir));
+        let _attached = attach_ledger(dir);
+        let scopes = crate::systemd_scope::start(dir, false);
+        let n = (1..).find(|n: &u8| !dir.join(n.to_string()).exists()).unwrap();
+        let folder = dir.join(n.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("active"), scopes.is_active().to_string()).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+            let seen = Seen::default();
+            spawn(seen.clone(), id(n), format!("{DETACH}; ({MOVED} >/dev/null 2>&1 &); sleep 120 & echo $! > grouped; wait"), folder.clone());
+            term.recv().await;
+            stop_all_because(RESTART).await;
+            std::fs::write(folder.join("ended"), format!("{:?}", seen_now(&seen).last().map(|last| &last.out))).unwrap();
+        });
+        scopes.shutdown();
+    }
+
+    /// A node systemd runs as a service with `KillMode=mixed`, as the
+    /// installer writes it: what its job detached outlives a restart of the
+    /// unit and a crash of the node, where all else of the job ends, and no
+    /// scope is left once it is gone. With scopes off it ends with the unit.
+    /// Ignored: it needs systemd (`systemd-run`, as root or a lingering user).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn a_units_restart_spares_what_a_job_detached() {
+        const NAME: &str = "jobs::tests::a_units_restart_spares_what_a_job_detached";
+        const DIR: &str = "PILL_TEST_UNIT_DIR";
+        if let Some(dir) = std::env::var_os(DIR) {
+            return serve_as_a_unit(std::path::Path::new(&dir));
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(restart_a_unit(NAME, DIR));
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn restart_a_unit(name: &str, dir: &str) {
+        // SAFETY: geteuid only reads this process's id.
+        let manager: &[&str] = if unsafe { libc::geteuid() } == 0 { &[] } else { &["--user"] };
+        let run = |program: &str, args: &[&str]| {
+            let out = std::process::Command::new(program).args(manager).args(args).output().unwrap();
+            assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let gone = async |pid: i32| {
+            for _ in 0..500 {
+                if !alive(pid) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        };
+        for scoped in [true, false] {
+            let mut ground = Ground::new();
+            let unit = format!("{}.service", ground.mark);
+            let exe = std::env::current_exe().unwrap();
+            let set = |name: &str, value: &str| format!("--setenv={name}={value}");
+            run(
+                "systemd-run",
+                &[
+                    "--quiet", "--collect", &format!("--unit={unit}"), "-p", "KillMode=mixed", "-p", "Restart=on-failure", "-p", "RestartSec=1",
+                    &set(dir, ground.dir.to_str().unwrap()), &set(crate::process::MARK, &ground.mark), &set(crate::systemd_scope::OFF_VAR, if scoped { "1" } else { "0" }),
+                    "--", exe.to_str().unwrap(), "--ignored", "--exact", name, "--nocapture",
+                ],
+            );
+            for (n, by) in [(1, "restart"), (2, "crash"), (3, "stop")] {
+                let case = format!("scopes: {scoped}, by a {by}");
+                let (detached, moved, grouped) = (ground.pid(&format!("{n}/detached")).await, ground.pid(&format!("{n}/moved")).await, ground.pid(&format!("{n}/grouped")).await);
+                until_detached(detached).await;
+                assert_eq!(std::fs::read_to_string(ground.at(&format!("{n}/active"))).unwrap(), scoped.to_string(), "{case}");
+                let cgroup = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+                for pid in [detached, moved, grouped] {
+                    assert_eq!(cgroup(pid).trim_end().ends_with(".scope"), scoped, "{case}: {}", cgroup(pid));
+                }
+                if scoped {
+                    // systemd stops the node's unit first where both are to stop.
+                    let scope = cgroup(grouped);
+                    let scope = scope.trim_end().rsplit('/').next().unwrap();
+                    let order = run("systemctl", &["show", "--property=Before", "--value", scope]);
+                    assert!(order.split_whitespace().any(|before| before == unit), "{case}: {scope} is before {order}");
+                }
+                match by {
+                    "restart" => drop(run("systemctl", &["restart", &unit])),
+                    "crash" => drop(run("systemctl", &["kill", "--signal=KILL", "--kill-whom=main", &unit])),
+                    _ => drop(run("systemctl", &["stop", &unit])),
+                }
+                assert!(gone(moved).await && gone(grouped).await, "{case}: what was the job's own outlived it");
+                if by != "stop" {
+                    // Past the next start's sweep.
+                    ground.pid(&format!("{}/grouped", n + 1)).await;
+                }
+                assert_eq!(alive(detached), scoped, "{case}: what the job detached");
+                let scopes = || run("systemctl", &["list-units", "--all", "--no-legend", "--type=scope"]).matches(&format!("Pill job {}", id(n))).count();
+                assert_eq!(scopes(), usize::from(scoped), "{case}");
+                // SAFETY: a signal to a process this test had started.
+                unsafe { libc::kill(detached, libc::SIGKILL) };
+                for _ in 0..500 {
+                    if scopes() == 0 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(scopes(), 0, "{case}: a scope is left with nothing in it");
+            }
+        }
+    }
+
+    /// A process's start time is read whatever its name holds: a bracket, or
+    /// half a character. No process has a pid of 0 or less.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_time_is_read_past_any_name() {
+        let me = std::process::id() as i32;
+        let whole = std::fs::read(format!("/proc/{me}/stat")).unwrap();
+        let after = whole.iter().rposition(|byte| *byte == b')').unwrap();
+        let named = |name: &[u8]| [format!("{me} (").as_bytes(), name, &whole[after..]].concat();
+        let start = start_time(me);
+        assert!(start.is_some());
+        for name in [&b"sleep"[..], b"a) S 1 (b", b"fourteen-chars\xc3", b"\xff\xfe"] {
+            assert_eq!(start_in_stat(&named(name)), start, "{name:?}");
+        }
+        assert_eq!(start_in_stat(b"1 (cut"), None);
+        assert_eq!((start_time(0), start_time(-1)), (None, None));
+    }
+
+    /// The ledgers of dead nodes, of an earlier boot, of this process before
+    /// an `exec`, and those that cannot be read go as the node attaches its
+    /// own; another node's that still runs stays.
+    #[cfg(unix)]
+    #[test]
+    fn attaching_the_ledger_removes_stale_ones_and_no_live_nodes() {
+        if ran_on_its_own("attaching_the_ledger_removes_stale_ones_and_no_live_nodes") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let dir = ground.at(LEDGER_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut other = std::process::Command::new("sleep").arg("120").spawn().unwrap();
+        let mut ended = std::process::Command::new("sleep").arg("120").spawn().unwrap();
+        ground.ends.extend([other.id() as i32, ended.id() as i32]);
+        let node = |pid: u32| LedgerNode { pid: pid as i32, start: start_time(pid as i32).unwrap() };
+        let (live, unreaped, me) = (node(other.id()), node(ended.id()), this_node().unwrap());
+        ended.kill().unwrap();
+        for _ in 0..200 {
+            if !crate::process::alive(unreaped.pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let gone = LedgerNode { pid: i32::MAX, start: 1 };
+        let earlier = LedgerNode { pid: me.pid, start: me.start.wrapping_add(1) };
+        let write = |name: String, node: LedgerNode, boot_id: Option<&str>| {
+            // A job that is there: itself, so each ledger would name it.
+            let jobs = vec![LedgerJob { job: id(99), pid: live.pid, start: live.start, pgid: live.pid, sid: Some(live.pid) }];
+            std::fs::write(dir.join(name), serde_json::to_vec(&LedgerFile { node, boot_id: boot_id.map(str::to_owned), jobs }).unwrap()).unwrap();
+        };
+        write(live.file(), live, None);
+        assert_eq!(recorded_orphans(&ground.dir), RecordedJobs::default(), "a live node's jobs are its own");
+        for node in [gone, unreaped, earlier, me] {
+            write(node.file(), node, None);
+        }
+        for node in [gone, me, live] {
+            write(format!("{}.tmp", node.file()), node, None);
+        }
+        std::fs::write(dir.join("5-5.json"), "{\"node\":").unwrap();
+        let mut kept = vec![live.file(), format!("{}.tmp", live.file())];
+        if cfg!(target_os = "linux") {
+            write("7-7.json".into(), LedgerNode { pid: live.pid, start: live.start }, Some("an-earlier-boot"));
+        }
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(recorded_orphans(&ground.dir), RecordedJobs { pids: vec![live.pid], pgids: vec![live.pid], sessions: vec![(id(99).to_string(), live.pid)] }, "each job once");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before, "reading them changes nothing");
+
+        let attached = attach_ledger(&ground.dir);
+        let left = || {
+            let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        kept.sort();
+        assert_eq!(left(), kept);
+        drop(attached);
+        assert_eq!(left(), kept);
+        for child in [&mut other, &mut ended] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     /// [#44028] A stopping node refuses every job, saying it never ran and
-    /// why; a draining one refuses a remote command alone, and runs the
-    /// hub's own jobs for its threads (the drain waits for them).
+    /// why; a draining one refuses a remote command alone, and runs every
+    /// other job: the hub's own, a member's, a thread's on its own machine,
+    /// named or not.
     #[test]
     fn a_job_is_refused_on_arrival_only_while_the_node_stops_or_for_a_remote_command_while_it_drains() {
         for remote in [false, true] {
@@ -1458,7 +3169,7 @@ mod tests {
         assert_eq!(refused, format!("{JOB_DRAINING_REFUSED}: {drain}"));
         assert!(pill_proto::wire::is_node_shutdown_job_failure(&refused), "the hub knows to send it again");
         assert_eq!(arrival_refusal(false, true, true, || unreachable!(), String::new).as_deref(), Some(JOB_DRAINING_REFUSED), "nothing more to say");
-        assert_eq!(arrival_refusal(false, true, false, || unreachable!(), || unreachable!()), None, "the hub's own job for a thread here runs while it drains");
+        assert_eq!(arrival_refusal(false, true, false, || unreachable!(), || unreachable!()), None, "any job but a remote command runs while it drains");
         assert!(pill_proto::wire::is_node_shutdown_job_failure(&job_stopping_reason(RESTART)));
     }
 
@@ -1513,13 +3224,34 @@ mod tests {
         let marker = std::env::temp_dir().join(format!("pill-job-cut-start-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         spawn(seen.clone(), id(16), format!("touch '{}'", marker.display()), std::env::temp_dir());
-        assert_eq!(table().running.get(&id(16)).cloned(), Some(Run::Starting { stopped: false, shutdown: None }));
+        assert_eq!(table().running.get(&id(16)).cloned(), Some(Run::Starting { stopped: false, shutdown: None, node_stop: false }));
         stop_these(|j| *j == id(16), Some(RESTART)).await;
         let got = seen_now(&seen);
         assert!(!running_ids().contains(&id(16)), "the stop returned before the job ended");
         assert_eq!(got, vec![JobOut { job: id(16), out: JobOutKind::Failed { reason: job_stopping_reason(RESTART) } }], "it never ran");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!marker.exists(), "a job cut while it started ran");
+    }
+
+    /// A job the node's stop cuts after its last look for a stop, as its
+    /// process is being made: that process was there, so it fails as cut
+    /// while it ran, never as one that never ran.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_the_nodes_stop_cuts_as_its_process_is_made_fails_as_cut_while_it_ran() {
+        let seen = Seen::default();
+        // Past the look [`run_claimed`] makes, its process not made yet.
+        assert!(claim(&seen, &id(31)));
+        let stopping = tokio::spawn(stop_these(|j| *j == id(31), Some(RESTART)));
+        while !table().running.get(&id(31)).is_some_and(Run::stopped) {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(table().running.get(&id(31)).cloned(), Some(Run::Starting { stopped: true, shutdown: Some(RESTART.into()), node_stop: true }));
+        run_spawned(seen.clone(), id(31), "exec sleep 30".into(), std::env::temp_dir(), Vec::new()).await;
+        stopping.await.unwrap();
+        let got = seen_now(&seen);
+        assert_eq!(got, vec![JobOut { job: id(31), out: JobOutKind::Failed { reason: job_stopped_reason(RESTART) } }]);
+        assert!(!running_ids().contains(&id(31)));
     }
 
     #[tokio::test]
@@ -1890,7 +3622,7 @@ mod tests {
         let seen = Seen::default();
         run_in_thread(seen.clone(), store.clone(), id(10), thread, format!("touch '{}'", marker.display()), Vec::new());
         stop(&StopJob { job: id(10) });
-        assert_eq!(table().running.get(&id(10)).cloned(), Some(Run::Starting { stopped: true, shutdown: None }));
+        assert_eq!(table().running.get(&id(10)).cloned(), Some(Run::Starting { stopped: true, shutdown: None, node_stop: false }));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(seen.0.lock().unwrap().is_empty(), "nothing is said while the look waits");
         go.send(()).unwrap();
@@ -2131,7 +3863,7 @@ mod tests {
         let marker = std::env::temp_dir().join(format!("pill-job-win-race-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         spawn(seen.clone(), id(23), format!("New-Item -ItemType File -Path '{}' | Out-Null", marker.display()), std::env::temp_dir());
-        assert_eq!(table().running.get(&id(23)).cloned(), Some(Run::Starting { stopped: false, shutdown: None }));
+        assert_eq!(table().running.get(&id(23)).cloned(), Some(Run::Starting { stopped: false, shutdown: None, node_stop: false }));
         stop(&StopJob { job: id(23) });
         let got = ended(&seen).await;
         assert!(!got.iter().any(|o| matches!(o.out, JobOutKind::Started)), "{got:?}");

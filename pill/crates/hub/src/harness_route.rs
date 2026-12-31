@@ -616,6 +616,48 @@ mod tests {
         assert!(check(Some("ergo-abliterated"), &own, &on_router, none, None, Some(&unsynced)).is_err());
     }
 
+    /// Muse Code is told what it runs where it is: on pill-router, what
+    /// pill-router names it for over the Responses API, on a subscription or
+    /// turned on for it; on an API provider, all it serves. Its own list
+    /// (Meta's) bounds neither. OpenCode is told the models of one format.
+    #[test]
+    fn muse_code_is_told_other_makers_models_off_its_own_account() {
+        use pill_proto::api::{AuthMode, HarnessAuth};
+        let routed = |id: &str, harnesses: &[&str], kind: &str, dialect: Option<&str>| {
+            serde_json::json!({ "id": id, "wires": ["anthropic", "openai_responses", "openai_chat"], "harnesses": harnesses, "tier_kinds": [kind],
+                "input": { "modalities": ["text"], "tiers": [{ "kind": kind, "provider": "p", "dialect": dialect, "source": "static" }] } })
+        };
+        let pr: pill_proto::PillRouter = serde_json::from_value(serde_json::json!({ "url": "http://127.0.0.1:8317", "models": {
+            "gpt-6-sol": routed("gpt-6-sol", &["muse", "opencode"], "subscription", None),
+            "gpt-6-api": routed("gpt-6-api", &["muse", "opencode"], "api", Some("openai_responses")),
+            "glm-5.3": routed("glm-5.3", &["opencode"], "api", Some("openai_chat")),
+        } }))
+        .unwrap();
+        let own: pill_proto::Model = serde_json::from_value(serde_json::json!({ "name": "muse-spark-1.3", "from_harness": "muse", "state": { "state": "up" }, "rev": 1, "created_rev": 1 })).unwrap();
+        let provider = account_row(serde_json::json!({
+            "name": "router", "kind": "key", "provider": "api-custom", "format": "responses", "address": "http://127.0.0.1:18080",
+            "credential": "account:router", "state": "ok", "rev": 1, "created_rev": 1, "models": { "gpt-6-sol": "", "claude-opus-5-5": "" },
+            "api": { "preset": "custom", "label": "Router", "wire": "openai_compatible", "harnesses": ["muse"] },
+        }));
+        let (models, accounts) = (vec![own], vec![provider]);
+        let told = |harness: &str, routing: &pill_proto::Routing, run: Option<&str>| api_models_for(harness, &wire::TurnAuth::Api, routing, &accounts, &models, Some(&pr), run);
+        let on = |harness: &str, mode: AuthMode, provider: Option<&str>| {
+            let mut routing = pill_proto::Routing::default();
+            routing.harnesses.insert(harness.into(), HarnessAuth { mode, provider: provider.map(str::to_owned) });
+            routing
+        };
+        let mut router = on("muse", AuthMode::PillRouter, None);
+        assert_eq!(told("muse", &router, Some("gpt-6-sol")), ["gpt-6-sol"]);
+        router.harness_models.insert("muse".into(), [("pill_router".to_owned(), [("gpt-6-api".to_owned(), true)].into())].into());
+        assert_eq!(told("muse", &router, Some("gpt-6-sol")), ["gpt-6-api", "gpt-6-sol"]);
+        assert_eq!(told("muse", &on("muse", AuthMode::Api, Some("router")), None), ["claude-opus-5-5", "gpt-6-sol"]);
+        for harness in ["opencode", "pi"] {
+            let pr_on = on(harness, AuthMode::PillRouter, None);
+            assert!(!told(harness, &pr_on, Some("gpt-6-sol")).contains(&"glm-5.3".to_owned()), "{harness}: another format");
+        }
+        assert_eq!(told("opencode", &on("opencode", AuthMode::PillRouter, None), Some("glm-5.3")), ["glm-5.3"], "chat completions alone");
+    }
+
     /// Review 1 P2: a harness is told only the models it has on, on the
     /// provider it shares with others; a choice another harness keeps, or
     /// one about another model, leaves it as it was, and a model linked to

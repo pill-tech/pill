@@ -174,7 +174,7 @@ pub struct MediaCostEstimate {
     #[serde(default)]
     pub requires_confirmation: bool,
     /// Why it waits for a yes: `cost`, `credits`, `batch`, `frames`,
-    /// `characters`, `asked`.
+    /// `characters`, `asked`, `unlisted_rate` (no price is known for it).
     #[serde(default)]
     pub confirmation_reasons: Vec<String>,
     /// `provider_live`, `catalog_model` or `local_estimate`.
@@ -421,6 +421,39 @@ pub fn render_error(text: &str) -> String {
 
 // ---------------------------------------------------------------- estimate
 
+/// An operation or a tool's name in one form, to tell it by: lower case,
+/// `_` for whatever is no letter or digit.
+pub fn normalized_operation(operation: &str) -> String {
+    operation.trim().chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect()
+}
+
+/// What a Runway operation makes, where the catalog prices it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunwayWork {
+    /// Billed per image.
+    Image,
+    /// Billed per second of video.
+    Video,
+    /// Anything else Runway bills (an ad, a workflow, an analysis, audio, 3D):
+    /// the catalog has no price for it.
+    Unlisted,
+}
+
+impl RunwayWork {
+    /// What `operation` names, in whatever case and separators: whole names
+    /// alone, so `analyze_image` is no image made.
+    pub fn of(operation: &str) -> RunwayWork {
+        match normalized_operation(operation).as_str() {
+            "text_to_image" | "image_to_image" | "generate_image" => RunwayWork::Image,
+            "image_to_video" | "text_to_video" | "video_to_video" | "generate_video" | "upscale_video" | "video_upscale" | "act_two" | "character_performance" => RunwayWork::Video,
+            _ => RunwayWork::Unlisted,
+        }
+    }
+}
+
+/// One Runway credit in dollars.
+const RUNWAY_USD_PER_CREDIT: f64 = 0.01;
+
 /// Runway's credits per second of video, by model (1 credit = $0.01).
 fn runway_credits_per_second(model: &str) -> Option<f64> {
     Some(match model {
@@ -482,6 +515,12 @@ pub enum ElevenlabsWork {
     Image,
     Video,
     VideoUpscale,
+    /// A command run in its sandbox, billed by the second at a rate it does
+    /// not list.
+    Sandbox,
+    /// A Flow's nodes or an app, by their tool's own name, and the Flow nodes
+    /// no price is listed for, by theirs: its characters say nothing of it.
+    Unlisted,
 }
 
 impl ElevenlabsWork {
@@ -490,7 +529,10 @@ impl ElevenlabsWork {
     /// counts before what it is made with or for (`video_with_sound`,
     /// `music_for_video`).
     pub fn of(operation: &str) -> ElevenlabsWork {
-        let op: String = operation.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+        let op = normalized_operation(operation);
+        if matches!(op.as_str(), "creative_generate_in_flow" | "creative_run_flow_nodes" | "creative_run_app" | "composition" | "audio_effects" | "reframe") {
+            return ElevenlabsWork::Unlisted;
+        }
         let has = |parts: &[&str]| parts.iter().any(|part| op.contains(part));
         // Whole words: `describe` is no `scribe`, `dubstep` no dub.
         let word = |words: &[&str]| op.split('_').any(|w| words.contains(&w));
@@ -507,7 +549,9 @@ impl ElevenlabsWork {
             return ElevenlabsWork::VoiceChange;
         }
         let made = ["_with_", "_for_"].iter().filter_map(|joint| op.find(joint)).min().map_or(op.as_str(), |at| &op[..at]);
-        Self::made(made).or_else(|| Self::made(&op)).unwrap_or(ElevenlabsWork::Speech)
+        // Last: one that also names what the catalog prices keeps its price.
+        let sandbox = || has(&["sandbox"]).then_some(ElevenlabsWork::Sandbox);
+        Self::made(made).or_else(|| Self::made(&op)).or_else(sandbox).unwrap_or(ElevenlabsWork::Speech)
     }
 
     /// What is made from nothing recorded, by `op`'s words. None where it
@@ -541,11 +585,12 @@ impl ElevenlabsWork {
     /// Its lowest and highest credits per second (per image for
     /// [`ElevenlabsWork::Image`]), as elevenlabs.io/pricing gave them on
     /// 2026-12-27: apart where each model has a price of its own, which only
-    /// its tools' `estimate_only` tells. None for what `estimate` prices by characters or by
-    /// whether a length was asked for. A dub is priced for one language.
+    /// its tools' `estimate_only` tells. None for what `estimate` prices by
+    /// characters or by whether a length was asked for, and for what has no
+    /// listed rate (a sandbox, a Flow, an app). A dub is priced for one language.
     fn credit_rate(self, model: Option<&str>) -> Option<(f64, f64)> {
         Some(match self {
-            ElevenlabsWork::Speech | ElevenlabsWork::SoundEffects | ElevenlabsWork::Music => return None,
+            ElevenlabsWork::Speech | ElevenlabsWork::SoundEffects | ElevenlabsWork::Music | ElevenlabsWork::Sandbox | ElevenlabsWork::Unlisted => return None,
             ElevenlabsWork::Transcript => (330.0 / 60.0, 330.0 / 60.0),
             ElevenlabsWork::VoiceChange => (1_000.0 / 60.0, 1_000.0 / 60.0),
             // 3,000 a minute on v1, 13,500 on v2 and v2.5 (the default).
@@ -625,7 +670,8 @@ pub fn needs_confirmation(estimate: &MediaCostEstimate, asked: bool) -> Vec<Stri
 }
 
 /// What a render is expected to cost, from the catalog's tables (or the
-/// provider's own quote, `live_quote`). Never spends anything.
+/// provider's own quote, `live_quote`). What neither prices is never
+/// guessed at: it waits for a yes (`unlisted_rate`). Never spends anything.
 pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
     let operation = render_text(&args.operation, "operation")?;
     let model = args.model.as_deref().map(|m| render_text(m, "model")).transpose()?;
@@ -641,6 +687,13 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
             return Err(format!("`{what}` is at most {MEDIA_COUNT_MOST}"));
         }
     }
+    let live = args.live_quote.clone().unwrap_or_default();
+    let (live_credits, live_min, live_max) = (finite(live.credits, "live_quote.credits")?, finite(live.usd_min, "live_quote.usd_min")?, finite(live.usd_max, "live_quote.usd_max")?);
+    let quoted = live_credits.is_some() || live_min.is_some() || live_max.is_some();
+    // No price is known for it, neither the catalog's nor a quote.
+    let mut unlisted = false;
+    // Its model is not the catalog's: priced at the default rate.
+    let mut default_rate = false;
     let b = f64::from(batch);
     let mut warnings: Vec<String> = Vec::new();
     let mut credits: Option<f64> = None;
@@ -649,36 +702,41 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
     let mut local = false;
     let mut source = "catalog_model";
     let billing_unit;
-    let op = operation.to_ascii_lowercase();
     match args.provider {
         MediaProvider::Runway => {
             billing_unit = "credits";
-            let m = model.clone().unwrap_or_else(|| if op.contains("image") && !op.contains("video") { "gen4_image".into() } else { "gen4_turbo".into() });
-            let per_image = op.ends_with("image") || op == "text_to_image";
-            let each = if per_image {
-                runway_credits_per_image(&m).unwrap_or_else(|| {
-                    warnings.push("Unlisted model · default rate".into());
-                    8.0
-                })
+            let work = RunwayWork::of(&operation);
+            if work == RunwayWork::Unlisted {
+                if !quoted {
+                    unlisted = true;
+                    warnings.push("Unlisted operation · confirmation required".into());
+                }
+                (usd_min, usd_max) = (None, None);
+                duration_est = duration.filter(|s| *s > 0.0);
             } else {
+                let per_image = work == RunwayWork::Image;
+                let m = model.as_deref().unwrap_or(if per_image { "gen4_image" } else { "gen4_turbo" });
                 let secs = duration.unwrap_or(5.0);
-                let rate = runway_credits_per_second(&m).unwrap_or_else(|| {
-                    warnings.push("Unlisted model · default rate".into());
-                    5.0
+                let rate = if per_image { runway_credits_per_image(m) } else { runway_credits_per_second(m) };
+                let rate = rate.unwrap_or_else(|| {
+                    unlisted = !quoted;
+                    default_rate = true;
+                    if per_image { 8.0 } else { 5.0 }
                 });
-                rate * secs
-            };
-            let c = each * b;
-            credits = Some(c);
-            usd_min = Some(c * 0.01);
-            usd_max = Some(c * 0.01);
-            duration_est = Some(if per_image { 20.0 } else { 45.0 + duration.unwrap_or(5.0) * 6.0 });
+                let each = if per_image { rate } else { rate * secs };
+                let c = each * b;
+                credits = Some(c);
+                usd_min = Some(c * RUNWAY_USD_PER_CREDIT);
+                usd_max = Some(c * RUNWAY_USD_PER_CREDIT);
+                duration_est = Some(if per_image { 20.0 } else { 45.0 + secs * 6.0 });
+            }
         }
         MediaProvider::Elevenlabs => {
-            let work = ElevenlabsWork::of(&op);
-            // Credits for one output, lowest and highest, and its time.
-            let (low, high, takes_s) = match (work, work.credit_rate(model.as_deref())) {
-                (ElevenlabsWork::Image, Some((low, high))) => (low, high, 20.0),
+            let work = ElevenlabsWork::of(&operation);
+            // Credits for one output, lowest and highest, and its time; none
+            // where the catalog has no price for it.
+            let priced = match (work, work.credit_rate(model.as_deref())) {
+                (ElevenlabsWork::Image, Some((low, high))) => Some((low, high, 20.0)),
                 (_, Some((low, high))) => {
                     let secs = match duration.filter(|s| *s > 0.0) {
                         Some(secs) => secs,
@@ -691,7 +749,7 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
                         ElevenlabsWork::Video => 45.0 + secs * 6.0,
                         _ => 30.0 + secs,
                     };
-                    (low * secs, high * secs, takes_s)
+                    Some((low * secs, high * secs, takes_s))
                 }
                 (ElevenlabsWork::SoundEffects | ElevenlabsWork::Music, None) => {
                     let music = work == ElevenlabsWork::Music;
@@ -699,23 +757,42 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
                     let asked = duration.filter(|s| *s > 0.0);
                     let secs = asked.unwrap_or(if music { 30.0 } else { 5.0 });
                     let per = if music { secs * 80.0 } else if asked.is_some() { secs * 40.0 } else { 200.0 };
-                    (per, per, 5.0 + secs * 0.5)
+                    Some((per, per, 5.0 + secs * 0.5))
                 }
+                (ElevenlabsWork::Sandbox | ElevenlabsWork::Unlisted, None) => {
+                    if !quoted {
+                        unlisted = true;
+                        let why = if work == ElevenlabsWork::Sandbox { "Sandbox credits billed per second · unlisted rate" } else { "Unlisted operation · confirmation required" };
+                        warnings.push(why.into());
+                    }
+                    None
+                }
+                // No dry run quotes it, so no quote stands in for its text.
+                (_, None) if args.character_count.is_none() && normalized_operation(&operation) == "creative_design_voice" => {
+                    return Err("`character_count` says how much preview text `creative_design_voice` reads: it has no dry run, so `live_quote` alone does not price it".into());
+                }
+                // Its own quote alone: what it is billed by was not said.
+                (_, None) if args.character_count.is_none() && quoted => None,
                 (_, None) => {
-                    let chars = args.character_count.ok_or("`character_count` says how much text an ElevenLabs speech render reads: for anything else, name it in `operation` (`transcription`, `dubbing`, `text_to_video`)")?;
+                    let chars = args.character_count.ok_or("`character_count` says how much text an ElevenLabs speech render reads: for anything else, name it in `operation` (`transcription`, `dubbing`, `text_to_video`), or give the credits its own dry run quoted in `live_quote`")?;
                     let flash = model.as_deref().is_some_and(|m| m.contains("flash") || m.contains("turbo"));
                     let c = f64::from(chars) * if flash { 0.5 } else { 1.0 };
-                    (c, c, 3.0 + f64::from(chars) / 400.0)
+                    Some((c, c, 3.0 + f64::from(chars) / 400.0))
                 }
             };
-            billing_unit = if work == ElevenlabsWork::Speech { "chars" } else { "credits" };
-            // Its own quote is one model's: no range is shown beside it.
-            if low < high && !args.live_quote.as_ref().is_some_and(|live| live.credits.is_some()) {
-                warnings.push("Rate varies by model · highest shown".into());
+            billing_unit = if work == ElevenlabsWork::Speech && priced.is_some() { "chars" } else { "credits" };
+            if let Some((low, high, takes_s)) = priced {
+                // Its own quote is one model's: no range is shown beside it.
+                if low < high && live_credits.is_none() {
+                    warnings.push("Rate varies by model · highest shown".into());
+                }
+                credits = Some(high * b);
+                (usd_min, usd_max) = elevenlabs_usd(low * b, high * b);
+                duration_est = Some(takes_s);
+            } else {
+                (usd_min, usd_max) = (None, None);
+                duration_est = duration.filter(|s| *s > 0.0);
             }
-            credits = Some(high * b);
-            (usd_min, usd_max) = elevenlabs_usd(low * b, high * b);
-            duration_est = Some(takes_s);
         }
         MediaProvider::Replicate => {
             match model.as_deref().and_then(replicate_usd_per_output) {
@@ -757,27 +834,38 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
     // The catalog's figures, kept: a provider's own quote is shown, but
     // never lowers what waits for a yes (the gate takes the higher).
     let (catalog_credits, catalog_usd_max) = (credits, usd_max);
-    if let Some(live) = &args.live_quote {
-        let credits_live = finite(live.credits, "live_quote.credits")?;
-        let min_live = finite(live.usd_min, "live_quote.usd_min")?;
-        let max_live = finite(live.usd_max, "live_quote.usd_max")?;
-        if credits_live.is_some() || min_live.is_some() || max_live.is_some() {
-            source = "provider_live";
-            // ElevenLabs quotes credits alone (`estimate_only`): in dollars
-            // as its table's are.
-            if let (MediaProvider::Elevenlabs, Some(c), None, None) = (args.provider, credits_live, min_live, max_live) {
-                (usd_min, usd_max) = elevenlabs_usd(c, c);
+    if quoted {
+        source = "provider_live";
+        // ElevenLabs (`estimate_only`) and Runway (`estimate_cost`) quote
+        // credits alone: in dollars as their tables' are.
+        if let (Some(c), None, None) = (live_credits, live_min, live_max) {
+            match args.provider {
+                MediaProvider::Elevenlabs => (usd_min, usd_max) = elevenlabs_usd(c, c),
+                MediaProvider::Runway => (usd_min, usd_max) = (Some(c * RUNWAY_USD_PER_CREDIT), Some(c * RUNWAY_USD_PER_CREDIT)),
+                MediaProvider::Replicate | MediaProvider::Blender => {}
             }
-            credits = credits_live.or(credits);
-            usd_min = min_live.or(max_live).or(usd_min);
-            usd_max = max_live.or(min_live).or(usd_max);
         }
+        credits = live_credits.or(credits);
+        usd_min = live_min.or(live_max).or(usd_min);
+        usd_max = live_max.or(live_min).or(usd_max);
     }
     if let (Some(a), Some(b)) = (usd_min, usd_max) {
         if a > b {
             usd_min = Some(b);
             usd_max = Some(a);
         }
+    }
+    if default_rate {
+        // Whether the default rate, over the quote, is what the gate holds.
+        let over = |rate: Option<f64>, said: Option<f64>| rate.zip(said).is_some_and(|(rate, said)| rate - said > 1e-6);
+        let priced_by = if !quoted {
+            "default rate"
+        } else if over(catalog_credits, credits) || over(catalog_usd_max, usd_max) {
+            "default-rate floor"
+        } else {
+            "provider quote"
+        };
+        warnings.push(format!("Unlisted model · {priced_by}"));
     }
     let mut estimate = MediaCostEstimate {
         provider: args.provider,
@@ -805,7 +893,10 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
         usd_max: higher(estimate.usd_max, catalog_usd_max),
         ..estimate.clone()
     };
-    let reasons = needs_confirmation(&gate, args.require_confirmation);
+    let mut reasons = needs_confirmation(&gate, args.require_confirmation);
+    if unlisted {
+        reasons.push("unlisted_rate".to_owned());
+    }
     estimate.requires_confirmation = !reasons.is_empty();
     estimate.confirmation_reasons = reasons;
     estimate.warnings.truncate(MEDIA_ESTIMATE_NOTES_MOST);
@@ -1034,8 +1125,178 @@ mod tests {
             ("edit_image", Image),
             ("image_upscale", Image),
             ("video_upscaling", VideoUpscale),
+            // Flow nodes with no listed price, by their whole name alone.
+            ("composition", Unlisted),
+            ("audio-effects", Unlisted),
+            ("Reframe", Unlisted),
+            ("music_composition", Music),
+            ("reframe_video", Video),
         ] {
             assert_eq!(ElevenlabsWork::of(operation), work, "{operation}");
+        }
+    }
+
+    /// What the catalog has no price for: a quote prices it, and with none it
+    /// waits for a yes, no figure made up.
+    #[test]
+    fn media_render_elevenlabs_takes_a_quote_alone_and_never_guesses_a_sandbox() {
+        let quote = |credits: f64| Some(LiveQuote { credits: Some(credits), usd_min: None, usd_max: None });
+        let eleven = |operation: &str, live_quote: Option<LiveQuote>| MediaEstimateArgs { duration_s: Some(30.0), live_quote, ..args(MediaProvider::Elevenlabs, operation) };
+        for operation in ["creative_execute_sandbox", "Execute sandbox", "sandbox"] {
+            assert_eq!(ElevenlabsWork::of(operation), ElevenlabsWork::Sandbox, "{operation}");
+            let said = estimate(&eleven(operation, None)).unwrap();
+            assert_eq!((said.credits_est, said.usd_min, said.usd_max, said.duration_est_s), (None, None, None, Some(30.0)), "{operation}");
+            assert_eq!((said.billing_unit.as_str(), said.quote_source.as_str(), said.requires_confirmation), ("credits", "catalog_model", true), "{operation}");
+            assert_eq!(said.confirmation_reasons, ["unlisted_rate"], "{operation}");
+            assert_eq!(said.warnings, ["Sandbox credits billed per second · unlisted rate"], "{operation}");
+            // A length says nothing of its rate; nor do characters.
+            let odd = estimate(&MediaEstimateArgs { duration_s: Some(0.0), character_count: Some(1), ..eleven(operation, None) }).unwrap();
+            assert_eq!((odd.credits_est, odd.duration_est_s, odd.requires_confirmation), (None, None, true), "{operation}");
+        }
+        // One that names what the catalog prices keeps that price.
+        assert_eq!(ElevenlabsWork::of("sandbox_text_to_video"), ElevenlabsWork::Video);
+        // A Flow or an app makes any kind, and no price is listed for three of
+        // a Flow's nodes: a character says nothing of them. Priced as music, a
+        // sound or a video, those three would wait whatever they were quoted.
+        for operation in ["creative_generate_in_flow", "creative_run_flow_nodes", "creative_run_app", "Creative run app", "composition", "audio_effects", "reframe"] {
+            assert_eq!(ElevenlabsWork::of(operation), ElevenlabsWork::Unlisted, "{operation}");
+            for live_quote in [None, Some(LiveQuote::default())] {
+                let said = estimate(&MediaEstimateArgs { character_count: Some(1), ..eleven(operation, live_quote) }).unwrap();
+                assert_eq!((said.credits_est, said.usd_min, said.usd_max, said.billing_unit.as_str()), (None, None, None, "credits"), "{operation}");
+                assert_eq!((said.requires_confirmation, said.confirmation_reasons.as_slice()), (true, ["unlisted_rate".to_owned()].as_slice()), "{operation}");
+                assert_eq!(said.warnings, ["Unlisted operation · confirmation required"], "{operation}");
+            }
+            let quoted = estimate(&MediaEstimateArgs { character_count: Some(1), ..eleven(operation, quote(40.0)) }).unwrap();
+            assert_eq!((quoted.credits_est, quoted.billing_unit.as_str(), quoted.requires_confirmation), (Some(40.0), "credits", false), "{operation}: {quoted:?}");
+            let unsaid = estimate(&MediaEstimateArgs { duration_s: None, ..eleven(operation, quote(40.0)) }).unwrap();
+            assert_eq!((unsaid.credits_est, unsaid.duration_est_s, unsaid.requires_confirmation), (Some(40.0), None, false), "{operation}: {unsaid:?}");
+        }
+        for operation in ["creative_execute_sandbox", "run_app", "creative_run_app", "composition", "audio_effects", "reframe", "llm", "creative_generate_in_flow", "creative_run_flow_nodes", "text_to_speech"] {
+            let low = estimate(&eleven(operation, quote(40.0))).unwrap_or_else(|why| panic!("{operation}: {why}"));
+            assert_eq!((low.credits_est, low.usd_min, low.usd_max, low.duration_est_s), (Some(40.0), Some(0.0048), Some(0.012), Some(30.0)), "{operation}");
+            assert_eq!((low.billing_unit.as_str(), low.quote_source.as_str()), ("credits", "provider_live"), "{operation}");
+            assert!(!low.requires_confirmation && low.warnings.is_empty(), "{operation}: {low:?}");
+            let high = estimate(&eleven(operation, quote(400.0))).unwrap();
+            assert_eq!(high.confirmation_reasons, ["credits"], "{operation}");
+        }
+        // Dollars alone are a quote too.
+        let usd = estimate(&eleven("creative_run_app", Some(LiveQuote { usd_max: Some(0.8), ..Default::default() }))).unwrap();
+        assert_eq!((usd.credits_est, usd.usd_min, usd.usd_max), (None, Some(0.8), Some(0.8)));
+        assert_eq!(usd.confirmation_reasons, ["cost"]);
+        // Neither, or a quote that says nothing.
+        for live_quote in [None, Some(LiveQuote::default())] {
+            let why = estimate(&eleven("run_app", live_quote.clone())).unwrap_err();
+            assert!(why.contains("`character_count`") && why.contains("`live_quote`"), "{why}");
+            assert!(estimate(&eleven("creative_execute_sandbox", live_quote)).unwrap().requires_confirmation);
+        }
+        // What its source's length prices still says it, quoted or not.
+        for operation in ["transcription", "dubbing", "lipsync", "voice_changer", "video_upscale"] {
+            let why = estimate(&MediaEstimateArgs { duration_s: None, ..eleven(operation, quote(1.0)) }).unwrap_err();
+            assert!(why.contains("`duration_s`"), "{operation}: {why}");
+        }
+    }
+
+    #[test]
+    fn media_render_runway_prices_only_what_the_catalog_lists() {
+        let quote = |credits: f64| Some(LiveQuote { credits: Some(credits), usd_min: None, usd_max: None });
+        for operation in ["text_to_image", "image_to_image", "generate_image", "Text to Image", "generate-image"] {
+            let said = estimate(&args(MediaProvider::Runway, operation)).unwrap();
+            assert_eq!((said.credits_est, said.duration_est_s, said.requires_confirmation), (Some(8.0), Some(20.0), false), "{operation}");
+        }
+        for operation in ["image_to_video", "text_to_video", "video_to_video", "generate_video", "upscale_video", "video_upscale", "act_two", "character_performance", "Image-to-Video"] {
+            let said = estimate(&args(MediaProvider::Runway, operation)).unwrap();
+            assert_eq!((said.credits_est, said.usd_max, said.requires_confirmation), (Some(25.0), Some(0.25), false), "{operation}");
+            assert!(said.warnings.is_empty(), "{operation}: {said:?}");
+        }
+        for operation in [
+            "create_ad", "run_workflow", "analyze_image", "analyze_video", "analyze_audio", "generate_3d_model", "generate_music", "generate_sound_effect", "generate_speech", "message_agent_run", "answer_agent_run", "swap_character", "localize_ad",
+            "remove_image_background", "upscale_image", "edit_video", "something new",
+        ] {
+            let bare = estimate(&MediaEstimateArgs { model: Some("gen4_turbo".into()), duration_s: Some(5.0), ..args(MediaProvider::Runway, operation) }).unwrap();
+            assert_eq!((bare.credits_est, bare.usd_min, bare.usd_max, bare.duration_est_s), (None, None, None, Some(5.0)), "{operation}");
+            assert_eq!((bare.billing_unit.as_str(), bare.requires_confirmation), ("credits", true), "{operation}");
+            assert_eq!(bare.confirmation_reasons, ["unlisted_rate"], "{operation}");
+            assert_eq!(bare.warnings, ["Unlisted operation · confirmation required"], "{operation}");
+            assert_eq!(bare.ask_figures[0].label, "Batch", "no figure made up: {bare:?}");
+            let low = estimate(&MediaEstimateArgs { live_quote: quote(12.0), ..args(MediaProvider::Runway, operation) }).unwrap();
+            assert_eq!((low.credits_est, low.usd_min, low.usd_max, low.duration_est_s), (Some(12.0), Some(0.12), Some(0.12), None), "{operation}");
+            assert_eq!((low.quote_source.as_str(), low.requires_confirmation, low.warnings.len()), ("provider_live", false, 0), "{operation}: {low:?}");
+            let high = estimate(&MediaEstimateArgs { live_quote: quote(60.0), ..args(MediaProvider::Runway, operation) }).unwrap();
+            assert_eq!(high.confirmation_reasons, ["cost", "credits"], "{operation}");
+        }
+        let batch = estimate(&MediaEstimateArgs { batch_count: Some(2), require_confirmation: true, ..args(MediaProvider::Runway, "create_ad") }).unwrap();
+        assert_eq!(batch.confirmation_reasons, ["batch", "asked", "unlisted_rate"]);
+    }
+
+    /// A model the catalog does not list waits for a yes unless Runway
+    /// quoted it; a quote still never goes under the default rate's gate.
+    #[test]
+    fn media_render_runway_unlisted_model_waits_unless_quoted() {
+        for (operation, model, credits) in [("generate_video", "seedance-2.0", 10.0), ("image_to_video", "gen4_image", 10.0), ("generate_image", "gpt-image-2", 8.0)] {
+            let of = |live_quote| estimate(&MediaEstimateArgs { model: Some(model.into()), duration_s: Some(2.0), live_quote, ..args(MediaProvider::Runway, operation) }).unwrap();
+            let bare = of(None);
+            assert_eq!((bare.credits_est, bare.requires_confirmation), (Some(credits), true), "{operation} {model}");
+            assert_eq!(bare.confirmation_reasons, ["unlisted_rate"], "{operation} {model}");
+            assert_eq!(bare.warnings, ["Unlisted model · default rate"], "{operation} {model}");
+            let quoted = of(Some(LiveQuote { credits: Some(30.0), usd_min: None, usd_max: None }));
+            assert_eq!((quoted.credits_est, quoted.usd_min, quoted.usd_max, quoted.requires_confirmation), (Some(30.0), Some(0.3), Some(0.3), false), "{operation} {model}");
+            assert_eq!(quoted.warnings, ["Unlisted model · provider quote"], "{operation} {model}");
+        }
+    }
+
+    /// An unlisted model's warning names what its gate holds: the quote, or
+    /// the default rate where that is higher, in credits or in dollars.
+    #[test]
+    fn media_render_runway_unlisted_model_says_whether_its_quote_or_the_default_rate_holds() {
+        let of = |duration_s: f64, live_quote: LiveQuote| estimate(&MediaEstimateArgs { model: Some("seedance-2.0".into()), duration_s: Some(duration_s), live_quote: Some(live_quote), ..args(MediaProvider::Runway, "generate_video") }).unwrap();
+        let credits = |credits: f64| LiveQuote { credits: Some(credits), ..Default::default() };
+        let usd = |usd: f64| LiveQuote { usd_max: Some(usd), ..Default::default() };
+        // 7 s at the default rate: 35 credits, $0.35.
+        for (quote, says) in [
+            (credits(35.0), "provider quote"),
+            (credits(40.0), "provider quote"),
+            (credits(34.0), "default-rate floor"),
+            (credits(0.0), "default-rate floor"),
+            (usd(0.35), "provider quote"),
+            (usd(0.4), "provider quote"),
+            (usd(0.34), "default-rate floor"),
+            (LiveQuote { usd_min: Some(0.4), ..Default::default() }, "provider quote"),
+            (LiveQuote { credits: Some(40.0), usd_min: None, usd_max: Some(0.1) }, "default-rate floor"),
+            (LiveQuote { credits: Some(10.0), usd_min: None, usd_max: Some(0.4) }, "default-rate floor"),
+        ] {
+            let said = of(7.0, quote.clone());
+            assert_eq!(said.warnings, [format!("Unlisted model · {says}")], "{quote:?}");
+            assert!(!said.requires_confirmation, "{quote:?}: {said:?}");
+        }
+        // 20 s: 100 credits, $1. The floor is why a lower quote still waits.
+        for quote in [credits(1.0), usd(0.01)] {
+            let low = of(20.0, quote.clone());
+            assert_eq!((low.warnings.as_slice(), low.confirmation_reasons.as_slice()), (["Unlisted model · default-rate floor".to_owned()].as_slice(), ["cost".to_owned(), "credits".to_owned()].as_slice()), "{quote:?}");
+        }
+        // A listed model says neither, quoted or not.
+        for live_quote in [None, Some(credits(1.0)), Some(credits(90.0))] {
+            let listed = estimate(&MediaEstimateArgs { model: Some("gen4_turbo".into()), live_quote, ..args(MediaProvider::Runway, "generate_video") }).unwrap();
+            assert!(listed.warnings.is_empty(), "{listed:?}");
+        }
+    }
+
+    /// A designed voice has no dry run, so a quote never stands in for its
+    /// text, nor lowers what its text costs. Other speech goes by a quote alone.
+    #[test]
+    fn media_render_a_designed_voice_is_priced_by_its_text_whatever_is_quoted() {
+        let of = |operation: &str, character_count: Option<u32>, credits: Option<f64>| estimate(&MediaEstimateArgs { character_count, live_quote: credits.map(|credits| LiveQuote { credits: Some(credits), ..Default::default() }), ..args(MediaProvider::Elevenlabs, operation) });
+        for operation in ["creative_design_voice", "Creative design voice", "creative-design-voice"] {
+            for credits in [None, Some(1.0), Some(5_000.0)] {
+                let why = of(operation, None, credits).unwrap_err();
+                assert!(why.contains("`character_count`") && why.contains("no dry run"), "{operation} {credits:?}: {why}");
+            }
+            let low = of(operation, Some(6_000), Some(1.0)).unwrap();
+            assert_eq!((low.credits_est, low.billing_unit.as_str(), low.quote_source.as_str()), (Some(1.0), "chars", "provider_live"), "{operation}");
+            assert_eq!(low.confirmation_reasons, ["cost", "credits", "characters"], "{operation}");
+            assert!(!of(operation, Some(40), None).unwrap().requires_confirmation, "{operation}");
+        }
+        for operation in ["text_to_speech", "creative_generate_speech", "run_app"] {
+            assert!(!of(operation, None, Some(1.0)).unwrap().requires_confirmation, "{operation}");
         }
     }
 
@@ -1047,6 +1308,15 @@ mod tests {
         assert!(estimate(&MediaEstimateArgs { batch_count: Some(0), ..args(MediaProvider::Runway, "image_to_video") }).is_err());
         assert!(estimate(&MediaEstimateArgs { batch_count: Some(MEDIA_BATCH_MOST + 1), ..args(MediaProvider::Runway, "image_to_video") }).is_err());
         assert!(estimate(&args(MediaProvider::Runway, " ")).is_err());
+        // A quote's own numbers, whatever would have been made of them.
+        for (provider, operation) in [(MediaProvider::Runway, "create_ad"), (MediaProvider::Runway, "image_to_video"), (MediaProvider::Elevenlabs, "creative_execute_sandbox"), (MediaProvider::Elevenlabs, "creative_run_app"), (MediaProvider::Blender, "render")] {
+            for bad in [f64::NAN, f64::INFINITY, -1.0] {
+                for (field, quote) in [("credits", LiveQuote { credits: Some(bad), ..Default::default() }), ("usd_min", LiveQuote { usd_min: Some(bad), ..Default::default() }), ("usd_max", LiveQuote { usd_max: Some(bad), ..Default::default() })] {
+                    let why = estimate(&MediaEstimateArgs { live_quote: Some(quote), ..args(provider, operation) }).unwrap_err();
+                    assert!(why.contains(&format!("`live_quote.{field}`")), "{operation}: {why}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1099,6 +1369,15 @@ mod tests {
         assert_eq!((low.credits_est, low.usd_max, low.quote_source.as_str()), (Some(10.0), Some(0.1), "provider_live"));
         assert!(low.requires_confirmation, "{low:?}");
         assert!(low.confirmation_reasons.contains(&"credits".to_owned()) && low.confirmation_reasons.contains(&"cost".to_owned()), "{low:?}");
+        // Nor does one of credits alone, for Runway or for speech.
+        let alone = LiveQuote { credits: Some(1.0), usd_min: None, usd_max: None };
+        let video = estimate(&MediaEstimateArgs { duration_s: Some(20.0), live_quote: Some(alone.clone()), ..args(MediaProvider::Runway, "generate_video") }).unwrap();
+        assert_eq!((video.usd_max, video.confirmation_reasons.as_slice()), (Some(0.01), ["cost".to_owned(), "credits".to_owned()].as_slice()));
+        for operation in ["text_to_speech", "run_app"] {
+            let speech = estimate(&MediaEstimateArgs { character_count: Some(6_000), live_quote: Some(alone.clone()), ..args(MediaProvider::Elevenlabs, operation) }).unwrap();
+            assert_eq!((speech.credits_est, speech.billing_unit.as_str()), (Some(1.0), "chars"), "{operation}");
+            assert_eq!(speech.confirmation_reasons, ["cost", "credits", "characters"], "{operation}");
+        }
         // A higher quote than the catalog's raises it.
         let high = estimate(&MediaEstimateArgs { model: Some("gen4_turbo".into()), duration_s: Some(2.0), live_quote: Some(LiveQuote { credits: Some(90.0), usd_min: None, usd_max: Some(0.9) }), ..args(MediaProvider::Runway, "image_to_video") }).unwrap();
         assert!(high.requires_confirmation);

@@ -528,7 +528,8 @@
       "*.vault.azure.net",
       "*.core.windows.net",
       "*.azurecr.io",
-      "*.scm.azurewebsites.net"
+      "*.scm.azurewebsites.net",
+      "*.azurecontainerapps.dev"
     ]
   }
 }

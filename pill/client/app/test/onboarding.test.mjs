@@ -582,13 +582,21 @@ test("no harness on any machine: Claude Code and Codex suggested, each staying p
     await app.until(`${heads}.includes('Suggested')`, 20_000);
     assert.deepEqual(await suggested(), ["claude-code", "codex"]);
     assert.deepEqual(await app.run(heads), ["Suggested"], "no empty group beside it");
-    assert.deepEqual(await app.run(`[...document.querySelectorAll('.onb .onb-hr[data-harness] .st2')].slice(0, 2).map((x) => x.textContent)`), ["Account or API", "Account or API"]);
+    assert.deepEqual(await app.run(`[...document.querySelectorAll('.onb .onb-hr[data-harness] .st2')].slice(0, 2).map((x) => x.textContent)`), ["Installs on first use", "Installs on first use"]);
     await app.run(clickText(".onb .onb-lk", "More harnesses"));
     await app.until(`${all}.length === 6`, 10_000);
     assert.equal(new Set(await app.run(all)).size, 6, "each harness once");
     assert.deepEqual((await app.run(all)).slice(2), ["antigravity", "opencode", "pi", "muse"]);
-    // Pi has no account: an API provider alone while pill-router is not connected.
-    assert.equal(await app.run(`document.querySelector('.onb .onb-hr[data-harness=pi] .st2').textContent`), "API provider");
+    assert.equal(await app.run(`document.querySelector('.onb .onb-hr[data-harness=pi] .st2').textContent`), "Installs on first use");
+
+    step("one found that does not run as it is: said as any other it installs, never Installed here");
+    await openOver([{ harness: "opencode", installed: true, version: "1.4.0", error: "OpenCode 2.3.1 or later is required", signed_in: null }]);
+    await app.until(`${heads}.includes('Suggested')`, 20_000);
+    await app.run(clickText(".onb .onb-lk", "More harnesses"));
+    await app.until(`${all}.length === 6`, 10_000);
+    assert.equal(await app.run(`document.querySelector('.onb .onb-hr[data-harness=opencode] .st2').textContent`), "Installs on first use");
+    await openOver([]);
+    await app.until(`${heads}.includes('Suggested')`, 20_000);
 
     step("Codex added: open on its way in, Claude Code still beside it");
     await app.run(`document.querySelector('.onb [aria-label="Add ChatGPT"]').click()`);

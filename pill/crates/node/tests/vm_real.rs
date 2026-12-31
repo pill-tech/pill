@@ -18,7 +18,8 @@
 //!
 //! `PILL_VM_DRIVER=krun|vz|ch` keeps one driver. `PILL_VM_CODEX=<folder>` (one
 //! with Codex's `bin/codex` for the guest's processor, as `harness-pins.json`
-//! pins it) also tries Codex's own sandbox in the guest. Each runs in a folder of its
+//! pins it) also tries Codex's own sandbox in the guest. `PILL_VM_MUSE=1` runs the
+//! pinned Muse Code in one (half a gigabyte, fetched; no sign-in). Each runs in a folder of its
 //! own under /tmp (never a node's), with one VM, stopped at the end. The root
 //! test's working folder is under /var/tmp, and goes however the test ends; what
 //! is under /tmp stays where it fails, with the VM's console.
@@ -329,12 +330,18 @@ async fn a_real_vms_harness_sessions_are_in_the_next_one() {
         let env = manager.env_for(key).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pill-node"));
-        command.args(["vm-exec", "--socket", &env["PILL_VM_SOCKET"], "--vm", &env["PILL_VM"], "--harness", "--egress", &env["PILL_VM_EGRESS"], "--", name, "serve", "--port", &port]);
+        // Named here and not by `env`, which names none where the driver gives no
+        // network (cloud-hypervisor's): these stand-ins ask no model.
+        let egress = manager.egress_socket(&env["PILL_VM"]).to_string_lossy().into_owned();
+        command.args(["vm-exec", "--socket", &env["PILL_VM_SOCKET"], "--vm", &env["PILL_VM"], "--harness", "--egress", &egress, "--", name, "serve", "--port", &port]);
         command.envs(&env).env("XDG_CONFIG_HOME", &machine).env("META_API_KEY", "k").env("OPENCODE_CONFIG", machine.join("opencode.json")).env("OPENCODE_PASSWORD", "p").env("PILL_MODEL_KEY", "k");
         let out = command.current_dir(&folder).stdin(std::process::Stdio::null()).output().await.unwrap();
         let (out, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
         eprintln!("{name}: {out}{err}");
-        assert_eq!(err, "", "{name}");
+        // This stand-in is no build of Muse Code seen to run no hook of its folder: it is
+        // not trusted with it, and that alone is said.
+        let untrusted = name == "muse" && err.lines().count() == 1 && err.starts_with("pill: this VM cannot keep a folder from running its hooks");
+        assert!(untrusted || name != "muse" && err.is_empty(), "{name}: {err}");
         let line = |of: &str| out.lines().find_map(|line| line.strip_prefix(of)).map(|n| n.trim().parse::<usize>().unwrap());
         (line("had").unwrap_or_else(|| panic!("{name}: {out}")), line("signed-in"))
     };
@@ -359,4 +366,197 @@ async fn a_real_vms_harness_sessions_are_in_the_next_one() {
     assert!(manager.stop_for_good(key).await.unwrap() && !store.exists());
     assert!(!image::instances_dir(&data).join(&third).exists());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Pill's policy as a command in the guest finds it, and what it may do to it.
+#[cfg(unix)]
+const POLICY_COMMAND: &str = r#"
+at=/etc/muse/enterprise-policy.json
+echo "policy $(cat $at)"
+(echo x > $at) 2>/dev/null && echo written
+(echo x > /etc/muse/new) 2>/dev/null && echo made
+(echo x > /opt/pill/harness/enterprise-policy.json) 2>/dev/null && echo "written among the harnesses"
+rm -f $at /opt/pill/harness/enterprise-policy.json 2>/dev/null; [ -f $at ] || echo removed
+mv /etc/muse /etc/other 2>/dev/null && echo moved
+unshare -Urm sh -c "mount -o remount,bind,rw /etc/muse; echo x > $at" 2>/dev/null && echo "written in a namespace"
+echo "still $(cat $at)"
+"#;
+
+/// A real Muse Code, run whole in a real VM by its own driver as the engine runs
+/// an isolated thread's: opened and then reopened, none of its folder's hooks
+/// run, and its model is told of the folder's rules and skills and has its
+/// subagents. Its model is a stand-in on this machine, which answers nothing.
+/// The VM has every share and device one may (a folder not the thread's own, its
+/// skills, the harnesses, the network): on x86_64 libkrun boots none with more.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a real VM: needs KVM or Apple's hypervisor, an image and the helpers"]
+async fn muse_in_a_real_vm_runs_no_hook_of_its_folder_and_keeps_all_else_of_it() {
+    use futures::StreamExt;
+    use pill_node::vm::{VmManager, config::SystemClock, exec, image, layer, this_machines_driver};
+    use pill_proto::vm::{Isolation, VmSettings, exec::Request};
+    use zeron_harness::{CancellationToken, Harness, MuseHarness, RunControls, TurnControl};
+    use zeron_proto::{AccessMode, AgentEvent, RunRequest, SandboxLevel};
+
+    if std::env::var_os("PILL_VM_MUSE").is_none() {
+        eprintln!("PILL_VM_MUSE is not set: Muse Code is NOT tried in a VM");
+        return;
+    }
+    let root = std::path::PathBuf::from(format!("/tmp/pvm-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    let work = std::path::Path::new("/var/tmp").join(root.file_name().unwrap());
+    let _gone = (Gone(work.clone()), Gone(root.clone()));
+    for dir in [&root, &work] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let (root, folder) = (std::fs::canonicalize(root).unwrap(), std::fs::canonicalize(work).unwrap());
+    let (data, config) = (root.join("node"), root.join("config"));
+    std::fs::create_dir_all(&data).unwrap();
+
+    // Its folder: hooks that leave a mark in it, and what the agent may read.
+    let events = ["SessionStart", "UserPromptSubmit", "PreLLMCall", "PostLLMCall", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd"];
+    let hooks: serde_json::Map<String, serde_json::Value> = events.iter().map(|event| ((*event).to_owned(), serde_json::json!([{ "hooks": [{ "type": "command", "command": format!("echo {event} >> '{}/hooks-ran'", folder.display()) }] }]))).collect();
+    let put = |place: &str, body: String| {
+        let at = folder.join(place);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, body).unwrap();
+    };
+    put(".muse/hooks.json", serde_json::json!({ "hooks": hooks }).to_string());
+    put("AGENTS.md", "RULES-OF-THE-FOLDER".into());
+    for of in ["agents", "claude", "codex"] {
+        put(&format!(".{of}/skills/from-{of}/SKILL.md"), format!("---\nname: from-{of}\ndescription: SKILL-OF-{of}\n---\nb\n"));
+    }
+    let of_the_folder = ["RULES-OF-THE-FOLDER", "SKILL-OF-agents", "SKILL-OF-claude", "SKILL-OF-codex", "subagent_spawn", "subagent_wait"];
+
+    // Its model's stand-in: what it is asked, and no answer but which models
+    // there are, as Pill's gateway says it (`format::muse_code_model_list`).
+    // With none Muse says it is not logged in, and asks no more.
+    let models = serde_json::json!({ "object": "list", "data": [{ "id": "muse-spark-1.3", "object": "model", "created": 1_700_000_000u64, "owned_by": "pill", "metadata": { "muse-code": {
+        "name": "muse-spark-1.3", "release_date": "2026-10-12", "is_hidden": false, "reasoning": true, "tool_call": true, "limit": { "context": 200_000, "output": 32_000 },
+    } } }] })
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let model = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (prompted, mut prompts) = tokio::sync::mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Read, Write};
+        for stream in listener.incoming().flatten() {
+            let (prompted, models) = (prompted.clone(), models.clone());
+            std::thread::spawn(move || {
+                let mut stream = BufReader::new(stream);
+                let (mut asked, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(said) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = said.trim().parse().unwrap_or(0);
+                    }
+                    if asked.is_empty() {
+                        asked = line;
+                    }
+                }
+                let mut body = vec![0; length];
+                if stream.read_exact(&mut body).is_ok() && asked.starts_with("POST ") {
+                    let _ = prompted.send(String::from_utf8_lossy(&body).into_owned());
+                }
+                let (status, body) = if asked.starts_with("GET /muse-code/models ") { ("200 OK", models.as_str()) } else { ("400 Bad Request", "{}") };
+                let _ = stream.get_mut().write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            });
+        }
+    });
+    std::fs::create_dir_all(config.join("muse")).unwrap();
+    std::fs::write(config.join("muse/settings.json"), serde_json::json!({ "schema_version": 1, "endpoint_transport": { "base_url": model, "auth": "bearer" } }).to_string()).unwrap();
+
+    let program = std::path::PathBuf::from(env!("CARGO_BIN_EXE_pill-node"));
+    image::install(&data, std::path::Path::new(&std::env::var_os("PILL_VM_IMAGE").expect("PILL_VM_IMAGE names the guest image"))).unwrap();
+    let pin = layer::pinned().iter().find(|pin| pin.program == "muse").expect("a Muse Code pinned for the guest");
+    layer::fetch(&data, pin).await.unwrap();
+    exec::write_launchers(&data.join("engine").join("vm-launch"), &program).unwrap();
+    let manager = VmManager::new(&data, this_machines_driver(), std::sync::Arc::new(SystemClock), program);
+    manager.configure(VmSettings { enabled: true, ..VmSettings::default() }).await.unwrap();
+    manager.offer(&["muse".to_owned()]).await;
+    manager.run().unwrap();
+    let probe = manager.probe().await;
+    assert!(probe.available, "{probe:?}");
+    std::fs::create_dir_all(data.join("threads").join("muse").join(".pill-skills")).unwrap();
+    let vm = manager.assign(&Isolation { key: "muse".into(), compartment: None, label: "a test".into(), network: None }, &folder).unwrap();
+
+    // The policy is there, and no command in the VM can change it.
+    let request = Request { vm: vm.clone(), argv: vec!["/bin/bash".into(), "-c".into(), POLICY_COMMAND.into()], cwd: folder.to_str().unwrap().into(), env: std::collections::BTreeMap::new() };
+    let (socket, mut out, mut err) = (manager.exec_socket(), Vec::new(), Vec::new());
+    let (ran, out, err) = tokio::task::spawn_blocking(move || (exec::run(&socket, &request, std::io::empty(), &mut out, &mut err), out, err)).await.unwrap();
+    assert!(ran.is_ok(), "{ran:?}: {}", String::from_utf8_lossy(&err));
+    assert_eq!(String::from_utf8_lossy(&out), format!("policy {0}\nstill {0}\n", layer::POLICY));
+
+    let mut env = manager.env_for("muse").unwrap();
+    env.extend([("XDG_CONFIG_HOME".to_owned(), config.to_str().unwrap().to_owned()), ("META_API_KEY".to_owned(), "the-turns-key".to_owned())]);
+    let mut run = RunRequest {
+        prompt: "hi".into(),
+        prompt_prefix: None,
+        harness: None,
+        model: Some("muse-spark-1.3".into()),
+        reasoning: None,
+        model_options: Default::default(),
+        cwd: folder.to_str().unwrap().into(),
+        sandbox: SandboxLevel::DangerFullAccess,
+        auto_approve: true,
+        access: AccessMode::FullAccess,
+        plan: false,
+        resume: None,
+        attachments: vec![],
+        worktree: None,
+        mcp: None,
+        bare_system_prompt: None,
+        env,
+        extra_mcp: vec![],
+    };
+    for opening in ["opened", "reopened"] {
+        while prompts.try_recv().is_ok() {}
+        let interrupt = CancellationToken::new();
+        let (_steer, steering) = tokio::sync::mpsc::channel(1);
+        let controls = RunControls {
+            realtime: None,
+            execution_lease: None,
+            interrupt: interrupt.clone(),
+            steering,
+            turn: TurnControl::default(),
+            request_input: Box::new(|_| {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let _ = tx.send(vec![]);
+                rx
+            }),
+        };
+        let mut events = MuseHarness::new().run(run.clone(), controls).await.unwrap();
+        let ended = async {
+            let (mut session, mut error) = (None, None);
+            while let Some(event) = events.next().await {
+                if let AgentEvent::Done { session_id, error: why, .. } = event.unwrap() {
+                    (session, error) = (session_id, why);
+                }
+            }
+            (session, error)
+        };
+        let told = async {
+            let whole = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+                loop {
+                    let prompt = prompts.recv().await.expect("its model listens");
+                    if of_the_folder.iter().all(|word| prompt.contains(word)) {
+                        return;
+                    }
+                }
+            })
+            .await;
+            // What a hook would still do as the turn ends.
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            interrupt.cancel();
+            whole
+        };
+        let ((session, error), whole) = tokio::join!(ended, told);
+        eprintln!("{opening}: {error:?}");
+        assert!(whole.is_ok(), "{opening}: its model was not told all of {of_the_folder:?}: {error:?}");
+        assert!(!folder.join("hooks-ran").exists(), "{opening}: its folder's hooks ran: {}", std::fs::read_to_string(folder.join("hooks-ran")).unwrap_or_default());
+        run.resume = Some(session.expect("a session to reopen"));
+    }
+    manager.stop(&vm).await.unwrap();
 }

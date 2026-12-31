@@ -26,7 +26,12 @@
 //!   [`NotificationCategory::InAppAssistant`], collapsed on one id
 //!   ([`crate::in_app::notification_collapse_id`]) with a lock-screen reply;
 //!   the member reading the chat (`member.in_app_read`) takes them off every
-//!   device and sets each badge again.
+//!   device and sets each badge again, as does an edit or an unsend that
+//!   leaves none unread; one that moves the unread count otherwise sets the
+//!   badges alone, and takes the notification off a device whose
+//!   notification says the message taken back. A count that rose is pushed
+//!   only where a new message would be. A message the chat draws nothing for
+//!   is told of nowhere.
 //! - **How.** Live, to each connected screen that takes notifications
 //!   (`notifications_v1`: a desktop app shows the system's own); and as a
 //!   push to each registered device not connected, sealed for that device
@@ -126,6 +131,11 @@ pub const PUSH_PATH: &str = "/v1/push/send";
 pub const PUSHED_REMEMBERED: usize = 256;
 /// The collapse id of the release found: a newer one takes its place.
 pub const UPDATE_COLLAPSE_ID: &str = "fleet:update";
+/// What a push that only sets the badge collapses on, at the relay and among
+/// those on their way ([`push_place`]): a burst of them leaves the last. No
+/// notification's own collapse id, and never in the envelope: it takes
+/// nothing off.
+const BADGE_COLLAPSE_ID: &str = "badge";
 /// The part of the app (`pill_proto::features`) that tunes in-app and push
 /// apart: a hub that does not offer it weighs one list for both ways.
 pub const FEATURE: &str = "notification_channels";
@@ -633,7 +643,8 @@ impl PushRelay for HttpsRelay {
 #[derive(Clone, Debug)]
 struct Outgoing {
     member: MemberId,
-    /// None: a test or a dismissal, sent whatever his choices.
+    /// None: a test or a dismissal, sent whatever his choices (a badge that
+    /// rose names the chat's).
     category: Option<NotificationCategory>,
     /// The project whose choices hold it.
     project: Option<ProjectId>,
@@ -656,6 +667,36 @@ pub struct Delivery {
     pub queued: bool,
     /// Why it went nowhere, where every device was held back.
     pub suppressed: Option<Suppressed>,
+    /// The devices it went to, live or as a push on its way.
+    devices: HashSet<DeviceId>,
+}
+
+/// What setting a member's badges again takes off his devices.
+enum TakesOff {
+    /// The notification under this collapse id, off every one.
+    Everywhere(String),
+    /// It, off these alone: any other device only sets its badge.
+    From(String, HashSet<DeviceId>),
+}
+
+impl TakesOff {
+    /// The collapse id taken off `device` (none: a line that named none).
+    fn off(&self, device: Option<&DeviceId>) -> Option<&str> {
+        match self {
+            TakesOff::Everywhere(id) => Some(id),
+            TakesOff::From(id, devices) => device.is_some_and(|d| devices.contains(d)).then_some(id),
+        }
+    }
+
+    /// The devices it names.
+    fn devices(&self) -> impl Iterator<Item = &DeviceId> {
+        match self {
+            TakesOff::Everywhere(_) => None,
+            TakesOff::From(_, devices) => Some(devices),
+        }
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// What the engine reads of the record for one member's notification.
@@ -763,6 +804,9 @@ pub struct Notifications {
     /// The collapse ids pushed to each member lately, newest last, at most
     /// [`PUSHED_REMEMBERED`]: only these are dismissed with a push.
     pushed: Mutex<HashMap<MemberId, VecDeque<String>>>,
+    /// The ids of the assistant's In-app messages the chat's notification
+    /// last said on each device: one taken back leaves its lock screen.
+    shown: Mutex<HashMap<DeviceId, Vec<String>>>,
     limiter: Mutex<Limiter>,
     /// Agent activity's own limits, as an agent's pings' (per thread, per
     /// project) but kept apart: a busy coordinator's turns never spend the
@@ -798,6 +842,13 @@ pub struct Notifications {
 struct RegisterPause {
     reached: tokio::sync::oneshot::Sender<()>,
     resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// The id a push of `notification` takes the place of an earlier one under:
+/// its own collapse id, or [`BADGE_COLLAPSE_ID`] for a dismissal that names
+/// none (it only sets the badge).
+fn push_place(notification: &ClientNotification) -> Option<&str> {
+    notification.collapse_id.as_deref().or_else(|| (notification.kind == DISMISS_KIND).then_some(BADGE_COLLAPSE_ID))
 }
 
 /// Whether a device was just shown a notification live on a screen in use
@@ -844,6 +895,7 @@ impl Notifications {
             newest: Newest::default(),
             focus: Mutex::new(HashMap::new()),
             pushed: Mutex::new(HashMap::new()),
+            shown: Mutex::default(),
             limiter: Mutex::new(Limiter::default()),
             activity: Mutex::new(Limiter::default()),
             catch_up: Mutex::default(),
@@ -1173,6 +1225,7 @@ impl Notifications {
                 self.turn_ended(id, how.unwrap_or(HowEnded::Completed), reason).await;
             }
             EventKind::ChannelInAppDelivered => self.in_app(id, event.detail.clone()).await,
+            EventKind::ChannelEdited | EventKind::ChannelUnsent => self.in_app_changed(id, event.seq, &event.detail).await,
             EventKind::MemberInAppRead => {
                 // Read on one device: the chat's notification leaves every
                 // device of his, each badge set again.
@@ -1214,6 +1267,7 @@ impl Notifications {
                     let _ = self.keys.remove_device_push(&device);
                     let _ = self.keys.remove_device_auth(&device);
                     self.focus.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(d, _), _| *d != device);
+                    self.shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&device);
                 }
             }
             _ => {}
@@ -1305,12 +1359,13 @@ impl Notifications {
         notification
     }
 
-    /// The projects a notice is of: the one it names, its thread's, and
-    /// that of the thread that posted it, each once. First the one it goes
+    /// The projects a notice is of: the one it names, that of the thread
+    /// that posted it, and that of the one it is about, each once and in
+    /// the order the Inbox files it by. First the one it goes
     /// as: the first sealed one among them if any is (a notice naming none,
     /// or another, may still be a sealed project's), else the first.
     async fn notice_projects(&self, notice: &Notice) -> Vec<ProjectId> {
-        let threads: Vec<ThreadId> = notice.thread.iter().chain(notice.from.thread()).cloned().collect();
+        let threads: Vec<ThreadId> = notice.from.thread().into_iter().chain(&notice.thread).cloned().collect();
         let mut projects: Vec<ProjectId> = notice.project.iter().cloned().collect();
         let of_threads = self.record.read(move |s| threads.iter().map(|t| s.find::<Thread>(t.as_str()).map(|row| row.and_then(|row| row.project))).collect::<Result<Vec<_>, _>>()).await.unwrap_or_default();
         for project in of_threads.into_iter().flatten() {
@@ -1440,7 +1495,12 @@ impl Notifications {
     /// chat for it), each one taking the last one's place
     /// ([`crate::in_app::notification_collapse_id`]), at once (a message
     /// waits for no batch), with a reply he may type on the lock screen.
+    /// Nothing for a delivery the chat draws nothing for
+    /// ([`crate::in_app::delivers_nothing`]), which no badge counts either.
     async fn in_app(self: &Arc<Self>, thread: String, detail: Value) {
+        if crate::in_app::delivers_nothing(&detail) {
+            return;
+        }
         let Some(channel) = detail["channel"].as_str().map(str::to_owned) else { return };
         let read = self.record.read(move |s| Ok((s.find::<pill_proto::Channel>(&channel)?, s.find::<Workspace>(WORKSPACE_KEY)?))).await;
         let Ok((Some(line), workspace)) = read else { return };
@@ -1461,6 +1521,7 @@ impl Notifications {
             None => None,
         };
         let body = words_or(crate::in_app::notification_body(&detail), sealed_title(category));
+        let ids: Vec<String> = detail["ids"].as_array().map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
         let collapse = crate::in_app::notification_collapse_id(&assistant);
         let mut notification = self.notification(category.kind(), title.clone(), body, None, Some(link), Some(collapse), None);
         if self.project(project.as_ref()).await.1 {
@@ -1469,7 +1530,9 @@ impl Notifications {
         notification.quick_reply = Some(QuickReply { channel: line.name.clone(), reply_label: "Reply".into(), placeholder: capped(&without_bidi(&format!("Message {title}")), TITLE_MOST) });
         for member in self.members_for(line.member.as_ref()).await {
             let out = Outgoing { member, category: Some(category), project: None, words_of: project.iter().cloned().collect(), notification: notification.clone(), priority: PushPriority::High, ttl_secs: 3600 };
-            self.deliver(out, false).await;
+            let told = self.deliver(out, false).await;
+            let mut shown = self.shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            shown.extend(told.devices.into_iter().map(|device| (device, ids.clone())));
         }
     }
 
@@ -1489,6 +1552,50 @@ impl Notifications {
         for member in self.members_for(Some(member)).await {
             let out = Outgoing { member, category: Some(category), project: None, words_of: Vec::new(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 24 * 3600 };
             self.deliver(out, false).await;
+        }
+    }
+
+    /// A message kept on `thread` was edited or taken back by the event
+    /// `seq` (`detail`). On the member's In-app chat, where that moved his
+    /// unread count (words to nothing, nothing to words, or an unread one
+    /// taken back), each badge that counts it is set again; with none left
+    /// unread, the chat's notification goes too, as when he reads it.
+    ///
+    /// With others left unread, it goes only off a device whose notification
+    /// says the words taken back. Nothing is shown in its place: that would
+    /// alert him again of a message he was told of, or bring back what he
+    /// swiped away. The badge (and the chat) still says what is unread.
+    async fn in_app_changed(self: &Arc<Self>, thread: String, seq: u64, detail: &Value) {
+        let channel = detail["channel"].as_str().unwrap_or_default().to_owned();
+        let read = self.record.read(move |s| Ok((s.find::<pill_proto::Channel>(&channel)?, s.find::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread)))).await;
+        let Ok((Some(line), Some(assistant))) = read else { return };
+        if !line.is_in_app() || assistant.as_str() != thread {
+            return;
+        }
+        for member in self.members_for(line.member.as_ref()).await {
+            let of = member.clone();
+            let Ok((before, after)) = self.record.read(move |s| crate::in_app::unread_across(s, &of, seq)).await else { continue };
+            if before == after {
+                continue;
+            }
+            let rose = after > before;
+            let said_on = if rose { HashSet::new() } else { self.shown_on(detail["message_id"].as_str().unwrap_or_default()) };
+            // As it is now: a delivery since is unread, and its own
+            // notification is not this one's to take off.
+            let counts = self.counts(&member).await;
+            let collapse_id = crate::in_app::notification_collapse_id(&assistant);
+            if counts.unread == 0 {
+                self.dismiss(&member, collapse_id).await;
+            } else if rose {
+                // A message of the chat's he was not told of yet: pushed
+                // where one would be, by the chat's switch and his choices.
+                let push = crate::in_app::switched_on(&line, "notifications");
+                self.set_badges(&member, counts, TakesOff::From(collapse_id, said_on), Some(NotificationCategory::InAppAssistant), |_| push).await;
+            } else {
+                // Pushed where a push counted the chat before.
+                let push = self.was_pushed(&member, &collapse_id);
+                self.set_badges(&member, counts, TakesOff::From(collapse_id, said_on), None, |_| push).await;
+            }
         }
     }
 
@@ -1549,6 +1656,11 @@ impl Notifications {
         }
     }
 
+    /// Whether `collapse_id` was pushed to `member` lately; still remembered.
+    fn was_pushed(&self, member: &MemberId, collapse_id: &str) -> bool {
+        self.pushed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(member).is_some_and(|ids| ids.iter().any(|id| id == collapse_id))
+    }
+
     /// Whether `collapse_id` was pushed to `member` lately; forgotten now.
     fn take_pushed(&self, member: &MemberId, collapse_id: &str) -> bool {
         let mut pushed = self.pushed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1558,46 +1670,74 @@ impl Notifications {
         before != ids.len()
     }
 
+    /// The devices whose chat notification last said the message `id`.
+    fn shown_on(&self, id: &str) -> HashSet<DeviceId> {
+        let shown = self.shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        shown.iter().filter(|(_, ids)| ids.iter().any(|said| said == id)).map(|(device, _)| device.clone()).collect()
+    }
+
     /// Takes a notification off every device of `member`'s: live, and with
     /// a silent push where one was pushed. Never held to his choices: it
     /// only takes away.
-    /// Each device's badge is the one its source counts.
     async fn dismiss(self: &Arc<Self>, member: &MemberId, collapse_id: String) {
         let counts = self.counts(member).await;
+        self.set_badges(member, counts, TakesOff::Everywhere(collapse_id.clone()), None, |me| me.take_pushed(member, &collapse_id)).await;
+    }
+
+    /// Sets the badge again on every device of `member`'s, each the one its
+    /// source counts, taking off it what `takes_off` says: live, and with a
+    /// silent push when `push` says one goes. Where nothing is taken off, a
+    /// dismissal that names none (a device then only sets its badge), pushed
+    /// only to a device that counts the assistant's messages, and to no
+    /// Android one: its app sets no badge from a push.
+    ///
+    /// `held_as`: the category whose choices hold the pushes, as they would
+    /// a notification of it; none, they go whatever he chose, only taking
+    /// away. A live line is set right either way: it alerts nobody.
+    async fn set_badges(self: &Arc<Self>, member: &MemberId, counts: Counts, takes_off: TakesOff, held_as: Option<NotificationCategory>, push: impl FnOnce(&Self) -> bool) {
         let seen = self.seen(member, None).await;
         let prefs = seen.as_ref().map(|seen| seen.prefs.clone()).unwrap_or_default();
         let badge_of = |device: Option<&DeviceId>| prefs.badge_source_for(device).badge(counts.open_asks, counts.unread);
-        // Live: one frame for each badge a device has, to the lines of the
-        // devices that have it.
-        let mut badges: Vec<u32> = Vec::new();
-        for key in shape_keys(&prefs, std::iter::empty()) {
-            let badge = badge_of(key);
-            if !badges.contains(&badge) {
-                badges.push(badge);
+        // Live: one frame for each badge a device has and what is taken off
+        // it, to the lines of the devices that have it so.
+        let frame_of = |device: Option<&DeviceId>| NotifyDismiss { collapse_id: takes_off.off(device).unwrap_or_default().to_owned(), badge: badge_of(device) };
+        let mut frames: Vec<NotifyDismiss> = Vec::new();
+        for key in shape_keys(&prefs, takes_off.devices()) {
+            let one = frame_of(key);
+            if !frames.contains(&one) {
+                frames.push(one);
             }
         }
-        for badge in badges {
-            let frame = pill_proto::client::FeedFrame::NotifyDismiss(NotifyDismiss { collapse_id: collapse_id.clone(), badge });
-            let allow = |device: Option<&str>| badge_of(device.and_then(|d| DeviceId::parse(d).ok()).as_ref()) == badge;
-            self.lines.notify_member(member, NOTIFICATIONS_FEATURE, &frame, &allow);
+        for one in frames {
+            let allow = |device: Option<&str>| frame_of(device.and_then(|d| DeviceId::parse(d).ok()).as_ref()) == one;
+            self.lines.notify_member(member, NOTIFICATIONS_FEATURE, &pill_proto::client::FeedFrame::NotifyDismiss(one.clone()), &allow);
         }
-        if !self.take_pushed(member, &collapse_id) {
+        if !push(self) {
             return;
         }
-        let dismissal = ClientNotification { sound: None, ..self.notification(DISMISS_KIND, String::new(), String::new(), None, None, Some(collapse_id), None) };
+        let dismissal = ClientNotification { sound: None, ..self.notification(DISMISS_KIND, String::new(), String::new(), None, None, None, None) };
         let Some(seen) = seen else { return };
         let Ok(pushes) = self.keys.get_member_push_devices(member) else { return };
+        let focus = self.focused();
         // Whether a dismissal's badge counted the assistant's unread
         // messages: reading the chat must set that badge again too.
         let mut badged_unread = false;
         for push in pushes {
-            if seen.devices.get(&push.device).is_some_and(|row| push_eligible(row, &push)) {
-                let counts_unread = counts.unread > 0 && prefs.badge_source_for(Some(&push.device)).counts_assistant();
-                let notification = ClientNotification { badge: Some(badge_of(Some(&push.device))), ..dismissal.clone() };
-                let out = Outgoing { member: member.clone(), category: None, project: None, words_of: Vec::new(), notification: notification.clone(), priority: PushPriority::Silent, ttl_secs: 3600 };
-                if self.send_push(&seen, push, &out, &notification, false).is_some() {
-                    badged_unread |= counts_unread;
-                }
+            let counts_chat = prefs.badge_source_for(Some(&push.device)).counts_assistant();
+            let taken_off = takes_off.off(Some(&push.device));
+            if taken_off.is_none() && (!counts_chat || push.provider == PushProvider::Fcm) {
+                continue;
+            }
+            if !seen.devices.get(&push.device).is_some_and(|row| push_eligible(row, &push)) {
+                continue;
+            }
+            let notification = ClientNotification { badge: Some(badge_of(Some(&push.device))), collapse_id: taken_off.map(str::to_owned), ..dismissal.clone() };
+            let out = Outgoing { member: member.clone(), category: held_as, project: None, words_of: Vec::new(), notification: notification.clone(), priority: PushPriority::Silent, ttl_secs: 3600 };
+            if self.check(&out, &seen, &focus, Some(&push.device), NotificationChannel::Push).is_err() {
+                continue;
+            }
+            if self.send_push(&seen, push, &out, &notification, false).is_some() {
+                badged_unread |= counts.unread > 0 && counts_chat;
             }
         }
         if let Some(assistant) = counts.assistant_thread.as_ref().filter(|_| badged_unread) {
@@ -1805,8 +1945,10 @@ impl Notifications {
             let notification = shaped(Some(&push.device));
             let counts_unread = counts.as_ref().is_some_and(|counts| counts.unread > 0) && seen.prefs.badge_source_for(Some(&push.device)).counts_assistant();
             let shown_live = reached.contains(&push.device);
+            let device = push.device.clone();
             if let Some(task) = self.send_push(&seen, push, &out, &notification, shown_live) {
                 sending.push(task);
+                delivery.devices.insert(device);
                 badged_unread |= counts_unread;
             }
         }
@@ -1821,6 +1963,7 @@ impl Notifications {
                 self.remember_pushed(&out.member, &crate::in_app::notification_collapse_id(assistant));
             }
         }
+        delivery.devices.extend(reached);
         if wait {
             let mut pushed = false;
             for task in sending {
@@ -1849,7 +1992,7 @@ impl Notifications {
     fn send_push(self: &Arc<Self>, seen: &Seen, push: crate::keys::DevicePush, out: &Outgoing, shaped: &ClientNotification, shown_live: bool) -> Option<tokio::task::JoinHandle<Posted>> {
         let origin = pill_link_protocol::canonical_origin(seen.relay.as_deref()?).ok()?;
         let params = self.sealed(&push, shaped, out.priority, out.ttl_secs)?;
-        let turn = PushTurn::take(&self.newest, &push.device, shaped.collapse_id.as_deref());
+        let turn = PushTurn::take(&self.newest, &push.device, push_place(shaped));
         let sending = Sending { origin, device: push.device.clone(), out: out.clone(), badged: shaped.badge.is_some(), shown_live, turn };
         let me = self.clone();
         Some(tokio::spawn(async move {
@@ -1878,7 +2021,7 @@ impl Notifications {
             }
         };
         // Opaque to the relay, APNs and FCM: the real one is in the envelope.
-        let collapse_id = notification.collapse_id.as_deref().map(|c| push_crypto::relay_collapse_id(&push.public_key, c));
+        let collapse_id = push_place(notification).map(|c| push_crypto::relay_collapse_id(&push.public_key, c));
         let topic = match push.provider {
             PushProvider::Apns => push.topic.clone(),
             PushProvider::Fcm => None,
@@ -2064,6 +2207,8 @@ fn wanted(kind: EventKind) -> bool {
             | EventKind::AskHeld
             | EventKind::TurnEnded
             | EventKind::ChannelInAppDelivered
+            | EventKind::ChannelEdited
+            | EventKind::ChannelUnsent
             | EventKind::MemberInAppRead
             | EventKind::ItemClosed
             | EventKind::ItemStuck

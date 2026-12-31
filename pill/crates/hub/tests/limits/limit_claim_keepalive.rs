@@ -1,12 +1,15 @@
-//! A worker waiting out a usage limit, a passing overload or a job whose end
-//! wakes it keeps its live item claims: the hub renews each one as its lease nears its end, through
-//! the hub's own wiring, for the default lease, on the same claim (epoch
-//! kept), never as activity on it (its idle marks stay).
+//! A worker waiting out a usage limit, a passing overload, a job whose end
+//! wakes it or its role's room keeps its live item claims: the hub renews
+//! each one as its lease nears its end, through the hub's own wiring, for
+//! the default lease, on the same claim (epoch kept), never as activity on
+//! it (its idle marks stay).
 //!
 //! - A turn held at a limit (429, its limit watch holds it): renewed by the
 //!   watch's periodic look.
 //! - A turn held after an overload (529: no limit watch holds it): renewed
 //!   by the orphaned-claim sweep's keepalive.
+//! - A turn run again after a passing provider fault, waiting to be handed
+//!   over: renewed by the same sweep.
 //! - A thread stopped for good at a limit and watched: renewed by the
 //!   watch's periodic look.
 //! - A claim taken back (and taken again by another thread) or lapsed is
@@ -16,8 +19,14 @@
 //!   default lease, as a limit watch's wake or resume does.
 //! - A turn held again keeps alive the claims it took as it ran again.
 //! - A thread at rest waiting on a job queued or running whose end wakes it
-//!   (`notify_on_end`): renewed by the sweep's keepalive until the job ends;
-//!   never for a job whose end wakes nobody, nor for an archived thread.
+//!   (`notify_on_end`), its own or one it started on another thread: renewed
+//!   by the sweep's keepalive until the job ends; never for a job whose end
+//!   wakes nobody, for the thread a job runs in where its end wakes another,
+//!   nor for an archived thread. A job row that names no thread in words
+//!   keeps no other thread's claims from being renewed.
+//! - A thread waiting in the queue for its role to have room (`at_once`):
+//!   renewed by the sweep's keepalive until it is let in, then it runs on
+//!   the same claim, whether its last turn completed or failed.
 //!
 //! Run with `cargo test -p pill-hub --test limits limit_claim_keepalive::`.
 
@@ -170,6 +179,85 @@ async fn an_overload_held_workers_claim_is_kept_alive_by_the_sweep() {
     let asked = now_ms();
     run(&mut node, &wid, &turn, 1, failed(OVERLOADED)).await;
     assert_eq!(client.thread(&worker).0["state"], "running", "the premise: held after the overload");
+    let parked = claim_of(&mut client, &item);
+    renewed(&mut client, &item, &first, &parked, asked, "the sweep");
+    node.close().await;
+}
+
+/// (b2) A turn run again after a passing provider fault that waits to be
+/// handed over (minutes, in an outage) keeps its claim: the same sweep
+/// renews it, so it is not fenced for a lease that lapsed as it waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_kept_alive_while_a_run_again_waits_out_a_provider_fault() {
+    const RESET: &str = r#"harness protocol error: session/new: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#;
+    let scratch = Scratch::new("keepalive-run-again");
+    let hub = HubProcess::start(
+        &scratch.dir,
+        &[("PILL_HUB_TRANSIENT_RESUME_MS", "60000"), ("PILL_HUB_LIMIT_WATCH_MS", "600000"), ("PILL_ORPHAN_CLAIM_SWEEP_MS", "1500")],
+    );
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "a-harness" }));
+    let wid = thread_id(&worker);
+    client.done("thread.send", json!({ "thread": worker, "text": "Count the files" }));
+    let turn = turn_of(&mut node, &wid).await;
+    run(&mut node, &wid, &turn, 1, failed(RESET)).await;
+    // The first run again goes at once; the second waits a minute.
+    let again = turn_of(&mut node, &wid).await;
+    let item = claimed_by(&mut client, &worker, "Count the files", DUE_SOON_LEASE);
+    let first = claim_of(&mut client, &item);
+    let asked = now_ms();
+    run(&mut node, &wid, &again, 3, failed(RESET)).await;
+    // Its end is acknowledged before the record cuts its turn, which is
+    // activity on its claim: seen parked only once the hub says it waits.
+    wait("the run again waiting", QUICK, || hub.log_text().contains("(2 of ").then_some(()));
+    assert_eq!(client.thread(&worker).0["state"], "running", "the premise: it waits to run again");
+    let parked = claim_of(&mut client, &item);
+    renewed(&mut client, &item, &first, &parked, asked, "the sweep");
+    node.close().await;
+}
+
+/// (b3) The same for a turn held at a usage limit first, that then ran
+/// again: its limit watch names it until its next look, minutes off here,
+/// and that look only lets it go. The sweep renews its claim all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_kept_alive_while_a_run_again_waits_on_a_thread_its_limit_watch_still_names() {
+    const RESET: &str = r#"harness protocol error: session/new: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#;
+    let scratch = Scratch::new("keepalive-run-again-watched");
+    let hub = HubProcess::start(
+        &scratch.dir,
+        &[
+            ("PILL_HUB_RETRY_MS", "500"),
+            ("PILL_HUB_RETRY_LEAST_MS", "50"),
+            ("PILL_HUB_TRANSIENT_RESUME_MS", "60000"),
+            ("PILL_HUB_LIMIT_WATCH_MS", "600000"),
+            ("PILL_ORPHAN_CLAIM_SWEEP_MS", "1500"),
+        ],
+    );
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "a-harness" }));
+    let wid = thread_id(&worker);
+    client.done("thread.send", json!({ "thread": worker, "text": "Count the files" }));
+    let turn = turn_of(&mut node, &wid).await;
+    run(&mut node, &wid, &turn, 1, failed(LIMITED)).await;
+    // Held at the limit, then run again: the watch still names it.
+    let held = turn_of(&mut node, &wid).await;
+    assert!(held.message.id.starts_with("again-"), "the premise: the held turn run again: {}", held.message.id);
+    assert!(hub.log_text().contains("started the usage-limit watch of a-harness"), "the premise: its limit watch held it: {}", hub.log_text());
+    run(&mut node, &wid, &held, 3, failed(RESET)).await;
+    // The first run again goes at once; the second waits a minute.
+    let again = turn_of(&mut node, &wid).await;
+    let item = claimed_by(&mut client, &worker, "Count the files", DUE_SOON_LEASE);
+    let first = claim_of(&mut client, &item);
+    let asked = now_ms();
+    run(&mut node, &wid, &again, 5, failed(RESET)).await;
+    wait("the run again waiting", QUICK, || hub.log_text().contains("(2 of ").then_some(()));
+    assert_eq!(client.thread(&worker).0["state"], "running", "the premise: it waits to run again");
     let parked = claim_of(&mut client, &item);
     renewed(&mut client, &item, &first, &parked, asked, "the sweep");
     node.close().await;
@@ -586,6 +674,39 @@ async fn a_claim_is_kept_alive_by_a_job_no_longer_once_it_ends() {
     node.close().await;
 }
 
+/// (j2) A job one thread started on another: its end wakes the one that
+/// asked, whose claim is kept alive, and not the one it runs in, whose claim
+/// is left to its lease. A live job's row whose `notify_thread` is no string
+/// (`malformed`), read on every sweep here, stops neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_on_another_thread_keeps_alive_the_claim_of_the_thread_it_wakes() {
+    let (_scratch, hub, mut client, mut node) = on_jobs("keepalive-job-cross").await;
+    let broken = rested(&mut client, &mut node, "Malformed").await;
+    let malformed = job_running(&mut client, &mut node, &broken, true).await;
+    let asker = rested(&mut client, &mut node, "Asker").await;
+    let runs_in = rested(&mut client, &mut node, "Runs in").await;
+    let job = job_running(&mut client, &mut node, &runs_in, true).await;
+    {
+        let db = rusqlite::Connection::open(hub.data.join("record.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let set = |job: &str, notify: &dyn rusqlite::ToSql| {
+            assert_eq!(db.execute("UPDATE r_job SET body = json_set(body, '$.notify_thread', ?2) WHERE id = ?1", rusqlite::params![job, notify]).unwrap(), 1, "{job}");
+        };
+        set(&job, &asker);
+        set(&malformed, &123);
+    }
+    let asked = now_ms();
+    let theirs = claimed_by(&mut client, &runs_in, "Count the folders", SHORT_LEASE);
+    let first_theirs = claim_of(&mut client, &theirs);
+    let item = claimed_by(&mut client, &asker, "Count the files", DUE_SOON_LEASE);
+    let first = claim_of(&mut client, &item);
+    renewed(&mut client, &item, &first, &first, asked, "the sweep, its job on another thread");
+    // The control waits on the same job: two more sweeps pass.
+    swept(&mut client, &asker, SHORT_LEASE).await;
+    assert_eq!(claim_of(&mut client, &theirs), first_theirs, "its end wakes another: never renewed for the thread it runs in");
+    node.close().await;
+}
+
 /// Marks a thread archived in the record behind the hub's back, its claims
 /// left on it: archiving it by the command lets go of them.
 fn archived_with_its_claims(hub: &HubProcess, thread: &str) {
@@ -613,4 +734,83 @@ async fn an_archived_threads_claim_is_not_kept_alive_by_its_job() {
     assert_eq!(job_state(&mut client, &job), "running", "the premise: its job runs still");
     assert_eq!(claim_of(&mut client, &item), first, "archived: never renewed");
     node.close().await;
+}
+
+/// The worker the hub started on `item`, and the turn it runs on it.
+async fn started_on(client: &mut Client, node: &mut StandIn, item: &str) -> (String, StartTurn) {
+    let worker = wait("a worker on the item", QUICK, || claim_of(client, item)["thread"].as_str().map(str::to_owned));
+    let turn = turn_of(node, &thread_id(&worker)).await;
+    (worker, turn)
+}
+
+/// (l) A thread waiting in the queue for its role to have room (`at_once`:
+/// 1, another of the role's running) keeps its claims, the same ones, their
+/// idle marks untouched, past the end of the leases they were made with; and
+/// once the other's turn ends it runs, still holding them. Whether its own
+/// last turn completed or failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_kept_alive_while_its_thread_waits_for_its_roles_room() {
+    const OUTLIVED: i64 = 10_000;
+    for how in ["completed", "failed"] {
+        let scratch = Scratch::new(&format!("keepalive-role-room-{how}"));
+        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LIMIT_WATCH_MS", "600000"), ("PILL_ORPHAN_CLAIM_SWEEP_MS", "1500")]);
+        let mut client = hub.client();
+        client.harness("a-harness");
+        let (node_id, key) = hub.pair("the laptop");
+        let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+        let project = client.created("project.create", json!({ "name": "Atlas" }));
+        let role = client.created("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Workers", "harness": "a-harness", "at_once": 2 }));
+        let outcome = client.created("outcome.create", json!({ "project": project, "title": "The work" }));
+        let filed = |client: &mut Client, title: &str| {
+            let filed = client.done("item.file", json!({ "outcome": outcome, "title": title, "holder": { "kind": "agent", "role": role } }));
+            filed["output"]["item"].as_str().expect("the item's id").to_owned()
+        };
+        // One after the other: [`turn_of`] passes over any other thread's turn.
+        let one = filed(&mut client, "Count the files");
+        let (worker, turn) = started_on(&mut client, &mut node, &one).await;
+        let other = filed(&mut client, "Count the folders");
+        let (busy, busy_turn) = started_on(&mut client, &mut node, &other).await;
+        let (wid, bid) = (thread_id(&worker), thread_id(&busy));
+
+        // The worker's turn is over; the other's runs, and takes the one
+        // slot its role has from now on.
+        node.applied(&busy_turn.id).await;
+        node.send(&NodeFrame::Entry(mark_piece(&bid, 1, started()))).await;
+        node.until("the start, acknowledged", |frame| acked(frame, &bid, 1)).await;
+        let end = if how == "failed" { failed("the harness could not go on") } else { ended(TurnOutcome::Completed) };
+        run(&mut node, &wid, &turn, 1, end).await;
+        let row = wait("the worker's turn over", QUICK, || {
+            let row = client.thread(&worker).0;
+            (row["state"] != "running" && row["last_turn"]["how"].is_string()).then_some(row)
+        });
+        assert_eq!(row["last_turn"]["how"], how, "the premise: {row}");
+        client.done("role.update", json!({ "role": role, "at_once": 1 }));
+        client.done("thread.send", json!({ "thread": worker, "text": "Go on" }));
+        wait("the worker, queued", QUICK, || (client.thread(&worker).0["state"] == "queued").then_some(()));
+
+        let asked = now_ms();
+        let item = claimed_by(&mut client, &worker, "Count the pages", DUE_SOON_LEASE);
+        let first = claim_of(&mut client, &item);
+        // A lease that would lapse within the test.
+        let brief = claimed_by(&mut client, &worker, "Count the words", OUTLIVED);
+        let brief_epoch = claim_of(&mut client, &brief)["epoch"].clone();
+        renewed(&mut client, &item, &first, &first, asked, &format!("the sweep, its last turn {how}, queued"));
+        kept_alive(&mut client, &brief, asked);
+        // Past the lease it was made with, and a few of the hub's ticks.
+        tokio::time::sleep(Duration::from_millis((asked + OUTLIVED + 3_000 - now_ms()).max(0) as u64)).await;
+        assert_eq!(client.thread(&worker).0["state"], "queued", "the premise: {how}: queued throughout");
+        let events = client.events();
+        for item in [&item, &brief] {
+            assert!(events_of(&events, "item.lease_lapsed", item).is_empty(), "{how}: its lease never lapsed");
+        }
+
+        // The slot is free: it runs, on the claims it had.
+        node.send(&NodeFrame::Entry(mark_piece(&bid, 2, ended(TurnOutcome::Completed)))).await;
+        turn_of(&mut node, &wid).await;
+        for (item, epoch) in [(&item, &first["epoch"]), (&brief, &brief_epoch)] {
+            let claim = claim_of(&mut client, item);
+            assert_eq!((&claim["thread"], &claim["epoch"]), (&json!(worker), epoch), "{how}: the same claim still: {claim}");
+        }
+        node.close().await;
+    }
 }

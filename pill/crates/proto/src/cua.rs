@@ -272,6 +272,61 @@ impl CuaPermissions {
     pub fn restart_required(&self) -> bool {
         self.items.iter().any(|item| item.required && item.state == CuaPermissionState::RestartRequired)
     }
+
+    /// The canonical names of the required permissions the machine reports
+    /// not granted, as a `computer_use` ask names them: each one an ask
+    /// knows ([`permission::known`]), never one only waiting for the
+    /// driver's restart or whose state is unknown, at most
+    /// [`crate::ask::CUA_PERMISSIONS_MOST`].
+    pub fn lacking(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|item| {
+                item.required
+                    && permission::known(&item.name)
+                    && !item.state.usable()
+                    && !matches!(item.state, CuaPermissionState::RestartRequired | CuaPermissionState::Unknown)
+            })
+            .map(|item| item.name.clone())
+            .take(crate::ask::CUA_PERMISSIONS_MOST)
+            .collect()
+    }
+}
+
+/// What a `computer_use` part an agent is told to raise says it is for,
+/// until the agent writes its own.
+pub const ASK_WHAT: &str = "<what you mean to do on the desktop>";
+
+/// The `computer_use` part an agent is told to raise: `ask_raise` takes it
+/// as it is. `permissions` are the canonical names it lacks
+/// ([`permission`]); `node` the machine, when it is not the asking
+/// thread's own.
+pub fn ask_part(permissions: &[String], node: Option<&NodeId>) -> serde_json::Value {
+    let mut part = serde_json::Map::new();
+    part.insert("kind".into(), "computer_use".into());
+    part.insert("what".into(), ASK_WHAT.into());
+    if !permissions.is_empty() {
+        part.insert("permissions".into(), permissions.into());
+    }
+    if let Some(node) = node {
+        part.insert("node".into(), node.as_str().into());
+    }
+    serde_json::Value::Object(part)
+}
+
+/// What an agent is told to do when computer use cannot run on a machine:
+/// raise a `computer_use` ask (the one-click card in Inbox and in the
+/// thread), never stop at telling the person what to press, and try again
+/// once it is answered. The node and the hub say it in the same words.
+/// `node`: the machine, when it is not the asking thread's own;
+/// `unnamed`: it is another machine whose id is not known here, so the
+/// agent adds it. Follows a whole sentence.
+pub fn ask_guidance(permissions: &[String], node: Option<&NodeId>, unnamed: bool) -> String {
+    let unnamed = if unnamed && node.is_none() { " Add `node`: that machine's node id." } else { "" };
+    format!(
+        "Don't give up or tell the person how to fix it: call ask_raise with a part {} so they get a one-click setup card in Inbox and in this thread.{unnamed} The ask is answered by itself once the machine is ready: wait for that, then try again.",
+        ask_part(permissions, node)
+    )
 }
 
 /// Who holds a node's desktop now, and who waits for it, first first.
@@ -683,6 +738,47 @@ mod tests {
         assert!(!off.streams_pip());
         let round: ComputerUseSettings = serde_json::from_value(serde_json::to_value(d).unwrap()).unwrap();
         assert_eq!(round, d);
+    }
+
+    /// The part an agent is told to raise is one `ask_raise` takes as it
+    /// is, naming the machine and the permissions only when given.
+    #[test]
+    fn the_ask_part_is_one_ask_raise_takes() {
+        let node: NodeId = "nod_01J0000000000000000000TEST".parse().unwrap();
+        let lacking = [permission::SCREEN_RECORDING.to_owned()];
+        for (permissions, on) in [(&[][..], None), (&lacking[..], Some(&node))] {
+            let part = ask_part(permissions, on);
+            let raised: crate::ask::NewPart = serde_json::from_value(part.clone()).unwrap();
+            assert!(crate::ask::check_parts(&[raised]).is_empty(), "{part}");
+            assert_eq!(part.get("node").is_some(), on.is_some(), "{part}");
+            assert_eq!(part.get("permissions").is_some(), !permissions.is_empty(), "{part}");
+        }
+        let said = ask_guidance(&[], Some(&node), true);
+        assert!(said.contains(&ask_part(&[], Some(&node)).to_string()) && !said.contains("Add `node`"), "{said}");
+        assert!(ask_guidance(&[], None, true).contains("Add `node`: that machine's node id."));
+        assert!(!ask_guidance(&[], None, false).contains("Add `node`"));
+    }
+
+    /// Only the required permissions reported not granted are lacking:
+    /// never one waiting for a restart, unknown, or not one an ask names.
+    #[test]
+    fn lacking_is_the_required_ones_not_granted() {
+        use CuaPermissionState::*;
+        let required = |name: &str, state| CuaPermission { required: true, ..CuaPermission::new(name, state) };
+        let permissions = CuaPermissions {
+            items: vec![
+                required(permission::ACCESSIBILITY, Granted),
+                required(permission::SCREEN_RECORDING, Denied),
+                required(permission::DESKTOP_SESSION, RestartRequired),
+                required(permission::SCREEN_AND_INPUT, Unknown),
+                CuaPermission::new(permission::AUTOMATION, Denied),
+                required("camera", Denied),
+            ],
+            checked_at: Some(1),
+            ..CuaPermissions::default()
+        };
+        assert_eq!(permissions.lacking(), [permission::SCREEN_RECORDING]);
+        assert!(CuaPermissions::default().lacking().is_empty());
     }
 
     #[test]

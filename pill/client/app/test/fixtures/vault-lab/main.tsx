@@ -1,7 +1,8 @@
 // The vault lab's page (test/vault-lab.mjs): one surface in one state, as its address says, drawn by the real
 // components inside the markup of the screen they live in.
 //   ?surface=form    the `/secret` page: `kind=` card|password|totp|custom|api_key, `state=` form|filled|errors|done|
-//                    confirm|fault|loading
+//                    confirm|fault|loading; `fields=optional` a custom secret's fields all optional. What it sends is
+//                    kept in `__vault.formSent`, and not taken while `__vault.formDown` is true
 //   ?surface=ask     a `secret` part asking for a typed secret: `kind=`, `at=` inbox|card, `fill=1`
 //   ?surface=spend   a `spend` part naming a vault card: `at=` inbox|card
 //   ?surface=vault   Settings > Vault: `path=` "" or a secret's name, `add=` card|password|api_key|totp (its sheet open),
@@ -18,7 +19,7 @@
 //                    with a policy of its own. `offline=1` a page opened before its line is up (`__vaultLine()` opens one).
 //                    `mis=<source id>` that source kept where its manager does not run (`move=1` its Move sheet open).
 //                    `unread=<n>` the hub could not read n of Work 1Password's logins, `unread=0` what else it keeps; `unread=late&n=<n>` those n
-//                    only from its next sync on.
+//                    only from its next sync on; `beside=<code>` with them a change its manager refused with it, given up on, or (`tried=1`) tried again.
 //                    `held=1` the hub holds a mass removal of Work 1Password's (`remove=1` its confirm open). `kept=1` two logins kept after their
 //                    source was disconnected, and one of KeePassXC's on this machine's own address. `gate=off` a hub with password
 //                    manager sync off, `gate=wait` one that has not said yet; `dashlane=1` one that syncs Dashlane too, as `provider=dashlane`
@@ -89,6 +90,8 @@ const upstreamToo = q.get("upstream") ?? "";
 const held = q.get("held") === "1";
 /** What a pull that could not read all of it leaves (`store_failed`): how many logins, and whether only once synced again. */
 const unreadLate = q.get("unread") === "late";
+/** With `unread`: a change its manager refused in the same run has the one code, and what is not read is told beside it (`unread`). Given up on, or still tried again (`tried=1`). */
+const beside = q.get("beside") ?? "";
 const unreadMany = Number(unreadLate ? q.get("n") : q.get("unread")) || 0;
 // `mis=<source id>`: kept where its manager does not run, as one from before the hub refused that is: held with its code.
 const mis = q.get("mis") ?? "";
@@ -117,13 +120,25 @@ const NOW = Date.now();
 const MAC = "nod_01M90GF409V5KE71TTKBFF69GW";
 const LNX = "nod_01M9LAB0STUD10L1NUX0000001";
 const SOURCES = [
-  { id: "vs_1p01", provider: "onepassword", label: "Work 1Password", mode: "mirror", direction: "two_way", schedule: { every: "6h" }, locality: "hub", default_policy: "ask_each_time", has_credential: true, settings: { mode: "service_account" }, scope: { vaults: ["Engineering", "Shared"] }, status: { item_count: 318, last_pull_at: NOW - 40 * MIN, next_pull_at: NOW + 320 * MIN, last_push_at: NOW - 90 * MIN, pending_writebacks: 3, conflict_count: 1, supports_writeback: true, ...(q.get("held") === "1" ? { conflict_count: 0, halted: false, consecutive_failures: 0, last_error_code: "mass_tombstone_guard", last_error_at: NOW - 40 * MIN } : {}), ...(q.has("unread") && !unreadLate ? { halted: false, consecutive_failures: 0, last_error_code: "store_failed", last_error_at: NOW - 40 * MIN } : {}) } },
+  { id: "vs_1p01", provider: "onepassword", label: "Work 1Password", mode: "mirror", direction: "two_way", schedule: { every: "6h" }, locality: "hub", default_policy: "ask_each_time", has_credential: true, settings: { mode: "service_account" }, scope: { vaults: ["Engineering", "Shared"] }, status: { item_count: 318, last_pull_at: NOW - 40 * MIN, next_pull_at: NOW + 320 * MIN, last_push_at: NOW - 90 * MIN, pending_writebacks: 3, conflict_count: 1, supports_writeback: true, ...(q.get("held") === "1" ? { conflict_count: 0, halted: false, consecutive_failures: 0, last_error_code: "mass_tombstone_guard", last_error_at: NOW - 40 * MIN } : {}), ...(q.has("unread") && !unreadLate ? { halted: false, consecutive_failures: 0, last_error_code: beside || "store_failed", last_error_at: NOW - 40 * MIN, ...(beside ? { unread: true, conflict_count: 0, failed_writebacks: q.get("tried") === "1" ? 0 : 1 } : {}) } : {}) } },
   // Kept from before Apple Passwords was no longer offered.
   { id: "vs_apw01", provider: "apple_passwords", label: "Apple Passwords", direction: "pull_only", schedule: { every: "daily" }, locality: "machine_pool", machine_pool: [MAC], default_policy: "blanket", settings: { mode: "bridge", unattended_unlock: "on", export_path: "/Users/alex/Passwords.csv" }, status: { item_count: 142, last_pull_at: NOW - 12 * MIN, next_pull_at: NOW + 20 * 60 * MIN, active_node: MAC, supports_writeback: false } },
   { id: "vs_bw01", provider: "bitwarden", label: "Family Vaultwarden", locality: "hub", schedule: { every: "daily" }, has_credential: true, settings: { server_url: "https://vault.example.org", auth: "api_key" }, scope: { allow_domains: ["example.org"] }, status: { item_count: 41, last_pull_at: NOW - 3 * 24 * 60 * MIN, halted: true, consecutive_failures: 4, last_error_code: "bad_credential", last_error_at: NOW - 6 * 60 * MIN } },
   { id: "vs_kpx01", provider: "keepassxc", label: "Archive.kdbx", direction: pullOnly ? "pull_only" : "two_way", locality: "machine_pool", machine_pool: [LNX, MAC], schedule: { every: "daily" }, has_credential: true, node_settings: { [LNX]: { database_path: "/home/alex/Archive.kdbx" }, [MAC]: { database_path: "/Users/alex/Archive.kdbx" } }, status: { item_count: 17, last_pull_at: NOW - 2 * 24 * 60 * MIN, pull_behind_since: NOW - 2 * 24 * 60 * MIN + 30 * MIN, missed_pulls: 2, due_when_online: true, failed_writebacks: 1, conflict_count: 1, supports_writeback: true } },
   { id: "vs_pp01", provider: "proton_pass", label: "Proton Pass", locality: "hub", mode: "jit_metadata", paused: true, has_credential: true, status: { item_count: 6, last_pull_at: NOW - 5 * 24 * 60 * MIN } },
 ];
+// Proton Pass, a vault or two of it opened no more: found by a pull of them all (`1`), or named by its filter with another (`scope`), with
+// another and one more lost (`two`) or alone (`only`); one with no login here (`empty`), one only renamed (`renamed`), one with no id (`bare`).
+const lost = q.get("lost") ?? "";
+if (lost) {
+  const home = { id: "vHome", name: "Home", items: 2 };
+  const vaults = { scope: ["Work", "home"], only: ["Home"], two: ["Work", "Home", "Club"], empty: ["Work", "Old"], renamed: ["Work", "Home"] }[lost] ?? [];
+  const named = { ...home, in_scope: true };
+  const lost_vaults =
+    { two: [named, { id: "vClub", name: "Club", items: 1, in_scope: true }], empty: [{ id: "", name: "Old", items: 0, in_scope: true }], renamed: [{ ...named, renamed_to: "House" }], bare: [{ id: "", name: "Home", items: 2 }] }[lost] ??
+    (vaults.length ? [named] : [home, { id: "vClub", name: "", items: 1 }]);
+  Object.assign(SOURCES.find((s) => s.id === "vs_pp01")!, { paused: false, mode: "mirror", direction: "two_way", scope: { vaults }, status: { item_count: 6, last_pull_at: NOW - 40 * MIN, halted: true, last_error_code: "share_not_found", last_error_at: NOW - 40 * MIN, lost_vaults } });
+}
 const misplaced = SOURCES.find((s) => s.id === mis);
 if (misplaced) {
   const toMachines = misplaced.provider === "apple_passwords" || misplaced.provider === "keepassxc";
@@ -310,7 +325,7 @@ const left = <E extends { name?: unknown }>(all: E[]): E[] => {
     },
     "vault.source_add": { kind: "vault_source_kept", id: "vs_new01" },
     "vault.settings_unlock": { settings_token: "vsu_lab" },
-    "vault.source_sync": { kind: "vault_synced", pulled: held ? 6 : 12, changed: 0, conflicts: 0, tombstoned: held ? 312 : 0, pushed: 0, failed: 0, ...(q.has("unread") ? { error: "store_failed" } : {}) },
+    "vault.source_sync": { kind: "vault_synced", pulled: held ? 6 : lost === "two" ? 0 : 12, changed: 0, conflicts: 0, tombstoned: held ? 312 : lost ? 2 : 0, pushed: 0, failed: 0, ...(lost === "1" || lost === "two" ? { error: "share_not_found" } : {}), ...(q.has("unread") ? { error: "store_failed" } : {}) },
   },
   reads: { "secrets.list": (args: { ask?: string }) => (args?.ask ? askIn.then(() => ({ secrets: [], ...askSaid() })) : readFails ? Promise.reject(new Error("not the owner")) : { secrets: asRead(left(empty ? [] : noSources ? ENTRIES.filter((e) => !("source_id" in e)) : ENTRIES)) }) },
   refuse: {},
@@ -548,7 +563,7 @@ const FORM_SPEC = (k: string) => ({
   name: k === "card" ? "TRAVEL_CARD" : k === "password" ? "GITHUB_LOGIN" : k === "totp" ? "AWS_ROOT_TOTP" : k === "custom" ? "BANK_PORTAL" : "STRIPE_SECRET_KEY",
   secret_kind: k,
   label: k === "card" ? "Travel card" : k === "password" ? "GitHub" : k === "totp" ? "AWS root" : k === "custom" ? "Bank portal" : "",
-  fields: k === "custom" ? CUSTOM : [],
+  fields: k === "custom" ? (q.get("fields") === "optional" ? CUSTOM.map((f) => ({ ...f, required: false })) : CUSTOM) : [],
   scope: "workspace",
   expires_at: Date.now() + 14 * 60_000 + 30_000,
 });
@@ -566,7 +581,12 @@ function FormSurface() {
             : { at: "form", spec: FORM_SPEC(kind) as never };
   const intake = {
     spec: async () => FORM_SPEC(kind) as never,
-    submit: async () => ({ name: "TRAVEL_CARD", kind: "card", label: "Travel card", meta: { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2028 } }),
+    submit: async (_link: unknown, body: unknown) => {
+      const w = (globalThis as unknown as { __vault: { formSent?: unknown[]; formDown?: boolean } }).__vault;
+      (w.formSent ??= []).push(body);
+      if (w.formDown) throw new Error("the line is down");
+      return { name: "TRAVEL_CARD", kind: "card", label: "Travel card", meta: { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2028 } };
+    },
   };
   return <SecretForm parts={null} mode={mode} phone={phone} intake={intake} start={start} />;
 }

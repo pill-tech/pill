@@ -26,6 +26,9 @@
 //   - Beside its thread, in a Side Panel 680px wide, the pin is held the same, in both directions. In one 560px wide
 //     nothing is pinned: the strip is a phone's, 8px clear of its first tool and of the switch at its two ends. So is a
 //     phone's own, at the surface's foot.
+//   - In Windows' High Contrast at 834, a tablet's width under a mouse, a pressed tool halfway past the switch's end shows
+//     nothing there, in the dark and the light palette and in both directions: High Contrast drops a gradient, and the
+//     ground behind the switch is one.
 //   - Under a finger nothing is pinned: the strip is the platform's own scroller there.
 //   - The same at 1366×768, in both directions, in the engine `BROWSER` names (test/playwright-launch.mjs): Chromium
 //     from `CHROME` in `npm test`'s browser lane, WebKit (or Firefox) with `PLAYWRIGHT_DIR=<a folder with playwright>
@@ -48,8 +51,9 @@ import { withHubEnv } from "./integrations-live-node.mjs";
 import { BROWSER } from "./playwright-launch.mjs";
 import { awayFromFiles, still } from "./minimal-chrome-probe.mjs";
 import { reloaded } from "./office-menu-bars-probe.mjs";
+import { media } from "./high-contrast-forced-colors-shots.mjs";
 import { apart, pngPixels } from "./docs-paper-selection-probe.mjs";
-import { AFTER_EYE, BESIDE, EDGE, FADE, FOOT_ENDS, LAYOUT, LENGTHS, MAIN, ROOM, ROW, SIZES, SLIM, STRIP, SWITCH, focusTool, pressEye, scrollStrip } from "./docs-view-switch-pin-probe.mjs";
+import { AFTER_EYE, BESIDE, EDGE, FADE, FOOT_ENDS, LAYOUT, LENGTHS, MAIN, PRESSED, ROOM, ROW, SIZES, SLIM, STRIP, SWITCH, WORDS, focusTool, pressEye, scrollStrip } from "./docs-view-switch-pin-probe.mjs";
 
 const J = JSON.stringify;
 /** What a hub that does not offer the review of tracked changes is told. */
@@ -367,6 +371,60 @@ test("on a hub that offers the review of tracked changes, the host's eye stands 
         await app.run(`(document.querySelector(${J(EYE)}).click(), true)`);
         await app.until("!!document.querySelector('.dlv-cap-pop .dlv-cap-list li')", 5_000);
         assert.deepEqual(await app.run("[...document.querySelectorAll('.dlv-cap-pop .dlv-cap-list strong')].map((e) => e.textContent.trim())"), ["Fields"], at("its list names what is kept as it is"));
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("in High Contrast at 834, under a mouse: a pressed tool passing under the switch never shows past its end, in either palette and either direction", { skip, timeout: 240_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { seedShowcase } = await import("../demo/deliverables-showcase.mjs");
+  const app = await withHubEnv(null, () => openApp({ width: 834, height: 1194, hover: true, signal: t.signal }));
+  try {
+    const w = await seedShowcase(app.hub, { log: () => {} });
+    const mouse = (type, [x, y], more = {}) => app.send("Input.dispatchMouseEvent", { type, x, y, ...more });
+    for (const mode of ["ink", "paper"]) {
+      await app.run(`(localStorage.setItem("pill.theme", ${J(mode === "ink" ? "dark" : "light")}), true)`);
+      await app.send("Emulation.setEmulatedMedia", { features: media({ finger: false, mode, forced: true }) });
+      for (const rtl of [false, true]) {
+        const at = (what) => `High Contrast, ${mode}${rtl ? ", right to left" : ""}: ${what}`;
+        await reloaded(app);
+        await awayFromFiles(app);
+        if (rtl) await app.run(`(document.documentElement.dir = "rtl", true)`);
+        await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files.docx.deliverable)} } })`);
+        await app.until(`matchMedia("(forced-colors: active)").matches && !!document.querySelector(${J(SWITCH)}) && !!${WORDS}`, 45_000);
+        await app.run(`document.fonts.ready.then(() => true)`);
+        // The caret in the letter's words, by a real press, and the pointer off the strip.
+        const word = await still(app, WORDS, { what: at("the words to press"), reads: 4 });
+        await mouse("mousePressed", word, { button: "left", buttons: 1, clickCount: 1 });
+        await mouse("mouseReleased", word, { button: "left", clickCount: 1 });
+        await mouse("mouseMoved", [417, 1100]);
+        await app.until(`${PRESSED}.length > 0`, 10_000);
+        const strip = (what, ok) => still(app, STRIP, { ok: (v) => !!v && v.rtl === rtl && ok(v), scope: `${MAIN} .dlv-docs-head`, what: at(what), reads: 4 });
+        const picture = async (v) => {
+          // From the switch's start to the strip's end, whole pixels inside it: the fade before the switch is not in it.
+          const x = Math.ceil(v.cover.x), y = Math.ceil(v.cover.y), right = Math.floor(v.cover.x + v.cover.w), foot = Math.floor(v.cover.y + v.cover.h);
+          return pngPixels(Buffer.from((await app.send("Page.captureScreenshot", { format: "png", clip: { x, y, width: right - x, height: foot - y, scale: 1 } })).data, "base64"));
+        };
+        await app.run(scrollStrip(99_999));
+        const end = await strip("the strip at its far end", (v) => v.scrollLeft > 0 && !v.more);
+        assert.deepEqual([end.position, end.coarse, end.under], ["sticky", false, []], at("pinned, a mouse, and nothing under the switch at the far end"));
+        assert.ok(reaches(end.ground, EDGE), at(`the ground behind the switch is there (${J(end.ground)})`));
+        const clear = await picture(end);
+        for (const tool of await app.run(PRESSED)) {
+          await app.run(scrollStrip(tool.at));
+          const over = await strip(`${tool.label} under the switch's end`, (v) => v.more && Math.abs(v.scrollLeft - tool.at) <= 1);
+          assert.ok(over.under.includes(tool.label) && same(over.box, end.box), at(`${tool.label} is under the switch, which has not moved (${over.under.join(", ")})`));
+          assert.ok(reaches(over.ground, FADE), at(`the ground fades in before the switch (${J(over.ground)})`));
+          const got = await picture(over);
+          assert.deepEqual([got.w, got.h], [clear.w, clear.h], at("the two pictures are of a size"));
+          let worst = 0;
+          for (let y = 0; y < got.h; y++) for (let x = 0; x < got.w; x++) worst = Math.max(worst, apart(got.rgb(x, y), clear.rgb(x, y)));
+          assert.ok(worst <= 2, at(`with ${tool.label}, pressed, half past the switch's end, the strip's end is drawn as over nothing (a pixel ${worst} apart)`));
+          t.diagnostic(at(`${tool.label} at ${tool.at}: ${worst} apart`));
+        }
       }
     }
   } finally {

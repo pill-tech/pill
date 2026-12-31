@@ -567,6 +567,9 @@ pub trait Host {
     fn offline(&self) -> bool {
         false
     }
+    /// A sweep that ran (never a dry run) ended so, said as it ends, before
+    /// another can start ([`single_flight`]).
+    fn sweep_ended(&self, _swept: &Swept) {}
 }
 
 /// The node's own [`Host`].
@@ -575,6 +578,10 @@ pub struct NodeHost(pub Arc<Node>);
 impl Host for NodeHost {
     fn data(&self) -> &Path {
         &self.0.shared.config.data
+    }
+    /// For the node's next look at itself, whoever asked for the sweep.
+    fn sweep_ended(&self, swept: &Swept) {
+        crate::diagnostics::note_sweep(&self.0, swept.summary(now_ms()));
     }
     fn journals(&self) -> Option<PathBuf> {
         Some(self.0.engine.journals_dir())
@@ -720,6 +727,34 @@ pub struct Swept {
     pub docs_bytes: u64,
     /// The docs store's freed pages given back to the disk.
     pub docs_pages_reclaimed: u64,
+}
+
+impl Swept {
+    /// How it ended, for the node's next look at itself
+    /// ([`crate::diagnostics`]): its stores past their caps among it.
+    pub fn summary(&self, at: pill_proto::Millis) -> pill_proto::node_diag::RetentionSummary {
+        pill_proto::node_diag::RetentionSummary {
+            at,
+            bytes_taken: self.bytes,
+            over_cap_bytes: self.over_cap_bytes,
+            pages_reclaimed: self.pages_reclaimed,
+            errors: self.errors as u64,
+            over_cap: self
+                .over_cap
+                .iter()
+                .map(|over| pill_proto::node_diag::OverCapStore {
+                    harness: over.harness.to_owned(),
+                    total_bytes: over.total_bytes,
+                    over_bytes: over.over_bytes,
+                    resumable_bytes: over.resumable_bytes,
+                    resumable_sessions: over.resumable_sessions as u64,
+                    placed_bytes: over.placed_bytes,
+                    recent_bytes: over.recent_bytes,
+                    left_bytes: over.left_bytes,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A harness's store left past its cap after a sweep, and what of it the
@@ -1007,6 +1042,9 @@ pub struct Live {
     /// (never a dry run's): said again as the node connects or its settings
     /// change, unmeasured.
     last_report: Mutex<Option<pill_proto::storage::NodeStorageReport>>,
+    /// How the last sweep that ran ended, each store past its cap among it,
+    /// for the node's look at itself ([`crate::diagnostics`]).
+    ended: Mutex<Option<pill_proto::node_diag::RetentionSummary>>,
 }
 
 /// After a scheduled sweep that took nothing and failed at nothing, the
@@ -1054,6 +1092,16 @@ impl Live {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         last.1 = sweep_error(summary.errors);
         last.0 = Some(summary);
+    }
+
+    /// How a sweep that ran ended ([`Live::ended`]).
+    pub(crate) fn note_ended(&self, summary: pill_proto::node_diag::RetentionSummary) {
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(summary);
+    }
+
+    /// How the last sweep that ran ended, whether or not the sweep is on now.
+    pub(crate) fn ended(&self) -> Option<pill_proto::node_diag::RetentionSummary> {
+        self.ended.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// A sweep or a measure that stopped.
@@ -1171,13 +1219,15 @@ pub fn live_config(node: &Node) -> Config {
 /// The hub sent the member's retention settings changed: taken at once (the
 /// schedule woken), kept for `pill-node gc` to sweep by while the node is
 /// stopped, and the hub told at once whether the sweep runs on its own now
-/// (the last measure said again, nothing walked).
+/// (the last measure said again, nothing walked; and a look at itself,
+/// which says how the last sweep ended only while the sweep is on).
 pub fn settings_changed(node: &Arc<Node>) {
     let config = live_config(node);
     keep_config(node.store(), &config);
     tracing::info!(automatic = config.enabled, "the node's retention settings changed: taken now");
     let live = &node.shared.retention;
     live.changed.notify_one();
+    crate::diagnostics::look_soon();
     if let Some(report) = live.kept_with(config.enabled) {
         say(node, report);
     }
@@ -1395,6 +1445,7 @@ pub fn sweep_with_mode(host: &impl Host, config: &Config, now: SystemTime, mode:
     }
     if mode.apply() {
         sweep_store_file(host.store(), now, &mut swept);
+        host.sweep_ended(&swept);
     }
     swept
 }
@@ -3710,16 +3761,25 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
 /// pack and its pull take.
 const PACK_KEEP: Duration = Duration::from_secs(pill_proto::sandbox_jobs::PACK_STALE_MINUTES * 60);
 
-/// Whether a file's name is one a pack writes: its archive
-/// (`sandbox-job_<id>.tgz`) and the list it was made from beside it.
-fn pack_file(name: &str) -> bool {
-    name.starts_with("sandbox-job_") && name.contains(".tgz")
+/// How long what a pack wrote its folder down in is kept past its last use
+/// ([`pill_proto::sandbox_jobs::PACK_MANIFEST_STALE_MINUTES`]): as the thread's
+/// next pack would keep it, were there one.
+const PACK_MANIFEST_KEEP: Duration = Duration::from_secs(pill_proto::sandbox_jobs::PACK_MANIFEST_STALE_MINUTES * 60);
+
+/// How long a file a pack writes is kept, by its name: its archive
+/// (`sandbox-job_<id>.tgz`) and the list it was made from beside it, and what
+/// the folder was, written down (`pack-manifest-<id>.bin`). None for any other.
+fn pack_file(name: &str) -> Option<Duration> {
+    if name.starts_with(pill_proto::sandbox_jobs::PACK_MANIFEST_PREFIX) {
+        return Some(PACK_MANIFEST_KEEP);
+    }
+    (name.starts_with("sandbox-job_") && name.contains(".tgz")).then_some(PACK_KEEP)
 }
 
 /// Archives packed for threads' sandboxes that their pack, pull or the
 /// hub's clean-up left behind (a pack stopped by a signal it could not
 /// answer, a machine too busy to run the clean-up): each untouched for
-/// [`PACK_KEEP`], and never within [`Config::active_grace`], goes, in each thread's own folder for them
+/// [`PACK_KEEP`] (what it wrote its folder down in, [`PACK_MANIFEST_KEEP`]), and never within [`Config::active_grace`], goes, in each thread's own folder for them
 /// (`sandbox-packs/<thread>`) and in `.pill` of each thread's own folder,
 /// where packs from before wrote them. A folder for archives of a thread
 /// the node no longer has goes whole once untouched as long: no job runs
@@ -3778,15 +3838,14 @@ fn sweep_packs(data: &Path, store: &Store, config: &Config, now: SystemTime, mod
     }
 }
 
-/// The files a pack wrote in `dir` untouched for `keep`: removed as files
+/// The files a pack wrote in `dir` untouched for `keep`, or as long as each is
+/// kept ([`pack_file`]) where that is longer: removed as files
 /// (a link as a link, never followed).
 fn sweep_pack_files(dir: &Path, keep: Duration, now: SystemTime, mode: SweepMode, swept: &mut Swept) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !pack_file(&name) {
-            continue;
-        }
+        let Some(keep) = pack_file(&name).map(|its| its.max(keep)) else { continue };
         let path = entry.path();
         let Ok(meta) = path.symlink_metadata() else { continue };
         if meta.is_dir() || age(now, meta.modified().unwrap_or(now)) < keep {
@@ -5535,7 +5594,7 @@ async fn answer_gc<H: Host + Send + Sync + 'static>(stream: tokio::net::UnixStre
     use std::sync::atomic::Ordering;
     let request = serde_json::from_str::<GcRequest>(line.trim());
     let first = request.is_ok() && busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok();
-    let _release = first.then(|| Release(busy.clone()));
+    let release = first.then(|| Release(busy.clone()));
     let reply = match request {
         Ok(_) if !first => serde_json::json!({ "error": "a sweep `pill-node gc` asked for is already running: try again once it is done" }),
         Ok(GcRequest { dry_run }) => match tokio::task::spawn_blocking(move || gc(&*host, &config, SystemTime::now(), dry_run)).await {
@@ -5547,6 +5606,8 @@ async fn answer_gc<H: Host + Send + Sync + 'static>(stream: tokio::net::UnixStre
         },
         Err(err) => serde_json::json!({ "error": format!("not a request `pill-node gc` makes ({{\"dry_run\": bool}}): {err}") }),
     };
+    // Before the answer goes: whoever reads it may ask again at once.
+    drop(release);
 
     let mut text = serde_json::to_string(&reply)?;
     text.push('\n');
@@ -5648,39 +5709,6 @@ fn offline_config(store: &Store) -> (Config, &'static str) {
     }
 }
 
-/// Warnings and errors said as `pill-node gc` runs, on standard error: what
-/// a step could not do is said where it happened, not only counted.
-struct StderrWarnings;
-
-impl tracing::Subscriber for StderrWarnings {
-    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
-        *meta.level() <= tracing::Level::WARN
-    }
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Said(String, String);
-        impl tracing::field::Visit for Said {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                use std::fmt::Write;
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                } else {
-                    let _ = write!(self.1, " {}={value:?}", field.name());
-                }
-            }
-        }
-        let mut said = Said(String::new(), String::new());
-        event.record(&mut said);
-        eprintln!("pill-node gc: {}:{}{}", event.metadata().level(), if said.0.is_empty() { String::new() } else { format!(" {}", said.0) }, said.1);
-    }
-    fn enter(&self, _span: &tracing::span::Id) {}
-    fn exit(&self, _span: &tracing::span::Id) {}
-}
-
 /// `pill-node gc [--dry-run] [--json] [--dir <folder>]` ([`GC_USAGE`]).
 pub fn gc_cli(args: impl IntoIterator<Item = String>) -> anyhow::Result<()> {
     let (mut dry_run, mut json, mut dir) = (false, false, None::<PathBuf>);
@@ -5705,7 +5733,7 @@ pub fn gc_cli(args: impl IntoIterator<Item = String>) -> anyhow::Result<()> {
         },
     };
     // Warnings on standard error, the report alone on standard output.
-    let _ = tracing::subscriber::set_global_default(StderrWarnings);
+    crate::stderr_log::warnings("gc");
     let report = gc_at(&data, dry_run)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -5885,6 +5913,20 @@ mod pack_tests {
         assert!(!packs.join(gone.as_str()).exists(), "a gone thread's folder goes whole");
         assert!(packs.join(mine.as_str()).is_dir(), "a thread's own folder stays");
         assert_eq!((swept.packs, swept.bytes, swept.errors), (3, 40, 0), "{swept:?}");
+
+        // What its packs wrote their folders down in goes past its own time,
+        // though the thread never packs again.
+        let manifest = write(format!("sandbox-packs/{mine}/pack-manifest-job_A-1.bin"));
+        let part = write(format!("sandbox-packs/{mine}/pack-manifest-job_A-2.7.part"));
+        let mut swept = Swept::default();
+        sweep_packs(&data, &store, &config, later, SweepMode::Apply, &mut swept);
+        assert!(manifest.exists() && part.exists() && swept == Swept::default(), "{swept:?}");
+        let later = SystemTime::now() + PACK_MANIFEST_KEEP + Duration::from_secs(60);
+        sweep_packs(&data, &store, &Config { active_grace: PACK_MANIFEST_KEEP * 2, ..Config::default() }.floored(), later, SweepMode::Apply, &mut swept);
+        assert!(manifest.exists() && swept == Swept::default(), "within the grace: {swept:?}");
+        sweep_packs(&data, &store, &config, later, SweepMode::Apply, &mut swept);
+        assert!(!manifest.exists() && !part.exists() && other.exists());
+        assert_eq!((swept.packs, swept.bytes, swept.errors), (0, 20, 0), "{swept:?}");
 
         // A removed thread's folder of archives goes with it.
         write(format!("sandbox-packs/{mine}/sandbox-job_E.tgz"));

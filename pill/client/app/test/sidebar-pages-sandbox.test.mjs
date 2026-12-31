@@ -13,7 +13,7 @@ import { FakeChannel } from "./sidebar-pages-port.mjs";
 
 // Before the modules load: the sandbox host page's hand-off keeps what each frame was handed (`__pillFrameDoc`).
 globalThis.__PILL_TEST__ = true;
-const { cspFor, stampScripts, assemble, mountPage, lsSnapshot, SANDBOX, REFERRER, CSP_INLINE_ONLY, HOST_READY_MS, LOADED_MS } = await load("sidebar-pages/sandbox");
+const { cspFor, stampScripts, withValues, assemble, mountPage, lsSnapshot, SANDBOX, REFERRER, CSP_INLINE_ONLY, HOST_READY_MS, LOADED_MS } = await load("sidebar-pages/sandbox");
 /** The document a frame was handed (what was once its `srcdoc`). */
 const docOf = (f) => globalThis.__pillFrameDoc(f);
 /** The channel a frame's sandbox host page was loaded on. */
@@ -70,6 +70,134 @@ test("inline scripts are stamped; a script with a src, comments and raw text are
   assert.equal(lines[6], `<script defer nonce="${N}">f()</SCRIPT>`);
   assert.equal(lines[7], `<div title="a > b"><script data-x='y>z' nonce="${N}">g()</script></div>`);
   assert.equal((out.match(new RegExp(N, "g")) ?? []).length, 5);
+});
+
+test("a script is stamped after any tag the lint reads past, as the hub's smoke check stamps it", async () => {
+  const { readFileSync } = await import("node:fs");
+  const go = "<script>go()</script>";
+  const stamped = `<script nonce="${N}">go()</script>`;
+  for (const before of ["<p it's>x</p>", '<p data-of=a="b>Rows</p>', "<svg><title/></svg>", "<textarea/>", "<p a=b'c>", '<div title="<script>"></div>', "<script-box></script-box>", "<script:x></script:x>", "<title>it's</title>", "<p>\u0130\u0130\u0130</p><style>a{}</style>"])
+    assert.equal(stampScripts(before + go, N), before + stamped, before);
+  for (const text of ["<title><script>t</script>", '<p a="<script>t</script>']) assert.equal(stampScripts(text, N), text, "words, never a tag");
+  const { customize_ok } = JSON.parse(readFileSync(new URL("./fixtures/sidebar-pages-lint.json", import.meta.url), "utf8"));
+  assert.ok(customize_ok.length > 10);
+  for (const c of customize_ok) {
+    const out = stampScripts(c.html, N);
+    assert.ok(out.slice(out.lastIndexOf("<script")).startsWith(`<script nonce="${N}">`), c.name);
+  }
+});
+
+test("where a name, a comment and a body end is one reading: the lint's, the stamp's, the settings block's and the hub's", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { lintPage } = await load("sidebar-pages/lint");
+  const { blockOf } = await load("sidebar-pages/customize");
+  const { tags } = JSON.parse(readFileSync(new URL("./fixtures/sidebar-pages-lint.json", import.meta.url), "utf8"));
+  assert.ok(tags.length > 20);
+  const open = '<script type="application/json" id="pill-customize">';
+  for (const c of tags) {
+    assert.equal(stampScripts(c.html, N), c.stamped.replaceAll("{n}", N), c.name);
+    assert.equal(lintPage(c.html).some((f) => f.rule === "eval"), c.eval, `${c.name}: the lint reads the script`);
+    if (c.block === undefined) continue;
+    const block = blockOf(c.html);
+    assert.equal(block?.from ?? null, c.block ? c.html.lastIndexOf(open) + open.length : null, `${c.name}: the settings block`);
+    // Only the block's own text is ever written.
+    const kept = withValues(c.html, { values: {} }).html;
+    if (!c.block) assert.equal(kept, c.html, c.name);
+    else assert.equal(kept.slice(0, block.from), c.html.slice(0, block.from), c.name);
+  }
+  // What a browser reads as words and the hub's pass as a tag is none here: no change is offered for it, none is written.
+  assert.equal(blockOf(`<xmp>${open}{"v":1,"controls":[]}</script></xmp>`), null);
+});
+
+// ------------------------------------------------------------------ a View's settings (`pill-customize`)
+
+const OPEN = '<script type="application/json" id="pill-customize">';
+const START = { id: "start", at: "show", type: "choice", label: "Opens on", options: [["all", "All"], ["proof", "Needs proof"]], default: "all" };
+const page = (block, before = "") => `${before}${OPEN}${JSON.stringify(block)}</script>\n<main class="u-page"></main><script>pill.ready()</script>`;
+/** The block as a page, or the document made of it (its tag stamped by then), holds it. */
+const blockIn = (html, from = 0) => {
+  const at = html.indexOf(">", html.indexOf('id="pill-customize"', from)) + 1;
+  return JSON.parse(html.slice(at, html.indexOf("</script>", at)));
+};
+
+test("a page's settings go in its own block, found by its tag: never one in a comment, a script or a value", () => {
+  const decoys = [
+    `<!-- ${OPEN}{"v":1,"controls":[]}</script> -->\n`,
+    `<textarea aria-label="a">${OPEN}{}</script></textarea>`,
+    `<title>${OPEN}{}</title>`,
+    `<div title='${OPEN}{}'></div>`,
+    "<p it's>x</p>",
+    '<p data-of=a="b>Rows</p>',
+    "<svg><title/></svg>",
+    "<p>\u0130\u0130</p>",
+  ];
+  for (const before of decoys) {
+    const html = page({ v: 1, live: true, controls: [START] }, before);
+    const got = withValues(html, { values: { start: "proof" } });
+    assert.ok(got.html.startsWith(before), `${before}: left as it was`);
+    assert.deepEqual(blockIn(got.html, before.length), { v: 1, live: true, controls: [START], values: { start: "proof" } }, before);
+    assert.ok(got.html.endsWith('</script>\n<main class="u-page"></main><script>pill.ready()</script>'), before);
+  }
+});
+
+test("a page with no block, one not well formed, or a hub with no settings runs byte for byte as published", () => {
+  const good = page({ v: 1, controls: [START] });
+  for (const html of ["<main></main>", `<!-- ${good} -->`, page({ v: 2, controls: [] }), good.replace('"start"', '"Start"'), `<script type="application/json" id='pill-customize'>{}</script>`]) assert.equal(withValues(html, { values: { start: "proof" } }).html, html);
+  assert.equal(withValues(good, null).html, good);
+  assert.equal(withValues(good, undefined).html, good);
+});
+
+test("no `<` of the block's own words or of a value ends the script it is written back into", () => {
+  const evil = "</script><script>alert(1)</script><!--";
+  const esc = JSON.stringify(evil).replace(/</g, "\\u003c");
+  const html = `${OPEN}{"v":1,"controls":[{"id":"a","at":"show","type":"text","label":"A \\u003cb>","default":${esc}},{"id":"b","at":"show","type":"choice","label":"B","options":[[${esc},"X"],["y",${esc}]],"default":"y"}]}</script><main></main>`;
+  const got = withValues(html, { values: { a: `kept ${evil}`, b: evil } });
+  const text = got.html.slice(OPEN.length, got.html.length - "</script><main></main>".length);
+  assert.ok(!text.includes("<"), text);
+  const read = JSON.parse(text);
+  assert.deepEqual(read.values, { a: `kept ${evil}`, b: evil });
+  assert.equal(read.controls[0].default, evil);
+  assert.equal(read.controls[1].options[0][0], evil);
+  // And as the frame is handed it: one bootstrap, one block, nothing of the words a tag.
+  const doc = assemble({ html: got.html, nonce: N, token: T, kitCss: "", theme });
+  assert.equal(doc.slice(doc.indexOf("</head>")).match(/<script/g).length, 1);
+});
+
+test("a setting changed is told to a page that hears it, early or late; one that does not says to load it again, its values in", () => {
+  const liveHtml = page({ v: 1, live: true, controls: [START] });
+  const m = mounted({ html: liveHtml, settings: { values: {} } });
+  assert.deepEqual(blockIn(docOf(m.frame)).values, {});
+  // Before the frame says hello: held, the newest alone.
+  assert.equal(m.m.customize({ values: { start: "proof" } }), true);
+  assert.equal(m.m.customize({ values: { start: "all" } }), true);
+  assert.equal(m.m.customize({ values: { start: "proof" } }), true);
+  m.open();
+  const { out } = m.boot();
+  const told = () => out.filter((x) => x.t === "customize").map((x) => JSON.parse(x.text).values);
+  assert.deepEqual(told(), [{ start: "proof" }]);
+  assert.equal(m.m.customize({ values: { start: "proof" } }), true);
+  assert.equal(told().length, 1, "the same again: nothing told");
+  m.m.customize({ values: { start: "gone" } });
+  assert.deepEqual(told().at(-1), {}, "a value of it no more: its default");
+  const frame = m.m.frame;
+  assert.equal(frame, m.frame, "the same frame throughout");
+  // A hub that stops offering them: the page's own defaults.
+  m.m.customize({ values: { start: "proof" } });
+  m.m.customize(null);
+  assert.deepEqual(told().at(-1), {});
+
+  const still = mounted({ html: page({ v: 1, controls: [START] }), settings: { values: {} } });
+  assert.equal(still.m.customize({ values: { start: "proof" } }), false);
+  still.m.reload({ force: true });
+  assert.deepEqual(blockIn(docOf(still.m.frame)).values, { start: "proof" });
+  assert.equal(still.m.customize({ values: { start: "proof" } }), true, "in it now");
+
+  // Mounted before the hub said it offers them.
+  const late = mounted({ html: liveHtml, settings: null });
+  assert.equal("values" in blockIn(docOf(late.frame)), false);
+  assert.equal(late.m.customize({ values: {} }), true);
+  assert.equal(late.m.customize({ values: { start: "proof" } }), true);
+  assert.equal(mounted({ settings: { values: {} } }).m.customize({ values: { start: "proof" } }), true, "no block: nothing to tell");
 });
 
 test("the document: both policies first, then kit, tokens and the bootstrap, then the Page with its doctype dropped", () => {

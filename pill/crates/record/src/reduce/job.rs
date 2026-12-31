@@ -279,14 +279,36 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
                 return invalid(ephemeral_upload(folder, workspace.as_deref()));
             }
         }
+        // Nor is a folder it names ever sent where that is another thread's
+        // own in Pill's state: its machine packs none of its state but the
+        // thread's own, so it is refused now, never asked nor failed there.
+        // Before the pull, which lands in the folder sent where it names
+        // none. With none named, its machine packs the folder it runs the
+        // thread in, which only it knows: a thread that edits, given its
+        // starter's Git tree, runs in a worktree of its own
+        // (`<its folder>/tree`), and one moved there in a folder of its own,
+        // while the row keeps the folder given. So the row's says nothing of
+        // what is sent, and the machine refuses it, before the job's command
+        // runs, where the thread does run in another's.
+        if let Some(folder) = sandbox.folder.as_deref().filter(|_| sandbox.upload) {
+            if lands_in_anothers(ctx, &thread, folder)? {
+                return invalid(SENT_FROM_ANOTHERS);
+            }
+        }
         // One named, or the folder sent, was held to them above
         // (`check_for`), which does not know where the thread's machine
-        // keeps its threads' folders: wherever it lands, never in another's.
-        if let (Some(pull), Some(folder)) = (&sandbox.pull, sandbox.pull_to().or(works_in.as_deref())) {
+        // keeps its threads' folders: it never lands in another's.
+        let named = sandbox.pull_to();
+        if let (Some(pull), Some(folder)) = (&sandbox.pull, named.or(works_in.as_deref())) {
             if let Some(why) = pill_proto::sandbox_jobs::pull_dest_refused(folder, &pull.paths) {
                 return invalid(why);
             }
-            if lands_in_anothers(ctx, &thread, folder)? {
+            // With none named it lands where its machine runs the thread. One
+            // that only reads shares the folder it was given, and its machine
+            // would refuse the files only once the job had run: refused now.
+            // One that edits may run in a worktree of its own (as above), so
+            // that is left to its machine.
+            if (named.is_some() || super::ask::reads_only(ctx, &thread.id)?) && lands_in_anothers(ctx, &thread, folder)? {
                 return invalid(LANDS_IN_ANOTHERS);
             }
         }
@@ -430,12 +452,19 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
 /// Hive starting it for its worker is not told the one that works in.
 const LANDS_IN_ANOTHERS: &str = "the folder a pull lands in (`sandbox.pull.to`, else the folder sent, else the one this thread works in) is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name: nothing is brought back there; name in `sandbox.pull.to` this thread's own folder or another it may write";
 
-/// Whether `folder`, which a pull of `thread`'s lands in, lies where a
-/// machine keeps its threads' own folders and is not `thread`'s: a helper
-/// working in its starter's, say. Its machine never unpacks a pull there,
-/// whoever named it or gave it the folder (`sandbox_jobs`' `folder_guard`:
-/// of its state, the thread's own alone), so none is asked of the member
-/// first. By any name the folder goes ([`pill_proto::thread_workspace_named`],
+/// Why a job is refused where the folder it names to send
+/// [`lands_in_anothers`]. Names no path, as [`LANDS_IN_ANOTHERS`] names none.
+const SENT_FROM_ANOTHERS: &str = "the folder named to send to a sandbox (`sandbox.folder`) is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name: nothing is sent from there; name this thread's own folder or another it may send, leave `sandbox.folder` out to send the one this thread works in, or send none with `upload: false`";
+
+/// Whether `folder`, which a pull of `thread`'s lands in or a job of its
+/// names to send, lies where a machine keeps its threads' own folders and is
+/// not `thread`'s: its starter's, say. Its machine neither packs that folder
+/// nor unpacks a pull there, whoever named it (`sandbox_jobs`'
+/// `folder_guard`: of its state, the thread's own alone), so none is asked of
+/// the member first. Of the folder on the thread's row it says only whose
+/// that is, not whether the thread runs there: one that only reads does, one
+/// that edits gets a worktree of its own where the folder is in Git, and one
+/// moved to a machine without it a folder of its own there. By any name the folder goes ([`pill_proto::thread_workspace_named`],
 /// [`pill_proto::anothers_thread_folder`]). Never for a thread whose folders
 /// are a cloud sandbox's ([`thread_in_cloud_sandbox`]): it works in the
 /// sandbox's workspace, not in the folder it was given.
@@ -532,7 +561,7 @@ pub(crate) fn said_in_cloud_sandbox(row: &Thread) -> bool {
 }
 
 /// The milliseconds left, now, of the sandbox `id` jobs kept for a bounded
-/// time, counting only the keepers `caller` may see ([`keeper_visible`]:
+/// time, counting only the keepers `caller` may see ([`keeper_reached`]:
 /// none for a contact's conversation; with no caller, the member's or the
 /// hub's, any) and only on the provider `on` the job runs on (any, when it
 /// resolved to none), not destroyed: the most any of them has left (0 once
@@ -542,11 +571,8 @@ pub(crate) fn kept_time_left(ctx: &Ctx, providers: &[SandboxProvider], caller: O
     if caller.is_some_and(Thread::contact_conversation) {
         return Ok(None);
     }
-    let hive = match caller {
-        Some(me) => is_hive(ctx, me)?,
-        None => false,
-    };
-    let left = most_left(ctx, providers, on, id, |job| Ok(keeper_visible(ctx, caller, hive, job)?.then_some(true)))?;
+    let sight = KeeperSight::of(ctx, caller)?;
+    let left = most_left(ctx, providers, on, id, |job| Ok(sight.sees(ctx, job)?.then_some(true)))?;
     Ok(left.map(|kept| kept.left))
 }
 
@@ -593,7 +619,7 @@ fn most_left(ctx: &Ctx, providers: &[SandboxProvider], on: Option<&SandboxProvid
 
 /// Whether the sandbox `id` is known destroyed to `caller`: of the jobs
 /// that kept it on `on` (any provider of the workspace's, when none) that
-/// `caller` may see ([`keeper_visible`]; none for a contact's
+/// `caller` may see ([`keeper_reached`]; none for a contact's
 /// conversation), none keeps it live now ([`Job::keeps_sandbox_at`]) and
 /// one was told it was destroyed. Keepers it may not see change nothing,
 /// either way: nothing of another's sandbox is ever told by a refusal.
@@ -601,17 +627,14 @@ fn kept_destroyed(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thre
     if caller.is_some_and(Thread::contact_conversation) {
         return Ok(false);
     }
-    let hive = match caller {
-        Some(me) => is_hive(ctx, me)?,
-        None => false,
-    };
+    let sight = KeeperSight::of(ctx, caller)?;
     let mut destroyed = false;
     for job in ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])? {
         let Some(at) = job.placement.as_ref().map(|p| p.provider.clone()) else { continue };
         if on.is_some_and(|named| *named != at) || !providers.iter().any(|p| p.id == at) || !job.kept_sandbox(&at, id) {
             continue;
         }
-        if !keeper_visible(ctx, caller, hive, &job)? {
+        if !sight.sees(ctx, &job)? {
             continue;
         }
         if job.keeps_sandbox_at(&at, id, ctx.now) {
@@ -632,7 +655,7 @@ fn outlives_kept(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Threa
 
 /// Whether the hub is destroying the sandbox `id` on `on` (any provider of
 /// the workspace's, when none) now, as `caller` sees it: a job that kept it
-/// there, one `caller` may see ([`keeper_visible`]; with no caller, the
+/// there, one `caller` may see ([`keeper_reached`]; with no caller, the
 /// member's or the hub's, any; none for a contact's conversation), is
 /// marked so ([`Job::sandbox_destroying_at`]). Keepers it may not see
 /// change nothing: nothing of another's sandbox is ever told by a refusal.
@@ -640,16 +663,13 @@ fn kept_destroying(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thr
     if caller.is_some_and(Thread::contact_conversation) {
         return Ok(false);
     }
-    let hive = match caller {
-        Some(me) => is_hive(ctx, me)?,
-        None => false,
-    };
+    let sight = KeeperSight::of(ctx, caller)?;
     for job in ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])? {
         let Some(at) = job.placement.as_ref().map(|p| p.provider.clone()) else { continue };
         if on.is_some_and(|named| *named != at) || !providers.iter().any(|p| p.id == at) || !job.kept_sandbox(&at, id) {
             continue;
         }
-        if !keeper_visible(ctx, caller, hive, &job)? {
+        if !sight.sees(ctx, &job)? {
             continue;
         }
         if job.sandbox_destroying_at(ctx.now) {
@@ -695,7 +715,7 @@ fn kept_across(ctx: &Ctx, asker: Option<&Thread>, target: &Thread, on: &[Sandbox
 
 /// Whether the member's yes may put `viewer`'s job in the sandbox `job`
 /// kept: its own, or one of a thread it sees ([`Viewer::sees_other`]), its
-/// project's or another's. Wider than [`keeper_visible`], which is what a
+/// project's or another's. Wider than [`keeper_reached`], which is what a
 /// thread may do or be told with no yes. Never one a contact's conversation
 /// kept, nor another thread's for a contact's conversation, nor one whose
 /// thread is gone.
@@ -835,7 +855,7 @@ pub(crate) fn taken_sandbox_refusal(ctx: &Ctx, job: &Job, asked: Option<&Event>,
 
 /// What is left of the sandbox `id` jobs kept on `on`, as `job`, taken
 /// already, is held to it: by the keepers its callers see
-/// ([`keeper_visible`]), as they were weighed when it started, that every
+/// ([`keeper_reached`]), as they were weighed when it started, that every
 /// thread it is weighed as ([`taken_for`]) may share the sandbox with
 /// ([`keeper_shared_with`]); each keeper weighed for all of them at once,
 /// so one across a wall from any counts for nothing. Told only where each
@@ -850,25 +870,23 @@ pub(crate) fn taken_time_left(ctx: &Ctx, job: &Job, asked: Option<&Event>, on: &
         TakenFor::Threads { all, callers } => (all, callers),
         TakenFor::Unknown => return Ok(None),
     };
-    // Each, whether it is a Hive, and whether it is a caller.
-    let mut threads = Vec::with_capacity(all.len());
+    // Each, and whether it is a caller.
+    let mut rows = Vec::with_capacity(all.len());
     for thread in &all {
         match ctx.get::<Thread>(thread.as_str())? {
-            Some(row) if !row.contact_conversation() => {
-                let hive = is_hive(ctx, &row)?;
-                threads.push((row, hive, callers.contains(thread)));
-            }
+            Some(row) if !row.contact_conversation() => rows.push((row, callers.contains(thread))),
             _ => return Ok(None),
         }
     }
+    let threads = rows.iter().map(|(row, caller)| Ok((row, KeeperSight::of(ctx, Some(row))?, *caller))).collect::<R<Vec<_>>>()?;
     let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
     most_left(ctx, &providers, Some(on), id, |keeper| {
         let mut told = true;
-        for (thread, hive, caller) in &threads {
+        for (thread, sight, caller) in &threads {
             if !keeper_shared_with(ctx, thread, keeper)? {
                 return Ok(None);
             }
-            if !keeper_visible(ctx, Some(thread), *hive, keeper)? {
+            if !sight.sees(ctx, keeper)? {
                 if *caller {
                     return Ok(None);
                 }
@@ -1258,10 +1276,11 @@ pub(crate) const KEPT_SANDBOX: &str = "json_extract(body, '$.sandbox_id') = ?";
 pub(crate) const KEPT_FOR_SCREENS: &str = "json_extract(body, '$.sandbox_id') > '' AND json_extract(body, '$.for_screen') = 1 AND json_extract(body, '$.sandbox_destroyed') IS NOT 1";
 
 /// Whether `caller` owns the sandbox `id` a job kept, to run in it again
-/// unasked: a job of its own made and kept it, or, as its project's Hive,
-/// a job of a thread in its project that it sees did ([`keeper_visible`]);
-/// it is not destroyed, and on the provider the job names, else the one
-/// provider it resolves to among those the caller owns it on
+/// unasked: a job of its own made and kept it, or a job of a thread in its
+/// project that it sees did, as its project's Hive or as the thread that
+/// took over the work that job was for ([`keeper_reached`]); it is not
+/// destroyed, and on the provider the job names, else the one provider it
+/// resolves to among those the caller owns it on
 /// ([`resolve_kept_provider`]). Never another project's, nor one across a
 /// sealed wall, nor one a job did not make (a thread's own cloud sandbox,
 /// or any other the provider holds).
@@ -1272,9 +1291,9 @@ pub(crate) fn owns_kept_sandbox(ctx: &Ctx, caller: &Thread, sandbox: &JobSandbox
         let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
         return Ok(matches!(resolve_kept_provider(ctx, Some(caller), &providers, id)?, KeptProvider::Found(_)));
     }
-    let hive = is_hive(ctx, caller)?;
+    let sight = KeeperSight::of(ctx, Some(caller))?;
     for job in kept_sandbox_jobs(ctx, sandbox, id)? {
-        if keeper_visible(ctx, Some(caller), hive, &job)? {
+        if sight.sees(ctx, &job)? {
             return Ok(true);
         }
     }
@@ -1295,21 +1314,19 @@ pub(crate) enum KeptProvider {
 }
 
 /// The provider the sandbox `id` a job kept is on, among the workspace's
-/// providers (any of them, heavy jobs or not), as `caller` may see it: a
-/// job of its own kept it, or, as its project's Hive, a job of a thread in
+/// providers (any of them, heavy jobs or not), as `caller` may see it
+/// ([`keeper_reached`]): a job of its own kept it, or a job of a thread in
 /// its project that it sees (never a contact's conversation, never one
-/// across a sealed wall: [`keeper_visible`]) did; a contact's conversation
-/// owns none. With no caller (the member, or the hub), any
+/// across a sealed wall) did, as its project's Hive or as the thread that
+/// took over that job's work; a contact's conversation owns none. With no
+/// caller (the member, or the hub), any
 /// job's in the workspace. Not destroyed, whether the job that kept it
 /// ended done or failed. Providers are counted once each.
 pub(crate) fn resolve_kept_provider(ctx: &Ctx, caller: Option<&Thread>, providers: &[SandboxProvider], id: &str) -> R<KeptProvider> {
     if caller.is_some_and(Thread::contact_conversation) {
         return Ok(KeptProvider::None);
     }
-    let hive = match caller {
-        Some(me) => is_hive(ctx, me)?,
-        None => false,
-    };
+    let sight = KeeperSight::of(ctx, caller)?;
     let mut found: Vec<&SandboxProvider> = Vec::new();
     for job in ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])? {
         let Some(provider) = job.placement.as_ref().and_then(|on| providers.iter().find(|p| p.id == on.provider)) else {
@@ -1318,7 +1335,7 @@ pub(crate) fn resolve_kept_provider(ctx: &Ctx, caller: Option<&Thread>, provider
         if !job.keeps_sandbox_at(&provider.id, id, ctx.now) || found.iter().any(|p| p.id == provider.id) {
             continue;
         }
-        if keeper_visible(ctx, caller, hive, &job)? {
+        if sight.sees(ctx, &job)? {
             found.push(provider);
         }
     }
@@ -1329,38 +1346,106 @@ pub(crate) fn resolve_kept_provider(ctx: &Ctx, caller: Option<&Thread>, provider
     })
 }
 
-/// Whether `caller` may see the job `job` that keeps a sandbox: its own,
-/// or, as its project's Hive (`hive`), a thread's in its project that it
-/// sees ([`hive_sees_keeper`]); with no caller (the member, or the hub),
-/// any job's. The one rule every read of a kept sandbox goes by: whose it
-/// is ([`owns_kept_sandbox`]), where it is ([`resolve_kept_provider`]), how
-/// long it has left ([`kept_time_left`]) and whether it is gone
-/// ([`kept_destroyed`]).
-fn keeper_visible(ctx: &Ctx, caller: Option<&Thread>, hive: bool, job: &Job) -> R<bool> {
-    match caller {
-        None => Ok(true),
-        Some(me) if job.thread == me.id => Ok(true),
-        Some(me) if hive => hive_sees_keeper(ctx, me, &job.thread),
-        Some(_) => Ok(false),
+/// What a thread took over from the threads before it: the past claims
+/// on the items it holds now, live (its lease not run out at `now`; an
+/// open item, or one put off until later, of its own project), so a
+/// sandbox a job of one of them kept while it held such an item is the
+/// thread's own too ([`keeper_reached`]). None for a thread outside
+/// projects or a contact's conversation. Read once per weighing, from the
+/// items it claims (`claim_thread`): the record's and the hub's
+/// (`sandbox_destroy`, `sandbox_preview`) one rule.
+#[derive(Clone, Debug, Default)]
+pub struct Succession {
+    taken: Vec<PastClaim>,
+}
+
+impl Succession {
+    /// From `claimed`, the items `caller` claims (others are passed over).
+    pub fn of(caller: &Thread, claimed: impl IntoIterator<Item = Item>, now: Millis) -> Succession {
+        if caller.project.is_none() || caller.contact_conversation() {
+            return Succession::default();
+        }
+        let taken = claimed
+            .into_iter()
+            .filter(|item| item.state.owed() && item.project == caller.project && item.claim.as_ref().is_some_and(|claim| claim.thread == caller.id && claim.lease_until >= now))
+            .flat_map(|item| item.past_claims)
+            .collect();
+        Succession { taken }
+    }
+
+    /// Whether a job of `keeper`'s started at `kept_at` was for work taken
+    /// over: `keeper` held one of these items then, its claim begun no
+    /// later and ended no earlier. A claim that never said when it began
+    /// (one from before that was kept) takes over nothing: asked.
+    pub fn takes_over(&self, keeper: &ThreadId, kept_at: Millis) -> bool {
+        self.taken.iter().any(|past| past.thread == *keeper && past.claimed_at.is_some_and(|began| began <= kept_at) && kept_at <= past.ended_at)
     }
 }
 
-/// Whether the project's Hive `me` sees the thread `keeper` whose job kept
-/// a sandbox: a thread of its own project, no contact's conversation, that
-/// its sight takes in ([`Viewer::sees_other`]: across no sealed wall either
-/// way, and not one the assistant holds from it). A thread of its project
-/// under a sealed parent is across the wall; so is every other thread for a
-/// Hive that straddles one. A thread that is gone is not seen.
-///
-/// [`Viewer::sees_other`]: super::sight::Viewer::sees_other
-fn hive_sees_keeper(ctx: &Ctx, me: &Thread, keeper: &ThreadId) -> R<bool> {
-    let Some(keeper) = ctx.get::<Thread>(keeper.as_str())? else {
-        return Ok(false);
-    };
-    if keeper.project.is_none() || keeper.project != me.project || keeper.contact_conversation() {
+/// Whether the thread `caller` owns the sandbox `job` kept, to run in it
+/// again unasked, find its provider, be told its time left or that it was
+/// destroyed, preview it or destroy it: its own job's; or a job of
+/// `owner`'s (the job's thread, None when it is gone) in its own project,
+/// neither a contact's conversation, as that project's Hive (`hive`) or as
+/// the thread that took over the work the job was for (`succession`,
+/// [`Succession::takes_over`]), and only where `caller` sees `owner`
+/// (`sees`, asked last: across no sealed wall either way, and not one the
+/// assistant holds from it). A thread of its project under a sealed parent
+/// is across the wall, whoever's work it did; so is every other thread for
+/// one that straddles a wall. The record's ([`owns_kept_sandbox`],
+/// [`resolve_kept_provider`], [`kept_time_left`], `kept_destroyed`,
+/// `kept_destroying`) and the hub's (`board::kept_sandbox_for`) one rule.
+pub fn keeper_reached<E>(caller: &Thread, hive: bool, owner: Option<&Thread>, job: &Job, succession: &Succession, sees: impl FnOnce(&Thread) -> Result<bool, E>) -> Result<bool, E> {
+    if job.thread == caller.id {
+        return Ok(true);
+    }
+    let Some(owner) = owner else { return Ok(false) };
+    if caller.contact_conversation() || owner.contact_conversation() || owner.project.is_none() || owner.project != caller.project {
         return Ok(false);
     }
-    super::sight::Viewer::thread(ctx, me)?.sees_other(ctx, &keeper)
+    if !hive && !succession.takes_over(&owner.id, job.at) {
+        return Ok(false);
+    }
+    sees(owner)
+}
+
+/// Whom a caller sees as the keepers of kept sandboxes, for one weighing:
+/// with no caller (the member, or the hub), any job's; else
+/// [`keeper_reached`], whether it is its project's Hive read once, and what
+/// it took over ([`Succession`]) read only once a job neither its own nor
+/// seen as Hive needs it. The one rule every read of a kept sandbox goes
+/// by: whose it is ([`owns_kept_sandbox`]), where it is
+/// ([`resolve_kept_provider`]), how long it has left ([`kept_time_left`],
+/// [`taken_time_left`]), and whether it is gone ([`kept_destroyed`]) or
+/// going ([`kept_destroying`]).
+struct KeeperSight<'a> {
+    me: Option<&'a Thread>,
+    hive: bool,
+    succession: std::cell::OnceCell<Succession>,
+}
+
+impl<'a> KeeperSight<'a> {
+    fn of(ctx: &Ctx, caller: Option<&'a Thread>) -> R<KeeperSight<'a>> {
+        let hive = match caller {
+            Some(me) => is_hive(ctx, me)?,
+            None => false,
+        };
+        Ok(KeeperSight { me: caller, hive, succession: std::cell::OnceCell::new() })
+    }
+
+    fn sees(&self, ctx: &Ctx, job: &Job) -> R<bool> {
+        let Some(me) = self.me else { return Ok(true) };
+        if job.thread == me.id {
+            return Ok(true);
+        }
+        if !self.hive && self.succession.get().is_none() {
+            let claimed = ctx.list::<Item>(crate::store::OWED_ITEMS_CLAIMED_BY, &[Sql::Text(me.id.to_string())])?;
+            let _ = self.succession.set(Succession::of(me, claimed, ctx.now));
+        }
+        let none = Succession::default();
+        let owner = ctx.get::<Thread>(job.thread.as_str())?;
+        keeper_reached(me, self.hive, owner.as_ref(), job, self.succession.get().unwrap_or(&none), |owner| super::sight::Viewer::thread(ctx, me)?.sees_other(ctx, owner))
+    }
 }
 
 /// The thread a command is weighed as: the thread sending it, or the one
@@ -1413,8 +1498,9 @@ fn kept_provider_as(ctx: &Ctx, providers: &[SandboxProvider], id: &str, approved
 enum KeptCaller {
     /// The member's own word: any job's in the workspace.
     Any,
-    /// A thread's: its own jobs', or, as its project's Hive, those of the
-    /// threads in its project it sees ([`keeper_visible`]).
+    /// A thread's: its own jobs', and those of the threads in its project
+    /// it sees as their project's Hive or as the thread that took over
+    /// their work ([`keeper_reached`]).
     Thread(Box<Thread>),
     /// Anyone else, the hub included, or a thread not there: none (fail
     /// closed).
@@ -3568,6 +3654,58 @@ mod tests {
                 assert_eq!(said, w.runs(&hive, "sb-none", on, None).replace("sb-none", sandbox));
             }
         }
+    }
+
+    /// A thread that took over the item a thread of its project held when
+    /// its job kept a sandbox runs in it unasked while it sees that thread,
+    /// its queued job held to the time the sandbox has left. Once a sealed
+    /// wall stands between the two it is nothing of its: asked in the very
+    /// words of one no job kept, told nothing by any read of it, and its
+    /// job taken before the wall turned away at its turn.
+    #[test]
+    fn a_kept_sandbox_across_a_sealed_wall_is_not_the_threads_that_took_its_work_over() {
+        let mut w = Walls::unsealed();
+        let (member, lab, rack) = (w.member.clone(), w.lab.clone(), w.rack.clone());
+        let (keeper, successor) = (w.web_walled.clone(), w.web_worker.clone());
+        let web = w.store.find::<Thread>(successor.as_str()).unwrap().unwrap().project;
+        let Output::Created { row: outcome } = w.apply(&member, "outcome.create", serde_json::json!({ "project": web, "title": "Sweep" })) else { panic!("no outcome") };
+        let Output::Filed { item, .. } = w.apply(&member, "item.file", serde_json::json!({ "outcome": outcome.id, "title": "Sweep", "closes_on": { "kind": "manual" } })) else { panic!("no item") };
+        w.apply(&member, "item.claim", serde_json::json!({ "item": item, "thread": keeper, "lease": 600_000 }));
+        w.kept(&keeper, &lab, "sb-lab", 7_200);
+        w.kept(&keeper, &rack, "sb-rack", 7_200);
+        w.apply(&member, "item.release", serde_json::json!({ "item": item }));
+        assert_eq!(w.told(Some(&successor), "sb-rack", None), (Some(false), Ok(None), None), "nothing taken over yet");
+        w.apply(&member, "item.claim", serde_json::json!({ "item": item, "thread": successor, "lease": 600_000 }));
+
+        // No wall: the keeper's sandbox is the successor's too.
+        assert_eq!(w.told(Some(&successor), "sb-rack", None), (Some(true), Ok(Some(rack.clone())), Some(7_200_000)));
+        assert_eq!(w.runs(&successor, "sb-rack", None, None), format!("ran on {rack}"));
+        assert!(w.runs(&successor, "sb-rack", None, Some(10_800)).starts_with("refused: "), "it would outlive it");
+        assert_eq!(w.runs(&successor, "sb-lab", None, None), format!("ran on {lab}"));
+        let queued = w.store.all::<Job>().unwrap().into_iter().find(|j| j.thread == successor && j.sandbox.as_ref().and_then(|s| s.sandbox.as_deref()) == Some("sb-lab")).unwrap();
+        assert!(!w.turned_away(&queued, "sb-lab", None, &[]));
+        let left = w.store.taken_sandbox_time_left(&queued, &lab, "sb-lab", 1_000).unwrap();
+        assert_eq!(left, Some(super::KeptTimeLeft { left: 7_200_000, told: true }), "its turn is held to the time left");
+
+        // The wall goes up between them: nothing of it is the successor's.
+        w.seal();
+        let at = w.store.all::<Job>().unwrap().into_iter().find(|j| j.sandbox_id.as_deref() == Some("sb-rack")).unwrap().at;
+        let me = w.store.find::<Thread>(successor.as_str()).unwrap().unwrap();
+        assert!(w.store.kept_sandbox_succession(&me, 1_000).unwrap().takes_over(&keeper, at), "the premise: only the wall keeps it from it");
+        for timeout_s in [None, Some(10_800)] {
+            for on in [None, Some(&rack), Some(&lab)] {
+                let said = w.runs(&successor, "sb-rack", on, timeout_s);
+                assert!(said.starts_with("asked: "), "{on:?}: {said}");
+                assert_eq!(said, w.runs(&successor, "sb-none", on, timeout_s).replace("sb-none", "sb-rack"), "{on:?}: as one that is not there");
+            }
+        }
+        for on in [None, Some(&rack)] {
+            assert_eq!(w.told(Some(&successor), "sb-rack", on), (Some(false), Ok(None), None), "{on:?}");
+        }
+        assert!(w.turned_away(&queued, "sb-lab", None, &[]), "taken before the wall, turned away after");
+        assert_eq!(w.store.taken_sandbox_time_left(&queued, &lab, "sb-lab", 1_000).unwrap(), None);
+        // Its keeper: as before.
+        assert_eq!(w.told(Some(&keeper), "sb-rack", None), (Some(true), Ok(Some(rack.clone())), Some(7_200_000)));
     }
 
     /// One id kept on both sides of a sealed wall is, to the Hive, the one

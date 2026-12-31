@@ -296,6 +296,8 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// it took it ([`HubFrame::HeldReturned`]) ([`HELD_RETURN_FEATURE`]). A
 /// node without it keeps such a message for the hub's next turn, as before;
 /// a hub without it is never handed one, nor sent the frame.
+/// `asker_check`: the node asks whether a thread is still its to ask for,
+/// before a run in one whose token it holds ([`ASKER_CHECK_FEATURE`]).
 /// `integration_sandbox` and `integration_egress_confinement` are not
 /// among them: a node says them only where it can hold a call from
 /// elsewhere in the OS's own sandbox, its network included
@@ -406,6 +408,8 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::verification::VERIFICATION_REQUIRED_FEATURE,
     HELPER_IN_VM_FEATURE,
     HELD_RETURN_FEATURE,
+    ASKER_CHECK_FEATURE,
+    NODE_DIAGNOSTICS_FEATURE,
 ];
 
 /// `helper_in_vm`: the node says in [`HelperFrame::in_vm`] whether the thread
@@ -413,6 +417,18 @@ pub const WIRE_FEATURES: &[&str] = &[
 /// node says it only to a hub whose welcome names this. A hub takes a node
 /// without it to have said nothing, and goes by what it knows itself.
 pub const HELPER_IN_VM_FEATURE: &str = "helper_in_vm";
+
+/// `asker_check`: a node that holds the token of the thread a run is asked for
+/// in, so has no leave to ask for ([`HelperFrame`]), asks the hub all the same
+/// whether the thread that asks still runs on it ([`AskerCheck`]), and starts
+/// nothing unless the hub says so ([`AskerChecked`]). A node asks it only of a
+/// hub whose welcome names this; with one from before, the token is enough.
+pub const ASKER_CHECK_FEATURE: &str = "asker_check";
+
+/// `node_diagnostics`: the node sends its own look at its disk, logs and
+/// stores ([`NodeFrame::Diagnostics`]), and the hub keeps the last one for
+/// `node.diagnostics`. A node never sends one to a hub without it.
+pub const NODE_DIAGNOSTICS_FEATURE: &str = "node_diagnostics";
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
 /// each to the harness as an MCP image content block
@@ -1035,6 +1051,10 @@ pub enum NodeFrame {
     /// A thread an agent wants to start, with the thread that asks: a
     /// question the hub answers.
     Helper(HelperFrame),
+    /// Whether a thread may still ask, from this node, for a run in one whose
+    /// token the node holds: a question the hub answers. Sent only to a hub
+    /// whose welcome names [`ASKER_CHECK_FEATURE`].
+    AskerCheck(AskerCheck),
     /// A turn that has stopped making progress.
     Quiet(QuietFrame),
     /// The node is alive, how much it is carrying, how often it beats, and
@@ -1326,6 +1346,11 @@ pub enum NodeFrame {
     /// often while it is on. Sent only to a hub that says
     /// [`crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE`].
     Spotlight(crate::spotlight::NodeSpotlightReport),
+    /// The node's own look at its disk, logs and stores: sizes and counts
+    /// alone ([`crate::node_diag`]), after every welcome and every few
+    /// minutes while connected. Sent only to a hub that says
+    /// [`NODE_DIAGNOSTICS_FEATURE`], never from a sandbox.
+    Diagnostics(crate::node_diag::NodeDiagnostics),
     /// A frame from a newer node.
     #[serde(other)]
     Unknown,
@@ -2166,6 +2191,39 @@ pub struct HelperFrame {
     pub in_vm: Option<bool>,
 }
 
+/// `parent`'s agent asks for a run in `thread`, which the node holds the token
+/// of: it is at work, or was a moment ago. The run needs no leave of its own
+/// ([`HelperFrame`]), and its turn, begun by the node, would not say who asked.
+/// So the node asks first whether `parent` is still its to ask for: a thread
+/// that moved to another machine leaves work behind that asks for nothing in
+/// its name. It waits for [`AskerChecked`], asks again after every reconnect,
+/// and starts nothing with no answer in the time the settings give.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AskerCheck {
+    /// The node's own name for the question. Several may stand for one thread.
+    pub id: String,
+    pub thread: ThreadId,
+    pub parent: ThreadId,
+    pub at: Millis,
+    /// As [`HelperFrame::in_vm`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_vm: Option<bool>,
+}
+
+/// The hub's answer to an [`AskerCheck`]. It gives no leave, no token and no
+/// room, and nothing is written of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AskerChecked {
+    /// The question's.
+    pub id: String,
+    /// The run may go ahead. Left out, it may not.
+    #[serde(default)]
+    pub ok: bool,
+    /// Why it may not, for the thread that asked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
 /// A helper's question is asked no longer: the hub queued it, or the turn
 /// that asked ended before the hub allowed or refused it. Nothing was
 /// started.
@@ -2426,6 +2484,8 @@ pub enum HubFrame {
     HelperGranted(HelperGrant),
     /// The answer to a [`HelperFrame`]: the helper may not start.
     HelperRefused(HelperRefusal),
+    /// The answer to an [`AskerCheck`].
+    AskerChecked(AskerChecked),
     /// The answer to an ask a harness raised.
     Answer(AnswerOrder),
     /// An answer to a [`HelperFrame`]: the hub has the question and the
@@ -3233,8 +3293,21 @@ pub fn job_stopped_reason(why: &str) -> String {
 /// [`job_stopped_reason`]), never for anything the command did: the hub
 /// may send it again once the node is back.
 pub fn is_node_shutdown_job_failure(why: &str) -> bool {
-    let said = |prefix: &str| why == prefix || why.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(": "));
-    said(JOB_DRAINING_REFUSED) || said(JOB_STOPPING_PREFIX) || said(JOB_STOPPED_MID_RUN_PREFIX)
+    says(why, JOB_DRAINING_REFUSED) || is_node_stopping_job_failure(why)
+}
+
+/// Whether a job failed because its node was stopping already
+/// ([`job_stopping_reason`], [`job_stopped_reason`]): the connection it said
+/// so on takes no job again, and closes soon. Never for one that drains,
+/// which may be called off with its connection still up.
+pub fn is_node_stopping_job_failure(why: &str) -> bool {
+    says(why, JOB_STOPPING_PREFIX) || says(why, JOB_STOPPED_MID_RUN_PREFIX)
+}
+
+/// Whether `why` is `prefix`, alone or with more after `": "`
+/// ([`with_why`]).
+fn says(why: &str, prefix: &str) -> bool {
+    why.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
 }
 
 #[cfg(test)]
@@ -3254,6 +3327,7 @@ mod job_shutdown_reason_tests {
         assert_eq!(job_draining_reason(""), "The machine is restarting for an update; retry once it is back");
         for known in [job_draining_reason(drain), job_draining_reason(""), job_stopping_reason(why), job_stopping_reason(""), job_stopped_reason(why), job_stopped_reason("")] {
             assert!(is_node_shutdown_job_failure(&known), "{known}");
+            assert_eq!(is_node_stopping_job_failure(&known), !known.starts_with(JOB_DRAINING_REFUSED), "one that drains may be called off: {known}");
         }
         for other in [
             "",
@@ -3268,7 +3342,7 @@ mod job_shutdown_reason_tests {
             "note: The machine is restarting for an update; retry once it is back",
             "note: The machine stopped while the command was running",
         ] {
-            assert!(!is_node_shutdown_job_failure(other), "{other}");
+            assert!(!is_node_shutdown_job_failure(other) && !is_node_stopping_job_failure(other), "{other}");
         }
     }
 }
@@ -9350,6 +9424,19 @@ mod tests {
         }
     }
 
+    /// Whether a thread may still ask is asked and answered by the question's
+    /// id, and an answer that does not say yes is a no.
+    #[test]
+    fn an_askers_check_is_a_feature_and_its_answer_is_no_unless_it_says_yes() {
+        assert!(WIRE_FEATURES.contains(&ASKER_CHECK_FEATURE) && known_features().contains(&ASKER_CHECK_FEATURE));
+        let id = ThreadId::from_ulid(ulid::Ulid::from_parts(1, 2));
+        let check = |in_vm| NodeFrame::AskerCheck(AskerCheck { id: "c".into(), thread: id.clone(), parent: id.clone(), at: 2, in_vm });
+        assert_eq!(serde_json::to_value(check(None)).unwrap(), serde_json::json!({ "frame": "asker_check", "id": "c", "thread": id, "parent": id, "at": 2 }));
+        assert_eq!(serde_json::to_value(check(Some(false))).unwrap()["in_vm"], false);
+        let bare: HubFrame = serde_json::from_str(r#"{"frame":"asker_checked","id":"c"}"#).unwrap();
+        assert_eq!(bare, HubFrame::AskerChecked(AskerChecked { id: "c".into(), ok: false, reason: String::new() }));
+    }
+
     /// Itm 01MA16NM P2: only words saying the resumed session itself is gone
     /// count; a passing failure beside them never does.
     #[test]
@@ -10438,6 +10525,7 @@ mod tests {
             }),
             NodeFrame::Helper(HelperFrame { thread: thread(), parent: thread(), title: "t".into(), harness: "p".into(), model: None, at: 2, role: None, in_vm: Some(false) }),
             NodeFrame::Helper(HelperFrame { thread: thread(), parent: thread(), title: "t".into(), harness: "p".into(), model: None, at: 2, role: None, in_vm: Some(true) }),
+            NodeFrame::AskerCheck(AskerCheck { id: "c".into(), thread: thread(), parent: thread(), at: 2, in_vm: Some(false) }),
             NodeFrame::Context(ContextFrame { thread: thread(), used: Some(7), limit: None, at: 3 }),
             NodeFrame::Quiet(QuietFrame { thread: thread(), since: 1, quiet_ms: 2, last_seq: 3 }),
             NodeFrame::Heartbeat(Heartbeat { at: 4, ..Heartbeat::default() }),
@@ -11035,6 +11123,8 @@ mod tests {
                 reads_only: Some(true),
             }),
             HubFrame::HelperRefused(HelperRefusal { id: "n".into(), helper: thread(), reason: "too many at once".into() }),
+            HubFrame::AskerChecked(AskerChecked { id: "c".into(), ok: true, reason: String::new() }),
+            HubFrame::AskerChecked(AskerChecked { id: "c".into(), ok: false, reason: "it moved".into() }),
             HubFrame::Answer(AnswerOrder {
                 id: "w".into(),
                 thread: thread(),

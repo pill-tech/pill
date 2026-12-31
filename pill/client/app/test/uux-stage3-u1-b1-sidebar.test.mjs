@@ -63,7 +63,7 @@ test("S8 wiring: each head folds from one press, a grip named Move {name} moves 
   assert.match(sb, /e\.key === "ArrowUp" \? -1 : 1/);
   assert.match(sb, /Escape puts a lifted head back where it was/);
   assert.match(sb, /grip: both,/, "the grips show only with both halves");
-  assert.match(sb, /const both = \(\) => !!shownId\(\) && outcomesHere\(\);/);
+  assert.match(sb, /const both = \(\) => listsOutcomes\(\) && outcomesHere\(\);/);
   // The halves in the member's order, Outcomes' source still first (as shipped).
   const col = sb.slice(sb.indexOf("export function Column("));
   assert.match(col, /<For each=\{halves\(\)\}>/);

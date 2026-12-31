@@ -205,6 +205,18 @@ pub(crate) fn of_spend_request(conn: &rusqlite::Connection, request: &str) -> R<
     Ok(asks)
 }
 
+/// The hub's asks ([`Ask::provider_spend`]) for any payment provider's
+/// request, open and answered ones, the first raised first: never one
+/// withdrawn. The field is looked for in each row's words first, so no other
+/// ask is read whole. One that cannot be read is said in the log and left out,
+/// in the way of no other.
+pub(crate) fn of_spend_requests(conn: &rusqlite::Connection) -> R<Vec<Ask>> {
+    let mut asks = ctx::list_readable::<Ask>(conn, "state != 'withdrawn' AND instr(body, '\"spend_request_id\"') > 0", &[])?;
+    asks.retain(Ask::provider_spend);
+    asks.sort_by(|a, b| (a.raised.at, a.id.as_str()).cmp(&(b.raised.at, b.id.as_str())));
+    Ok(asks)
+}
+
 /// An outward draft, a pre-flight or a lease as it is kept when raised:
 /// its words trimmed at their ends, its integration ids lowercase (so a
 /// vault is one vault whatever its case), a lease's host canonical and its
@@ -3951,8 +3963,8 @@ pub(crate) fn owners_assistant_member(ctx: &Ctx, ask: Option<&Ask>) -> R<Option<
 
 /// The owner a caller acts for as the owner's own assistant thread,
 /// whatever ask it names: the caller is `Workspace::assistant_thread`
-/// itself, live (not archived), no contact's conversation, and the
-/// workspace has an owner (`assistant::owner_member`: the owner with the
+/// itself, live (not archived), no contact's conversation, with no side in
+/// a sealed compartment, and the workspace has an owner (`assistant::owner_member`: the owner with the
 /// lowest id). None for any other caller. Read from the connection alone,
 /// so the store's gate (`store::apply_one`) refuses every other caller
 /// before any ask or notice is read, by the same test the reducer puts.
@@ -3970,6 +3982,11 @@ pub(crate) fn owners_assistant_caller(conn: &rusqlite::Connection, actor: &Actor
         return Ok(None);
     };
     if row.state == ThreadState::Archived || row.contact_conversation() {
+        return Ok(None);
+    }
+    // One with a side in a sealed compartment (left there by a record from
+    // before moves and seals refused it) acts for no one.
+    if !super::assistant::open_thread_on(conn, &row)? {
         return Ok(None);
     }
     Ok(ctx::list::<Member>(conn, "revoked = 0", &[])?
@@ -5639,8 +5656,9 @@ fn put_notice(
 /// be, says ([`denied_spend_notice`]): how much was asked for and for whom,
 /// else the ask's title. The payee, and the title that names it, are in words
 /// the asker gave: said as they are on one line, never read as markdown in the
-/// hub's own notice.
-fn not_cancelled_words(unconfirmed: bool, title: &str, amount: Option<i64>, currency: &str, vendor: &str) -> String {
+/// hub's own notice. `approved`: what its provider approved, where that is known
+/// not to be what was asked for ([`SpendLink::approved_sum`]).
+fn not_cancelled_words(unconfirmed: bool, title: &str, amount: Option<i64>, currency: &str, vendor: &str, approved: Option<&str>) -> String {
     let said = |words: &str| pill_proto::plain_markdown::escaped(&words.split_whitespace().collect::<Vec<_>>().join(" "));
     let what = match amount {
         Some(minor) if minor > 0 && SpendLink::currency_ok(currency) && !vendor.trim().is_empty() => {
@@ -5648,10 +5666,10 @@ fn not_cancelled_words(unconfirmed: bool, title: &str, amount: Option<i64>, curr
         }
         _ => said(title),
     };
-    if unconfirmed {
-        return format!("Cancellation not confirmed in Link\n\n{what}. You denied it, but Link approved a payment. Check the payment in Link.");
-    }
-    format!("Payment not cancelled in Link\n\n{what}. You denied it, but Link approved a payment. Check the amount in Link.")
+    let title = if unconfirmed { "Cancellation not confirmed in Link" } else { "Payment not cancelled in Link" };
+    // The amount is left to check only where it is not said.
+    let check = if unconfirmed || approved.is_some() { "payment" } else { "amount" };
+    format!("{title}\n\n{what}. You denied it, but Link approved {}. Check the {check} in Link.", approved.unwrap_or("a payment"))
 }
 
 /// The Inbox's word of a payment the member denied that its provider let
@@ -5667,8 +5685,9 @@ fn not_cancelled_words(unconfirmed: bool, title: &str, amount: Option<i64>, curr
 /// takes its place, and it never comes after that one. A request that only
 /// waited when they said no is told of nowhere: nothing was let through.
 ///
-/// The amount is said as what was asked for: the provider may have approved
-/// another, which the ask never keeps, so the member is sent to look.
+/// The amount is said as what was asked for. The provider may have approved
+/// another: it is said too where the step the hub keeps names it, and the
+/// member is sent to look all the same.
 fn denied_spend_notice(ctx: &mut Ctx, ask: &Ask, index: usize) -> R<()> {
     let part = &ask.parts[index];
     let PartSpec::Spend { approval_status, next_action, approval_url, amount, currency, vendor, .. } = &part.spec else { return Ok(()) };
@@ -5696,7 +5715,7 @@ fn denied_spend_notice(ctx: &mut Ctx, ask: &Ask, index: usize) -> R<()> {
         withdraw_hub_notice(ctx, unconfirmed_key, "the payment was not cancelled at its provider")?;
         key
     };
-    let text = not_cancelled_words(unconfirmed, &ask.title, *amount, currency, vendor);
+    let text = not_cancelled_words(unconfirmed, &ask.title, *amount, currency, vendor, next.display_message.as_deref().and_then(SpendLink::approved_sum));
     // Its page, where the notice can carry it: never a reason to lose the word.
     let page = approval_url.iter().map(|url| ReviewLink { url: url.clone(), title: "Open in Link".to_owned(), note: String::new() }).collect::<Vec<_>>();
     let links = notice_links(&page).unwrap_or_default();
@@ -8169,10 +8188,14 @@ mod not_cancelled_words_tests {
     fn it_says_what_was_asked_for_else_the_asks_title() {
         let said = |what: &str| format!("Payment not cancelled in Link\n\n{what}. You denied it, but Link approved a payment. Check the amount in Link.");
         let title = " Pay\r\n*now* ";
-        assert_eq!(not_cancelled_words(false, title, Some(14_000), "usd", "Corner Catering"), said("140.00 USD requested for Corner Catering"));
-        assert_eq!(not_cancelled_words(false, title, Some(5_000), " JPY ", " Corner\n\n# Catering "), said("5000 JPY requested for Corner \\# Catering"));
+        assert_eq!(not_cancelled_words(false, title, Some(14_000), "usd", "Corner Catering", None), said("140.00 USD requested for Corner Catering"));
+        assert_eq!(not_cancelled_words(false, title, Some(5_000), " JPY ", " Corner\n\n# Catering ", None), said("5000 JPY requested for Corner \\# Catering"));
         for (amount, currency, vendor) in [(None, "USD", "Shop"), (Some(0), "USD", "Shop"), (Some(14_000), "", "Shop"), (Some(14_000), "US dollars", "Shop"), (Some(14_000), "USD", " \n ")] {
-            assert_eq!(not_cancelled_words(false, title, amount, currency, vendor), said("Pay \\*now\\*"), "{amount:?} {currency:?} {vendor:?}");
+            assert_eq!(not_cancelled_words(false, title, amount, currency, vendor, None), said("Pay \\*now\\*"), "{amount:?} {currency:?} {vendor:?}");
+        }
+        for (unconfirmed, title) in [(true, "Cancellation not confirmed in Link"), (false, "Payment not cancelled in Link")] {
+            let said = format!("{title}\n\n140.00 USD requested for Corner Catering. You denied it, but Link approved 150.00 USD. Check the payment in Link.");
+            assert_eq!(not_cancelled_words(unconfirmed, "Pay", Some(14_000), "usd", "Corner Catering", Some("150.00 USD")), said);
         }
     }
 }

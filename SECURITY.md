@@ -60,9 +60,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   **Update**, or by itself while auto-update or **Download updates automatically** is on, and installs
   it when you restart or quit Pill. The hub's `User-Agent` header names only the release (`pill-hub/<version>`): no commit
   hash, no instance ID, and no hardware or OS details. The desktop app's
-  names only its own release (`pill-desktop/<version>`). When you update, or when auto-update (off by default in
-  Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
-  from the addresses in the manifest, and each file is checked against it. On the `stable` track the
+  names only its own release (`pill-desktop/<version>`). A build from source that is given no release
+  version sends `0.1.0` in its place (`pill-hub/0.1.0`, `pill-desktop/0.1.0`), as does any hub started
+  with `PILL_HUB_DEMO_SEATS=1`, and the counts below leave those out. When you update, or when
+  auto-update (off by default in Settings → Updates) starts one, downloads fetch the signed file for
+  each machine's platform from the addresses in the manifest, and each file is checked against it. On the `stable` track the
   hub and the desktop app also fetch the release's build provenance (`slsa-provenance.sigstore.json`,
   and `sigstore-trusted-root.json` with its signature where there is one) from the same release's
   folder on the same servers, and check on your machine that this repository's release workflow
@@ -141,11 +143,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   image is installed. For each harness you have in Settings, and no other, the node downloads the
   Linux build for the machine's own processor (x86_64 or arm64) that the image does not carry, at the
   version this release pins, and checks every archive against its pinned SHA-256 before it is
-  unpacked. Claude Code, Codex, Codex Security, OpenCode and Pi come from `registry.npmjs.org`,
-  Antigravity from `dl.google.com` and `storage.googleapis.com`, and Muse Code from
-  `lookaside.facebook.com` (on Windows, Claude Code and Codex alone). They are 130 to 515 MB each,
-  Pi less. They run inside the VM only, and no VM can write them. The `User-Agent` header names only
-  the node's release (`pill-node/<version>`), and to Muse Code's server the launcher it serves
+  unpacked. Claude Code, Codex, Codex Security, OpenCode, Pi and Cursor come from
+  `registry.npmjs.org`, Antigravity from `dl.google.com` and `storage.googleapis.com`, Muse Code from
+  `lookaside.facebook.com`, Devin from `static.devin.ai`, fx from `releases.fx.sh`, Grok from `x.ai`,
+  and Hermes from `files.pythonhosted.org` (on Windows, not Cursor, Devin, fx, Grok
+  or Hermes). Most are 90 to 515 MB each; Pi, Cursor and fx are less. They run inside the VM only,
+  and no VM can write them. The `User-Agent` header names only the node's release
+  (`pill-node/<version>`), and to Muse Code's server the launcher it serves
   (`muse-code/launcher-4`). It downloads each once per pinned version, and tries again after a minute,
   5, 15 and 60 minutes while it fails. `PILL_VM_AUTO_FETCH=0` turns this off too.
 - **A harness's requests from an Isolated VM.** A harness in a VM holds no credential: the node adds
@@ -154,7 +158,12 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   place, `cloudcode-pa.googleapis.com`, with a certificate made for that run alone whose key never
   enters the VM; it takes one request there (`v1internal:loadCodeAssist`), adds your sign-in, and
   sends it on to Google. Where that sign-in is one the node holds itself, it is renewed at
-  `oauth2.googleapis.com`. What else that harness asks over HTTPS passes through untouched, to port
+  `oauth2.googleapis.com`. For Cursor the node trades your API key for a session's token at
+  `api2.cursor.sh` itself, as Cursor's own SDK does, keeps that token out of the VM, and asks
+  `api.cursor.com` for your models with the key; for Devin it puts your key in the one field of a
+  request's body that holds it, as well as in its header. Devin starts no session without asking who
+  is signed in (`GetUserStatus`), so your Devin account's name and email address do reach the VM. What
+  else Antigravity on a Google account asks over HTTPS passes through untouched, to port
   443 of public addresses only, and never to this machine's own.
 - **`pill-node` for cloud sandboxes (`releases.pill.dev`).** Only once you add a sandbox provider
   that runs threads. When the hub starts a thread's cloud sandbox, wakes one whose `pill-node` is too
@@ -208,8 +217,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   their duration, client count, coarse traffic size, country and the hub's release channel (`stable` or
   `redpill`, read from that `User-Agent`), under a keyed hash of the hub's relay ID that stays the same
   for that hub. It never stores the ID itself, the version or the `User-Agent` itself, IP addresses or
-  anything you send. A development build's own connection, heartbeat and tunnel events are not counted
-  at all (a pairing link opened for one still is). Individual event rows are kept for about 90 days and
+  anything you send. A development build's own connection, heartbeat and tunnel events
+  (`pill-hub/0.1.0`, as above) are not counted at all (a pairing link opened for one still is).
+  Individual event rows are kept for about 90 days and
   daily active cohort pairs are archived for aggregate retention (see `https://pill.dev/privacy/`).
 - **External agents (`pill/agent-skill/pill-agent.mjs`).** The client an agent of yours outside Pill
   runs on its own machine connects only to the hub or relay its pairing link names, through the
@@ -264,6 +274,18 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   relay's links are on this domain of their own, so files never share one with `pill.link`. With a
   relay of your own, links are on that relay's address, or on the origin
   `PILL_LINK_DOWNLOADS_ORIGIN` on the hub names (an `https://` origin that reaches your relay).
+- **Public card links (`cards.pill.link`).** Only while you keep the relay on, only where the hub is
+  told that cards are served (`PILL_LINK_CARDS_ORIGIN`, set on the hub and the same on the relay,
+  names the address), and only for a card shared as a public link on your word, your approval or a
+  standing permission you gave; any other card shows in Pill alone. The hosted relay does not serve
+  cards yet. The hub never connects to `cards.pill.link` itself: it answers each request
+  for `/c/<hub>/<token>` over its relay connection. **A public card is not end to end encrypted**: it
+  is HTTPS to the relay, which passes on the page, its files, a password typed to open it and
+  anything sent from it, and could read them. The relay stores none of its content. Anyone who has
+  the link can open it, with its password if it has one, until you turn it off or it runs out: after
+  7 days unless it was given another end (365 days at most) or none. With a relay of your own, links
+  can be on that relay's address instead (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` on the hub and the
+  relay).
 - **Agent CLIs.** Agents run the CLIs you pick (Claude Code, Codex and others), and those talk to
   their own providers. A node installs those CLIs when you ask, or when a thread needs one that is
   not there yet, from the npm registry (`registry.npmjs.org`), Meta (`lookaside.facebook.com`, for
@@ -320,7 +342,10 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   user alone), and are never sent to the hub or written to `~/.aws`.
 - **Hosted MCP servers' sign-ins.** Only for an integration that is a hosted MCP server, the hub
   signs in and calls the server itself, at the address in its manifest and the sign-in addresses
-  that server names, each on the server's own host or one the manifest names. When a sign-in is let
+  that server names, each on the server's own host or one the manifest names. Where a built-in one
+  signs in with an API key that its server's free tools never read, the hub also checks the key with
+  the service itself, at a host the manifest names: when you test the profile, and in the background
+  health check. When a sign-in is let
   go (its integration disconnected, its profile removed or its level lowered), the hub asks the same
   sign-in server to revoke its tokens, where that server names an address for it on one of those
   hosts. One is only deleted here, and stays valid at the service until it lapses or you remove
@@ -335,6 +360,37 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   These requests, and those to Pill's QuickBooks sign-in broker, to Intuit and to Google Workspace
   for your documents, which go out the same way, carry a `User-Agent` header that names only the
   app's version (`Pill/<version>`), unless the integration sets its own.
+- **Built-in integrations' sign-in checks.** Only for a profile of one of the integrations below,
+  where the program or server has no free check of its own that proves the sign-in. Pill asks the
+  service itself, with one request that changes nothing there: when the sign-in is tested, in setup
+  or later (by you or an agent), and in the background health check, about every 30 minutes (hourly
+  once it is found signed out), never while the integration is paused or disconnected. The node that
+  hosts the profile makes it, with the secret it keeps for that profile:
+  - WordPress (WP-CLI), signed in to a site: `GET <your site>/wp-json/wp/v2/users/me`, with your
+    username and application password as Basic auth.
+  - Resend: `GET https://api.resend.com/domains`, with the API key as `Authorization: Bearer`.
+  - Figma and Figma Code Connect: `GET https://api.figma.com/v1/me`, with the token in
+    `X-Figma-Token`.
+  - Zotero: `GET https://api.zotero.org/keys/current`, with the key in `Zotero-API-Key`.
+  - vdirsyncer, signed in with a password: a CalDAV `PROPFIND` (`Depth: 0`, asking only who is signed
+    in) with your username or email and that password as Basic auth, to `https://caldav.icloud.com/`,
+    `https://caldav.fastmail.com/dav/calendars`, `<your Nextcloud>/remote.php/dav/`, or the calendar
+    address you gave for another server. Its Google sign-in has no such check.
+
+  RentCast is a hosted server, so the hub makes its check, as above:
+  `GET https://api.rentcast.io/v1/avm/value`, with the key in `X-Api-Key` and no property named, so
+  that a working key is answered with an error that is not billed. Should one ever be answered as a
+  call that may be billed, the background check stops until a test passes. The check is in the hub
+  ahead of the integration, which Pill does not ship yet; nothing is sent until it does and you set
+  it up.
+
+  Each goes over `https://` alone, to a host looked up once: every address it gives must be public
+  (never this machine, your local network or your tailnet), and the request goes only to an address
+  checked that way. No redirect is followed, so the secret goes to no other host. A service's fixed
+  address must also be on a host its manifest names in `permissions.network`. Pill keeps nothing of
+  the answer but whether the sign-in passed, or why not. A plugin of your own never gets one of these
+  checks, even under the same id. The node's requests carry no `User-Agent`; the hub's carries
+  `Pill/<version>`.
 - **QuickBooks Online sign-ins (`oauth.pill.dev`).** Only for a QuickBooks integration profile.
   Intuit gives sign-ins only to an app that keeps a secret, so Pill's own broker at
   `oauth.pill.dev` keeps that secret and stores nothing else. When you sign in, the hub reads
@@ -533,8 +589,14 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   Whisper), redirected to GitHub's release file hosts (`release-assets.githubusercontent.com`,
   `objects.githubusercontent.com`). The hub fetches it when you download or install a local model,
   when you choose an installed local model, and as it starts when the local model in use has
-  none. Each release file is pinned in the hub by its SHA-256 and size, checked before anything is
-  taken out of it, and only the named files are kept, under the hub's folder. `ffmpeg`, which
+  none. For Parakeet it also fetches sherpa-onnx's library from the same release, to keep the model
+  loaded between recordings. That library runs in a program of its own, `pill-dictation-worker`,
+  which the hub starts and talks to over pipes, and which has none of the hub's keys or data. On
+  macOS it is the only Pill program allowed to load a library that Pill's own team did not sign, so
+  it loads only the two files whose SHA-256 is built into it, checked just before they are loaded.
+  That does not keep out a program already running as you that swaps a file in the moment between.
+  `pill-hub` keeps macOS's library validation. Each release file is pinned in the hub by its SHA-256 and size, checked before
+  anything is taken out of it, and only the named files are kept, under the hub's folder. `ffmpeg`, which
   turns voice notes that are not WAV (CAF, Ogg, M4A) into WAV for a local model or chat audio, is
   the machine's own when it is on the `PATH`; when it is not, the hub downloads a pinned static
   build (`ffmpeg` and `ffprobe` alone) from `github.com` (`motrixapp/ffmpeg-static`, the same
@@ -694,7 +756,10 @@ dials nothing you did not ask for.
   its clients' address beyond this machine (`PILL_HUB_CLIENTS=0.0.0.0:<port>`). Turning `lan` off in
   the connection settings stops offering it to screens; the hub still listens where you told it to.
 - **The relay.** While you keep it on, the hub keeps one outbound connection to `pill.link` (or the
-  relay you name). The relay sees only ciphertext.
+  relay you name). What passes between your devices and your hub is end-to-end encrypted, so the
+  relay sees only ciphertext. The exceptions are links made for someone without Pill to open:
+  temporary download links and public card links go over HTTPS through the relay, which could read
+  them (see "Download links" and "Public card links" above).
 - **Your pill-router.** While you keep a pill-router connected and on, the hub asks it, at the
   address you gave and with its key where you gave one, what it can do (every five minutes) and,
   every minute, about the provider's ids of the answers your harnesses' own transcripts name from
@@ -1155,7 +1220,8 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   - The check that no word of the caller's names a path outside its folder reads words: host paths,
     and variables expanded into one; where the manifest says so (`runtime.block_coder_paths`:
     auto-editor, Beancount, FFmpeg, hledger, ImageMagick, MediaInfo, pandoc, samtools), schemes and
-    coders aimed at one (`text:/etc/passwd`); and where it says so
+    coders aimed at one (`text:/etc/passwd`) and one spelled with percent-escapes
+    (`%2Fetc%2Fpasswd`, which pandoc decodes); and where it says so
     (`runtime.block_bare_env_vars`: Email, Beancount), bare variables. A manifest's
     `runtime.blocked_arg_substrings` (`${` on Email, `:file` on Cloudflare) refuses a word holding
     one anywhere in it, on local and proxied runs alike. A drive-relative path (`C:x`) is checked
@@ -1541,7 +1607,9 @@ these from a caller that shows the local key alone, and takes them only from a s
   signing off a page (`page.sign_off`), releasing a hold that waits for a
   member's go (`hold.release`) or taking off a wait on one (`wait.remove`, `item.wait` with `replace`; a hold that
   waits for a time or a task is not held), spending a saved reset
-  (`account.spend_reset`), and rolling Production back (`integration.web_deploy_rollback`);
+  (`account.spend_reset`), rolling Production back (`integration.web_deploy_rollback`), and updating the desktop
+  app that runs the hub (`fleet.desktop_update`), restarting it into its update (`fleet.desktop_restart`) or calling
+  that restart off (`fleet.desktop_cancel_restart`);
 - taking a cloud sandbox's screen over from its agent, or handing it back (`integration_session.takeover`), and
   asking for a ticket that watches and drives one (`integration_session.vnc_ticket`);
 - anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
@@ -1714,6 +1782,21 @@ names there give the thread nothing.
 `PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
 local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app
 never passes it on to its hub, and a hub that has it set says so in its log as it starts.
+
+**The desktop app's update, from another device.** The hub the desktop app starts asks that app a few things
+over the loopback: how its own update stands, to download the one it found, to restart into it at once or in a
+moment, and to call that restart off. The app listens on
+`127.0.0.1` alone, on a port the system picks, and answers only a request that names that very address, comes
+from no web page (any `Origin` is refused) and carries a token made afresh at each launch. The app hands the
+token to its hub in the environment, and the hub takes it out of there before it starts anything: no node,
+plugin or agent inherits it. The app's own watchdog (`pill-watchdog`), which starts the hub again should it stop,
+is given the same environment and keeps it. Another program of your own user could still read it from either
+process; all it could do with it is take or put off an update the app itself found and checked, and what quitting Pill does.
+None of it names a version or an address. These are yours alone (`fleet.desktop_update`, `fleet.desktop_restart`,
+`fleet.desktop_cancel_restart`), from the desktop app or a paired device: no thread, no other member and, once a
+device is paired, not the local key alone. Auto-update, where you turned it on, asks the same by itself within its
+schedule, and never again for a version you called off. The app checks the build's signature and digest again before
+it goes in, however the restart was asked for.
 
 **The desktop app's own token.** The desktop app keeps its device token in the system's key store, one
 item per data folder. It hands the token to its own page in memory each time the page loads, and never

@@ -158,6 +158,7 @@ const FILLED: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> =
   [/^(\d+) conflicts?$/, (m) => t("settingsInline.sync.conflictCount", { n: m[1]! })],
   [/^(\d+) changes? not sent$/, (m) => t("settingsInline.sync.notSentCount", { n: m[1]! })],
   [/^(\d+) logins? can't be read$/, (m) => t("settingsInline.sync.unreadCount", { n: m[1]! })],
+  [/^(\d+) logins?$/, (m) => t("settingsInline.sync.loginCount", { n: m[1]! })],
   [/^(\d+) pulled$/, (m) => t("settingsInline.sync.pulledCount", { n: m[1]! })],
   [/^(\d+) removed$/, (m) => t("settingsInline.sync.removedCount", { n: m[1]! })],
   [/^(\d+) pushed$/, (m) => t("settingsInline.sync.pushedCount", { n: m[1]! })],

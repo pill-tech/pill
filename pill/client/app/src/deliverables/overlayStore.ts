@@ -5,6 +5,7 @@
 import { createSignal } from "solid-js";
 import type { DeliverableTarget } from "./DeliverableView";
 import type { DeliverableNoteSink } from "./noteSinkBridge";
+import { sheetAway } from "../kit/sheetAway";
 import { focusSpot, type FocusSpot } from "../shell/focusBack";
 import { captureOrigin, collapseGhost, dropOrigin, peekOriginElement, shrinkTarget } from "../shell/spatialTransition";
 
@@ -88,8 +89,14 @@ function focusedOpener(): HTMLElement | null {
   return typeof HTMLElement !== "undefined" && a instanceof HTMLElement && a !== document.body && !a.closest(".dlo") ? a : null;
 }
 
-/** Opens a file in the overlay, in place of any open now (keeping the first one's opener). */
-export function openDeliverableOverlay(req: OverlayRequest): OverlayOpen {
+/** Opens a file in the overlay, in place of any open now (keeping the first one's opener). Null when a sheet it was
+ * opened from stands in its way: it opens once that has closed. */
+export function openDeliverableOverlay(req: OverlayRequest): OverlayOpen | null {
+  const away = sheetAway();
+  if (away) {
+    void away.then(() => openDeliverableOverlay(req));
+    return null;
+  }
   const opener = current ? current.opener : focusedOpener();
   const open: OverlayOpen = { ...req, seq: ++seq, opener, back: current ? current.back : focusSpot(opener) };
   // Opened afresh, it grows from what opened it (a card that said so first keeps its say), and shrinks back onto that

@@ -58,8 +58,8 @@
         "label": "Personal access token",
         "create_url": "https://www.figma.com/settings",
         "create_note": "Under Security, choose Generate new token.",
-        "permissions": { "read_only": ["File content: Read only", "Dev resources: Read only"] },
-        "placeholder": "figd_…"
+        "permissions": { "read_only": ["File content: Read", "Dev resources: Read"] },
+        "placeholder": "figd_..."
       }
     ],
     "permissions": {

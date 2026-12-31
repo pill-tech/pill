@@ -209,6 +209,38 @@ fn is_change(event: &notify::Event) -> bool {
     }
 }
 
+/// Held by the worker the folder watches kick: they end with it, also when
+/// its runtime goes with no [`Plugins::shutdown`]. The agents' host keeps
+/// [`Inner`] alive then, and each watch left in it holds an inotify instance
+/// (Linux allows a user 128) until the process ends.
+struct Watching(Weak<Inner>);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.stop_watching();
+        }
+    }
+}
+
+impl Inner {
+    /// Keep a folder watch, unless the watching stopped while it was being
+    /// installed (on the blocking pool, where no abort reaches it).
+    fn keep_watch(&self, slot: &Mutex<Option<crate::fs_watch::FsWatch>>, watch: crate::fs_watch::FsWatch) {
+        let kick = lock(&self.kick);
+        if kick.is_some() {
+            *lock(slot) = Some(watch);
+        }
+    }
+
+    /// `kick` first: a watch installed from here on isn't kept.
+    fn stop_watching(&self) {
+        lock(&self.kick).take();
+        lock(&self.watch).take();
+        lock(&self.builtin_watch).take();
+    }
+}
+
 /// The engine's plugin service. Cheap to clone.
 #[derive(Clone)]
 pub struct Plugins {
@@ -695,7 +727,7 @@ impl Plugins {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         *lock(&self.inner.kick) = Some(tx.clone());
-        let worker = runtime.spawn(Self::worker(Arc::downgrade(&self.inner), rx));
+        let worker = runtime.spawn(Self::worker(Watching(Arc::downgrade(&self.inner)), rx));
         let this = self.clone();
         let setup = runtime.spawn(async move {
             let plugins_dir = this.inner.plugins_dir.clone();
@@ -768,7 +800,7 @@ impl Plugins {
                 let _ = tx.send(kick);
             },
         );
-        *lock(&self.inner.watch) = Some(watch);
+        self.inner.keep_watch(&self.inner.watch, watch);
     }
 
     /// Watches Zeron's own plugins' folder: any change there rescans (the
@@ -781,13 +813,11 @@ impl Plugins {
                 let _ = tx.send(Kick::Rescan);
             }
         });
-        *lock(&self.inner.builtin_watch) = Some(watch);
+        self.inner.keep_watch(&self.inner.builtin_watch, watch);
     }
 
     pub fn shutdown(&self) {
-        lock(&self.inner.watch).take();
-        lock(&self.inner.builtin_watch).take();
-        lock(&self.inner.kick).take();
+        self.inner.stop_watching();
         for task in lock(&self.inner.tasks).drain(..) {
             task.abort();
         }
@@ -806,9 +836,9 @@ impl Plugins {
 
     /// Debounce: rescan 200 ms after the last change (300 ms when an own
     /// plugin is re-signed first).
-    async fn worker(weak: Weak<Inner>, mut rx: mpsc::UnboundedReceiver<Kick>) {
+    async fn worker(watching: Watching, mut rx: mpsc::UnboundedReceiver<Kick>) {
         while let Some(first) = rx.recv().await {
-            let Some(inner) = weak.upgrade() else { return };
+            let Some(inner) = watching.0.upgrade() else { return };
             let plugins = Plugins { inner };
             let mut scan = false;
             let mut resign: HashSet<String> = HashSet::new();

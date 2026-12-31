@@ -804,7 +804,7 @@ test("P2-1: closing an outcome with a task open steps back over both; Back never
   assert.deepEqual(entries, [["replace", "#/p/prj_1/"]]);
   assert.equal(cold.R.back(), false, "the project's page is the top");
   // The wiring: Outcome's Close runs closeTo over the outcome's own entries.
-  assert.match(source("outcome/Outcome.tsx"), /closeTo\(\{ project: at, screen: up \?/);
+  assert.match(source("outcome/Outcome.tsx"), /closeTo\(up \? \{ project: at, screen: \{ kind: "outcome", id: str\(up\.id\) \} \} : parentOf\(/);
 });
 
 test("P2-2: Settings' Leave and a contact wiki's Back step back over their pages: no ping-pong", async () => {

@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = resolve(APP, "src");
@@ -219,11 +220,11 @@ async function openChrome(url) {
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await send("Page.navigate", { url });
-  const run = async (expression) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(`${expression.slice(0, 300)}: ${J(r.exceptionDetails).slice(0, 900)}`);
-    return r.result.value;
-  };
+  // The page's own exception says the expression too, as any other failure of evalInSession's does.
+  const run = (expression) =>
+    evalInSession(send, sessionId, expression).catch((e) => {
+      throw e?.exceptionDetails ? Object.assign(new Error(`${expression.slice(0, 300)}: ${J(e.exceptionDetails).slice(0, 900)}`), { exceptionDetails: e.exceptionDetails }) : e;
+    });
   const until = async (expression, ms = 10_000) => {
     for (const end = Date.now() + ms; ; await wait(40)) {
       const v = await run(expression).catch(() => null);

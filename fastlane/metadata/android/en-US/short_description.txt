@@ -1,1 +1,1 @@
-Steer the AI agents on your own computers from your phone
+Self-hosted remote for local AI coding agents: steer threads and approve work

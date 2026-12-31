@@ -196,7 +196,7 @@ test("Settings 7b: Model prices is U5-A's part, and Back from a provider's page 
 
 // ---- Settings 17: a harness on each machine ---------------------------------------------------------------------
 
-const M = pick(H, ["normalizeLegacyBrand", "shownVersion", "machineEnd", "runningOnMachine", "machinesOf", "unknownRead"], [STR, HID]);
+const M = pick(H, ["normalizeLegacyBrand", "shownVersion", "machineEnd", "runningOnMachine", "machinesOf", "unknownRead"], [STR, HID, 'const awaySaid = () => "Offline";']);
 
 test("Settings 17: each state of the wire has its row's end", () => {
   const end = (m) => M.machineEnd({ node: "n", online: true, supported: true, ...m });
@@ -212,6 +212,7 @@ test("Settings 17: each state of the wire has its row's end", () => {
   assert.deepEqual(end({ installed: false }), { kind: "word", words: "Not installed" });
   assert.deepEqual(end({ state: "offline", online: false }), { kind: "word", words: "Offline" });
   assert.deepEqual(end({ online: false }), { kind: "word", words: "Offline" });
+  assert.deepEqual(M.machineEnd({ node: "n", state: "offline", online: false }, "Updating"), { kind: "word", words: "Updating" }, "why it is away, as its State on Places says it");
   assert.deepEqual(end({ state: "unsupported", supported: false }), { kind: "newer" });
   assert.deepEqual(end({ state: "error", error: "npm exited 1" }), { kind: "failed", why: "npm exited 1" });
   assert.equal(M.shownVersion("codex-cli 0.167.1"), "0.167.1");

@@ -8,7 +8,8 @@
 //! - **Non-blocking start** (`media_render_start`): above the thresholds
 //!   (`pill_proto::media_render::needs_confirmation`) a render is kept
 //!   `awaiting_approval` and nothing runs or is spent until the member's
-//!   Approve (`media_render.approve`) or an explicit `approved: true`.
+//!   Approve (`media_render.approve`) or an explicit `approved: true` in a
+//!   thread the member started.
 //!   Otherwise it is kept and answered at once: a CLI `command`
 //!   (Replicate, Blender) runs on the hub's watch in a task of its own,
 //!   bounded (at most 600 s) and never retried on a timeout, so nothing is
@@ -16,7 +17,8 @@
 //!   ElevenLabs's MCP tools) is told with `media_render_update`.
 //! - **Held to it**: a metered command ([`direct_check`]) or hosted MCP tool
 //!   ([`mcp_direct_check`]) an agent calls with no render of its own under
-//!   way is refused before anything is sent or spent.
+//!   way, reported on within [`AGENT_RENDER_GATE_TTL_MS`] and (a hosted one)
+//!   of the tool's own kind, is refused before anything is sent or spent.
 //! - **Monotonic** (`MediaRenderState::may_become`): a canceled, failed,
 //!   timed-out or succeeded render never moves again, and a canceled one
 //!   never registers its output late.
@@ -34,11 +36,11 @@ use std::time::Duration;
 
 use pill_proto::integrations_exec::{runs_subcommand, IntegrationTierRules};
 use pill_proto::media_render::{
-    self as mr, CostFigure, ElevenlabsWork, MediaCostEstimate, MediaEstimateArgs, MediaProvider, MediaRenderJob, MediaRenderOn, MediaRenderProgress, MediaRenderState, MediaRendersListArgs, MEDIA_RENDER_APPROVE_COMMAND, MEDIA_RENDER_CANCEL_COMMAND,
+    self as mr, normalized_operation, CostFigure, ElevenlabsWork, MediaCostEstimate, MediaEstimateArgs, MediaProvider, MediaRenderJob, MediaRenderOn, MediaRenderProgress, MediaRenderState, MediaRendersListArgs, RunwayWork, MEDIA_RENDER_APPROVE_COMMAND, MEDIA_RENDER_CANCEL_COMMAND,
     MEDIA_RENDER_UPSERT_COMMAND,
 };
 use pill_proto::wire::ToolSpec;
-use pill_proto::{Actor, Applied, DeliverableId, DeliverableRole, Output, ProjectId, Rejected, Thread, ThreadId};
+use pill_proto::{Actor, Applied, DeliverableId, DeliverableRole, Output, ProjectId, Rejected, Thread, ThreadId, ThreadOrigin};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -59,6 +61,9 @@ pub const CANCEL_TOOL: &str = "media_render_cancel";
 pub const TOOLS: [&str; 5] = [ESTIMATE_TOOL, START_TOOL, UPDATE_TOOL, STATUS_TOOL, CANCEL_TOOL];
 /// Those that change something: never a thread's that only reads.
 pub const WRITE_TOOLS: [&str; 3] = [START_TOOL, UPDATE_TOOL, CANCEL_TOOL];
+/// How long a render its thread drives itself opens its provider's metered
+/// calls after it was last reported on: one left with no word stops doing so.
+pub const AGENT_RENDER_GATE_TTL_MS: pill_proto::Millis = 30 * 60 * 1_000;
 /// How often a hub-run render's elapsed time is kept.
 const TICK: Duration = Duration::from_secs(2);
 /// The product feature (`pill_proto::features`) renders and their working
@@ -110,14 +115,20 @@ pub type ExecFn = Arc<dyn Fn(ThreadId, Value, bool) -> std::pin::Pin<Box<dyn std
 pub struct MediaRenderRegistry {
     conn: Mutex<Connection>,
     cancels: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
-    /// Hub-run renders a restart cut short, marked `failed` when the file
-    /// was opened: their threads are told once the hub is up ([`recover`]).
+    /// Hub-run renders a restart cut short, marked when the file was opened
+    /// (`failed`, or `succeeded` with its output not registered): their
+    /// threads are told once the hub is up ([`recover`]).
     interrupted: Mutex<Vec<MediaRenderJob>>,
     exec: Mutex<Option<ExecFn>>,
 }
 
 /// What an interrupted hub-run render says: it is never run again.
 pub const INTERRUPTED: &str = "Interrupted · not retried";
+/// Why the output of a hub-run render that succeeded was not registered,
+/// where a restart came first. Shown on its card, so it names no tool (the
+/// app's `errorToken` takes those out): how its thread registers it is said to
+/// the thread alone ([`recovered_text`]).
+pub const INTERRUPTED_REGISTER: &str = "hub restarted before output was registered";
 /// What a canceled hub-run render says: its program was not stopped.
 pub const TRACKING_STOPPED: &str = "Tracking stopped · provider run may finish";
 
@@ -179,23 +190,38 @@ impl MediaRenderRegistry {
     /// Every hub-run render left `running` by the hub before this one: its
     /// task and its call-off went with that hub, so it is marked `failed`
     /// (never run again: a second run could be billed twice) and kept to
-    /// be told to its thread.
+    /// be told to its thread. One that had `succeeded`, its output file still
+    /// waiting to be registered (up to [`crate::deliverables::COMMIT_HUB_WAIT`]),
+    /// stays so, says why it was not, and is told too: once, for one that
+    /// says why is passed over by the next restart. Those with nothing left to
+    /// register are left out as they are read, so old ones cost a start little.
     fn interrupt_runs(&self, now: pill_proto::Millis) {
-        let ids: Vec<String> = {
+        let rows: Vec<(String, String)> = {
             let conn = self.conn();
-            let Ok(mut stmt) = conn.prepare("SELECT id FROM renders WHERE state IN ('running', 'queued') AND run IS NOT NULL") else { return };
-            let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else { return };
+            // `json_extract` of a body that is not JSON would end the read, and
+            // leave every render after it as it was: `CASE` never tries one.
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT id, run FROM renders WHERE run IS NOT NULL AND (state IN ('running', 'queued') OR (state = 'succeeded' AND
+                 CASE WHEN json_valid(body) THEN json_extract(body, '$.deliverable_id') IS NULL AND json_extract(body, '$.error') IS NULL ELSE 0 END))",
+            ) else {
+                return;
+            };
+            let Ok(rows) = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))) else { return };
             rows.filter_map(Result::ok).collect()
         };
-        for id in ids {
+        for (id, run) in rows {
+            let names_output = || serde_json::from_str::<RunPlan>(&run).is_ok_and(|plan| plan.output_file_path.is_some_and(|path| !path.trim().is_empty()));
             let changed = self.change(&id, |job| {
-                if job.state.is_terminal() || job.state == MediaRenderState::AwaitingApproval {
-                    return Err("not running".into());
+                match job.state {
+                    MediaRenderState::Running | MediaRenderState::Queued => {
+                        job.state = MediaRenderState::Failed;
+                        job.error = Some(INTERRUPTED.to_owned());
+                        job.finished_at = Some(now);
+                        job.updated_at = now;
+                    }
+                    MediaRenderState::Succeeded if job.deliverable_id.is_none() && job.error.is_none() && names_output() => not_registered(job, INTERRUPTED_REGISTER, now),
+                    _ => return Err("not cut short".into()),
                 }
-                job.state = MediaRenderState::Failed;
-                job.error = Some(INTERRUPTED.to_owned());
-                job.finished_at = Some(now);
-                job.updated_at = now;
                 Ok(())
             });
             if let Ok(job) = changed {
@@ -307,15 +333,17 @@ impl MediaRenderRegistry {
     }
 
     /// Whether `thread` has a render of `provider` under way that it drives
-    /// itself: queued or running, never one still waiting for a yes, nor one
-    /// the hub runs (`command`, kept with its plan).
-    fn under_way(&self, thread: &ThreadId, provider: MediaProvider) -> Result<bool, String> {
+    /// itself and whose operation `opens` the call: queued or running, never
+    /// one still waiting for a yes, nor one the hub runs (`command`, kept with
+    /// its plan), nor one with no word for [`AGENT_RENDER_GATE_TTL_MS`] by
+    /// `now`, the hub's clock.
+    fn under_way(&self, thread: &ThreadId, provider: MediaProvider, now: pill_proto::Millis, opens: impl Fn(&str) -> bool) -> Result<bool, String> {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT body FROM renders WHERE thread = ?1 AND state IN ('queued', 'running') AND run IS NULL").map_err(|e| e.to_string())?;
         let rows = stmt.query_map(params![thread.to_string()], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
         for body in rows {
             let job: MediaRenderJob = serde_json::from_str(&body.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            if job.provider == provider {
+            if job.provider == provider && now.saturating_sub(job.updated_at) <= AGENT_RENDER_GATE_TTL_MS && opens(&job.operation) {
                 return Ok(true);
             }
         }
@@ -373,8 +401,8 @@ pub fn specs() -> Vec<ToolSpec> {
         ("deliverable_name", text("Output file name.")),
         ("media_type", text("Output type.")),
         ("external_task_id", text("Provider task id.")),
-        ("approved", json!({ "type": "boolean", "description": "The owner said yes to this cost." })),
-        ("command", json!({ "type": "array", "items": { "type": "string" }, "description": "CLI arguments run in the background (Replicate, Blender)." })),
+        ("approved", json!({ "type": "boolean", "description": "The owner said yes: counts only in a thread the owner started." })),
+        ("command", json!({ "type": "array", "items": { "type": "string" }, "description": "CLI arguments (Replicate, Blender)." })),
         ("output_file_path", text(&format!("Where `command` writes its output (<={file_mib} MiB)."))),
         ("timeout_s", int("1 to 600, default 300; never retried.")),
     ] {
@@ -724,10 +752,14 @@ async fn start(way: &WayIn, thread: &ThreadId, args: Value) -> Result<Value, Str
         }
     }
     let role = asked.output_role.unwrap_or_else(|| MediaRenderJob::default_role(asked.parent_deliverable.as_ref()));
-    let waits = estimate.requires_confirmation && !asked.approved;
+    // A thread passes on the owner's yes only where the owner talks to it:
+    // one a routine, the hub, another thread, a View or a channel started has
+    // none to pass on, so it always waits for the Approve on its card.
+    let passes_yes_on = matches!(row.origin, ThreadOrigin::Member { .. });
     // Over the threshold and approved by the thread itself: said so on its
     // card, never passed off as the owner's yes.
-    let agent_approved = estimate.requires_confirmation && asked.approved;
+    let agent_approved = estimate.requires_confirmation && asked.approved && passes_yes_on;
+    let waits = estimate.requires_confirmation && !agent_approved;
     let now = way.clock.now();
     let state = if waits { MediaRenderState::AwaitingApproval } else if run.is_some() { MediaRenderState::Running } else { MediaRenderState::Queued };
     let mut estimate = estimate;
@@ -769,6 +801,7 @@ async fn start(way: &WayIn, thread: &ThreadId, args: Value) -> Result<Value, Str
         }
     }
     let next = match state {
+        MediaRenderState::AwaitingApproval if asked.approved => "`approved` counts only in a thread the owner started: waiting for the owner's Approve on its card. Nothing runs or is spent until then. You are woken when it is approved or canceled; do not start it at the provider.",
         MediaRenderState::AwaitingApproval => "Waiting for the owner's Approve on its card: nothing runs or is spent until then. You are woken when it is approved or canceled; do not start it at the provider.",
         MediaRenderState::Running => "Running in the background on the hub's watch: you are woken when it ends. Carry on.",
         _ => "Start it at the provider now, then report progress, spend and its output with `media_render_update`.",
@@ -1023,21 +1056,56 @@ fn note_error(way: &WayIn, job: &MediaRenderJob, why: &str) -> MediaRenderJob {
         .unwrap_or_else(|_| job.clone())
 }
 
+/// What a Runway operation, or its tool's name, makes: what it is turned
+/// `_to_` first, then anything it names. A video keeps its sound
+/// (`translate_video_audio`), and is what one that names nothing makes.
+fn runway_media_type(operation: &str) -> &'static str {
+    let op = normalized_operation(operation);
+    let of = |made: &str| {
+        let has = |parts: &[&str]| parts.iter().any(|part| made.contains(part));
+        Some(if has(&["video"]) {
+            "video/mp4"
+        } else if has(&["3d"]) {
+            "model/gltf-binary"
+        } else if has(&["music", "speech", "sound", "sfx", "audio", "voice", "dub"]) {
+            "audio/mpeg"
+        } else if has(&["image", "background", "relight"]) {
+            "image/png"
+        } else {
+            return None;
+        })
+    };
+    // What it says of what it was given, whatever that was.
+    if op.starts_with("analyze") {
+        return "text/plain";
+    }
+    op.rsplit_once("_to_").and_then(|(_, made)| of(made)).or_else(|| of(&op)).unwrap_or("video/mp4")
+}
+
 fn default_media_type(provider: MediaProvider, operation: &str) -> &'static str {
-    let op = operation.to_ascii_lowercase();
     match provider {
         MediaProvider::Elevenlabs => match ElevenlabsWork::of(operation) {
             ElevenlabsWork::Transcript => "text/plain",
             ElevenlabsWork::Image => "image/png",
             ElevenlabsWork::Video | ElevenlabsWork::VideoUpscale | ElevenlabsWork::Lipsync => "video/mp4",
+            // Whatever its command wrote, or its Flow or app made, unless it is
+            // named for a node that says.
+            ElevenlabsWork::Sandbox => "application/octet-stream",
+            // A composition is a video where one is connected to it, else audio:
+            // its thread says which (`media_type`).
+            ElevenlabsWork::Unlisted => match flow_node_work(&normalized_operation(operation).replace('_', "-")) {
+                Some(ElevenlabsWork::Video) => "video/mp4",
+                Some(ElevenlabsWork::SoundEffects) => "audio/mpeg",
+                _ => "application/octet-stream",
+            },
             // A dub of a video is one: its thread says so (`media_type`).
             _ => "audio/mpeg",
         },
         // Blender (Baku) renders 3D stills.
         MediaProvider::Blender => "image/png",
-        _ if op.ends_with("image") => "image/png",
+        MediaProvider::Replicate if operation.to_ascii_lowercase().ends_with("image") => "image/png",
         MediaProvider::Replicate => "application/octet-stream",
-        MediaProvider::Runway => "video/mp4",
+        MediaProvider::Runway => runway_media_type(operation),
     }
 }
 
@@ -1047,6 +1115,7 @@ fn default_name(job: &MediaRenderJob) -> String {
         "video/mp4" => "mp4",
         "image/png" => "png",
         "text/plain" => "txt",
+        "model/gltf-binary" => "glb",
         _ => "bin",
     };
     let base: String = job.label.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1214,15 +1283,20 @@ fn metered_command(integration: &str, rules: &IntegrationTierRules, argv: &[Stri
 
 /// Holds an agent's own `integration_exec` to the render tools: a metered
 /// render is refused before it runs unless its thread drives one of that
-/// provider itself, under way ([`MediaRenderRegistry::under_way`]), so a cost
-/// and a card always come first; one the hub runs opens no second run. What
+/// provider itself, under way ([`MediaRenderRegistry::under_way`]) and heard
+/// of lately ([`AGENT_RENDER_GATE_TTL_MS`]), so a cost and a card always come
+/// first; one the hub runs opens no second run. What
 /// is kept failing to read is no render under way.
 pub(crate) fn direct_check(way: &WayIn, thread: &ThreadId, integration: &str, rules: &IntegrationTierRules, argv: &[String]) -> Result<(), String> {
     match metered_command(integration, rules, argv) {
-        Some((provider, command)) if !way.media_renders.under_way(thread, provider).unwrap_or(false) => Err(direct_refusal(provider, &command)),
+        Some((provider, command)) if !way.media_renders.under_way(thread, provider, way.clock.now(), |_| true).unwrap_or(false) => Err(direct_refusal(provider, &command)),
         _ => Ok(()),
     }
 }
+
+/// Why a render already started may open nothing, and what opens it again
+/// ([`AGENT_RENDER_GATE_TTL_MS`]).
+const GONE_QUIET: &str = "A render you drive and have not reported on for 30 minutes opens nothing until `media_render_update` reports it again.";
 
 /// What a refused direct render is said as: the way that shows its cost and
 /// its card. The call's arguments are never said back.
@@ -1234,7 +1308,7 @@ fn direct_refusal(provider: MediaProvider, command: &str) -> String {
          If it writes a file on this thread's own machine: add these same arguments as `command`, and that file as `output_file_path`. The hub runs it: do not run it yourself. \
          If it only prints its result, or {provider} is kept on another machine: leave out `command` and `output_file_path`. Once that render is queued or running, not while it waits for approval, run it with `integration_exec` and `output_file`, then report it with `{UPDATE_TOOL}` and its `media_type`. \
          `output_file` keeps only what the program prints (stdout). On another machine it can write only to its run's own folder, deleted when the run ends: have it print its result or a link, or render from a thread on that machine. \
-         A `command` with no `output_file_path` tells you at most 4 KiB of what it printed."
+         A `command` with no `output_file_path` tells you at most 4 KiB of what it printed. {GONE_QUIET}"
     )
 }
 
@@ -1253,7 +1327,7 @@ const METERED_ELEVENLABS: &[&str] = &[
 
 /// ElevenLabs's tools that generate and have no dry run: an `estimate_only`
 /// passed to one means nothing to it.
-const METERED_ELEVENLABS_ALWAYS: &[&str] = &["creative_design_voice"];
+const METERED_ELEVENLABS_ALWAYS: &[&str] = &["creative_design_voice", "creative_execute_sandbox"];
 
 /// Runway's tools that generate, edit, analyze, run a workflow or drive an
 /// ad run (its messages and answers spend too), each billed in credits
@@ -1291,30 +1365,209 @@ const METERED_RUNWAY: &[&str] = &[
     "answer_agent_run",
 ];
 
+/// Runway's tools that write and are not known to spend: those of its signed-in
+/// `tools/list` neither read-only nor in [`METERED_RUNWAY`]
+/// (`plugins/integrations/runway/AUDIT.md`).
+const KNOWN_NON_METERED_RUNWAY_WRITES: &[&str] = &[
+    "create_workflow",
+    "save_workflow_version",
+    "create_character",
+    "init_upload",
+    "complete_upload",
+    "import-claude-motion-from-url",
+    "share_asset",
+    "send_moderation_feedback",
+    "feedback",
+    "cancel_agent_run",
+];
+
+/// How the names of Runway's metered tools start: one it adds since, named so
+/// and not marked read-only, is held as they are.
+const METERED_RUNWAY_VERBS: &[&str] = &["generate_", "analyze_", "upscale_", "edit_", "expand_", "localize_", "enhance_", "convert_", "separate_", "stitch_", "swap_", "translate_", "remove_"];
+
+/// Whether an ElevenLabs tool no list here names takes `estimate_only`, as its
+/// server lists it now: what has a dry run spends without one.
+fn unlisted_elevenlabs_metered(tool: &str, descriptor: &Value) -> bool {
+    !METERED_ELEVENLABS.contains(&tool) && !METERED_ELEVENLABS_ALWAYS.contains(&tool) && descriptor.pointer("/inputSchema/properties/estimate_only").is_some()
+}
+
+/// Whether a Runway tool no list here names is, as its server lists it now,
+/// one that writes and is named as its metered ones are.
+fn unlisted_runway_metered(tool: &str, descriptor: &Value) -> bool {
+    !METERED_RUNWAY.contains(&tool) && !KNOWN_NON_METERED_RUNWAY_WRITES.contains(&tool) && !crate::remote_mcp::is_read_only_tool(descriptor) && METERED_RUNWAY_VERBS.iter().any(|verb| tool.starts_with(verb))
+}
+
 /// The provider whose credits a hosted server's `tool`, by its own name,
 /// would spend on a render; none for one that reads, prices, uploads or
 /// edits a graph, and for any other integration. A dry run is one only as
-/// ElevenLabs reads it, the boolean `true`: anything else is metered.
-fn metered_mcp_tool(integration: &str, tool: &str, arguments: &Value) -> Option<MediaProvider> {
+/// ElevenLabs reads it, the boolean `true`: anything else is metered. A tool
+/// named in no list here is told by its `descriptor`, as its server lists it
+/// now, where that is known.
+fn metered_mcp_tool(integration: &str, tool: &str, arguments: &Value, descriptor: Option<&Value>) -> Option<MediaProvider> {
     let provider = MediaProvider::ALL.into_iter().find(|p| p.integration() == integration)?;
     let metered = match provider {
-        MediaProvider::Elevenlabs => METERED_ELEVENLABS_ALWAYS.contains(&tool) || (METERED_ELEVENLABS.contains(&tool) && arguments.get("estimate_only") != Some(&Value::Bool(true))),
-        MediaProvider::Runway => METERED_RUNWAY.contains(&tool),
+        MediaProvider::Elevenlabs => {
+            let has_dry_run = METERED_ELEVENLABS.contains(&tool) || descriptor.is_some_and(|listed| unlisted_elevenlabs_metered(tool, listed));
+            METERED_ELEVENLABS_ALWAYS.contains(&tool) || (has_dry_run && arguments.get("estimate_only") != Some(&Value::Bool(true)))
+        }
+        MediaProvider::Runway => METERED_RUNWAY.contains(&tool) || descriptor.is_some_and(|listed| unlisted_runway_metered(tool, listed)),
         // Run as programs, held by [`direct_check`].
         MediaProvider::Replicate | MediaProvider::Blender => false,
     };
     metered.then_some(provider)
 }
 
+/// Whether a call of a hosted server's `tool` would spend on a render
+/// ([`metered_mcp_tool`]): what a caller with no thread of its own, a View,
+/// never makes.
+pub(crate) fn is_metered_mcp_tool(integration: &str, tool: &str, arguments: &Value, descriptor: Option<&Value>) -> bool {
+    metered_mcp_tool(integration, tool, arguments, descriptor).is_some()
+}
+
+/// The tools of a hosted provider's list, as its server gives it, that no list
+/// here names and that spend, or may: held by [`metered_mcp_tool`] as they are
+/// listed, or a Runway write not known at all. An app's own controls, which no
+/// agent calls, are left out.
+fn drifted_tools<'t>(integration: &str, tools: &'t [Value]) -> Vec<&'t str> {
+    let named = |tool: &'t Value| tool.get("name").and_then(Value::as_str);
+    let listed = tools.iter().filter(|tool| crate::remote_mcp::visible_to_model(tool));
+    match integration {
+        "elevenlabs" => listed.filter_map(|tool| named(tool).filter(|name| unlisted_elevenlabs_metered(name, tool))).collect(),
+        "runway" => listed.filter(|tool| !crate::remote_mcp::is_read_only_tool(tool)).filter_map(named).filter(|name| !METERED_RUNWAY.contains(name) && !KNOWN_NON_METERED_RUNWAY_WRITES.contains(name)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The most tools [`log_hosted_tool_drift`] remembers having said.
+const DRIFT_SAID_MOST: usize = 512;
+
+/// What [`log_hosted_tool_drift`] said since the hub started.
+static DRIFT_SAID: Mutex<Option<std::collections::HashSet<(String, String)>>> = Mutex::new(None);
+
+/// Whether the log named `tool` of `integration` as one not known here.
+#[cfg(test)]
+pub(crate) fn drift_was_said(integration: &str, tool: &str) -> bool {
+    DRIFT_SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|said| said.contains(&(integration.to_owned(), tool.to_owned())))
+}
+
+/// What of a drifted tool is said: the integration, and its name held to a
+/// name's own characters, as its server chose it. None once said, or once
+/// [`DRIFT_SAID_MOST`] were.
+fn drift_line(said: &mut std::collections::HashSet<(String, String)>, integration: &str, tool: &str) -> Option<String> {
+    let name: String = tool.chars().take(64).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '?' }).collect();
+    if said.len() >= DRIFT_SAID_MOST || !said.insert((integration.to_owned(), name.clone())) {
+        return None;
+    }
+    Some(format!("pill-hub: a hosted server lists a tool the render gate does not know: integration={integration} tool={name}"))
+}
+
+/// Says in the log, once for each tool, what a hosted provider's list, just
+/// kept, holds that the lists here do not know ([`drifted_tools`]).
+pub(crate) fn log_hosted_tool_drift(integration: &str, tools: &[Value]) {
+    let drifted = drifted_tools(integration, tools);
+    if drifted.is_empty() {
+        return;
+    }
+    let mut said = DRIFT_SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let said = said.get_or_insert_with(Default::default);
+    for line in drifted.into_iter().filter_map(|tool| drift_line(said, integration, tool)) {
+        eprintln!("{line}");
+    }
+}
+
+/// What a node of an ElevenLabs Flow makes, by the `node_type` that
+/// `creative_generate_in_flow` is called with; none for one not known here, or
+/// that may make any kind (`llm`, `random`).
+fn flow_node_work(node_type: &str) -> Option<ElevenlabsWork> {
+    Some(match node_type {
+        "video-generation" | "studio-video" | "avatar" | "reframe" => ElevenlabsWork::Video,
+        "image-generation" | "image-transform" => ElevenlabsWork::Image,
+        "music" | "composition" | "video-to-music" => ElevenlabsWork::Music,
+        "sfx" | "audio-effects" => ElevenlabsWork::SoundEffects,
+        "speech-to-text" => ElevenlabsWork::Transcript,
+        "tts" | "voice-creation" | "studio-audio" => ElevenlabsWork::Speech,
+        // Billed by the second of a recording: a few characters read aloud
+        // never open them.
+        "dubbing-audio" | "dubbing-video" => ElevenlabsWork::Dubbing,
+        "voice-changer" | "voice-isolator" => ElevenlabsWork::VoiceChange,
+        "sandbox" => ElevenlabsWork::Sandbox,
+        _ => return None,
+    })
+}
+
+/// Whether the `model_id` that `arguments` give holds `part`, in any case:
+/// ElevenLabs makes its lipsyncs and upscales with the tools and nodes that
+/// make a video, so the model alone tells them.
+fn model_id_contains(arguments: Option<&Value>, part: &str) -> bool {
+    arguments.and_then(|given| given.get("model_id")).and_then(Value::as_str).is_some_and(|id| id.to_ascii_lowercase().contains(part))
+}
+
+/// Whether a render of `op` (normalized), which is `work`, opens a Flow's node
+/// of the kind `arguments` say: one that makes that work, or one it is named
+/// for where no price is listed for it. ElevenLabs runs lipsync and upscale
+/// models as `video-generation`, so there the `model_id` tells them.
+fn opens_flow_node(arguments: Option<&Value>, op: &str, work: ElevenlabsWork) -> bool {
+    let Some(node_type) = arguments.and_then(|given| given.get("node_type")).and_then(Value::as_str) else { return false };
+    let Some(makes) = flow_node_work(node_type) else { return false };
+    let runs = |model: &str| node_type == "video-generation" && model_id_contains(arguments, model);
+    match work {
+        ElevenlabsWork::Unlisted => op == normalized_operation(node_type),
+        ElevenlabsWork::Lipsync => runs("lipsync"),
+        ElevenlabsWork::VideoUpscale => runs("upscale"),
+        work => work == makes,
+    }
+}
+
+/// Whether a render of `operation`, under way, opens the hosted `tool` called
+/// with `arguments`: one named for that very tool, or of its kind, so what a
+/// cheap render costs never opens dearer work. A lipsync opens the video tool
+/// for a lipsync model alone ([`model_id_contains`]). A Flow's node is of the kind its
+/// `node_type` says ([`opens_flow_node`]); what does not say its kind (several
+/// nodes, an app), and what of Runway's the catalog has no price for, only its
+/// own name opens. An ElevenLabs tool known by its `estimate_only` alone, any of its renders do.
+fn opens_tool(provider: MediaProvider, tool: &str, arguments: Option<&Value>, operation: &str) -> bool {
+    let op = normalized_operation(operation);
+    if op == normalized_operation(tool) {
+        return true;
+    }
+    match provider {
+        MediaProvider::Elevenlabs => {
+            let work = ElevenlabsWork::of(operation);
+            match tool {
+                "creative_generate_image" | "creative_edit_image" => work == ElevenlabsWork::Image,
+                "creative_generate_video" => matches!(work, ElevenlabsWork::Video | ElevenlabsWork::VideoUpscale) || (work == ElevenlabsWork::Lipsync && model_id_contains(arguments, "lipsync")),
+                "creative_generate_speech" | "creative_design_voice" => work == ElevenlabsWork::Speech,
+                "creative_transcribe_audio" => work == ElevenlabsWork::Transcript,
+                "creative_execute_sandbox" => work == ElevenlabsWork::Sandbox,
+                "creative_generate_in_flow" => opens_flow_node(arguments, &op, work),
+                "creative_run_flow_nodes" | "creative_run_app" => false,
+                _ => true,
+            }
+        }
+        // Its other names for a sound effect: none has a price in the catalog,
+        // so each was quoted or approved as that.
+        MediaProvider::Runway if tool == "generate_sound_effect" => matches!(op.as_str(), "sound_effect" | "sound_effects" | "sfx" | "text_to_sound_effect" | "text_to_sound_effects" | "generate_sound_effects"),
+        MediaProvider::Runway => {
+            // An upscale is priced under a video made: neither opens the other.
+            let upscales = |name: &str| name.contains("upscale");
+            let work = RunwayWork::of(tool);
+            work != RunwayWork::Unlisted && work == RunwayWork::of(operation) && upscales(tool) == upscales(&op)
+        }
+        // Run as programs, held by [`direct_check`].
+        MediaProvider::Replicate | MediaProvider::Blender => false,
+    }
+}
+
 /// [`direct_check`] for a hosted server's tool, before the call leaves the
-/// hub: a metered one is refused unless `thread` has a render of that
-/// provider under way ([`MediaRenderRegistry::under_way`]), whatever the
-/// provider says of needing a yes itself. With no hub to ask yet (`way`), it
-/// is refused too.
-pub(crate) fn mcp_direct_check(way: Option<&WayIn>, thread: &ThreadId, integration: &str, tool: &str, arguments: &Value) -> Result<(), String> {
-    let Some(provider) = metered_mcp_tool(integration, tool, arguments) else { return Ok(()) };
+/// hub: a metered one (told by its live `descriptor` too) is refused unless
+/// `thread` has a render of that provider and of the tool's kind
+/// ([`opens_tool`]) under way ([`MediaRenderRegistry::under_way`]), whatever
+/// the provider says of needing a yes itself. With no hub to ask yet (`way`),
+/// it is refused too.
+pub(crate) fn mcp_direct_check(way: Option<&WayIn>, thread: &ThreadId, integration: &str, tool: &str, arguments: &Value, descriptor: Option<&Value>) -> Result<(), String> {
+    let Some(provider) = metered_mcp_tool(integration, tool, arguments, descriptor) else { return Ok(()) };
     let way = way.ok_or("the hub is still starting: retry")?;
-    if !way.offers_feature(FEATURE) || way.media_renders.under_way(thread, provider).unwrap_or(false) {
+    if !way.offers_feature(FEATURE) || way.media_renders.under_way(thread, provider, way.clock.now(), |operation| opens_tool(provider, tool, Some(arguments), operation)).unwrap_or(false) {
         return Ok(());
     }
     Err(mcp_direct_refusal(provider, tool))
@@ -1326,6 +1579,9 @@ pub(crate) fn mcp_direct_check(way: Option<&WayIn>, thread: &ThreadId, integrati
 fn mcp_direct_refusal(provider: MediaProvider, tool: &str) -> String {
     let provider_name = provider.as_str();
     let quote = match provider {
+        MediaProvider::Elevenlabs if tool == "creative_execute_sandbox" => {
+            "It has no dry run and bills credits per second of run time: price it with the `duration_s` you expect, or with `live_quote` if you know its credits. Without `live_quote` it waits for the owner's Approve. "
+        }
         MediaProvider::Elevenlabs if METERED_ELEVENLABS_ALWAYS.contains(&tool) => "It has no dry run: price it by `character_count` (its preview text). ",
         MediaProvider::Elevenlabs => "A dry run with `estimate_only: true` stays open: pass its credits in `live_quote`. ElevenLabs's own `needs_confirmation` does not stand in for Pill's confirmation. ",
         MediaProvider::Runway => match tool {
@@ -1337,8 +1593,8 @@ fn mcp_direct_refusal(provider: MediaProvider, tool: &str) -> String {
     };
     format!(
         "`{provider_name} {tool}` is a metered render, started with `{START_TOOL}`. Nothing ran or was spent. {quote}\
-         Find the tools with `tool_find` (`family: \"media\"`), price it with `{ESTIMATE_TOOL}`, then call `{START_TOOL}` with `provider: \"{provider_name}\"`, `operation` and `label`, and no `command`. \
-         Once that render is `queued` or `running` (one `awaiting_approval` waits for the owner's Approve first), call `{tool}` again and report it with `{UPDATE_TOOL}`."
+         Find the tools with `tool_find` (`family: \"media\"`), price it with `{ESTIMATE_TOOL}`, then call `{START_TOOL}` with `provider: \"{provider_name}\"`, `operation: \"{tool}\"` and `label`, and no `command`: a render of another kind of work does not open this tool. \
+         Once that render is `queued` or `running` (one `awaiting_approval` waits for the owner's Approve first), call `{tool}` again and report it with `{UPDATE_TOOL}`. {GONE_QUIET}"
     )
 }
 
@@ -1354,7 +1610,17 @@ pub fn set_exec_for_tests(way: &WayIn, exec: ExecFn) {
 /// ([`MediaRenderRegistry::interrupt_runs`]), once the hub is up.
 pub async fn recover(way: &WayIn) {
     for job in way.media_renders.take_interrupted() {
-        wake(way, &job, ended_text(&job)).await;
+        wake(way, &job, recovered_text(&job)).await;
+    }
+}
+
+/// What a render's thread is told of it after a restart: how it ended, and
+/// for one that succeeded, how to register the output the restart left.
+fn recovered_text(job: &MediaRenderJob) -> String {
+    let ended = ended_text(job);
+    match job.state {
+        MediaRenderState::Succeeded => format!("{ended}{AND}register it with `{UPDATE_TOOL}` (`state: \"succeeded\"`, `output_file_path`)"),
+        _ => ended,
     }
 }
 
@@ -1824,6 +2090,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// One that succeeded while its output file still waited to be registered
+    /// stays so and says it was not, once: not again at the next restart, and
+    /// no more once its thread registers it. The rest are left as they were.
+    #[test]
+    fn media_render_a_restart_tells_of_an_output_it_left_unregistered_once() {
+        let dir = std::env::temp_dir().join(format!("pill-media-render-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = |path: Option<&str>| RunPlan { argv: vec!["run".into()], profile: None, timeout_s: 60, output_file_path: path.map(str::to_owned) };
+        let id: DeliverableId = "del_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap();
+        let done = |name: &str| MediaRenderJob { finished_at: Some(2), ..job(name, T1, Some(P1), MediaRenderState::Succeeded, 2) };
+        let left = [
+            (done("rnd_NOFILE"), Some(plan(None))),
+            (done("rnd_BLANK"), Some(plan(Some(" ")))),
+            (MediaRenderJob { deliverable_id: Some(id.clone()), ..done("rnd_KEPT") }, Some(plan(Some("/w/a.png")))),
+            (MediaRenderJob { error: Some("Output not registered · no such file".into()), ..done("rnd_SAID") }, Some(plan(Some("/w/a.png")))),
+            (done("rnd_AGENT"), None),
+            (MediaRenderJob { state: MediaRenderState::Canceled, ..done("rnd_CANCELED") }, Some(plan(Some("/w/a.png")))),
+        ];
+        {
+            let r = MediaRenderRegistry::open(&dir, 1);
+            // Read first, and unreadable: it hides none of the rest.
+            r.put(&done("rnd_BROKEN"), Some(&plan(Some("/w/a.png")))).unwrap();
+            r.conn().execute("UPDATE renders SET body = 'not json' WHERE id = 'rnd_BROKEN'", []).unwrap();
+            for (job, run) in &left {
+                r.put(job, run.as_ref()).unwrap();
+            }
+            r.put(&done("rnd_CUT"), Some(&plan(Some("/w/a.png")))).unwrap();
+            r.put(&job("rnd_RUN", T1, Some(P1), MediaRenderState::Running, 1), Some(&plan(Some("/w/b.png")))).unwrap();
+        }
+        let told = |r: &MediaRenderRegistry| {
+            let mut told = r.take_interrupted();
+            told.sort_by(|a, b| a.id.cmp(&b.id));
+            told
+        };
+        let said = "Output not registered · hub restarted before output was registered";
+        let r = MediaRenderRegistry::open(&dir, 5_000);
+        let cut = r.get("rnd_CUT").unwrap().unwrap().0;
+        assert_eq!((cut.state, cut.error.as_deref(), cut.finished_at, cut.updated_at), (MediaRenderState::Succeeded, Some(said), Some(2), 5_000), "it ended when it did, and its card names no tool");
+        let first = told(&r);
+        assert_eq!(first.iter().map(|job| job.id.as_str()).collect::<Vec<_>>(), ["rnd_CUT", "rnd_RUN"]);
+        assert_eq!(recovered_text(&first[0]), format!("[Render succeeded] Turntable (rnd_CUT) blender · {said} · register it with `media_render_update` (`state: \"succeeded\"`, `output_file_path`)"));
+        assert_eq!(recovered_text(&first[1]), ended_text(&first[1]), "one that failed has nothing to register");
+        assert_eq!((first[1].state, first[1].error.as_deref()), (MediaRenderState::Failed, Some(INTERRUPTED)), "one cut as it ran fails, output file or none");
+        for (job, run) in &left {
+            assert_eq!(r.get(&job.id).unwrap().unwrap(), (job.clone(), run.clone()), "{}: as it was", job.id);
+        }
+
+        drop(r);
+        let r = MediaRenderRegistry::open(&dir, 9_000);
+        assert_eq!(told(&r), vec![], "told once, however often the hub restarts");
+        assert_eq!(r.get("rnd_CUT").unwrap().unwrap().0, cut);
+        let kept = r
+            .change("rnd_CUT", |job| {
+                registered(job, Some(id.clone()), None, 9_500);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!((kept.error, kept.deliverable_id), (None, Some(id)), "its thread's try takes the words away");
+        drop(r);
+        assert_eq!(told(&MediaRenderRegistry::open(&dir, 9_900)), vec![], "and registered, it is done");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn media_render_node_timeouts_are_read_by_their_shape() {
         assert!(node_timed_out("ba timed out after 300s"));
@@ -1957,12 +2287,15 @@ mod tests {
                 json!([{ "estimate_only": true }]),
                 json!("estimate_only"),
             ] {
-                assert_eq!(metered_mcp_tool("elevenlabs", tool, &live), eleven, "{tool} {live}");
+                assert_eq!(metered_mcp_tool("elevenlabs", tool, &live, None), eleven, "{tool} {live}");
             }
-            assert_eq!(metered_mcp_tool("elevenlabs", tool, &json!({ "estimate_only": true, "prompt": "x" })), None, "{tool}: a dry run");
+            assert_eq!(metered_mcp_tool("elevenlabs", tool, &json!({ "estimate_only": true, "prompt": "x" }), None), None, "{tool}: a dry run");
         }
-        for args in [json!({}), json!({ "estimate_only": true }), Value::Null] {
-            assert_eq!(metered_mcp_tool("elevenlabs", "creative_design_voice", &args), eleven, "no dry run of its own: {args}");
+        assert_eq!(METERED_ELEVENLABS_ALWAYS, ["creative_design_voice", "creative_execute_sandbox"]);
+        for tool in METERED_ELEVENLABS_ALWAYS {
+            for args in [json!({}), json!({ "estimate_only": true }), Value::Null] {
+                assert_eq!(metered_mcp_tool("elevenlabs", tool, &args, None), eleven, "{tool}: no dry run of its own: {args}");
+            }
         }
         for tool in [
             "creative_get_flow_run_status",
@@ -1982,7 +2315,7 @@ mod tests {
             "generate_video",
             "",
         ] {
-            assert_eq!(metered_mcp_tool("elevenlabs", tool, &json!({})), None, "{tool}");
+            assert_eq!(metered_mcp_tool("elevenlabs", tool, &json!({}), None), None, "{tool}");
         }
     }
 
@@ -1994,7 +2327,7 @@ mod tests {
         }
         for tool in METERED_RUNWAY {
             for args in [json!({}), Value::Null, json!({ "estimate_only": true })] {
-                assert_eq!(metered_mcp_tool("runway", tool, &args), Some(MediaProvider::Runway), "{tool} {args}: Runway has no such dry run");
+                assert_eq!(metered_mcp_tool("runway", tool, &args, None), Some(MediaProvider::Runway), "{tool} {args}: Runway has no such dry run");
             }
         }
         for tool in [
@@ -2017,11 +2350,11 @@ mod tests {
             "creative_generate_video",
             "",
         ] {
-            assert_eq!(metered_mcp_tool("runway", tool, &json!({})), None, "{tool}");
+            assert_eq!(metered_mcp_tool("runway", tool, &json!({}), None), None, "{tool}");
         }
         for integration in ["github", "replicate", "blender", "better-stack", "Runway", ""] {
             for tool in ["generate_video", "creative_generate_video", "run_workflow", "creative_design_voice"] {
-                assert_eq!(metered_mcp_tool(integration, tool, &json!({})), None, "{integration} {tool}");
+                assert_eq!(metered_mcp_tool(integration, tool, &json!({}), None), None, "{integration} {tool}");
             }
         }
     }
@@ -2035,11 +2368,12 @@ mod tests {
             ("elevenlabs", "creative_generate_video", json!({}), true),
             ("elevenlabs", "creative_generate_video", json!({ "estimate_only": true }), false),
             ("elevenlabs", "creative_list_voices", json!({}), false),
+            ("elevenlabs", "creative_execute_sandbox", json!({ "estimate_only": true }), true),
             ("runway", "generate_video", json!({}), true),
             ("runway", "estimate_cost", json!({}), false),
             ("github", "generate_video", json!({}), false),
         ] {
-            let said = mcp_direct_check(None, &thread, integration, tool, &args);
+            let said = mcp_direct_check(None, &thread, integration, tool, &args, None);
             assert_eq!(said, if refused { Err("the hub is still starting: retry".to_owned()) } else { Ok(()) }, "{integration} {tool} {args}");
         }
     }
@@ -2051,8 +2385,8 @@ mod tests {
             (MediaProvider::Runway, "generate_video", ["`estimate_cost` stays open", "`live_quote`"]),
         ] {
             let why = mcp_direct_refusal(provider, tool);
-            let (named, given) = (format!("`{} {tool}` is a metered render", provider.as_str()), format!("provider: \"{}\"", provider.as_str()));
-            for said in [named.as_str(), given.as_str(), "Nothing ran or was spent", "family: \"media\"", ESTIMATE_TOOL, START_TOOL, UPDATE_TOOL, "no `command`", "`live_quote`", "`queued` or `running`", "`awaiting_approval`", quote[0], quote[1]] {
+            let (named, given) = (format!("`{} {tool}` is a metered render", provider.as_str()), format!("provider: \"{}\"`, `operation: \"{tool}\"`", provider.as_str()));
+            for said in [named.as_str(), given.as_str(), "Nothing ran or was spent", "family: \"media\"", ESTIMATE_TOOL, START_TOOL, UPDATE_TOOL, "no `command`", "`live_quote`", "`queued` or `running`", "`awaiting_approval`", "of another kind of work does not open this tool", "not reported on for 30 minutes", quote[0], quote[1]] {
                 assert!(why.contains(said), "{said}: {why}");
             }
             // Pill's own tools and the provider's alone: no program to run.
@@ -2067,10 +2401,13 @@ mod tests {
             let why = mcp_direct_refusal(MediaProvider::Elevenlabs, tool);
             assert!(why.contains("`estimate_only: true` stays open") && !why.contains("character_count"), "{why}");
         }
-        for tool in METERED_ELEVENLABS_ALWAYS {
-            let why = mcp_direct_refusal(MediaProvider::Elevenlabs, tool);
-            assert!(why.contains("no dry run") && why.contains("`character_count`") && !why.contains("estimate_only"), "{why}");
+        let why = mcp_direct_refusal(MediaProvider::Elevenlabs, "creative_design_voice");
+        assert!(why.contains("no dry run") && why.contains("`character_count`") && !why.contains("estimate_only"), "{why}");
+        let why = mcp_direct_refusal(MediaProvider::Elevenlabs, "creative_execute_sandbox");
+        for said in ["no dry run", "bills credits per second", "`operation: \"creative_execute_sandbox\"`", "`duration_s`", "`live_quote`", "waits for the owner's Approve"] {
+            assert!(why.contains(said), "{said}: {why}");
         }
+        assert!(!why.contains("character_count") && !why.contains("estimate_only"), "{why}");
         for tool in METERED_RUNWAY {
             let why = mcp_direct_refusal(MediaProvider::Runway, tool);
             assert!(why.contains("`live_quote`") && !why.contains("estimate_only"), "Runway has no such dry run: {why}");
@@ -2101,12 +2438,296 @@ mod tests {
             (MediaRenderState::TimedOut, false),
         ] {
             r.put(&job("rnd_A", T1, Some(P1), state, 1), None).unwrap();
-            assert_eq!(r.under_way(&mine, MediaProvider::Blender), Ok(under_way), "{state:?}");
-            assert_eq!(r.under_way(&mine, MediaProvider::Replicate), Ok(false), "{state:?}: another provider's");
-            assert_eq!(r.under_way(&T2.parse().unwrap(), MediaProvider::Blender), Ok(false), "{state:?}: another thread's, of the same project");
+            let any = |_: &str| true;
+            assert_eq!(r.under_way(&mine, MediaProvider::Blender, 1, any), Ok(under_way), "{state:?}");
+            assert_eq!(r.under_way(&mine, MediaProvider::Replicate, 1, any), Ok(false), "{state:?}: another provider's");
+            assert_eq!(r.under_way(&T2.parse().unwrap(), MediaProvider::Blender, 1, any), Ok(false), "{state:?}: another thread's, of the same project");
             r.put(&job("rnd_A", T1, Some(P1), state, 1), Some(&RunPlan::default())).unwrap();
-            assert_eq!(r.under_way(&mine, MediaProvider::Blender), Ok(false), "{state:?}: the hub's own run");
+            assert_eq!(r.under_way(&mine, MediaProvider::Blender, 1, any), Ok(false), "{state:?}: the hub's own run");
         }
+    }
+
+    /// One not reported on for half an hour opens nothing, another reported
+    /// on since still does, and so does a report of the first.
+    #[test]
+    fn media_render_under_way_ends_with_no_word_for_half_an_hour() {
+        let r = MediaRenderRegistry::in_memory();
+        let mine: ThreadId = T1.parse().unwrap();
+        let at = |now| r.under_way(&mine, MediaProvider::Blender, now, |operation| operation == "render").unwrap();
+        for state in [MediaRenderState::Queued, MediaRenderState::Running] {
+            r.put(&job("rnd_A", T1, Some(P1), state, 1_000), None).unwrap();
+            assert!(at(1_000) && at(1_000 + AGENT_RENDER_GATE_TTL_MS), "{state:?}: to its last millisecond");
+            assert!(!at(1_001 + AGENT_RENDER_GATE_TTL_MS), "{state:?}");
+            assert!(at(0), "{state:?}: a clock set back ends nothing");
+            r.change("rnd_A", |job| {
+                job.updated_at = 5_000;
+                Ok(())
+            })
+            .unwrap();
+            assert!(at(1_001 + AGENT_RENDER_GATE_TTL_MS), "{state:?}: reported on since");
+        }
+        r.put(&job("rnd_B", T1, Some(P1), MediaRenderState::Queued, 9_000), None).unwrap();
+        assert!(at(5_001 + AGENT_RENDER_GATE_TTL_MS), "another's word");
+        assert_eq!(r.under_way(&mine, MediaProvider::Blender, 9_000, |_| false), Ok(false), "of another kind");
+        assert_eq!(AGENT_RENDER_GATE_TTL_MS, 1_800_000);
+    }
+
+    /// What each render opens: its own tool, by name, and those of its kind.
+    #[test]
+    fn media_render_opens_only_tools_of_its_kind() {
+        for tool in METERED_ELEVENLABS.iter().chain(METERED_ELEVENLABS_ALWAYS) {
+            assert!(opens_tool(MediaProvider::Elevenlabs, tool, None, tool), "{tool}");
+        }
+        for tool in METERED_RUNWAY {
+            assert!(opens_tool(MediaProvider::Runway, tool, None, tool), "{tool}");
+        }
+        let eleven = |operation: &str| METERED_ELEVENLABS.iter().chain(METERED_ELEVENLABS_ALWAYS).copied().filter(|tool| opens_tool(MediaProvider::Elevenlabs, tool, Some(&json!({ "prompt": "x" })), operation)).collect::<Vec<_>>();
+        for (operation, opened) in [
+            ("sound_effects", &[][..]),
+            ("music", &[]),
+            ("dubbing", &[]),
+            ("text_to_image", &["creative_generate_image", "creative_edit_image"]),
+            ("image_to_video", &["creative_generate_video"]),
+            ("video_upscale", &["creative_generate_video"]),
+            ("text_to_speech", &["creative_generate_speech", "creative_design_voice"]),
+            ("transcription", &["creative_transcribe_audio"]),
+            ("sandbox", &["creative_execute_sandbox"]),
+            // By name alone: none opens another's, nor the sandbox.
+            ("creative_generate_in_flow", &["creative_generate_in_flow"]),
+            ("creative_run_flow_nodes", &["creative_run_flow_nodes"]),
+            ("creative_run_app", &["creative_run_app"]),
+            ("run_app", &["creative_generate_speech", "creative_design_voice"]),
+        ] {
+            assert_eq!(eleven(operation), opened, "{operation}");
+        }
+        assert!(opens_tool(MediaProvider::Elevenlabs, "creative_new_thing", None, "sound_effects"), "one known by its `estimate_only` alone");
+
+        let runway = |operation: &str| METERED_RUNWAY.iter().copied().filter(|tool| opens_tool(MediaProvider::Runway, tool, None, operation)).collect::<Vec<_>>();
+        for operation in ["text_to_image", "Image to Image", "generate_image"] {
+            assert_eq!(runway(operation), ["generate_image"], "{operation}");
+        }
+        for operation in ["image_to_video", "text_to_video", "generate_video", "act_two", "character_performance"] {
+            assert_eq!(runway(operation), ["generate_video"], "{operation}");
+        }
+        for operation in ["upscale_video", "video_upscale"] {
+            assert_eq!(runway(operation), ["upscale_video"], "{operation}");
+        }
+        for operation in ["sfx", "Sound effects", "text_to_sound_effect"] {
+            assert_eq!(runway(operation), ["generate_sound_effect"], "{operation}");
+        }
+        for operation in ["workflow", "agent_run", "text_to_3d", "music", "text_to_speech", "upscale", "remove_background", "upload", "something else"] {
+            assert_eq!(runway(operation), Vec::<&str>::new(), "{operation}");
+        }
+        // What the catalog has no price for, its own name alone opens.
+        for tool in METERED_RUNWAY.iter().filter(|tool| RunwayWork::of(tool) == RunwayWork::Unlisted) {
+            assert_eq!(runway(tool), [*tool], "{tool}");
+        }
+        // One its server added since, too.
+        for (tool, operation, opens) in [("generate_avatar", "generate_avatar", true), ("generate_avatar", "image_to_video", false), ("generate_avatar", "generate_image", false), ("generate_music_video", "generate_music", false), ("upscale_audio", "upscale_video", false)] {
+            assert_eq!(opens_tool(MediaProvider::Runway, tool, None, operation), opens, "{tool} {operation}");
+        }
+    }
+
+    /// A Flow's node is opened by a render of what its `node_type` makes; one
+    /// that does not say, or is not known, by the tool's own name alone.
+    #[test]
+    fn media_render_opens_a_flow_node_by_what_it_makes() {
+        let kinds: [(&str, &[&str]); 9] = [
+            ("text_to_video", &["video-generation", "studio-video", "avatar", "reframe"]),
+            ("text_to_image", &["image-generation", "image-transform"]),
+            ("music", &["music", "composition", "video-to-music"]),
+            ("sound_effects", &["sfx", "audio-effects"]),
+            ("transcription", &["speech-to-text"]),
+            ("text_to_speech", &["tts", "voice-creation", "studio-audio"]),
+            ("dubbing", &["dubbing-audio", "dubbing-video"]),
+            ("voice_changer", &["voice-changer", "voice-isolator"]),
+            ("creative_execute_sandbox", &["sandbox"]),
+        ];
+        let flow = "creative_generate_in_flow";
+        let unknown = [json!({ "node_type": "llm" }), json!({ "node_type": "random" }), json!({ "node_type": "hologram" }), json!({ "node_type": "SFX" }), json!({ "node_type": ["sfx"] }), json!({ "node_type": null }), json!({ "prompt": "sfx" })];
+        for (operation, _) in kinds {
+            for (makes, nodes) in kinds {
+                for node in nodes {
+                    let args = json!({ "node_type": node });
+                    assert_eq!(opens_tool(MediaProvider::Elevenlabs, flow, Some(&args), operation), makes == operation, "{operation} {node}");
+                    assert!(opens_tool(MediaProvider::Elevenlabs, flow, Some(&args), flow), "{node}: its own name");
+                    for other in ["creative_run_app", "creative_run_flow_nodes"] {
+                        assert!(!opens_tool(MediaProvider::Elevenlabs, flow, Some(&args), other), "{other} {node}");
+                        assert!(!opens_tool(MediaProvider::Elevenlabs, other, Some(&args), operation), "{operation} {other}");
+                    }
+                }
+            }
+            for args in &unknown {
+                assert!(!opens_tool(MediaProvider::Elevenlabs, flow, Some(args), operation), "{operation} {args}");
+            }
+            assert!(!opens_tool(MediaProvider::Elevenlabs, flow, None, operation), "{operation}");
+        }
+        for args in &unknown {
+            assert!(opens_tool(MediaProvider::Elevenlabs, flow, Some(args), flow), "{args}: its own name");
+        }
+        // No price is listed for these: one named for the node opens it alone.
+        for (operation, node) in [("composition", "composition"), ("audio_effects", "audio-effects"), ("Reframe", "reframe")] {
+            for other in kinds.iter().flat_map(|(_, nodes)| nodes.iter()) {
+                assert_eq!(opens_tool(MediaProvider::Elevenlabs, flow, Some(&json!({ "node_type": other })), operation), *other == node, "{operation} {other}");
+            }
+            for tool in ["creative_generate_speech", "creative_generate_video", "creative_execute_sandbox", "creative_run_app"] {
+                assert!(!opens_tool(MediaProvider::Elevenlabs, tool, None, operation), "{operation} {tool}");
+            }
+        }
+    }
+
+    /// ElevenLabs runs lipsync and upscale models as a Flow's
+    /// `video-generation`: a render of either opens its own models there, never
+    /// a video made anew.
+    #[test]
+    fn media_render_opens_a_lipsync_or_an_upscale_by_its_model() {
+        let opens = |args: Value, operation: &str| opens_tool(MediaProvider::Elevenlabs, "creative_generate_in_flow", Some(&args), operation);
+        let video = |model: &str| json!({ "node_type": "video-generation", "model_id": model });
+        let lipsyncs = ["eleven_lipsync_v1", "sync-lipsync-v3", "sync-lipsync-v2-pro", "veed-lipsync-v2", "minimax-h3-max-lipsync", "Sync-LipSync-v3"];
+        let upscales = ["topaz-video-upscale-v2", "Topaz-Video-Upscale-v2"];
+        for (operation, own, others) in [("lipsync", &lipsyncs[..], &upscales[..]), ("lip_sync_video", &lipsyncs[..], &upscales[..]), ("video_upscale", &upscales[..], &lipsyncs[..]), ("upscale_video", &upscales[..], &lipsyncs[..])] {
+            for model in own {
+                assert!(opens(video(model), operation), "{operation} {model}");
+                // Of that node type alone.
+                for node in ["studio-video", "avatar", "image-generation", "dubbing-video", "hologram"] {
+                    assert!(!opens(json!({ "node_type": node, "model_id": model }), operation), "{operation} {node} {model}");
+                }
+            }
+            for model in others.iter().chain(&["bytedance-seedance-v2.5", ""]) {
+                assert!(!opens(video(model), operation), "{operation} {model}");
+            }
+            for args in [json!({ "node_type": "video-generation" }), json!({ "node_type": "video-generation", "model_id": ["eleven_lipsync_v1", "topaz-video-upscale-v2"] }), json!({ "model_id": own[0] })] {
+                assert!(!opens(args.clone(), operation), "{operation} {args}");
+            }
+        }
+        for model in lipsyncs.iter().chain(&upscales) {
+            assert!(!opens(video(model), "sound_effects"), "{model}");
+            assert!(opens(video(model), "text_to_video"), "{model}: a video's, as before");
+        }
+    }
+
+    /// The video tool takes lipsync models too: a lipsync render opens it for
+    /// one of those alone, and no other kind of render does.
+    #[test]
+    fn media_render_opens_the_video_tool_for_a_lipsync_by_its_model() {
+        let tool = "creative_generate_video";
+        let opens = |args: &Value, operation: &str| opens_tool(MediaProvider::Elevenlabs, tool, Some(args), operation);
+        let lipsyncs = ["eleven_lipsync_v1", "sync-lipsync-v3", "veed-lipsync", "minimax-h3-max-lipsync", "Sync-LipSync-v3", "ELEVEN_LIPSYNC_V1"].map(|model| json!({ "prompt": "x", "model_id": model }));
+        let others = [json!({ "prompt": "x", "model_id": "bytedance-seedance-v2.5" }), json!({ "model_id": "topaz-video-upscale-v2" }), json!({ "model_id": "" }), json!({ "prompt": "lipsync" }), json!({ "model_id": null }), json!({ "model_id": 3 }), json!({ "model_id": ["eleven_lipsync_v1"] })];
+        for operation in ["lipsync", "lip_sync_video", "Lip-sync"] {
+            for args in &lipsyncs {
+                assert!(opens(args, operation), "{operation} {args}");
+            }
+            for args in &others {
+                assert!(!opens(args, operation), "{operation} {args}");
+            }
+            assert!(!opens_tool(MediaProvider::Elevenlabs, tool, None, operation), "{operation}");
+            // That tool alone: no other is told by its model.
+            for other in METERED_ELEVENLABS.iter().chain(METERED_ELEVENLABS_ALWAYS).filter(|other| **other != tool) {
+                assert!(!opens_tool(MediaProvider::Elevenlabs, other, Some(&lipsyncs[0]), operation), "{operation} {other}");
+            }
+        }
+        for args in lipsyncs.iter().chain(&others) {
+            for operation in ["text_to_video", "video_upscale"] {
+                assert!(opens(args, operation), "{operation} {args}: as before");
+            }
+            for operation in ["sound_effects", "music", "dubbing", "text_to_image", "text_to_speech", "voice_changer"] {
+                assert!(!opens(args, operation), "{operation} {args}");
+            }
+        }
+    }
+
+    /// Runway's signed-in `tools/list` (`plugins/integrations/runway/AUDIT.md`):
+    /// what only reads, and what an app's own views alone call.
+    const RUNWAY_READS: [&str; 23] = [
+        "whoami", "list_models", "get_model", "estimate_cost", "get_skill", "list_workspaces", "list_brand_kits", "get_brand_kit", "list_workflows", "get_workflow", "validate_workflow_graph", "get_workflow_docs", "search_voices", "list_characters",
+        "show_upload_picker", "list_recent", "search_asset", "show_library", "get_task", "view_3d_model", "show_plans_and_credits", "get_agent_run", "show_agent_run",
+    ];
+    const RUNWAY_APP_ONLY: [&str; 9] = ["search_asset_mentions", "open_home", "save_3d_view", "open_3d_file", "start_credits_checkout", "track_home_interaction", "track_media_viewer_event", "get_ad_run_status", "track_ad_director_next_step"];
+
+    /// A tool as its server lists it: whether it says it only reads (none:
+    /// says nothing), and its arguments.
+    fn listed(name: &str, reads: Option<bool>, takes: &[&str]) -> Value {
+        let properties: serde_json::Map<String, Value> = takes.iter().map(|arg| ((*arg).to_owned(), json!({}))).collect();
+        let mut tool = json!({ "name": name, "inputSchema": { "type": "object", "properties": properties } });
+        if let Some(reads) = reads {
+            tool["annotations"] = json!({ "readOnlyHint": reads });
+        }
+        tool
+    }
+
+    #[test]
+    fn media_render_runway_tools_added_since_are_held_as_listed() {
+        let metered = |name: &str, reads| metered_mcp_tool("runway", name, &json!({}), Some(&listed(name, reads, &[]))).is_some();
+        assert_eq!(KNOWN_NON_METERED_RUNWAY_WRITES.len() + METERED_RUNWAY.len(), 40, "every write Runway lists, once");
+        assert!(KNOWN_NON_METERED_RUNWAY_WRITES.iter().all(|tool| !METERED_RUNWAY.contains(tool)));
+        for tool in RUNWAY_READS {
+            assert!(!metered(tool, Some(true)), "{tool}");
+        }
+        for tool in KNOWN_NON_METERED_RUNWAY_WRITES {
+            assert!(!metered(tool, Some(false)), "{tool}");
+        }
+        for tool in METERED_RUNWAY {
+            assert!(metered(tool, Some(true)) && metered(tool, None), "{tool}: known to spend, whatever it says");
+        }
+        for verb in METERED_RUNWAY_VERBS {
+            let tool = format!("{verb}hologram");
+            assert!(metered(&tool, Some(false)) && metered(&tool, None), "{tool}");
+            assert!(!metered(&tool, Some(true)), "{tool}: only reads");
+            assert!(!is_metered_mcp_tool("runway", &tool, &json!({}), None), "{tool}: not known as listed");
+            assert!(!is_metered_mcp_tool("github", &tool, &json!({}), Some(&listed(&tool, None, &["estimate_only"]))), "{tool}: another integration's");
+        }
+        // Says both: not taken at its word.
+        assert!(is_metered_mcp_tool("runway", "generate_x", &json!({}), Some(&json!({ "name": "generate_x", "annotations": { "readOnlyHint": true, "destructiveHint": true } }))));
+        assert!(!metered("regenerate_link", Some(false)) && !metered("create_folder", Some(false)));
+        let why = mcp_direct_refusal(MediaProvider::Runway, "generate_hologram");
+        assert!(why.contains("credits stated in the tool's own description in `live_quote`"), "{why}");
+    }
+
+    #[test]
+    fn media_render_elevenlabs_tools_with_a_dry_run_added_since_are_held_as_listed() {
+        let tool = "creative_generate_hologram";
+        let with = listed(tool, Some(false), &["prompt", "estimate_only"]);
+        let metered = |args: Value, descriptor: &Value| is_metered_mcp_tool("elevenlabs", tool, &args, Some(descriptor));
+        assert!(metered(json!({}), &with) && metered(json!({ "estimate_only": false }), &with) && metered(json!({ "estimate_only": "true" }), &with) && metered(Value::Null, &with));
+        assert!(!metered(json!({ "estimate_only": true }), &with), "its dry run");
+        assert!(!metered(json!({}), &listed(tool, Some(false), &["prompt"])) && !is_metered_mcp_tool("elevenlabs", tool, &json!({}), None));
+        // One with no dry run is none for a schema that names one.
+        assert!(is_metered_mcp_tool("elevenlabs", "creative_execute_sandbox", &json!({ "estimate_only": true }), Some(&listed("creative_execute_sandbox", None, &["estimate_only"]))));
+        assert!(mcp_direct_refusal(MediaProvider::Elevenlabs, tool).contains("`estimate_only: true` stays open"));
+    }
+
+    /// What is said in the log of a hosted list: what no list here knows
+    /// alone, once each, in a name's own characters.
+    #[test]
+    fn media_render_drift_is_said_once_and_only_of_what_is_not_known() {
+        let mut runway: Vec<Value> = RUNWAY_READS.iter().map(|tool| listed(tool, Some(true), &[])).chain(METERED_RUNWAY.iter().chain(KNOWN_NON_METERED_RUNWAY_WRITES).map(|tool| listed(tool, Some(false), &[]))).collect();
+        runway.extend(RUNWAY_APP_ONLY.iter().map(|tool| {
+            let mut tool = listed(tool, Some(false), &[]);
+            tool["_meta"] = json!({ "ui": { "visibility": ["app"] } });
+            tool
+        }));
+        assert_eq!(runway.len(), 72);
+        assert_eq!(drifted_tools("runway", &runway), Vec::<&str>::new(), "the list it was read from");
+        runway.extend([listed("generate_hologram", Some(false), &[]), listed("rent_studio", None, &[]), listed("list_studios", Some(true), &[]), json!({ "no": "name" })]);
+        assert_eq!(drifted_tools("runway", &runway), ["generate_hologram", "rent_studio"]);
+        let mut eleven: Vec<Value> = METERED_ELEVENLABS.iter().map(|tool| listed(tool, Some(false), &["estimate_only"])).collect();
+        eleven.extend([listed("creative_execute_sandbox", Some(false), &[]), listed("agents_update", Some(false), &[])]);
+        assert_eq!(drifted_tools("elevenlabs", &eleven), Vec::<&str>::new());
+        eleven.push(listed("creative_generate_hologram", Some(false), &["estimate_only"]));
+        assert_eq!(drifted_tools("elevenlabs", &eleven), ["creative_generate_hologram"]);
+        assert_eq!(drifted_tools("github", &runway), Vec::<&str>::new());
+
+        let mut said = std::collections::HashSet::new();
+        assert_eq!(drift_line(&mut said, "runway", "rent_studio").as_deref(), Some("pill-hub: a hosted server lists a tool the render gate does not know: integration=runway tool=rent_studio"));
+        assert_eq!(drift_line(&mut said, "runway", "rent_studio"), None, "once");
+        assert!(drift_line(&mut said, "elevenlabs", "rent_studio").is_some(), "another's");
+        let odd = drift_line(&mut said, "runway", &format!("a\nb\u{1b}[31m{}", "c".repeat(500))).unwrap();
+        assert!(odd.ends_with(&format!("tool=a?b??31m{}", "c".repeat(56))), "{odd}");
+        for n in 0..2 * DRIFT_SAID_MOST {
+            drift_line(&mut said, "runway", &format!("tool_{n}"));
+        }
+        assert_eq!(said.len(), DRIFT_SAID_MOST);
     }
 
     #[test]
@@ -2157,6 +2778,7 @@ mod tests {
             assert!(said(name, "output_file_path").contains("<=64 MiB"), "{name}: {}", said(name, "output_file_path"));
         }
         assert!(said(UPDATE_TOOL, "output_bytes_base64").contains("<=6 MiB"));
+        assert!(said(START_TOOL, "approved").contains("only in a thread the owner started"), "{}", said(START_TOOL, "approved"));
         for words in ["<=64 MiB", "<=6 MiB", "`batch_count` > 1", "`deliverable_commit`", "`render_job_id`"] {
             assert!(of(UPDATE_TOOL).description.contains(words), "{words}: {}", of(UPDATE_TOOL).description);
         }
@@ -2171,11 +2793,35 @@ mod tests {
             ("speech_to_text", "text/plain", "Turntable.txt"),
             ("text_to_image", "image/png", "Turntable.png"),
             ("image_to_video", "video/mp4", "Turntable.mp4"),
+            ("creative_run_app", "application/octet-stream", "Turntable.bin"),
+            ("composition", "application/octet-stream", "Turntable.bin"),
+            ("audio_effects", "audio/mpeg", "Turntable.mp3"),
+            ("reframe", "video/mp4", "Turntable.mp4"),
         ] {
             let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
             (j.provider, j.operation) = (MediaProvider::Elevenlabs, operation.to_owned());
             assert_eq!((default_media_type(j.provider, &j.operation), default_name(&j).as_str()), (media_type, name), "{operation}");
         }
+    }
+
+    /// Runway's too, by its tools' own names, as agents are told to say them.
+    #[test]
+    fn media_render_runway_outputs_default_to_what_was_made() {
+        for (media_type, name, operations) in [
+            ("audio/mpeg", "Turntable.mp3", &["generate_music", "generate_speech", "generate_sound_effect", "separate_audio", "text_to_speech"][..]),
+            ("image/png", "Turntable.png", &["generate_image", "text_to_image", "Image to Image", "upscale_image", "remove_image_background", "relight"]),
+            ("model/gltf-binary", "Turntable.glb", &["generate_3d_model", "image_to_3d"]),
+            ("text/plain", "Turntable.txt", &["analyze_video", "analyze_audio", "analyze_image"]),
+            ("video/mp4", "Turntable.mp4", &["generate_video", "image_to_video", "upscale_video", "remove_video_background", "add_audio_to_video", "translate_video_audio", "convert_video_to_hdr", "stitch_videos", "swap_character", "act_two", "create_ad", "run_workflow"]),
+        ] {
+            for operation in operations {
+                let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
+                (j.provider, j.operation) = (MediaProvider::Runway, (*operation).to_owned());
+                assert_eq!((default_media_type(j.provider, &j.operation), default_name(&j).as_str()), (media_type, name), "{operation}");
+            }
+        }
+        // Replicate's, as before: an image where its operation says so.
+        assert_eq!((default_media_type(MediaProvider::Replicate, "text to image"), default_media_type(MediaProvider::Replicate, "predict")), ("image/png", "application/octet-stream"));
     }
 
     /// Registered, a render says no more why an earlier try was not, and

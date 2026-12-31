@@ -12,7 +12,6 @@
   "about": "Creates, resizes or removes cloud servers, and runs Kubernetes clusters, Spaces storage, load balancers and DNS.",
   "tags": ["cloud", "droplets", "kubernetes", "digitalocean", "spaces", "app-platform", "databases", "servers", "dns"],
   "setup_url": "https://cloud.digitalocean.com/account/api/tokens",
-  "setup_note": "Generate a personal access token with the scopes this profile needs.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",

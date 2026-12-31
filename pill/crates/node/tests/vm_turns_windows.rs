@@ -395,7 +395,7 @@ EOF
         }
         let vm = w.vm().expect("its VM");
         w.deleted_on_the_machine(&vm, &thread);
-        assert_eq!(w.in_vm(&vm, "touch /opt/pill/harness/x 2>/dev/null; echo x 2>/dev/null >> /opt/pill/harness/*/bin/claude; ls /opt/pill/harness | wc -l").trim(), "2", "no guest writes there");
+        assert_eq!(w.in_vm(&vm, "touch /opt/pill/harness/x 2>/dev/null; echo x 2>/dev/null >> /opt/pill/harness/*/bin/claude; ls -d /opt/pill/harness/*/ | wc -l").trim(), "2", "no guest writes there");
         w.take_away(false).await;
         w.goes_on_in_a_new_vm(&thread, &model, "pill-claude-projects").await;
         let vm = w.vm().expect("its VM");
@@ -689,7 +689,7 @@ cat > /dev/null
             std::fs::create_dir_all(&home).unwrap();
             let settings = format!("model = \"a-model\"\nmodel_provider = \"pill\"\ncheck_for_update_on_startup = false\n\n[model_providers.pill]\nname = \"OpenAI\"\nbase_url = \"{}/v1\"\nenv_key = \"PILL_MODEL_KEY\"\nwire_api = \"responses\"\nsupports_websockets = false\n", self.address);
             std::fs::write(home.join("config.toml"), settings).unwrap();
-            let layers: Vec<String> = std::fs::read_dir(self.node.data.join("vm").join("harness")).unwrap().map(|dir| format!("/opt/pill/harness/{}/bin", dir.unwrap().file_name().into_string().unwrap())).collect();
+            let layers: Vec<String> = std::fs::read_dir(self.node.data.join("vm").join("harness")).unwrap().map(|dir| dir.unwrap()).filter(|dir| dir.path().is_dir()).map(|dir| format!("/opt/pill/harness/{}/bin", dir.file_name().into_string().unwrap())).collect();
             let mode = at.join("codex-mode.json");
             let started = |args: &[&str]| {
                 let mut command = tokio::process::Command::new(self.launchers().join("codex.exe"));

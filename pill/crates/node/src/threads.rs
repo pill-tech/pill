@@ -646,7 +646,7 @@ impl Threads {
     /// given to it or was within [`TOKEN_KEPT`]: true when it was taken out.
     /// Decided and done under the same lock a mark is taken under, so a give
     /// either sees the token gone or keeps it.
-    fn clear_token_unless_giving(&self, thread: &ThreadId, clear: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<bool> {
+    pub(crate) fn clear_token_unless_giving(&self, thread: &ThreadId, clear: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<bool> {
         let mut giving = self.giving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if giving.get(thread).is_some_and(|stands| stands.now > 0 || stands.ended.is_some_and(|ended| ended.elapsed() < TOKEN_KEPT)) {
             return Ok(false);
@@ -748,9 +748,15 @@ impl Threads {
     /// for `ran`: how long until one is started for it again, twice as long
     /// each time running ([`HELD_TOLD_AGAIN`], at most
     /// [`HELD_TOLD_AGAIN_AT_MOST`]). `None` once [`STRANDED_RETRIES`] were
-    /// started in a row: no more are, and the count begins afresh for what
-    /// tells the thread anything next. One that ran for [`STRANDED_FORGOTTEN`]
-    /// failed of something else than the one before it: counted from one.
+    /// started in a row: no more are, and the count begins afresh. What is
+    /// held then waits until another message is held for the thread, its
+    /// foreground moves to another chat, or its next turn ends of itself: a
+    /// follower started for anything else does not know of it. A next turn
+    /// that is stopped or cut gives none of it: it waits on for the turn
+    /// after ([`settle_after_stop`]). What waited for the hub's next turn
+    /// already is freed as that turn starts, before it ends ([`give_kept`]).
+    /// One that ran for [`STRANDED_FORGOTTEN`] failed of something else than
+    /// the one before it: counted from one.
     fn stranded_again(&self, thread: &ThreadId, ran: Duration) -> Option<Duration> {
         let mut all = self.stranded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = if ran >= STRANDED_FORGOTTEN { 0 } else { all.get(thread).copied().unwrap_or(0) };
@@ -934,9 +940,21 @@ fn start_follower(node: &Arc<Node>, thread: &ThreadId, rx: mpsc::UnboundedReceiv
     tokio::spawn(async move {
         let failed_before = node.threads.stranded_times(&thread);
         let (store_node, load_thread) = (node.clone(), thread.clone());
-        let Some((row, rx)) = load_follower_row(&node.threads, &thread, rx, move || store_node.store().thread_for_follow(&load_thread)).await else {
-            node.threads.not_stranded_since(&thread, failed_before);
-            return;
+        let (row, rx) = match load_follower_row(&node.threads, &thread, rx, move || store_node.store().thread_for_follow(&load_thread)).await {
+            Ok(Some(loaded)) => loaded,
+            // Gone: nothing is left to start one for.
+            Ok(None) => {
+                node.threads.not_stranded_since(&thread, failed_before);
+                return;
+            }
+            // It may be read a moment later: a failure like any other. Told of
+            // nothing held, it leaves the count to those that were.
+            Err(held) => {
+                if held.holding {
+                    start_again(&node, &thread, held, Duration::ZERO).await;
+                }
+                return;
+            }
         };
         let began = Instant::now();
         let (mut row, mut rx) = (row, rx);
@@ -999,22 +1017,35 @@ fn start_follower(node: &Arc<Node>, thread: &ThreadId, rx: mpsc::UnboundedReceiv
             node.threads.not_stranded_since(&thread, failed_before);
             return;
         }
-        let Some(wait) = node.threads.stranded_again(&thread, began.elapsed()) else {
-            tracing::warn!(%thread, retries = STRANDED_RETRIES, "a thread's task failed each time it was started again for what is held for it: started no more for that, what is held stays held until the thread is told anything");
+        start_again(&node, &thread, held, began.elapsed()).await;
+    });
+}
+
+/// A follower of the thread has failed with something held (`held`), having
+/// run for `ran`: one is started for it again, a while later, unless too many
+/// failed in a row ([`Threads::stranded_again`]). Whether the thread is still
+/// here may not be readable then either: that counts as one more failure.
+async fn start_again(node: &Arc<Node>, thread: &ThreadId, held: HeldOver, ran: Duration) {
+    let mut ran = ran;
+    loop {
+        let Some(wait) = node.threads.stranded_again(thread, ran) else {
+            tracing::warn!(%thread, retries = STRANDED_RETRIES, "a thread's task failed each time it was started again for what is held for it: started no more for that, what is held stays held until another message is held, the thread moves to another chat or its next turn ends (stopped or cut: until the turn after; waiting for the hub's next turn already: until that starts)");
             return;
         };
-        let failed = node.threads.stranded_times(&thread);
+        let failed = node.threads.stranded_times(thread);
         tokio::time::sleep(wait).await;
-        if !node.closing.load(std::sync::atomic::Ordering::Acquire) {
-            note(&node, &thread, held_note(held.channel_bypass, false));
+        let closing = node.closing.load(std::sync::atomic::Ordering::Acquire);
+        // Told, a follower counts itself if it fails, or lets the count go.
+        if !closing && noted(node, thread, held_note(held.channel_bypass, false)) {
+            return;
         }
-        // None started (its thread is gone, or could not be read): nothing
-        // else would take its count out. One that has failed already counted
-        // itself.
-        if !node.threads.followed(&thread) {
-            node.threads.not_stranded_since(&thread, failed);
+        if closing || matches!(node.store().thread_exists(thread), Ok(false)) {
+            // None is started: nothing else would take its count out.
+            node.threads.not_stranded_since(thread, failed);
+            return;
         }
-    });
+        ran = Duration::ZERO;
+    }
 }
 
 /// A thread's follower has ended other than by the node stopping (its
@@ -1085,40 +1116,53 @@ fn remove_closed_task(threads: &Threads, thread: &ThreadId) {
 
 /// A claimed follower's whole row, read by `load` off the runtime's workers
 /// (`spawn_blocking`), with what it is told meanwhile (`rx`, kept as it
-/// was). With no row to follow (the thread was forgotten since it was
-/// claimed, its row cannot be read, or the read failed outright) the claim
-/// is let go: `rx` is dropped first, so the task is seen closed and is
-/// forgotten at once.
-async fn load_follower_row<L>(threads: &Threads, thread: &ThreadId, rx: mpsc::UnboundedReceiver<Note>, load: L) -> Option<(ThreadRow, mpsc::UnboundedReceiver<Note>)>
+/// was). With no row to follow the claim is let go: `rx` is closed first, so
+/// the task is seen closed and is forgotten at once. `Ok(None)`: the thread
+/// was forgotten since it was claimed. `Err`: it may still be here, but its
+/// row could not be read, or the read failed outright; with what it was told
+/// is held meanwhile, for a follower started again to be told.
+async fn load_follower_row<L>(threads: &Threads, thread: &ThreadId, rx: mpsc::UnboundedReceiver<Note>, load: L) -> Result<Option<(ThreadRow, mpsc::UnboundedReceiver<Note>)>, HeldOver>
 where
     L: FnOnce() -> anyhow::Result<Option<ThreadRow>> + Send + 'static,
 {
     match tokio::task::spawn_blocking(load).await {
-        Ok(Ok(Some(row))) => return Some((row, rx)),
-        Ok(Ok(None)) => {}
+        Ok(Ok(Some(row))) => return Ok(Some((row, rx))),
+        Ok(Ok(None)) => {
+            drop(rx);
+            remove_closed_task(threads, thread);
+            return Ok(None);
+        }
         Ok(Err(err)) => tracing::warn!(%thread, error = %err, "could not read a thread's row"),
         Err(err) => tracing::warn!(%thread, error = %err, "the task reading a thread's row stopped"),
     }
-    drop(rx);
+    let mut held = HeldOver::default();
+    held.left_unread(rx);
     remove_closed_task(threads, thread);
-    None
+    Err(held)
 }
 
 /// Tell a thread's task something, starting the task if need be.
 pub fn note(node: &Arc<Node>, thread: &ThreadId, note: Note) {
+    noted(node, thread, note);
+}
+
+/// [`note`]: whether a task was told it ([`tell`]).
+fn noted(node: &Arc<Node>, thread: &ThreadId, note: Note) -> bool {
     let claim = || claim_follower(&node.threads, thread, || node.store().thread_exists(thread));
-    tell(&node.threads, thread, note, claim, |rx| start_follower(node, thread, rx));
+    tell(&node.threads, thread, note, claim, |rx| start_follower(node, thread, rx))
 }
 
 /// [`note`]: `claim` claims the thread if it has no task and is here, and
 /// `start` starts the task of one so claimed. That task is told before it is
 /// started: it could fail before it was told otherwise, and one that fails
-/// with nothing held is not counted ([`Threads::stranded_again`]).
-fn tell(threads: &Threads, thread: &ThreadId, note: Note, claim: impl Fn() -> Option<mpsc::UnboundedReceiver<Note>>, start: impl FnOnce(mpsc::UnboundedReceiver<Note>)) {
+/// with nothing held is not counted ([`Threads::stranded_again`]). Returns
+/// whether a task was told: none is where the thread is not here, or whether
+/// it is could not be read.
+fn tell(threads: &Threads, thread: &ThreadId, note: Note, claim: impl Fn() -> Option<mpsc::UnboundedReceiver<Note>>, start: impl FnOnce(mpsc::UnboundedReceiver<Note>)) -> bool {
     let mut note = note;
     // Twice at most: a task there as `claim` looked may end before it is told.
     // It reads nothing more, or is forgotten already, and one claimed for the
-    // thread since does. None either time: the thread is not here.
+    // thread since does.
     for _ in 0..2 {
         let claimed = claim();
         let told = match threads.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread) {
@@ -1126,13 +1170,15 @@ fn tell(threads: &Threads, thread: &ThreadId, note: Note, claim: impl Fn() -> Op
             None => Err(note),
         };
         if let Some(rx) = claimed {
-            return start(rx);
+            start(rx);
+            return true;
         }
         match told {
-            Ok(()) => return,
+            Ok(()) => return true,
             Err(unsent) => note = unsent,
         }
     }
+    false
 }
 
 /// Whether the thread holds a token for model requests now, as the store
@@ -1195,11 +1241,11 @@ pub(crate) struct Leaving<'a> {
 /// Keeps what is held for the thread out of the chat its foreground is about
 /// to leave while what runs there is ended, which is awaited: the lock
 /// [`moving`] takes may not be held over that, since a release may wait on
-/// it. A release under way is waited for, so none is left giving anything
-/// there after this; one that begins later gives nothing
-/// ([`goes_into_its_chat`]), and a message that comes is held
-/// ([`must_hold`]). Only the thread's own line moves it, so never twice at
-/// once.
+/// it. A release under way gives nothing more there ([`Releaser::stopping`])
+/// and is waited for, so what it was giving is given before this returns; one
+/// that begins later gives nothing ([`goes_into_its_chat`]), and a message
+/// that comes is held ([`must_hold`]). Only the thread's own line moves it,
+/// so never twice at once.
 pub(crate) async fn leaving<'a>(node: &'a Arc<Node>, thread: &'a ThreadId) -> Leaving<'a> {
     Threads::flag(&node.threads.leaving, thread, true);
     let leaving = Leaving { node, thread };
@@ -1794,8 +1840,9 @@ fn held_note(on_channel: bool, refused_past_action: bool) -> Note {
 enum Bypassed {
     /// It was tried: whether anything is still held.
     Held(bool),
-    /// Nothing was tried, and all of it is still held: it cannot go into this
-    /// chat now ([`goes_into_its_chat`]), or that could not be read.
+    /// What is still held was not tried, nothing of it refused: it cannot go
+    /// into this chat now ([`goes_into_its_chat`]), that could not be read, or
+    /// the release was to stop first ([`Releaser::stopping`]).
     NotTried,
 }
 
@@ -2935,9 +2982,10 @@ trait Releaser: Sync {
     fn thread(&self) -> &ThreadId;
     /// Whether a turn runs in the thread now.
     fn turn_running(&self) -> bool;
-    /// Whether the thread's turn is being stopped now ([`Threads::stopping`]):
-    /// set before the engine is told to stop, while the turn may still show
-    /// running.
+    /// Whether nothing more is to be given in the thread's chat: its turn is
+    /// being stopped now ([`Threads::stopping`]: set before the engine is
+    /// told to stop, while the turn may still show running), or its foreground
+    /// is about to leave the chat ([`leaving`]), what runs there ended next.
     fn stopping(&self) -> bool;
     /// [`answered_already`].
     fn answered_already(&self, message: &MessageRow) -> bool;
@@ -2948,6 +2996,11 @@ trait Releaser: Sync {
     /// engine not at it yet: the engine's verdict on it is watched for
     /// ([`watch_steer`]), which answers its frame, or holds it again.
     async fn give(&self, message: &MessageRow) -> anyhow::Result<HeldGiven>;
+    /// Give a held message past the action in progress
+    /// ([`SteerGive::PastAction`]): only into the running turn. One the
+    /// engine is not at yet is watched for ([`watch_steer`]), and held again
+    /// should the engine refuse it.
+    async fn give_past_action(&self, message: &MessageRow) -> anyhow::Result<()>;
     /// [`missed`].
     fn missed(&self, message: &MessageRow, why: &str) -> anyhow::Result<()>;
     /// [`answer_held`].
@@ -3007,7 +3060,7 @@ impl Releaser for NodeRelease<'_> {
     }
 
     fn stopping(&self) -> bool {
-        self.node.threads.stopping(&self.row.thread)
+        self.node.threads.stopping(&self.row.thread) || self.node.threads.leaving(&self.row.thread)
     }
 
     fn answered_already(&self, message: &MessageRow) -> bool {
@@ -3030,6 +3083,21 @@ impl Releaser for NodeRelease<'_> {
                 HeldGiven::Later
             }
         })
+    }
+
+    async fn give_past_action(&self, message: &MessageRow) -> anyhow::Result<()> {
+        // Only into the running turn: a turn that ended first leaves it held,
+        // and the engine never begins a turn with it.
+        match give_steer(self.node, self.row, message, SteerGive::PastAction).await? {
+            SteerTaken::Taken => {}
+            // Not taken yet: given, kept in the ledger and as untaken, and
+            // held again should the engine refuse it ([`watch_steer`]).
+            SteerTaken::Pending { command } => {
+                self.node.threads.begin_steer_watch(&self.row.thread, message, &command);
+                watch_steer(self.node, &self.row.thread, &self.row.chat, message, &command, SteerWatch { hold_again: true, listed: false, past_action: true });
+            }
+        }
+        Ok(())
     }
 
     fn missed(&self, message: &MessageRow, why: &str) -> anyhow::Result<()> {
@@ -3061,8 +3129,10 @@ async fn release_held<R: Releaser>(release: &R, mut queue: VecDeque<MessageRow>)
     // `held` before this): nothing is given, missed or set aside, and
     // nothing is kept for the hub's next turn. The stop settles first
     // ([`settle_after_stop`]), or is called off ([`crate::stop::called_off`]).
+    // Or the thread is about to leave the chat ([`leaving`]): it waits for the
+    // one it moves to.
     if release.stopping() {
-        tracing::info!(thread = %release.thread(), held = queue.len(), "the turn is stopping: what is held stays held for the stop to settle");
+        tracing::info!(thread = %release.thread(), held = queue.len(), "the turn is stopping, or the thread leaving its chat: what is held stays held");
         return (queue, Ok(()));
     }
     // No turn runs: what only goes into a running turn missed its own, and
@@ -3089,7 +3159,8 @@ async fn release_held<R: Releaser>(release: &R, mut queue: VecDeque<MessageRow>)
         // tried again at the next pass (B67 follow-up Review 2, P2-B), its
         // frame answered already, so the hub would never send it again. Nor
         // while a stop begun mid-release settles: [`settle_after_stop`]
-        // decides what waits.
+        // decides what waits. Nor where the thread leaves the chat: it goes
+        // on to the next one with the rest.
         let waits = given.is_ok() && !release.turn_running() && !release.stopping();
         // N1: handed back to a hub that takes it, which queues it in the
         // thread ([`hand_back`]): held for the hub's next turn, it would
@@ -3134,9 +3205,12 @@ async fn release_queue<R: Releaser>(release: &R, queue: &mut VecDeque<MessageRow
         // what waits for it) or is called off ([`crate::stop::called_off`]),
         // and the follower's next pass releases it. The look covers only
         // gives after it: one already in flight when the flag is set has
-        // gone to the engine.
+        // gone to the engine. The same where the thread is about to leave the
+        // chat ([`leaving`], which waits for this release): what went in now
+        // would be ended with what runs there. What is left goes on to the
+        // chat it moves to, or here again if it stays.
         if release.stopping() {
-            tracing::info!(%thread, message = %message.id, held = queue.len(), "the turn began stopping while held messages were given: what is left stays held for the stop to settle");
+            tracing::info!(%thread, message = %message.id, held = queue.len(), "the turn began stopping, or the thread leaving its chat, while held messages were given: what is left stays held");
             release.say_held(queue);
             return Ok(());
         }
@@ -3229,7 +3303,8 @@ async fn release_queue<R: Releaser>(release: &R, queue: &mut VecDeque<MessageRow
 /// agent took it holds it again ([`settle_after_stop`]). One that cannot be
 /// given stays held where it was, with what follows it, behind the action
 /// ([`after_action_bypass`]). Nothing goes once the thread's foreground left
-/// `row`'s chat, nor before the engine has it ([`Bypassed::NotTried`]).
+/// `row`'s chat, nor before the engine has it, and nothing more once the turn
+/// begins stopping or the thread is about to leave ([`Bypassed::NotTried`]).
 async fn release_action_bypass(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<Bypassed> {
     // Nothing goes past a rewind ([`release`]), a member's message from a
     // channel included.
@@ -3257,30 +3332,35 @@ async fn release_action_bypass(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Res
             return Ok(Bypassed::NotTried);
         }
     }
+    release_past_action(&NodeRelease { node, row }, &mut queue, going).await
+}
+
+/// [`release_action_bypass`]'s giving of `going`, in order, each out of
+/// `queue` once given.
+async fn release_past_action<R: Releaser>(release: &R, queue: &mut VecDeque<MessageRow>, going: Vec<MessageRow>) -> anyhow::Result<Bypassed> {
+    let thread = release.thread();
     let mut gave = false;
     for message in going {
-        // Only into the running turn: a turn that ended first leaves it held
-        // here, and the engine never begins a turn with it.
-        match give_steer(node, row, &message, SteerGive::PastAction).await {
-            Ok(SteerTaken::Taken) => {}
-            // Not taken yet: given, kept in the ledger and as untaken, and
-            // held again should the engine refuse it ([`watch_steer`]).
-            Ok(SteerTaken::Pending { command }) => {
-                node.threads.begin_steer_watch(&row.thread, &message, &command);
-                watch_steer(node, &row.thread, &row.chat, &message, &command, SteerWatch { hold_again: true, listed: false, past_action: true });
+        // As in [`release_queue`]: not refused, so still to go past an action
+        // where the stop is called off, or in the chat the thread moves to.
+        if release.stopping() {
+            tracing::info!(%thread, message = %message.id, held = queue.len(), "the turn is stopping, or the thread leaving its chat: what was to go past the action stays held");
+            if gave {
+                release.say_held(queue);
             }
-            Err(err) => {
-                if gave {
-                    say_held(node, &row.thread, &queue);
-                }
-                return Err(err);
+            return Ok(Bypassed::NotTried);
+        }
+        if let Err(err) = release.give_past_action(&message).await {
+            if gave {
+                release.say_held(queue);
             }
+            return Err(err);
         }
         gave = true;
         queue.retain(|known| known.id != message.id);
-        tracing::info!(thread = %row.thread, message = %message.id, "a held message was given past the action in progress, with the member's message from a channel");
+        tracing::info!(%thread, message = %message.id, "a held message was given past the action in progress, with the member's message from a channel");
     }
-    say_held(node, &row.thread, &queue);
+    release.say_held(queue);
     Ok(Bypassed::Held(!queue.is_empty()))
 }
 
@@ -3713,6 +3793,40 @@ impl HeldOver {
         }
         unread
     }
+}
+
+/// What one pass of a thread's follower adds to its list, to be kept.
+struct Pass {
+    /// Each piece's number, when it was made, and its frame in JSON.
+    pieces: Vec<(u64, i64, String)>,
+    seen: Vec<String>,
+    arrived: Vec<String>,
+    answered: Vec<String>,
+    state: String,
+    /// The turn that ended in it was cut under its harness.
+    cut: bool,
+}
+
+/// Keeps `pass` ([`crate::store::Store::append_following`]), and returns once
+/// it is kept. All of it on the runtime's blocking threads, the wait for the
+/// store included: another write can hold the store for seconds on a slow
+/// disk, and a worker that waited for it would hold up the node's heartbeats
+/// and every other thread's task.
+async fn keep_pass(node: &Arc<Node>, thread: &ThreadId, chat: &str, pass: Pass) -> anyhow::Result<()> {
+    let (node, thread, chat) = (node.clone(), thread.clone(), chat.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let store = node.store();
+        store.append_following(&thread, Some(&chat), &pass.pieces, &pass.seen, &pass.arrived, &pass.answered, &pass.state)?;
+        // A turn cut under its harness is run again when the hub asks for
+        // it again; one that ran to its end or was stopped never is.
+        if pass.cut {
+            for message in &pass.answered {
+                store.turn_cut(&thread, message)?;
+            }
+        }
+        Ok(())
+    })
+    .await?
 }
 
 /// One thread, for as long as it is live.
@@ -4192,14 +4306,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 let (seq, at) = (piece.seq, piece.at);
                 pieces.push((seq, at, crate::tool_keys::entry_json(piece, scrub.as_deref(), &mut spoken)?));
             }
-            node.store().append_following(&thread, Some(&chat), &pieces, &batch.seen, &batch.arrived, &batch.answered, &batch.state)?;
-            // A turn cut under its harness is run again when the hub asks for
-            // it again; one that ran to its end or was stopped never is.
-            if batch.turn_end == Some(TurnEnd::Cut) {
-                for message in &batch.answered {
-                    node.store().turn_cut(&thread, message)?;
-                }
-            }
+            // Waited for before anything more is read of the chat, so what the
+            // thread's list holds is kept in the order it was made.
+            let cut = batch.turn_end == Some(TurnEnd::Cut);
+            keep_pass(node, &thread, &chat, Pass { pieces, seen: batch.seen, arrived: batch.arrived, answered: batch.answered, state: batch.state, cut }).await?;
             node.link.wake();
             if let Some((used, limit)) = batch.context {
                 node.link.context(ContextFrame { thread: thread.clone(), used, limit, at: now_ms() });
@@ -4362,6 +4472,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                     tracing::warn!(%thread, error = %format!("{err:#}"), "a message held with the member's message from a channel could not go past the action: it waits for the action to return");
                 }
                 (*holding, *channel_bypass) = after_action_bypass(&result);
+                // As after [`release`]: all of it given, no failure counts.
+                if !*holding {
+                    node.threads.not_stranded(&thread);
+                }
             }
         }
         let settled = settled_to_unwatch(
@@ -5221,7 +5335,7 @@ mod follower_start {
         assert!(claim_follower(&threads, &thread, || -> anyhow::Result<bool> { panic!("asked again while followed") }).is_none());
 
         go_tx.send(()).unwrap();
-        let (read, mut rx) = loader.await.unwrap().expect("the row");
+        let (read, mut rx) = loader.await.unwrap().unwrap().expect("the row");
         assert_eq!(read.thread, thread);
         assert_eq!(read.chat, row.chat);
         assert!(matches!(rx.try_recv(), Ok(Note::Look)), "what it was told waited for it");
@@ -5238,7 +5352,8 @@ mod follower_start {
         let threads = Threads::new();
         let thread = thread_id();
         let rx = claim_follower(&threads, &thread, || Ok(true)).expect("claimed");
-        assert!(load_follower_row(&threads, &thread, rx, || Ok(None)).await.is_none());
+        assert!(threads.tasks.lock().unwrap().get(&thread).unwrap().send(Note::Held).is_ok());
+        assert!(matches!(load_follower_row(&threads, &thread, rx, || Ok(None)).await, Ok(None)), "gone, whatever is held");
         assert!(!threads.followed(&thread) && !has_key(&threads, &thread));
     }
 
@@ -5254,8 +5369,11 @@ mod follower_start {
         let threads = Threads::new();
         let rx = claim_follower(&threads, &thread, || store.thread_exists(&thread)).expect("it is here");
         assert!(threads.followed(&thread));
+        // What it was told is held meanwhile is handed on.
+        assert!(threads.tasks.lock().unwrap().get(&thread).unwrap().send(Note::ChannelBypass).is_ok());
         let (load_store, load_thread) = (store.clone(), thread.clone());
-        assert!(load_follower_row(&threads, &thread, rx, move || load_store.thread_for_follow(&load_thread)).await.is_none());
+        let read = load_follower_row(&threads, &thread, rx, move || load_store.thread_for_follow(&load_thread)).await;
+        assert_eq!(read.err(), Some(HeldOver { holding: true, channel_bypass: true }), "not taken for gone");
         assert!(store.thread_for_follow(&thread).is_err(), "the row cannot be read");
         assert!(!threads.followed(&thread) && !has_key(&threads, &thread));
         drop(store);
@@ -5269,7 +5387,7 @@ mod follower_start {
         let thread = thread_id();
         let rx = claim_follower(&threads, &thread, || Ok(true)).expect("claimed");
         let read = load_follower_row(&threads, &thread, rx, || -> anyhow::Result<Option<ThreadRow>> { panic!("the read panicked") }).await;
-        assert!(read.is_none());
+        assert_eq!(read.err(), Some(HeldOver::default()), "not taken for gone, and told of nothing held");
         assert!(!threads.followed(&thread) && !has_key(&threads, &thread));
     }
 
@@ -5308,7 +5426,7 @@ mod follower_start {
         let threads = Threads::new();
         let rx = claim_follower(&threads, &thread, || store.thread_exists(&thread)).expect("it is here");
         let (load_store, load_thread) = (store.clone(), thread.clone());
-        let (row, rx) = load_follower_row(&threads, &thread, rx, move || load_store.thread_for_follow(&load_thread)).await.expect("its row");
+        let (row, rx) = load_follower_row(&threads, &thread, rx, move || load_store.thread_for_follow(&load_thread)).await.unwrap().expect("its row");
         assert_eq!(row.thread, thread);
         assert_eq!(row.effort.as_deref(), Some("high"));
         assert!(threads.followed(&thread));
@@ -5568,6 +5686,11 @@ mod release_held_queue {
             Ok(if self.pending.lock().unwrap().contains(&message.id) { HeldGiven::Later } else { HeldGiven::Now })
         }
 
+        async fn give_past_action(&self, message: &MessageRow) -> anyhow::Result<()> {
+            assert!(self.turn_running(), "{} only goes into the running turn", message.id);
+            self.give(message).await.map(|_| ())
+        }
+
         fn missed(&self, message: &MessageRow, _why: &str) -> anyhow::Result<()> {
             self.missed.lock().unwrap().push(message.id.clone());
             Ok(())
@@ -5721,6 +5844,30 @@ mod release_held_queue {
         assert_eq!(fake.given(), ["N", "M", "D"], "each given once, in order");
         assert_eq!(*fake.answered.lock().unwrap(), ["M"], "N's frame waits for the engine's word");
         assert!(fake.missed_ids().is_empty(), "nor did N miss its turn here");
+    }
+
+    /// Going past an action, a stop (or the thread about to leave its chat)
+    /// that comes once `X` went: neither `D` nor `T` goes, both stay held in
+    /// order, not refused, and go past the action once that is over.
+    #[tokio::test]
+    async fn a_release_past_an_action_stops_where_the_turn_begins_stopping() {
+        let fake = Fake { stops_after: Some("X"), ..Fake::new(true) };
+        let going: Vec<MessageRow> = ["X", "D", "T"].map(|id| message(id, &member(), Some(false))).into();
+        // `N` waits behind the action, whatever comes of the rest.
+        let mut queue: VecDeque<MessageRow> = going.clone().into();
+        queue.push_front(message("N", &hubs(&fake), Some(true)));
+
+        let past = release_past_action(&fake, &mut queue, going).await;
+        assert_eq!(after_action_bypass(&past), (true, true), "still held, and still to go past an action");
+        assert_eq!(fake.given(), ["X"]);
+        assert_eq!(ids(&queue), ["N", "D", "T"]);
+
+        *fake.stopping.lock().unwrap() = false;
+        let going: Vec<MessageRow> = queue.iter().skip(1).cloned().collect();
+        let past = release_past_action(&fake, &mut queue, going).await;
+        assert_eq!(past.unwrap(), Bypassed::Held(true));
+        assert_eq!(fake.given(), ["X", "D", "T"]);
+        assert_eq!(ids(&queue), ["N"]);
     }
 
     /// One waits for the lock on nothing held as another lets it go: whichever
@@ -7096,6 +7243,44 @@ mod held_across_a_move {
         assert!(!node.threads.followed(&old.thread), "with nothing held, no task is started to be told so");
     }
 
+    /// A release under way as its thread is about to leave the chat gives
+    /// nothing more there, past an action or not: what it has yet to give goes
+    /// on with the thread, and none of it is set aside for the hub's next turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_release_under_way_gives_no_more_once_its_thread_is_about_to_leave() {
+        let place = Place::new("held-leaving-under-way");
+        let node = place.node().await;
+        let (old, _) = two_chats(&place, &node, "under-way").await;
+        let thread = &old.thread;
+        for id in ["D", "T"] {
+            hold(&node, thread, members(id, Some("imessage"))).await;
+        }
+        let mut under_way = node.threads.held.lock(thread).await;
+        assert!(goes_into_its_chat(&node, &old).unwrap(), "it began before the thread was to leave");
+        let leaves = tokio::spawn({
+            let (node, thread) = (node.clone(), thread.clone());
+            async move { drop(leaving(&node, &thread).await) }
+        });
+        until("the thread is about to leave", async || node.threads.leaving(thread)).await;
+        let giving = NodeRelease { node: &node, row: &old };
+        let going: Vec<MessageRow> = under_way.iter().cloned().collect();
+        assert_eq!(release_past_action(&giving, &mut under_way, going).await.unwrap(), Bypassed::NotTried);
+        // What it looked at first was before the thread was to leave.
+        let mut queue = std::mem::take(&mut *under_way);
+        release_queue(&giving, &mut queue, false).await.unwrap();
+        assert_eq!(queue.len(), 2, "nothing more is given");
+        let (queue, given) = release_held(&giving, queue).await;
+        given.unwrap();
+        assert_eq!(queue.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), ["D", "T"]);
+        assert!(!node.threads.for_next_turn(thread) && !leaves.is_finished());
+        assert!(untouched(&node, &old.chat));
+        *under_way = queue;
+        drop(under_way);
+        tokio::time::timeout(Duration::from_secs(5), leaves).await.unwrap().unwrap();
+        until("it stays, and they go there", async || held(&node, thread).await.is_empty()).await;
+        runs(&node, &old.chat).await;
+    }
+
     /// What ran in the chat could not be ended, so the thread does not move:
     /// its follower, none up by then, is told, and what is held goes there.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7329,6 +7514,128 @@ mod held_across_a_move {
         until("nothing is counted any more", async || stranded(&node, thread).is_none()).await;
     }
 
+    fn unreadable(node: &Node, thread: &ThreadId, on: bool) {
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = ?2 WHERE thread = ?1", rusqlite::params![thread.as_str(), on.then_some("not-a-thread")]).unwrap();
+    }
+
+    /// A follower whose thread's row cannot be read has failed like any other:
+    /// started again further and further apart, also where not even whether
+    /// the thread is here can be read, and once it can what is held goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_row_that_cannot_be_read_is_tried_again_less_and_less_often() {
+        let place = Place::new("held-row-unread");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "unread", None);
+        let thread = &row.thread;
+        made(&node, &row).await;
+        hold(&node, thread, members("D", None)).await;
+        unreadable(&node, thread, true);
+        assert!(node.store().thread_for_follow(thread).is_err() && node.store().thread_exists(thread).unwrap(), "the premise");
+        let told = Instant::now();
+        note(&node, thread, Note::Held);
+        until("failure 1", async || stranded(&node, thread) == Some(1)).await;
+        until("failure 2", async || stranded(&node, thread) == Some(2)).await;
+        assert!(told.elapsed() >= HELD_TOLD_AGAIN);
+        let rename = |from: &str, to: &str| node.store().hold_db_for_test().execute_batch(&format!("PRAGMA legacy_alter_table = ON; ALTER TABLE {from} RENAME TO {to};")).unwrap();
+        rename("threads", "threads_away");
+        until("failure 3", async || stranded(&node, thread) == Some(3)).await;
+        assert!(told.elapsed() >= HELD_TOLD_AGAIN * 3);
+        rename("threads_away", "threads");
+        assert_eq!(held(&node, thread).await, ["D"]);
+        unreadable(&node, thread, false);
+        until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
+        until("nothing is counted any more", async || stranded(&node, thread).is_none()).await;
+        runs(&node, &row.chat).await;
+    }
+
+    /// A row that cannot be read the last time either is given up on, and a
+    /// thread gone before its follower is started again is not tried for: of
+    /// neither is anything counted. A follower told of nothing held leaves the
+    /// count as it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_row_that_cannot_be_read_is_given_up_on_and_a_thread_gone_is_forgotten() {
+        let place = Place::new("held-row-given-up");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "given-up", None);
+        let thread = &row.thread;
+        made(&node, &row).await;
+        hold(&node, thread, members("D", None)).await;
+        unreadable(&node, thread, true);
+        node.threads.stranded.lock().unwrap().insert(thread.clone(), STRANDED_RETRIES);
+        ensure(&node, thread);
+        until("it fails", async || !node.threads.followed(thread)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(stranded(&node, thread), Some(STRANDED_RETRIES), "told of nothing held");
+        note(&node, thread, Note::Held);
+        until("it is given up on", async || stranded(&node, thread).is_none() && !node.threads.followed(thread)).await;
+        tokio::time::sleep(HELD_TOLD_AGAIN * 2).await;
+        assert!(stranded(&node, thread).is_none() && !node.threads.followed(thread), "started again");
+        assert_eq!(held(&node, thread).await, ["D"]);
+
+        note(&node, thread, Note::Held);
+        until("it fails afresh", async || stranded(&node, thread) == Some(1)).await;
+        node.store().forget_thread(thread).unwrap();
+        until("nothing is counted for a thread that is gone", async || stranded(&node, thread).is_none()).await;
+        tokio::time::sleep(HELD_TOLD_AGAIN * 2).await;
+        assert!(stranded(&node, thread).is_none() && !node.threads.followed(thread));
+    }
+
+    /// The member's message from a channel, the only one held, is given past
+    /// the action in progress and the engine takes it. Nothing is held any
+    /// more: as after any other release, failures counted before are
+    /// forgotten.
+    ///
+    /// The engine's stand-in takes a steer into a running turn only as the
+    /// environment has it play, so this runs in a process of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_release_past_an_action_that_leaves_nothing_held_forgets_the_failures() {
+        const OWN: &str = "PILL_TEST_RELEASED_PAST_AN_ACTION";
+        if std::env::var_os(OWN).is_none() {
+            let never = std::env::temp_dir().join(format!("pill-agent-never-done-{}", uuid::Uuid::new_v4()));
+            let ran = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "threads::held_across_a_move::a_release_past_an_action_that_leaves_nothing_held_forgets_the_failures", "--nocapture"])
+                .env(OWN, "1")
+                .env("ZERON_MOCK_BACKGROUND_AGENT", never)
+                .env("ZERON_MOCK_DELAY_MS", "600000")
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&ran.stderr));
+            return;
+        }
+        let place = Place::new("held-past-action-count");
+        let node = place.node().await;
+        let old = place.thread(node.store(), "counted", None);
+        let new = ThreadRow { chat: format!("{}-new", old.chat), ..old.clone() };
+        let thread = &old.thread;
+        // A turn runs, and the list has an action of it in progress.
+        assert!(node.store().set_thread_chat_at(thread, &new.chat, 0).unwrap());
+        made(&node, &new).await;
+        let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": new.folder, "sandbox": "workspace-write", "autoApprove": true, "access": "full-access", "resume": null });
+        node.engine.call(engine::CALL_COMMAND, json!({ "chatId": new.chat, "command": { "kind": "run", "messageId": uuid::Uuid::new_v4().to_string(), "request": request } })).await.unwrap();
+        // Its words are the last it says until the turn ends.
+        let mut journal = node.engine.journal(&new.chat, 0).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async { while journal.next().await.expect("the engine is up").1["type"] != "textDelta" {} }).await.expect("its run began");
+        until("a turn runs, with work in the background", async || node.engine.turn_running(&new.chat) && node.engine.holds_work(&new.chat)).await;
+        let read = node.engine.journal_tail(&new.chat).flatten().expect("its run began");
+        assert!(node.store().set_thread_chat_at(thread, &old.chat, 0).unwrap());
+        let state = MergeState { turn_open: true, actions: [("call".to_owned(), crate::entries::OpenAction { tool: "exec".into(), ..Default::default() })].into(), ..Default::default() };
+        node.store().append_following(thread, None, &[], &[], &[], &[], &serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(node.store().set_thread_chat_at(thread, &new.chat, read).unwrap());
+        followed(&node, thread).await;
+        until("the action is in progress", async || node.threads.busy(thread)).await;
+        node.threads.stranded.lock().unwrap().insert(thread.clone(), 2);
+        hold(&node, thread, members("T", Some("imessage"))).await;
+        note(&node, thread, Note::ChannelBypass);
+        until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
+        until("nothing is counted any more", async || stranded(&node, thread).is_none()).await;
+        assert!(node.store().steers_to_put_back(thread).unwrap().iter().any(|(message, untaken)| message.id == "T" && *untaken), "given past the action, and the agent yet to take it");
+        until("the engine took it", async || shown(&node, &new.chat).await.last().is_some_and(|id| id == "T")).await;
+        assert!(node.threads.busy(thread) && node.threads.followed(thread), "past the action, by the same follower");
+    }
+
     /// A follower told that something is held once it no longer reads what it
     /// is told, and which then fails: another is started for it all the same.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7357,8 +7664,8 @@ mod held_across_a_move {
     }
 
     /// The last time it is started again fails too: no more are, nothing is
-    /// left counted, and what is held stays held for the next that is told
-    /// anything.
+    /// left counted, and what is held stays held until a follower is told of
+    /// it again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_follower_that_failed_too_often_is_not_started_again() {
         let place = Place::new("held-follower-given-up");
@@ -7426,10 +7733,11 @@ mod stranded_followers {
                 }
                 None
             };
-            tell(&threads, &thread(1), Note::Held, claim, |mut rx| {
+            let told = tell(&threads, &thread(1), Note::Held, claim, |mut rx| {
                 assert!(matches!(rx.try_recv(), Ok(Note::Held)), "told as it starts: {forgotten}");
                 next.replace(Some(rx));
             });
+            assert!(told);
             let mut next = next.take().expect("another is started");
             assert!(next.try_recv().is_err(), "told once");
         }
@@ -7438,7 +7746,7 @@ mod stranded_followers {
             claims.set(claims.get() + 1);
             None
         };
-        tell(&Threads::new(), &thread(1), Note::Held, gone, |_| panic!("nothing to start"));
+        assert!(!tell(&Threads::new(), &thread(1), Note::Held, gone, |_| panic!("nothing to start")), "no task was told");
         assert_eq!(claims.get(), 2);
     }
 
@@ -7521,5 +7829,124 @@ mod server_integrations {
         assert_eq!(server_integration(&servers, "elsewhere"), None);
         assert_eq!(server_integration(&servers, ""), None);
         assert_eq!(server_integration(&[], "better-stack"), None);
+    }
+}
+
+/// A write that holds the store (a slow commit, a checkpoint of its log)
+/// holds up the thread whose list is to be kept, and nothing else on the
+/// runtime. One worker each: were the wait for the store on it, no timer
+/// would fire until the store is let go.
+#[cfg(test)]
+mod kept_off_the_workers {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+    use crate::node::test_node::{Place, chat_in_engine};
+    use pill_proto::transcript::EntryBody;
+
+    /// Holds the store on a thread of its own, until what is returned is
+    /// dropped (by a test that fails, too).
+    fn hold_store(node: &Arc<Node>) -> std::sync::mpsc::Sender<()> {
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (let_go, wait) = std::sync::mpsc::channel::<()>();
+        let node = node.clone();
+        std::thread::spawn(move || {
+            let _db = node.store().hold_db_for_test();
+            held_tx.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        held_rx.recv().unwrap();
+        let_go
+    }
+
+    /// A task that ticks on the runtime, as the node's heartbeat does.
+    fn ticking() -> Arc<AtomicU64> {
+        let ticks = Arc::new(AtomicU64::new(0));
+        let ticked = ticks.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                ticked.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        ticks
+    }
+
+    /// Waits on the test's own thread, never on the runtime's timers: they
+    /// stop with its worker.
+    fn until(what: &str, so: impl Fn() -> bool) {
+        let by = std::time::Instant::now() + Duration::from_secs(20);
+        while !so() {
+            assert!(std::time::Instant::now() < by, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn goes_on(ticks: &AtomicU64) {
+        let from = ticks.load(Ordering::Relaxed);
+        until("the runtime goes on while the store is held", || ticks.load(Ordering::Relaxed) >= from + 40);
+    }
+
+    /// The follower itself: what it is told while the store is held is kept
+    /// once it is let go, in the order it was told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_followers_list_waits_for_a_held_store_off_the_runtime() {
+        let place = Place::new("kept-off-workers");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "busy", None);
+        chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        node.threads.note_created(&row.chat);
+        ensure(&node, &row.thread);
+        until("the thread is followed", || node.store().live_thread_ids().unwrap().contains(&row.thread));
+        let ticks = ticking();
+        goes_on(&ticks);
+        let (before, rev) = (node.store().kept().unwrap(), node.store().spool_rev());
+
+        let held = hold_store(&node);
+        for text in ["first", "second"] {
+            note(&node, &row.thread, Note::Cua { key: text.into(), open: false, entry: Box::new(EntryBody::Text { text: text.into() }) });
+        }
+        goes_on(&ticks);
+        assert_eq!(node.store().spool_rev(), rev, "nothing is kept while the store is held");
+
+        drop(held);
+        until("both are kept", || node.store().kept().unwrap() >= before + 2);
+        let kept = node.store().kept_after(0, 100).unwrap();
+        let at = |text: &str| kept.iter().position(|(_, _, frame)| frame.contains(&format!("\"{text}\""))).unwrap_or_else(|| panic!("{text} was not kept: {kept:?}"));
+        assert!(at("first") < at("second"), "{kept:?}");
+    }
+
+    /// A cut turn's messages are marked to run again in the same step off the
+    /// runtime, and by the time the follower goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_cut_turn_is_marked_off_the_runtime_too() {
+        let place = Place::new("cut-off-workers");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "cut", None);
+        for id in ["m1", "m2"] {
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
+            node.store().add_message(&row.thread, &message).unwrap();
+        }
+        let pass = |id: &str, cut| Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec![id.into()], state: "{}".into(), cut };
+        let ticks = ticking();
+
+        let held = hold_store(&node);
+        let keeping = tokio::spawn({
+            let (node, row, cut, ended) = (node.clone(), row.clone(), pass("m1", true), pass("m2", false));
+            async move {
+                keep_pass(&node, &row.thread, &row.chat, cut).await.unwrap();
+                keep_pass(&node, &row.thread, &row.chat, ended).await.unwrap();
+            }
+        });
+        goes_on(&ticks);
+        assert!(!keeping.is_finished(), "it waits for the store");
+
+        drop(held);
+        keeping.await.unwrap();
+        for id in ["m1", "m2"] {
+            assert!(node.store().message_answered(&row.thread, id).unwrap());
+        }
+        assert!(node.store().may_run_again(&row.thread, "m1").unwrap(), "cut: run again when asked for");
+        assert!(!node.store().may_run_again(&row.thread, "m2").unwrap(), "ended: never");
     }
 }

@@ -64,6 +64,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pill_proto::view_offers::StockViewChecked;
 use pill_proto::wire::{PageActionAuthInput, PageActionAuthUpdate, PageActionCheck, PageActionResult, PageActionRun};
 use pill_proto::{
     Actor, Command, MemberId, Millis, NodeId, PageAuthScope, ProjectId, Shown, SidebarPage, SidebarPageAction, SidebarPageActionFailed, SidebarPageAsked, SidebarPageDatasetPut,
@@ -190,14 +191,14 @@ pub trait SmokeCheck: Send + Sync + 'static {
     fn views(&self, html: String, kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>>;
 }
 
-/// Without a browser: a bundle that never names `pill.ready()` would never
-/// say it is ready; nothing else is told without running it.
+/// Without a browser: it runs nothing, and says so, which leaves a bundle to
+/// what [`smoke_check`] tells without running it. One that never names
+/// `pill.ready()` would never say it is ready.
 pub struct StaticSmoke;
 
 impl SmokeCheck for StaticSmoke {
-    fn views(&self, html: String, _kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
-        let ready = calls_ready(&html);
-        Box::pin(async move { Ok(widths.into_iter().map(|width| SmokeView { width, ready, errors: Vec::new() }).collect()) })
+    fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        Box::pin(async { Err("this hub has nothing to run a page in".to_owned()) })
     }
 }
 
@@ -1634,13 +1635,24 @@ pub fn checked_args(action: &SidebarPageAction, args: Value) -> Result<Value, St
 /// dependency or a secret missing refuses it, saying which. `shown`: how its
 /// publisher was kept as it came in ([`pill_proto::Shown::KeptOff`]), so none
 /// is checked on a machine it was kept off, wherever it is by now.
-pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, actor: &Actor, shown: &pill_proto::Shown, command: &Command, staged: &crate::sidebar_pages::Staged) -> Result<(), pill_proto::Rejected> {
-    let Command::SidebarPageUpsert(up) = command else { return Ok(()) };
+///
+/// Says how a new bundle was checked: run, or, where nothing could run it,
+/// by its text alone. None where it brings none.
+pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, actor: &Actor, shown: &pill_proto::Shown, command: &Command, staged: &crate::sidebar_pages::Staged) -> Result<Option<StockViewChecked>, pill_proto::Rejected> {
+    let Command::SidebarPageUpsert(up) = command else { return Ok(None) };
+    let mut checked = None;
     if let Some(html) = staged.html() {
         let smoke = actions.map_or_else(default_smoke, |a| a.smoke());
         let kit = up.kit.unwrap_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST);
-        smoke_check(smoke.as_ref(), html, kit).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
+        let seen = smoke_check(smoke.as_ref(), html, kit).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
+        checked = Some(if seen["smoke"] == "passed" { StockViewChecked::Ran } else { StockViewChecked::Static });
     }
+    preflight_new(actions, record, actor, shown, up, staged).await?;
+    Ok(checked)
+}
+
+/// [`before_publish`]'s second half: the actions a publish brings.
+async fn preflight_new(actions: Option<&Arc<Actions>>, record: &Record, actor: &Actor, shown: &pill_proto::Shown, up: &pill_proto::SidebarPageUpsert, staged: &crate::sidebar_pages::Staged) -> Result<(), pill_proto::Rejected> {
     let Some(new) = up.actions.as_ref().filter(|a| !a.is_empty()) else { return Ok(()) };
     // Only what changed: an action the page has as it is, under any name,
     // was checked when it was published, or waits for its machine's owner
@@ -1709,6 +1721,8 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
         origin: None,
         contracts: Vec::new(),
         author: None,
+        custom: None,
+        custom_rev: 0,
         rev: pill_proto::Revision::ZERO,
         created_rev: pill_proto::Revision::ZERO,
     };
@@ -1796,7 +1810,7 @@ mod tests {
         assert!(never.contains("never calls `pill.ready()`"), "{never}");
         // Without a browser: the static check alone, and a runner that
         // cannot start lets it through, saying so.
-        assert_eq!(smoke_check(&StaticSmoke, READY, 2).await.unwrap()["smoke"], "passed");
+        assert_eq!(smoke_check(&StaticSmoke, READY, 2).await.unwrap()["smoke"], "static", "never said to have passed a run");
         assert!(smoke_check(&StaticSmoke, "<main></main>", 2).await.is_err());
         assert_eq!(smoke_check(&Broken, READY, 2).await.unwrap()["smoke"], "static");
     }
@@ -2356,6 +2370,27 @@ mod tests {
         assert!(why.to_string().contains("ReferenceError"), "{why}");
         // Refused before `apply`: the live version is as it was.
         assert_eq!(page_row(&s).await.version, 1);
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    /// A page that ran is told apart from one nothing could run, which is
+    /// published all the same; one with no new bundle was not checked at all.
+    #[tokio::test]
+    async fn a_publish_says_whether_its_page_was_run_or_only_read() {
+        let s = setup("smoke-said", |_| {}).await;
+        let pages = SidebarPages::new(s.dir.join("sidebar_pages"));
+        let member = Actor::Member { member: s.owner.clone() };
+        let runners: [(&str, Arc<dyn SmokeCheck>, StockViewChecked); 3] =
+            [("runs", Arc::new(Views(vec![fine(390), fine(1280)])), StockViewChecked::Ran), ("cannot run", Arc::new(Broken), StockViewChecked::Static), ("has none", Arc::new(StaticSmoke), StockViewChecked::Static)];
+        for (name, runner, said) in runners {
+            let keys = Arc::new(Keys::open(&s.dir.join("keys.db"), &s.dir.join("local.key")).unwrap());
+            let actions = Actions::new(s.record.clone(), pages.clone(), keys, s.clock.clone(), s.link.clone(), runner);
+            for (html, said) in [(Some(READY.to_owned()), Some(said)), (None, None)] {
+                let mut up = Command::SidebarPageUpsert(SidebarPageUpsert { page: Some(s.page.clone()), html, title: Some("Open PRs".into()), ..Default::default() });
+                let staged = crate::sidebar_pages::prepare(&pages, &member, &HashSet::new(), &mut up).unwrap();
+                assert_eq!(before_publish(Some(&actions), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap(), said, "{name}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 

@@ -15,7 +15,8 @@ import {
   sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource,
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, entrySearchText, loginPolicyFor, providerOfName, scheduleWords,
   sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
-  HEALTH_WORDS, addressFromInput, loginDirection, massHeld, syncedWords, unreadBySource, unreadMayBeOf,
+  HEALTH_WORDS, addressFromInput, faultBesideUnread, loginDirection, massHeld, syncedWords, unreadBySource, unreadMayBeOf,
+  loginsWords, lostVaults, withoutVault,
   ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
   SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, policyOf, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "../src/vault.js";
@@ -722,6 +723,32 @@ test("a source with what the hub could not read never reads Synced, and says how
   // Of the hub's code alone: a login not read says nothing of a source whose last sync had none.
   assert.equal(said(of({ last_error_code: undefined }), 1), null);
   assert.equal(sourceErrorWords(of(), "network", 1), "Network error", "a sync's own answer is another's");
+  assert.equal(faultBesideUnread(of()), null, "nothing else went wrong");
+
+  // A change its manager refused in the same run has the one code: what is not read is told beside it, neither hiding the other.
+  const refused = of({ last_error_code: "op_edit_unsafe_passkeys", failed_writebacks: 1, unread: true });
+  assert.equal(sourceHealth(refused), "unread");
+  assert.deepEqual(said(refused, 1), ["1 login can't be read", "review"]);
+  assert.deepEqual(said(refused, null), ["\u00a0", "review"]);
+  // What else is wrong is what the source would be at fault for without it, and why.
+  const beside = (status: Record<string, unknown>, more?: Record<string, unknown>) => ((f) => f && [f.words, f.why])(faultBesideUnread(of({ unread: true, ...status }, more)));
+  assert.equal(beside({ last_error_code: "needs_permission", pending_writebacks: 1 }), null, "refused, and still tried again: it is among those that wait");
+  assert.deepEqual(beside({ last_error_code: "needs_permission", pending_writebacks: 1, failed_writebacks: 1 }), ["1 change not sent", "Permission needed"], "given up on");
+  assert.deepEqual(beside({ last_error_code: "op_edit_unsafe_passkeys", failed_writebacks: 2 }), ["2 changes not sent", "Edit could remove a passkey"]);
+  assert.deepEqual(beside({ last_error_code: "network", consecutive_failures: 2 }), ["Retrying", "Network error"], "its pulls fail");
+  assert.deepEqual(beside({ last_error_code: "network", consecutive_failures: 2, failed_writebacks: 1 }), ["Retrying", "Network error"], "the reason is the pull's, never the change's");
+  assert.deepEqual(beside({ last_error_code: "machine_away", due_when_online: true, pull_behind_since: T }), ["Behind", "Machine offline"], "its machine is away");
+  assert.equal(beside({ last_error_code: undefined, failed_writebacks: 1 }), null, "no reason to say");
+  assert.equal(beside({ failed_writebacks: 1 }), null, "the one code says what is not read");
+  assert.equal(beside({ last_error_code: "needs_permission", failed_writebacks: 1 }, { paused: true }), null);
+  assert.equal(faultBesideUnread(of({ last_error_code: "needs_permission", failed_writebacks: 1 })), null, "with all of it read, its one need says it");
+  assert.deepEqual(said(of({ last_error_code: undefined, unread: true }), 1), ["1 login can't be read", "review"], "found by no pull yet");
+  // What stops the source still comes first, in its own words, and is not said twice.
+  const halted = of({ halted: true, last_error_code: "bad_credential", unread: true });
+  assert.deepEqual([said(halted, 1), faultBesideUnread(halted)], [["Sign-in refused", "credential"], null]);
+  assert.deepEqual(said(of({ last_error_code: "mass_tombstone_guard", unread: true }), 1), ["Mass removal held", "review"]);
+  // An older hub says it by its code alone.
+  assert.deepEqual([sourceHealth(of({ last_error_code: "op_edit_unsafe_passkeys", failed_writebacks: 1 })), sourceHealth(of())], ["failing", "unread"]);
   assert.equal(syncErrorWords("store_failed"), "Pill Vault can't be read");
 
   // By the hub's own rule (`may_be_of`): its source's, or, that not known, any source's of its manager, or of every one.
@@ -736,6 +763,31 @@ test("a source with what the hub could not read never reads Synced, and says how
   const n = unreadBySource([known, known, same, { source_id: "vs_a", provider: "bitwarden" }], [a, b, c]);
   assert.deepEqual([...n], [["vs_a", 3], ["vs_b", 1]], "a source with none is not in it");
   assert.deepEqual(sourceNeeds([a, b, c], T, n).map((x) => x.words), ["3 logins can't be read", "1 login can't be read", "Pill Vault can't be read"]);
+});
+
+test("a source changed since its sync failed is never Synced before one goes through", () => {
+  const T = 1_800_000_000_000;
+  const of = (status: Record<string, unknown>, more: Record<string, unknown> = {}) => sourcesOf([{ id: "vs_a", provider: "bitwarden", label: "Home", locality: "hub", settings: { auth: "api_key" }, status: { last_pull_at: T - 60_000, ...status }, ...more }])[0]!;
+  const need = (s: ReturnType<typeof of>) => ((n) => n && [n.words, n.act])(sourceNeed(s, T));
+  // As the hub leaves one given a new credential or another filter: its hold lifted, its code kept.
+  for (const code of ["bad_credential", "needs_permission", "source_key_missing", "share_not_found", "provider_locked"]) {
+    const auto = of({ last_error_code: code });
+    assert.equal(sourceHealth(auto), "failing", code);
+    assert.equal(need(auto), null, `${code}: tried again by itself`);
+    const manual = of({ last_error_code: code }, { schedule: { every: "manual" } });
+    assert.equal(sourceHealth(manual), "failing", code);
+    assert.deepEqual(need(manual), [syncErrorWords(code), "review"], `${code}: only a sync tells`);
+    assert.equal(sourceHealth({ ...manual, paused: true }), "paused", code);
+  }
+  // Once one goes through, the code is gone.
+  assert.equal(sourceHealth(of({})), "synced");
+  assert.equal(need(of({}, { schedule: { every: "manual" } })), null);
+  // Never synced yet is said as that, and a change on its way as before.
+  assert.equal(sourceHealth(of({ last_pull_at: undefined, last_error_code: "bad_credential" })), "never");
+  assert.equal(sourceHealth(of({ last_error_code: "rate_limited", pending_writebacks: 1 })), "pending");
+  // Moved to where its manager runs, it is in the wrong place no more, and has yet to sync there.
+  const moved = of({ last_error_code: "locality_mismatch" }, { schedule: { every: "manual" } });
+  assert.deepEqual([sourceHealth(moved), need(moved)], ["never", null]);
 });
 
 test("a source kept where its manager does not run says where it does, on the hub's word alone, and moves there", () => {
@@ -761,7 +813,7 @@ test("a source kept where its manager does not run says where it does, on the hu
     assert.equal(sourceNeed(moved, T), null, provider);
     assert.deepEqual(moveSource(moved, to), {}, "moved already, from another device: nothing more is sent");
   }
-  // A rename lifts the hub's hold until its next try, and mends nothing.
+  // A change that leaves it where it is lifts the hub's hold until its next try (an older hub's, a rename too), and mends nothing.
   const renamed = of("bitwarden", "machine_pool", { status: { last_error_code: "locality_mismatch" } });
   assert.equal(sourceHealth(renamed), "halted");
   assert.equal(nextSyncWords(renamed, T), "On hold");
@@ -972,4 +1024,43 @@ test("those agents made are a filter of their own", () => {
   const mine: VaultEntry = { name: "MINE", kind: "api_key" };
   const theirs: VaultEntry = { name: "ops/key", kind: "api_key", origin: "agent" };
   assert.deepEqual([mine, theirs].filter((e) => entryInFilter(e, "agent")), [theirs]);
+});
+
+test("a source's lost vaults are read as the hub tells them, and each says what lets its logins go", () => {
+  const of = (status: Record<string, unknown>, vaults: string[] = []) =>
+    sourcesOf([{ id: "vs_a", provider: "proton_pass", label: "Proton", locality: "hub", scope: { vaults }, status: { halted: true, last_error_code: "share_not_found", ...status } }])[0]!;
+  const home = { id: "vHome", name: "Home", items: 2 };
+  // An older hub says none; what is no vault is none.
+  assert.deepEqual([of({}).status.lost_vaults, of({ lost_vaults: "x" }).status.lost_vaults, of({ lost_vaults: [null, 3] }).status.lost_vaults], [[], [], []]);
+  assert.deepEqual(of({ lost_vaults: [{ items: -1 }] }).status.lost_vaults, [{ id: "", name: "", items: 0, in_scope: false }]);
+  const lost = { lost_vaults: [home, { id: "vClub", name: "Home", items: 1 }] };
+  assert.deepEqual(lostVaults(of(lost)), [{ name: "Home", ids: ["vHome"], items: 2, by: "sync" }, { name: "Home", ids: ["vClub"], items: 1, by: "sync" }], "two of one name are told apart by id");
+  // An edit, or a new credential, lifts the halt and opens no vault: lost until a sync says otherwise, and never Synced.
+  const edited = of({ ...lost, halted: false, last_pull_at: 5, next_pull_at: 5 });
+  assert.deepEqual(lostVaults(edited), lostVaults(of(lost)));
+  assert.deepEqual([sourceHealth(edited), sourceNeed(edited, 9)?.words, sourceTokens(edited, 9).some((x) => x.key === "halted")], ["halted", "Vault access changed", true]);
+  // Another error is what is wrong then, and one that opens them all leaves none.
+  assert.deepEqual(lostVaults(of({ ...lost, last_error_code: "bad_credential" })), []);
+  assert.equal(sourceHealth(of({ halted: false, last_error_code: undefined, last_pull_at: 5 })), "synced");
+  // Named by the filter: let go by name, every id of it at once, and never where no other name is left.
+  const named = { lost_vaults: [{ ...home, in_scope: true }, { id: "vOld", name: "home", items: 1, in_scope: true }, { id: "", name: "Empty", items: 0, in_scope: true }] };
+  assert.deepEqual(lostVaults(of(named, ["Work", " HOME ", "Empty"])), [{ name: "Home", ids: ["vHome", "vOld"], items: 3, by: "filter" }, { name: "Empty", ids: [], items: 0, by: "filter" }]);
+  assert.deepEqual(lostVaults(of({ lost_vaults: [{ ...home, in_scope: true }] }, ["Home", "home "])).map((v) => v.by), ["none"]);
+  // As the filter is now: with another name in it, or none at all (every vault is synced, so a sync that says it is gone).
+  const alone = { halted: false, lost_vaults: [{ ...home, in_scope: true }, { id: "", name: "Empty", items: 0, in_scope: true }] };
+  assert.deepEqual(lostVaults(of(alone, ["Home", "Work"])).map((v) => [v.name, v.by]), [["Home", "filter"]], "nothing is left of a name taken out with no login kept");
+  assert.deepEqual(lostVaults(of(alone)).map((v) => [v.name, v.ids, v.by]), [["Home", ["vHome"], "sync"]]);
+  assert.equal(sourceHealth(of({ halted: false, last_pull_at: 5, lost_vaults: [alone.lost_vaults[1]] })), "halted", "no row, and still not synced");
+  // Only renamed: it opens still, so its logins are never offered to be let go, nor those of a namesake with it.
+  const renamed = { ...home, in_scope: true, renamed_to: "House" };
+  assert.deepEqual(lostVaults(of({ lost_vaults: [renamed] }, ["Work", "Home"])), [{ name: "Home", ids: ["vHome"], items: 2, by: "none", renamed_to: "House" }]);
+  assert.deepEqual(lostVaults(of({ lost_vaults: [{ id: "vOld", name: "home", items: 1, in_scope: true }, renamed] }, ["Work", "Home"])).map((v) => [v.items, v.by, v.renamed_to]), [[3, "none", "House"]]);
+  assert.deepEqual(lostVaults(of({ halted: false, lost_vaults: [renamed] }, ["Work", "House"])), [], "the filter names it as it is now: only a sync is left");
+  assert.equal(of({ lost_vaults: [{ ...home, renamed_to: 3 }] }).status.lost_vaults[0]!.renamed_to, undefined);
+  // With no id to tell it from another, no sync could be told which is gone.
+  assert.deepEqual(lostVaults(of({ lost_vaults: [{ id: "", name: "Bare", items: 2 }] })), [{ name: "Bare", ids: [], items: 2, by: "access" }]);
+  // One name from another as the hub tells them: ASCII's case alone.
+  assert.deepEqual(withoutVault(["Équipe", "équipe", "ÉQUIPE"], "équipe"), ["Équipe", "ÉQUIPE"]);
+  assert.deepEqual(withoutVault(["Work", " HOME ", "Homes"], "home"), ["Work", "Homes"]);
+  assert.deepEqual([0, 1, 2].map(loginsWords), ["0 logins", "1 login", "2 logins"]);
 });

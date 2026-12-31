@@ -16,7 +16,7 @@ import type { Row } from "@pill/sync";
 import { isMachine, reachOf } from "@pill/sync";
 import { discussBrief, go, place as where } from "../route";
 import type { Brief } from "../route";
-import { asked, caughtUps, read, send, status, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
+import { asked, caughtUps, read, send, status, useHealth, useRow, useRows, useRowsIn, useRowsLoaded } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { useModel } from "../model";
 import { Ic, ProjectIcon, iso, ran, str } from "../ui";
@@ -33,7 +33,8 @@ import { machineAwayWord } from "./nodeStorageModel";
 import { placeLane, sentValue, writeRow } from "./writeLane";
 import { Cmd, Confirm, clock, since, useSecond } from "./Overlay";
 import { plainWords } from "../shell/refusals";
-import { placeState } from "../shell/Sidebar";
+import { standingLine } from "../shell/desktopStanding";
+import { desktopStanding } from "../shell/Update";
 import { LanSetup, PairBox, RelayControl, TailscaleSetup, connectionOf, defaultVia, lanReady } from "./Devices";
 import { SandboxesArea, SandboxesSection, sandboxesIndex, sandboxesTitle, sandboxesWide } from "./Sandboxes";
 import { IntegrationsPart, hostedAreas } from "./Integrations";
@@ -42,13 +43,12 @@ import { showPlacePicker } from "../thread/execLocation";
 import { useThisComputer } from "../thread/thisComputer";
 import { hasUpdates, nodeVersion, takeUpdatesWanted, updatesLine } from "./Updates";
 import { keptNumber, type LateRelease, PlaceAtOnceSends, stepOf, steppedFrom, StepPress } from "./atOnce";
-import { runningOnPlace, takesPlaceRoom } from "../queue/placeLoad";
+import { runningOnPlace, waitingOnPlace } from "../queue/placeLoad";
 import { IsolatedVmsRow } from "./IsolatedVms";
 import { LActs, LDanger, LEmpty, LMore, LPage, LRow, LRows, LSection } from "./DetailParts";
 import type { LMoreProps } from "./DetailParts";
 import { phone } from "../kit/frame";
-import { HUB_LABEL, hubLabel, awaySaid, seenLabel, slotsLabel, threadsLabel } from "./placesWords";
-import type { Away } from "./placesWords";
+import { HUB_LABEL, awaySaid, awayWord as awayWordOf, hubLabel, machineHealth, placeState, seenLabel, slotsLabel, threadsLabel } from "./placesWords";
 import { HostedSettings, leaveSettings, shared, titleOf } from "./areaPage";
 import type { AreaDef, AreaProps, GoTo } from "./areaPage";
 import { browserOnline, integrationRows, useCatalog, useMachines, usePlugins } from "./integrations/api";
@@ -76,12 +76,6 @@ import { Within, asPart } from "./Within";
 import { factComma } from "./commas";
 
 const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-
-/** Why a machine that is not up is away, from its health row: a key, drawn by `awaySaid`. */
-const awayOf = (h: Row | undefined): Away => {
-  const state = h ? placeState(h) : "offline";
-  return state === "updating" ? "Updating" : state === "reconnecting" ? "Reconnecting" : "Offline";
-};
 
 export function Kv(props: { k: string; children: JSX.Element }): JSX.Element {
   return (
@@ -459,7 +453,8 @@ type Ask = { kind: "off"; node: string } | { kind: "huboff" };
 export function PlacesArea(props: AreaProps): JSX.Element {
   const m = useModel();
   const health = useHealth();
-  const { rows: nodeRows, loaded: nodeRowsLoaded } = useRowsLoaded("node", () => ({ kind: "node", order: [{ field: "name" }] }));
+  // In with no network too, over a copy kept from before: what waits on the machines' rows is drawn there as well.
+  const { rows: nodeRows, loaded: nodeRowsLoaded } = useRowsIn("node", () => ({ kind: "node", order: [{ field: "name" }] }));
   const running = useRows("thread", () => ({ kind: "thread", where: { state: "running" } }));
   // The standing approvals for remote commands, every machine's: each machine's row counts its own.
   const ruleRows = useRows("rule", () => ({ kind: "rule", where: { state: "active" } }));
@@ -481,7 +476,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const machineName = (n: Row | null | undefined) => (n && str(n.id) === localId() ? hubLabel(str(n.name)) : str(n?.name));
   /** The host as "on <host>" names it, or null while it has no name a person chose (never "the hub on Pill hub"). */
   const onHost = (h: string) => (h === HUB_LABEL() ? null : h);
-  const healthOf = (n: Row) => ((health()?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && (x.id && n.id ? x.id === n.id : x.name === n.name));
+  const healthOf = (n: Row) => machineHealth(health(), n);
   const online = (n: Row) => healthOf(n)?.up === true;
   // Every online machine's drives are read while Places is open, so each row below says them without its page opened.
   usePreloadVolumes(() => nodes().filter(online).map((n) => str(n.id)));
@@ -489,8 +484,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const threadsOn = (n: Row) => running().filter((t) => t.node === n.id);
   /** Its running threads, as the synced rows have them (the hub's health has no count of its own). */
   const busyOn = (n: Row) => threadsOn(n).length;
-  /** Why a machine is not up, in Health's word: restarting into its update, not back yet since the hub started, else offline. */
-  const awayWord = (n: Row) => awayOf(healthOf(n));
+  const awayWord = (n: Row) => awayWordOf(healthOf(n));
   const shownState = (n: Row) => (!online(n) ? awaySaid(awayWord(n)) : !hubUp() && stateOf(n) === "running" ? t("settingsInline.projectPage.paused") : STATE_WORD[stateOf(n)]);
   /** A machine's remote commands, fact by fact: On or Off, its standing approvals counted, and its connection. */
   const remoteFacts = (n: Row) => remoteCommandsFacts(n, online(n), remote().filter((r) => r.node === str(n.id)).length, awayWord(n));
@@ -947,7 +941,10 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const defaultTarget = () => str(ws()?.default_target) || null;
 
   const nodeIds = createMemo(() => new Set(nodes().map((n) => str(n.id))));
-  const others = createMemo(() => m.places().filter((p) => kindOf(p) !== "hub" && !(str(p.node) && nodeIds().has(str(p.node)))));
+  // Whether the machines have been read once. Until then a place cannot be told from a paired machine's own: drawn at once,
+  // every paired machine stood under "Other machines" for a moment as Places opened.
+  const nodesRead = createMemo<boolean>((was) => !!was || nodeRowsLoaded());
+  const others = createMemo(() => !nodesRead() ? [] : m.places().filter((p) => kindOf(p) !== "hub" && !(str(p.node) && nodeIds().has(str(p.node)))));
   const localVms = createMemo(() => others().filter((p) => p.where === "vm"));
   // Machines added by address rather than paired (and jobs-only places from before): nodes too, under the paired ones.
   const machines = createMemo(() => others().filter((p) => p.where !== "vm"));
@@ -977,7 +974,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <LRows>
           <LRow
             name={hostName()}
-            line={moving() ? t("settings.places.moving", { movingTo: movingTo() }) : hubUp() ? t("settingsInline.projectPage.running") : t("settingsInline.projectPage.paused")}
+            line={moving() ? t("settings.places.moving", { movingTo: movingTo() }) : hubUp() ? standingLine(desktopStanding(ws())) || t("settingsInline.projectPage.running") : t("settingsInline.projectPage.paused")}
             value={hubUp() ? (withMachine() ? t("settings.places.hubMachine2") : t("settings.places.standaloneHub")) : t("settingsInline.projectPage.paused")}
             label={hostName() === HUB_LABEL() ? HUB_LABEL() : t("settings.places.hub2", { hostName: hostName() })}
             onOpen={() => props.go("places", ["hub"])}
@@ -1028,7 +1025,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             {t("settings.places.addMachine")}
           </button>
         </div>
-        <Show when={nodes().length} fallback={machines().length ? null : <p class="us-none">{t("settings.places.noMachinesYet")}</p>}>
+        <Show when={nodes().length} fallback={machines().length || !nodesRead() ? null : <p class="us-none">{t("settings.places.noMachinesYet")}</p>}>
           <ul class="nds" aria-labelledby="nds-h">
             {/* What each column is, said once; each row still says it to a screen reader (`.ndf-k`). */}
             <Show when={!phone()}>
@@ -1262,10 +1259,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     if (a === "move")
       return (
         <LPage>
-          {/* What the hub's machine keeps is fixed as the wizard opens: only once the rows are read (P2-2). */}
-          <Show when={nodeRowsLoaded()}>
+          {/* What the hub's machine keeps is fixed as the wizard opens: only once the rows are read (P2-2), and the hub's
+              own, never a copy kept from before. */}
+          <Once when={nodeRowsLoaded() && status()?.caughtUp === true}>
           <MoveHub nodes={nodes()} localId={localId()} hasLocal={hasLocal()} host={hostName()} online={online} busyOn={busyOn} beat={beat} close={() => props.go("places", ["hub"])} bind={() => {}} />
-          </Show>
+          </Once>
         </LPage>
       );
     if (a === "computer-use") return b ? null : <CuaList />;
@@ -2167,20 +2165,15 @@ function usePlaceState(close: () => void = leaveSettings) {
   const m = useModel();
   const health = useHealth();
   const running = useRows("thread", () => ({ kind: "thread", where: { state: "running" } }));
-  const queued = useRows("thread", () => ({ kind: "thread", where: { state: "queued" } }));
-  const healthOf = (n: Row) => ((health()?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && (x.id && n.id ? x.id === n.id : x.name === n.name));
-  const one = () => m.places().filter((p) => kindOf(p) === "node").length === 1;
-  const on = (p: Row, list: Row[]) => list.filter((t) => t.place === p.id || (!t.place && one() && kindOf(p) === "node")).length;
-  // As the hub counts its slots: a top-level assistant main thread running there takes none (`runningOnPlace`).
-  const runningOn = (p: Row) => {
-    const own = str(m.workspace()?.assistant_thread) || null;
-    return on(p, running().filter((t) => takesPlaceRoom(t, own)));
-  };
-  const queuedOn = (p: Row) => on(p, queued());
+  const waiting = useRows("queue_entry", () => ({ kind: "queue_entry", where: { "waits_for.kind": "place" } }));
+  const healthOf = (n: Row) => machineHealth(health(), n);
+  // As the hub counts its slots: a cloud sandbox's run is at no place, and a top-level assistant main thread takes none.
+  const runningOn = (p: Row) => runningOnPlace(running(), str(p.id), str(m.workspace()?.assistant_thread) || null);
+  const queuedOn = (p: Row) => waitingOnPlace(waiting(), str(p.id));
   const placeLine = (p: Row): { line: string; act?: JSX.Element; bad?: boolean; full?: boolean } => {
     if (p.state === "off") return { line: t("settings.places.switchedOff") };
     const ran = str(p.node) ? healthOf({ id: str(p.node), name: str(p.name) }) : undefined;
-    if (ran && !ran.up && placeState(ran) !== "offline") return { line: awaySaid(awayOf(ran)), bad: false };
+    if (ran && !ran.up && placeState(ran) !== "offline") return { line: awaySaid(awayWordOf(ran)), bad: false };
     if (ran && !ran.up) return { line: ran.away_since ? t("settings.places.offlineSince", { hhmm: hhmm(Number(ran.away_since)) }) : t("settings.deviceConnections.offline"), bad: true };
     const n = runningOn(p);
     if (n >= Number(p.at_once ?? 0)) {
@@ -2642,6 +2635,12 @@ function Opt(props: { name: string; value: string; current: string; title: strin
       </Show>
     </label>
   );
+}
+
+/** Its children from the first moment `when` holds, and kept from then on: a line that drops and catches up again takes no step back. */
+function Once(props: { when: boolean; children: JSX.Element }): JSX.Element {
+  const open = createMemo<boolean>((was) => !!was || props.when);
+  return <Show when={open()}>{props.children}</Show>;
 }
 
 function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host: string; online: (n: Row) => boolean; busyOn: (n: Row) => number; beat: (n: Row) => string; close: () => void; bind: (cancel: () => void) => void }): JSX.Element {

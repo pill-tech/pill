@@ -632,8 +632,15 @@ fn plain_serde_error(raw: &str) -> String {
             return format!("{said}{begins}{}{}", clipped_escaped(name), controls_escaped(expected));
         }
     }
-    let mut left = SERDE_ERROR_CHARS;
-    for c in rest.chars() {
+    said + &clipped_plain(rest)
+}
+
+/// `text`, an error that may quote anyone anywhere, on one line: cut to
+/// [`SERDE_ERROR_CHARS`] characters (a `…` where there was more, never a part
+/// of an escape), with each that breaks a line, or is no text, escaped.
+pub(crate) fn clipped_plain(text: &str) -> String {
+    let (mut said, mut left) = (String::new(), SERDE_ERROR_CHARS);
+    for c in text.chars() {
         let escaped = breaks_a_line(c).then(|| c.escape_debug());
         let Some(after) = left.checked_sub(escaped.as_ref().map_or(1, ExactSizeIterator::len)) else {
             said.push('…');
@@ -2942,7 +2949,6 @@ mod tests {
         ("collision.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
         ("custom_plugins.rs", "<StoredCustomPlugin>(raw.clone())", "the hub's own kept file"),
         ("dictation.rs", "serde_json::from_value).map_err", "an account the hub wrote out itself"),
-        ("dictation_worker.rs", "from_value(first)", "the hub's own line to its worker"),
         ("file_stream.rs", r#"read.get("deliverable")"#, "the record's own answer"),
         ("integrations/appdrop.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
         ("integrations/git_forge/tests.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
@@ -3039,14 +3045,23 @@ mod tests {
     /// Where in `code` ([`code_only`]) a `serde_json::from_value` is read and
     /// serde's own error for it taken, to be said: each as its first byte and
     /// its last. Taken is by a `map_err` (or `map_or_else`, `or_else`,
-    /// `unwrap_or_else`, `inspect_err`) that does not drop it (`|_|`) or only
-    /// panic with it (`|err| panic!(..)`, which answers no caller), an arm of
-    /// the read's `match` or an `if let Err(err)`, over however many lines.
+    /// `unwrap_or_else`, `inspect_err`) that does not drop it (`|_|`), an arm
+    /// of the read's `match` or an `if let Err(err)`, over however many lines.
+    ///
+    /// An `unwrap_or_else(|err| panic!(..))` alone is let through: it is an
+    /// `.expect(..)` that says more, and no riskier than one or an
+    /// `.unwrap()`, which are not found either. A panic's words can still
+    /// reach a caller (`heavy_on` in `deliverables.rs` says a task's
+    /// `JoinError`), but all there are in the hub are in its tests.
     ///
     /// It reads words, not types, so these are not found, and are a
     /// reviewer's to see:
     /// - a result kept in a `let` first, its error taken from there;
     /// - an error handed on with a bare `?`, to be said further up;
+    /// - one taken by `.err()`, `.unwrap_err()`, `.context(..)` or
+    ///   `.is_err_and(..)`;
+    /// - a `match` arm that binds the whole result (`other => ..`);
+    /// - a read in parentheses of its own, `(from_value(args)).map_err(..)`;
     /// - a read by the type's own `T::deserialize(&args)`;
     /// - a `from_value` brought in by a `use` and called by its bare name.
     fn raw_reads(code: &str) -> Vec<(usize, usize)> {
@@ -3080,8 +3095,9 @@ mod tests {
                 let end = past_close(code, open);
                 let given = code[open + 1..end].trim_start();
                 let panics = given.strip_prefix('|').and_then(|given| given.split_once('|')).is_some_and(|(_, does)| does.trim_start().starts_with("panic!("));
-                let drops = given.starts_with("|_|") || given.starts_with("||") || panics;
-                taken |= matches!(&code[name..open], "map_err" | "map_or_else" | "or_else" | "unwrap_or_else" | "inspect_err") && !drops;
+                let name = &code[name..open];
+                let drops = given.starts_with("|_|") || given.starts_with("||") || (name == "unwrap_or_else" && panics);
+                taken |= matches!(name, "map_err" | "map_or_else" | "or_else" | "unwrap_or_else" | "inspect_err") && !drops;
                 at = end;
             }
             let before = code[..start].trim_end();
@@ -3252,6 +3268,11 @@ mod tests {
             ("READ::<A>(args)\n    .unwrap_or_else(refused)", true),
             ("READ(args).inspect_err(|err| told.push(err.to_string())).ok()", true),
             ("f('\"', '\\'', r#\"\"{\"#, b\"(\"); READ(args).map_err(|err| no(err))", true),
+            // Only `unwrap_or_else` may panic with it.
+            ("READ(args).map_err(|err| panic!(\"{name}: {err}\"))?", true),
+            ("READ(args).map_or_else(|err| panic!(\"{name}: {err}\"), A::of)", true),
+            ("READ(args).or_else(|err| panic!(\"{name}: {err}\"))", true),
+            ("READ(args).inspect_err(|err| panic!(\"{name}: {err}\"))", true),
             ("READ(args).map_err(|_| \"no such thing\".to_owned())?", false),
             ("READ(args).ok().or_else(|| other())", false),
             ("READ(args).unwrap_or_default()", false),
@@ -3259,6 +3280,7 @@ mod tests {
             ("READ(args).ok().unwrap_or_else(|| A::none())", false),
             ("READ(args).inspect_err(|_| count()).ok()", false),
             ("READ(args).unwrap_or_else(|err| panic!(\"{name}: {err}\"))", false),
+            ("READ::<A>(args)\n    .unwrap_or_else(|err| panic!(\"{name}: {err}\"))", false),
             ("let Ok(a) = READ::<A>(args) else { return Err(\"none\".into()) };", false),
             ("match READ::<A>(args) { Ok(a) => Err(no(a)), Err(_) => ok() }", false),
             ("if let Ok(a) = READ::<A>(args) { b(a).map_err(|err| no(err))?; }", false),

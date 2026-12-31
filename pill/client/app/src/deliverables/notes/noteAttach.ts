@@ -13,6 +13,7 @@ import { NOTE_FILES_MOST, NOTE_REFS_MOST, NOTE_UPLOADING, openKind, withRef } fr
 import type { NoteRefArg, NoteRefKind, NoteResolvedRef, NoteStoredFile } from "../types";
 import type { NoteCarried } from "./notesModel";
 import { viewRefOffered, withoutViewRefs } from "../../attach/viewRef";
+import { isPictureType, mimeOf } from "../adapters/routing";
 import "../../i18n/catalogs/en/files";
 import { t } from "../../i18n/t";
 
@@ -142,10 +143,12 @@ const revoke = (url: string | undefined) => {
 /** A picture larger than this has no preview while it goes up: the page never holds a large one whole for it. */
 export const THUMB_MOST = 20 * 1024 * 1024;
 
-/** Whether a file shows itself as its preview: a picture of at most `THUMB_MOST`, never an SVG (it would run as the app). */
+/**
+ * Whether a file shows itself as its preview: a picture of at most `THUMB_MOST`, never a CAD drawing (no browser draws
+ * one) or an SVG (it would run as the app).
+ */
 export function previewsItself(mime: string, size: number): boolean {
-  const m = mime.trim().toLowerCase();
-  return m.startsWith("image/") && m !== "image/svg+xml" && size <= THUMB_MOST;
+  return isPictureType(mime) && mimeOf(mime) !== "image/svg+xml" && size <= THUMB_MOST;
 }
 
 /** What a field carries; read reactively. */

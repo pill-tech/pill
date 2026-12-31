@@ -103,8 +103,10 @@ test("a folded run says what it did by kind, in the order it came, past tense, c
 });
 
 test("every kind's phrase, one and many", () => {
-  const one = (category, text = "x") => A.summarizeActions([{ text, category }]);
-  const two = (category, text = "x") => A.summarizeActions([{ text, category }, { text, category }]);
+  // A message is one sent only where its line says so.
+  const said = (category) => (category === "message" ? "Sent a message" : "x");
+  const one = (category, text = said(category)) => A.summarizeActions([{ text, category }]);
+  const two = (category, text = said(category)) => A.summarizeActions([{ text, category }, { text, category }]);
   assert.deepEqual(
     A.ACTION_CATEGORIES.map((c) => [c, one(c), two(c)]),
     [
@@ -129,6 +131,103 @@ test("every kind's phrase, one and many", () => {
   assert.equal(one("run", "cargo test -p hub"), "Ran tests");
   // Retired words never: a URL is never a "page", a task never an "item".
   for (const c of A.ACTION_CATEGORIES) for (const line of [one(c), two(c)]) assert.ok(!/\b(page|item|node)s?\b/i.test(line), line);
+});
+
+test("a message that did not go out is never counted as sent in a run's line", () => {
+  const msg = (text, toolId = "channel_send") => item(text, { category: "message", toolId });
+  const read = item("Read a.ts", { category: "read" });
+  const [sent, held, tried, skipped] = ["Sent a message", "Drafted a message for approval", "Tried to send a message", "Did not send a message"].map((t) => msg(t));
+  const line = (...items) => B.summary(items).line;
+  assert.equal(line(read, held), "Read a file, drafted a message for approval");
+  assert.equal(line(read, tried), "Read a file, tried to send a message");
+  assert.equal(line(read, skipped), "Read a file, did not send a message");
+  assert.equal(line(read, sent, held, sent), "Read a file, sent 2 messages, drafted a message for approval");
+  assert.equal(line(held, msg("Drafted a reaction for approval", "channel_react")), "Drafted 2 messages for approval");
+  assert.equal(line(read, sent, held, skipped, skipped), "Read a file, sent a message, drafted a message for approval, and 2 more");
+  // The words alone make no message of another kind of step.
+  assert.equal(line(item("Tried to send a message", { category: "run" })), "Ran a command");
+  // A sub-agent's steps are summed up the same way.
+  const rows = [read, held].map((i) => ({ kind: "call", label: i.text, category: i.category, tool: i.toolId }));
+  assert.equal(A.summarizeTraceSteps(rows), "Read a file, drafted a message for approval");
+});
+
+test("a send whose call failed is tried, never sent, in a run's line", () => {
+  const line = (...items) => B.summary(items).line;
+  const send = (state, text = "Sent a message", toolId = "channel_send") => item(text, { category: "message", toolId, state });
+  assert.equal(line(send("failed")), "Tried to send a message");
+  assert.equal(line(send("done"), send("failed"), send("failed")), "Sent a message, tried to send 2 messages");
+  assert.equal(line(send("failed"), send("done", "Tried to send a message")), "Tried to send 2 messages");
+  assert.equal(line(send("failed", "Sent an iMessage", "exec")), "Tried to send a message");
+  // What says it was held or skipped keeps saying so.
+  assert.equal(line(send("failed", "Drafted a message for approval")), "Drafted a message for approval");
+  // Another kind's failed call is counted as before.
+  assert.equal(line(item("Read a.ts", { category: "read", state: "failed" })), "Read a file");
+  // A sub-agent's, by what its call returned.
+  const row = (result) => ({ kind: "call", label: "Sent a message", category: "message", tool: "channel_send", result });
+  assert.equal(A.summarizeTraceSteps([row({ isError: true }), row({ isError: false }), row(null)]), "Tried to send a message, sent 2 messages");
+});
+
+test("what is about messages but sends none is never counted as one sent", () => {
+  const msg = (text, toolId = "exec", more = {}) => item(text, { category: "message", toolId, ...more });
+  const line = (...items) => B.summary(items).line;
+  const [draft, ask, sent] = [msg("Drafted an email"), msg("Raised Inbox ask", "ask_raise"), msg("Sent an email")];
+  assert.equal(line(draft), "Drafted an email");
+  assert.equal(line(ask), "Raised an Inbox ask");
+  assert.equal(line(draft, sent, ask, draft, ask), "Drafted 2 emails, sent a message, raised 2 Inbox asks");
+  // Said while it runs, it is the same kind.
+  assert.equal(line(msg("Raising Inbox ask", "ask_raise", { state: "running" })), "Raised an Inbox ask");
+  // One whose call failed drafted and raised nothing.
+  assert.equal(line(msg("Drafted an email", "exec", { state: "failed" }), msg("Raised Inbox ask", "ask_raise", { state: "failed" })), "Ran 2 steps");
+  for (const [text, tool] of [["Checked email", "exec"], ["Read an iMessage chat", "exec"], ["Updated an Inbox ask", "ask_update"], ["Posted Inbox notice", "notice_post"], ["Read sent channel messages", "channel_sent"], ["Asked a question", "AskUserQuestion"]])
+    assert.equal(line(msg(text, tool)), "Ran a step", text);
+  // An older transcript's send, by its tool alone.
+  for (const text of ["channel_send", "mcp__pill__channel_send", "pill: channel_send", "pill:channel_send"]) assert.equal(line(item(text)), "Sent a message", text);
+  assert.equal(line(item("Said hello to Dana", { toolId: "mcp__pill__channel_send" })), "Sent a message");
+});
+
+test("a send in a model's own words is counted as sent; a look or a draft in them is not", () => {
+  const line = (text, state = "done") => B.summary([item(text, { category: "message", toolId: "exec", state })]).line;
+  for (const text of [
+    "Email the invoice to Dana", "Emailed the invoice to Dana", "Emailing the invoice to Dana", "Email Dana about lunch", "Email Dana Reyes the invoice",
+    "Forward the receipt to accounting", "Forwarded the receipt to accounting", "Forward Dana's receipt to accounting", "Forward Dana\u2019s receipt to accounting",
+    "Text Dana the address", "Texted Dana the address", "Text them the address", "Notified Dana of the delay", "Notifying Dana of the delay",
+    "Remind Dana about dinner", "Told Dana the address", "Responded to Dana", "Resent the invoice", "Email the draft to Dana",
+    // Whom it is for, however they are written.
+    "Email dana@example.com the invoice", "Email dana.reyes+work@mail.example.co.uk about lunch", "Email José the invoice", "Email Jose\u0301 the invoice", "Email Łukasz Żak the invoice",
+    "Email Zoë's receipt to accounting", "Text O'Brien the address", "Email Anne-Marie about lunch", "Email 李雷 the invoice", "Text mom the address", "Text dad about dinner", "Text Mom the address",
+    "Email Dana with the invoice", "Email dana@example.com with the invoice", "Email Dana and Sam the invoice", "Email Dana and Sam Reyes about lunch", "Email Dana and ask about lunch", "Email Dana to confirm lunch",
+    // Mail itself, sent on to someone.
+    "Forwarded emails to Dana", "Forwarded emails from accounting to Dana", "Emailed search results to Dana", "Emailed drafts to Dana", "Forwarded the emails from accounting",
+    "Forwarding text messages to Dana", "Forwarded email threads to Dana", "Forwarded emails from the landlord to Dana", "Forwarded emails from Dana Reyes to accounting",
+    "Forwarded messages about the lease to Dana", "Emailed drafts for review to Dana", "Emailed drafts for review to the team", "Forwarded messages from Dana about the lease to sam@example.com",
+    // A second one it is for, or what else is done with it.
+    "Email Dana and the team about the delay", "Remind Dana and the kids about dinner", "Email Dana and the client about the delay", "Email Dana and our design team the invoice",
+    "Email Dana and attach the invoice", "Text Dana and say dinner is at 8", "Email Dana and send the invoice", "Email Dana and share the notes", "Email Dana and cc Sam", "Email Dana and follow up on Monday",
+    // An address, whatever its domain ends in.
+    "Email dana@gates.foundation the invoice", "Email dana@clear.vision about lunch", "Email dana@school.education with the invoice",
+    "Replied to Dana", "Replied when Dana asked", "Messaged Dana", "Messaged thread 12 about the fix", "Told Dana when lunch is", "Notified the team when the build ended", "Notified support",
+  ]) {
+    assert.equal(line(text), "Sent a message", text);
+    assert.equal(line(text, "failed"), "Tried to send a message", text);
+  }
+  for (const text of [
+    "Email folders", "Email inbox check", "Email search for the invoice", "Email OTP lookup", "Email Search", "Email Triage for Monday", "Email draft to Dana", "Replied draft for Dana", "Messaged search for Dana",
+    "Text search in the chat", "Forward rules", "Checked email from Dana", "Searched for texts to Dana", "Drafted a reply to Dana", "Read the forwarded receipt",
+    // A title, whose capitals name no one.
+    "Email Search and Filter", "Email Inbox and Sent folders", "Email Threads about the lease", "Email Triage and the backlog", "Email Unread Messages about the lease", "Email Billing Threads about the lease",
+    "Email Search with the new filters", "Email Search with filters", "Text Extraction and parsing", "Text Extraction with the API", "Email Migration to Gmail", "Email Billing and Invoices", "Email Dana and Inbox about the lease",
+    "Email address lookup", "Email dana@example.com inbox check", "Text mom search", "Email support folders",
+    // One in the past, and a question looked into.
+    "Forwarded emails from accounting", "Emailed search", "Emailed Search and Filter", "Emailed search for flights to Paris", "Texted messages about the lease", "Replied emails from Dana", "Replied draft to Dana", "Messaged text search",
+    "Forwarded text messages", "Forwarded email threads from Dana", "Forwarded emails from the landlord", "Forwarded messages about how to pay", "Forwarded messages about changes to the lease", "Forwarded messages about flights to Paris",
+    "Emailed email search for flights to Paris", "Emailed drafts search for flights to Paris",
+    // Mail's own nouns, with whom it was.
+    "Email Correspondence with the landlord", "Email Exchange with the landlord", "Text Exchange with my landlord", "Email Chain with the vendor", "Email Replies about the lease",
+    "Email Address and the account about the lease", "Email Accounts and send limits", "Email Contacts with the new filters", "Email Client with the new theme", "Email Dana and the inbox about the lease",
+    "Told whether Dana replied", "Told if Dana replied", "Notified when Dana replies", "Notifying when Dana replies", "Reminded when rent is due",
+  ]) assert.equal(line(text), "Ran a step", text);
+  // The words alone make no message of another kind of step.
+  assert.equal(B.summary([item("Email the invoice to Dana", { category: "run" })]).line, "Ran a command");
 });
 
 test("past three kinds, the rest are counted; a thought alone says Thought; plumbing alone says its steps", () => {
@@ -750,6 +849,7 @@ test("an Antigravity call to a Pill tool by its prefixed name reads as that tool
     ["pill_thread_create", "thread_create"],
     ["pill.board_read", "board_read"],
     ["mcp__pill__item_file", "item_file"],
+    ["pill: item_file", "item_file"],
     ["pill_cua_click", "pill_cua_click"],
     ["pill_cua", "pill_cua"],
     ["pill_router_connect", "pill_router_connect"],

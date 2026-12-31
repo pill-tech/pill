@@ -55,8 +55,8 @@ export const panels: Translated<typeof en> = {
   // Home's first steps.
   "steps.title": "设置 Pill",
   "steps.guide": "入门指南",
-  "steps.connect": "连接引擎",
-  "steps.setUp": "设置引擎",
+  "steps.connect": "选择 AI",
+  "steps.setUp": "连接 AI",
   "steps.ready": "已就绪",
   "steps.notAdded": "未能添加{name}",
   // The kit's parts that come later: the context menu, a sealed field, a stepper.
@@ -196,6 +196,11 @@ export const panels: Translated<typeof en> = {
   "ota.rolledBack": "已回滚",
   "ota.notChecked": "尚未检查",
   "ota.upToDate": "已是最新",
+  // The phone app's one offer to turn on notifications.
+  "push.title": "开启通知",
+  "push.why": "审批请求、助手回复和完成的工作。",
+  "push.notNow": "以后再说",
+  "push.turnOn": "开启",
   // What's New.
   "whatsNew.title": "新功能",
   "whatsNew.seeAll": "查看所有更改",

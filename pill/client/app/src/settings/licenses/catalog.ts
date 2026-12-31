@@ -63,12 +63,13 @@ const KNOWN: Readonly<Record<string, Partial<Pick<LicenseText, "name" | "group" 
   "LICENSE-Apache-2.0.txt": { name: "Apache License 2.0", spdx: "Apache-2.0" },
   "LICENSE-GPL-3.0.txt": { name: "GNU General Public License 3.0", spdx: "GPL-3.0" },
   "LICENSE-LGPL-3.0.txt": { name: "GNU Lesser General Public License 3.0", spdx: "LGPL-3.0" },
+  "LICENSE-MPL-2.0.txt": { name: "Mozilla Public License 2.0", spdx: "MPL-2.0" },
   "LICENSE-Unicode-3.0.txt": { name: "Unicode License 3.0", spdx: "Unicode-3.0" },
   "LICENSE-cmaps.txt": { get name() { return t("settings.catalog.pdfCharacterMaps"); }, ...BSD },
   "LICENSE-standard-fonts.txt": { get name() { return t("settings.catalog.pdfStandardFonts"); }, ...BSD },
 };
 
-/** A file's name as words: `OFL-IBMPlexMono.txt` is "IBM Plex Mono", `LICENSE-MPL-2.0.txt` "MPL-2.0". */
+/** A file's name as words: `OFL-IBMPlexMono.txt` is "IBM Plex Mono", `LICENSE-EPL-2.0.txt` "EPL-2.0". */
 function nameOf(file: string): string {
   const stem = file.replace(/\.(?:txt|md)$/, "").replace(/^(?:OFL|LICENSE)-/, "");
   return stem.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");

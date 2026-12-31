@@ -224,7 +224,7 @@ describe("the strips share it, each with its own marks and timing", () => {
     assert.match(row, /onSettled\(\(\) => \(el \? watchScrollEnds\(el\) : undefined\)\);/, "its cleanup is watchScrollEnds', returned to onSettled");
     assert.doesNotMatch(row, /toggleAttribute|scrollLeft|addEventListener|watchStripBoxes|new (Resize|Mutation)Observer/, "no marks or listeners of its own");
     // Still the bar's two rows, each a ScrollRow.
-    assert.match(pdf, /<ScrollRow class="pdfe-groups">/);
+    assert.match(pdf, /<ScrollRow class="pdfe-groups"/);
     assert.match(pdf, /<ScrollRow class="pdfe-sub"/);
   });
 

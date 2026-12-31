@@ -48,15 +48,43 @@ export function CardApproveForm(props: {
   const [why, setWhy] = createSignal("");
   /** What went wrong with an answer, not with its password: on the same line, which is kept for it over the answers. */
   const [failed, setFailed] = createSignal("");
-  /** Said where no answer moves for it, so one pressed again is the one pressed before; brought into view if it is not. */
+  /** Said on the line kept over the answers, which stays in view as they scroll under it (card-share.css): the page never
+   *  moves for it, so an answer pressed again is the one pressed before. Under the view it is scrolled to, as no answer is
+   *  in view then: Enter in the field, in a window too short for both. */
   const fail = (words: string) => {
     setFailed(words);
-    requestAnimationFrame(() => document.getElementById("cs-password-h")?.scrollIntoView({ block: "nearest" }));
+    requestAnimationFrame(() => {
+      const line = document.getElementById("cs-password-h");
+      if (line && line.getBoundingClientRect().bottom > innerHeight) line.scrollIntoView({ block: "nearest" });
+    });
   };
   // A password left its field with an answer that was not taken, a no's too: the next yes would go without one. Asked for
   // again first.
   let lost = false;
   const options = () => shareOptions(card());
+  /** The link's terms, with a password typed or without. Drawn as both, one unseen (card-share.css). */
+  const Terms = (p: { typed: boolean; unseen?: boolean }): JSX.Element => (
+    <dl class="cs-kv" aria-label={p.unseen ? undefined : say("share.theLink")} aria-hidden={p.unseen ? "true" : undefined}>
+      <For each={shareRows(card(), p.typed)} keyed={(r) => r[0]}>
+        {(r) => (
+          <div>
+            <dt>{r()[0]}</dt>
+            <dd>{r()[1]}</dd>
+          </div>
+        )}
+      </For>
+      <Show when={assistantNameOf(props.spec.requester)}>
+        <div>
+          <dt>{say("row.askedBy")}</dt>
+          <dd>{assistantNameOf(props.spec.requester)}</dd>
+        </div>
+      </Show>
+      <div>
+        <dt>{say("share.thisPage")}</dt>
+        <dd class="vf-num">{expiresWords(props.spec.expires_at, props.now)}</dd>
+      </div>
+    </dl>
+  );
   const first = () => options().find((o) => o.id === "allow_once");
   const rest = () => options().filter((o) => o.id !== "allow_once");
 
@@ -126,26 +154,10 @@ export function CardApproveForm(props: {
       <h1 class="vf-t" id="vf-h">
         <span>{say(card().already_public ? "share.changeTitle" : "share.title", { title: titleOf(card()) })}</span>
       </h1>
-      <dl class="cs-kv" aria-label={say("share.theLink")}>
-        <For each={shareRows(card(), typed())} keyed={(r) => r[0]}>
-          {(r) => (
-            <div>
-              <dt>{r()[0]}</dt>
-              <dd>{r()[1]}</dd>
-            </div>
-          )}
-        </For>
-        <Show when={assistantNameOf(props.spec.requester)}>
-          <div>
-            <dt>{say("row.askedBy")}</dt>
-            <dd>{assistantNameOf(props.spec.requester)}</dd>
-          </div>
-        </Show>
-        <div>
-          <dt>{say("share.thisPage")}</dt>
-          <dd class="vf-num">{expiresWords(props.spec.expires_at, props.now)}</dd>
-        </div>
-      </dl>
+      <div class="cs-terms">
+        <Terms typed={!typed()} unseen />
+        <Terms typed={typed()} />
+      </div>
       <form
         class="vf-form cs-form"
         novalidate
@@ -175,8 +187,8 @@ export function CardApproveForm(props: {
             onLeave={() => field?.value && setWhy(passwordTrouble(field.value))}
             onEnter={() => field?.value && void answer("allow_once")}
           />
-          <Why id="cs-password-h" why={why() || failed()} />
         </div>
+        <Why id="cs-password-h" why={why() || failed()} />
         <div class="vf-acts vf-send cs-acts">
           <Show when={first()}>
             {(o) => (

@@ -14,6 +14,10 @@
 #     reproduce matched it, is given no secret, hands on no artifact, is never
 #     skipped by a condition, and nothing is released unless it passes; its
 #     scope step fails safe (every built-in) with no live release to read;
+#   - check-dictation-workers: sherpa-onnx's library is loaded in a job that has
+#     no environment and no secret and hands on no artifact, as nobody, in no
+#     job that signs, and nothing is released unless every worker passes; and
+#     desktop audits Pill.app's signatures before it is sent to Apple;
 #   - brand-icons: the brand icon gate runs whole on the commit being released,
 #     is given no secret, is never skipped by a condition, and nothing is
 #     released unless it passes;
@@ -171,7 +175,7 @@ for name in built | rebuilt | {"prepare", "app"}:
     assert jobs[name].cond is None, name
 
 # Every job after it is known, and every one that could release anything is.
-assert after == {"sign-macos-tarballs", "desktop", "connect-matrix", "sums", "attest", "draft-release"}, after
+assert after == {"sign-macos-tarballs", "desktop", "check-dictation-workers", "connect-matrix", "sums", "attest", "draft-release"}, after
 for name in after:
     assert gate in before(jobs, name), f"{name} does not wait for {gate}"
     # One that runs whatever failed before it asks for the gate itself.
@@ -407,6 +411,53 @@ for dry in ("true", "false"):
     for how in ("failure", "cancelled", "skipped"):
         got = run(jobs, {"connect-matrix": how}, dry)
         assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
+PY
+
+exits "release.yml: the dictation workers are run apart from what signs, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
+import re, sys
+from graph import before, read, run
+jobs, text = read(sys.argv[1])
+name = "check-dictation-workers"
+gate = jobs[name]
+# The one job that loads it: neither signing job does, before it signs or after.
+assert {n for n, j in jobs.items() if "bash pill/scripts/check-dictation-worker.sh " in j.text} == {name}
+for word in ("secrets.", "permissions:", "environment:", "actions/cache", "GITHUB_TOKEN", "github.token", "APPLE_", "PILL_MACOS_SIGN", "continue-on-error"):
+    assert word not in gate.text, word
+assert not gate.up and gate.text.count("persist-credentials: false") == gate.text.count("actions/checkout@") == 1
+# Nor as the runner's user, who has sudo and the run's tokens, which could
+# replace what sums takes: as nobody, once Rosetta is there. (What --as and an
+# empty environment come to: check-dictation-worker.sh.)
+call = gate.text.index('          bash pill/scripts/check-dictation-worker.sh --as nobody "${workers[@]}"\n')
+assert gate.text.count("check-dictation-worker.sh ") == 1 and gate.text.index("sudo -n softwareupdate") < call
+assert gate.text.count("sudo ") == 1
+# Each file with the archs it must hold.
+assert re.findall(r"workers\+=\((.*)\)$", gate.text, re.M) == ['--arch "$arch" "$dir/$worker"', '--arch universal "$dir/$worker"']
+# GitHub's own runner, never the fleet's that signs.
+assert "    runs-on: macos-15\n" in gate.text
+# What sums takes, of the same jobs: a tag's signed, a dry run's as built.
+dry, tag = "needs.prepare.outputs.dry_run == 'true'", "needs.prepare.outputs.dry_run != 'true'"
+assert gate.down == [("dist-macos", dry), ("signed-macos-tarballs", tag), ("desktop-macos", None)], gate.down
+assert {("dist-macos", dry), ("signed-macos-tarballs", tag), ("desktop-*", None)} <= set(jobs["sums"].down)
+assert name not in before(jobs, "sign-macos-tarballs") | before(jobs, "desktop")
+# Never one that waits for a password.
+assert "sudo softwareupdate" not in text and "sudo -n softwareupdate" in gate.text
+for dry in ("true", "false"):
+    assert run(jobs, {}, dry)[name] == "success", dry
+    # A dry run's sign-macos-tarballs is skipped as it is.
+    for needed in ("desktop",) if dry == "true" else ("desktop", "sign-macos-tarballs"):
+        for how in ("failure", "cancelled", "skipped"):
+            assert run(jobs, {needed: how}, dry)[name] == "skipped", (needed, how, dry)
+    for how in ("failure", "cancelled", "skipped"):
+        got = run(jobs, {name: how}, dry)
+        assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
+# What a signing job does check of them: Pill.app's signatures, the dictation
+# worker's exact entitlement with them, before it is sent to Apple.
+sign = [s for s in re.split(r"^      - ", jobs["desktop"].text, flags=re.M) if s.startswith("name: Sign, notarize and make the disk image (macOS)\n")]
+assert len(sign) == 1
+order = ['codesign --verify --strict --deep --verbose=2 "$app"\n', 'bash pill/scripts/check-macos-signatures.sh --app "$app"\n', 'notarize "$RUNNER_TEMP/Pill.zip"\n']
+at = [sign[0].find("\n          " + line) for line in order]
+assert -1 < at[0] < at[1] < at[2], at
+assert sign[0].count("check-macos-signatures.sh") == 1
 PY
 
 exits "release.yml: the brand icon gate is on the released commit, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
@@ -744,10 +795,13 @@ PY
 
 # build-release.sh: Cua Driver's provenance is required when asked for, and
 # anything else said is refused rather than read as off.
-mkdir -p "$tmp/web/assets"; echo x >"$tmp/web/index.html"
+mkdir -p "$tmp/web/assets" "$tmp/rustbin"; echo x >"$tmp/web/index.html"
+# The plan asks rustc for its sysroot and commit: no Rust needed.
+printf '#!/bin/sh\n[ "$1" = --print ] && echo /rh/t || echo "commit-hash: c0ffee"\n' >"$tmp/rustbin/rustc"
+chmod +x "$tmp/rustbin/rustc"
 cua_mode() { # <PILL_CUA_SIGSTORE, or - for unset>
   if [ "$1" = - ]; then set -- -u PILL_CUA_SIGSTORE; else set -- PILL_CUA_SIGSTORE="$1"; fi
-  env "$@" SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 bash "$repo/pill/scripts/build-release.sh" 1.2.3 linux "$tmp/web" "$tmp/plan"
+  env "$@" PATH="$tmp/rustbin:$PATH" SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 bash "$repo/pill/scripts/build-release.sh" 1.2.3 linux "$tmp/web" "$tmp/plan"
 }
 for said in "-:--no-sigstore" ":--no-sigstore" "off:--no-sigstore" "0:--no-sigstore" "require:--require-sigstore" "1:--require-sigstore"; do
   exits "build-release.sh: PILL_CUA_SIGSTORE '${said%%:*}'" 0 cua_mode "${said%%:*}"

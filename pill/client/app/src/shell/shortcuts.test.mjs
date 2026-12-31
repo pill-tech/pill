@@ -58,8 +58,17 @@ test("⌘, Settings; ⌘⇧H Home, ⌘⇧I Inbox, ⌘⇧F Files (the letter, or 
   assert.equal(S.shortcutOf(press({ metaKey: true, key: "h", code: "KeyH" }), true), null);
   assert.equal(S.shortcutOf(press({ metaKey: true, key: "f", code: "KeyF" }), true), null);
   assert.equal(S.shortcutOf(press({ metaKey: true, key: "i", code: "KeyI" }), true), null);
-  // Dvorak's H sits elsewhere: the letter decides.
+  // Dvorak's H sits elsewhere: the letter decides. So does an accented Latin one.
   assert.equal(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "D", code: "KeyH" }), true), null);
+  for (const code of ["KeyH", "KeyI", "KeyF"]) assert.equal(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "É", code }), true), null, code);
+  // A Mac's Turkish Q types ı for ⌘⇧ and the key marked I, and i for the İ key: both are Inbox, and ı is no other letter.
+  assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "ı", code: "KeyI" }), true), { action: "inbox" }, "Turkish Q's I");
+  assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "i", code: "Quote" }), true), { action: "inbox" }, "Turkish Q's İ");
+  assert.equal(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "ı", code: "KeyR" }), true), null, "ı on another key");
+  // Another script's layout has vowel signs and marks over its letters: by the key's place still.
+  assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "็", code: "KeyH" }), true), { action: "home" }, "Thai");
+  assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "÷", code: "KeyI" }), true), { action: "inbox" }, "Arabic");
+  assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "[", code: "KeyF" }), true), { action: "files" }, "Arabic");
 });
 
 // ------------------------------------------------------------------------------------------------- pressedAction
@@ -815,6 +824,8 @@ test("isSearchShortcut: ⌘K and Ctrl+K, by the letter or another script's by it
   assert.equal(S.isSearchShortcut(press({ ctrlKey: true, key: "k", code: "KeyK" })), true);
   assert.equal(S.isSearchShortcut(press({ metaKey: true, key: "л", code: "KeyK" })), true, "Cyrillic: K's place");
   assert.equal(S.isSearchShortcut(press({ metaKey: true, key: "k" })), true, "a synthetic event with no code");
+  assert.equal(S.isSearchShortcut(press({ metaKey: true, key: "า", code: "KeyK" })), true, "Thai: K's place");
+  for (const key of ["t", "é", "ß", ";", "'", "’", "1"]) assert.equal(S.isSearchShortcut(press({ metaKey: true, key, code: "KeyK" })), false, `a Latin layout's ${key} at K's place`);
   assert.equal(S.isSearchShortcut(press({ metaKey: true, shiftKey: true, key: "K", code: "KeyK" })), false);
   assert.equal(S.isSearchShortcut(press({ metaKey: true, altKey: true, key: "˚", code: "KeyK" })), false);
   assert.equal(S.isSearchShortcut(press({ key: "k", code: "KeyK" })), false);

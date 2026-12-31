@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "design_creative.asset_shelf",
-  "template_version": "1.0.1",
+  "template_version": "2.0.0",
   "niche": "design_creative",
   "title": "Asset Shelf",
   "icon": "folder",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     {
       "slot": "assets",

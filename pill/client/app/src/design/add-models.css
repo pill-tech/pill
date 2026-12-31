@@ -126,8 +126,8 @@ html[data-u-at="phone"] .u-set-col :is(.ms-models, .pr-models) > .u-set-head-act
   order: 0;
   margin-block: 0 12px;
 }
-/* The search under it brings its own 12: one of the two is enough. */
-html[data-u-at="phone"] .u-set-col .ms-models > .u-set-head-act + .u-set-bar {
+/* The search under it, whatever stands between them, brings its own 12: one of the two is enough. */
+html[data-u-at="phone"] .u-set-col :is(.ms-models, .pr-models) > .u-set-head-act ~ .u-set-bar {
   margin-top: 0;
 }
 /* pill-router's connection, one shape at every width: how it stands under its name, as every second line is, and Sync now

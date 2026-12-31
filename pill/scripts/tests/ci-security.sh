@@ -11,7 +11,8 @@
 #   4. every checkout says `persist-credentials: false`;
 #   5. every job has a timeout-minutes;
 #   6. no `run:`, no `shell:` (a step's or a default) and no script handed to an
-#      action has a `${{ }}` in it: a value reaches a script through env;
+#      action or a workflow has a `${{ }}` in it: a value reaches a script
+#      through env;
 #   7. the workflows that build, sign or publish (NO_CACHE below), any that
 #      has a secret, an environment or a write permission, and those they
 #      call, use no GitHub Actions cache at all;
@@ -20,8 +21,9 @@
 #   9. a fork's pull request is told by head.repo.full_name and the author's
 #      type, never by head.repo.fork, which is null (so "not a fork") once the
 #      fork is deleted, and lets a bot through;
-#  10. another repository's workflow is given secrets by name, never all of
-#      them (`secrets: inherit`, or the whole `secrets` context);
+#  10. nothing is given the whole `secrets` context (`toJSON(secrets)`), and
+#      another repository's workflow is given secrets by name, never all of
+#      them (`secrets: inherit`) or one only the run knows;
 #  11. a job that names a secret other than GITHUB_TOKEN, or has one from its
 #      workflow's top, names the environment it is kept in: a repository's
 #      secret is any branch's to read, an environment's only those it lets in.
@@ -295,14 +297,36 @@ def scalars(node):
         yield node
 
 
+def expressions(text):
+    """What is inside each `${{ }}` of `text`: a '}}' in a string ends none, and
+    one that is never closed goes on to the end."""
+    at = text.find("${{")
+    while at >= 0:
+        end = re.compile(r"(?:'[^']*'|[^'}]|}(?!}))*").match(text, at + 3).end()
+        if not text.startswith("}}", end):
+            end = len(text)
+        yield text[at + 3:end]
+        at = text.find("${{", end)
+
+
+# A string, passed over whole, or the word `secrets` and what it is asked for.
+# A name may have a `-` in it: `scan-secrets` is another.
+SECRETS = re.compile(r"'(?:[^']|'')*'|(?<![\w-])(secrets)(?![\w-])(?:\s*\.\s*([\w-]+)|\s*\[\s*'([^']*)'\s*\])?", re.I)
+
+
 def secrets_named(text):
     """Each time an expression in `text` reads the secrets context: the words
-    that do, and the one secret's name in capitals ('' for more than one, or
-    one only the run knows)."""
-    # From the first expression on: a '}}' in a string ends none.
-    said = text[text.find("${{"):] if "${{" in text else ""
-    for m in re.finditer(r"\bsecrets\b(?:\s*\.\s*([\w-]+)|\s*\[\s*'([^']*)'\s*\])?", said, re.I):
-        yield m.group(0), (m.group(1) or m.group(2) or "").upper()
+    that do, and the one secret's name in capitals ('' for one only the run
+    knows, None for all of them)."""
+    for said in expressions(text):
+        for m in SECRETS.finditer(said):
+            # After a dot it is a name in another context: `inputs.secrets`.
+            if not m.group(1) or said[:m.start()].rstrip().endswith("."):
+                continue
+            name = m.group(2) or m.group(3)
+            if not name:
+                name = "" if re.match(r"\s*\[(?!\s*\*)", said[m.end(1):]) else None
+            yield m.group(0), name and name.upper()
 
 
 def secret_in(node):
@@ -438,6 +462,7 @@ class Checks:
                 bad(f"permissions: {job['permissions']}: name each one")
             if "uses" in job:
                 self.pinned(at, job["uses"])
+                self.inputs(at, job)
                 if str(job["uses"]).startswith("./") and not re.fullmatch(rf"\./\.github/workflows/{PART}", job["uses"]):
                     bad(f"{job['uses']} is no workflow of .github/workflows")
                 if not str(job["uses"]).startswith("./"):
@@ -484,12 +509,30 @@ class Checks:
             # A layer cache or sccache's own, kept in GitHub's: no save-if there.
             if "type=gha" in text.lower() or "SCCACHE_GHA_ENABLED" in text.upper():
                 self.found.append(f"{name}: keeps a cache in GitHub Actions': {text}")
+            if any(one is None for _, one in secrets_named(text)):
+                self.found.append(f"{name}: hands on every secret at once: {text}")
 
     def pinned(self, at, uses):
         if re.fullmatch(rf"\.(/{PART})+", str(uses)):
             return
         if not re.fullmatch(rf"{PART}(/{PART})+@[0-9a-f]{{40}}", str(uses)):
             self.found.append(f"{at}: {uses} is not pinned to a full commit SHA")
+
+    def inputs(self, at, node):
+        """What a step or a job gives, in its `with:`, to what it uses: each
+        input by its name in small letters, as GitHub reads one in any case."""
+        bad = lambda why: self.found.append(f"{at}: {why}")
+        inputs = node.get("with") or {}
+        given = {k.lower(): str(v or "") for k, v in inputs.items()} if isinstance(inputs, dict) else {}
+        if len(given) != len(inputs):
+            bad("with: is not a map, or says an input twice")
+        for key in inputs if isinstance(inputs, dict) else []:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+                bad(f"with: {key!r} is no input's name")
+        for key, value in given.items():
+            if re.fullmatch(SCRIPT, key) and "${{" in value:
+                bad(f"a ${{{{ }}}} inside `with: {key}:` (hand it over in env)")
+        return given
 
     def steps(self, job, steps, strict):
         if not steps or not isinstance(steps, list):
@@ -510,18 +553,9 @@ class Checks:
             if uses is None:
                 continue
             self.pinned(at, uses)
-            # GitHub reads an owner, a repository and an input in any case.
+            # GitHub reads an owner and a repository in any case.
             action = uses.split("@")[0].lower()
-            inputs = step.get("with") or {}
-            given = {k.lower(): str(v or "") for k, v in inputs.items()} if isinstance(inputs, dict) else {}
-            if len(given) != len(inputs):
-                bad("with: is not a map, or says an input twice")
-            for key in inputs if isinstance(inputs, dict) else []:
-                if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
-                    bad(f"with: {key!r} is no input's name")
-            for key, value in given.items():
-                if re.fullmatch(SCRIPT, key) and "${{" in value:
-                    bad(f"a ${{{{ }}}} inside `with: {key}:` (hand it over in env)")
+            given = self.inputs(at, step)
             if uses.startswith("./"):
                 self.local(at, uses, strict)
                 continue
@@ -787,6 +821,14 @@ refused("an input of an action of this repository's, twice in two cases", "says 
 got = found({**FILES, ".github/workflows/ci.yml": CI.replace(own, own + "        with:\n          script: echo plain\n          ref: ${{ github.sha }}\n")})
 assert not got, f"an action of this repository's given a plain script, and an expression elsewhere, is refused: {got}"
 refused("in a script an action of this repository's hands on", "inside `with: script:`", "", script("script", "${{ inputs.x }}").replace("      ", "    ", 1).replace("\n  ", "\n"), ".github/actions/own/action.yml")
+calls = "    uses: ./.github/workflows/called.yml\n"
+theirs = f"o/r/.github/workflows/x.yml@{SHA}"
+for whose, use in (("this", calls), ("another", f"    uses: {theirs}\n")):
+    for key in ("script", "Run", "pre-command"):
+        refused(f"in the {key} a workflow of {whose} repository's is given", f"inside `with: {key.lower()}:`", calls, use + f"    with:\n      {key}: ${{{{ github.head_ref }}}}\n", "release.yml")
+    refused(f"an input of a workflow of {whose} repository's, twice in two cases", "says an input twice", calls, use + "    with:\n      x: 1\n      X: 2\n", "release.yml")
+    got = found({**FILES, ".github/workflows/release.yml": RELEASE.replace(calls, use + "    with:\n      script: echo plain\n      ref: ${{ github.sha }}\n")})
+    assert not got, f"a workflow of {whose} repository's given a plain script, and an expression elsewhere, is refused: {got}"
 shell = "defaults:\n  run:\n    shell: ${{ github.event.inputs.shell }}\n"
 refused("in a workflow's default shell", "inside `shell:`", "jobs:\n", shell + "jobs:\n")
 refused("in a job's default shell", "inside `shell:`", "    timeout-minutes: 5\n", "    timeout-minutes: 5\n" + "".join(f"    {l}\n" for l in shell.splitlines()))
@@ -891,8 +933,7 @@ refused("head.repo.fork", "tells a fork by head.repo.fork", "github.event.pull_r
 refused("head.repo['fork']", "tells a fork by head.repo.fork", "github.event.pull_request.head.repo.full_name == github.repository", "!github.event.pull_request.head.repo['fork']")
 refused("head.repo.fork in capitals", "tells a fork by head.repo.fork", "github.event.pull_request.head.repo.full_name == github.repository", "!github.event.pull_request.head['Repo'].Fork")
 refused("a bot let through", "no check of user.type", " && github.event.pull_request.user.type != 'Bot'", "")
-# 10. Secrets handed to another repository's workflow.
-theirs = f"o/r/.github/workflows/x.yml@{SHA}"
+# 10. Secrets handed to another repository's workflow, and all of them to anything.
 for said in ("inherit", '"inherit"', "Inherit", ""):
     refused(f"secrets: {said} to another repository's workflow", "name each one another repository's workflow is given",
         "    uses: ./.github/workflows/called.yml\n", f"    uses: {theirs}\n    secrets: {said}\n", "release.yml")
@@ -903,6 +944,14 @@ refused("toJSON(secrets) in a map on one line", "name each one another repositor
     "    uses: ./.github/workflows/called.yml\n", f"    uses: {theirs}\n    secrets: {{ ALL: \"${{{{toJSON(secrets)}}}}\" }}\n", "release.yml")
 refused("toJSON(secrets) over two lines", "name each one another repository's workflow is given",
     "    uses: ./.github/workflows/called.yml\n", f"    uses: {theirs}\n    secrets:\n      ALL: >-\n        ${{{{ toJSON(\n        secrets) }}}}\n", "release.yml")
+for said in ("${{ toJSON(secrets) }}", "${{ secrets[matrix.key] }}", "${{ github.sha }} and ${{ secrets }}", "${{ '}}' }}${{ secrets }}", "${{ secrets"):
+    refused(f"{said} in what another repository's workflow is given in with:", "name each one another repository's workflow is given", calls, f"    uses: {theirs}\n    with:\n      x: \"{said}\"\n", "release.yml")
+# The word alone reads none: outside an expression, in a string, or as another's name.
+words = ("${{ github.sha }} scan for secrets", "secrets ${{ github.sha }}", "${{ inputs.secrets }}", "${{ inputs . secrets }}", "${{ inputs['secrets'] }}", "${{ inputs.scan-secrets }}",
+         "${{ inputs.secrets-scan }}", "${{ github.ref == 'it''s secrets' }}", "${{ '}} secrets' }} secrets", "${{ format('{{0}} secrets', github.sha) }}")
+for said in words:
+    got = found({**FILES, ".github/workflows/release.yml": RELEASE.replace(calls, f"    uses: {theirs}\n    with:\n      title: \"{said}\"\n")})
+    assert not got, f"another repository's workflow given {said} is refused: {got}"
 for name, new in (
     ("a secret by index to another repository's", f"    uses: {theirs}\n    secrets:\n      KEY: ${{{{ secrets['KEY'] }}}}\n      TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}\n"),
     ("secrets: inherit to a workflow of this repository's", "    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"),
@@ -938,11 +987,29 @@ def lone(name, want, text):
         print(f"FAIL not refused, or not by that alone: {name} (wanted '{want}', got {got})", file=sys.stderr)
 
 
-for expression in ("secrets.DEPLOY_KEY", "SECRETS.deploy_key", "secrets['DEPLOY_KEY']", "secrets[matrix.key]", "toJSON(secrets)", "secrets.GITHUB_TOKEN || secrets.PAT", "secrets.GITHUB_TOKEN_2"):
+for expression in ("secrets.DEPLOY_KEY", "SECRETS.deploy_key", "secrets['DEPLOY_KEY']", "secrets[matrix.key]", "inputs.secrets || secrets.PAT", "'secrets' || secrets.PAT", "secrets.GITHUB_TOKEN || secrets.PAT", "secrets.GITHUB_TOKEN_2"):
     given = f"        env:\n          KEY: ${{{{ {expression} }}}}\n"
     lone(f"{expression} with no environment", said, job_with("", given))
     got = called(job_with("    environment: releases\n", given))
     assert not got, f"{expression} in an environment is refused: {got}"
+for word in words:
+    got = called(job_with("", f'        env:\n          SAID: "{word}"\n'))
+    assert not got, f"{word} with no environment is refused: {got}"
+# All of them at once, though the job names an environment (rule 10).
+releases = "    environment: releases\n"
+every = "hands on every secret at once"
+for expression in ("toJSON(secrets)", "toJson( Secrets )", "secrets", "secrets.*", "join(secrets.*, ',')", "secrets[*]", "secrets [ * ]", "secrets.KEY || toJSON(secrets)", "secrets[toJSON(secrets)]", "inputs.secrets || toJSON(secrets)"):
+    lone(f"{expression} in a step's env", every, job_with(releases, f"        env:\n          ALL: ${{{{ {expression} }}}}\n"))
+all_of_them = "${{ toJSON(secrets) }}"
+for where, text in (
+    ("a step's with", job_with(releases, step(f"actions/upload-artifact@{SHA}", f"name: {all_of_them}"))),
+    ("a step's with, for an action of this repository's", job_with(releases, step("./.github/actions/own", f"x: {all_of_them}"))),
+    ("a job's env", job_with(releases + f"    env:\n      ALL: {all_of_them}\n", "")),
+    ("the workflow's env", job_with(releases, "", f"env:\n  ALL: {all_of_them}\n")),
+):
+    lone(f"every secret in {where}", every, text)
+for given in ("secrets", "with"):
+    refused(f"every secret in {given}: to a workflow of this repository's", every, calls, calls + f"    {given}:\n      ALL: {all_of_them}\n", "release.yml")
 for environment in ("environment:", 'environment: ""', "environment: ''", 'environment: "  "', 'environment: "\\u00a0"', "environment: |\n\n", "environment: []", "environment: [releases]", "environment: {}",
                     'environment: { name: "" }', 'environment: { name: " " }', "environment:\n      name:", "environment: { name: [releases] }", "environment:\n      url: https://example.com",
                     "environment: null", "environment: ~", "environment: Null", "environment: NULL", "environment: null # none",

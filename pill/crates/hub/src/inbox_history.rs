@@ -30,7 +30,10 @@ use pill_proto::reads::{
     inbox_history_cursor, parse_inbox_history_cursor, InboxHistoryAnswer, InboxHistoryArgs, InboxHistoryEntry, InboxHistoryEntryKind, InboxHistoryEntryStatus, InboxHistoryKind, InboxHistoryOut,
     InboxHistoryStatus, RowCollection, INBOX_HISTORY_PREVIEW_MOST,
 };
-use pill_proto::{Actor, AnswerValue, Ask, AskState, IntegrationAccessDecision, IntegrationAccessRequestRow, IntegrationPlace, IntegrationRequestState, Notice, Part, PartAnswer, PartSpec, Project, ProjectId, Revision, Role, Thread, ThreadId, ThreadOrigin};
+use pill_proto::{
+    spend_settles, Actor, AnswerValue, Ask, AskState, IntegrationAccessDecision, IntegrationAccessRequestRow, IntegrationPlace, IntegrationRequestState, Notice, Part, PartAnswer, PartSpec, Project, ProjectId, Revision, Role, Thread, ThreadId, ThreadOrigin, SPEND_CANCEL_UNCONFIRMED, SPEND_NOT_CANCELLED,
+    SPEND_PROVIDER_THROUGH,
+};
 use pill_record::{RecordStore, SqliteStore, StoreError};
 use serde_json::Value;
 
@@ -154,7 +157,7 @@ fn gather(store: &SqliteStore, sight: &Sight, asked: &InboxHistoryArgs, terms: &
             asks = crate::reads::asks_seen(store, sight, asks)?;
             // As `record.rows` tells each: neither read nor found by a search.
             for withdrawn in asks.iter_mut().filter_map(|ask| ask.withdrawn.as_mut()) {
-                withdrawn.note = crate::reads::withdrawal_told(&withdrawn.note).to_owned();
+                withdrawn.note = pill_record::withdrawal_told(&withdrawn.note).to_owned();
             }
         }
         for ask in &asks {
@@ -276,6 +279,8 @@ const CHINESE: &[(&str, &str, &str, &str)] = &[
     ("approved", "Approved", "已批准", "已核准"),
     ("pr.merged", "Merged", "已合并", "已合併"),
     ("declined", "Declined", "已拒绝", "已拒絕"),
+    ("hist.unconfirmed", "Cancellation not confirmed", "取消尚未确认", "取消尚未確認"),
+    ("hist.notCancelled", "Not cancelled", "未取消", "未取消"),
     ("signedOff", "Signed off", "已验收", "已驗收"),
     ("hist.secretSaved", "Secret saved", "已保存机密", "已儲存機密"),
     ("given", "Given", "已提供", "已提供"),
@@ -440,6 +445,12 @@ fn thread_facts(names: &mut Names, sight: &Sight, thread: Option<&ThreadId>) -> 
 /// The project an ask or a notice that names none is filed in: its
 /// thread's (`of_thread`, [`thread_facts`]), or, where that is a hidden
 /// check-in the hub has swept, that one's still, though it is never named.
+///
+/// A thread a member removed keeps its project here ([`Names::thread`]), so
+/// what a project was asked and told stays in its History. The Inbox's lists
+/// and Notice Focus part from this on purpose: they read the device's copy,
+/// which holds no removed thread, and show such a notice as Home's (the
+/// app's `noticeProject.ts`).
 fn filed_in(names: &Names, sight: &Sight, own: Option<&ProjectId>, of_thread: Option<ProjectId>, thread: Option<&ThreadId>) -> Result<Option<ProjectId>, StoreError> {
     match own.cloned().or(of_thread) {
         Some(project) => Ok(Some(project)),
@@ -563,6 +574,10 @@ fn part_words(part: &Part, answered: bool, words: &mut Vec<String>) {
         return;
     }
     words.extend(said);
+    for hubs in denied_in_words(part).then_some(DENIED).into_iter().chain(still_going(part)) {
+        words.push(hubs.into());
+        answer_chinese(hubs, words);
+    }
     words.push(answer.note.clone());
     // What a forge's action did is its note's too, where its answer is a yes.
     if forge_worded(answer, &answer.note) {
@@ -614,6 +629,8 @@ fn answer_said(part: &Part) -> Option<String> {
             | PartSpec::CardSave { .. }
     );
     Some(match &answer.value {
+        // As its card's button and its notice say it, in Pill or at its provider.
+        AnswerValue::No if part.spec.names_spend_provider() => DENIED.into(),
         AnswerValue::Yes if matches!(part.spec, PartSpec::SignOff { .. }) => "Signed off".into(),
         AnswerValue::Yes if approval => "Approved".into(),
         AnswerValue::Yes => "Yes".into(),
@@ -638,9 +655,47 @@ fn answer_said(part: &Part) -> Option<String> {
     .filter(|said| !said.trim().is_empty())
 }
 
-/// An answered ask's answers, each part's in order.
+/// How a no to a payment a provider asks for reads.
+const DENIED: &str = "Denied";
+
+/// Whether the member said no to a provider's payment in words of their own: as
+/// the hub takes it, any answer of theirs but a yes.
+fn denied_in_words(part: &Part) -> bool {
+    let said = part.answer.as_ref().is_some_and(|a| !matches!(a.value, AnswerValue::Yes | AnswerValue::No) && a.through != SPEND_PROVIDER_THROUGH);
+    said && matches!(part.spec, PartSpec::Spend { .. }) && part.spec.names_spend_provider()
+}
+
+/// What is left of a payment the member denied, where its provider did not
+/// cancel it or has not said it did: their answered ask has left the Inbox and
+/// its thread, and one that only waited has no notice, so its row here says it.
+/// None once it is over, nor of any other part.
+fn still_going(part: &Part) -> Option<&'static str> {
+    let PartSpec::Spend { next_action: Some(next), approval_status, .. } = &part.spec else { return None };
+    let denied = part.answer.as_ref().is_some_and(|a| a.value != AnswerValue::Yes && a.through != SPEND_PROVIDER_THROUGH);
+    if !denied || approval_status.as_deref().and_then(spend_settles).is_some() {
+        return None;
+    }
+    if next.kind == SPEND_NOT_CANCELLED {
+        return Some("Not cancelled");
+    }
+    (next.kind == SPEND_CANCEL_UNCONFIRMED || next.resolution.as_deref() == Some(SPEND_CANCEL_UNCONFIRMED)).then_some("Cancellation not confirmed")
+}
+
+/// An answered ask's answers, each part's in order. A denied payment says
+/// first that it was, then what is left of it ([`still_going`]), and only then
+/// the member's own words, where they gave some: the line is cut at its end.
 fn answers_of(parts: &[Part]) -> Vec<InboxHistoryAnswer> {
-    parts.iter().filter_map(|part| answer_said(part).map(|text| InboxHistoryAnswer { own: own_words(part, &text), text })).collect()
+    let hubs = |text: &str| InboxHistoryAnswer { own: false, text: text.into() };
+    let of = |part: &Part| {
+        let said = answer_said(part).map(|text| InboxHistoryAnswer { own: own_words(part, &text), text });
+        let left = still_going(part).map(hubs);
+        if denied_in_words(part) {
+            [Some(hubs(DENIED)), left, said]
+        } else {
+            [said, left, None]
+        }
+    };
+    parts.iter().flat_map(of).flatten().collect()
 }
 
 /// An answered ask's answers on one line, else the first note given with one.
@@ -957,6 +1012,40 @@ mod tests {
         assert_eq!((answers_of(&noted), answers_said(&noted, &[])), (Vec::new(), "Approved".to_owned()));
         let hushed = [answered(json!({ "kind": "private", "what": "A code" }), json!({ "kind": "given" }), "web", "hush-note")];
         assert_eq!(answers_said(&hushed, &[]), "", "a private part's note is never said");
+    }
+
+    /// A payment the member denied, in whatever words, that its provider did not
+    /// cancel or has not said it did, says so right after that it was denied, before
+    /// any words of theirs, however long, and is found by both in both languages;
+    /// not once it is over, nor any other answer. Another ask's no is as it was.
+    #[test]
+    fn a_denied_payment_still_going_says_so_before_the_members_own_words() {
+        let spend = |status: &str, kind: &str, resolution: Option<&str>| {
+            json!({ "kind": "spend", "vendor": "Example Shop", "item": "A ticket", "amount": 2_500, "currency": "usd", "how_often": "once", "spend_request_id": "lsrq_001", "approval_status": status, "next_action": { "kind": kind, "resolution": resolution } })
+        };
+        let said = |part: &Part| answers_of(std::slice::from_ref(part)).into_iter().map(|a| (a.text, a.own)).collect::<Vec<_>>();
+        let (no, words, yes) = (json!({ "kind": "no" }), json!({ "kind": "text", "text": "Use the other card" }), json!({ "kind": "yes" }));
+        let unsure = || spend("pending_approval", "cancel_unconfirmed", Some("cancel_unconfirmed"));
+        for (spec, left, chinese) in [(unsure(), "Cancellation not confirmed", "取消尚未确认"), (spend("requires_action", "terms_changed", Some("cancel_unconfirmed")), "Cancellation not confirmed", "取消尚未確認"), (spend("requires_action", "not_cancelled", None), "Not cancelled", "未取消")] {
+            let part = answered(spec.clone(), no.clone(), "the app", "");
+            assert_eq!(said(&part), [("Denied".to_owned(), false), (left.to_owned(), false)]);
+            assert!(finds(&part, left) && finds(&part, chinese), "{left}");
+            let part = answered(spec.clone(), words.clone(), "imessage", "");
+            assert_eq!(said(&part), [("Denied".to_owned(), false), (left.to_owned(), false), ("Use the other card".to_owned(), true)]);
+            for query in ["denied", "未允许", "未允許", "other card", left, chinese] {
+                assert!(finds(&part, query), "{query}: {}", found(&part));
+            }
+            let long = answered(spec, json!({ "kind": "text", "text": "Use the other card ".repeat(40) }), "imessage", "");
+            let short: Vec<String> = short_answers(answers_of(std::slice::from_ref(&long))).into_iter().map(|a| a.text).collect();
+            assert!(short.len() == 3 && short[1] == left && short[2].ends_with('…'), "{short:?}");
+        }
+        // Over: their no is still said first, and in the word of its card.
+        assert_eq!(said(&answered(spend("denied", "x", None), words.clone(), "the app", "")), [("Denied".to_owned(), false), ("Use the other card".to_owned(), true)]);
+        let approve = json!({ "kind": "approve", "action": "Book it", "does": "Holds the hall" });
+        assert_eq!(said(&answered(approve, no.clone(), "the app", "")), [("Declined".to_owned(), false)]);
+        for part in [answered(unsure(), yes, "payment_provider", ""), answered(spend("denied", "cancel_unconfirmed", None), no.clone(), "the app", ""), answered(spend("requires_action", "terms_changed", Some("create_new_spend_request")), no, "the app", "")] {
+            assert_eq!(said(&part).len(), 1, "{part:?}");
+        }
     }
 
     /// What `git_forge` settles an ask with, itself: its words are its own

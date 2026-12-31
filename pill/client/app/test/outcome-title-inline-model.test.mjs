@@ -12,12 +12,15 @@ import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 import { outsideForced } from "./forced-colors-pixels.mjs";
+import { CASCADE } from "../chunks.ts";
 
 const T = await load("outcome/title");
 const I = await load("md/inlineText");
 const M = await load("thread/modelWords");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
+/** The ledger's sheet whole: what the first screen has of it, then the rest, as they stand. */
+const ledgerCss = () => source("design/first-under-ledger.css") + source("design/outcome-ledger.css");
 
 test("parseTaskTitle: a short bracketed tag is the code, the words after it the title", () => {
   assert.deepEqual(T.parseTaskTitle("[DUR-4] Fix the reconnect stall"), { code: "DUR-4", title: "Fix the reconnect stall" });
@@ -186,8 +189,10 @@ test("the screens: the lane strip, the lane order, the phone's Find, the code ba
 
 test("the ledger's stylesheet: loaded after r5a-work.css, tokens only, no shadow, the phone's bar sticky", () => {
   const main = source("main.tsx");
-  assert.ok(main.indexOf('import "./design/outcome-ledger.css";') === main.indexOf('import "./design/r5a-work.css";') + 'import "./design/r5a-work.css";\n'.length, "right after r5a-work.css");
-  const css = outsideForced(source("design/outcome-ledger.css").replace(/\/\*[\s\S]*?\*\//g, ""));
+  assert.ok(main.indexOf('import "./design/first-under-ledger.css";') === main.indexOf('import "./design/r5a-work.css";') + 'import "./design/r5a-work.css";\n'.length, "right after r5a-work.css");
+  // The rest of it comes with the first later screen, and stands right after those (`chunks.ts`).
+  assert.equal(CASCADE[CASCADE.findIndex((r) => r.sheets === "BASE") + 1].sheets.join(), "design/outcome-ledger.css");
+  const css = outsideForced(ledgerCss().replace(/\/\*[\s\S]*?\*\//g, ""));
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|(?<![\w-])(black|white|orange)(?![\w-])/i, "no literal colour");
   assert.doesNotMatch(css, /box-shadow/, "no shadow");
   assert.match(css, /\.bd \.app\.r27\.phn>\.main\.s10e>\.pgh\.wrh\{position:sticky;top:0;z-index:4;background:var\(--u-ground,var\(--ground\)\);border-bottom:1px solid var\(--u-rule,var\(--line\)\)\}/);
@@ -264,7 +269,7 @@ test("the ledger's stylesheet: loaded after r5a-work.css, tokens only, no shadow
 });
 
 test("#32528 v2: an outcome's rows flush on their lanes, quiet second lines, a hairline between two tasks", () => {
-  const css = source("design/outcome-ledger.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = ledgerCss().replace(/\/\*[\s\S]*?\*\//g, "");
   // Flush: the row (its li) hangs 8px under a pointer and gives it back inside; the list stays on the edge (Wave I).
   assert.match(css, /html:not\(\[data-u-at="phone"\]\) \.s10e \.oc-ng \.al\{--oc-hang:8px\}/);
   assert.match(css, /\.s10e \.oc-ng \.al>li\{margin-inline-start:calc\(var\(--oc-hang,0px\) \* -1\)\}/);
@@ -297,7 +302,7 @@ test("#32528 v2: an outcome's rows flush on their lanes, quiet second lines, a h
 });
 
 test("#32528 v2: the task flat and said once, Find in its head, its facts on one edge", () => {
-  const css = source("design/outcome-ledger.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = ledgerCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /\.s10e \.tkd>\.u-sec\.tkwo\[data-has-list\]\{gap:0;padding:14px 0 0;border:0;border-top:1px solid var\(--u-rule,var\(--line\)\);border-radius:0\}/, "no box in a box");
   assert.match(css, /html\[data-u-at="phone"\] \.s10e \.tkd>\.tkc>\.tk-code\{display:none\}/, "the phone's bar already says the code");
   assert.match(css, /\.s10e \.hb-l code\{padding:0;border-radius:0;background:none;/, "code in a line is mono words, no pill");

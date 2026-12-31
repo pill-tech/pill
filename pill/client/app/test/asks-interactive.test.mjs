@@ -499,10 +499,11 @@ test("the comment's last chip removed, the focus goes back to the field: never t
 
 /** `setupPush.ts` over a place, a copy and a hub's record that are the test's to move. */
 const pushWorld = async () => {
-  const w = (globalThis.__push = { hash: "#/inbox", screen: { kind: "needs" }, went: [], queue: false, exits: 0, ask: null, rows: {}, reads: 0, watching: [] });
+  const w = (globalThis.__push = { hash: "#/inbox", screen: { kind: "needs" }, went: [], queue: false, exits: 0, ask: null, rows: {}, reads: 0, watching: [], beside: null });
   const P = await load("asks/setupPush", {
     "../route":
       'const w = () => globalThis.__push; const hashOf = (p) => p.hash ?? JSON.stringify(p); const place = () => ({ hash: w().hash, screen: w().screen }); const go = (to, opts) => w().went.push([to, opts]);',
+    "../shell/splitPane": "const splitShown = () => !!globalThis.__push.beside; const shownSecondary = () => (globalThis.__push.beside ? { id: globalThis.__push.beside, project: null } : null);",
     "../sync":
       "const status = () => ({ features: [] }), the = () => ({ row: (kind, id) => globalThis.__push.rows[kind]?.[id] ?? null, watchRow: (kind, id, fn) => { const tell = () => fn(globalThis.__push.rows[kind]?.[id] ?? null); globalThis.__push.watching.push(tell); tell(); return () => {}; } });",
     "./askRow": "const fetchAsk = async () => { globalThis.__push.reads++; await globalThis.__push.wait; return globalThis.__push.ask; };",
@@ -593,6 +594,32 @@ test("the member is never yanked: moved on, answered another ask, or waited too 
   } finally {
     globalThis.setTimeout = real;
   }
+});
+
+test("pressed in the second pane, which the address never names: closed or on another thread, the member is not yanked", async () => {
+  const { w, P } = await pushWorld();
+  w.ask = madeAsk({ made: "prj_1", setup_thread: "thr_1" });
+  w.rows = BOOKS;
+  const asked = { ...ask([setup({ name: "Books" })]), thread: "thr_7" };
+  // The pane as pressed, then as it is while the hub is asked.
+  const press = async (row, from, to) => {
+    w.went = [];
+    w.beside = from;
+    let release;
+    w.wait = new Promise((r) => (release = r));
+    const landed = P.armSetup(row, YES).land();
+    w.beside = to;
+    release();
+    return [await landed, w.went.length];
+  };
+  assert.deepEqual(await press(asked, "thr_7", null), [false, 0], "closed");
+  assert.deepEqual(await press(asked, "thr_7", "thr_8"), [false, 0], "another thread there");
+  assert.deepEqual(await press(asked, "thr_7", "thr_7"), [true, 1], "still open");
+  // A card that holds its part alone: its thread is read from this copy.
+  w.rows = { ...BOOKS, ask: { [asked.id]: asked } };
+  assert.deepEqual(await press(ask([setup({ name: "Books" })]), "thr_7", null), [false, 0], "closed, by the copy's row");
+  // Pressed anywhere else, the second pane is not where the member was.
+  assert.deepEqual(await press(asked, "thr_8", null), [true, 1], "another thread's pane closed");
 });
 
 test("the push waits for this copy to hold the project and its discussion", async () => {

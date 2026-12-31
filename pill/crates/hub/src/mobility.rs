@@ -78,7 +78,7 @@ pub const EXISTING_NODE_FILE: &str = "existing-node";
 /// backups of this machine's binaries, and its swap's requests and answers.
 /// So is what it keeps to seed cloud sandboxes with their repositories: the
 /// folder it clones in (`seeding/`, a clone's key file among it while it
-/// clones) and its cache of packed clones (`seeding-cache/`, up to 1 GiB),
+/// clones) and its cache of packed clones (`seeding-cache/`, up to 4 GiB),
 /// cloned again from their forges where the hub goes. And what an older hub
 /// left that no hub reads any more: [`RETIRED_DIR`], written out here as
 /// PillBench reads this list from the source (`bench/kit/kit.test.mjs`) and
@@ -109,14 +109,16 @@ pub(crate) fn remove_retired(data: &Path) -> std::io::Result<bool> {
 /// whatever its first bytes say, and whatever its name (a sender's
 /// `Cargo.lock`, `manifest.json` or `homes` is theirs, not the hub's).
 /// Only the hub's own half-written files there stay behind
-/// ([`content_partial`]). A member's `.sqlite` upload travels as sent, and
-/// a file that only starts like a database never stops the snapshot.
+/// ([`content_partial`], [`upload_copying`], [`upload_listing`]). A member's
+/// `.sqlite` upload travels as sent, and a file that only starts like a
+/// database never stops the snapshot.
 const BYTE_FOR_BYTE_DIRS: &[&str] = &["skill_blobs", "uploads", "quarantine", "wiki_assets", "pictures", "pages"];
 
 /// The content folders the hub writes into itself, beside its own
 /// half-written files (`.<name>.partial`, renamed into place once whole).
 /// Uploads and held files are named for their senders instead, and are
-/// written elsewhere first (`.staging`, `.incoming`).
+/// written elsewhere first (`.staging`, `.incoming`), or where a drive
+/// cannot link them into place, copied beside it ([`upload_copying`]).
 const HUB_WRITTEN_DIRS: &[&str] = &["skill_blobs", "wiki_assets", "pictures", "pages"];
 
 /// Whether this system holds two names that differ by case alone for one
@@ -157,6 +159,24 @@ fn byte_for_byte(under: &Path) -> bool {
 /// a dot, then `.partial` at its end. Never carried.
 fn content_partial(under: &Path, name: &str) -> bool {
     first_part(under).is_some_and(|first| HUB_WRITTEN_DIRS.contains(&first)) && name.starts_with('.') && name.ends_with(".partial")
+}
+
+/// Whether a file named `name` in the folder `under` is an upload or a held
+/// file still being copied into place, or what a crash left of one
+/// ([`pill_files::ingest::is_copy_part`]): it may be gone by the time it is
+/// read. Left out when a snapshot is made; one that carries it (made
+/// before) is still taken, so [`never_carried`] does not name it.
+fn upload_copying(under: &Path, name: &str) -> bool {
+    first_part(under).is_some_and(|first| first == "uploads" || first == "quarantine") && pill_files::ingest::is_copy_part(name)
+}
+
+/// Whether a file named `name` in the folder `under` is what the hub says
+/// of an upload or a held file (its index, its lists by content) while it is
+/// written, or what a crash left of one
+/// ([`crate::attachments::is_list_temp`]). As [`upload_copying`]: left out
+/// when a snapshot is made, still taken from one made before.
+fn upload_listing(under: &Path, name: &str) -> bool {
+    ["uploads", "quarantine"].iter().any(|store| under.strip_prefix(store).is_ok_and(|under| crate::attachments::is_list_temp(under, name)))
 }
 
 /// Files a snapshot never carries: what a running hub writes of itself.
@@ -213,7 +233,7 @@ fn left_out(rel: &Path, dir: bool, any_case: bool) -> bool {
     let under = at.parent().unwrap_or(Path::new(""));
     let Some(name) = at.file_name().and_then(|name| name.to_str()) else { return false };
     if !dir {
-        return if byte_for_byte(under) { content_partial(under, name) } else { skipped(name) };
+        return if byte_for_byte(under) { content_partial(under, name) || upload_copying(under, name) || upload_listing(under, name) } else { skipped(name) };
     }
     // Uploads still being put together (`uploads/.staging`) or
     // stored (`uploads/.incoming`, `quarantine/.incoming`) are not
@@ -510,6 +530,20 @@ impl Unsynced {
     }
 }
 
+/// What the entry at `rel` in the hub's folder is, from the answer (`read`)
+/// the system gave; none when it is gone and is one [`copy_tree`] leaves
+/// out by its name, as a file or as a folder. Some file systems tell what an
+/// entry is only by looking at it again, and a file the hub was still
+/// writing may be renamed or removed since it was listed. Anything else gone
+/// stops the snapshot: it should have been carried.
+fn kind_of(rel: &Path, read: std::io::Result<std::fs::FileType>) -> Result<Option<std::fs::FileType>, String> {
+    match read {
+        Ok(kind) => Ok(Some(kind)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && (left_out(rel, false, ANY_CASE) || left_out(rel, true, ANY_CASE)) => Ok(None),
+        Err(err) => Err(format!("{}: {err}", rel.display())),
+    }
+}
+
 /// Copies `from` into `to`, the databases by `VACUUM INTO` (never a file
 /// of content, [`BYTE_FOR_BYTE_DIRS`], copied as it is), every folder
 /// this user's alone and every file readable by this user alone. Returns
@@ -523,12 +557,12 @@ fn copy_tree(from: &Path, to: &Path, under: &Path, out: &mut Vec<(String, String
         let entry = entry.map_err(|err| format!("{}: {err}", from.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        let kind = entry.file_type().map_err(|err| err.to_string())?;
+        let rel = under.join(&name);
+        let Some(kind) = kind_of(&rel, entry.file_type())? else { continue };
         if kind.is_symlink() {
             continue;
         }
         let target = to.join(&name);
-        let rel = under.join(&name);
         if kind.is_dir() {
             if left_out(&rel, true, ANY_CASE) {
                 continue;
@@ -1557,6 +1591,125 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An upload or a held file still being copied into place, or what a
+    /// crash left of one (`.copy-*.part` beside it), never travels; a
+    /// sender's file of a like name does, and so does a file so named
+    /// in the hub's other content folders.
+    #[test]
+    fn a_snapshot_carries_no_upload_still_being_copied_into_place() {
+        let dir = scratch("copying");
+        let (from, to, data) = (dir.join("from"), dir.join("to"), dir.join("data"));
+        let part = ".copy-4242-7-1798700000000000000.part";
+        let kept = ["uploads/ab/abcd/kept.pdf", "uploads/ab/abcd/copy-1-2-3.part", "uploads/ab/abcd/.copy-notes.txt", "quarantine/cd/cdef/held.bin", "pages/.copy-1-2-3.part"];
+        let left = [format!("uploads/ab/abcd/{part}"), format!("uploads/ef/efab/{part}"), format!("quarantine/cd/cdef/{part}")];
+        for at in kept.iter().copied().chain(left.iter().map(String::as_str)) {
+            std::fs::create_dir_all(from.join(at).parent().unwrap()).unwrap();
+            std::fs::write(from.join(at), at).unwrap();
+        }
+        std::fs::write(from.join("record.db"), b"a record").unwrap();
+        let (files, _) = make_snapshot(&from, &dir.join(".snap-staging"), &to, "a new machine", "e1").unwrap();
+        assert_eq!(files, kept.len() + 1, "the kept files and the record alone");
+        for at in kept {
+            assert_eq!(std::fs::read_to_string(to.join(at)).unwrap(), at);
+        }
+        for at in &left {
+            assert!(!to.join(at).exists(), "{at} stays");
+            assert!(left_out(Path::new(at), false, false) && left_out(Path::new(at), false, true), "{at}");
+        }
+        assert_eq!(verify(&to).unwrap().len(), files);
+
+        // One made before, carrying them, is still taken.
+        let older = dir.join("older");
+        std::fs::create_dir_all(older.join("uploads/ab/abcd")).unwrap();
+        std::fs::write(older.join("record.db"), b"a record").unwrap();
+        std::fs::write(older.join(&left[0]), b"half").unwrap();
+        let listed: Vec<_> = ["record.db", left[0].as_str()].into_iter().map(|at| (at.to_owned(), sum_of(&older.join(at)).unwrap(), std::fs::metadata(older.join(at)).unwrap().len())).collect();
+        std::fs::write(older.join(MANIFEST), manifest_of(&listed, "a new machine", "e0").unwrap().to_string()).unwrap();
+        import(&older, &data, "hm_test", Mode::Standalone).unwrap();
+        assert_eq!(std::fs::read(data.join(&left[0])).unwrap(), b"half");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the hub says of an upload or a held file, while it is written
+    /// (`.<name>.<hex>` in its index and lists), never travels; the entries
+    /// themselves do, and so does a file so named anywhere else.
+    #[test]
+    fn a_snapshot_carries_no_upload_index_entry_still_being_written() {
+        let dir = scratch("listing");
+        let (from, to, data) = (dir.join("from"), dir.join("to"), dir.join("data"));
+        let hex = "0123456789abcdef";
+        let kept = [
+            "uploads/.index/att_1.json".to_owned(),
+            "uploads/.index/att_1.made_in".to_owned(),
+            "uploads/.index/.made-in-backfilled.v1".to_owned(),
+            "uploads/.refs/.backfilled-v1".to_owned(),
+            "uploads/.refs/abcd/att_1".to_owned(),
+            "quarantine/.index/att_2.json".to_owned(),
+            format!("uploads/ab/abcd/.notes.{hex}"),
+            format!("pages/.index/.x.{hex}"),
+        ];
+        let left = [
+            format!("uploads/.index/.att_1.{hex}"),
+            format!("uploads/.index/.att_1.owner.{hex}"),
+            format!("uploads/.refs/.backfilled-v1.{hex}"),
+            format!("uploads/.refs/abcd/.att_1.{hex}"),
+            format!("uploads/.drefs/abcd/.att_1.{hex}"),
+            format!("uploads/.ask-dropped/.att_1.{hex}"),
+            format!("quarantine/.index/.att_2.{hex}"),
+        ];
+        for at in kept.iter().chain(&left) {
+            std::fs::create_dir_all(from.join(at).parent().unwrap()).unwrap();
+            std::fs::write(from.join(at), at).unwrap();
+        }
+        std::fs::write(from.join("record.db"), b"a record").unwrap();
+        let (files, _) = make_snapshot(&from, &dir.join(".snap-staging"), &to, "a new machine", "e1").unwrap();
+        for at in &kept {
+            assert_eq!(&std::fs::read_to_string(to.join(at)).unwrap(), at);
+        }
+        for at in &left {
+            assert!(!to.join(at).exists(), "{at} stays");
+            assert!(left_out(Path::new(at), false, false) && left_out(Path::new(at), false, true), "{at}");
+            assert!(!never_carried(Path::new(at)), "{at} is still taken from a snapshot made before");
+        }
+        assert_eq!(files, kept.len() + 1, "the entries and the record alone");
+        assert_eq!(verify(&to).unwrap().len(), files);
+
+        // One made before, carrying one, is still taken.
+        let older = dir.join("older");
+        std::fs::create_dir_all(older.join("uploads/.index")).unwrap();
+        std::fs::write(older.join("record.db"), b"a record").unwrap();
+        std::fs::write(older.join(&left[0]), b"half").unwrap();
+        let listed: Vec<_> = ["record.db", left[0].as_str()].into_iter().map(|at| (at.to_owned(), sum_of(&older.join(at)).unwrap(), std::fs::metadata(older.join(at)).unwrap().len())).collect();
+        std::fs::write(older.join(MANIFEST), manifest_of(&listed, "a new machine", "e0").unwrap().to_string()).unwrap();
+        import(&older, &data, "hm_test", Mode::Standalone).unwrap();
+        assert_eq!(std::fs::read(data.join(&left[0])).unwrap(), b"half");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An entry gone between its listing and the look at what it is stops
+    /// the snapshot only when it should have been carried.
+    #[test]
+    fn an_entry_left_out_may_be_gone_before_it_is_looked_at() {
+        let dir = scratch("gone");
+        let gone = || std::fs::symlink_metadata(dir.join("gone")).map(|meta| meta.file_type());
+        assert_eq!(gone().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        for at in ["uploads/ab/abcd/.copy-1-2-3.part", "uploads/.index/.att_1.0123456789abcdef", "pages/.x.partial", "record.db-wal", "uploads/.incoming", "homes"] {
+            assert!(kind_of(Path::new(at), gone()).unwrap().is_none(), "{at}");
+        }
+        for at in ["record.db", "uploads/ab/abcd/kept.pdf", "uploads/.index/att_1.json"] {
+            let why = kind_of(Path::new(at), gone()).unwrap_err();
+            assert!(why.contains(at), "{why}");
+        }
+        // Any other error is said, whatever the name.
+        let refused = Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(kind_of(Path::new("pages/.x.partial"), refused).is_err());
+        // One still there is what it is.
+        std::fs::write(dir.join("there"), b"x").unwrap();
+        let there = std::fs::symlink_metadata(dir.join("there")).map(|meta| meta.file_type());
+        assert!(kind_of(Path::new("there"), there).unwrap().unwrap().is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The dictation runners the hub installed stay on its machine: the
     /// models travel, and the hub there installs its own platform's runner.
     #[test]
@@ -2077,7 +2230,7 @@ mod tests {
     fn every_name_a_snapshot_is_matched_against_is_in_lower_case() {
         use crate::gateway::{LOG_FILE, PROGRAM_FILE, SETUP_FILE, SPOOL_FILE};
         let files = [LOG_FILE, SPOOL_FILE, SETUP_FILE, PROGRAM_FILE, MOVE_FILE, PENDING_EXPORT_FILE, MANIFEST, STANDALONE_FILE, EXISTING_NODE_FILE, crate::keys::kek::MASTER_FILE, crate::relay::LEGACY_IDENTITY_FILE];
-        for name in SKIPPED_DIRS.iter().chain(BYTE_FOR_BYTE_DIRS).chain(HUB_WRITTEN_DIRS).chain(&files).chain(&[RETIRED_DIR, crate::attachments::STAGING]) {
+        for name in SKIPPED_DIRS.iter().chain(BYTE_FOR_BYTE_DIRS).chain(HUB_WRITTEN_DIRS).chain(&files).chain(&[RETIRED_DIR, crate::attachments::STAGING]).chain(crate::attachments::LISTS) {
             assert_eq!(*name, name.to_lowercase());
         }
         assert!(files.iter().all(|name| skipped(name)));
@@ -2095,7 +2248,7 @@ mod tests {
     const LEFT_IN_ANY_CASE: &[&str] = &[
         "Local-Node/x", "RUN/x", "Homes/claude/x", "Releases/x", "BACKUPS/x", "Upgrade/x", "Seeding/x", "SEEDING-CACHE/x", "Craft/sheets/x", "sub/Homes/x", "Uploads/.STAGING/x", "UPLOADS/.Incoming/x", "Quarantine/.INCOMING/x", "Dictation/Runners/x", "DICTATION/STREAMS/x", "NODE.KEY",
         "sub/Node.Key", "foo.LOCK", "hub.PID", "hub.Addr", "hub.SOCK", "record.db-WAL", "record.db-Shm", "record.db-JOURNAL", "MOVE.JSON", "Pending-Export.json", "MANIFEST.json", "Standalone", "Existing-Node", "MASTER.KEY", "Relay-Identity.KEY", "Gateway.LOG", "GATEWAY.json", "model.PARTIAL",
-        "PAGES/.x.PARTIAL", "Skill_Blobs/.x.Partial",
+        "PAGES/.x.PARTIAL", "Skill_Blobs/.x.Partial", "UPLOADS/ab/.Copy-1.PART", "Quarantine/cd/.COPY-1.Part", "UPLOADS/.Index/.ATT_1.0123456789ABCDEF", "Quarantine/.REFS/ab/.Att_1.0123456789ABCDEF",
     ];
 
     /// Carried whatever their case: a sender's names, and the hub's state.
@@ -2138,7 +2291,7 @@ mod tests {
     /// dropped, in any case or as spelled.
     #[test]
     fn whatever_an_export_carries_is_taken_where_it_goes() {
-        let names: Vec<String> = SKIPPED_DIRS.iter().chain(BYTE_FOR_BYTE_DIRS).copied().chain(["dictation", "runners", "streams", ".staging", ".incoming", "node.key", "manifest.json", "x.lock", ".x.partial", "refs", "a"]).flat_map(|name| [name.to_owned(), name.to_uppercase()]).collect();
+        let names: Vec<String> = SKIPPED_DIRS.iter().chain(BYTE_FOR_BYTE_DIRS).copied().chain(["dictation", "runners", "streams", ".staging", ".incoming", "node.key", "manifest.json", "x.lock", ".x.partial", ".copy-1.part", ".index", ".x.0123456789abcdef", "refs", "a"]).flat_map(|name| [name.to_owned(), name.to_uppercase()]).collect();
         let (mut paths, mut last) = (Vec::new(), vec![String::new()]);
         for _ in 0..3 {
             last = last.iter().flat_map(|under| names.iter().map(move |name| if under.is_empty() { name.clone() } else { format!("{under}/{name}") })).collect();

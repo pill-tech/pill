@@ -348,6 +348,41 @@ async fn plugins_watcher_re_signs_own_plugin_on_save() {
     f.plugins.shutdown();
 }
 
+/// An engine dropped with no shutdown (its runtime gone, its parts still
+/// holding each other) kept its folder watch, one inotify instance of the
+/// user's 128, until the process ended.
+#[test]
+fn plugins_watch_ends_with_its_runtime() {
+    let f = fixture();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        f.plugins.start();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while lock(&f.plugins.inner.watch).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("watched");
+        f.plugins.watch_builtin(&f.data);
+        assert!(lock(&f.plugins.inner.builtin_watch).is_some());
+    });
+    drop(runtime);
+    assert!(lock(&f.plugins.inner.watch).is_none());
+    assert!(lock(&f.plugins.inner.builtin_watch).is_none());
+}
+
+/// A shutdown while the watch was being installed left it in place for good.
+#[tokio::test]
+async fn plugins_watch_installed_during_shutdown_is_not_kept() {
+    let f = fixture();
+    f.plugins.start();
+    let tx = lock(&f.plugins.inner.kick).clone().unwrap();
+    f.plugins.shutdown();
+    f.plugins.install_watch(tx);
+    assert!(lock(&f.plugins.inner.watch).is_none());
+}
+
 #[tokio::test]
 async fn plugins_unknown_author_allowed_then_tampered() {
     let f = fixture();

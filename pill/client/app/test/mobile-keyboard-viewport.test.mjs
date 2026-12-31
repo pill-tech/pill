@@ -56,6 +56,8 @@ function rootEl(win) {
   });
   r.hasAttribute = (a) => (a === "data-u-kb" && "uKb" in data) || (a === "data-u-kb-bar" && "uKbBar" in data);
   Object.defineProperty(r, "clientHeight", { get: () => (r.layoutReads++, win.layoutH ?? win.innerHeight) });
+  // Safari's pan under the keys (`win.pan`) moves the page and all that is fixed in it up from the window's top.
+  r.getBoundingClientRect = () => ({ top: -win.pan, bottom: r.clientHeight - win.pan, height: r.clientHeight });
   return r;
 }
 
@@ -121,6 +123,10 @@ function animated(el) {
   });
 }
 
+/** A part of the thread's foot, by its class, as the engine asks for it: of the thread on screen, one kept out of sight left
+ *  out or not. */
+const isFoot = (name) => (sel) => sel === `.app.r27 > .th > .${name}` || sel === `.app.r27 > .th:not([data-parked]) > .${name}`;
+
 /** A transcript 2000px long under a 50px head, as tall as the shell less 150px of head and composer (`height()`). */
 function msgsEl(scrollTop, height) {
   const m = animated({ scrollHeight: 2000, scrollTop, box: () => ({ top: 50, bottom: 50 + m.clientHeight, height: m.clientHeight }) });
@@ -137,7 +143,7 @@ let stopLast = null;
 async function page({ innerHeight = 844, innerWidth = 390, touch = true, reduce = false, native = false, foot = [], countSeen = false, screen = null } = {}) {
   // The engine before this one is stopped (its listeners off, its timers cleared) before this page takes the globals.
   stopLast?.();
-  const win = { innerHeight, innerWidth, layoutH: undefined, scrollX: 0, scrollY: 0, scrolled: 0 };
+  const win = { innerHeight, innerWidth, layoutH: undefined, pan: 0, scrollX: 0, scrollY: 0, scrolled: 0 };
   const root = rootEl(win);
   const listeners = new Map();
   const on = (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]);
@@ -173,7 +179,7 @@ async function page({ innerHeight = 844, innerWidth = 390, touch = true, reduce 
         assert.ok(marks.includes(el), "measured in the page");
         const said = Object.fromEntries(el.style.cssText.split(";").map((d) => d.split(":")));
         assert.deepEqual([said.position, said.bottom, said.width, said.height], ["fixed", "0", "0", "0"], "of no size, fixed to the foot");
-        const foot = win.fixedH ?? rootH();
+        const foot = (win.fixedH ?? rootH()) - win.pan;
         return { top: foot, bottom: foot, height: 0 };
       },
     };
@@ -580,6 +586,45 @@ test("a jump slides the foot from where it stood: WAAPI translate, 250ms, iOS's 
   assert.deepEqual(cmp.anims[1].frames[0], { translate: "0 -336px" });
 });
 
+test("the slides of one jump keep one clock: one the browser starts a frame early waits for the rest, one stopped is left alone", async () => {
+  // The composer, the line on it and the Desk, whose slide the browser is ready to start a frame before theirs.
+  const p = await page({ foot: [1, { height: 36, above: 80 }, { height: 0, above: 116 }] });
+  const ready = new Map();
+  const hold = (el, startTime) => {
+    const animate = el.animate;
+    el.animate = function (...args) {
+      const a = Object.assign(animate.apply(this, args), { startTime: null });
+      a.ready = new Promise((go, stop) => ready.set(el, () => (a.playState === "running" ? ((a.startTime = startTime), go(a)) : stop(new Error("AbortError")))));
+      return a;
+    };
+  };
+  const [cmp, line, desk] = p.feet;
+  line.matches = isFoot("th-foot");
+  desk.matches = isFoot("desk");
+  line.parentElement = desk.parentElement = { querySelector: (sel) => ({ ":scope > .cmp": cmp, ":scope > .th-foot": line })[sel] ?? null };
+  for (const [el, at] of [[cmp, 1016.7], [line, 1016.7], [desk, 1000]]) hold(el, at);
+  const starts = () => p.feet.map((el) => el.anims.at(-1).startTime);
+  p.focus(p.field());
+  p.vv.height = 508;
+  p.resize();
+  p.frame();
+  assert.deepEqual(starts(), [null, null, null], "none begun yet, none put on");
+  for (const go of ready.values()) go();
+  await sleep(0);
+  assert.deepEqual(starts(), [1016.7, 1016.7, 1016.7], "all from where the last began: none leads, none skips ahead");
+
+  for (const el of p.feet) el.anims.at(-1).playState = "finished";
+  await sleep(60);
+  p.blur();
+  p.vv.height = 844;
+  p.resize();
+  p.frame();
+  line.anims.at(-1).cancel();
+  for (const go of ready.values()) go();
+  await sleep(0);
+  assert.deepEqual(starts(), [1016.7, null, 1016.7], "one stopped before it began stays stopped, the rest in step");
+});
+
 test("a slide re-targeted halfway (844 -> 508 -> 464) goes on from where the part is on screen: no jump", async () => {
   const p = await page({ foot: [1] });
   const [cmp] = p.feet;
@@ -775,10 +820,10 @@ for (const height of [0, 44])
       const [lineBox, deskBox] = [line.box, desk.box];
       line.box = () => (gone() ? { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 } : lineBox());
       desk.box = () => { const b = deskBox(), dy = gone() ? 45 : 0; return { ...b, top: b.top + dy, bottom: b.bottom + dy }; };
-      line.matches = (sel) => sel === ".app.r27 > .th:not([data-parked]) > .th-foot";
-      desk.matches = (sel) => sel === ".app.r27 > .th:not([data-parked]) > .desk";
+      line.matches = isFoot("th-foot");
+      desk.matches = isFoot("desk");
       let composer = cmp;
-      line.parentElement = desk.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? composer : null) };
+      line.parentElement = desk.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? composer : sel === ":scope > .th-foot" ? line : null) };
       const stack = [cmp, line, desk];
       const keys = async (up) => {
         if (up) p.focus(p.field());
@@ -804,6 +849,35 @@ for (const height of [0, 44])
     }
   });
 
+test("the Desk goes with an open Queued list, whose height the keys change, never with the composer under it", async () => {
+  // The composer (80px), the open list on it (as tall as 34% of the shell, thread-unified.css) and the Desk on that.
+  const p = await page({ foot: [1, 1, 1] });
+  const [cmp, line, desk] = p.feet;
+  const shell = () => parseFloat(p.prop("--app-h")) || 844;
+  const box = (bottom, height) => ({ top: bottom - height, bottom, height, left: 0, right: 390, width: 390 });
+  const list = () => Math.round(shell() * 0.34);
+  line.box = () => box(shell() - 80, list());
+  desk.box = () => box(shell() - 80 - list(), 0);
+  line.matches = isFoot("th-foot");
+  desk.matches = isFoot("desk");
+  line.parentElement = desk.parentElement = { querySelector: (sel) => ({ ":scope > .cmp": cmp, ":scope > .th-foot": line })[sel] ?? null };
+  for (const [up, composer, stack] of [[true, 336, 222], [false, -336, -222]]) {
+    if (up) p.focus(p.field());
+    else p.blur();
+    p.vv.height = up ? 508 : 844;
+    p.resize();
+    p.frame();
+    const by = (el) => el.getAnimations().map((a) => a.frames[0].translate);
+    assert.deepEqual([by(cmp), by(line), by(desk)], [[`0 ${composer}px`], [`0 ${stack}px`], [`0 ${stack}px`]], up ? "up" : "down");
+    for (const progress of [0, 0.3, 0.7, 1]) {
+      for (const el of p.feet) for (const a of el.getAnimations()) a.progress = progress;
+      assert.ok(Math.abs(desk.getBoundingClientRect().bottom - line.getBoundingClientRect().top) < 0.01, `on the list at ${progress}, ${up ? "up" : "down"}`);
+    }
+    for (const el of p.feet) for (const a of el.getAnimations()) a.playState = "finished";
+    await sleep(60);
+  }
+});
+
 test("a background line that had no room over the keys comes back on the composer as they go, never where it will be", async () => {
   // The composer (80px) and the line on it (45px), which gives up its room while a cite is written over a comment that
   // records (dictation.css `data-cite-fold`): undrawn with the keys up, laid out again by the write that takes them off.
@@ -812,7 +886,7 @@ test("a background line that had no room over the keys comes back on the compose
   let there = true;
   const box = line.box;
   line.box = () => (there && !p.root.hasAttribute("data-u-kb") ? box() : { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 });
-  line.matches = (sel) => sel === ".app.r27 > .th:not([data-parked]) > .th-foot";
+  line.matches = isFoot("th-foot");
   line.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? cmp : null) };
   const keys = async (up) => {
     if (up) p.focus(p.field());
@@ -2558,6 +2632,31 @@ test("#59804 Minor 2: what is fixed alone left too tall: --kb is from its foot, 
   assert.ok(p.kb());
   assert.equal(p.prop("--app-h"), "600px");
   assert.equal(p.prop("--kb"), "776px", "1376 - 600");
+});
+
+test("#90616: Safari's pan under the keys moves the foot's mark and the root's top alike: --kb is no shorter for it", async () => {
+  for (const [what, fixedH, foot] of [
+    ["the page whole", undefined, 1032],
+    ["#59804: what is fixed alone left too tall", 1376, 1376],
+  ]) {
+    const p = await ipad();
+    p.win.fixedH = fixedH;
+    p.fire("resize");
+    p.frame();
+    p.focus(p.field());
+    p.vv.height = 600;
+    p.resize();
+    p.frame();
+    assert.equal(p.prop("--kb"), `${foot - 600}px`, `${what}: before the pan`);
+    p.win.pan = p.vv.offsetTop = 200;
+    p.panned();
+    p.frame();
+    assert.deepEqual([p.prop("--vv-top"), p.prop("--app-h"), p.prop("--kb")], ["200px", "600px", `${foot - 200 - 600}px`], `${what}: panned, what is left under the shell`);
+    p.win.pan = p.vv.offsetTop = 0;
+    p.panned();
+    p.frame();
+    assert.equal(p.prop("--kb"), `${foot - 600}px`, `${what}: put back`);
+  }
 });
 
 test("#59804: a desktop: focus and blur still read no layout, and a window's resize or focus writes nothing", async () => {

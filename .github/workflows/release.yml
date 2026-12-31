@@ -105,7 +105,8 @@
 # visibility: GitHub's hosted ubuntu-24.04 once public, boat-small while
 # private. Linux aarch64 runs on pill-linux-arm64-32c (32 vCPU, 128 GB,
 # Ubuntu 22.04) and macOS on pill-macos-15-xlarge (5-core M2 Pro, 14 GB); the
-# two macOS joins, which compile nothing, on GitHub's own macos-15. The
+# two macOS joins, which compile nothing, and check-dictation-workers, which
+# holds no secret, on GitHub's own macos-15. The
 # shipped Linux x86_64 programs and desktop packages are built inside an
 # ubuntu:22.04 container (glibc 2.35, pinned by digest; build, rebuild and
 # desktop name the same image), so they run on every distribution the release
@@ -120,6 +121,14 @@
 # then proves of every CLI tarball. vm-image.yml, called below, follows the
 # same rule. The one workflow it calls that always runs on Boat CI (boat-large), public or
 # private, is the live-state gate, upgrade-rollback.yml.
+#
+# check-dictation-workers runs every pill-dictation-worker of the release, as
+# signed and packed, against sherpa-onnx's own library (pinned by SHA-256), which
+# is not Pill's code: on a runner of its own once both signing jobs are done, with
+# no environment, no secret and no artifact to hand on. No job that signs loads
+# it. sums is still to come, so it runs there as nobody, who has no sudo, with an
+# empty environment: as with connect-matrix, below, it cannot read the runner's
+# tokens, which could replace what sums takes.
 #
 # connect-matrix runs the Connect-Matrix gate, when what changed since the live
 # stable release touches the integrations, on the Linux x86_64 tarball's own
@@ -139,7 +148,7 @@
 # And on the brand icon gate (brand-icons, pill/scripts/check-brand-icons.mjs):
 # every icon and mark in the commit is as its master.
 # Nothing is checksummed, attested or drafted unless all three pass, and
-# connect-matrix with them.
+# connect-matrix and check-dictation-workers with them.
 
 name: release
 
@@ -1475,7 +1484,7 @@ jobs:
               done
             fi
           }
-          for b in pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph; do
+          for b in pill-hub pill-node pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph; do
             stage_sidecar "$b" "$b is not built for $ARCH: a release's desktop app ships every sidecar"
           done
           # The Isolated VM's helpers (tauri.<os>.conf.json lists them) and
@@ -1730,6 +1739,10 @@ jobs:
           team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
           [ -n "$team" ] && [ "$team" != "$personal" ] || { echo "::error::Pill.app is not signed by the organization's team"; exit 1; }
           [ "$team" = "$APPLE_TEAM_ID" ] || { echo "::error::Pill.app is signed by another team than APPLE_TEAM_ID"; exit 1; }
+          # And so is every program in it, in each arch, with the entitlements
+          # that are its own: library validation given up by
+          # pill-dictation-worker and by no other, pill-hub least of all.
+          bash pill/scripts/check-macos-signatures.sh --app "$app"
 
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Pill.zip"
           notarize "$RUNNER_TEMP/Pill.zip"
@@ -1793,6 +1806,84 @@ jobs:
           path: ${{ runner.temp }}/desktop/*
           if-no-files-found: error
           retention-days: 35
+
+  # The gate: every pill-dictation-worker of the release, the tarballs' and
+  # Pill.app's, takes the pinned library and no other. Each may load a library
+  # no team signed, so its own check of which is all that holds it: run, in both
+  # archs, as signed and packed. That loads sherpa-onnx's library, code that is
+  # not Pill's, so it is done here, on a runner of its own: after the signing,
+  # never on a runner that has the apple-signing environment or that packs or
+  # uploads what is released. No environment, no secret, and it hands on no
+  # artifact. `sums` needs it, so `attest` and `draft-release` do too.
+  # The runner still holds this run's tokens, with which an artifact could be
+  # replaced before sums takes it, and its user has sudo with no password. So the
+  # workers run as nobody, with an empty environment: closed to them are the
+  # runner's processes (their memory and variables), its files that are not open
+  # to all, and root. Not closed: the network, and files anyone may read.
+  # A dry run's are the build's, ad hoc signed, so that it finds what only the
+  # signed ones' check would; its skipped sign-macos-tarballs would skip this
+  # job too without a condition of its own.
+  check-dictation-workers:
+    name: Check the dictation workers
+    needs: [prepare, reproduce, sign-macos-tarballs, desktop]
+    if: >-
+      ${{ !cancelled()
+      && needs.prepare.result == 'success'
+      && needs.reproduce.result == 'success'
+      && needs.desktop.result == 'success'
+      && (needs.sign-macos-tarballs.result == 'success'
+      || (needs.prepare.outputs.dry_run == 'true' && needs.sign-macos-tarballs.result == 'skipped')) }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The macOS tarballs as sums takes them.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.prepare.outputs.dry_run == 'true'
+        with:
+          name: dist-macos
+          path: ${{ runner.temp }}/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.prepare.outputs.dry_run != 'true'
+        with:
+          name: signed-macos-tarballs
+          path: ${{ runner.temp }}/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-macos
+          path: ${{ runner.temp }}/dist
+      - name: Each takes the pinned library alone
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist" worker=pill-dictation-worker
+          # One a dry run could not build is in no universal tarball, and
+          # Pill.app has a stand-in for it.
+          held="$(tar -tzf "$dist/pill-v$VERSION-macos-universal.tar.gz")"
+          if [ "$DRY_RUN" = true ] && ! grep -qxF "pill-v$VERSION-macos-universal/$worker" <<<"$held"; then
+            echo "::warning::$worker is not built; it is not checked"
+            exit 0
+          fi
+          /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || sudo -n softwareupdate --install-rosetta --agree-to-license
+          workers=()
+          for arch in aarch64 x86_64 universal; do
+            dir="$RUNNER_TEMP/worker/$arch"
+            mkdir -p "$dir"
+            tar -xzf "$dist/pill-v$VERSION-macos-$arch.tar.gz" -C "$dir" --strip-components 1 "pill-v$VERSION-macos-$arch/$worker"
+            workers+=(--arch "$arch" "$dir/$worker")
+          done
+          dir="$RUNNER_TEMP/worker/app"
+          mkdir -p "$dir"
+          tar -xzf "$dist/pill-desktop-v$VERSION-macos-universal.tar.gz" -C "$dir" --strip-components 3 "Pill.app/Contents/MacOS/$worker"
+          workers+=(--arch universal "$dir/$worker")
+          bash pill/scripts/check-dictation-worker.sh --as nobody "${workers[@]}"
 
   vm-image:
     name: Guest images
@@ -1920,7 +2011,7 @@ jobs:
 
   sums:
     name: SHA256SUMS
-    needs: [prepare, build, package-macos-universal, reproduce, sign-macos-tarballs, desktop, vm-image, upgrade-rollback, harness-smoke, brand-icons, connect-matrix]
+    needs: [prepare, build, package-macos-universal, reproduce, sign-macos-tarballs, desktop, check-dictation-workers, vm-image, upgrade-rollback, harness-smoke, brand-icons, connect-matrix]
     # Every one must pass. A dry run signs no tarballs, and its skipped
     # sign-macos-tarballs would skip this job too without a condition of its
     # own: skipped is taken there, and on a tag only success is.
@@ -1931,6 +2022,7 @@ jobs:
       && needs.package-macos-universal.result == 'success'
       && needs.reproduce.result == 'success'
       && needs.desktop.result == 'success'
+      && needs.check-dictation-workers.result == 'success'
       && needs.vm-image.result == 'success'
       && needs.upgrade-rollback.result == 'success'
       && needs.harness-smoke.result == 'success'

@@ -363,6 +363,82 @@ fn a_withdrawn_checks_commit_is_checked_again() {
     assert!(skipped(&w.ok(agent, check(Some("acme/api"), &["src/a.rs"], Some("abc1234")))).contains("already up to date"));
 }
 
+/// One commit named by its short SHA and by its full one, in either order, is
+/// one commit: withdrawn without it, a later check for it marks the page again.
+#[test]
+fn a_withdrawn_commit_goes_by_its_short_and_its_full_sha() {
+    let (short, full) = ("abc1234", "abc1234def5678900000000000000000000000ff");
+    for (first, second) in [(short, full), (full, short)] {
+        for again in [short, full] {
+            let mut w = World::new();
+            let (p, agent) = project_of(&mut w, &["acme/api", "acme/web"]);
+            w.ok(agent.clone(), watching(&p, "any", &["src/"]));
+            w.ok(agent.clone(), check(Some("acme/web"), &["src/a.rs"], Some(first)));
+            w.ok(agent.clone(), check(Some("acme/web"), &["src/b.rs"], Some(second)));
+            assert_eq!(page(&w, &p, "any").source_commits, [first, second]);
+            w.ok(agent.clone(), clear(Some("any"), &[], None));
+            assert!(page(&w, &p, "any").source_commits.is_empty(), "{first}, {second}");
+            w.ok(agent, check(Some("acme/api"), &["src/a.rs"], Some(again)));
+            assert_eq!(marks(&w, &p, &["any"]), [["acme/api:src/a.rs"]], "{first}, {second}, {again}");
+        }
+    }
+}
+
+/// In a project of one repository, that one's marks withdrawn leave those of
+/// a repository it does not have: withdrawn by their own path or repository.
+#[test]
+fn a_projects_only_repository_withdraws_no_mark_of_another() {
+    let mut w = World::new();
+    let (p, agent) = project_of(&mut w, &["acme/api"]);
+    w.ok(agent.clone(), watching(&p, "any", &["src/", "acme/web:src/"]));
+    let web = "acme/web:src/real.rs";
+    for by in [clear(None, &[web], None), clear(None, &[], Some("acme/web")), clear(None, &["src/real.rs"], Some("acme/web"))] {
+        w.ok(agent.clone(), check(None, &["src/a.rs", web], None));
+        assert_eq!(marks(&w, &p, &["any"]), [["src/a.rs", web]]);
+        w.ok(agent.clone(), clear(None, &[], Some("acme/api")));
+        assert_eq!(marks(&w, &p, &["any"]), [[web]], "its own alone");
+        assert!(skipped(&w.ok(agent.clone(), clear(None, &[], Some("acme/api")))).contains("`review_paths`"));
+        w.ok(agent.clone(), by);
+        assert_eq!(marks(&w, &p, &["any"]), [Vec::<String>::new()]);
+    }
+}
+
+/// One path refused among many is told by its place, never by its text.
+#[test]
+fn a_path_that_may_hold_a_key_is_told_by_its_place() {
+    let mut w = World::new();
+    let (p, agent) = project_of(&mut w, &["acme/api", "acme/web"]);
+    for bad in ["ghp_SECRET@github.com/acme/api", "https://user:ghp_SECRET@github.com/acme/api:src"] {
+        let given = ["src/a.rs", "src/b.rs", bad, "src/c.rs"];
+        for (list, command) in [("watch_paths", watching(&p, "bad", &given)), ("paths", check(None, &given, None)), ("paths", clear(None, &given, None))] {
+            let why = w.refused(agent.clone(), command);
+            assert!(why.to_string().contains(&format!("entry 3 of `{list}`: ")) && !format!("{why:?}").contains("SECRET"), "{why:?}");
+        }
+    }
+    // Of the call's own repository, no place is said.
+    let why = w.refused(agent, check(Some("ghp_SECRET@github.com/acme/api"), &["src/a.rs"], None));
+    assert!(!why.to_string().contains("entry") && !format!("{why:?}").contains("SECRET"), "{why:?}");
+}
+
+/// A mark is withdrawn by its own text, though its path has an `@` and the
+/// project has no such repository.
+#[test]
+fn a_mark_with_an_at_sign_is_withdrawn_by_its_own_text() {
+    let files = ["@scope/pkg/index.ts", "img/pack@2x/a.png"];
+    for repos in [vec![], vec!["acme/web"], vec!["acme/web", "acme/app"], vec!["acme/api"]] {
+        let mut w = World::new();
+        let (p, agent) = project_of(&mut w, &repos);
+        w.ok(agent.clone(), watching(&p, "any", &["@scope/", "img/"]));
+        w.ok(agent.clone(), check(Some("acme/api"), &files, None));
+        let said: Vec<String> = files.iter().map(|file| format!("acme/api:{file}")).collect();
+        assert_eq!(marks(&w, &p, &["any"]), std::slice::from_ref(&said), "{repos:?}");
+        w.ok(agent.clone(), clear(None, &[&said[0]], None));
+        assert_eq!(marks(&w, &p, &["any"]), [said[1..].to_vec()], "{repos:?}");
+        w.ok(agent, clear(Some("any"), &[&said[1]], None));
+        assert_eq!(marks(&w, &p, &["any"]), [Vec::<String>::new()], "{repos:?}");
+    }
+}
+
 /// A page keeps its newest marks alone, so a mistaken check of many paths
 /// may push a true one out: withdrawn by their repository, they leave the
 /// page to be looked at, until it is cleared whole.

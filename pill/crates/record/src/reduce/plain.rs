@@ -757,6 +757,7 @@ fn label(key: &str) -> String {
         // locked glossary kept (a place, a machine, a folder, a sandbox).
         // Never a hyphen: the app reads "Label: value" back with a label
         // of letters, digits, spaces, `'` and brackets (`asks/fields.ts`).
+        "node_id" => "machine",
         "job_box" => "run isolation",
         "task_places" => "where tasks run",
         "job_places" => "where background jobs run",

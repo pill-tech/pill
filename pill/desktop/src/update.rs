@@ -50,7 +50,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -148,13 +148,39 @@ pub fn decide(state: &TrustState, channel: &str, bytes: &[u8], sig: &str, now: u
     Ok((manifest, decision))
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// The `User-Agent` of a shell that is no release: one built from source
+/// without `PILL_DESKTOP_VERSION`. `0.1.0` is the version `releases.pill.dev`
+/// leaves out of its counts, as it does `pill-hub`'s (`DEV_USER_AGENT` in
+/// `crates/hub/src/release.rs`).
+const DEV_USER_AGENT: &str = "pill-desktop/0.1.0";
+
 /// The `User-Agent` the shell sends where releases are published (the
-/// channel manifests and the desktop builds): `pill-desktop/<version>`, the
-/// release alone, as `pill-hub` sends its own (`release_user_agent` in
+/// channel manifests and the desktop builds): the release it was built as,
+/// or [`DEV_USER_AGENT`] when it is no release. [`current`], which updates
+/// are compared with, is the crate's version then.
+fn outbound_user_agent() -> String {
+    outbound_user_agent_for(option_env!("PILL_DESKTOP_VERSION"))
+}
+
+/// [`outbound_user_agent`] of a build `PILL_DESKTOP_VERSION` stamped, or did
+/// not (unset or empty).
+fn outbound_user_agent_for(stamped: Option<&str>) -> String {
+    match stamped {
+        Some(version) if !version.is_empty() => release_user_agent(version),
+        _ => DEV_USER_AGENT.to_owned(),
+    }
+}
+
+/// The `User-Agent` of a release: `pill-desktop/<version>`, the release
+/// alone, as `pill-hub` names its own (`release_user_agent` in
 /// `crates/hub/src/release.rs`, the same rules). A leading `v` or `V` goes,
 /// build metadata (`+…`) is dropped, and so is a commit in the pre-release
 /// (12 or more hex digits, either case, `git describe`'s `g` before them or
@@ -384,10 +410,10 @@ impl Source {
     }
 
     /// Every request to the release mirror (manifests, signatures, builds)
-    /// carries [`release_user_agent`] of [`current`].
+    /// carries [`outbound_user_agent`].
     fn agent(&self) -> ureq::Agent {
         ureq::AgentBuilder::new()
-            .user_agent(&release_user_agent(current()))
+            .user_agent(&outbound_user_agent())
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(60))
             .redirects(5)
@@ -566,6 +592,12 @@ pub struct UpdaterState {
     /// Why `phase` is `error`; beside another phase, why the last look asked
     /// for found nothing new to say ([`Fault::code`]).
     pub error_code: Option<&'static str>,
+    /// When Pill restarts into it by itself, in Unix milliseconds, unless that
+    /// is called off first ([`UpdaterService::cancel_restart`]).
+    pub restart_at: Option<u64>,
+    /// Auto-update asked for that restart, not a person: the hub may take it
+    /// back. Never without `restart_at`.
+    pub restart_auto: bool,
 }
 
 /// The newer build a look found.
@@ -583,6 +615,28 @@ struct Offer {
 struct Signed {
     manifest: Vec<u8>,
     signature: String,
+}
+
+/// A restart into the staged update that comes by itself.
+#[derive(Clone, Debug)]
+struct Countdown {
+    /// Tells it from one before it, whose thread may still wait.
+    id: u64,
+    version: String,
+    /// When, as every screen is told it: Unix milliseconds.
+    at: u64,
+    began: Instant,
+    lasts: Duration,
+    /// Auto-update's, not one a person asked for: the hub may take it back.
+    auto: bool,
+}
+
+impl Countdown {
+    /// What is left of it by the first of the two clocks to be there: the
+    /// machine's own stands still while it sleeps, and the day's may be set back.
+    fn left(&self) -> Duration {
+        self.lasts.saturating_sub(self.began.elapsed()).min(Duration::from_millis(self.at.saturating_sub(now_ms())))
+    }
 }
 
 #[derive(Default)]
@@ -604,6 +658,12 @@ struct Inner {
     turn: u64,
     /// Stops the download under way.
     cancel: Arc<AtomicBool>,
+    /// The person asked for this update: once it is ready, Pill restarts into it.
+    wants_restart: bool,
+    countdown: Option<Countdown>,
+    /// The version whose download or restart the person called off: nothing
+    /// takes it again by itself, until they ask for it.
+    put_off: Option<String>,
 }
 
 impl Inner {
@@ -625,9 +685,26 @@ impl Inner {
         self.version = None;
     }
 
+    /// The restart to come, while what it was begun for is still what is ready.
+    fn counting(&self) -> Option<&Countdown> {
+        self.countdown.as_ref().filter(|c| self.phase == Phase::Ready && self.known().as_ref() == Some(&c.version))
+    }
+
+    /// Whether the person called off the version known now.
+    fn is_put_off(&self) -> bool {
+        self.put_off.is_some() && self.put_off == self.known()
+    }
+
     fn at(&mut self, phase: Phase, fault: Option<Fault>) {
         self.phase = phase;
         self.fault = fault;
+        // Of nothing that is ready now: another phase, or another version.
+        if self.counting().is_none() {
+            self.countdown = None;
+        }
+        if !matches!(phase, Phase::Downloading | Phase::Verifying | Phase::Ready) {
+            self.wants_restart = false;
+        }
         if !matches!(phase, Phase::Downloading | Phase::Verifying) {
             self.done = None;
         }
@@ -652,10 +729,19 @@ pub struct UpdaterService {
     looking: Mutex<()>,
     /// One restart asked at a time: its build is read whole first.
     restarting: Mutex<()>,
+    /// Restarts a person asked for that are being decided ([`Asked`]): none of
+    /// them is called off any more.
+    asked: AtomicUsize,
     looping: AtomicBool,
     relaunch: AtomicBool,
     /// Nothing goes in as Pill ends ([`UpdaterService::stand_down`]).
     stood_down: AtomicBool,
+    /// Pill could not start, and has not since ([`UpdaterService::boot_failed`]).
+    boot_failed: AtomicBool,
+    /// Counts the restarts that were to come by themselves.
+    countdowns: AtomicU64,
+    /// Quits Pill once one of them is decided ([`UpdaterService::on_due`]).
+    due: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// While there is one, the updater neither downloads a build nor restarts Pill for one ([`UpdaterService::hold`]).
@@ -665,6 +751,22 @@ pub struct Held(Arc<UpdaterService>);
 impl Drop for Held {
     fn drop(&mut self) {
         self.0.held.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A restart a person asked for, from the press until it is decided.
+struct Asked<'a>(&'a AtomicUsize);
+
+impl<'a> Asked<'a> {
+    fn new(asked: &'a AtomicUsize) -> Asked<'a> {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Asked(asked)
+    }
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -698,9 +800,13 @@ impl UpdaterService {
             tell: OnceLock::new(),
             looking: Mutex::default(),
             restarting: Mutex::default(),
+            asked: AtomicUsize::new(0),
             looping: AtomicBool::new(false),
             relaunch: AtomicBool::new(false),
             stood_down: AtomicBool::new(false),
+            boot_failed: AtomicBool::new(false),
+            countdowns: AtomicU64::new(0),
+            due: OnceLock::new(),
         }
     }
 
@@ -709,8 +815,27 @@ impl UpdaterService {
         let _ = self.tell.set(Box::new(tell));
     }
 
+    /// What quits Pill once a restart that comes by itself is decided. Once: a
+    /// second is dropped.
+    pub fn on_due(&self, leave: impl Fn() + Send + Sync + 'static) {
+        let _ = self.due.set(Box::new(leave));
+    }
+
     pub fn state(&self) -> UpdaterState {
         self.said(&lock(&self.inner))
+    }
+
+    /// Where it stands, as the hub is told it (`control`), for a `state` told
+    /// ([`UpdaterService::on_state`]) or seen ([`UpdaterService::see`]).
+    pub fn standing(&self, state: &UpdaterState) -> crate::control::Snapshot {
+        crate::control::Snapshot::of(state, self.unproven(), self.held.load(Ordering::SeqCst), now_ms())
+    }
+
+    /// `look` at the state now, in turn with the moves told: what it does with
+    /// it never lands after that of a newer one.
+    pub fn see(&self, look: impl FnOnce(&UpdaterState)) {
+        let inner = lock(&self.inner);
+        look(&self.said(&inner));
     }
 
     fn target(&self) -> Option<PathBuf> {
@@ -753,9 +878,14 @@ impl UpdaterService {
     /// of the two that move Pill's own file, one runs at a time.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn hold(self: &Arc<Self>) -> Option<Held> {
-        let inner = lock(&self.inner);
+        let mut inner = lock(&self.inner);
         if inner.busy() || self.held.swap(true, Ordering::SeqCst) {
             return None;
+        }
+        // A restart to come waits for this too: a person's comes again once it is over ([`UpdaterService::ripen`]).
+        if let Some(countdown) = inner.countdown.take() {
+            inner.wants_restart = !countdown.auto;
+            self.told(&inner);
         }
         Some(Held(self.clone()))
     }
@@ -776,6 +906,8 @@ impl UpdaterService {
             bytes_total: offer.map(|o| o.artifact.size),
             checked_at: inner.checked_at,
             error_code: inner.fault.map(Fault::code),
+            restart_at: inner.counting().map(|c| c.at),
+            restart_auto: inner.counting().is_some_and(|c| c.auto),
         }
     }
 
@@ -802,6 +934,7 @@ impl UpdaterService {
     }
 
     fn start_with(self: &Arc<Self>, checks_off: bool) {
+        self.boot_failed.store(false, Ordering::SeqCst);
         if self.looping.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -857,26 +990,28 @@ impl UpdaterService {
     /// A build staged before (by an earlier launch, or before a change of
     /// channel and back): ready at once, checked again. One the swap could not
     /// put in place says so, once, and so does one the swap itself refused and
-    /// dropped.
+    /// dropped. The note either left goes only once that is said: where the
+    /// page has moved on by itself meanwhile, the next launch says it.
     fn take_staged(&self) {
         let (channel, turn) = {
             let inner = lock(&self.inner);
             (inner.channel.clone(), inner.turn)
         };
         let refused = folder(&self.data).join(SWAP_REFUSED);
-        let dropped = std::fs::read_to_string(&refused).ok().map(|said| said.trim().to_owned());
-        let _ = std::fs::remove_file(&refused);
-        let (version, swap_failed) = match self.held(&channel, |_| true) {
+        let (version, failed) = match self.held(&channel, |_| true) {
             Some(build) => {
                 let failed = build.file.with_file_name(SWAP_FAILED);
-                let swap_failed = failed.exists();
-                let _ = std::fs::remove_file(&failed);
-                (build.version, swap_failed)
+                (build.version, failed.exists().then_some(failed))
             }
             None => {
+                let dropped = std::fs::read_to_string(&refused).ok().map(|said| said.trim().to_owned());
                 let newer = |said: &String| matches!((Version::parse(said), Version::parse(&self.current)), (Ok(v), Ok(own)) if v > own);
-                let Some(version) = dropped.filter(newer) else { return };
-                (version, true)
+                let Some(version) = dropped.filter(newer) else {
+                    // Of a version this one is at or past: nothing to say any more.
+                    let _ = std::fs::remove_file(&refused);
+                    return;
+                };
+                (version, Some(refused.clone()))
             }
         };
         let mut inner = lock(&self.inner);
@@ -884,12 +1019,16 @@ impl UpdaterService {
             return;
         }
         inner.version = Some(version);
-        if swap_failed {
+        if failed.is_some() {
             inner.at(Phase::Error, Some(Fault::SwapFailed));
         } else {
             inner.at(Phase::Ready, None);
         }
         self.told(&inner);
+        // Said now; and a build in hand leaves nothing to say of one dropped before it.
+        for note in failed.iter().chain([&refused]) {
+            let _ = std::fs::remove_file(note);
+        }
     }
 
     /// The person asked to look now, on `channel` when they named one.
@@ -947,9 +1086,10 @@ impl UpdaterService {
                 match decision {
                     Decision::Stage(artifact) => {
                         // What will go wrong again by itself stays said until the person tries it; a download the network cut
-                        // short is offered again.
+                        // short is offered again. Tried while this looked (Retry), it stands as that left it.
                         let stuck = matches!(was_fault, Some(Fault::VerifyFailed | Fault::NoSpace | Fault::SwapFailed));
-                        let fault = was_fault.filter(|_| stuck && !asked && was == Phase::Error && knew.as_deref() == Some(manifest.version.as_str()));
+                        let still = was == Phase::Error && inner.phase == Phase::Error;
+                        let fault = was_fault.filter(|_| stuck && !asked && still && knew.as_deref() == Some(manifest.version.as_str()));
                         let ready = held.as_deref() == Some(manifest.version.as_str());
                         inner.offer = Some(Offer { version: manifest.version, published_at: manifest.published_at, notes: manifest.notes, artifact, signed });
                         inner.at(if fault.is_some() { Phase::Error } else if ready { Phase::Ready } else { Phase::Available }, fault);
@@ -1011,20 +1151,54 @@ impl UpdaterService {
         Ok((manifest, decision, Signed { manifest: bytes, signature }))
     }
 
+    /// The code an update is refused with, where this install cannot take one.
+    fn takes_updates(&self) -> Result<(), String> {
+        match install_mode(self.target().as_deref()) {
+            InstallMode::SelfUpdate => Ok(()),
+            InstallMode::ReadOnly => Err(Fault::ReadOnly.code().into()),
+            InstallMode::PackageManager => Err(Fault::PackageManager.code().into()),
+        }
+    }
+
     /// Begins the download of the build found, in the background: asked again
     /// while it goes on, it goes on. The code it is refused with, where this
     /// install cannot take it.
-    pub fn download(self: &Arc<Self>) -> Result<UpdaterState, String> {
-        match install_mode(self.target().as_deref()) {
-            InstallMode::SelfUpdate => {}
-            InstallMode::ReadOnly => return Err(Fault::ReadOnly.code().into()),
-            InstallMode::PackageManager => return Err(Fault::PackageManager.code().into()),
+    ///
+    /// `auto_restart`: a person asked for the update, here or on another
+    /// screen, so Pill restarts into it by itself [`AUTO_RESTART_DELAY_MS`]
+    /// after it is ready. Without, it is had ahead of time and waits there:
+    /// refused ([`PUT_OFF`]) for a version the person called off.
+    pub fn download(self: &Arc<Self>, auto_restart: bool) -> Result<UpdaterState, String> {
+        self.takes_updates()?;
+        {
+            let mut inner = lock(&self.inner);
+            if auto_restart {
+                inner.put_off = None;
+            } else if matches!(inner.phase, Phase::Available | Phase::Error) && inner.is_put_off() {
+                return Err(PUT_OFF.into());
+            }
         }
-        if let Some(state) = self.again_from_disk() {
+        if let Some(state) = self.again_from_disk(auto_restart) {
             return Ok(state);
         }
         let mut inner = lock(&self.inner);
         if inner.busy() || inner.phase == Phase::Ready {
+            if auto_restart && inner.phase != Phase::Restarting {
+                match inner.countdown.as_mut() {
+                    // It is the person's from now on, and the hub is told so.
+                    Some(countdown) => {
+                        if std::mem::take(&mut countdown.auto) {
+                            return Ok(self.told(&inner));
+                        }
+                    }
+                    None => {
+                        inner.wants_restart = true;
+                        if self.count_if_wanted(&mut inner) {
+                            return Ok(self.told(&inner));
+                        }
+                    }
+                }
+            }
             return Ok(self.said(&inner));
         }
         if self.held.load(Ordering::SeqCst) {
@@ -1037,6 +1211,7 @@ impl UpdaterService {
         inner.cancel = Arc::default();
         inner.at(Phase::Downloading, None);
         inner.done = Some(0);
+        inner.wants_restart = auto_restart;
         let (channel, turn, cancel) = (inner.channel.clone(), inner.turn, inner.cancel.clone());
         let state = self.told(&inner);
         drop(inner);
@@ -1050,7 +1225,7 @@ impl UpdaterService {
     /// is ready again where it is whole. Where it is not, the channel is
     /// looked at for one to download in its place; with none found, why stays
     /// said. None: there is an offer to download, or nothing to try again.
-    fn again_from_disk(&self) -> Option<UpdaterState> {
+    fn again_from_disk(self: &Arc<Self>, auto_restart: bool) -> Option<UpdaterState> {
         let (channel, turn, version) = {
             let inner = lock(&self.inner);
             let version = inner.version.clone().filter(|_| inner.phase == Phase::Error && inner.offer.is_none())?;
@@ -1066,13 +1241,15 @@ impl UpdaterService {
         }
         if whole {
             inner.at(Phase::Ready, None);
+            inner.wants_restart = auto_restart;
+            self.count_if_wanted(&mut inner);
         } else {
             inner.at(Phase::Error, Some(Fault::VerifyFailed));
         }
         Some(self.told(&inner))
     }
 
-    fn fetch_build(&self, channel: &str, offer: &Offer, turn: u64, cancel: &AtomicBool) {
+    fn fetch_build(self: &Arc<Self>, channel: &str, offer: &Offer, turn: u64, cancel: &AtomicBool) {
         let at = folder(&self.data).join(&offer.version);
         // A part of its own: one cancelled a moment ago may still hold its.
         let part = at.join(format!("{}.{turn}.part", offer.artifact.name));
@@ -1086,6 +1263,7 @@ impl UpdaterService {
         match fetched {
             Ok(()) => {
                 inner.at(Phase::Ready, None);
+                self.count_if_wanted(&mut inner);
                 self.told(&inner);
                 drop(inner);
                 self.drop_older(channel, &offer.version);
@@ -1202,6 +1380,7 @@ impl UpdaterService {
         }
         inner.cancel.store(true, Ordering::SeqCst);
         inner.turn += 1;
+        inner.put_off = inner.known();
         inner.at(Phase::Available, None);
         self.told(&inner)
     }
@@ -1224,7 +1403,7 @@ impl UpdaterService {
                 "not kept".to_owned()
             })?;
             inner.cancel.store(true, Ordering::SeqCst);
-            *inner = Inner { checked_at: last_check(&self.data, &channel), channel, turn: inner.turn + 1, ..Inner::default() };
+            *inner = Inner { checked_at: last_check(&self.data, &channel), channel, turn: inner.turn + 1, put_off: inner.put_off.take(), ..Inner::default() };
             self.told(&inner);
         }
         self.take_staged();
@@ -1235,27 +1414,33 @@ impl UpdaterService {
     /// and its digest checked again now. `true` when Pill is to quit; else why not is in the state, or the
     /// code this install refuses it with. Refused ([`UNPROVEN`]) while this
     /// version is itself on probation: the swap would drop the one it goes
-    /// back to.
+    /// back to. One that was to come by itself waits no longer.
     pub fn ready_to_restart(&self) -> Result<(UpdaterState, bool), String> {
+        self.restart_into(None)
+    }
+
+    /// [`UpdaterService::ready_to_restart`]; `due`: only while the countdown
+    /// of that id still stands, asked again once the build has been read, so
+    /// one called off meanwhile stays off.
+    fn restart_into(&self, due: Option<u64>) -> Result<(UpdaterState, bool), String> {
+        let stands = |inner: &Inner| due.is_none_or(|id| inner.counting().is_some_and(|c| c.id == id));
+        // From the press on: a Cancel that lands while the build is read is told that it is too late, never that it went.
+        let _asked = due.is_none().then(|| Asked::new(&self.asked));
         let _one = lock(&self.restarting);
-        match install_mode(self.target().as_deref()) {
-            InstallMode::SelfUpdate => {}
-            InstallMode::ReadOnly => return Err(Fault::ReadOnly.code().into()),
-            InstallMode::PackageManager => return Err(Fault::PackageManager.code().into()),
-        }
+        self.takes_updates()?;
         if self.unproven() {
             return Err(UNPROVEN.into());
         }
         let (channel, turn, version) = {
             let inner = lock(&self.inner);
-            let Some(version) = inner.known().filter(|_| inner.phase == Phase::Ready) else {
+            let Some(version) = inner.known().filter(|_| inner.phase == Phase::Ready && stands(&inner)) else {
                 return Ok((self.said(&inner), false));
             };
             (inner.channel.clone(), inner.turn, version)
         };
         let whole = self.held_as(&channel, &version).is_some();
         let mut inner = lock(&self.inner);
-        if inner.turn != turn || inner.phase != Phase::Ready {
+        if inner.turn != turn || inner.phase != Phase::Ready || !stands(&inner) {
             return Ok((self.said(&inner), false));
         }
         if self.held.load(Ordering::SeqCst) {
@@ -1271,10 +1456,141 @@ impl UpdaterService {
         Ok((self.told(&inner), true))
     }
 
+    /// Begins the countdown of an update that was asked for, once it is ready
+    /// and a restart would put it in: whether it did. Not yet, it is begun
+    /// when that holds ([`UpdaterService::ripen`]).
+    fn count_if_wanted(self: &Arc<Self>, inner: &mut Inner) -> bool {
+        let now = inner.wants_restart && inner.phase == Phase::Ready && !self.held.load(Ordering::SeqCst) && self.takes_updates().is_ok() && !self.unproven();
+        if now {
+            self.count_down(inner, Duration::from_millis(AUTO_RESTART_DELAY_MS), false);
+        }
+        now
+    }
+
+    /// Looks again at an update asked for that could not go in as it came:
+    /// this version has proved itself since, or Pill is where it was moved to.
+    pub fn ripen(self: &Arc<Self>) {
+        let mut inner = lock(&self.inner);
+        if self.count_if_wanted(&mut inner) {
+            self.told(&inner);
+        }
+    }
+
+    fn count_down(self: &Arc<Self>, inner: &mut Inner, lasts: Duration, auto: bool) {
+        let Some(version) = inner.known() else { return };
+        let id = self.countdowns.fetch_add(1, Ordering::SeqCst) + 1;
+        let at = now_ms() + lasts.as_millis() as u64;
+        self.log(&format!("Pill restarts into {version} in {} s", lasts.as_secs()));
+        inner.wants_restart = false;
+        inner.countdown = Some(Countdown { id, version, at, began: Instant::now(), lasts, auto });
+        // Its own thread, never a page's timer: no window need be open.
+        let service = Arc::downgrade(self);
+        std::thread::spawn(move || loop {
+            let Some(service) = service.upgrade() else { return };
+            let left = lock(&service.inner).counting().filter(|c| c.id == id).map(Countdown::left);
+            match left {
+                None => return,
+                Some(left) if left.is_zero() => return service.restart_due(id),
+                Some(left) => {
+                    drop(service);
+                    std::thread::sleep(left.min(COUNT_EVERY));
+                }
+            }
+        });
+    }
+
+    /// The countdown `id` has run out: Pill restarts, checked first as a press
+    /// of Restart is. Where it cannot, the update waits as one not counted.
+    fn restart_due(&self, id: u64) {
+        if let Ok((_, true)) = self.restart_into(Some(id)) {
+            if let Some(leave) = self.due.get() {
+                leave();
+            }
+            return;
+        }
+        let mut inner = lock(&self.inner);
+        if inner.countdown.as_ref().is_some_and(|c| c.id == id) {
+            inner.countdown = None;
+            self.log("Pill did not restart by itself");
+            self.told(&inner);
+        }
+    }
+
+    /// Pill restarts into the staged update by itself in `delay_ms`; one that
+    /// is to come already comes when it was to. `auto`: auto-update asks, not
+    /// a person: refused ([`PUT_OFF`]) for a version the person called off.
+    /// Answers as [`UpdaterService::ready_to_restart`] does.
+    pub fn schedule_restart(self: &Arc<Self>, delay_ms: u64, auto: bool) -> Result<(UpdaterState, bool), String> {
+        self.takes_updates()?;
+        if self.unproven() {
+            return Err(UNPROVEN.into());
+        }
+        let mut inner = lock(&self.inner);
+        if inner.phase != Phase::Ready {
+            return Ok((self.said(&inner), false));
+        }
+        if self.held.load(Ordering::SeqCst) {
+            return Err(BUSY.into());
+        }
+        if auto && inner.is_put_off() {
+            return Err(PUT_OFF.into());
+        }
+        if !auto {
+            inner.put_off = None;
+        }
+        if inner.counting().is_some() {
+            // A person's from now on, and the hub is told so.
+            if !auto && inner.countdown.as_mut().is_some_and(|c| std::mem::take(&mut c.auto)) {
+                return Ok((self.told(&inner), true));
+            }
+            return Ok((self.said(&inner), true));
+        }
+        self.count_down(&mut inner, Duration::from_millis(delay_ms.min(DELAY_MOST_MS)), auto);
+        Ok((self.told(&inner), true))
+    }
+
+    /// Calls off the restart that was to come by itself, for this version for
+    /// good: the update stays ready, and goes in at a quit or a press of
+    /// Restart. `auto`: auto-update takes back its own alone (a thread began
+    /// to run, or it was turned off), and may ask again. `false` once Pill is
+    /// restarting, or a person's Restart is being decided: too late.
+    pub fn cancel_restart(&self, auto: bool) -> (UpdaterState, bool) {
+        let mut inner = lock(&self.inner);
+        if inner.phase == Phase::Restarting || self.asked.load(Ordering::SeqCst) > 0 {
+            return (self.said(&inner), false);
+        }
+        if auto && !inner.countdown.as_ref().is_some_and(|c| c.auto) {
+            return (self.said(&inner), true);
+        }
+        if !auto {
+            // Only one in hand is put off: a newer one found meanwhile was never this one.
+            if matches!(inner.phase, Phase::Downloading | Phase::Verifying | Phase::Ready) {
+                inner.put_off = inner.known();
+            }
+            inner.wants_restart = false;
+        }
+        if inner.countdown.take().is_none() {
+            return (self.said(&inner), true);
+        }
+        self.log(if auto { "auto-update took its restart back" } else { "the restart was called off" });
+        (self.told(&inner), true)
+    }
+
     /// The version before is put back and opened as this one ends
     /// (`main.rs`, `put_back`): nothing is swapped in under it.
     pub fn stand_down(&self) {
         self.stood_down.store(true, Ordering::SeqCst);
+    }
+
+    /// Pill could not start, and says so in a window with no word of updates:
+    /// the build an earlier launch staged goes in as it quits, for it may be
+    /// what mends it. So does one whose swap failed before, which only the page
+    /// that is not there could try again. Until Pill has started
+    /// ([`UpdaterService::start`]); nothing, once it had.
+    pub fn boot_failed(&self) {
+        if !self.looping.load(Ordering::SeqCst) {
+            self.boot_failed.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Whether Pill opens again after this quit, for the update.
@@ -1292,7 +1608,9 @@ impl UpdaterService {
 
     /// [`UpdaterService::quitting`], for the process `pid` to end. Exactly the
     /// version said to be ready goes in: never one a newer look has passed by
-    /// or taken back, whatever else is on the disk.
+    /// or taken back, whatever else is on the disk. Where Pill never started,
+    /// nothing was said and nothing looked: the newest staged does
+    /// ([`UpdaterService::boot_failed`]).
     fn quitting_as(&self, pid: u32, reopen: bool) -> Option<std::process::Child> {
         if self.stood_down.load(Ordering::SeqCst) {
             return None;
@@ -1302,7 +1620,12 @@ impl UpdaterService {
             (inner.channel.clone(), inner.known().filter(|_| matches!(inner.phase, Phase::Ready | Phase::Restarting)))
         };
         let relaunch = reopen && self.relaunch.load(Ordering::SeqCst);
-        let build = version.filter(|_| !self.unproven()).and_then(|version| self.held_as(&channel, &version));
+        let build = match version {
+            _ if self.unproven() => None,
+            Some(version) => self.held_as(&channel, &version),
+            None if self.boot_failed.load(Ordering::SeqCst) => self.held(&channel, |_| true),
+            None => None,
+        };
         apply_on_quit(&self.data, &self.current, build, self.target().as_deref(), |target| self.source.requirement(target), relaunch, pid)
     }
 
@@ -1330,18 +1653,31 @@ impl UpdaterService {
 
 /// Why a restart is refused while this version has not proved itself. No
 /// [`Fault`]: nothing is wrong with the update, which is as ready as before.
-const UNPROVEN: &str = "settling";
+pub const UNPROVEN: &str = "settling";
 
 /// Why a download or a restart is refused while Pill is added to Applications,
 /// and that while one of these goes on. No [`Fault`] either.
 pub const BUSY: &str = "busy";
+
+/// Why nothing takes a version by itself: the person stopped its download, or
+/// called its restart off. No [`Fault`] either.
+pub const PUT_OFF: &str = "put_off";
+
+/// How long an update that was asked for waits, once it is ready, before Pill
+/// restarts into it: time to call it off.
+pub const AUTO_RESTART_DELAY_MS: u64 = 30_000;
+/// The longest a restart may be set ahead.
+const DELAY_MOST_MS: u64 = 10 * 60_000;
+/// How often a countdown looks at the clock.
+const COUNT_EVERY: Duration = Duration::from_millis(250);
 
 /// What earlier updates left behind: builds this version is at or past, and
 /// downloads cut short.
 fn tidy(data: &Path, current: &str) {
     let Ok(entries) = std::fs::read_dir(folder(data)) else { return };
     let Ok(own) = Version::parse(current) else { return };
-    for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+    // A folder itself, never a link to one: as `staged`.
+    for entry in entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
         let past = entry.file_name().to_str().and_then(|name| Version::parse(name).ok()).is_some_and(|v| v <= own);
         if past {
             let _ = std::fs::remove_dir_all(entry.path());
@@ -1491,9 +1827,10 @@ pub fn swap_target() -> Option<PathBuf> {
     }
 }
 
-/// The AppImage this program (`exe`) runs from: the file `$APPIMAGE` names,
-/// itself and never a link to it, when `exe` lies in the folder that AppImage
-/// is mounted at (`$APPDIR`). A Pill installed from a package and opened by
+/// The AppImage this program (`exe`) runs from: the file `$APPIMAGE` names, or
+/// the one it leads to when it names a link (so the swap replaces that file
+/// and the link still opens it), when `exe` lies in the folder that AppImage is
+/// mounted at (`$APPDIR`). A Pill installed from a package and opened by
 /// another program's AppImage has that one's two variables, and is not in it:
 /// what they name is never Pill's to replace.
 #[cfg_attr(windows, allow(dead_code))]
@@ -1894,7 +2231,7 @@ fn apply_on_quit(data: &Path, current: &str, build: Option<Staged>, target: Opti
 pub const STATE_EVENT: &str = "pill://updater-state";
 
 /// The page's commands: the main window's alone, on the hub's own origin.
-pub const COMMANDS: &[&str] = &["pill_updater_get_state", "pill_updater_check", "pill_updater_download", "pill_updater_cancel", "pill_updater_restart", "pill_updater_set_channel"];
+pub const COMMANDS: &[&str] = &["pill_updater_get_state", "pill_updater_check", "pill_updater_download", "pill_updater_cancel", "pill_updater_restart", "pill_updater_cancel_restart", "pill_updater_set_channel"];
 
 /// The updater, for the app's page in the main window and no other.
 fn for_caller(window: &WebviewWindow, app: &AppHandle) -> Result<Arc<UpdaterService>, String> {
@@ -1924,10 +2261,12 @@ pub async fn pill_updater_check(window: WebviewWindow, app: AppHandle, channel: 
     apart(move || updater.check(channel.as_deref())).await
 }
 
+/// `auto_restart`: the person pressed Update, so Pill restarts into it once it
+/// is ready; left out, it is had ahead of time and waits.
 #[tauri::command]
-pub async fn pill_updater_download(window: WebviewWindow, app: AppHandle) -> Result<UpdaterState, String> {
+pub async fn pill_updater_download(window: WebviewWindow, app: AppHandle, auto_restart: Option<bool>) -> Result<UpdaterState, String> {
     let updater = for_caller(&window, &app)?;
-    apart(move || updater.download()).await
+    apart(move || updater.download(auto_restart.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -1935,17 +2274,45 @@ pub async fn pill_updater_cancel(window: WebviewWindow, app: AppHandle) -> Resul
     Ok(for_caller(&window, &app)?.cancel())
 }
 
-/// Quits as the Menu Bar's Quit does, so the hub drains and the lock is let
-/// go first (`main.rs`, `RunEvent::Exit`); the helper opens Pill again.
+/// Quits as the Menu Bar's Quit does, a moment later ([`leave`]), so the hub
+/// drains and the lock is let go first (`main.rs`, `RunEvent::Exit`); the
+/// helper opens Pill again.
 #[tauri::command]
 pub async fn pill_updater_restart(window: WebviewWindow, app: AppHandle) -> Result<UpdaterState, String> {
     let updater = for_caller(&window, &app)?;
     let (state, quit) = apart(move || updater.ready_to_restart()).await?;
     if quit {
-        crate::tray::quitting(&app);
-        app.exit(0);
+        leave(&app);
     }
     Ok(state)
+}
+
+/// Pill restarts into the staged update, checked again first: what the Menu
+/// Bar's item and the hub's ask (`control`) do. `Ok` once it is decided, with
+/// the version: whoever asked then calls [`leave`]. Never on the main thread
+/// or an async one: a build is read whole.
+pub fn restart_desktop<R: Runtime>(app: &AppHandle<R>) -> Result<String, crate::control::Refusal> {
+    crate::control::outcome(app.state::<crate::Shell>().updater.ready_to_restart())
+}
+
+/// The quit of a restart that goes ahead, in a moment ([`crate::control::GRACE`]):
+/// by then the hub, which hears of the restart as it is decided, has told every
+/// screen that Pill is updating.
+pub fn leave<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(crate::control::GRACE).await;
+        crate::tray::quitting(&app);
+        app.exit(0);
+    });
+}
+
+/// The person's Cancel, while Pill counts down to a restart: refused
+/// ([`BUSY`]) once Pill is restarting, or about to on a press of Restart.
+#[tauri::command]
+pub async fn pill_updater_cancel_restart(window: WebviewWindow, app: AppHandle) -> Result<UpdaterState, String> {
+    let (state, off) = for_caller(&window, &app)?.cancel_restart(false);
+    off.then_some(state).ok_or_else(|| BUSY.into())
 }
 
 #[tauri::command]
@@ -2026,13 +2393,38 @@ pub(crate) mod tests {
         }
     }
 
-    /// This build's own version makes a good agent, and the agent the
-    /// mirror is reached with builds with it.
+    /// A shell built from source is no release, whatever the crate's
+    /// version says.
     #[test]
-    fn this_build_sends_its_release() {
-        let agent = release_user_agent(current());
-        assert!(agent.starts_with("pill-desktop/"), "{agent}");
-        assert!(Version::parse(agent.trim_start_matches("pill-desktop/")).is_ok(), "{agent}");
+    fn only_a_stamped_shell_names_its_release() {
+        for (stamped, agent) in [
+            (None, "pill-desktop/0.1.0"),
+            (Some(""), "pill-desktop/0.1.0"),
+            (Some("1.0.1"), "pill-desktop/1.0.1"),
+            (Some("1.0.2-redpill.3"), "pill-desktop/1.0.2-redpill.3"),
+            (Some("1.0.2-redpill.3+84ecce2ba9ab"), "pill-desktop/1.0.2-redpill.3"),
+        ] {
+            assert_eq!(outbound_user_agent_for(stamped), agent, "{stamped:?}");
+        }
+    }
+
+    /// This build sends its release when stamped, [`DEV_USER_AGENT`] when
+    /// not, and the agent the mirror is reached with builds with it. The
+    /// version updates are compared with stays the crate's own unstamped.
+    #[test]
+    fn this_build_sends_its_release_or_that_it_is_none() {
+        let expected = match option_env!("PILL_DESKTOP_VERSION") {
+            Some(version) if !version.is_empty() => {
+                assert_eq!(current(), version);
+                release_user_agent(version)
+            }
+            Some(_) => DEV_USER_AGENT.to_owned(),
+            None => {
+                assert_eq!(current(), env!("CARGO_PKG_VERSION"));
+                DEV_USER_AGENT.to_owned()
+            }
+        };
+        assert_eq!(outbound_user_agent(), expected);
         let _ = Source::default().agent();
     }
 
@@ -2500,6 +2892,8 @@ pub(crate) mod tests {
         Slowly(Vec<u8>),
         /// Its length said, and the line cut half way.
         Cut(Vec<u8>),
+        /// Whole, once the test says so.
+        Held(Vec<u8>, Arc<AtomicBool>),
     }
 
     #[derive(Clone, Default)]
@@ -2539,10 +2933,13 @@ pub(crate) mod tests {
                 let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
                 return;
             };
-            let (Answer::Whole(body) | Answer::Slowly(body) | Answer::Cut(body)) = &answer;
+            if let Answer::Held(_, go) = &answer {
+                until("the test lets it answer", || go.load(Ordering::SeqCst));
+            }
+            let (Answer::Whole(body) | Answer::Slowly(body) | Answer::Cut(body) | Answer::Held(body, _)) = &answer;
             let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes());
             match &answer {
-                Answer::Whole(body) => drop(stream.write_all(body)),
+                Answer::Whole(body) | Answer::Held(body, _) => drop(stream.write_all(body)),
                 Answer::Cut(body) => drop(stream.write_all(&body[..body.len() / 2])),
                 Answer::Slowly(body) => {
                     for piece in body.chunks(CHUNK) {
@@ -2557,6 +2954,15 @@ pub(crate) mod tests {
 
         fn put(&self, path: &str, answer: Answer) {
             lock(&self.paths).insert(path.to_owned(), answer);
+        }
+
+        /// What `path` is answered with waits for what this gives to be set.
+        fn hold(&self, path: &str) -> Arc<AtomicBool> {
+            let go = Arc::new(AtomicBool::new(false));
+            let mut paths = lock(&self.paths);
+            let Some(Answer::Whole(body)) = paths.get(path).cloned() else { panic!("{path}: nothing whole to hold") };
+            paths.insert(path.to_owned(), Answer::Held(body, go.clone()));
+            go
         }
 
         /// How many times `path` was asked for.
@@ -2664,6 +3070,223 @@ pub(crate) mod tests {
         }
     }
 
+    /// The last countdown of `service` made to end now, as if it had been waited out.
+    fn wait_out(service: &UpdaterService) {
+        lock(&service.inner).countdown.as_mut().expect("a countdown").lasts = Duration::ZERO;
+    }
+
+    /// How many times `service` would have quit Pill.
+    fn quits(service: &UpdaterService) -> Arc<AtomicU64> {
+        let quits: Arc<AtomicU64> = Arc::default();
+        let to = quits.clone();
+        service.on_due(move || {
+            to.fetch_add(1, Ordering::SeqCst);
+        });
+        quits
+    }
+
+    /// `0.2.0` published, found and not downloaded.
+    fn offered(name: &str) -> (Scratch, Server, Source, Arc<UpdaterService>) {
+        let scratch = Scratch::new(name);
+        let (server, source) = Server::start();
+        let build = scratch.build("0.2.0");
+        server.put("/build.tar.gz", Answer::Whole(build.clone()));
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        let service = scratch.service(&source);
+        assert_eq!(service.check(None).unwrap().phase, Phase::Available);
+        (scratch, server, source, service)
+    }
+
+    /// An update a person asked for: once it is ready Pill restarts into it by
+    /// itself, half a minute later, with no page there to time it, and once.
+    #[test]
+    fn an_update_asked_for_restarts_by_itself() {
+        let (_scratch, _server, _source, service) = offered("countdown");
+        let quits = quits(&service);
+        let before = now_ms();
+        assert_eq!(service.download(true).unwrap().restart_at, None, "nothing counts before it is ready");
+        let state = settled(&service);
+        let at = state.restart_at.expect("it counts down as it is ready");
+        assert!((before + AUTO_RESTART_DELAY_MS..=now_ms() + AUTO_RESTART_DELAY_MS).contains(&at));
+        // Looked at again, asked again, or scheduled: it comes when it was to.
+        assert_eq!(service.check(None).unwrap().restart_at, Some(at));
+        assert_eq!(service.download(true).unwrap().restart_at, Some(at));
+        assert_eq!(service.schedule_restart(1, true).unwrap().0.restart_at, Some(at));
+        assert_eq!(quits.load(Ordering::SeqCst), 0);
+        wait_out(&service);
+        until("Pill quits", || quits.load(Ordering::SeqCst) == 1);
+        let state = service.state();
+        assert_eq!((state.phase, state.restart_at), (Phase::Restarting, None));
+        assert!(service.relaunch.load(Ordering::SeqCst), "and opens again");
+        assert!(!service.cancel_restart(false).1, "too late to call it off");
+        std::thread::sleep(COUNT_EVERY * 2);
+        assert_eq!(quits.load(Ordering::SeqCst), 1);
+    }
+
+    /// Had ahead of time, it waits for a person: nothing restarts Pill.
+    #[test]
+    fn an_update_had_ahead_of_time_only_waits() {
+        let (_scratch, _server, _source, service) = offered("ahead");
+        service.download(false).unwrap();
+        assert_eq!((settled(&service).phase, service.state().restart_at), (Phase::Ready, None));
+        service.ripen();
+        assert_eq!(service.state().restart_at, None);
+        // Asked for while it is there already, or while it still comes, it is a person's.
+        assert!(service.download(true).unwrap().restart_at.is_some());
+    }
+
+    /// Called off, the update stays ready and auto-update never counts down to
+    /// that version again; the person still restarts, now or by asking again.
+    #[test]
+    fn a_restart_called_off_stays_off() {
+        let (_scratch, _server, _source, service) = offered("called-off");
+        let quits = quits(&service);
+        service.download(true).unwrap();
+        settled(&service);
+        let (state, off) = service.cancel_restart(false);
+        assert_eq!((state.phase, state.restart_at, off), (Phase::Ready, None, true));
+        assert_eq!(service.schedule_restart(1, true).unwrap_err(), PUT_OFF);
+        assert_eq!(service.check(None).unwrap().phase, Phase::Ready);
+        assert_eq!(service.schedule_restart(1, true).unwrap_err(), PUT_OFF, "nor after another look");
+        service.set_channel("redpill").unwrap();
+        service.set_channel("stable").unwrap();
+        assert_eq!((service.state().phase, service.schedule_restart(1, true).unwrap_err().as_str()), (Phase::Ready, PUT_OFF), "nor after another channel");
+        std::thread::sleep(COUNT_EVERY * 2);
+        assert_eq!(quits.load(Ordering::SeqCst), 0);
+        assert!(service.download(true).unwrap().restart_at.is_some(), "asked for again, it counts");
+        // Restart now: at once, and what was counted goes with it.
+        assert!(service.ready_to_restart().unwrap().1);
+        assert_eq!(service.asked.load(Ordering::SeqCst), 0);
+        std::thread::sleep(COUNT_EVERY * 2);
+        assert_eq!((service.state().phase, quits.load(Ordering::SeqCst)), (Phase::Restarting, 0), "whoever asked quits it, once");
+    }
+
+    /// Auto-update takes back its own countdown alone, and may ask again; one
+    /// a person asked for, or took over, is theirs.
+    #[test]
+    fn auto_update_takes_back_only_its_own() {
+        let (_scratch, _server, _source, service) = offered("own");
+        assert!(!service.schedule_restart(1_000, true).unwrap().1, "nothing is ready yet");
+        service.download(false).unwrap();
+        settled(&service);
+        assert!(service.schedule_restart(60_000, true).unwrap().0.restart_at.is_some());
+        assert_eq!(service.cancel_restart(true).0.restart_at, None);
+        assert!(service.schedule_restart(60_000, true).unwrap().0.restart_auto, "it may ask again, and it is said to be auto-update's");
+        // A person asks for it since: theirs, which the hub is told at once.
+        let told: Arc<Mutex<Vec<(bool, bool)>>> = Arc::default();
+        let to = told.clone();
+        service.on_state(move |state| lock(&to).push((state.restart_at.is_some(), state.restart_auto)));
+        service.download(true).unwrap();
+        assert_eq!(*lock(&told), [(true, false)]);
+        assert!(service.cancel_restart(true).0.restart_at.is_some(), "a person asked for it since");
+        let (state, _) = service.cancel_restart(false);
+        assert_eq!((state.restart_at, state.restart_auto), (None, false));
+        // The same where it is asked for as a restart to come.
+        lock(&service.inner).put_off = None;
+        assert!(service.schedule_restart(60_000, true).unwrap().0.restart_auto);
+        assert!(!service.schedule_restart(60_000, false).unwrap().0.restart_auto);
+        assert_eq!(lock(&told).last(), Some(&(true, false)));
+        service.cancel_restart(false);
+        // Set ahead no further than it may be.
+        let at = service.schedule_restart(u64::MAX, false).unwrap().0.restart_at.unwrap();
+        assert!(at <= now_ms() + DELAY_MOST_MS);
+    }
+
+    /// While a press of Restart is decided (its build is read whole first) a
+    /// Cancel is told it is too late, not that it went; while a countdown that
+    /// ran out is, it still goes.
+    #[test]
+    fn a_cancel_is_never_said_to_have_gone_once_a_restart_was_pressed() {
+        let (_scratch, _server, _source, service) = offered("pressed");
+        service.download(true).unwrap();
+        settled(&service);
+        // Held where the press waits for its turn to read the build.
+        let turn = lock(&service.restarting);
+        let pressed = std::thread::spawn({
+            let service = service.clone();
+            move || service.ready_to_restart().unwrap()
+        });
+        until("the press", || service.asked.load(Ordering::SeqCst) == 1);
+        for auto in [false, true] {
+            let (state, off) = service.cancel_restart(auto);
+            assert!(!off && state.restart_at.is_some(), "too late, and it still counts");
+        }
+        assert!(!lock(&service.inner).is_put_off());
+        drop(turn);
+        assert!(pressed.join().unwrap().1, "it goes");
+        assert_eq!((service.state().phase, service.asked.load(Ordering::SeqCst)), (Phase::Restarting, 0));
+    }
+
+    /// A countdown that ran out and is being decided is still called off.
+    #[test]
+    fn a_countdown_that_ran_out_is_still_called_off_while_its_build_is_read() {
+        let (_scratch, _server, _source, service) = offered("ran-out");
+        let quits = quits(&service);
+        service.download(true).unwrap();
+        settled(&service);
+        let turn = lock(&service.restarting);
+        wait_out(&service);
+        std::thread::sleep(COUNT_EVERY * 2);
+        assert!(service.cancel_restart(false).1);
+        drop(turn);
+        std::thread::sleep(COUNT_EVERY * 2);
+        assert_eq!((service.state().phase, quits.load(Ordering::SeqCst)), (Phase::Ready, 0));
+    }
+
+    /// A Cancel that lands after a newer version took the place of the one
+    /// that counted down puts nothing off: that one was never called off.
+    #[test]
+    fn a_cancel_that_comes_late_puts_off_no_other_version() {
+        let (_scratch, _server, _source, service) = offered("late");
+        assert!(service.cancel_restart(false).1);
+        assert!(!lock(&service.inner).is_put_off());
+        assert_eq!(service.download(false).unwrap().phase, Phase::Downloading, "auto-update still takes it");
+        settled(&service);
+        service.schedule_restart(60_000, true).unwrap();
+        // Another version is what is ready now: what counted down to the one before is gone.
+        let mut inner = lock(&service.inner);
+        inner.offer = None;
+        inner.version = Some("0.3.0".into());
+        inner.at(Phase::Ready, None);
+        assert!(inner.countdown.is_none());
+    }
+
+    /// A download the person stopped is not begun again by itself.
+    #[test]
+    fn a_download_stopped_is_taken_again_only_by_the_person() {
+        let (scratch, server, _source, service) = offered("stopped");
+        server.put("/build.tar.gz", Answer::Slowly(std::fs::read(scratch.0.join("0.2.0.tar.gz")).unwrap()));
+        service.download(true).unwrap();
+        service.cancel();
+        assert_eq!(service.download(false).unwrap_err(), PUT_OFF);
+        assert_eq!(service.check(None).unwrap().phase, Phase::Available);
+        assert_eq!(service.download(false).unwrap_err(), PUT_OFF, "nor after another look");
+        assert_eq!(service.download(true).unwrap().phase, Phase::Downloading);
+    }
+
+    /// The build changed on the disk while it counted down: Pill does not quit
+    /// for it, and says why. Nor does it for one called off as it was read.
+    #[test]
+    fn a_countdown_ends_in_a_restart_only_if_the_update_still_holds() {
+        let (_scratch, _server, _source, service) = offered("holds");
+        let quits = quits(&service);
+        service.download(true).unwrap();
+        settled(&service);
+        let id = lock(&service.inner).counting().unwrap().id;
+        service.cancel_restart(false);
+        service.download(true).unwrap();
+        assert!(!service.restart_into(Some(id)).unwrap().1, "one called off, whatever came after it");
+        assert_eq!(service.state().phase, Phase::Ready);
+        let staged = service.held("stable", |_| true).unwrap();
+        std::fs::write(&staged.file, b"not what was signed").unwrap();
+        wait_out(&service);
+        until("it says why", || service.state().phase == Phase::Error);
+        let state = service.state();
+        assert_eq!((state.error_code, state.restart_at), (Some("verify_failed"), None));
+        assert_eq!(quits.load(Ordering::SeqCst), 0);
+        assert!(!service.relaunch.load(Ordering::SeqCst));
+    }
+
     /// Every state told, in order.
     #[cfg(unix)]
     fn heard(service: &UpdaterService) -> Arc<Mutex<Vec<UpdaterState>>> {
@@ -2722,7 +3345,7 @@ pub(crate) mod tests {
         let service = scratch.service(&source);
         let heard = heard(&service);
         let last_check = folder(&scratch.data()).join("last-check");
-        assert_eq!(service.state(), UpdaterState { current_version: "0.1.0".into(), channel: "stable".into(), channel_pinned: false, install_mode: InstallMode::SelfUpdate, phase: Phase::Idle, version: None, published_at: None, notes: None, bytes_done: None, bytes_total: None, checked_at: None, error_code: None });
+        assert_eq!(service.state(), UpdaterState { current_version: "0.1.0".into(), channel: "stable".into(), channel_pinned: false, install_mode: InstallMode::SelfUpdate, phase: Phase::Idle, version: None, published_at: None, notes: None, bytes_done: None, bytes_total: None, checked_at: None, error_code: None, restart_at: None, restart_auto: false });
 
         // Nothing published: the look fails, and is no look.
         let state = service.check(None).unwrap();
@@ -2744,8 +3367,8 @@ pub(crate) mod tests {
 
         // Taken, and stopped on the way: offered again, and nothing left of it.
         lock(&heard).clear();
-        assert_eq!(service.download().unwrap().phase, Phase::Downloading);
-        assert_eq!(service.download().unwrap().phase, Phase::Downloading, "asked again, it goes on");
+        assert_eq!(service.download(false).unwrap().phase, Phase::Downloading);
+        assert_eq!(service.download(false).unwrap().phase, Phase::Downloading, "asked again, it goes on");
         until("half a megabyte", || service.state().bytes_done.is_some_and(|done| done > 500_000));
         assert_eq!(service.check(None).unwrap().phase, Phase::Downloading, "no look in its way");
         assert_eq!(service.cancel().phase, Phase::Available, "at once");
@@ -2757,7 +3380,7 @@ pub(crate) mod tests {
 
         // Taken again, whole: its bytes rise, it is checked, and it is ready.
         lock(&heard).clear();
-        service.download().unwrap();
+        service.download(true).unwrap();
         let state = settled(&service);
         assert_eq!((state.phase, state.version.as_deref(), state.error_code), (Phase::Ready, Some("0.2.0"), None));
         let states = lock(&heard).clone();
@@ -2778,7 +3401,7 @@ pub(crate) mod tests {
         assert_eq!((state.phase, state.error_code, quit), (Phase::Error, Some("verify_failed"), false));
         assert!(!service.relaunch.load(Ordering::SeqCst));
         // Tried again, it is had afresh.
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert_eq!(settled(&service).phase, Phase::Ready);
         assert_eq!(std::fs::read(&tarball).unwrap(), build);
 
@@ -3069,7 +3692,7 @@ pub(crate) mod tests {
         server.publish(&source, "stable", "0.2.0", 2, Some(&build));
         let service = scratch.service(&source);
         service.check(None).unwrap();
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert_eq!(settled(&service).phase, Phase::Ready);
         let staged = service.held("stable", |_| true).unwrap();
         let tarball = staged.file.clone();
@@ -3091,7 +3714,7 @@ pub(crate) mod tests {
         assert_eq!((next.state().phase, next.state().error_code, next.state().version.as_deref()), (Phase::Error, Some("swap_failed"), Some("0.2.0")));
         next.look(false);
         assert_eq!((next.state().phase, next.state().error_code), (Phase::Error, Some("swap_failed")));
-        next.download().unwrap();
+        next.download(false).unwrap();
         assert_eq!(settled(&next).phase, Phase::Ready);
         assert_eq!(server.asked("/build.tar.gz"), 1, "what is on the disk is not had again");
 
@@ -3126,7 +3749,7 @@ pub(crate) mod tests {
         // The command-line programs alone: calm, and named.
         server.publish(&source, "stable", "0.2.0", 2, None);
         assert_eq!(said(service.check(None).unwrap()), (Phase::Idle, Some("0.2.0".into()), Some("no_desktop_build")));
-        assert_eq!(said(service.download().unwrap()), (Phase::Idle, Some("0.2.0".into()), Some("no_desktop_build")), "nothing to download, and still said so");
+        assert_eq!(said(service.download(false).unwrap()), (Phase::Idle, Some("0.2.0".into()), Some("no_desktop_build")), "nothing to download, and still said so");
         server.put("/channels/stable.json", Answer::Whole(b"{".to_vec()));
         assert_eq!(said(service.check(None).unwrap()), (Phase::Idle, Some("0.2.0".into()), Some("signature_invalid")), "a look that failed since changes nothing known");
         // The version that runs, then one before it (Stable again after Redpill).
@@ -3146,7 +3769,7 @@ pub(crate) mod tests {
             (Answer::Whole(vec![7u8; 1_000]), "fetch_failed"),
         ] {
             server.put("/build.tar.gz", answer);
-            service.download().unwrap();
+            service.download(false).unwrap();
             assert_eq!(said(settled(&service)), (Phase::Error, Some("0.2.0".into()), Some(code)));
             assert_eq!(scratch.parts(), 0);
         }
@@ -3184,7 +3807,7 @@ pub(crate) mod tests {
         server.put("/build.tar.gz", Answer::Whole(build.clone()));
         let service = scratch.service(&source);
         service.check(None).unwrap();
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert_eq!(settled(&service).phase, Phase::Ready);
 
         // Another channel: nothing of the last one's stays, and it is kept for the next launch.
@@ -3230,7 +3853,7 @@ pub(crate) mod tests {
         server.put("/build.tar.gz", Answer::Slowly(build));
         let service = scratch.service(&source);
         service.check(None).unwrap();
-        service.download().unwrap();
+        service.download(false).unwrap();
         until("it began", || scratch.parts() == 1 && service.state().bytes_done.is_some_and(|done| done > 0));
         service.start_with(true);
         std::thread::sleep(Duration::from_millis(150));
@@ -3254,8 +3877,15 @@ pub(crate) mod tests {
         let old = old_of(&scratch.app());
         scratch.program(&old, "0.0.9");
         service.check(None).unwrap();
-        service.download().unwrap();
+        service.download(true).unwrap();
         assert_eq!(settled(&service).phase, Phase::Ready, "it may be downloaded meanwhile");
+        let standing = |service: &UpdaterService| {
+            let mut seen = None;
+            service.see(|state| seen = Some(service.standing(state)));
+            seen.unwrap()
+        };
+        let settling = standing(&service);
+        assert_eq!((settling.unproven, settling.can_restart, settling.restarts_to()), (true, false, None), "the hub is told so");
         assert_eq!(service.ready_to_restart().unwrap_err(), UNPROVEN);
         assert!(!service.relaunch.load(Ordering::SeqCst));
         assert!(service.quitting_as(gone_pid(), true).is_none(), "nor at a quit");
@@ -3263,6 +3893,22 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(old.join("Contents/version")).unwrap(), "0.0.9");
         // Proved: it goes in at the quit.
         settle(&scratch.app(), true).unwrap();
+        let proved = standing(&service);
+        assert_eq!((proved.unproven, proved.can_restart, proved.restarts_to()), (false, true, Some("0.2.0")));
+        // Asked for meanwhile, it was not to be counted down to: it is now, but never while Pill is moved.
+        assert_eq!(service.state().restart_at, None);
+        service.ripen();
+        assert!(service.state().restart_at.is_some());
+        let moved = service.hold().unwrap();
+        service.ripen();
+        assert_eq!(service.state().restart_at, None);
+        drop(moved);
+        service.ripen();
+        assert!(service.state().restart_at.is_some(), "and again once it is there");
+        let held = service.hold().unwrap();
+        assert_eq!((standing(&service).can_restart, standing(&service).held_reason), (false, Some(BUSY)));
+        drop(held);
+        assert!(standing(&service).can_restart);
         assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
         assert_eq!(scratch.version(), "0.2.0");
         // Put back and opened as this one ends: nothing goes in under it.
@@ -3297,7 +3943,7 @@ pub(crate) mod tests {
         let service = scratch.service(&source);
         let ready = |asked: usize| {
             service.check(None).unwrap();
-            service.download().unwrap();
+            service.download(false).unwrap();
             assert_eq!(settled(&service).phase, Phase::Ready);
             assert_eq!(server.asked("/build.tar.gz"), asked);
         };
@@ -3365,7 +4011,7 @@ pub(crate) mod tests {
         let service = scratch.service(&source);
         let tried = |service: &Arc<UpdaterService>| {
             service.check(None).unwrap();
-            service.download().unwrap();
+            service.download(false).unwrap();
             let state = settled(service);
             (state.phase, state.error_code)
         };
@@ -3423,7 +4069,7 @@ pub(crate) mod tests {
         trust.save(&folder(&scratch.data()).join("trust.json")).unwrap();
         let service = scratch.service(&source);
         service.check(None).unwrap();
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert_eq!(settled(&service).phase, Phase::Ready);
         assert!(service.held("stable", |_| true).is_some());
     }
@@ -3446,7 +4092,7 @@ pub(crate) mod tests {
         service.take_staged();
         assert_eq!(service.state().phase, Phase::Idle);
         assert_eq!(service.check(None).unwrap().phase, Phase::Available);
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert_eq!(settled(&service).phase, Phase::Ready);
         assert_eq!(server.asked("/build.tar.gz"), 0);
         assert!(service.ready_to_restart().unwrap().1);
@@ -3470,7 +4116,7 @@ pub(crate) mod tests {
         }
         let service = scratch.service(&source);
         service.check(None).unwrap();
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert_eq!(settled(&service).phase, Phase::Ready);
         let file = service.held("stable", |_| true).unwrap().file;
         service.set_channel("redpill").unwrap();
@@ -3504,7 +4150,7 @@ pub(crate) mod tests {
             server.put("/build.tar.gz", Answer::Whole(build));
             let service = scratch.service(&source);
             service.check(None).unwrap();
-            service.download().unwrap();
+            service.download(false).unwrap();
             assert_eq!(settled(&service).phase, Phase::Ready);
             // Not signed here, and with no `codesign` (Linux) nothing says it is: refused all the same.
             let helper = service.quitting_as(gone_pid(), true);
@@ -3523,7 +4169,7 @@ pub(crate) mod tests {
             assert_eq!(said(next.state()), (Phase::Error, Some("0.2.0".into()), Some("swap_failed")), "{tag}");
             next.look(false);
             assert_eq!(said(next.state()), (Phase::Error, Some("0.2.0".into()), Some("swap_failed")), "{tag}: past a look in the background");
-            next.download().unwrap();
+            next.download(false).unwrap();
             assert_eq!(settled(&next).phase, Phase::Ready, "{tag}");
             assert_eq!(server.asked("/build.tar.gz"), if begun { 2 } else { 1 }, "{tag}");
             // Said once.
@@ -3545,7 +4191,7 @@ pub(crate) mod tests {
         server.put("/build.tar.gz", Answer::Whole(newer));
         let service = scratch.service(&source);
         service.check(None).unwrap();
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert_eq!(settled(&service).version.as_deref(), Some("0.3.0"));
         let staged = folder(&scratch.data()).join("0.3.0");
         assert!(staged.join("ready.json").is_file());
@@ -3557,7 +4203,7 @@ pub(crate) mod tests {
         let state = service.check(None).unwrap();
         assert_eq!((state.phase, state.version.as_deref()), (Phase::Available, Some("0.2.0")));
         assert!(!staged.exists(), "what was taken back is let go");
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert_eq!(settled(&service).phase, Phase::Ready);
         // Whatever else is on the disk, the version said is the one that goes in.
         stage_by_hand(&scratch, "0.9.0");
@@ -3631,14 +4277,140 @@ pub(crate) mod tests {
         assert_eq!(service.state().error_code, Some("swap_failed"));
         std::fs::write(at.join("build.tar.gz"), b"damaged").unwrap();
         for _ in 0..2 {
-            let state = service.download().unwrap();
+            let state = service.download(false).unwrap();
             assert_eq!((state.phase, state.version.as_deref(), state.error_code), (Phase::Error, Some("0.2.0"), Some("verify_failed")));
         }
         let build = vec![7u8; 100_000];
         server.publish(&source, "stable", "0.2.0", 2, Some(&build));
         server.put("/build.tar.gz", Answer::Whole(build));
-        assert_eq!(service.download().unwrap().phase, Phase::Downloading);
+        assert_eq!(service.download(false).unwrap().phase, Phase::Downloading);
         assert_eq!(settled(&service).phase, Phase::Ready);
+    }
+
+    /// A swap that failed, or that refused its build, is said even when the
+    /// page looked first: what says so stays until it is said, and no longer.
+    #[test]
+    fn a_failed_swap_is_said_by_the_next_launch_when_the_page_looked_first() {
+        let said = |s: UpdaterState| (s.phase, s.version, s.error_code);
+        let failed = (Phase::Error, Some("0.2.0".to_owned()), Some("swap_failed"));
+        for refused in [false, true] {
+            let scratch = Scratch::new(&format!("said-late-{refused}"));
+            let (server, source) = Server::start();
+            let note = if refused {
+                std::fs::create_dir_all(folder(&scratch.data())).unwrap();
+                folder(&scratch.data()).join(SWAP_REFUSED)
+            } else {
+                stage_by_hand(&scratch, "0.2.0").join(SWAP_FAILED)
+            };
+            std::fs::write(&note, b"0.2.0\n").unwrap();
+            server.publish(&source, "stable", "0.2.0", 2, Some(&scratch.build("0.2.0")));
+            let service = scratch.service(&source);
+            let first = service.check(None).unwrap();
+            assert_eq!(first.phase, if refused { Phase::Available } else { Phase::Ready });
+            service.take_staged();
+            assert_eq!(service.state(), first, "refused {refused}: what the page was told stands");
+            assert!(note.exists(), "refused {refused}: not said yet");
+
+            let next = scratch.service(&source);
+            next.take_staged();
+            assert_eq!(said(next.state()), failed, "refused {refused}");
+            assert!(!note.exists(), "refused {refused}: said once");
+        }
+        // Of the version that runs by now: nothing to say, and not kept.
+        let scratch = Scratch::new("said-past");
+        std::fs::create_dir_all(folder(&scratch.data())).unwrap();
+        let note = folder(&scratch.data()).join(SWAP_REFUSED);
+        std::fs::write(&note, b"0.1.0\n").unwrap();
+        let service = scratch.service(&Server::start().1);
+        service.take_staged();
+        assert_eq!((service.state().phase, note.exists()), (Phase::Idle, false));
+    }
+
+    /// Retry on a failed swap while the launch's own look is still out: ready
+    /// stays ready as that look ends, and a release it finds taken back is let
+    /// go all the same.
+    #[test]
+    fn a_retry_stands_past_the_look_it_was_pressed_during() {
+        for taken_back in [false, true] {
+            let scratch = Scratch::new(&format!("retry-{taken_back}"));
+            let (server, source) = Server::start();
+            let at = stage_by_hand(&scratch, "0.2.0");
+            std::fs::write(at.join(SWAP_FAILED), b"").unwrap();
+            let build = std::fs::read(at.join("build.tar.gz")).unwrap();
+            if taken_back {
+                server.publish(&source, "stable", "0.1.0", 3, None);
+            } else {
+                server.publish(&source, "stable", "0.2.0", 3, Some(&build));
+            }
+            let go = server.hold("/channels/stable.json");
+            let service = scratch.service(&source);
+            service.take_staged();
+            assert_eq!(service.state().error_code, Some("swap_failed"));
+            let looking = service.clone();
+            let look = std::thread::spawn(move || looking.look(false));
+            until("the look is out", || server.asked("/channels/stable.json") == 1);
+            assert_eq!(service.download(false).unwrap().phase, Phase::Ready);
+            go.store(true, Ordering::SeqCst);
+            look.join().unwrap();
+            let state = service.state();
+            let stands = if taken_back { (Phase::Idle, None, None) } else { (Phase::Ready, Some("0.2.0"), None) };
+            assert_eq!((state.phase, state.version.as_deref(), state.error_code), stands, "taken back {taken_back}");
+            assert_eq!(at.exists(), !taken_back);
+            assert_eq!(server.asked("/build.tar.gz"), 0);
+        }
+    }
+
+    /// Pill could not start: what an earlier launch staged goes in as it
+    /// quits, one whose swap failed before too. Not without that, nor while
+    /// this version is on probation, nor once Pill has started after all.
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_build_goes_in_at_the_quit_when_pill_could_not_start() {
+        for failed_before in [false, true] {
+            let scratch = Scratch::new(&format!("no-start-{failed_before}"));
+            let (_, source) = Server::start();
+            let at = stage_by_hand(&scratch, "0.2.0");
+            if failed_before {
+                std::fs::write(at.join(SWAP_FAILED), b"").unwrap();
+            }
+            let service = scratch.service(&source);
+            assert!(service.quitting_as(gone_pid(), true).is_none(), "still starting");
+            service.boot_failed();
+            let old = old_of(&scratch.app());
+            scratch.program(&old, "0.0.9");
+            assert!(service.quitting_as(gone_pid(), true).is_none(), "on probation");
+            std::fs::remove_dir_all(&old).unwrap();
+            assert_eq!(service.state().phase, Phase::Idle, "nothing is said of it");
+            assert_eq!(at.join(SWAP_FAILED).exists(), failed_before, "nor is what is still to say let go");
+            assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
+            assert_eq!(scratch.version(), "0.2.0");
+        }
+        // "Try again" started it: as any launch from then on.
+        let scratch = Scratch::new("no-start-then");
+        let (server, source) = Server::start();
+        std::fs::write(stage_by_hand(&scratch, "0.2.0").join(SWAP_FAILED), b"").unwrap();
+        let service = scratch.service(&source);
+        service.boot_failed();
+        service.start_with(true);
+        until("the failed swap is said", || service.state().error_code == Some("swap_failed"));
+        service.boot_failed();
+        assert!(service.quitting_as(gone_pid(), true).is_none(), "the person has not tried it again");
+        assert_eq!((scratch.version().as_str(), server.asked("/channels/stable.json")), ("0.1.0", 0));
+    }
+
+    /// A link among the staged builds is not one of them: what it leads to is
+    /// left alone.
+    #[cfg(unix)]
+    #[test]
+    fn tidying_follows_no_link() {
+        let scratch = Scratch::new("tidy-link");
+        let elsewhere = scratch.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("mine.part"), b"x").unwrap();
+        std::fs::create_dir_all(folder(&scratch.data())).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, folder(&scratch.data()).join("0.3.0")).unwrap();
+        tidy(&scratch.data(), "0.1.0");
+        assert!(elsewhere.join("mine.part").is_file());
     }
 
     /// Whatever is asked with nothing to act on is answered, never left
@@ -3651,8 +4423,12 @@ pub(crate) mod tests {
         let service = scratch.service(&source);
         let answered = |when: &str| {
             type Ask = fn(&Arc<UpdaterService>) -> UpdaterState;
-            let asks: [(&str, Ask); 5] = [
-                ("download", |s| s.download().unwrap()),
+            let asks: [(&str, Ask); 9] = [
+                ("download", |s| s.download(false).unwrap()),
+                ("update", |s| s.download(true).unwrap()),
+                ("a restart to come", |s| s.schedule_restart(1, false).unwrap().0),
+                ("its cancel", |s| s.cancel_restart(false).0),
+                ("auto-update's cancel", |s| s.cancel_restart(true).0),
                 ("cancel", |s| s.cancel()),
                 ("restart", |s| s.ready_to_restart().unwrap().0),
                 ("the same channel", |s| s.set_channel("stable").unwrap()),
@@ -3687,7 +4463,7 @@ pub(crate) mod tests {
         server.put("/build.tar.gz", Answer::Slowly(build));
         let service = scratch.service(&source);
         service.check(None).unwrap();
-        service.download().unwrap();
+        service.download(false).unwrap();
         until("it began", || service.state().bytes_done.is_some_and(|done| done > 0));
         assert_eq!(service.set_channel("redpill").unwrap().phase, Phase::Idle);
         until("its part goes", || scratch.parts() == 0);
@@ -3720,7 +4496,7 @@ pub(crate) mod tests {
         for (target, mode, code) in [(None, InstallMode::PackageManager, "package_manager"), (Some(scratch.0.join("nowhere/Pill.app")), InstallMode::ReadOnly, "read_only")] {
             let service = Arc::new(UpdaterService::of(&scratch.data(), "0.1.0", target, source.clone(), None));
             assert_eq!(service.check(None).unwrap().phase, Phase::Available);
-            assert_eq!(service.download().unwrap_err(), code);
+            assert_eq!(service.download(false).unwrap_err(), code);
             assert_eq!(service.ready_to_restart().unwrap_err(), code);
             assert_eq!((service.state().phase, service.state().install_mode), (Phase::Available, mode));
         }
@@ -3796,10 +4572,10 @@ pub(crate) mod tests {
 
         let held = service.hold().unwrap();
         assert!(service.hold().is_none());
-        assert_eq!(service.download().unwrap_err(), BUSY);
+        assert_eq!(service.download(false).unwrap_err(), BUSY);
         assert_eq!(service.check(None).unwrap().phase, Phase::Available, "looking goes on");
         drop(held);
-        service.download().unwrap();
+        service.download(false).unwrap();
         assert!(service.hold().is_none(), "nor is it moved while a build comes");
         assert_eq!(settled(&service).phase, Phase::Ready);
         let held = service.hold().unwrap();
@@ -3824,7 +4600,7 @@ pub(crate) mod tests {
         let said = serde_json::to_value(scratch.service(&Source::default()).state()).unwrap();
         assert_eq!(
             said,
-            serde_json::json!({ "current_version": "0.1.0", "channel": "stable", "channel_pinned": false, "install_mode": "self_update", "phase": "idle", "version": null, "published_at": null, "notes": null, "bytes_done": null, "bytes_total": null, "checked_at": null, "error_code": null })
+            serde_json::json!({ "current_version": "0.1.0", "channel": "stable", "channel_pinned": false, "install_mode": "self_update", "phase": "idle", "version": null, "published_at": null, "notes": null, "bytes_done": null, "bytes_total": null, "checked_at": null, "error_code": null, "restart_at": null, "restart_auto": false })
         );
     }
 

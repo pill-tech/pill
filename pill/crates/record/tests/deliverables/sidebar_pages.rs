@@ -593,11 +593,13 @@ fn a_page_is_hidden_reverted_said_ready_and_its_errors_kept() {
     let long = page(&w, &id);
     assert_eq!(long.versions.len(), SIDEBAR_PAGE_VERSIONS_KEPT);
     assert_eq!(long.versions.last().unwrap().version, long.version);
-    // The last good version stays in the history it falls back to.
+    // The last good version stays in the history it falls back to, and so
+    // does where its one thread's run of them began: what is between goes.
+    assert!(long.kept(1).is_some());
     assert!(long.kept(2).is_some(), "{:?}", long.versions.iter().map(|v| v.version).collect::<Vec<_>>());
     // Ready names a version the page still keeps.
     assert!(matches!(w.refused(member.clone(), Command::SidebarPageReadyAck(SidebarPageReadyAck { page: id.clone(), version: 5 })), Rejected::Invalid { .. }));
-    assert!(matches!(w.refused(worker.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(1) })), Rejected::Invalid { .. }));
+    assert!(matches!(w.refused(worker.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(3) })), Rejected::Invalid { .. }));
 
     // A page an agent suggests stays a draft until the member pins it.
     let idea = page_of(&w.ok(worker.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { status: Some(SidebarPageStatus::Draft), ..publish(Some(&launch), "idea", 70) }))).0;
@@ -3470,7 +3472,7 @@ fn ledger(slot: &str, contract: &str) -> ViewContractSlot {
 }
 
 fn stock_origin(bundle: u64) -> SidebarPageOrigin {
-    SidebarPageOrigin { template_id: "finance.budget".into(), template_version: "1.0.0".into(), base_sha256: blob(bundle), state: SidebarPageOriginState::BuiltIn }
+    SidebarPageOrigin { template_id: "finance.budget".into(), template_version: "1.0.0".into(), base_sha256: blob(bundle), state: SidebarPageOriginState::BuiltIn, base_contracts: None }
 }
 
 /// The hub's publish of a stock View: built in, of its exact bundle, no actions.
@@ -3741,24 +3743,16 @@ fn a_contracts_only_stock_upgrade_is_the_base_a_revert_comes_back_to() {
     assert_eq!((row.version, row.origin.clone(), row.contracts.clone()), (2, Some(upgrade.clone()), wider.clone()));
     assert_eq!(row.base_version(), Some(2), "the upgrade is the base, not 1.0.0's version of the same bundle");
 
-    // Brought back to 1.0.0's version: the same bundle, the old slots, so
-    // forked (its lineage 1.1.0's), never built in with 1.0.0's slots.
+    // Brought back to 1.0.0's version: the same bundle, the old slots, and
+    // made of 1.0.0 again, never built in at 1.1.0 with 1.0.0's slots. Held
+    // there, so forked, though nothing in it was edited.
     w.ok(member.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(1) }));
     let row = page(&w, &id);
-    assert_eq!(row.origin, Some(upgrade.forked()));
+    assert_eq!(row.origin, Some(stock_origin(100).forked()));
     assert_eq!(row.contracts, vec![ledger("ledger", "finance.transactions@1")]);
     assert_eq!(row.versions.last().unwrap().origin_state, Some(SidebarPageOriginState::Forked));
-    assert_eq!(row.base_version(), Some(2));
-
-    // Far more edits than are kept: the upgrade survives, 1.0.0's goes.
-    for n in 1..=(SIDEBAR_PAGE_VERSIONS_KEPT as u64 + 5) {
-        w.ok(member.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { page: Some(id.clone()), bundle_sha256: blob(500 + n), ..Default::default() }));
-    }
-    let row = page(&w, &id);
-    assert_eq!(row.versions.len(), SIDEBAR_PAGE_VERSIONS_KEPT);
-    assert!(row.kept(2).is_some(), "the base kept");
-    assert!(row.kept(1).is_none(), "1.0.0's version is no base: it goes as any other");
-    assert_eq!(row.base_version(), Some(2));
+    assert_eq!(row.base_version(), Some(1), "1.0.0's, not the upgrade of the same bundle");
+    assert!(row.is_older_stock());
 
     // Brought back to the upgrade: built in at 1.1.0, its slots.
     w.ok(member.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(2) }));
@@ -3767,6 +3761,410 @@ fn a_contracts_only_stock_upgrade_is_the_base_a_revert_comes_back_to() {
     assert_eq!(row.versions.last().unwrap().origin_state, Some(SidebarPageOriginState::BuiltIn));
     // The revert is the newest base now; the upgrade it brought back may go.
     assert_eq!(row.base_version(), Some(row.version));
+
+    // Far more edits than are kept: the base survives, 1.0.0's goes.
+    for n in 1..=(SIDEBAR_PAGE_VERSIONS_KEPT as u64 + 5) {
+        w.ok(member.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { page: Some(id.clone()), bundle_sha256: blob(500 + n), ..Default::default() }));
+    }
+    let row = page(&w, &id);
+    assert_eq!(row.versions.len(), SIDEBAR_PAGE_VERSIONS_KEPT);
+    assert_eq!(row.base_version(), Some(4), "the base kept");
+    assert!(row.kept(1).is_none() && row.kept(2).is_none(), "no base: they go as any other");
+}
+
+// ---- A stock View put back as shipped, and its edits carried to a newer
+// version (`stock_view_edits`) ----
+
+/// The template's 1.1.0, as the hub publishes it onto a View there: another
+/// bundle and wider slots.
+fn newer(id: &SidebarPageId, bundle: u64) -> SidebarPageUpsert {
+    let origin = SidebarPageOrigin { template_version: "1.1.0".into(), ..stock_origin(bundle) };
+    SidebarPageUpsert { page: Some(id.clone()), bundle_sha256: blob(bundle), actions: Some(Vec::new()), contracts: Some(vec![ledger("ledger", "finance.transactions@2")]), origin: Some(origin), ..Default::default() }
+}
+
+/// What a View edited at 1.0.0 is made of, once it was at another version
+/// since: 1.0.0's own slots are told with it.
+fn older_edit() -> SidebarPageOrigin {
+    SidebarPageOrigin { base_contracts: Some(vec![ledger("ledger", "finance.transactions@1")]), ..stock_origin(100).forked() }
+}
+
+/// What a View is made of once its edits are carried to a stock version: that
+/// one's bundle and slots, live nowhere.
+fn carried_to(version: &str, bundle: u64) -> SidebarPageOrigin {
+    SidebarPageOrigin { template_version: version.into(), base_contracts: Some(vec![ledger("ledger", "finance.transactions@2")]), ..stock_origin(bundle).forked() }
+}
+
+fn edit(id: &SidebarPageId, bundle: u64) -> SidebarPageUpsert {
+    SidebarPageUpsert { page: Some(id.clone()), bundle_sha256: blob(bundle), ..Default::default() }
+}
+
+fn revert_to(id: &SidebarPageId, version: u32) -> Command {
+    Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(version) })
+}
+
+/// A reset takes the edits, the actions and the settings of a View; an Undo
+/// brings back all three, what they were made of too, and asks nobody for an
+/// approval again.
+#[test]
+fn a_reset_and_its_undo_bring_back_the_page_its_slots_its_actions_and_its_settings() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let node = pair(&mut w, member.clone(), "Studio", 1);
+    let id = hub_made(&mut w, stock(Some(&launch), "budget", 100));
+    w.ok(member.clone(), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { title: Some("Spend".into()), icon: Some("bar-chart".into()), ..meta(&id) }));
+    let mine = vec![ledger("ledger", "finance.transactions@1"), ledger("mine", "finance.notes@1")];
+    w.ok(member.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { actions: Some(vec![action("prs", &node, 7)]), contracts: Some(mine), ..edit(&id, 101) }));
+    w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "proof" }))));
+    w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "sort": "age" }))));
+    let before = page(&w, &id);
+    assert_eq!((before.version, before.actions.len(), before.approved.len()), (2, 1, 1));
+
+    let reset = SidebarPageUpsert { reset: true, note: Some("Reset to built-in 1.1.0".into()), expected_version: Some(2), ..newer(&id, 200) };
+    // The hub's alone, with its origin, on a View there, at the version read.
+    for who in [member.clone(), World::agent(&w.thread(Some(&launch), "Builds"))] {
+        assert!(matches!(w.refused(who.clone(), Command::SidebarPageUpsert(reset.clone())), Rejected::NotAllowed { .. }));
+        assert!(matches!(w.refused(who, Command::SidebarPageUpsert(SidebarPageUpsert { reset: true, ..edit(&id, 5) })), Rejected::Invalid { .. }));
+    }
+    assert!(matches!(w.hub(Command::SidebarPageUpsert(SidebarPageUpsert { expected_version: Some(1), ..reset.clone() })), Err(Rejected::Conflict { .. })));
+    assert!(matches!(w.hub(Command::SidebarPageUpsert(SidebarPageUpsert { origin: Some(carried_to("1.1.0", 200)), ..reset.clone() })), Err(Rejected::Invalid { .. })));
+    assert_eq!(page(&w, &id), before, "nothing moved");
+
+    let done = w.hub(Command::SidebarPageUpsert(reset)).unwrap();
+    let told = &events_of(&done.events, EventKind::SidebarPageCustomized)[0].detail;
+    assert_eq!((&told["set"], &told["removed"], &told["rev"]), (&json!([]), &json!(["sort", "start"]), &json!(3)));
+    let after = page(&w, &id);
+    assert_eq!((after.version, after.bundle_sha256.clone(), after.contracts.clone()), (3, blob(200), vec![ledger("ledger", "finance.transactions@2")]));
+    assert!(after.actions.is_empty() && after.custom.is_none() && after.custom_rev == 3);
+    assert!(after.origin.as_ref().is_some_and(|origin| origin.is_built_in() && origin.template_version == "1.1.0"));
+    assert_eq!(after.versions.last().unwrap().note.as_deref(), Some("Reset to built-in 1.1.0"));
+    assert_eq!((&after.title, &after.icon, &after.slug, &after.rank, &after.approved), (&before.title, &before.icon, &before.slug, &before.rank, &before.approved));
+    assert_eq!(after.kept(2).unwrap().custom, before.custom, "kept with the version it replaced");
+
+    // Undone: as it was, made of 1.0.0 again, so 1.1.0 is offered again.
+    let undone = w.ok(member.clone(), revert_to(&id, 2));
+    assert_eq!(events_of(&undone.events, EventKind::SidebarPageCustomized)[0].detail["set"], json!(["sort", "start"]));
+    let back = page(&w, &id);
+    assert_eq!((&back.bundle_sha256, &back.contracts, &back.actions, &back.approved), (&before.bundle_sha256, &before.contracts, &before.actions, &before.approved));
+    assert_eq!((before.origin, &back.origin), (Some(stock_origin(100).forked()), &Some(older_edit())));
+    assert!(back.actions.iter().all(|action| back.approves(action)));
+    let (was, now) = (before.custom.unwrap(), back.custom.clone().unwrap());
+    assert_eq!((&now.values, &now.revs, now.rev, back.custom_rev), (&was.values, &was.revs, 4, 4), "its revision goes on");
+
+    // Settings chosen since a reset are never written over by an older set.
+    w.hub(Command::SidebarPageUpsert(SidebarPageUpsert { reset: true, ..newer(&id, 200) })).unwrap();
+    w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "all" }))));
+    w.ok(member.clone(), revert_to(&id, 4));
+    assert_eq!(chosen(&w, &id), (json!({ "start": "all" }), 6));
+}
+
+/// Only its settings differ from the newest stock version: the page and its
+/// lineage are the same before and after, and it is a version all the same,
+/// so Undo is there as for any reset.
+#[test]
+fn a_reset_of_settings_alone_makes_a_version_too() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let id = hub_made(&mut w, stock(Some(&launch), "budget", 100));
+    w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "proof" }))));
+    let as_shipped = SidebarPageUpsert { page: Some(id.clone()), slug: None, project: None, title: None, icon: None, ..stock(Some(&launch), "budget", 100) };
+    // Published as it is without `reset`: nothing new.
+    w.hub(Command::SidebarPageUpsert(as_shipped.clone())).unwrap();
+    assert_eq!(page(&w, &id).version, 1);
+    w.hub(Command::SidebarPageUpsert(SidebarPageUpsert { reset: true, ..as_shipped })).unwrap();
+    let row = page(&w, &id);
+    assert_eq!((row.version, row.custom.clone(), row.origin.clone()), (2, None, Some(stock_origin(100))));
+    w.ok(member.clone(), revert_to(&id, 1));
+    let row = page(&w, &id);
+    assert_eq!((chosen(&w, &id), row.origin), ((json!({ "start": "proof" }), 3), Some(stock_origin(100))), "built in still");
+}
+
+/// Undone after an update, a View nobody edited is held at the version it
+/// went back to, never built in at it: it is told of the newer one, and takes
+/// it when somebody says so. An edit there is an edit of that version.
+#[test]
+fn a_view_brought_back_from_an_update_is_held_at_the_older_version() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let id = hub_made(&mut w, stock(Some(&launch), "budget", 100));
+    w.hub(Command::SidebarPageUpsert(newer(&id, 200))).unwrap();
+    let row = page(&w, &id);
+    assert_eq!(row.kept(1).unwrap().origin, Some(stock_origin(100)), "told what it was made of");
+    assert!(row.kept(2).unwrap().origin.is_none() && !row.is_older_stock());
+
+    w.ok(member.clone(), revert_to(&id, 1));
+    let row = page(&w, &id);
+    assert_eq!(row.origin, Some(stock_origin(100).forked()));
+    assert!(row.is_older_stock());
+    // Edited, and the edit undone: held there still.
+    w.ok(member.clone(), Command::SidebarPageUpsert(edit(&id, 101)));
+    assert!(!page(&w, &id).is_older_stock());
+    assert_eq!(origin_of(&w, &id), stock_origin(100).forked(), "an edit of 1.0.0");
+    for version in [3, 1] {
+        w.ok(member.clone(), revert_to(&id, version));
+        assert!(page(&w, &id).is_older_stock(), "version {version}");
+    }
+    // The update again: built in, at the newer one.
+    w.hub(Command::SidebarPageUpsert(newer(&id, 200))).unwrap();
+    assert!(origin_of(&w, &id).is_built_in() && origin_of(&w, &id).template_version == "1.1.0");
+}
+
+/// Edits carried to a newer version, by the hub or by whoever publishes them:
+/// forked still, made of the newer version, whose bundle and slots are kept
+/// though they were live nowhere, for the update after it too.
+#[test]
+fn edits_carried_to_a_newer_version_are_made_of_it_and_its_bundle_is_kept() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds the board");
+    let (agent, member) = (World::agent(&worker), w.member());
+    let id = hub_made(&mut w, stock(Some(&launch), "budget", 100));
+    w.ok(member.clone(), Command::SidebarPageUpsert(edit(&id, 101)));
+
+    // The hub's: a page of the member's own, never without the slots of what
+    // it is made of, nor over an edit made since it was read.
+    let carried = |bundle: u64, origin: SidebarPageOrigin| SidebarPageUpsert { contracts: Some(vec![ledger("ledger", "finance.transactions@2")]), origin: Some(origin), ..edit(&id, bundle) };
+    let unsaid = SidebarPageOrigin { base_contracts: None, ..carried_to("1.1.0", 200) };
+    assert!(matches!(w.hub(Command::SidebarPageUpsert(carried(102, unsaid))), Err(Rejected::Invalid { .. })));
+    let raced = SidebarPageUpsert { expected_version: Some(1), ..carried(102, carried_to("1.1.0", 200)) };
+    assert!(matches!(w.hub(Command::SidebarPageUpsert(raced)), Err(Rejected::Conflict { .. })));
+    w.hub(Command::SidebarPageUpsert(carried(102, carried_to("1.1.0", 200)))).unwrap();
+    let row = page(&w, &id);
+    assert_eq!((row.version, row.origin.clone(), row.bundle_sha256.clone()), (3, Some(carried_to("1.1.0", 200)), blob(102)));
+    assert_eq!((row.base_version(), row.base_contracts()), (None, Some(&[ledger("ledger", "finance.transactions@2")][..])));
+    assert!(!row.is_older_stock());
+
+    // An agent's: as the hub settled it. Not settled, or settled otherwise
+    // than it says: refused.
+    let takes = |version: &str, base: Option<SidebarPageOrigin>| SidebarPageUpsert { takes_update: Some(version.into()), takes_base: base, ..edit(&id, 103) };
+    let built_in = SidebarPageOrigin { state: SidebarPageOriginState::BuiltIn, ..carried_to("1.2.0", 300) };
+    let other = SidebarPageOrigin { template_id: "finance.savings".into(), ..carried_to("1.2.0", 300) };
+    for (version, base) in [("1.2.0", None), ("1.3.0", Some(carried_to("1.2.0", 300))), ("1.2.0", Some(built_in)), ("1.2.0", Some(other)), ("1.2.0", Some(SidebarPageOrigin { base_contracts: None, ..carried_to("1.2.0", 300) }))] {
+        let refused = w.refused(agent.clone(), Command::SidebarPageUpsert(takes(version, base)));
+        assert!(says(&refused, "`takes_update`"), "{refused:?}");
+    }
+    assert_eq!(page(&w, &id), row);
+    w.ok(agent.clone(), Command::SidebarPageUpsert(takes("1.2.0", Some(carried_to("1.2.0", 300)))));
+    let row = page(&w, &id);
+    assert_eq!((row.version, row.origin.clone()), (4, Some(carried_to("1.2.0", 300))));
+    // Said again as it goes on: no other lineage, and the edit is there.
+    w.ok(agent.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { bundle_sha256: blob(104), ..takes("1.2.0", Some(carried_to("1.2.0", 300))) }));
+    assert_eq!(origin_of(&w, &id), carried_to("1.2.0", 300));
+
+    // Each version it was made of is kept, live here once or not, so the
+    // next update is told apart from it, and so is an earlier one's.
+    let kept = w.store.sidebar_page_blobs().unwrap();
+    for bundle in [100, 101, 102, 103, 104, 200, 300] {
+        assert!(kept.contains(&blob(bundle)), "{bundle}");
+    }
+    w.ok(member.clone(), revert_to(&id, 3));
+    assert_eq!(origin_of(&w, &id), carried_to("1.1.0", 200));
+    w.ok(member.clone(), revert_to(&id, 2));
+    assert_eq!(origin_of(&w, &id), older_edit());
+
+    // A custom View, a new one and a pin take none.
+    let (plain, ..) = page_of(&w.ok(agent.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "plain", 1))));
+    let settled = |up: SidebarPageUpsert| Command::SidebarPageUpsert(SidebarPageUpsert { takes_update: Some("1.2.0".into()), takes_base: Some(carried_to("1.2.0", 300)), ..up });
+    for up in [edit(&plain, 2), publish(Some(&launch), "new", 3)] {
+        assert!(says(&w.refused(agent.clone(), settled(up)), "`takes_update`"));
+    }
+    let sheet = deliverable(&mut w, Some(&launch), "Forecast.xlsx", SHEET);
+    assert!(says(&w.refused(member, settled(pin(Some(&launch), &sheet))), "carries no `html`"));
+}
+
+/// Twenty versions are kept. Many made in a row by one thread give up their
+/// inside first, so what the run started from is there to go back to; the base
+/// and the last good version never go.
+#[test]
+fn the_inside_of_one_threads_run_of_edits_is_dropped_first() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let (one, two) = (World::agent(&w.thread(Some(&launch), "Builds the board")), World::agent(&w.thread(Some(&launch), "Trims it")));
+    let member = w.member();
+    let id = hub_made(&mut w, stock(Some(&launch), "budget", 100));
+    let versions = |w: &World| page(w, &id).versions.iter().map(|version| version.version).collect::<Vec<_>>();
+    let mut bundle = 1_000;
+    let mut edits = |w: &mut World, who: &Actor, times: usize| {
+        for _ in 0..times {
+            bundle += 1;
+            w.ok(who.clone(), Command::SidebarPageUpsert(edit(&id, bundle)));
+        }
+    };
+    // v1 stock; v2..3 the member's; v4..9 one thread's; v10..11 the member's.
+    edits(&mut w, &member, 2);
+    edits(&mut w, &one, 6);
+    edits(&mut w, &member, 2);
+    w.ok(member.clone(), Command::SidebarPageReadyAck(SidebarPageReadyAck { page: id.clone(), version: 6 }));
+    // v12..24, another's: four over.
+    edits(&mut w, &two, 13);
+    // The first run's inside but the last good one, then the second's.
+    assert_eq!(versions(&w), [vec![1, 2, 3, 4, 6, 9, 10, 11, 12], (14..=24).collect()].concat());
+    edits(&mut w, &two, 11);
+    let kept = versions(&w);
+    assert_eq!(kept.len(), SIDEBAR_PAGE_VERSIONS_KEPT);
+    for (version, why) in [(1, "the base"), (6, "the last good one"), (3, "before the first run"), (11, "before the second"), (12, "the second's first"), (35, "the live one")] {
+        assert!(kept.contains(&version), "{why}: {kept:?}");
+    }
+    // Undo all, and no edit of either thread is left.
+    w.ok(member.clone(), revert_to(&id, 11));
+
+    // Versions by turns have no inside: the oldest go, but those a run
+    // follows, and never more than are kept.
+    let id = hub_made(&mut w, stock(Some(&launch), "budget-two", 100));
+    for n in 0..60 {
+        let who = [&one, &one, &member, &two][n % 4];
+        w.ok(who.clone(), Command::SidebarPageUpsert(edit(&id, 2_000 + n as u64)));
+        assert!(page(&w, &id).versions.len() <= SIDEBAR_PAGE_VERSIONS_KEPT);
+    }
+    let row = page(&w, &id);
+    assert!(row.kept(1).is_some() && row.kept(row.version).is_some() && row.versions.len() == SIDEBAR_PAGE_VERSIONS_KEPT);
+}
+
+/// A setting renamed between versions is chosen under one id, then, brought
+/// back to the version that called it otherwise, under the other. Both are
+/// kept, and which was chosen last is told.
+#[test]
+fn the_order_settings_were_chosen_in_is_kept() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 1))));
+    let mut set = |set: serde_json::Value| {
+        w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, set)));
+        page(&w, &id).custom.map_or(json!(null), |custom| json!([custom.values, custom.revs]))
+    };
+    assert_eq!(set(json!({ "start": "all", "tab": null })), json!([{ "start": "all" }, { "start": 1 }]));
+    assert_eq!(set(json!({ "tab": "proof" })), json!([{ "start": "all", "tab": "proof" }, { "start": 1, "tab": 2 }]));
+    // Put back: remembered while an older value is kept that would come back.
+    assert_eq!(set(json!({ "tab": null })), json!([{ "start": "all" }, { "start": 1, "tab": 3 }]));
+    assert_eq!(set(json!({ "tab": "late" })), json!([{ "start": "all", "tab": "late" }, { "start": 1, "tab": 4 }]));
+    // The same value again is a choice too, where the other id lets go.
+    assert_eq!(set(json!({ "start": "all", "tab": null })), json!([{ "start": "all" }, { "start": 5 }]));
+    assert_eq!(set(json!({ "start": null })), json!(null));
+}
+
+/// A value kept from before the setting was put back under its other id, then
+/// chosen again: the page keeps the same value, and it is a change all the
+/// same, told and counted, as it is the latest choice from then on. Once.
+#[test]
+fn a_kept_value_chosen_again_after_its_other_id_was_put_back_is_a_change() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let ids = |of: &[(&str, serde_json::Value)]| of.iter().map(|(id, value)| ((*id).to_owned(), value.clone())).collect::<serde_json::Map<_, _>>();
+    // A choice, and a yes or no whose default is no; each called otherwise by
+    // the older version.
+    for (slug, now, was, value, other) in [("choice", "start", "tab", json!("proof"), json!("late")), ("toggle", "compact", "dense", json!(true), json!(true))] {
+        let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), slug, 1))));
+        let mut set = |of: &[(&str, serde_json::Value)]| {
+            let done = w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, ids(of).into())));
+            let told: Vec<_> = events_of(&done.events, EventKind::SidebarPageCustomized).iter().map(|event| (event.detail["set"].clone(), event.detail["removed"].clone())).collect();
+            let row = page(&w, &id);
+            (told, row.custom_rev, json!(row.custom.map(|custom| (custom.values, custom.revs))))
+        };
+        set(&[(now, value.clone()), (was, json!(null))]);
+        set(&[(was, other)]);
+        let kept = json!(ids(&[(now, value.clone())]));
+        assert_eq!(set(&[(was, json!(null))]).2, json!([kept, ids(&[(now, json!(1)), (was, json!(3))])]), "{slug}: put back last");
+        let again = [(now, value.clone()), (was, json!(null))];
+        assert_eq!(set(&again), (vec![(json!([now]), json!([]))], 4, json!([kept, ids(&[(now, json!(4))])])), "{slug}: chosen last");
+        // The same once more, or beside another setting: that one alone.
+        assert_eq!(set(&again), (Vec::new(), 4, json!([kept, ids(&[(now, json!(4))])])), "{slug}");
+        assert_eq!(set(&[(now, value.clone()), (was, json!(null)), ("sort", json!("age"))]).0, [(json!(["sort"]), json!([]))], "{slug}");
+        // Put back a second time, and everything cleared but it.
+        set(&[(was, json!("x"))]);
+        set(&[(was, json!(null))]);
+        let cleared = SidebarPageCustomize { clear: true, ..customize(&id, ids(&[(now, value), ("sort", json!("age")), (was, json!(null))]).into()) };
+        let done = w.ok(member.clone(), Command::SidebarPageCustomize(cleared));
+        let mut both = [now, "sort"];
+        both.sort_unstable();
+        assert_eq!(events_of(&done.events, EventKind::SidebarPageCustomized)[0].detail["set"], json!(both), "{slug}");
+        let custom = page(&w, &id).custom.unwrap();
+        assert_eq!((custom.rev, json!(custom.revs)), (8, json!(ids(&[(now, json!(8)), ("sort", json!(8))]))), "{slug}");
+    }
+}
+
+/// `takes_update` never takes a View back: a hub rolled back ships an older
+/// version than it is made of. The same version again is fine.
+#[test]
+fn a_view_takes_no_update_to_an_older_version_than_it_is_made_of() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let id = hub_made(&mut w, stock(Some(&launch), "budget", 100));
+    let takes = |version: &str, base: u64, bundle: u64| Command::SidebarPageUpsert(SidebarPageUpsert { takes_update: Some(version.into()), takes_base: Some(carried_to(version, base)), ..edit(&id, bundle) });
+    w.ok(member.clone(), takes("2.0.0", 200, 101));
+    let before = page(&w, &id);
+    for (version, base) in [("1.1.0", 110), ("1.10.0", 111), ("1.0.0", 100)] {
+        assert!(says(&w.refused(member.clone(), takes(version, base, 102)), "older than the `2.0.0`"), "{version}");
+    }
+    assert_eq!(page(&w, &id), before);
+    w.ok(member.clone(), takes("2.0.0", 200, 102));
+    assert_eq!(origin_of(&w, &id), carried_to("2.0.0", 200));
+    w.ok(member, takes("10.0.0", 300, 102));
+    assert_eq!(origin_of(&w, &id), carried_to("10.0.0", 300));
+}
+
+/// An update taken with exactly the page and slots it ships, and no actions,
+/// leaves nothing of anyone's own: built in, as the hub's own update makes
+/// it, never an older version held.
+#[test]
+fn an_update_taken_as_it_ships_is_built_in() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let node = pair(&mut w, member.clone(), "Studio", 1);
+    let wider = vec![ledger("ledger", "finance.transactions@2")];
+    let shipped = SidebarPageOrigin { template_version: "1.1.0".into(), ..stock_origin(200) };
+    let takes = |id: &SidebarPageId, bundle: u64, contracts: Option<Vec<ViewContractSlot>>, actions: Option<Vec<SidebarPageAction>>| {
+        Command::SidebarPageUpsert(SidebarPageUpsert { takes_update: Some("1.1.0".into()), takes_base: Some(carried_to("1.1.0", 200)), contracts, actions, ..edit(id, bundle) })
+    };
+    // Its page, its slots or its actions the member's still: forked. Then the
+    // same as it ships, though made of that version already: built in.
+    for (slug, bundle, contracts, actions) in [("page", 201, Some(wider.clone()), None), ("slots", 200, None, None), ("actions", 200, Some(wider.clone()), Some(vec![action("prs", &node, 7)]))] {
+        let id = hub_made(&mut w, stock(Some(&launch), slug, 100));
+        w.ok(member.clone(), takes(&id, bundle, contracts, actions));
+        assert_eq!(origin_of(&w, &id), carried_to("1.1.0", 200), "{slug}");
+        assert!(!page(&w, &id).is_older_stock(), "{slug}");
+        w.ok(member.clone(), takes(&id, 200, Some(wider.clone()), Some(Vec::new())));
+        let row = page(&w, &id);
+        assert_eq!((row.version, row.origin.clone(), row.base_version()), (3, Some(shipped.clone()), Some(3)), "{slug}");
+        // Sent again: nothing new.
+        w.ok(member.clone(), takes(&id, 200, Some(wider.clone()), Some(Vec::new())));
+        assert_eq!(page(&w, &id), row, "{slug}");
+        // Undone, it is the edit of 1.1.0 it was, told apart from it still.
+        w.ok(member.clone(), revert_to(&id, 2));
+        let row = page(&w, &id);
+        assert_eq!((row.origin.clone().map(|origin| origin.state), row.base_contracts()), (Some(SidebarPageOriginState::Forked), Some(&wider[..])), "{slug}");
+    }
+}
+
+/// An edit made at an earlier version of the template can still be told apart
+/// from it once that version, as it shipped, has left the history: brought
+/// back, its base's slots are known, so its edits can be carried again.
+#[test]
+fn an_edits_base_slots_outlast_the_version_that_kept_them() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let id = hub_made(&mut w, stock(Some(&launch), "budget", 100));
+    w.ok(member.clone(), Command::SidebarPageUpsert(edit(&id, 101)));
+    w.hub(Command::SidebarPageUpsert(newer(&id, 200))).unwrap();
+    let row = page(&w, &id);
+    assert_eq!((row.kept(1).unwrap().origin.clone(), row.kept(2).unwrap().origin.clone()), (Some(stock_origin(100)), Some(older_edit())), "one as it shipped says its slots itself");
+    // One version too many: the first goes, no base of what is live now.
+    for n in 0..SIDEBAR_PAGE_VERSIONS_KEPT as u64 - 2 {
+        w.ok(member.clone(), Command::SidebarPageUpsert(edit(&id, 500 + n)));
+    }
+    let row = page(&w, &id);
+    assert!(row.kept(1).is_none() && row.kept(2).is_some());
+    w.ok(member, revert_to(&id, 2));
+    let row = page(&w, &id);
+    assert_eq!((row.origin.clone(), row.base_version()), (Some(older_edit()), None));
+    assert_eq!(row.base_contracts(), Some(&[ledger("ledger", "finance.transactions@1")][..]));
+    assert!(w.store.sidebar_page_blobs().unwrap().contains(&blob(100)), "and its bundle is kept");
 }
 
 #[test]
@@ -4374,6 +4772,169 @@ fn a_badge_is_its_own_views_and_never_a_pins() {
     let forecast = deliverable(&mut w, Some(&launch), "Forecast.xlsx", SHEET);
     let (pinned, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(Some(&launch), &forecast))));
     assert!(says(&w.refused(member, set_badge(&pinned, Some(count(3)))), "does not support a badge"));
+}
+
+// ---- Settings of a page's own ----
+
+fn customize(page: &SidebarPageId, set: serde_json::Value) -> SidebarPageCustomize {
+    SidebarPageCustomize { page: page.clone(), set: serde_json::from_value(set).unwrap(), clear: false, expected_rev: None }
+}
+
+/// The values chosen for a page's settings, and their revision.
+fn chosen(w: &World, id: &SidebarPageId) -> (serde_json::Value, u64) {
+    let page = page(w, id);
+    let rev = page.customized_rev();
+    if let Some(custom) = &page.custom {
+        assert_eq!((custom.rev, page.custom_rev), (rev, rev), "one revision, said alike");
+    }
+    (page.custom.map_or(json!({}), |custom| json!(custom.values)), rev)
+}
+
+#[test]
+fn a_views_settings_are_changed_key_by_key_and_nothing_else_of_it_changes() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds");
+    let me = World::agent(&worker);
+    let (id, ..) = page_of(&w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 1))));
+    let made = page(&w, &id);
+    assert_eq!(made.custom, None);
+
+    w.now += 60_000;
+    let set = w.ok(me.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "proof", "owners": ["Ana"], "stale_days": 7 }))));
+    let told = events_of(&set.events, EventKind::SidebarPageCustomized);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].detail, json!({ "page": id, "project": launch, "rev": 1, "set": ["owners", "stale_days", "start"], "removed": [], "by": me }), "their ids alone, never a value");
+    let now = page(&w, &id);
+    let custom = now.custom.clone().unwrap();
+    assert_eq!((json!(custom.values), &custom.by, custom.at, custom.rev), (json!({ "owners": ["Ana"], "stale_days": 7, "start": "proof" }), &me, w.now, 1));
+    // No edit of the View: its version, bundle, history, author and when it
+    // was last updated stay.
+    assert_eq!(SidebarPage { custom: None, custom_rev: 0, rev: made.rev, ..now.clone() }, made);
+
+    // By key: the rest stay. `null` puts one back.
+    let member = w.member();
+    let set = w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "all", "owners": null, "never_set": null }))));
+    let told = &events_of(&set.events, EventKind::SidebarPageCustomized)[0].detail;
+    assert_eq!((&told["set"], &told["removed"], &told["rev"]), (&json!(["start"]), &json!(["owners"]), &json!(2)));
+    assert_eq!(chosen(&w, &id), (json!({ "stale_days": 7, "start": "all" }), 2));
+    assert_eq!(page(&w, &id).custom.unwrap().by, member);
+
+    // The same again: nothing written, nobody told.
+    let (rev, same) = (page(&w, &id).rev, w.ok(me.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "all", "owners": null })))));
+    assert!(same.events.is_empty() && page(&w, &id).rev == rev);
+
+    // A new version, a revert and a move keep what was chosen.
+    let kept = chosen(&w, &id);
+    w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 2)));
+    assert_eq!((chosen(&w, &id), page(&w, &id).version), (kept.clone(), 2));
+    w.ok(me.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(1) }));
+    assert_eq!((chosen(&w, &id), page(&w, &id).version, page(&w, &id).versions.len()), (kept.clone(), 3, 3));
+    w.ok(member.clone(), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { home: true, ..meta(&id) }));
+    assert_eq!(chosen(&w, &id), kept);
+
+    // `clear` puts all back first, then sets; with nothing left the row says none.
+    w.ok(member.clone(), Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({ "compact": true })) }));
+    assert_eq!(chosen(&w, &id), (json!({ "compact": true }), 3));
+    let gone = w.ok(member.clone(), Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({})) }));
+    let told = &events_of(&gone.events, EventKind::SidebarPageCustomized)[0].detail;
+    assert_eq!((&told["rev"], &told["removed"]), (&json!(4), &json!(["compact"])));
+    assert_eq!((page(&w, &id).custom, chosen(&w, &id).1), (None, 4), "none chosen, and its revision goes on");
+    // Nothing to put back: nothing written, and no revision of it.
+    for nothing in [SidebarPageCustomize { clear: true, ..customize(&id, json!({})) }, customize(&id, json!({ "compact": null }))] {
+        assert!(w.ok(member.clone(), Command::SidebarPageCustomize(nothing)).events.is_empty());
+    }
+    assert_eq!(chosen(&w, &id), (json!({}), 4));
+}
+
+/// A change made from what was read before a reset is refused after it: the
+/// revision of a View's settings goes on through one, never back to what
+/// somebody read (`expected_rev`).
+#[test]
+fn a_change_read_before_a_reset_never_passes_for_one_read_after_it() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let stale = |refused: Rejected, at: u64, said: u64| assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains(&format!("at revision {at}, not {said}"))), "{refused:?}");
+    let resets = |id: &SidebarPageId| [SidebarPageCustomize { clear: true, ..customize(id, json!({})) }, customize(id, json!({ "start": null }))];
+    for n in 0..2 {
+        let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), &format!("prs-{n}"), 1))));
+        let at = |rev: u64, set: serde_json::Value| Command::SidebarPageCustomize(SidebarPageCustomize { expected_rev: Some(rev), ..customize(&id, set) });
+        w.ok(member.clone(), at(0, json!({ "start": "all" })));
+        assert_eq!(chosen(&w, &id), (json!({ "start": "all" }), 1));
+        w.ok(member.clone(), Command::SidebarPageCustomize(resets(&id)[n].clone()));
+        assert_eq!((page(&w, &id).custom, chosen(&w, &id)), (None, (json!({}), 2)));
+        // Read when nothing was ever chosen, and read before the reset.
+        stale(w.refused(member.clone(), at(0, json!({ "start": "proof" }))), 2, 0);
+        stale(w.refused(member.clone(), at(1, json!({ "start": "proof" }))), 2, 1);
+        // Read after it.
+        w.ok(member.clone(), at(2, json!({ "start": "proof" })));
+        assert_eq!(chosen(&w, &id), (json!({ "start": "proof" }), 3));
+        stale(w.refused(member.clone(), at(1, json!({ "start": "all" }))), 3, 1);
+        stale(w.refused(member.clone(), at(2, json!({ "start": "all" }))), 3, 2);
+        // An update keeps it, chosen or not.
+        w.ok(member.clone(), Command::SidebarPageCustomize(resets(&id)[n].clone()));
+        w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), &format!("prs-{n}"), 2)));
+        assert_eq!(chosen(&w, &id), (json!({}), 4));
+    }
+}
+
+#[test]
+fn a_change_of_settings_says_the_revision_it_read_and_is_held_to_its_size_and_shape() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 1))));
+    let at = |rev: u64, set: serde_json::Value| Command::SidebarPageCustomize(SidebarPageCustomize { expected_rev: Some(rev), ..customize(&id, set) });
+
+    assert!(matches!(w.refused(member.clone(), at(1, json!({ "start": "all" }))), Rejected::Conflict { reason } if reason.contains("at revision 0, not 1")));
+    w.ok(member.clone(), at(0, json!({ "start": "all" })));
+    assert!(matches!(w.refused(member.clone(), at(0, json!({ "start": "proof" }))), Rejected::Conflict { reason } if reason.contains("at revision 1, not 0")));
+    w.ok(member.clone(), at(1, json!({ "start": "proof" })));
+    let kept = (json!({ "start": "proof" }), 2);
+    assert_eq!(chosen(&w, &id), kept);
+
+    for (bad, why) in [
+        (json!({ "Start": "all" }), "a setting's id is lowercase"),
+        (json!({ "a".repeat(33): "all" }), "a setting's id is lowercase"),
+        (json!({ "Start": null }), "a setting's id is lowercase"),
+        (json!({ "start": { "of": "it" } }), "a yes or no, a number, text, or a list of texts"),
+        (json!({ "start": [1] }), "a yes or no, a number, text, or a list of texts"),
+        (json!({}), "say what to change"),
+        (json!({ "note": "x".repeat(SIDEBAR_PAGE_CUSTOM_MOST) }), "at most 8 KiB in all"),
+    ] {
+        assert!(says(&w.refused(member.clone(), Command::SidebarPageCustomize(customize(&id, bad.clone()))), why), "{bad}");
+    }
+    assert_eq!(chosen(&w, &id), kept, "nothing of a refused change is kept");
+    // Counted together, to the byte: `{"note":"…","start":"proof"}`.
+    let room = SIDEBAR_PAGE_CUSTOM_MOST - json!({ "note": "", "start": "proof" }).to_string().len();
+    assert!(says(&w.refused(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "note": "x".repeat(room + 1) })))), "at most 8 KiB in all"));
+    w.ok(member, Command::SidebarPageCustomize(customize(&id, json!({ "note": "x".repeat(room) }))));
+}
+
+/// Settings are changed by whoever may rename the View: never across a
+/// wall, never by the View itself, and a pin has none.
+#[test]
+fn a_views_settings_are_changed_by_who_may_rename_it_and_never_by_itself() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let other = w.project("Other");
+    let member = w.member();
+    let (ours, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "ours", 1))));
+    let change = |page: &SidebarPageId| Command::SidebarPageCustomize(customize(page, json!({ "start": "all" })));
+
+    let elsewhere = w.thread(Some(&other), "Elsewhere");
+    let why = w.refused(World::agent(&elsewhere), change(&ours));
+    assert!(not_found(&why, RowKind::SidebarPage));
+    assert_eq!(why, w.refused(World::agent(&elsewhere), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { title: Some("Mine".into()), ..meta(&ours) })), "as its rename is");
+
+    let view = Actor::Page { page: ours.clone(), member: w.owner.clone() };
+    assert!(matches!(w.refused(view, change(&ours)), Rejected::NotAllowed { .. }));
+    assert_eq!(page(&w, &ours).custom, None);
+
+    let forecast = deliverable(&mut w, Some(&launch), "Forecast.xlsx", SHEET);
+    let (pinned, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(Some(&launch), &forecast))));
+    assert!(says(&w.refused(member, change(&pinned)), "does not support settings"));
 }
 
 #[test]

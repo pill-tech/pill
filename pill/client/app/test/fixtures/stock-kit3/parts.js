@@ -26,7 +26,7 @@ var skButton = function (text, kind, press, o) {
   if (press) b.addEventListener("click", function () { press(b); });
   return b;
 };
-/* The bar's search: it opens in the tabs' place, by its button or by `/`. Escape closes it and lets the words go. */
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
 var skSearch = function (o) {
   var set = function (on) {
     o.field.hidden = !on; o.tabs.hidden = on;
@@ -43,16 +43,22 @@ var skSearch = function (o) {
   document.addEventListener("keydown", function (e) {
     var t = e.target;
     if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
     e.preventDefault(); set(true);
   });
   return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
 };
 /* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
 var skSec = function (into, title, tally) {
   var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
   s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
   t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
-  if (tally) h.append(skEl("span", "u-tally", tally));
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
   t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
   s.append(h, b); into.append(s); return b;
 };
@@ -68,7 +74,7 @@ var skAttn = function (into, o) {
   into.textContent = ""; into.hidden = !o; if (!o) return;
   var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
   g.setAttribute("aria-label", o.verb + ": " + o.title);
-  m.append(skEl("span", null, o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
   g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
   if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
 };

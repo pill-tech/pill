@@ -10,7 +10,7 @@ import type { Json, Row } from "@pill/sync";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import { getPlatform, hashFor, setHashOpener } from "../platform";
-import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, followAppLock, pinsReadUnknown, pushWantedFrom, startBridgeRuntime } from "../platform/bridgeRuntime";
+import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, followAppLock, pinsReadUnknown, startBridgeRuntime } from "../platform/bridgeRuntime";
 import type { AppLockState, AskLike, BridgeRuntime as Runtime, SaidMeta } from "../platform/bridgeRuntime";
 import { isForeground, onForegroundEvent } from "../platform/foreground";
 import type { DeepLinkTarget, PendingAppIntent, PendingShare, QuickReply, SharePayload, ShareTargets } from "../platform/types";
@@ -29,7 +29,6 @@ import { shownIcon } from "../craft/capsules";
 import { awaitPicture, pictureInMemory, warmPicture } from "../pictures";
 import { createShareTargetSync, shareThumbnail } from "../platform/shareTargetSync";
 import { chatInUse, chatOnScreen, inAppLinkHash, inAppOn } from "../chat/inApp";
-import { heldHub } from "./link";
 import { selfDevice } from "../settings/deviceState";
 import { ASSISTANT_NAME, Ic, LOCKUP, cap, str } from "../ui";
 import { dismissToast, isToastOpen, toast } from "../kit/Toast";
@@ -45,6 +44,7 @@ import { installSwipeBack, installSystemBack, swipeBackWanted, systemBack } from
 import { useWidgetSync } from "./widgetSync";
 import { linkRoute } from "./widgetLaunch";
 import { lockState, setLockState } from "./appLockState";
+import { pushIds, pushWanted, setPushRefresh } from "./pushRegistration";
 import { isPopoutWindow } from "./popout";
 import "../design/app-lock.css";
 import "./swipe-back.css";
@@ -121,32 +121,7 @@ function askHasPins(ask: string): Promise<boolean | undefined> {
   return Promise.race([read, late]).finally(() => clearTimeout(timer));
 }
 
-/** The hub's id (as pill.link names it) and this device's, as kept with the pairing; null before both are known. */
-function ids(): { hub: string; device: string } | null {
-  try {
-    const held = JSON.parse(heldHub() ?? "{}") as Row;
-    const hub = str(held.hubId);
-    const device = selfDevice();
-    return hub && device ? { hub, device } : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Whether this device takes pushes (`pushWantedFrom`): null until the member's row and this device's are both in the
- * copy, so the first registration (or letting go) never runs on rows not come yet.
- */
-function pushWanted(): boolean | null {
-  const p = the();
-  const me = status()?.member;
-  const device = selfDevice();
-  if (!me || !device) return null;
-  const member = p.row("member", me);
-  const row = p.row("device", device);
-  if (member === undefined || row === undefined) return null;
-  return pushWantedFrom(member, device);
-}
+export { refreshPushRegistration } from "./pushRegistration";
 
 /** A shared item as a new thread's draft: its title, words and address, one to a line, never sent by itself. */
 export function shareDraft(s: SharePayload): string {
@@ -594,7 +569,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       // A screen signed in already keeps its own hub and drops a pairing link (as `main.tsx` does when opened at one):
       // nothing pairs from here.
       pair: () => {},
-      ids,
+      ids: pushIds,
       pushWanted,
       // As the copy catches up, never held back for a resume (`Pill.onCaughtUp`).
       onCaughtUp: (fn) => p.onCaughtUp(fn),
@@ -615,6 +590,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       win: window,
     });
     rt = runtime;
+    setPushRefresh(() => void runtime.refreshPush(true));
     runtime.showing(chatShown() ? IN_APP_SURFACE : null);
     // The rows push depends on, kept watched (a row is read only while watched): the member's choices and this
     // device's own; a change registers or lets the registration go.
@@ -631,6 +607,19 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     };
     watchRows();
     const offStatus = p.onStatus(watchRows);
+    // And the workspace's, which says the hub's id to a device paired directly (`pushIdsFrom`): once it does, the device
+    // registers, and the replies typed for that hub go. Only where an id is used: reading the pairing (`heldHub`) takes
+    // it as this screen's, which a browser tab must not do to one another tab made.
+    let offWorkspace = () => {};
+    if (mobileKind(platform.kind) || platform.push.quickReplies) {
+      let hub = pushIds()?.hub;
+      offWorkspace = p.watchRow("workspace", "workspace", () => {
+        void runtime.refreshPush();
+        const now = pushIds()?.hub;
+        if (now && now !== hub) void runtime.drainReplies();
+        hub = now;
+      });
+    }
     // Back: never from behind the lock (Android's system Back then puts the app in the back, as it does).
     const coarse = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
     const offSwipe = swipeBackWanted(platform.kind, navigator as Navigator & { standalone?: boolean }, coarse)
@@ -639,6 +628,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     const offSystemBack = installSystemBack(window, () => !lock.state().locked && systemBack(document, back));
     return () => {
       rt = null;
+      setPushRefresh(null);
       // A share or Shortcut still waiting on its destination goes with the runtime.
       cancelPlaceWait();
       offSwipe();
@@ -646,6 +636,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       runtime.stop();
       offLock();
       offStatus();
+      offWorkspace();
       offFront();
       for (const off of offRows.splice(0)) off();
     };

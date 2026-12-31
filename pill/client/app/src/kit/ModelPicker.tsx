@@ -211,9 +211,10 @@ export interface ModelPickerProps {
   side?: "top" | "bottom";
   /**
    * `away`: its chip had stepped out and nothing else took the focus, so the focus has no chip to go back to. `left`: the
-   * address changed under it: nobody closed it, so the focus is not to be moved for it.
+   * address changed under it: nobody closed it. `to`: what was pressed, or took the focus, instead (`wentTo`): the focus is
+   * that one's.
    */
-  onClose?: (away: boolean, left?: boolean) => void;
+  onClose?: (away: boolean, left?: boolean, to?: Element | null) => void;
   /**
    * Handed the picker's own open, for a caller that opens it without a press on its chip (the composer's `/model`).
    * `mine`: the caller moves the focus itself once it closes (`onClose`), so ui-sdk, which would give it back to what had
@@ -343,11 +344,31 @@ export function useUnseen(open: () => boolean, box: () => HTMLElement | null, cl
 /** Whether a popover that closes leaves the focus no chip to go back to: it stood on something else, and the focus did not go elsewhere. */
 export const stoodAway = (stand: () => HTMLElement | undefined, why?: { reason: string }): boolean => !!untrack(stand) && why?.reason !== "outside-press" && why?.reason !== "focus-out";
 
+/** Why ui-sdk asks a popover to close, and what a person did for it. */
+export interface CloseWhy {
+  reason: string;
+  event?: Event;
+  cancel?: () => void;
+}
+
+/** What takes the focus itself as it is pressed: a control, never a part of the page that only code may focus. */
+const TAKES_FOCUS = "a[href],button,input,select,textarea,summary,[contenteditable]:not([contenteditable=false]),[tabindex]:not([tabindex='-1'])";
+
+/**
+ * The control a person went to instead, as they closed a popover: another one pressed, or the focus moved off to it. Null
+ * where they only closed it (Escape, a pick, its Close, a press on the page or on a sheet's scrim).
+ */
+export function wentTo(why?: CloseWhy): Element | null {
+  if (why?.reason === "focus-out") return document.activeElement ?? document.body;
+  const at = why?.reason === "outside-press" ? why.event?.target : null;
+  return at instanceof Element ? at.closest(TAKES_FOCUS) : null;
+}
+
 /**
  * Whether a popover asked to close stays up: ui-sdk closes one whose chip is no longer drawn, and one with something else
  * to stand on (`stand`: what `useStand` would hand it over to) moves onto that instead. A phone's sheet just stays.
  */
-export function staysUp(o: boolean, why: { reason: string; cancel?: () => void } | undefined, stand: (() => HTMLElement | null | undefined) | undefined): boolean {
+export function staysUp(o: boolean, why: CloseWhy | undefined, stand: (() => HTMLElement | null | undefined) | undefined): boolean {
   if (o || why?.reason !== "anchor-hidden" || !untrack(() => stand?.())) return false;
   why.cancel?.();
   return true;
@@ -439,7 +460,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     });
     seen.observe(el);
   };
-  const shut = (o: boolean, why?: { reason: string; cancel?: () => void }, left = false) => {
+  const shut = (o: boolean, why?: CloseWhy, left = false) => {
     if (staysUp(o, why, () => props.stand?.())) return;
     const change = openChange(untrack(open), o);
     if (!change) return;
@@ -457,7 +478,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
       take();
     }
     setOpen(o);
-    if (change === "close") props.onClose?.(!left && stoodAway(stand, why), left);
+    if (change === "close") props.onClose?.(!left && stoodAway(stand, why), left, wentTo(why));
   };
   // Opened by its caller (`/model`): as a press on its chip would, never while it is turned off.
   untrack(() => props.opener)?.((own = false) => {
@@ -554,7 +575,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
             sources={sources()}
             favs={favs}
             add={props.add ?? ADD_MODELS}
-            close={() => shut(false)}
+            close={(left) => shut(false, undefined, left)}
             iconOf={props.iconOf}
             onView={(id) => {
               at = id;
@@ -597,7 +618,8 @@ interface PanelProps {
   sources?: boolean;
   favs: Favs;
   add: string;
-  close: () => void;
+  /** `left`: it goes with the page, to another address (`onClose`'s own `left`). */
+  close: (left?: boolean) => void;
   iconOf?: IconOf;
   /** The strip chose a view: the box takes that view's height. */
   onView?: (view: string) => void;
@@ -1080,9 +1102,10 @@ export function PickPanel(props: PanelProps): JSX.Element {
           aria-label={W.add}
           title={W.add}
           onClick={(e) => {
-            // A modified press is the browser's: a tab of its own. A plain one closes the picker and goes.
+            // A modified press is the browser's: a tab of its own. A plain one closes the picker and goes: said as the address
+            // changing is, so no words behind it are given the focus, nor a phone's keyboard brought up, on the way out.
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
-            props.close();
+            props.close(true);
           }}
         >
           <Ic i="i-plus" class="u-ic" />

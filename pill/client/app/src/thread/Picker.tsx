@@ -12,7 +12,7 @@ import { For, Show, createEffect, createMemo, createSignal, untrack } from "soli
 import type { JSX } from "@solidjs/web";
 import { allTargets, coversThread, reachOf, targetLabel } from "@pill/sync";
 import type { Reaching, Row } from "@pill/sync";
-import { takesPlaceRoom } from "../queue/placeLoad";
+import { runningOnPlace } from "../queue/placeLoad";
 import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/solid/listbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { useModel } from "../model";
@@ -22,7 +22,8 @@ import { useRow } from "../sync";
 import { useTargets } from "../settings/useTargets";
 import type { TargetScope } from "../settings/useTargets";
 import { onAddressChange } from "../kit/frame";
-import { ModelPicker, staysUp, stoodAway, useStand, useStandWidth, useUnseen } from "../kit/ModelPicker";
+import { ModelPicker, staysUp, stoodAway, useStand, useStandWidth, useUnseen, wentTo } from "../kit/ModelPicker";
+import type { CloseWhy } from "../kit/ModelPicker";
 import { readValue, sameValue } from "../kit/modelPick";
 import type { PickRow, PickValue } from "../kit/modelPick";
 import { isOn, serves } from "./modelHarnesses";
@@ -159,9 +160,10 @@ function showChosen(list: HTMLElement): void {
  * `side`: where the popovers open: `top` from a composer's chip (one that places work, `where`), else `bottom`.
  * `onClose`: told whenever the open model picker (or the place or lock popover) closes (Escape, a press outside, a pick that ends it, its Close), but
  *   not when the picker is unmounted while open (an unmount says no close), as when the work turns place-only
- *   (`modelless`) under an open picker. `away`: the focus has no chip to go back to (`stoodAway`). `left`: the place or
- *   lock popover closed because what it was open over went (the address changed, its thread out of sight, its chip gone):
- *   nobody closed it, so the focus is not to be moved for it.
+ *   (`modelless`) under an open picker. `away`: the focus has no chip to go back to (`stoodAway`). `left`: whichever
+ *   was open (the model picker too) closed because the address changed under it, or the place or lock popover because its
+ *   thread went out of sight or its chip went: nobody closed it, so a phone's keyboard is not to be raised for it. `to`: the
+ *   control a person went to instead, which has the focus (`wentTo`).
  * `only`: the models it may offer at all (Dictation's cleanup: only models an account serves).
  * `harnesses`: the harnesses it may offer them under (a system job's: only those that run it bare, `runsBare`).
  * `stand`: what an open picker stands on while its chip is not drawn (`useStand`): a composer's own box.
@@ -171,7 +173,7 @@ function showChosen(list: HTMLElement): void {
  * `revert`: counts the picks refused: each puts an open model picker back on `value` (`ModelPicker`).
  * `heading`: where a pick on its way to the hub takes it: a pick back to `value` is then a change, and that pick again none.
  */
-export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: (away: boolean, left?: boolean) => void; opener?: (open: (mine?: boolean) => boolean) => void; stand?: () => HTMLElement | null | undefined }): JSX.Element {
+export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: (away: boolean, left?: boolean, to?: Element | null) => void; opener?: (open: (mine?: boolean) => boolean) => void; stand?: () => HTMLElement | null | undefined }): JSX.Element {
   const m = useModel();
   // Targets only for a picker that places work; the others never read them.
   const targets = untrack(() => props.where && !props.placeless) ? useTargets(() => ({ project: props.where?.project ?? null, thread: props.where?.thread ?? null, fresh: props.where?.fresh === true })) : () => null;
@@ -244,10 +246,8 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   const running = d.running;
   const room = (p: Row) => {
     if (p.state !== "on") return p.state === "off" ? t("composer.place.off") : cap(str(p.state));
-    const one = m.places().length === 1;
-    // As the hub counts its slots: a top-level assistant main thread takes none of a place's room.
-    const own = str(m.workspace()?.assistant_thread) || null;
-    const busy = running().filter((t) => t && (t.place === p.id || (!t.place && one)) && takesPlaceRoom(t, own)).length;
+    // As the hub counts its slots: a cloud sandbox's run is at no place, and a top-level assistant main thread takes none.
+    const busy = runningOnPlace(running(), str(p.id), str(m.workspace()?.assistant_thread) || null);
     return t("composer.place.free", { n: String(Math.max(0, Number(p.at_once ?? 0) - busy)) });
   };
   // The places a thread can be pinned to: those in its reach.
@@ -573,7 +573,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // `title`: an Isolated VM's says its badge in full, any other's only while part of its name is not drawn; never on a
   // phone, where a press opens the sheet that says it.
   const lockedChip = (l: () => MobilityLock) => (
-    <Popover open={lockOpen()} onOpenChange={(o: boolean, why?: { reason: string; cancel?: () => void }) => void (staysUp(o, why, props.stand) || (o && setMine(false), setLockOpen(o), !o && props.onClose?.(stoodAway(lockStand, why))))}>
+    <Popover open={lockOpen()} onOpenChange={(o: boolean, why?: CloseWhy) => void (staysUp(o, why, props.stand) || (o && setMine(false), setLockOpen(o), !o && props.onClose?.(stoodAway(lockStand, why), false, wentTo(why))))}>
       <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} data-vm={l().machine ? "" : undefined} aria-label={t("composer.place.locked", { place: targetSaid(l().label), why: whyLocked(l().kind) })} title={(l().machine || lockCut()) && !phone() ? targetSaid(l().label) : undefined}>
         <Ic i="i-lock" class="u-ic" />
         <span class="u-mp-place-n pkcm">{l().machine ?? targetSaid(l().label)}</span>
@@ -605,7 +605,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   );
   const placeChip = () => (
     <Show when={!managed() && showPlaceChoice()} fallback={<Show when={managed()?.agentManaged ? managed() : null}>{(l) => <AgentManagedPill at={l().agentManaged!} detail={l().detail} chip />}</Show>}>
-      <Popover open={popOpen()} onOpenChange={(o: boolean, why?: { reason: string; cancel?: () => void }) => void (staysUp(o, why, props.stand) || (o && setMine(false), setPopOpen(o), !o && props.onClose?.(stoodAway(popStand, why))))}>
+      <Popover open={popOpen()} onOpenChange={(o: boolean, why?: CloseWhy) => void (staysUp(o, why, props.stand) || (o && setMine(false), setPopOpen(o), !o && props.onClose?.(stoodAway(popStand, why), false, wentTo(why))))}>
         {/* The kit's chip (spec 7.2: named "Where it runs:" and the place), as tall and spaced as the model's beside it. */}
         <PopoverTrigger class="u-btn u-mp-place pkc plc" data-pkline={hold} data-vm={placeVm() ? "" : undefined} aria-label={props.modelless && typeof props.label === "string" && props.label ? props.label : placeSaid()} title={placeChain() || (placeVm() && !phone()) ? placeSaid() : undefined}>
           {/* Its mark, for a composer's row too narrow for its name (composer-next.css). */}

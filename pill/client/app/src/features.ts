@@ -13,6 +13,7 @@ import { capsulesSaidBy } from "./craft/which";
 import { archivesOfferedBy } from "./deliverables/archive/offered";
 import { chineseOfferedBy } from "./i18n/offered";
 import { lowBandwidthReadBy } from "./lowBandwidth";
+import { overviewSaidBy } from "./project/overviewOffered";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { lowBandwidthMode, status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
@@ -70,6 +71,7 @@ export const PRODUCT_FEATURE_IDS = [
   "composer_superpowers",
   "sent_paste_chips",
   "stock_view_updates",
+  "stock_view_edits",
   "routines_ux_v2",
   "composer_ux_v2",
   "answered_ask_parts",
@@ -103,13 +105,16 @@ export const PRODUCT_FEATURE_IDS = [
   "antigravity_verification",
   "views_kit_3",
   "view_open_links",
+  "view_customize",
   "asks_notices_ux_v2",
   "low_bandwidth_mode",
   "vault_card_save",
   "sandbox_screens",
+  "desktop_update_control",
   "web_token_hardening",
   "sandbox_provider_pinned_only",
   "native_action_ui",
+  "project_overview_v2",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];
@@ -139,6 +144,8 @@ chineseOfferedBy(() => (status()?.features ? hasFeature("i18n_chinese") : null))
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that lead to the Terminal's screen, or draw it.
 terminalOfferedBy(() => hasFeature("terminal"));
+// And those that draw a project's Overview, or list its outcomes in the sidebar: null until the hub has said what it offers.
+overviewSaidBy(() => (status()?.features ? hasFeature("project_overview_v2") : null));
 // And what words a View's briefs: the kit an agent makes it with, and the shapes it may start from.
 kit3OfferedBy(() => hasFeature("views_kit_3"));
 // And every screen that holds what would load by itself on a slow line, with what that line says of itself.
@@ -166,3 +173,11 @@ export const deviceNodeOffered = (): boolean => hasFeature("device_last_active")
 
 // And whether the hub's approvals of Views' scripts say the rules they were given under (`@pill/sync` `PAGE_APPROVAL_POLICY`).
 approvalRulesSaidBy(() => status()?.features?.includes(APPROVAL_POLICY_FEATURE) === true);
+
+/**
+ * The hub's agents read a View by its sections and change it by them (`@pill/sync` `VIEW_SECTIONS`): a feature of the
+ * frames, not a part of the app. What the app writes for an agent names `sidebar_page_patch`, `outline` or `section` only
+ * where this is said: a hub from before it has none of them.
+ */
+export const VIEW_SECTIONS_FEATURE = "view_sections";
+export const viewSectionsOffered = (): boolean => status()?.features?.includes(VIEW_SECTIONS_FEATURE) === true;

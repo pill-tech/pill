@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -75,11 +76,8 @@ async function openChrome(url) {
   await send("Runtime.enable", {}, sessionId);
   await send("Page.enable", {}, sessionId);
   await send("Page.navigate", { url }, sessionId);
-  const run = async (expression) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500));
-    return r.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(send, sessionId, expression);
   const until = async (expression, ms = 15_000) => {
     const end = Date.now() + ms;
     for (;;) {
@@ -229,6 +227,8 @@ export const openThread = (id, project) => (window.__opened ??= []).push([id, pr
 export const place = () => ({ project: null, screen: { kind: "none" } });
 export const onLeave = () => () => {};
 export const go = () => {};
+export const phone = () => false;
+export const stepInFlight = () => false;
 `;
 
 const ENTRY = `import { render } from "@solidjs/web";
@@ -264,11 +264,14 @@ function Pane() {
   const children = useChildRoles(() => startedRows());
   const started = createMemo(() => startedLines(children.childById().values(), children.roleOf, ${J(ME)}), { equals: sameStarted });
   const { peerHolding, trayItems } = useTrayRows({ id: () => ${J(ME)}, row, turns: () => TURNS as any, jobs: () => [], running: () => true, waitingByAction: () => false, startedRows, started, children });
+  // The foot has room for its list (\`thread/footRoom.ts\`).
+  const [open, setOpen] = createSignal(false, { ownedWrite: true });
+  const room = { drawn: () => open(), fits: () => true, press: (_: string, on: boolean) => void setOpen(on), fold: () => void setOpen(false) };
   return (
     <main>
       <p id="peer">{peerHolding() ?? ""}</p>
       <p id="discussions">{started().filter((d) => d.discussion).map((d) => d.thread).join(",")}</p>
-      <Tray thread={${J(ME)}} items={trayItems()} ready onJob={() => {}} onShow={() => {}} onGone={() => {}} />
+      <Tray thread={${J(ME)}} items={trayItems()} ready onJob={() => {}} onShow={() => {}} onGone={() => {}} room={room} field={() => null} />
     </main>
   );
 }

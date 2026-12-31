@@ -15,6 +15,8 @@ import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ENDS, ROUND } from "./pill-ends.mjs";
+import { inViewFrames } from "./view-frames.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -145,26 +147,6 @@ const typeInto = (el, text) => `(() => { const f = ${el}; const set = Object.get
 const press = (scope, sel, text) => `[...${scope}.querySelectorAll(${J(sel)})].find((b) => b.textContent.trim() === ${J(text)}).click()`;
 const ERRORS = (app) => app.said.filter((s) => (s.level === "error" && !/favicon|ERR_|net::|^\[network\]/i.test(s.text)) || /PRIMITIVE_IN_EFFECT_CALLBACK|CLEANUP_IN_FORBIDDEN_SCOPE/.test(s.text));
 
-/** Evaluated in every view's frame (each a process of its own): what each said. */
-async function inViewFrames(app, expression, sessions) {
-  const out = [];
-  const { targetInfos } = await app.cdp("Target.getTargets", {});
-  for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
-    try {
-      let session = sessions.get(t.targetId);
-      if (!session) {
-        ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
-        sessions.set(t.targetId, session);
-      }
-      const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-      out.push(r.result?.value);
-    } catch {
-      // A frame gone since it was listed.
-    }
-  }
-  return out;
-}
-
 /**
  * A picture of the window as the device shows it: a finger's device draws no scrollbar at rest in a view's frame
  * either. The frame is a process of its own, which the page's own emulation does not reach, and a new document each
@@ -268,7 +250,7 @@ test("an ask with a web page, a text page and a Markdown page, each drawn as wha
       // from the ask with no edge drawn round it, the web page's sheet set into its tray with corners of its own.
       const soft = await app.run(`(() => {
         const h = ${board}, cs = (el) => getComputedStyle(el);
-        const pill = (el) => { const r = el.getBoundingClientRect(); return parseFloat(cs(el).borderTopLeftRadius) >= Math.min(r.width, r.height) / 2 - 1; };
+        const pill = (el) => ${ENDS}(el).off <= ${ROUND};
         const parts = [...h.querySelectorAll('.pgr-v [data-slot=segmented-control-item]')], acts = [...h.querySelectorAll('.pgr-a > button')];
         const tray = h.querySelector('.pgr-c.is-html .vhv > .vpw'), ts = cs(tray), tr = tray.getBoundingClientRect(), sheet = tray.querySelector('iframe.vfr').getBoundingClientRect();
         const others = [${section("Release notes")}, ${section("Launch plan")}].map((x) => cs(x.querySelector('.pgr-c')));
@@ -1252,7 +1234,7 @@ const surfaceAt = `(() => {
   const t = dlv.querySelector('.dla-page-tools');
   const b = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { l: Math.round(r.left * 10) / 10, r: Math.round(r.right * 10) / 10, t: Math.round(r.top * 10) / 10, b: Math.round(r.bottom * 10) / 10, m: Math.round((r.top + r.bottom) / 2), w: Math.round(r.width), h: Math.round(r.height) }; };
   const named = (x) => x.textContent.trim() || x.getAttribute('aria-label');
-  // What is drawn: the page's zoom leaves the line where it has no room (a phone), for a place over the page's foot.
+  // What is drawn: the page's zoom leaves the line where it has no room (a phone), for the line under the page.
   const tools = [...t.querySelectorAll('button')].filter((e) => e.getClientRects().length);
   const bar = dlv.querySelector(':scope > .dlv-bar');
   const barActs = [...bar.querySelectorAll('.dlv-bar-slot[data-slot=right] > :is(button, [role=button])')].filter((e) => e.getBoundingClientRect().width > 0);
@@ -1260,7 +1242,7 @@ const surfaceAt = `(() => {
   const tracks = [...t.querySelectorAll('.vsg')];
   return {
     where: t.closest('.dlv-bar') ? 'bar' : t.closest('.dlv-tool-row') ? 'row' : t.closest('.dlv-bottom') ? 'bottom' : 'own',
-    surface: b(dlv), zoomOver: !!dlv.querySelector('.dla-zoom-over')?.getClientRects().length, labels: tools.map(named), boxes: tools.map(b), tracks: tracks.map(b),
+    surface: b(dlv), zoomUnder: !!dlv.querySelector('.dla-zoom-foot')?.getClientRects().length, zoomFoot: b(dlv.querySelector('.dla-zoom-foot')), labels: tools.map(named), boxes: tools.map(b), tracks: tracks.map(b),
     rows: [...new Set(tools.map((x) => { const r = x.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 6); }))].length,
     words: [...t.querySelectorAll('.vsg.vsg-w .vtw')].every((w) => w.getBoundingClientRect().width > 4),
     checked: tools.filter((x) => x.getAttribute('aria-checked') === 'true').map(named),
@@ -1272,7 +1254,7 @@ const surfaceAt = `(() => {
     over: t.scrollWidth > t.clientWidth + 1 || (t.closest('.dlv-tool-row, .dlv-bottom, .dlv-bar-slot')?.scrollWidth ?? 0) > (t.closest('.dlv-tool-row, .dlv-bottom, .dlv-bar-slot')?.clientWidth ?? 0) + 1,
     ownRow: dlv.querySelectorAll('.dla-html .dla-tools').length,
     // Soft and flat here too: each track a pill, its parts and Full screen pills, none ringed.
-    pills: tracks.every((x) => parseFloat(getComputedStyle(x, '::before').borderTopLeftRadius) >= 16) && tools.every((x) => { const r = x.getBoundingClientRect(); return parseFloat(getComputedStyle(x).borderTopLeftRadius) >= Math.min(r.width, r.height) / 2 - 1; }),
+    pills: tracks.every((x) => parseFloat(getComputedStyle(x, '::before').borderTopLeftRadius) >= 16) && tools.every((x) => ${ENDS}(x).off <= ${ROUND}),
     rings: tools.filter((x) => x.getAttribute('aria-checked') === 'true').map((x) => getComputedStyle(x).boxShadow).filter((x) => x !== 'none'),
   };
 })()`;
@@ -1318,7 +1300,7 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
           gutter: Math.round(v.querySelector(':scope > .vpw').getBoundingClientRect().width) - v.querySelector(':scope > .vpw').clientWidth,
           edges: [Math.round(f.getBoundingClientRect().left - d.getBoundingClientRect().left), Math.round(d.getBoundingClientRect().right - f.getBoundingClientRect().right)],
           stageScrolls: v.querySelector(':scope > .vpw').scrollHeight > v.querySelector(':scope > .vpw').clientHeight + 1,
-          liveH: Math.round(d.querySelector('.dla-html-live').getBoundingClientRect().height),
+          liveH: Math.round(d.querySelector('.dla-html-live').getBoundingClientRect().height), footH: Math.round(d.querySelector('.dla-page-foot').getBoundingClientRect().height),
           card: { margin: vs.marginTop, border: vs.borderTopWidth, radius: vs.borderTopLeftRadius, stage: ps.borderTopWidth, corner: ps.borderTopLeftRadius },
           flush: Math.round(v.querySelector(':scope > .vpw').getBoundingClientRect().left - d.getBoundingClientRect().left) + Math.round(d.getBoundingClientRect().right - v.querySelector(':scope > .vpw').getBoundingClientRect().right),
           over: document.documentElement.scrollWidth > innerWidth + 1,
@@ -1335,7 +1317,7 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
       // Its tools stand where the surface keeps every file's: the bar from 880px, the row under a narrower bar, a
       // phone's bottom bar; one line in each, every tool there.
       assert.deepEqual(at.labels, ["Preview", "Source", "Desktop", "Mobile", "Light", "Dark", ...(w > 600 ? ZOOMS : []), "Full screen"], `${name}: every tool, in one place`);
-      assert.equal(at.zoomOver, w <= 600, `${name}: its zoom drawn once: on the line, or over the page where that is full`);
+      assert.equal(at.zoomUnder, w <= 600, `${name}: its zoom drawn once: on the line, or under the page where that is full`);
       assert.equal(at.where, w >= 1024 ? "bar" : w > 600 ? "row" : "bottom", `${name}: in the surface's own place for tools: ${at.where}`);
       assert.equal(at.rows, 1, `${name}: one line, never two: ${J(at.boxes)}`);
       assert.equal(at.over, false, `${name}: nothing past its line`);
@@ -1358,7 +1340,16 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
       assert.deepEqual(seen.edges, [0, 0], `${name}: the page itself edge to edge, no strip beside it: ${J(seen)}`);
       assert.ok(seen.gutter === 0 && !seen.stageScrolls, `${name}: the stage keeps no gutter and never scrolls: ${J(seen)}`);
       assert.equal(seen.scale < 1, !seen.narrow && seen.stage < 1024, `${name}: a desktop's page drawn smaller only in a room narrower than a desktop: ${J(seen)}`);
-      assert.ok(seen.stageH >= seen.liveH - 2, `${name}: the room is the surface's whole height: ${J(seen)}`);
+      assert.ok(seen.stageH >= seen.liveH - seen.footH - 2, `${name}: the room is the surface's whole height, less the line under it: ${J(seen)}`);
+      // 1px of rule and the 50px that a phone's zoom and the tools under it share.
+      assert.equal(seen.footH, w > 600 ? 0 : 51, `${name}: nothing under the page but a phone's zoom: ${J(seen)}`);
+      if (w === 390) {
+        // The phone's two lines, each on its own edge: the zoom's pill and the tracks keep the 16px gutter, and Full screen
+        // ends 8px from the edge, under More, whose clear edge is counted.
+        const ends = { zoom: at.zoomFoot.r, tracks: at.tracks[0].l, full: at.full.r, more: at.lastAct.r };
+        const want = { zoom: 374, tracks: 16, full: 382, more: 382 };
+        for (const k of Object.keys(want)) assert.ok(Math.abs(ends[k] - want[k]) <= 0.5, `${name}: ${k} at ${want[k]}px: ${J(ends)}`);
+      }
       assert.equal(seen.note, false, "read only here: no Note");
       assert.equal(seen.inlineTitle, false, "named once, by the surface's own bar");
       for (const leak of LEAKS) assert.ok(!seen.text.includes(leak), `${name}: none of its source in Preview: ${leak}`);
@@ -1383,6 +1374,22 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
         assert.ok(tapped.includes(TAPPED), `a press heard by its own script: ${J(tapped)}`);
       }
       await snap(app, sessions, join(shots, `surface-${name}-preview.png`));
+      if (name === "phone-dark") {
+        // The bar's end moves at 440px (8px from the edge up to it, the gutter over it): the line under it moves with it.
+        for (const width of [360, 440, 441, 560]) {
+          step(`${name}: ${width}px wide, Full screen still under the bar's last action`);
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height: h, deviceScaleFactor: 0, mobile: true });
+          await app.until(`Math.round(document.querySelector('section.dlv:has(.dla-html)').getBoundingClientRect().width) === ${width}`, 10_000);
+          await sleep(300);
+          const now = await app.run(surfaceAt);
+          assert.equal(now.where, "bottom", `${width}px: a phone's bottom bar`);
+          assert.ok(Math.abs(now.full.r - now.lastAct.r) <= 1.5, `${width}px: Full screen stands under the bar's last action: ${J([now.full, now.lastAct])}`);
+          assert.ok(now.rows === 1 && !now.over, `${width}px: one line, nothing past it: ${J(now.boxes)}`);
+        }
+        await app.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 0, mobile: true });
+        await app.until(`Math.round(document.querySelector('section.dlv:has(.dla-html)').getBoundingClientRect().width) === ${w}`, 10_000);
+        await sleep(300);
+      }
       {
         // The page's own window: as wide as it is laid out (a desktop's, drawn smaller, on an iPad upright) and the
         // stage's height at that size. A page taller than it scrolls there, under a real wheel; the stage stays put.

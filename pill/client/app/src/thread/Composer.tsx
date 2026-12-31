@@ -1807,9 +1807,43 @@ export function Composer(props: {
   whileShown(parked, () => registerComposer(held));
   // Another draft shown under it (a new thread's place switched): the picker was the last one's.
   createEffect(draftKey, () => void setVaultOpen(false));
-  // The model picker's own open (`Picker` `opener`), and whether `/model` opened it: its close gives the words the focus.
+  // The model picker's own open (`Picker` `opener`), and whether the composer opened it from the words (`/model`, or a send
+  // with no model): they get the focus back as it closes, here alone (`backFromPicker`), never by ui-sdk, which gives it
+  // back however it closed, and a phone's keyboard with it.
   let openPicker: ((mine?: boolean) => boolean) | null = null;
-  let pickerBySlash = false;
+  let pickerFromWords = false;
+  const inWords = (el: Element | null | undefined) => !!el && !!field?.element()?.contains(el);
+  /** Opens it with no press on its chip. Opened from elsewhere than the words (a button), ui-sdk gives that the focus back. */
+  const pickModel = (fromWords = inWords(document.activeElement)): boolean => {
+    pickerFromWords = fromWords;
+    if (openPicker?.(fromWords)) return true;
+    pickerFromWords = false;
+    return false;
+  };
+  /**
+   * The words take the focus back from a picker that closes, their caret where it was: never from what has it meanwhile.
+   * `away`: its chip had stepped out, so ui-sdk gave the focus to what is drawn nearest it, the microphone: nobody went there.
+   */
+  const wordsFromPicker = (away: boolean) => {
+    const el = field?.element(), at = document.activeElement;
+    if (!el?.getClientRects().length || el.closest("[inert]") || untrack(parked) || inWords(at)) return;
+    if (away || focusLost() || at?.closest(".u-mp, .pkp")) field?.focus(true);
+  };
+  /** The open picker closed (`Picker` `onClose`). */
+  const backFromPicker = (away: boolean, left?: boolean, to?: Element | null) => {
+    const mine = pickerFromWords;
+    pickerFromWords = false;
+    // Not from the bar that took the row over, nor from another control a person went to.
+    if (untrack(voiceOn) || (to && !inWords(to))) return;
+    // On a finger's screen the focus brings the keyboard up: only for one opened from the words that a person closed, not one
+    // that went with the address or its chip (`left`). Anywhere else it is a person's place in the page, kept however it
+    // closed, and given too where its chip stepped out under it (`away`): never to the microphone beside it.
+    if (touchOnly() ? left || !mine : !mine && !away) return;
+    // A finger's, within the press that closed it, once the picker has let the page go: iOS raises no keyboard for a focus
+    // given a frame later. Else a frame on, so the key that closed it is never typed into the words.
+    if (touchOnly() && !openedByKey()) queueMicrotask(() => wordsFromPicker(away));
+    requestAnimationFrame(() => wordsFromPicker(away));
+  };
   const slashEffects: SlashEffects = {
     insert: (words) => field?.insertBlock(words),
     // Chips only where the field takes them (`RichEditor` `chips`): never into a queued message's edit.
@@ -1818,10 +1852,7 @@ export function Composer(props: {
     openModelPicker: () => {
       // Only a picker drawn now: one gone with the composer's row (a thread whose roles are still read) opens nothing.
       if (!openPicker || !box?.querySelector(".comp-r")?.getClientRects().length) return false;
-      pickerBySlash = true;
-      if (openPicker(true)) return true;
-      pickerBySlash = false;
-      return false;
+      return pickModel(true);
     },
     pin: (thread, on) => void import("../shell/settle").then((s) => s.pinSaidToast(thread, on)),
     settle: (thread) => void import("../shell/settle").then((s) => s.settleSaid(thread)),
@@ -2662,7 +2693,7 @@ export function Composer(props: {
     // In a project the composer's own picker chooses where it runs alone: the model is picked in the row (`NoModel`).
     if (inProject()) return void announce(noModelWords(runsAs()));
     announce(unpickedWords());
-    openPicker?.();
+    pickModel();
   };
   // When Send, Steer or Queue was last pressed: Stop takes Steer's seat once the words are gone, so a second tap of the
   // same press must never stop the turn it was just sent into. Told by when the tap was made, not by when it is heard: one
@@ -3503,7 +3534,7 @@ export function Composer(props: {
       <Show when={unpicked() !== null && !inProject() && !setup()}>
         <div class="cmp-model u-kit u-on-panel" role="group" aria-label={t("composer.model.model")}>
           <span class="cmp-model-w">{unpickedWords()}</span>
-          <button type="button" class="u-btn pri" onClick={() => openPicker?.()}>
+          <button type="button" class="u-btn pri" onClick={() => pickModel()}>
             {t("composer.model.pick")}
           </button>
         </div>
@@ -3954,14 +3985,7 @@ export function Composer(props: {
                 // With its chip stepped out of a narrow row: over the whole shape, what is queued and attached with it. Nothing
                 // while the row itself is not drawn (dictation has it): the picker is drawn in there, and would be open unseen.
                 stand={() => (box?.querySelector(".comp-r")?.getClientRects().length ? [...(box?.parentElement?.children ?? [])].find((el): el is HTMLElement => el.matches(".qs,.brc,.acs,.cmp-up,.cmp-ed,form") && el.getClientRects().length > 0) : undefined)}
-                // Opened by `/model`: once it closes, the words have the focus again, the caret where it was. So they do when
-                // its chip stepped out under it, never the microphone beside it: not where that brings a keyboard up.
-                onClose={(away, left) => {
-                  // Nor from the bar that took the row over, nor as the address or the pane changes under it.
-                  const words = !left && (pickerBySlash || (away && !touchOnly())) && !untrack(voiceOn);
-                  pickerBySlash = false;
-                  if (words) requestAnimationFrame(() => field?.focus(true));
-                }}
+                onClose={backFromPicker}
               />
               <Show when={dictated() && !voiceOn() && !browsingNow()}>
                 <DictatedPill onRemove={() => (setDictated(false), field?.focus(true))} />

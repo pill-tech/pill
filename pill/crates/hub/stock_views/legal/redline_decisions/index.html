@@ -1,155 +1,260 @@
-<main class="u-page rd" id="rd" data-layout="full">
-<header class="rd-top">
-<h2 class="rd-matter" id="rd-matter"></h2>
-<dl class="rd-meta" id="rd-meta"></dl>
-<button type="button" class="u-btn quiet rd-csv" id="rd-csv">Export CSV</button>
-</header>
-<div class="rd-split" id="rd-split">
-<section class="u-split-list rd-list" aria-label="Redline decisions">
-<div class="rd-tool"><div id="rd-filter"></div></div>
-<ul class="rd-rows" id="rd-rows" role="listbox" aria-label="Clauses"></ul>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["open","Open"],["reopened","Reopened"],["decided","Decided"]],"default":"all"},
+ {"id":"sections","at":"layout","type":"set","label":"Change sections","options":[["positions","Positions"],["note","Internal note"]],"default":["positions","note"]}
+]}
+</script>
+<main class="u-page u-wb sk rd" id="rd" data-layout="full">
+<div id="rd-split">
+<section class="u-split-list u-pane" id="rd-list" aria-label="Redline decisions">
+<div class="u-bar">
+<div id="rd-tabs"></div>
+<div class="u-bar-q" id="rd-find" hidden><input class="u-input" id="rd-q" type="search" aria-label="Search clause, position, text" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="rd-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="rd-csv" aria-label="Export CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-pane-body"><div class="sk-src" id="rd-src"></div><div id="rd-rows"></div><p class="u-empty" id="rd-none" hidden>No clauses match</p></div>
 </section>
-<aside class="u-split-detail u-insp rd-insp" id="rd-insp" aria-label="Selected clause"></aside>
+<section class="u-split-detail u-pane" id="rd-insp" aria-label="Selected clause">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="rd-back" aria-label="Back to all clauses"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="rd-sign"></span><h2 class="u-bar-t" id="rd-title"></h2><button type="button" class="u-ib" id="rd-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="rd-foot" data-foot><div id="rd-dtabs"></div><span class="u-grow"></span><div class="u-acts" id="rd-acts"></div></div>
+<div class="u-pane-body" id="rd-body" data-pad><div id="rd-change"></div><div id="rd-details"></div><div id="rd-history"></div></div>
+</section>
 </div>
 </main>
 <style>
-/* Redline Decisions: each deviation in the returned draft against the position agreed for it, and what was decided.
-   Ink says still open and grey says decided; the one red word is a clause the new draft put back in question. */
-.u-page.rd { gap: 12px; padding-bottom: 0; }
-.rd-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 24px; padding: 2px 0 10px; border-bottom: 1px solid var(--u-rule); }
-.rd-matter { font: 600 15px/1.35 var(--u-sans); color: var(--u-text); }
-.rd-meta { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
-.rd-meta > div { display: inline-flex; align-items: baseline; gap: 6px; }
-.rd-meta dt { color: var(--u-text-2); font-size: 12px; }
-.rd-meta dd { margin: 0; color: var(--u-text); font-size: 13px; font-variant-numeric: tabular-nums; }
-.rd-csv { margin-inline-start: auto; color: var(--u-text-2); }
-.rd-csv:hover { color: var(--u-text); }
-
-.rd-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
-.rd-tool { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; padding-bottom: 10px; background: var(--u-ground); }
-.rd-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 0; }
-.rd-tool .u-filterbar-clear:not([hidden]) { margin-inline-start: 8px; }
-.rd-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.rd-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.rd-tool .u-filterbar-q > .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.rd-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
-.rd-tool .u-filterbar-kbd { border-color: transparent; background: var(--u-step); }
-.rd-tool .u-filterbar-count { display: none; }
-.rd-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
-.rd-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.rd-row { display: grid; grid-template-columns: 6ch minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; padding: 12px 14px; border-radius: 12px; cursor: pointer; }
-.rd-row:hover { background: var(--u-step); }
-.rd-row[aria-selected="true"] { background: var(--u-panel); }
-.rd-row:focus-visible { background: var(--u-step); }
-.rd-cl { font: 500 12.5px/19px var(--u-mono); color: var(--u-text-2); font-variant-numeric: tabular-nums; }
-.rd-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.rd-rt { font: 600 13.5px/19px var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
-.rd-rs { color: var(--u-text-2); font-size: 12.5px; line-height: 17px; overflow-wrap: break-word; }
-.rd-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
-.rd-none { color: var(--u-text-2); padding: 24px 14px; }
-.rd-row[data-d="accepted"] .rd-rt, .rd-row[data-d="rejected"] .rd-rt, .rd-row[data-d="fallback"] .rd-rt { color: var(--u-text-2); font-weight: 500; }
-
-/* State in words at the row's end, never a dot or a badge. */
-.rd-tok { color: var(--u-text-2); font: 400 12.5px/19px var(--u-sans); text-align: end; white-space: nowrap; }
-.rd-tok[data-tok="open"] { color: var(--u-text); font-weight: 500; }
-.rd-tok[data-tok="reopened"], .rd-tok[data-tok="match"], .rd-tok[data-tok="deleted"] { color: var(--u-fault); font-weight: 600; }
-
-/* Inspector: the kit's minimal inspector (.u-insp-*): the change, the positions, then the internal note kept apart.
-   Its right padding is room for the link rows' own bleed; the margin gives it back. */
-.rd-insp { padding: 0 12px 24px 24px; margin-inline-end: -8px; scrollbar-gutter: stable; }
-.rd-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
-.rd-ik .rd-more { margin-inline-start: auto; }
-.rd .u-insp-link > .u-mono { font-size: 12px; }
-.rd .u-insp-link[disabled] { cursor: default; }
-.rd .u-insp-link[disabled]:hover { background: none; }
-.rd-call { display: flex; flex-direction: column; gap: 8px; padding: 1px 0 1px 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); } /* taste-skill-ignore: the spec's citation rule and decision accent */
-.rd-call-h { font-weight: 600; }
-.rd-call-w { color: var(--u-text-2); font-size: 13px; line-height: 1.5; text-wrap: pretty; }
-.rd-call-a { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 8px; }
-.rd-call-a > .u-btn.quiet { color: var(--u-text-2); }
-.rd-call-a > .u-btn.quiet:hover { color: var(--u-text); }
-.rd-quote { margin: 0; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); font: 400 13.5px/1.6 var(--u-sans); text-wrap: pretty; } /* taste-skill-ignore: the spec's citation rule and decision accent */
-
-/* The redline: contract words, so set as prose, the old text over the new at one measure. Its signs name the two
-   drafts, removed words are struck and added ones underlined; no row is tinted. */
-.rd-chg .u-diff { padding: 14px 16px 16px; gap: 12px; border-radius: 12px; font: 400 13.5px/1.62 var(--u-sans); }
-.rd-chg .u-diff-head, .rd-chg .u-diff-row { display: flex; flex-direction: column; gap: 12px; }
-.rd-chg .u-diff-head { flex-direction: row; gap: 4px 20px; border: 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
-.rd-chg .u-diff-head > span { padding: 0; gap: 10px; }
-.rd-chg .u-diff-head > span::before { flex: none; width: 10px; text-align: center; }
-.rd-chg .u-diff-head > .u-diff-a::before { content: "\2212"; color: var(--u-fault); }
-.rd-chg .u-diff-head > .u-diff-b::before { content: "+"; color: var(--u-ok); }
-.rd-chg .u-diff-row { border: 0; }
-.rd-chg .u-diff-row > .u-diff-a, .rd-chg .u-diff-row > .u-diff-b { padding: 0; gap: 10px; border: 0; }
-.rd-chg .u-diff-row > .u-diff-a:not([data-blank]), .rd-chg .u-diff-row > .u-diff-b:not([data-blank]) { background: none; color: var(--u-text); }
-.rd-chg .u-diff-row[data-kind="same"] > .u-diff-b, .rd-chg .u-diff [data-blank] { display: none; }
-.rd-chg .u-diff-g { width: 10px; }
-.rd-chg .u-diff[data-gone] > .u-diff-head > .u-diff-b::before { content: none; } /* nothing came in */
-.rd-chg .u-diff-line { text-wrap: pretty; }
-.rd-chg del { text-decoration: line-through; text-decoration-thickness: 1px; text-decoration-color: var(--u-fault); }
-.rd-chg ins { font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-decoration-color: var(--u-ok); text-underline-offset: 3px; }
-/* A lone comma struck through would read as a semicolon: changed punctuation is said by its ink. */
-.rd-chg .rd-pt { text-decoration: none; font-weight: 700; }
-.rd-chg del.rd-pt { color: var(--u-fault); }
-.rd-chg ins.rd-pt { color: var(--u-ok); }
-
-/* The three positions read as one ledger, ours to theirs; who and what follow in the kit's two columns. */
-.rd-pos { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 16px; margin: 0; }
-.rd-pos > div { display: contents; }
-.rd-pos dt { color: var(--u-text-2); font-size: 12px; line-height: 20px; }
-.rd-pos dd { margin: 0; color: var(--u-text); font-size: 13.5px; line-height: 20px; overflow-wrap: break-word; text-wrap: pretty; }
-.rd-note { color: var(--u-text); font-size: 13.5px; line-height: 1.6; text-wrap: pretty; }
-
-.rd .u-insp-link { grid-template-columns: 64px minmax(0, 1fr) auto; padding-block: 6px; border-radius: 12px; }
-.rd .u-insp-link > :nth-child(2) { white-space: normal; text-wrap: pretty; line-height: 1.4; }
-
-/* A menu's chevron, drawn and not typed: a face without the sign would show an empty box. */
-.rd-car::after { content: ""; flex: none; width: 5px; height: 5px; margin: -3px 1px 0 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
-
-/* Keyboard focus is a tone step (the kit draws no rings), said on a chosen row too. */
-.rd .u-btn.quiet:focus-visible, .rd .u-insp-link:focus-visible { background: var(--u-step); color: var(--u-text); }
-.rd .u-btn.soft:focus-visible { background: var(--u-step); }
-.rd .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 82%, var(--u-ground)); }
-
-/* Phone: the log alone; a clause opens on its own screen. */
-.rd-pbar, .rd-pfoot { display: none; }
-.rd .rd-more { min-width: var(--u-tap); padding: 0; }
-.rd[data-narrow] .rd-csv { display: none; }
-.rd[data-narrow] .rd-list { padding-inline-end: 0; }
-.rd[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
-.rd[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; min-width: var(--u-tap); justify-content: center; }
-.rd[data-narrow] .u-filterbar-tab:first-child { justify-content: flex-start; }
-@container u-page (min-width: 421px) { .rd[data-narrow] .rd-tool .u-filterbar-tabs { justify-content: flex-start; gap: 24px; } }
-.rd[data-narrow] .rd-row { grid-template-columns: minmax(42px, max-content) minmax(0, 1fr) auto auto; padding: 12px; }
-.rd[data-narrow] .rd-chev { display: inline; }
-.u-page.rd[data-narrow][data-detail] { padding-top: 0; }
-.rd[data-narrow][data-detail] .rd-top { display: none; }
-.rd[data-narrow] .rd-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.rd[data-narrow] .rd-insp { padding: 0 0 8px; margin: 0; }
-.rd[data-narrow] .rd-ih { position: static; padding-top: 16px; }
-.rd[data-narrow] .rd-ik, .rd[data-narrow] .rd-acts { display: none; }
-.rd[data-narrow] .rd-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.rd[data-narrow] .rd-pbar > :first-child { justify-self: start; }
-.rd[data-narrow] .rd-pbar > :last-child { justify-self: end; }
-.rd[data-narrow] .rd-pid { font: 600 13px/1 var(--u-mono); }
-.rd[data-narrow] .rd-pfoot { display: flex; flex-wrap: nowrap; }
-.rd[data-narrow] .rd-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.rd[data-narrow] .rd-pfoot > .u-btn:not(.pri) { flex: 0 0 auto; }
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* A line breaks between facts. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+}
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Export is hidden on a phone only. */
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
+/* Redline Decisions' own: a clause reads as prose; what went is struck and what came in is underlined, over the kit's own hues. */
+.rd .u-diff { font: 400 var(--u-fs)/22px var(--u-sans); }
+.rd .u-diff-line { text-wrap: pretty; }
+.rd del { text-decoration-thickness: 1px; }
+.rd ins { font-weight: 600; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.rd .rd-pt { font-weight: 700; text-decoration: none; } /* a mark alone: struck, a comma would read as a semicolon */
+.rd del.rd-pt { color: var(--u-deleted); }
+.rd ins.rd-pt { color: var(--u-added); }
+.rd-said { margin: 0; line-height: 20px; }
+.rd-lock { display: inline-flex; align-items: center; gap: 6px; }
+.rd .u-prose { margin-bottom: 0; }
+/* A task named here is not opened from here. */
+div.rd-link, div.rd-link:hover { background: none; cursor: default; }
+/* A fact that does not fit goes whole, with its dot. */
+.sk-src > :last-child { height: 16px; white-space: normal; }
+.sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
+.u-diff-head > :is(.u-diff-a, .u-diff-b) { gap: 0; } /* the dot brings its own room */
+.u-insp-link > :nth-child(2) { white-space: normal; }
 </style>
 <script>
 (function () {
 "use strict";
 var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","matter":"Corvid Analytics SaaS agreement","rounds":{"from":"v3","to":"v4","received":"Dec 18"},"links":{"discussion":"Vendor MSA renewal review","outcome":"Q1 vendor renewals signed"},"slots":{"clauses":{"items":[{"id":"cl_01","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§1.4","topic":"Definition of Confidential Information","ours":"\"Confidential Information\" means all information disclosed by a party, including Customer Data and any data derived from it.","theirs":"\"Confidential Information\" means all information disclosed by a party and marked as confidential, including Customer Data.","position":"Covers derived data, marked or not","fallback":"Derived data covered by §6.1 instead","ask":"Only marked information; derived data dropped","disposition":"open","reviewer":"R. Okafor","depends":"","rationale":"Dropping derived data guts §6.1 and §11.2: both lean on this definition.","round":"v4","changed":true,"task":"t1"}},{"id":"cl_02","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§6.1","topic":"Use restrictions","ours":"Provider shall use Confidential Information only to provide the Services.","theirs":"Provider shall use Confidential Information only to provide the Services.","position":"Use only to provide the Services","fallback":"Allow aggregated, de-identified statistics","ask":"No change to the text","disposition":"reopened","prior":"accepted","reviewer":"R. Okafor","depends":"§1.4","rationale":"Text is unchanged but its scope narrows with the §1.4 definition.","round":"v4","changed":false,"task":"t1"}},{"id":"cl_03","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§8.2","topic":"Limitation of liability","ours":"Each party's liability is limited to the fees paid in the twelve (12) months before the claim.","theirs":"Each party's liability is limited to the fees paid in the six (6) months before the claim.","position":"12 months' fees","fallback":"9 months' fees","ask":"6 months' fees","disposition":"open","reviewer":"M. Haddad","depends":"","rationale":"Benchmark across the portfolio is 12 months; 9 is the approved floor.","round":"v4","changed":true}},{"id":"cl_04","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§8.3","topic":"Data breach super-cap","ours":"For breach of clause 11, liability is limited to three times (3x) the annual fees.","theirs":"","position":"3x annual fees for data breach","fallback":"2x annual fees","ask":"Clause deleted","disposition":"open","reviewer":"M. Haddad","depends":"","rationale":"Deletion falls back to the general §8.2 cap, which is being cut at the same time.","round":"v4","changed":true,"missing":true}},{"id":"cl_05","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§9.1","topic":"IP indemnity","ours":"Provider shall defend and indemnify Customer against third-party claims that the Services infringe intellectual property rights.","theirs":"Provider shall defend and indemnify Customer against third-party claims that the Services, as provided, infringe intellectual property rights.","position":"Uncapped IP indemnity","fallback":"Capped at 2x annual fees","ask":"Excludes modified Services","disposition":"accepted","reviewer":"R. Okafor","depends":"","rationale":"Standard carve-out for customer modifications.","round":"v4","changed":true}},{"id":"cl_06","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§10.2","topic":"Renewal notice","ours":"Either party may prevent renewal by notice at least thirty (30) days before the renewal date.","theirs":"Either party may prevent renewal by notice at least sixty (60) days before the renewal date.","position":"30 days' notice","fallback":"60 days' notice","ask":"60 days' notice","disposition":"fallback","reviewer":"M. Haddad","depends":"","rationale":"Within the fallback ladder; diary entry follows once signed.","round":"v4","changed":true}},{"id":"cl_07","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§11.2","topic":"Return and deletion of data","ours":"On termination Provider shall delete all Confidential Information within thirty (30) days.","theirs":"On termination Provider shall delete all Confidential Information within thirty (30) days.","position":"Delete all within 30 days","fallback":"Delete within 60 days with certificate","ask":"No change to the text","disposition":"reopened","prior":"accepted","reviewer":"R. Okafor","depends":"§1.4","rationale":"Narrower §1.4 would let derived data survive termination.","round":"v4","changed":false,"task":"t1"}},{"id":"cl_08","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§12.4","topic":"Assignment","ours":"Neither party may assign this Agreement without the other party's prior written consent.","theirs":"Either party may assign this Agreement to an Affiliate without consent.","position":"Consent for any assignment","fallback":"Affiliates allowed with notice and guarantee","ask":"Free assignment to Affiliates","disposition":"rejected","reviewer":"R. Okafor","depends":"","rationale":"No guarantee offered with the affiliate transfer.","round":"v4","changed":true}},{"id":"cl_09","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§13.3","topic":"Audit rights","ours":"Customer may audit Provider's compliance once in any twelve-month period on thirty (30) days' notice.","theirs":"","position":"Annual audit on 30 days' notice","fallback":"Rely on SOC 2 report plus one audit for cause","ask":"Moved to Schedule 3","disposition":"open","reviewer":"M. Haddad","depends":"","rationale":"Text appears moved; match it by hand before deciding.","round":"v4","changed":true,"missing":true,"moved_to":"Sch. 3 ¶2","task":"t2"}}]},"tasks":{"items":[{"id":"t1","rev":"1","title":"Counsel review of §1.4 definition change","state":"in_progress"},{"id":"t2","rev":"1","title":"Match §13.3 audit rights to Schedule 3","state":"open"}]}}}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
+/* A dot typed in a note takes the width the facts' dots have. */
+var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent; if (n.children.length || w.indexOf(" \u00b7 ") < 0) return; n.textContent = ""; skDots(n, w); }); };
 var STORE_KEY = "legal_redline_decisions_v1";
 var page = document.getElementById("rd");
 var ROWS = [], TASKS = {}, LINKS = {};
-var state = { q: "", tab: "all", sel: null };
+var state = { q: "", tab: skPrefs.now.start || "all", sel: null, view: "change", folds: {}, sections: skPrefs.now.sections };
 var TABS = [["all", "All"], ["open", "Open"], ["reopened", "Reopened"], ["decided", "Decided"]];
 var WORD = { open: "Open", reopened: "Reopened", accepted: "Accepted", rejected: "Rejected", fallback: "Fallback" };
 var TASK_STATE = { open: "Open", in_progress: "In progress", blocked: "Blocked", done: "Done" };
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var byId = function (id) { return document.getElementById(id); };
+var el = skEl;
 var C = function (r) { return r.cells || {}; };
 var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
 var byClause = function (cl) { return ROWS.filter(function (r) { return C(r).clause === cl; })[0] || null; };
@@ -168,7 +273,9 @@ var shown = function () {
 /* A clause the new draft moved or dropped: matched by hand before anything is decided about it. */
 var needsMatch = function (c) { return c.disposition === "open" && !!c.missing && !!c.moved_to; };
 var kind = function (c) { if (c.disposition === "open" && c.missing) return c.moved_to ? "match" : "deleted"; return c.disposition; };
-var tok = function (c) { var k = kind(c), t = el("span", "rd-tok", k === "match" ? "Match needed" : k === "deleted" ? "Deleted" : WORD[k] || k); t.setAttribute("data-tok", k); return t; };
+/* A state's word, tone and icon: red where the clause itself is gone, amber where only its footing moved. */
+var STATE = { match: ["Match needed", "fault", "alert-circle"], deleted: ["Deleted", "fault", "alert-circle"], reopened: [WORD.reopened, "warn", "alert-triangle"], accepted: [WORD.accepted, "merged", "check-circle"], fallback: [WORD.fallback, "merged", "check-circle"], rejected: [WORD.rejected, "muted", "x"] };
+var stateOf = function (c) { return STATE[kind(c)] || [WORD.open, "info", "clock"]; };
 
 var SLOTS = ["clauses", "tasks"];
 /* This View's rows in its own table (each View's storage.table@1 is its own). */
@@ -343,34 +450,38 @@ var findLinks = function () {
 };
 
 
-/* ---- header and log ---- */
+/* ---- where it is from, and the log: a group for what came back, what is open and what was decided ---- */
 var drawTop = function () {
-  var rd = rounds();
-  document.getElementById("rd-matter").textContent = MODE === "live" ? "Redline decisions" : SAMPLE.matter || "Redline decisions";
-  var meta = document.getElementById("rd-meta"); meta.textContent = "";
-  [["Round", (rd.from || "\u2014") + " \u2192 " + (rd.to || "\u2014")], ["Received", rd.received || "\u2014"], ["Deviations", String(ROWS.length)], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]].concat(PARTIAL ? [["Rows", "Partial"]] : []).forEach(function (m) { var d = el("div"); d.append(el("dt", null, m[0]), el("dd", null, m[1])); meta.append(d); });
+  var rd = rounds(), src = byId("rd-src"), chip = MODE !== "live" ? "Sample" : PARTIAL ? "Partial" : "";
+  src.textContent = "";
+  if (chip) { var c = skEl("span", "u-chip", chip); c.setAttribute("data-tone", MODE === "live" ? "warn" : "muted"); c.setAttribute("data-tint", ""); src.append(c); }
+  src.append(skDots(skEl("span"), [MODE === "live" ? "Live" : "", (rd.from || "\u2014") + " \u2192 " + (rd.to || "\u2014"), rd.received ? "Received " + rd.received : "", MODE === "live" ? "" : SAMPLE.matter].filter(Boolean)));
 };
 /* The round: the sample's, or what the live rows name (their `round` cells). */
 var rounds = function () { if (MODE !== "live") return SAMPLE.rounds || {}; var first = function (k) { return ROWS.map(function (r) { return C(r)[k]; }).filter(Boolean)[0] || ""; }; var got = first("received"); return { from: first("from_round"), to: first("round"), received: got ? fmtDay(got) : "" }; };
 var fmtDay = function (iso) { var d = new Date(String(iso) + "T00:00:00"); return isNaN(d.getTime()) ? String(iso) : MON[d.getMonth()] + " " + d.getDate(); };
-var rowsEl = document.getElementById("rd-rows");
-var drawList = function () {
-  var rows = shown(); rowsEl.textContent = "";
-  if (!rows.length) { rowsEl.append(el("li", "rd-none", "No clauses match")); return; }
-  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
-  rows.forEach(function (r) {
-    var c = C(r), li = el("li", "rd-row");
-    li.setAttribute("role", "option"); li.setAttribute("data-id", r.id); li.setAttribute("data-d", c.disposition); li.setAttribute("aria-selected", String(r.id === state.sel)); li.tabIndex = r.id === state.sel ? 0 : -1;
-    var m = el("div", "rd-rm");
-    m.append(el("span", "rd-rt", c.topic), el("span", "rd-rs", c.disposition === "reopened" ? "Depends on " + c.depends : c.ask));
-    li.append(el("span", "rd-cl", c.clause), m, tok(c), el("span", "rd-chev", "\u203a"));
-    li.addEventListener("click", function () { select(r.id, true); });
-    rowsEl.append(li);
-  });
+var rowsEl = byId("rd-rows");
+var GROUPS = [["reopened", "Reopened"], ["open", "Open"], ["decided", "Decided"]];
+var grouped = function () { var rows = shown(); return GROUPS.map(function (g) { return { id: g[0], label: g[1], items: rows.filter(function (r) { return inTab(r, g[0]); }) }; }); };
+var rowOf = function (r) {
+  var c = C(r), s = stateOf(c);
+  return { id: r.id, title: c.clause + " " + c.topic, icon: { name: s[2], tone: s[1], label: s[0] }, meta: [c.disposition === "reopened" ? "Depends on " + c.depends : c.ask, s[1] === "muted" ? s[0] : { text: s[0], tone: s[1] }] };
 };
-var items = function () { return Array.prototype.slice.call(rowsEl.querySelectorAll(".rd-row")); };
-var step = function (by) { var all = items(); if (!all.length) return; var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; }); var to = all[Math.max(0, Math.min(all.length - 1, at + by))]; select(to.getAttribute("data-id"), false); var now = rowsEl.querySelector('.rd-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); } };
-rowsEl.addEventListener("keydown", function (e) { if (e.key === "ArrowDown") { e.preventDefault(); step(1); } else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); } else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); } });
+var groups = pill.ui.groupedList(rowsEl, { label: "Clauses", groups: [], follow: true, onSelect: function (id) { select(id, true); }, onFold: function (id, open) { state.folds[id] = !open; } });
+var drawList = function () {
+  var rows = shown(), was = state.sel;
+  byId("rd-none").hidden = !!rows.length; rowsEl.hidden = !rows.length;
+  if (rows.length && !rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  if (state.sel !== was) drawInsp();
+  groups.update({ follow: !narrow(), selected: state.sel, groups: grouped().map(function (g) { return { id: g.id, label: g.label, rows: g.items.map(rowOf) }; }) });
+};
+/* `j` and `k`: the rows as drawn, those under a folded heading passed over. */
+var step = function (by) {
+  var all = grouped().reduce(function (l, g) { return state.folds[g.id] ? l : l.concat(g.items); }, []); if (!all.length) return;
+  var at = all.findIndex(function (r) { return r.id === state.sel; });
+  select(all[Math.max(0, Math.min(all.length - 1, at + by))].id, false);
+  var now = rowsEl.querySelector('[data-key="' + escId(state.sel) + '"]'); if (now) now.focus();
+};
 
 /* ---- actions ---- */
 var decide = function (r, to) {
@@ -379,10 +490,10 @@ var decide = function (r, to) {
   var cells = { disposition: to, decided_on: today(), decided_by: MODE === "live" ? null : "You" };
   commit(r, cells, to === "open" ? "Kept open" : WORD[to], to === "fallback" ? c.fallback : to === "accepted" ? c.ask : to === "rejected" ? c.position : "", c.clause + " \u00b7 " + WORD[to]);
 };
-var decideMenu = function (r) {
+var decideMenu = function (r, at) {
   var d = C(r).disposition;
   if (needsMatch(C(r))) { say(C(r).clause + " \u00b7 match it first"); return; }
-  Promise.resolve(pill.menu([{ id: "accepted", label: "Accept their change", disabled: d === "accepted" }, { id: "fallback", label: "Use fallback", disabled: d === "fallback" }, { id: "rejected", label: "Reject", disabled: d === "rejected" }, { id: "open", label: "Keep open", disabled: d === "open" }])).then(function (id) { if (id) decide(r, id); }).catch(function () {});
+  skMenu(at, [{ id: "accepted", label: "Accept their change", checked: d === "accepted" }, { id: "fallback", label: "Use fallback", checked: d === "fallback" }, { id: "rejected", label: "Reject", checked: d === "rejected" }, "-", { id: "open", label: "Keep open", checked: d === "open" }]).then(function (id) { if (id) decide(r, id); });
 };
 var match = function (r) {
   var c = C(r);
@@ -417,18 +528,19 @@ var exportCsv = function () {
   var rows = shown().map(function (r) { var c = C(r); return [c.clause, c.topic, c.position, c.fallback, c.ask, WORD[c.disposition] || c.disposition, c.reviewer, c.depends || ""]; });
   Promise.resolve(pill.export.csv({ filename: "redline-decisions.csv", rows: [head].concat(rows) })).catch(function () {});
 };
-var moreMenu = function (r) {
+var moreMenu = function (r, at) {
   var c = C(r);
-  Promise.resolve(pill.menu([{ id: "copy", label: "Copy positions" }, { id: "csv", label: "Export decisions CSV" }])).then(function (id) {
+  skMenu(at, [{ id: "copy", label: "Copy positions" }, { id: "csv", label: "Export decisions CSV" }]).then(function (id) {
     if (id === "copy") Promise.resolve(pill.clipboard.write(c.clause + " " + c.topic + " \u00b7 position " + c.position + " \u00b7 fallback " + c.fallback + " \u00b7 their ask " + c.ask)).then(function (ok) { say(ok ? "Positions copied" : "Copy did not work"); });
     else if (id === "csv") exportCsv();
-  }).catch(function () {});
+  });
 };
 
-/* ---- inspector ---- */
-var insp = document.getElementById("rd-insp");
-var sec = function (label) { var s = el("section", "u-insp-sec rd-sec"); if (label) s.append(el("span", "u-insp-lab", label)); return s; };
-var ledger = function (cls, pairs) { var dl = el("dl", cls); pairs.forEach(function (p) { var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w); }); return dl; };
+/* ---- the detail: its change, its details, its history ---- */
+var insp = byId("rd-insp"), body = byId("rd-body");
+var PANELS = { change: byId("rd-change"), details: byId("rd-details"), history: byId("rd-history") };
+var facts = function (pairs) { var dl = skEl("dl", "sk-dl"); pairs.forEach(function (p) { dl.append(skEl("dt", null, p[0]), skEl("dd", null, p[1] || "\u2014")); }); return dl; };
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
 /* The words two versions of a line do not share, each side as runs of { text, own }, punctuation read apart from words.
    Null when a line is too long to compare here, or when so little is shared that marking words would only add noise. */
 var WORDS_MOST = 1200;
@@ -476,66 +588,56 @@ var historyOf = function (r) {
   } else if (decided(c.disposition) && c.decided_on) h.push({ id: "h3", at: fmtDay(c.decided_on), title: WORD[c.disposition], detail: "" });
   return h.concat(logged(r));
 };
+var viewList = function (n) { return [["change", "Change"], ["details", "Details"], ["history", "History"]].map(function (v) { return { id: v[0], label: v[1], count: v[0] === "history" && n || undefined, panel: PANELS[v[0]] }; }); };
+var views = pill.ui.tabs(byId("rd-dtabs"), { label: "Clause", tabs: viewList(), active: state.view, onChange: function (v) { state.view = v; body.scrollTop = 0; } });
 var drawInsp = function () {
-  insp.textContent = "";
-  var r = row(state.sel);
-  if (!r) { insp.append(el("p", "rd-none", "Pick a clause")); return; }
-  var c = C(r), rd = rounds();
-  var pbar = el("div", "rd-pbar"), m1 = button("\u22ef", "quiet rd-more", function () { moreMenu(r); }); m1.setAttribute("aria-label", "More for " + c.clause);
-  pbar.append(button("\u2039 All clauses", "quiet", function () { goBack(); }), el("span", "rd-pid", c.clause), m1);
-  var head = el("header", "u-insp-head rd-ih"), k = el("div", "u-insp-meta rd-ik"), more = button("\u22ef", "quiet rd-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + c.clause);
-  k.append(el("span", null, c.clause + " " + (rd.from || "") + " \u2192 " + (rd.to || "")), more);
-  var acts = el("div", "u-insp-acts rd-acts");
-  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"), needsMatch(c) ? button("Match", "quiet", function () { match(r); }) : button("Decide", "quiet rd-car", function () { decideMenu(r); }));
-  head.append(k, el("h2", "u-insp-title rd-it", c.topic), acts);
-  insp.append(pbar, head);
+  // A section the member folded stays folded as the detail is drawn again.
+  var shut = Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+  var r = row(state.sel), sign = byId("rd-sign"), acts = byId("rd-acts"), more = byId("rd-more"), o = PANELS.change, i = PANELS.details;
+  sign.textContent = acts.textContent = o.textContent = i.textContent = PANELS.history.textContent = "";
+  more.hidden = byId("rd-foot").hidden = body.hidden = !r;
+  if (!r) { byId("rd-title").textContent = "Pick a clause"; return; }
+  var c = C(r), rd = rounds(), s = stateOf(c);
+  sign.append(skIcon(s[2], s[1], s[0])); byId("rd-title").textContent = c.clause + " " + c.topic; more.setAttribute("aria-label", "More for " + c.clause);
+  acts.append(skButton("Discuss", "pri", function () { discuss(r); }, { icon: "message" }), needsMatch(c) ? skButton("Match", "quiet", function () { match(r); }) : skButton("Decide", "quiet", function (b) { decideMenu(r, b); }, { menu: true }));
 
+  var said = skEl("span", "u-tone", s[0]); if (s[1] !== "muted") said.setAttribute("data-tone", s[1]);
+  o.append(skDots(skEl("p", "sk-lead"), [said, c.reviewer, (rd.from || "\u2014") + " \u2192 " + (rd.to || "\u2014")].filter(Boolean)));
   if (c.disposition === "reopened" && c.depends) {
-    var dep = byClause(c.depends), s0 = sec(null), call = el("div", "rd-call");
-    call.append(el("span", "rd-call-h", "Reopened by " + c.depends), ledger("rd-pos", [["Changed", dep ? C(dep).topic : c.depends], ["This text", "Unchanged"], ["Earlier decision", WORD[c.prior] || "\u2014"]]));
-    var ca = el("div", "rd-call-a");
-    if (c.prior) ca.append(button("Keep " + lc(WORD[c.prior] || c.prior), "soft", function () { decide(r, c.prior); }));
-    if (dep) ca.append(button("Open " + c.depends, "quiet", function () { select(dep.id, true); }));
-    call.append(ca); s0.append(call); insp.append(s0);
+    var dep = byClause(c.depends), call = skCall(o, "warn", "alert-triangle", "Reopened by " + c.depends), ca = skEl("div", "sk-acts");
+    call.append(facts([["Changed", dep ? C(dep).topic : c.depends], ["This text", "Unchanged"], ["Earlier decision", WORD[c.prior] || "\u2014"]]));
+    if (c.prior) ca.append(skButton("Keep " + lc(WORD[c.prior] || c.prior), "", function () { decide(r, c.prior); }));
+    if (dep) ca.append(skButton("Open " + c.depends, "quiet", function () { go(dep.id); }));
+    if (ca.children.length) call.append(ca);
   } else if (c.disposition === "open" && c.missing) {
-    var s1 = sec(null), mc = el("div", "rd-call");
-    mc.append(el("span", "rd-call-h", c.moved_to ? "Moved or missing" : "Deleted in " + (rd.to || "the new draft")), c.moved_to ? ledger("rd-pos", [["In " + (rd.to || "the new draft"), "No " + c.clause], ["Similar text", c.moved_to], ["Next", "Match by hand"]]) : el("span", "rd-call-w", "Falls back to the general terms"));
-    s1.append(mc); insp.append(s1);
+    skCall(o, "fault", "alert-circle", c.moved_to ? "Moved or missing" : "Deleted in " + (rd.to || "the new draft")).append(c.moved_to ? facts([["In " + (rd.to || "the new draft"), "No " + c.clause], ["Similar text", c.moved_to], ["Next", "Match by hand"]]) : skEl("p", "rd-said", "Falls back to the general terms"));
   }
 
-  var ch = sec("Change"); ch.classList.add("rd-chg");
-  if (c.changed) { var d = el("div"); ch.append(d); pill.ui.diffViewer(d, { label: "Change to " + c.clause, before: { label: (rd.from || "Before") + " \u00b7 ours", text: c.ours || "" }, after: { label: (rd.to || "After") + (c.theirs ? " \u00b7 theirs" : c.moved_to ? " \u00b7 not found" : " \u00b7 deleted"), text: c.theirs || "" } }); redline(d); }
-  else ch.append(el("blockquote", "rd-quote", "\u201c" + c.ours + "\u201d"));
-  insp.append(ch);
+  var ch = skSec(o, "Change");
+  if (c.changed) { var d = el("div"); ch.append(d); pill.ui.diffViewer(d, { label: "Change to " + c.clause, before: { label: (rd.from || "Before") + " \u00b7 ours", text: c.ours || "" }, after: { label: (rd.to || "After") + (c.theirs ? " \u00b7 theirs" : c.moved_to ? " \u00b7 not found" : " \u00b7 deleted"), text: c.theirs || "" } }); redline(d); evenDots(d, ".u-diff-a"); evenDots(d, ".u-diff-b"); }
+  else ch.append(skEl("p", "u-prose", "\u201c" + c.ours + "\u201d"));
+  if (shows("positions")) skSec(o, "Positions").append(facts([["Ours", c.position], ["Fallback", c.fallback], ["Their ask", c.ask]]));
+  if (c.rationale && shows("note")) {
+    var ns = skSec(o, "Internal note \u00b7 never shared"), nt = ns.parentElement.querySelector(".u-isec-t").children[0];
+    nt.className = "rd-lock"; var nw = skDots(skEl("span"), nt.textContent); nt.textContent = ""; nt.append(skIcon("lock", null, null, 14), nw); ns.append(skEl("p", "u-prose", c.rationale));
+  }
 
-  var ps = sec("Positions");
-  ps.append(ledger("rd-pos", [["Ours", c.position], ["Fallback", c.fallback], ["Their ask", c.ask]])); insp.append(ps);
-
-  var fs = sec("Details");
-  fs.append(ledger("u-insp-kv", [["Decision", WORD[c.disposition] || c.disposition], ["Reviewer", c.reviewer || "\u2014"]].concat(c.depends ? [["Depends on", c.depends]] : []))); insp.append(fs);
-
-  if (c.rationale) { var ns = sec("Internal note \u00b7 never shared"); ns.append(el("p", "rd-note", c.rationale)); insp.append(ns); }
-
-  var deps = dependents(r);
+  skSec(i, "Details").append(facts([["Decision", WORD[c.disposition] || c.disposition], ["Reviewer", c.reviewer]].concat(c.depends ? [["Depends on", c.depends]] : [])));
+  var wrap = skEl("div", "u-insp-links"), deps = dependents(r), t = c.task && TASKS[c.task];
+  var add = function (into, k2, v, st, press) { var b = skEl(press ? "button" : "div", "u-insp-link rd-link"), e = skEl("span", null, st); if (press) { b.type = "button"; b.addEventListener("click", press); e.append(skIcon("chevron-right", null, null, 14)); } b.append(skEl("span", null, k2), skEl("span", null, v), e); into.append(b); };
   if (deps.length) {
-    var ds = sec("Clauses that depend on " + c.clause), dw = el("div", "u-insp-links");
-    deps.forEach(function (x) { var xc = C(x), b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", "u-mono", xc.clause), el("span", null, xc.topic), el("span", null, (WORD[xc.disposition] || "") + " \u203a")); b.addEventListener("click", function () { select(x.id, true); }); dw.append(b); });
-    ds.append(dw); insp.append(ds);
+    var dw = skEl("div", "u-insp-links"); skSec(i, "Clauses that depend on " + c.clause).append(dw);
+    deps.forEach(function (x) { var xc = C(x); add(dw, xc.clause, xc.topic, (WORD[xc.disposition] || "") + " ", function () { go(x.id); }); });
   }
-  var t = c.task && TASKS[c.task];
-  if (LINKS.thread || LINKS.outcome || t) {
-    var ls = sec("Linked in Pill"), wrap = el("div", "u-insp-links");
-    var add = function (k2, v, s, go) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, k2), el("span", null, v), el("span", null, s)); if (go) b.addEventListener("click", go); else b.disabled = true; wrap.append(b); };
-    if (LINKS.thread) add("Discussion", LINKS.threadTitle, "\u203a", function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
-    if (LINKS.outcome) add("Outcome", LINKS.outcomeTitle, "\u203a", function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
-    if (t) add("Task", t.title, TASK_STATE[t.state] || t.state, null);
-    ls.append(wrap); insp.append(ls);
-  }
-  var hs = sec("History"), tl = el("div"); hs.append(tl); insp.append(hs);
-  pill.ui.timeline(tl, { label: "History for " + c.clause, events: historyOf(r) });
-  var foot = el("div", "u-actionbar rd-pfoot");
-  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"), needsMatch(c) ? button("Match", "quiet", function () { match(r); }) : button("Decide", "quiet rd-car", function () { decideMenu(r); }));
-  insp.append(foot);
+  if (LINKS.thread) add(wrap, "Discussion", LINKS.threadTitle, "", function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
+  if (LINKS.outcome) add(wrap, "Outcome", LINKS.outcomeTitle, "", function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
+  if (t) add(wrap, "Task", t.title, TASK_STATE[t.state] || t.state, null);
+  if (wrap.children.length) skSec(i, "Linked in Pill").append(wrap);
+
+  var h = historyOf(r);
+  pill.ui.timeline(PANELS.history, { label: "History for " + c.clause, events: h }); evenDots(PANELS.history, ".u-tl-d");
+  views.update({ tabs: viewList(h.length), active: state.view });
+  Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (x) { if (shut.indexOf(x.textContent) >= 0) x.click(); });
 };
 
 /* ---- the keyboard's place ---- */
@@ -549,45 +651,42 @@ var keeping = function (box, draw) {
     if (at < 0) return draw();
     var key = named(before[at]), like = function (e) { return named(e) === key; }, nth = before.slice(0, at).filter(like).length;
     draw();
-    var to = all().filter(like)[nth] || page.querySelector('[data-id="' + escId(state.sel) + '"]');
+    var to = all().filter(like)[nth] || page.querySelector('[data-key="' + escId(state.sel) + '"]');
     if (to) to.focus({ preventScroll: true });
   };
 };
-drawList = keeping(rowsEl, drawList);
 drawInsp = keeping(insp, drawInsp);
 
 /* ---- frame ---- */
-var split = pill.ui.splitPane(document.getElementById("rd-split"), { label: "Redline decisions", detail: innerWidth < 1200 ? 400 : 480, min: 340, max: 600, fill: true, stack: 860, backButton: false, show: "list" });
-var listY = 0;
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
-var goBack = function () {
-  page.removeAttribute("data-detail"); split.show("list");
-  requestAnimationFrame(function () { var se = document.scrollingElement; if (se) se.scrollTop = listY; var s = rowsEl.querySelector('[data-id="' + escId(state.sel) + '"]'); if (s) s.focus({ preventScroll: true }); });
-};
+var split = pill.ui.splitPane(byId("rd-split"), { label: "Redline decisions", size: 42, fill: true, stack: 860, show: "list" });
 var select = function (id, open) {
   state.sel = id;
-  if (!items().some(function (x) { return x.getAttribute("data-id") === id; })) { state.tab = "all"; bar.update({ active: "all" }); drawList(); }
-  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
-  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
-  if (narrow() && open) { var se = document.scrollingElement; if (!page.hasAttribute("data-detail")) listY = se ? se.scrollTop : 0; page.setAttribute("data-detail", ""); split.show("detail"); if (se) se.scrollTop = 0; }
+  if (!shown().some(function (r) { return r.id === id; })) { state.tab = "all"; bar.update({ active: "all" }); drawList(); }
+  groups.update({ selected: id }); drawInsp(); body.scrollTop = 0;
+  if (narrow() && open) { split.show("detail"); if (document.activeElement !== document.body) byId("rd-back").focus(); }
 };
-var bar = pill.ui.filterBar(document.getElementById("rd-filter"), {
-  label: "Clauses", placeholder: "Search clause, position, text\u2026", shortcut: "/",
-  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
-  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
-});
-document.getElementById("rd-csv").addEventListener("click", exportCsv);
-var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawTop(); drawList(); drawInsp(); split.update({}); markNarrow(); };
-addEventListener("resize", markNarrow);
+/* A clause gone to from another's detail opens on its change. */
+var go = function (id) { state.view = "change"; select(id, true); };
+var tabList = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.tabs(byId("rd-tabs"), { label: "Clauses", tabs: tabList(), active: state.tab, onChange: function (t) { state.tab = t; drawList(); } });
+skSearch({ field: byId("rd-find"), tabs: byId("rd-tabs"), input: byId("rd-q"), button: byId("rd-search"), onInput: function (q) { state.q = q; drawList(); } });
+byId("rd-csv").addEventListener("click", exportCsv);
+byId("rd-more").addEventListener("click", function () { var r = row(state.sel); if (r) moreMenu(r, byId("rd-more")); });
+var redraw = function () { bar.update({ tabs: tabList(), active: state.tab }); drawTop(); drawList(); drawInsp(); split.update({}); };
+var wasNarrow = narrow();
+addEventListener("resize", function () { var now = narrow(); if (now !== wasNarrow) { wasNarrow = now; drawList(); } });
+// A setting changed while it is open: that one alone, so what was filtered here since stays.
+var prefs = skPrefs.now;
+skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; state.sections = p.sections; prefs = p; redraw(); });
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "j") { e.preventDefault(); step(1); }
   else if (e.key === "k") { e.preventDefault(); step(-1); }
-  else if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+  // An arrow's move is told late: `d` is of the row lit.
+  else if (e.key === "d") { var lit = rowsEl.querySelector('.u-wrow[aria-selected="true"]'), r = row(lit ? lit.getAttribute("data-key") : state.sel); if (r) { e.preventDefault(); discuss(r); } }
 });
 /* First draw: the store's own preview edits and log, then one read that decides sample or live; ready once drawn. */
-markNarrow();
 redraw();
 var readied = false;
 var ready = function () { if (readied) return; readied = true; pill.ready(); };

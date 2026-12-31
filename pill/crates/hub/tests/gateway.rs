@@ -70,16 +70,6 @@ fn answer_id() -> String {
     format!("m{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
-/// A port held for a provider still to come: bound, and never listening
-/// until [`Provider::start_held`], so a connection to it is refused, as at
-/// an address nobody answers, and no other test can take it meanwhile (a
-/// port let go and bound again later could be).
-fn held_port() -> socket2::Socket {
-    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
-    socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
-    socket
-}
-
 fn event(name: &str, data: &str) -> String {
     format!("event: {name}\ndata: {data}\n\n")
 }
@@ -99,12 +89,10 @@ impl Provider {
         Self::start_listening(listener)
     }
 
-    /// The same, at a port held for it ([`held_port`]): the same socket,
-    /// listening from now, so no other test can have taken the port in
-    /// between.
-    fn start_held(held: socket2::Socket) -> Provider {
-        held.listen(128).expect("listening on the port held for it");
-        let listener: std::net::TcpListener = held.into();
+    /// The same, at a port held for it: refused until now, listening from
+    /// now, and no other test's in between.
+    fn start_held(held: HeldPort) -> Provider {
+        let listener = held.listen();
         listener.set_nonblocking(true).unwrap();
         Self::start_listening(TcpListener::from_std(listener).expect("a port for the account's address"))
     }
@@ -1334,8 +1322,8 @@ async fn a_turn_a_jobs_end_woke_keeps_why_with_its_usage_and_the_next_turn_does_
 async fn a_model_down_with_no_thread_left_to_try_it_comes_back_up_and_its_waiting_turn_starts() {
     let scratch = Scratch::new("gateway-reprobe");
     // A port held for the provider to come: nobody answers at it yet.
-    let held = held_port();
-    let at = held.local_addr().unwrap().as_socket().unwrap();
+    let held = HeldPort::new();
+    let at = held.addr();
     let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GATEWAY", &gateway_program()), ("PILL_HUB_TICK_MS", "100")]);
     let mut client = hub.client();
     client.harness("a-harness");

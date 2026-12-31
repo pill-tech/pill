@@ -27,7 +27,7 @@ import { choiceOf } from "../roles/Roles";
 import { Picker } from "../thread/Picker";
 import { chipSpeedWord } from "../kit/modelPick";
 import { ModelPricesPart, priceFor } from "../usage/UsageSettings";
-import { send, the, useRow, useRows, useRowsLoaded } from "../sync";
+import { send, the, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
 import { Ic, Pg, cap, now, str } from "../ui";
 import { Btn } from "../kit/Button";
@@ -37,7 +37,7 @@ import { SetupWait } from "../kit/States";
 import { Code } from "../kit/Code";
 import { Row as LRow, Sec } from "../kit/Row";
 import { Toggle } from "../kit/Field";
-import { couldRun, hiddenFromHarness, nativeBound, sourceKey } from "../thread/modelHarnesses";
+import { couldRun, hiddenFromHarness, nativeBound, offByDefault, pillRouterModelDefaultFor, routedModel, sourceKey } from "../thread/modelHarnesses";
 import { PillRouterConnectPage, PillRouterHarnessPanel, PillRouterPage, usePillRouter } from "./PillRouter";
 import { BankedRows } from "./Resets";
 import { Confirm } from "./Overlay";
@@ -46,6 +46,8 @@ import { backgroundCompactionOn, codeModeOn } from "./authModel";
 import type { HarnessVersions } from "./authModel";
 import { clearsAny, harnessCascade, onlyIn } from "./harnessCascade";
 import type { HarnessCascade } from "./harnessCascade";
+import { machineAwayWord } from "./nodeStorageModel";
+import { awaySaid, awayWord, backUp, machineHealth } from "./placesWords";
 import { accountAlone, accountCapable, accountLabel, accountPageHarness, apiProvidersFor, harnessId, hasToggle, isApiProvider, offWords, ownSignInOnly, pillRouterCapable, pillRouterMeta, providerLabel, runsBare, setAuthArgs, signedIn, hadSignIn, isLeased, isLeasedSuperseded, LEASED_PROVIDER_LABEL, LEASED_WORDS, providerOf, namedAsProvider, pillRouterSwitches, pillRouterRoutable, runnable, harnessRowWords } from "./harnessAuth";
 import { harnessSourcesTaken, isMultiSource, signInOf, sourceAuths, sourcesNow, waysKey } from "./harnessAuth";
 import type { Auth, AuthMode } from "./harnessAuth";
@@ -57,6 +59,9 @@ import { connectProvider } from "./connectProvider";
 import { customWhere } from "./addProvider";
 import { SwitchSays, createModelSwitches } from "./modelSwitches";
 import { VirtualRows, createFind } from "./virtualList";
+import { EntryMeta } from "./EntryMeta";
+import { originsOf, routedTo } from "./addModels";
+import type { Origin } from "./addModels";
 import type { Added } from "./addProvider";
 import { routingRead, sourcesOn } from "./sourcesOn";
 import "../i18n/catalogs/en/fleet";
@@ -474,10 +479,13 @@ export function shownVersion(said: string | null | undefined): string {
   return whole ? `v${whole[1]}` : t;
 }
 
-/** The one thing a machine's row ends with (section 7.12, Models, "A harness on each machine"). */
-export function machineEnd(m: MachineUpdate): MachineEnd {
+/**
+ * The one thing a machine's row ends with (section 7.12, Models, "A harness on each machine"). `away`: why one that is not
+ * online is away, as its State on Places says it ("Updating").
+ */
+export function machineEnd(m: MachineUpdate, away = awaySaid()): MachineEnd {
   const latest = shownVersion(m.latest_version);
-  if (m.state === "offline" || m.online === false) return { kind: "word", words: t("settings.deviceConnections.offline") };
+  if (m.state === "offline" || m.online === false) return { kind: "word", words: away };
   if (m.state === "unsupported" || m.supported === false) return { kind: "newer" };
   switch (m.state) {
     case "current":
@@ -638,6 +646,10 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
       void ask("status");
     },
   );
+  // A machine read while it was away and up since (its update over) is asked again: its row never stays "Offline".
+  const health = useHealth();
+  const back = createMemo(() => backUp(health(), machines().filter((m) => m.state === "offline" || m.online === false).map((m) => ({ id: m.node, name: m.name }))));
+  createEffect(back, (some) => void (some && ask("status")));
   // While a machine updates or checks, how it goes is read again now and then; nothing is checked or applied by itself.
   // On a memo: an effect's apply runs on every run of its source, and the interval would be armed again at each read.
   const busyNow = createMemo(() => machines().some((m) => m.state === "updating" || m.state === "checking"));
@@ -713,7 +725,7 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
       <Show when={machines().length} fallback={<Show when={base() !== null}><p class="u-set-none">{t("settings.places.noMachinesYet")}</p></Show>}>
         <ul class="u-list" aria-labelledby={id}>
           <For each={machines()} keyed={(m) => m.node}>
-            {(m) => <MachineRow m={m()} label={props.label} sending={!!pending()[m().node]} onUpdate={() => update(m())} onCancel={() => void one(m().node, "cancel", "updating")} onRetry={() => void one(m().node, "check", "checking")} onManual={() => setManual(m())} onNewer={() => props.go?.("updates")} />}
+            {(m) => <MachineRow m={m()} away={machineAwayWord(awayWord(machineHealth(health(), { id: m().node, name: m().name })))} label={props.label} sending={!!pending()[m().node]} onUpdate={() => update(m())} onCancel={() => void one(m().node, "cancel", "updating")} onRetry={() => void one(m().node, "check", "checking")} onManual={() => setManual(m())} onNewer={() => props.go?.("updates")} />}
           </For>
         </ul>
       </Show>
@@ -767,8 +779,8 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
 }
 
 /** One machine under "Installation": its name over the version installed there, and what its state calls for at its end. */
-function MachineRow(props: { m: MachineUpdate; label: string; sending?: boolean; onUpdate: () => void; onCancel: () => void; onRetry: () => void; onManual: () => void; onNewer: () => void }): JSX.Element {
-  const end = createMemo(() => machineEnd(props.m));
+function MachineRow(props: { m: MachineUpdate; away: string; label: string; sending?: boolean; onUpdate: () => void; onCancel: () => void; onRetry: () => void; onManual: () => void; onNewer: () => void }): JSX.Element {
+  const end = createMemo(() => machineEnd(props.m, props.away));
   // Updating: why it waits, when it does (Track 2A drains running threads first, never stops them); else how long to
   // expect.
   const second = () => {
@@ -1383,8 +1395,11 @@ export function harnessModelsOf(routing: Row | null | undefined, harness: string
   return (source && all[harnessId(harness)]?.[source]) || {};
 }
 
-/** Whether a source's own switch has a model on (the switch every harness on it shares), as the hub reads it. */
-export function sourceModelOn(auth: Auth, model: string, pillRouter: Row | null): boolean {
+/**
+ * Whether a source has a model on for a harness with no word of its own, as the hub reads it: the switch every harness
+ * on it shares and, on pill-router, what is on for this one by default (`pillRouterModelDefaultFor`).
+ */
+export function sourceModelOn(auth: Auth, model: string, pillRouter: Row | null, harness: string): boolean {
   const key = model.trim();
   const catalogOn = (account: Row | null | undefined): boolean => {
     if (!account) return false;
@@ -1396,7 +1411,7 @@ export function sourceModelOn(auth: Auth, model: string, pillRouter: Row | null)
   };
   if (auth.mode === "pill_router") {
     const m = ((pillRouter?.models ?? {}) as Record<string, Row>)[key];
-    return !m || typeof m !== "object" || m.enabled !== false;
+    return !m || typeof m !== "object" || pillRouterModelDefaultFor(pillRouter, harness, m);
   }
   if (auth.mode === "api") return !!auth.provider && catalogOn(auth.provider);
   if (auth.mode === "account" && auth.account) {
@@ -1440,7 +1455,7 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
   const native = createMemo(() => nativeBound(props.harness, props.auth, models(), props.d.accounts(), props.d.pillRouter()));
   const listed = createMemo(() =>
     models().filter(
-      (m) => native()(m) && !hiddenFromHarness(props.harness, m, props.d.accounts(), props.auth, props.d.pillRouter()) && (couldRun(m, added(), props.d.accounts(), props.d.authOf, props.d.pillRouter()).includes(props.harness) || words()[str(m.name)] !== undefined),
+      (m) => native()(m) && !hiddenFromHarness(props.harness, m, props.d.accounts(), props.auth, props.d.pillRouter()) && (couldRun(m, added(), props.d.accounts(), props.d.authOf, props.d.pillRouter()).includes(props.harness) || offByDefault(m, props.harness, props.d.accounts(), props.auth, props.d.pillRouter()) || words()[str(m.name)] !== undefined),
     ),
   );
   const switches = createModelSwitches({
@@ -1452,10 +1467,24 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
   // On an API provider a model goes by the name the provider's own list gives it, as in the Add models sheet.
   const labels = createMemo(() => (props.auth.mode === "api" && props.auth.provider ? modelLabels(catalogOf(props.auth.provider).models) : new Map<string, string>()));
   const labelOf = (m: Row) => labels().get(str(m.name)) || str(m.label) || str(m.name);
-  // Its models are picked from what the provider lists: the way back to that sheet, whatever is on.
-  const picks = () => picksModels() && props.auth.mode === "api" && !!props.auth.provider && runnable(props.auth, props.d.pillRouter());
+  // Muse Code on pill-router: what it is named for, some of it off until it is turned on.
+  const onRouter = () => props.auth.mode === "pill_router" && harnessId(props.harness) === "muse";
+  // Its models are picked from what the provider lists, or pill-router names Muse Code for (none: nothing to add): the
+  // way back to that sheet, whatever is on.
+  const picks = () => picksModels() && ((props.auth.mode === "api" && !!props.auth.provider) || (onRouter() && routedTo(props.harness, props.d.pillRouter()).length > 0)) && runnable(props.auth, props.d.pillRouter());
+  // How each is paid for, which is what has one on or off by default for Muse Code on pill-router: said only where they
+  // differ, as the sheet does.
+  const paid = createMemo(() => {
+    const by = new Map<string, Origin[]>();
+    if (!onRouter()) return by;
+    for (const m of listed()) {
+      const routed = routedModel(props.d.pillRouter(), str(m.name));
+      if (routed) by.set(str(m.name), originsOf(routed));
+    }
+    return new Set([...by.values()].flat()).size > 1 ? by : new Map<string, Origin[]>();
+  });
   /** Each model on or off by the hub's word, whatever is pressed since. */
-  const enabled = createMemo(() => new Map(listed().map((m) => [str(m.name), harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter()))] as const)));
+  const enabled = createMemo(() => new Map(listed().map((m) => [str(m.name), harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter(), props.harness))] as const)));
   const on = (m: Row) => switches.on(str(m.name), enabled().get(str(m.name)) ?? false);
   const count = createMemo(() => switches.tally(enabled()));
   // Switched here, a row stays though it is no longer what is shown, until something else is asked for.
@@ -1500,13 +1529,24 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
             <VirtualRows each={shown()} by={(m) => str(m.name)}>
               {(m) => {
                 const said = uid("hms");
+                const kinds = uid("hmp");
+                const origins = () => paid().get(str(m().name)) ?? [];
                 return (
                   <li data-model={str(m().name)}>
                     <Toggle
                       label={labelOf(m())}
                       hint={labelOf(m()) !== str(m().name) ? str(m().name) : undefined}
-                      note={<SwitchSays of={switches} model={str(m().name)} id={said} />}
-                      describedBy={switches.why(str(m().name)) ? said : undefined}
+                      note={
+                        <>
+                          <Show when={origins().length}>
+                            <span id={kinds}>
+                              <EntryMeta e={{ origins: origins(), caps: [], context: "", available: true }} />
+                            </span>
+                          </Show>
+                          <SwitchSays of={switches} model={str(m().name)} id={said} />
+                        </>
+                      }
+                      describedBy={[origins().length ? kinds : "", switches.why(str(m().name)) ? said : ""].filter(Boolean).join(" ") || undefined}
                       checked={on(m())}
                       onChange={(v) => set(m(), v)}
                     />

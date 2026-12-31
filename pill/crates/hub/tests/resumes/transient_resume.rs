@@ -42,8 +42,9 @@ const QUICK: Duration = Duration::from_secs(10);
 const INVALID: &str = "Request contains an invalid argument.";
 const MOST: usize = pill_hub::runner::MAX_TRANSIENT_RESUMES as usize;
 const REFUSED: &str = "Authentication failed — sign in to Claude again.";
-/// The hub's least wait, short here: the 2nd and 3rd runs again in a row
-/// wait it, doubled, before they are handed over.
+/// The hub's least wait, short here, and so its wait after a passing
+/// provider fault ([`HubProcess::start_again`]): the runs again in a row
+/// after the first wait it, doubled each time, before they are handed over.
 const LEAST: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "100")];
 
 fn failed(error: &str) -> TurnMark {
@@ -130,7 +131,7 @@ async fn a_turn_failing_on_a_passing_provider_fault_carries_on_and_ends_well() {
     assert_eq!(client.thread(&thread).0["state"], "running");
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
-    assert!(ends.iter().any(|end| end.to_string().contains(INVALID) && end.to_string().contains("1 of 3")), "why is said: {ends:?}");
+    assert!(ends.iter().any(|end| end.to_string().contains(INVALID) && end.to_string().contains(&format!("1 of {MOST}"))), "why is said: {ends:?}");
 
     node.applied(&again.id).await;
     shown(&mut node, &tid, 4, ended(TurnOutcome::Completed)).await;
@@ -139,7 +140,7 @@ async fn a_turn_failing_on_a_passing_provider_fault_carries_on_and_ends_well() {
     no_turn(&mut node).await;
 }
 
-/// Faulting every time, it runs again at most three times in a row, then
+/// Faulting every time, it runs again at most [`MOST`] times in a row, then
 /// fails with the provider's words; a later turn has a budget of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn past_its_budget_a_faulting_turn_fails_with_why_and_a_later_turn_starts_afresh() {
@@ -213,7 +214,7 @@ async fn a_turn_never_answered_runs_again_with_its_own_message_up_to_its_budget(
     }
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
-    assert!(ends.iter().any(|end| end.to_string().contains("its harness never answered") && end.to_string().contains("1 of 3")), "why is said: {ends:?}");
+    assert!(ends.iter().any(|end| end.to_string().contains("its harness never answered") && end.to_string().contains(&format!("1 of {MOST}"))), "why is said: {ends:?}");
     node.applied(&turn.id).await;
     shown(&mut node, &tid, seq, failed(SILENT)).await;
     let row = at_rest(&mut client, &thread);
@@ -548,14 +549,14 @@ async fn a_members_steer_gives_the_whole_budget_again() {
     node.applied(&steer).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, seq + 1, failed(INVALID)))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, seq + 1)).await;
-    // Past three in a row, and yet run again: the steer started the count over.
+    // Past its budget, and yet run again: the steer started the count over.
     let again = a_turn(&mut node).await;
     assert!(carries_on(&again), "{:?}", again.message.text);
 }
 
 /// B69 reconcile: the count is kept on disk. A hub restarted while a
-/// faulting turn runs again goes on from it, never from nothing: past three
-/// in a row, it fails, however the restart fell.
+/// faulting turn runs again goes on from it, never from nothing: past its
+/// budget, it fails, however the restart fell.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_keeps_the_count_and_the_budget_holds() {
     let scratch = Scratch::new("transient-restart");
@@ -563,14 +564,14 @@ async fn a_restart_keeps_the_count_and_the_budget_holds() {
     client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
     let mut turn = a_turn(&mut node).await;
     let mut seq = 1;
-    for _ in 0..2 {
+    for _ in 0..MOST - 1 {
         node.applied(&turn.id).await;
         shown_writing(&mut node, &tid, seq, failed(INVALID)).await;
         seq += 3;
         turn = a_turn(&mut node).await;
         assert!(carries_on(&turn), "{:?}", turn.message.text);
     }
-    // The second run again, begun on the node: the hub restarts.
+    // The last run again but one, begun on the node: the hub restarts.
     node.applied(&turn.id).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, seq, started()))).await;
     node.until("the start, acknowledged", |frame| acked(frame, &tid, seq)).await;
@@ -579,15 +580,15 @@ async fn a_restart_keeps_the_count_and_the_budget_holds() {
     hub.start_again();
     let mut client = hub.client();
     let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &key, std::slice::from_ref(&tid)).await;
-    // It faults again: the third and last run again.
+    // It faults again: the last run again.
     node.send(&NodeFrame::Entry(mark_piece(&tid, seq + 1, failed(INVALID)))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, seq + 1)).await;
     seq += 2;
-    let third = a_turn(&mut node).await;
-    assert!(carries_on(&third), "{:?}", third.message.text);
-    node.applied(&third.id).await;
+    let last = a_turn(&mut node).await;
+    assert!(carries_on(&last), "{:?}", last.message.text);
+    node.applied(&last.id).await;
     shown_writing(&mut node, &tid, seq, failed(INVALID)).await;
-    // Past three in a row, across the restart: it fails.
+    // Past its budget, across the restart: it fails.
     let row = at_rest(&mut client, &thread);
     assert_eq!(row["last_turn"]["how"], "failed", "{row}");
     assert!(row["last_turn"].to_string().contains(INVALID), "{row}");
@@ -771,6 +772,65 @@ async fn runs_again_after_the_first_wait_a_moment_holding_the_room() {
     assert_eq!(row["last_turn"]["how"], "completed", "{row}");
 }
 
+/// How Antigravity ends a turn whose session it could not open: its call to
+/// Google's Cloud Code API cut on the way, as in an outage of its network.
+const CCPA_RESET: &str = r#"harness protocol error: session/new: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#;
+
+/// A provider fault's runs again wait their own time
+/// (`PILL_HUB_TRANSIENT_RESUME_MS`), never the hub's least wait, so an outage
+/// of a few minutes does not spend them in seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_outage_is_waited_out_apart_from_the_least_wait() {
+    let scratch = Scratch::new("transient-provider-wait");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread_with(&scratch, &[("PILL_HUB_RETRY_LEAST_MS", "50"), ("PILL_HUB_TRANSIENT_RESUME_MS", "2500")]).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    let faulted = Instant::now();
+    shown(&mut node, &tid, 1, failed(CCPA_RESET)).await;
+    let again = a_turn(&mut node).await;
+    assert!(faulted.elapsed() < Duration::from_millis(2_000), "the first at once: {:?}", faulted.elapsed());
+    node.applied(&again.id).await;
+
+    let faulted = Instant::now();
+    shown(&mut node, &tid, 3, failed(CCPA_RESET)).await;
+    let second = a_turn(&mut node).await;
+    let waited = faulted.elapsed();
+    assert!(waited >= Duration::from_millis(2_500), "the second waits the provider's wait: {waited:?}");
+    assert_eq!(second.message.text, "Build the release", "with its own message");
+    node.applied(&second.id).await;
+    shown(&mut node, &tid, 5, ended(TurnOutcome::Completed)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+}
+
+/// An MCP server that failed to start, and an agent's own process lost, are
+/// no provider's outage: their runs again wait the hub's least wait alone,
+/// however long a provider's fault waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fault_that_is_no_providers_never_waits_as_long_as_an_outage() {
+    const LOST: &str = "Antigravity ended the turn on a provider error: Agent connection was lost and could not be re-established: process exited";
+    for (name, error) in [("mcp", mcp_said("EOF")), ("lost", LOST.to_owned())] {
+        let scratch = Scratch::new(&format!("transient-no-outage-{name}"));
+        let (_hub, mut client, mut node, thread, tid, _, _) = a_thread_with(&scratch, &[("PILL_HUB_RETRY_LEAST_MS", "50"), ("PILL_HUB_TRANSIENT_RESUME_MS", "60000")]).await;
+        client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+        let mut turn = a_turn(&mut node).await;
+        let mut seq = 1;
+        for n in 0..MOST {
+            node.applied(&turn.id).await;
+            let faulted = Instant::now();
+            shown(&mut node, &tid, seq, failed(&error)).await;
+            seq += 2;
+            turn = a_turn(&mut node).await;
+            assert!(faulted.elapsed() < Duration::from_secs(5), "{name}, run again {}: {:?}", n + 1, faulted.elapsed());
+        }
+        node.applied(&turn.id).await;
+        shown(&mut node, &tid, seq, ended(TurnOutcome::Completed)).await;
+        let row = at_rest(&mut client, &thread);
+        assert_eq!(row["last_turn"]["how"], "completed", "{name}: {row}");
+    }
+}
+
 /// Anthropic's refusal of a history with a tool call left without its
 /// result, as Claude Code reports it.
 const HISTORY_REFUSED: &str = r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"messages.4: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01A. Each `tool_use` block must have a corresponding `tool_result` block in the next message."}}"#;
@@ -801,7 +861,7 @@ async fn a_refused_history_runs_again_at_once_each_time_and_ends_well() {
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
     assert!(
-        ends.iter().any(|end| end.to_string().contains("refused this session's history") && end.to_string().contains("2 of 3")),
+        ends.iter().any(|end| end.to_string().contains("refused this session's history") && end.to_string().contains(&format!("2 of {MOST}"))),
         "why is said: {ends:?}"
     );
 
@@ -844,7 +904,7 @@ async fn a_turn_on_a_rotated_out_lease_runs_again_at_once_however_often_it_works
     }
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
-    assert!(ends.iter().any(|end| end.to_string().contains("lease moved to another account") && end.to_string().contains("1 of 3")), "why is said: {ends:?}");
+    assert!(ends.iter().any(|end| end.to_string().contains("lease moved to another account") && end.to_string().contains(&format!("1 of {MOST}"))), "why is said: {ends:?}");
     node.applied(&turn.id).await;
     shown(&mut node, &tid, seq, ended(TurnOutcome::Completed)).await;
     let row = at_rest(&mut client, &thread);
@@ -914,7 +974,7 @@ async fn a_rotation_leaves_the_budget_of_provider_faults_as_it_was() {
     client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
     let mut turn = a_turn(&mut node).await;
     let mut seq = 1;
-    for error in ["502 Bad Gateway", "502 Bad Gateway", ROTATED, "502 Bad Gateway"] {
+    for error in ["502 Bad Gateway", "502 Bad Gateway", ROTATED, "502 Bad Gateway", "502 Bad Gateway"] {
         node.applied(&turn.id).await;
         shown_writing(&mut node, &tid, seq, failed(error)).await;
         seq += 3;
@@ -925,7 +985,7 @@ async fn a_rotation_leaves_the_budget_of_provider_faults_as_it_was() {
     node.applied(&turn.id).await;
     shown_writing(&mut node, &tid, seq, failed("502 Bad Gateway")).await;
     let row = at_rest(&mut client, &thread);
-    assert_eq!(row["last_turn"]["how"], "failed", "the fourth fault of its provider's: {row}");
+    assert_eq!(row["last_turn"]["how"], "failed", "past its provider's budget: {row}");
     no_turn(&mut node).await;
 }
 
@@ -1185,6 +1245,42 @@ async fn a_run_again_whose_message_is_cancelled_while_it_waits_ends_when_its_wai
 
     let row = at_rest(&mut client, &thread);
     assert_eq!(row["last_turn"]["how"], "completed", "ended as empty, never failed nor left running: {row}");
+    assert!(queued_texts(&row).is_empty(), "{row}");
+    no_turn(&mut node).await;
+}
+
+/// The same with a wait longer than the hub's watch for turns nothing runs,
+/// as the last wait of a provider's outage is by default: the watch leaves
+/// the turn be, and it ends as empty when its wait is over, never failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_again_whose_message_is_cancelled_is_never_failed_by_the_ghost_watch_while_it_waits() {
+    let scratch = Scratch::new("transient-wait-cancelled-ghost");
+    let env = [("PILL_HUB_RETRY_LEAST_MS", "50"), ("PILL_HUB_TRANSIENT_RESUME_MS", "9000"), ("PILL_HUB_GHOST_TURN_MS", "3000")];
+    let (hub, mut client, mut node, thread, tid, _, _) = a_thread_with(&scratch, &env).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    shown(&mut node, &tid, 1, failed(CCPA_RESET)).await;
+    let again = a_turn(&mut node).await;
+    node.applied(&again.id).await;
+    let faulted = Instant::now();
+    shown(&mut node, &tid, 3, failed(CCPA_RESET)).await;
+    let row = wait("put back while it waits", QUICK, || {
+        let row = client.thread(&thread).0;
+        (queued_texts(&row) == ["Build the release"]).then_some(row)
+    });
+    let head = row["queued"][0]["id"].as_str().expect("the put-back message's id").to_owned();
+    client.done("thread.queued_cancel", json!({ "thread": thread, "message": head }));
+    assert_eq!(client.thread(&thread).0["state"], "running", "it waits its moment still");
+
+    let row = wait("the turn's end", QUICK * 2, || {
+        let (row, _) = client.thread(&thread);
+        (row["state"] != "running").then_some(row)
+    });
+    let waited = faulted.elapsed();
+    assert_eq!(row["last_turn"]["how"], "completed", "ended as empty, never failed as a turn nothing runs: {row}");
+    assert!(waited >= Duration::from_millis(9_000), "once its wait was over: {waited:?}");
+    assert!(!hub.log_text().contains("its node shows no turn for it"), "{}", hub.log_text());
     assert!(queued_texts(&row).is_empty(), "{row}");
     no_turn(&mut node).await;
 }
@@ -1763,7 +1859,7 @@ async fn a_hub_clock_stepped_back_never_strands_a_run_again_that_waits() {
     let start = 1_900_000_000_000;
     let clock = Arc::new(ManualClock::at(start));
     let mut config = Config::at(&data);
-    config.retry_least_ms = 300;
+    config.transient_resume_ms = 300;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let node_id: NodeId = IdGen::new().id(1);
@@ -1890,7 +1986,7 @@ async fn an_mcp_server_cut_off_after_real_work_carries_on() {
     // follow, never its provider's.
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
-    assert!(ends.iter().any(|end| end.to_string().contains("an MCP server failed to start (") && end.to_string().contains("1 of 3")), "why is said: {ends:?}");
+    assert!(ends.iter().any(|end| end.to_string().contains("an MCP server failed to start (") && end.to_string().contains(&format!("1 of {MOST}"))), "why is said: {ends:?}");
     assert!(!ends.iter().any(|end| end.to_string().contains("its model's provider")), "no provider blamed: {ends:?}");
     node.applied(&again.id).await;
     shown(&mut node, &tid, 6, ended(TurnOutcome::Completed)).await;
@@ -1940,7 +2036,7 @@ async fn a_permanent_mcp_failure_is_not_run_again() {
 }
 
 /// Failing to start its MCP server every time, before any work, it runs
-/// again at most three times in a row with its own message, then fails
+/// again at most [`MOST`] times in a row with its own message, then fails
 /// with why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_mcp_server_failing_every_time_is_bounded() {
@@ -2020,7 +2116,7 @@ async fn an_entity_not_found_after_a_tool_call_carries_on() {
     assert!(carries_on(&again), "{:?}", again.message.text);
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
-    assert!(ends.iter().any(|end| end.to_string().contains(ENTITY) && end.to_string().contains("1 of 3")), "why is said: {ends:?}");
+    assert!(ends.iter().any(|end| end.to_string().contains(ENTITY) && end.to_string().contains(&format!("1 of {MOST}"))), "why is said: {ends:?}");
     node.applied(&again.id).await;
     shown(&mut node, &tid, 6, ended(TurnOutcome::Completed)).await;
     let row = at_rest(&mut client, &thread);
@@ -2079,7 +2175,7 @@ async fn faulted_twice(client: &mut Client, node: &mut StandIn, thread: &str, ti
 fn run_again_waits(client: &mut Client, thread: &str) {
     wait("the second run again, waiting", QUICK, || {
         let events = client.events();
-        events_of(&events, "thread.turn_ended", thread).iter().any(|end| end.to_string().contains("2 of 3")).then_some(())
+        events_of(&events, "thread.turn_ended", thread).iter().any(|end| end.to_string().contains(&format!("2 of {MOST}"))).then_some(())
     });
 }
 

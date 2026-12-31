@@ -1107,13 +1107,34 @@ pub fn remember(root: &Path, meta: &AttachmentMeta) -> Result<(), String> {
     indexed
 }
 
+/// The folders of a store that hold what is said of its files, never a file
+/// itself: each entry is written under a [`temp_name`], then renamed.
+pub(crate) const LISTS: &[&str] = &[".index", ".refs", ".drefs", ASK_DROPPED];
+
+/// A new name for the entry `name` of a list ([`LISTS`]) while it is
+/// written: a dot (one already there is kept, not doubled), the name, then
+/// sixteen hex digits.
+fn temp_name(name: &str) -> String {
+    format!(".{}.{}", name.strip_prefix('.').unwrap_or(name), random_hex())
+}
+
+/// Whether a file named `name` in the folder `under` of a store is an entry
+/// of a list still being written, or what a crash left of one
+/// ([`temp_name`]): never an entry itself, and it may be gone by the time
+/// it is read.
+pub(crate) fn is_list_temp(under: &Path, name: &str) -> bool {
+    let listed = under.components().next().is_some_and(|first| LISTS.iter().any(|list| first.as_os_str() == *list));
+    let random = |end: &str| end.len() == 16 && end.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    listed && name.strip_prefix('.').and_then(|name| name.rsplit_once('.')).is_some_and(|(name, end)| !name.is_empty() && random(end))
+}
+
 /// Writes what the index holds of a file, whole: a temporary file renamed
 /// into place.
 fn write_index(root: &Path, meta: &AttachmentMeta) -> Result<(), String> {
     let index = root.join(".index");
     std::fs::create_dir_all(&index).map_err(|err| format!("the file's index could not be made: {err}"))?;
     let json = serde_json::to_vec(meta).map_err(|err| err.to_string())?;
-    let temp = index.join(format!(".{}.{}", meta.id, random_hex()));
+    let temp = index.join(temp_name(meta.id.as_str()));
     std::fs::write(&temp, json).map_err(|err| format!("the file could not be indexed: {err}"))?;
     std::fs::rename(&temp, index.join(format!("{}.json", meta.id))).map_err(|err| {
         let _ = std::fs::remove_file(&temp);
@@ -1145,7 +1166,7 @@ fn add_dref(root: &Path, sha: &str, id: &str, path: &str) {
     let Some(dir) = drefs_of(root, sha) else { return };
     let list = || -> std::io::Result<()> {
         std::fs::create_dir_all(&dir)?;
-        let temp = dir.join(format!(".{id}.{}", random_hex()));
+        let temp = dir.join(temp_name(id));
         std::fs::write(&temp, path.as_bytes())?;
         std::fs::rename(&temp, dir.join(id)).inspect_err(|_| {
             let _ = std::fs::remove_file(&temp);
@@ -1180,7 +1201,7 @@ fn add_ref(root: &Path, sha: &str, id: &str, path: &str) -> Result<(), String> {
     let dir = refs_of(root, sha).ok_or_else(|| format!("{sha:?} names no content"))?;
     let list = || -> std::io::Result<()> {
         std::fs::create_dir_all(&dir)?;
-        let temp = dir.join(format!(".{id}.{}", random_hex()));
+        let temp = dir.join(temp_name(id));
         std::fs::write(&temp, path.as_bytes())?;
         std::fs::rename(&temp, dir.join(id)).inspect_err(|_| {
             let _ = std::fs::remove_file(&temp);
@@ -1328,7 +1349,7 @@ fn mark_in(refs: &Path, name: &str) -> Result<(), String> {
         folders.mode(0o700);
     }
     folders.create(refs).map_err(|err| format!("{}: {err}", refs.display()))?;
-    let temp = refs.join(format!("{name}.{}", random_hex()));
+    let temp = refs.join(temp_name(name));
     std::fs::write(&temp, b"").map_err(|err| format!("{}: {err}", temp.display()))?;
     std::fs::rename(&temp, refs.join(name)).map_err(|err| {
         let _ = std::fs::remove_file(&temp);
@@ -1346,7 +1367,7 @@ pub fn own(root: &Path, id: &AttachmentId, owner: &str) {
     if std::fs::create_dir_all(&index).is_err() {
         return;
     }
-    let temp = index.join(format!(".{id}.owner.{}", random_hex()));
+    let temp = index.join(temp_name(&format!("{id}.owner")));
     if std::fs::write(&temp, owner.as_bytes()).is_ok() {
         let _ = std::fs::rename(&temp, index.join(format!("{id}.owner")));
     }
@@ -1636,7 +1657,7 @@ pub fn carried_beyond_its_ask(root: &Path, id: &AttachmentId) -> bool {
 /// were, never is. Not written: the file is simply never let go so.
 fn mark_ask_kept(root: &Path, id: &AttachmentId) {
     let index = root.join(".index");
-    let temp = index.join(format!(".{id}.ask.{}", random_hex()));
+    let temp = index.join(temp_name(&format!("{id}.ask")));
     if std::fs::write(&temp, b"").is_ok() && std::fs::rename(&temp, index.join(format!("{id}.ask"))).is_err() {
         let _ = std::fs::remove_file(&temp);
     }
@@ -1694,7 +1715,7 @@ pub fn note_ask_dropped(root: &Path, ids: &[AttachmentId], now: Millis) -> Vec<A
         let at = dir.join(id.as_str());
         let note = || -> std::io::Result<()> {
             std::fs::create_dir_all(&dir)?;
-            let temp = dir.join(format!(".{id}.{}", random_hex()));
+            let temp = dir.join(temp_name(id.as_str()));
             std::fs::write(&temp, now.to_string())?;
             std::fs::rename(&temp, &at).inspect_err(|_| {
                 let _ = std::fs::remove_file(&temp);
@@ -1841,7 +1862,7 @@ pub fn kept_text_names(root: &Path, files: &[AttachmentId], among: &[AttachmentI
 /// are never forgotten so.
 fn mark_upload(root: &Path, id: &AttachmentId) {
     let index = root.join(".index");
-    let temp = index.join(format!(".{id}.upload.{}", random_hex()));
+    let temp = index.join(temp_name(&format!("{id}.upload")));
     if std::fs::write(&temp, b"").is_ok() {
         let _ = std::fs::rename(&temp, index.join(format!("{id}.upload")));
     }
@@ -2107,7 +2128,7 @@ pub fn quota_of(sender: &Sender) -> Quota {
 /// ever pruned, never one a channel brought in.
 fn mark_made(root: &Path, id: &AttachmentId, owner: &str) {
     let index = root.join(".index");
-    let temp = index.join(format!(".{id}.made.{}", random_hex()));
+    let temp = index.join(temp_name(&format!("{id}.made")));
     if std::fs::write(&temp, owner.as_bytes()).is_ok() {
         let _ = std::fs::rename(&temp, index.join(format!("{id}.made")));
     }
@@ -2208,7 +2229,7 @@ pub fn note_made_in(root: &Path, id: &AttachmentId, thread: &pill_proto::ThreadI
 fn write_made_in(root: &Path, id: &AttachmentId, thread: &str) -> Result<(), String> {
     let index = root.join(".index");
     std::fs::create_dir_all(&index).map_err(|err| format!("the file could not be kept: {err}"))?;
-    let temp = index.join(format!(".{id}.made_in.{}", random_hex()));
+    let temp = index.join(temp_name(&format!("{id}.made_in")));
     std::fs::write(&temp, thread.as_bytes()).and_then(|()| std::fs::rename(&temp, made_in_path(root, id))).map_err(|err| {
         let _ = std::fs::remove_file(&temp);
         format!("the file could not be kept: {err}")
@@ -2953,6 +2974,26 @@ fn random_hex() -> String {
 mod tests {
     use super::*;
     use pill_proto::{Derivative, ImageIn, MediaIn};
+
+    /// An entry being written is told from every entry a list keeps, and
+    /// only where the lists are.
+    #[test]
+    fn a_list_entry_being_written_is_told_by_its_name() {
+        let id = "att_01MB5Y2HDGAA8M93AEE8ZQZ6TA";
+        let entries = [id.to_owned(), format!("{id}.json"), format!("{id}.owner"), format!("{id}.made_in"), BACKFILLED.to_owned(), BACKFILLED_DREFS.to_owned(), MADE_IN_BACKFILLED.to_owned()];
+        for list in LISTS {
+            for under in [Path::new(list).to_path_buf(), Path::new(list).join("ab12")] {
+                for entry in &entries {
+                    let temp = temp_name(entry);
+                    assert!(is_list_temp(&under, &temp), "{temp}");
+                    assert!(!is_list_temp(&under, entry), "{entry}");
+                }
+            }
+        }
+        assert!(!is_list_temp(Path::new("ab/abcd"), &temp_name(id)), "beside a kept file");
+        assert!(!is_list_temp(Path::new(""), &temp_name(id)));
+        assert!(!is_list_temp(Path::new(".index"), "..0123456789abcdef"));
+    }
 
     fn att(name: &str, mime: &str, class: AttachmentClass, size: u64, dims: Option<(u32, u32)>) -> AttachmentMeta {
         AttachmentMeta {

@@ -92,7 +92,7 @@
   --u-t-code: 400 13px/20px var(--u-mono); /* code, output, paths */
   --u-t-small: 500 12px/16px var(--u-sans); /* a time, a count */
   --u-t-page: 600 26px/32px var(--u-sans); /* a root screen's own name on the phone, before it folds into the bar */
-  --u-t-bar: 600 15px/20px var(--u-sans); /* a pushed screen's name in its bar, on a phone */
+  --u-t-bar: 600 15px/20px var(--u-sans); /* a pushed screen's name in its bar, on a phone; after a trail it is the trail's size (kit/crumbs.css) */
   --u-t-head: 600 13px/20px var(--u-sans); /* a section's head, in the second colour */
   --u-t-val: 500 13px/20px var(--u-sans); /* what a row ends with: a value, in the second colour */
   --u-t-dock: 500 11px/14px var(--u-sans); /* a label under a dock icon */
@@ -537,6 +537,10 @@ html[data-u-at="desk"] .u-bar[data-trail-room="one"] > .u-bar-who {
   height: max(1lh, 24px);
   overflow: clip;
   font: var(--u-t-title);
+}
+/* (The name's own line is less than the chip's 24: centred in it, it stands on the trail's line with the chip or without.) */
+html[data-u-at="desk"] .u-bar[data-trail-room="one"] > .u-bar-who > .u-bar-t {
+  margin-block: calc((max(1lh, 24px) - 1lh) / 2);
 }
 .u-body {
   min-width: 0;
@@ -2779,12 +2783,22 @@ html[data-ground="paper"] .u-toasts {
    the offline bar too (its foot measured, `--u-sy-off-foot`, shell/InitialSync.tsx), so "Try again" stays seen and
    pressable under a header of one row or two; over a file with a second row of tools, below that row
    (`--u-dlv-tools-foot`, deliverables/DeliverableSurface.tsx). */
+html[data-u-toast-under-bar="1"] .u-toast-stack,
 .u-toast-stack[data-persistent="1"] {
   top: max(
     calc(max(14px, var(--u-safe-t)) + var(--u-bar) + 14px),
     calc(var(--u-sy-off-foot, 0px) + 14px),
     calc(var(--u-dlv-tools-foot, 0px) + 14px)
   );
+}
+/* And while a View is customized (views/ViewScreen.tsx) they stand over the View alone: under its bar, and beside the panel
+   at its end edge (`--u-toast-beside`, its width), which right to left is at the left, clear of them. */
+html[data-u-toast-under-bar="1"] .u-toast-stack {
+  right: calc(16px + var(--u-safe-r) + var(--u-toast-beside, 0px));
+  max-width: calc(100vw - 24px - var(--u-safe-l) - var(--u-safe-r) - var(--u-toast-beside, 0px));
+}
+html[dir="rtl"] .u-toast-stack {
+  --u-toast-beside: 0px;
 }
 .u-toast-item {
   position: absolute;
@@ -3258,6 +3272,7 @@ html[data-u-at="phone"] .u-toast-stack {
 }
 /* One that stays, and one with an action (seven seconds): below the bar, so its Back, title and stepper stay seen and
    pressable the moment an ask is answered. */
+html[data-u-at="phone"][data-u-toast-under-bar="1"] .u-toast-stack,
 html[data-u-at="phone"] .u-toast-stack[data-persistent="1"],
 html[data-u-at="phone"] .u-toast-stack[data-act="1"] {
   top: max(calc(max(12px, var(--u-safe-t)) + var(--u-bar) + 8px), calc(var(--u-sy-off-foot, 0px) + 8px));
@@ -3599,6 +3614,7 @@ html[data-u-at="phone"] {
   margin: 0 0 8px;
   color: var(--u-text-2);
   font: var(--u-t-read);
+  text-wrap: pretty;
 }
 /* The question (kit Confirm): no Close in its head, so no 56px band for one; its title, its words and its two buttons
    in one even rhythm. */

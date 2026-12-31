@@ -55,10 +55,60 @@ test("an answer that closes an ask draws the hub's told message on the asking th
   const row = threadEdit(out)!;
   assert.equal(row.state, "running");
   assert.deepEqual(queuedOf(row), [
-    { id: `${id}:${T}`, text: ANSWERED, by: { kind: "hub" }, at: 5_000, local: true, cmd: id, heads: ["The member answered your ask \u201cShip it?\u201d"], woke: true },
+    { id: `${id}:${T}`, text: ANSWERED, by: { kind: "hub" }, at: 5_000, local: true, cmd: id, heads: ["The member answered your ask \u201cShip it?\u201d"], directed_by: { member: ME, depth: 0, root_thread: T }, woke: true },
   ]);
   // Warm wakes too.
   assert.equal(threadEdit(run("ask.answer", { ask: "ask_a", part: "p", value: { kind: "text", text: "yes" } }, { ask: { ask_a: textAsk() }, thread: { [T]: thread("warm") } }))!.state, "running");
+});
+
+test("an answer's wake carries the member's word where the hub's told message will, and only there", () => {
+  // `reduce/ask.rs::told_asker` (`hands_word`, `carries_word`), `tell_each`, `reduce/direct.rs::of_message`.
+  const mine = { member: ME, depth: 0, root_thread: T };
+  const wordOf = (edits: Edit[]) => queuedOf(threadEdit(edits)).at(-1)!.directed_by;
+  const one = (spec: Row, value: Row, id = "p", on: Row = {}) =>
+    wordOf(run("ask.answer", { ask: "ask_a", part: id, value }, { ask: { ask_a: textAsk({ parts: [{ id, required: true, spec }] }) }, thread: { [T]: thread("asleep", on) } }));
+  const text = { kind: "text", text: "Go on." };
+  const yes = { kind: "yes" };
+  const job = (args: Row): Row => ({ kind: "change", of: { kind: "setting", command: { name: "job.start", args } } });
+  const choice: Row = { kind: "choice", options: [{ id: "a", label: "A" }] };
+  const chosen = { kind: "chosen", options: ["a"] };
+  for (const [why, spec, value] of [
+    ["a yes", { kind: "approve" }, yes],
+    ["words where words were asked", { kind: "text" }, text],
+    ["an option", choice, chosen],
+    ["a job on its own machine", job({ command: "ls" }), yes],
+  ] as Array<[string, Row, Row]>) assert.deepEqual(one(spec, value), mine, why);
+  for (const [why, spec, value, id] of [
+    ["a no", { kind: "approve" }, { kind: "no" }],
+    ["words in place of a yes", { kind: "approve" }, text],
+    ["words in place of an option", choice, text],
+    ["a command on another machine", job({ command: "ls", node: "nod_1" }), yes],
+    ["a card's share", choice, chosen, "share"],
+  ] as Array<[string, Row, Row, string?]>) assert.equal(one(spec, value, id), undefined, why);
+
+  // A contact's conversation and a routine's thread carry none; the owner's own assistant thread does.
+  assert.equal(one({ kind: "approve" }, yes, "p", { origin: { kind: "routine", routine: "rtn_1" } }), undefined);
+  assert.equal(one({ kind: "approve" }, yes, "p", { assistant: { contact_id: "ctc_1", contact_tier: "trusted" } }), undefined);
+  assert.deepEqual(one({ kind: "approve" }, yes, "p", { origin: { kind: "member", member: ME }, assistant: { contact_id: "ctc_1", contact_tier: "owner" } }), mine);
+
+  // A dismissal's note never does.
+  assert.equal(wordOf(run("ask.withdraw", { ask: "ask_a", note: "Not now." }, { ask: { ask_a: textAsk() }, thread: { [T]: thread("asleep") } })), undefined);
+
+  // Every answer told must hand it on: another part's no, given before or in the same batch (an optional one after the
+  // ask closed too), or another ask's.
+  const part = (id: string, more: Row = {}): Row => ({ id, required: true, spec: { kind: "approve" }, ...more });
+  const no = { value: { kind: "no" }, by: ME, at: 1 };
+  assert.equal(wordOf(run("ask.answer", { ask: "ask_a", part: "p", value: yes }, { ask: { ask_a: textAsk({ parts: [part("p"), part("q", { answer: no })] }) }, thread: { [T]: thread("asleep") } })), undefined);
+  const many = (parts: Row[], answers: Row[], others: Record<string, Row> = {}) =>
+    wordOf(run("ask.answer_many", { answers }, { ask: { ask_a: textAsk({ parts }), ...others }, thread: { [T]: thread("asleep") } }));
+  const say = (id: string, value: Row, ask = "ask_a"): Row => ({ ask, part: id, value });
+  const optional = [part("p"), part("q", { required: false })];
+  assert.deepEqual(many(optional, [say("p", yes), say("q", yes)]), mine);
+  assert.equal(many(optional, [say("p", yes), say("q", { kind: "no" })]), undefined);
+  assert.equal(many(optional, [say("q", { kind: "no" }), say("p", yes)]), undefined);
+  const other = { ask_b: textAsk({ id: "ask_b", title: "Where?", parts: [part("p")] }) };
+  assert.deepEqual(many([part("p")], [say("p", yes), say("p", yes, "ask_b")], other), mine);
+  assert.equal(many([part("p")], [say("p", yes), say("p", { kind: "no" }, "ask_b")], other), undefined);
 });
 
 test("an ask Hive answered a part of is told as Hive's answer, as the hub's `who` says", () => {

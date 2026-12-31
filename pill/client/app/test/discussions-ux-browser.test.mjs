@@ -10,6 +10,7 @@
 //   More unread than a thread opens with, and a read mark the hub hears late: New still stands where it should.
 //   A quoted passage and a second opinion's answer are never cut to hide three of their own lines or fewer, and
 //   measuring them never lets go of the thread's end.
+//   A jump to a question (Ctrl+↑) still on its way is let go of by Find's next match and by both ways back to the latest.
 //
 //   CHROME=… node --test test/discussions-ux-browser.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -283,6 +284,140 @@ test("more unread than a thread opens with: the head counts none of it, and read
     const met = await app.run(NEW);
     assert.equal(met.seam, `${REPLIES} replies`, J(met));
     assert.match(met.under, /Reply 1, part 1\./, "over the first reply not read");
+    const errors = app.said.filter((s) => s.level === "error");
+    assert.deepEqual(errors, [], `no console errors: ${J(errors)}`);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The question's top under the pane's, or null when it is not drawn; and whether the `reconciled` line of an answer is in sight. */
+const PANE = `const m = document.querySelector('.th .msgs');
+  const topOf = (n) => { const q = [...m.querySelectorAll(':scope > article.me')].find((e) => e.textContent.includes('Question ' + n + '?')); return q ? Math.round(q.getBoundingClientRect().top - m.getBoundingClientRect().top) : null; };
+  const seen = (n) => { const p = [...m.querySelectorAll('article.ag p')].find((e) => e.textContent.includes('of Answer ' + n + ', reconciled')); const r = p?.getBoundingClientRect(), b = m.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= b.top && r.bottom <= b.bottom; };
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  const polite = document.querySelector('[data-announcer=polite]');
+  const said = [];
+  const heard = new MutationObserver(() => polite.textContent && said.push(polite.textContent));
+  heard.observe(polite, { childList: true, subtree: true, characterData: true });
+  const up = () => { const mac = /Mac|iPhone|iPad/.test(navigator.userAgent); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true })); };`;
+/** Hops up by the key, each jump let finish (it says where it is once it has), to question `n`. How far under the pane's top it lands. */
+async function hopTo(page, n) {
+  const all = [];
+  for (let i = 0; i < 8; i++) {
+    const at = await page.run(`(async () => { ${PANE}
+      up();
+      for (const end = performance.now() + 6_000; performance.now() < end && !said.some((s) => /Question \\d/.test(s)); ) await frame();
+      heard.disconnect();
+      return { said, top: topOf(${n}) };
+    })()`);
+    all.push(at);
+    if (at.said.some((s) => s.includes(`Question ${n}?`))) return at.top;
+  }
+  throw new Error(`never at question ${n}: ${J(all)}`);
+}
+/**
+ * The key's jump up to question `n`, and `press` while it is on its way: in the same task, before it has moved the pane,
+ * or (`held`) two frames on, landed and held there while what is around it is drawn. Then every frame for longer than a
+ * jump may hold the pane (2.5s, `READING_SETTLE_MS`): where the question stood, and all that was said.
+ */
+const cutShort = (page, n, press, held) =>
+  page.run(`(async () => { ${PANE}
+    up();
+    let there = null;
+    if (${held}) {
+      await frame();
+      await frame();
+      there = { top: topOf(${n}), said: [...said], seen: seen(${n}) };
+    }
+    ${press};
+    const tops = [];
+    for (const end = performance.now() + 3_200; performance.now() < end; ) {
+      await frame();
+      tops.push(topOf(${n}));
+    }
+    heard.disconnect();
+    return { there, tops, said, seen: seen(${n}), short: Math.round(m.scrollHeight - m.scrollTop - m.clientHeight), down: !!document.querySelector('.th .desk-dn'), away: !!document.querySelector('.th .tf-jump-b') };
+  })()`);
+
+test("a jump to a question still on its way is let go of by Find's next match and by both ways back to the latest", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, {}, { quiet: true });
+  try {
+    const { id: D } = await ownThread(app, "Eight questions");
+    const member = await app.run(`__pill.the().status.member`);
+    const tell = async (...entries) => {
+      const out = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread: D, entries, every_ms: 1, chunk: 400 }) }).then((r) => r.json());
+      assert.equal(out.ok, true, J(out));
+    };
+    // Each answer taller than the pane; a word for Find in the middle of two of them, well under their questions.
+    const answer = (n) => Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of Answer ${n}${i === 24 && (n === 6 || n === 8) ? ", reconciled" : ""}.`).join("\n\n");
+    for (let n = 1; n <= 8; n++) await tell({ kind: "message", from: { kind: "member", member }, text: `Question ${n}?` }, { kind: "text", text: answer(n) });
+    await app.until(drawn("Line 40 of Answer 8."), 20_000);
+    const LATEST = `document.querySelector('.th .desk-dn').click()`;
+    const FIELD = `[...document.querySelectorAll('.tf-in')].find((e) => e.offsetParent !== null)`;
+    const OLDER = `${FIELD}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))`;
+    /** It was on its way when it was let go of, and from then on it never took the pane nor said it was there. */
+    const letGo = (cut, at, held, why) => {
+      if (held) {
+        assert.ok(cut.there.top !== null && Math.abs(cut.there.top - at) <= 2, `${why}: landed: ${J({ at, there: cut.there })}`);
+        assert.deepEqual([cut.there.said, cut.there.seen], [[], false], `${why}: still held there`);
+      } else assert.deepEqual(cut.tops.filter((y) => y !== null && Math.abs(y - at) <= 2), [], `${why}: never taken to the question`);
+      assert.deepEqual(cut.said.filter((s) => /Question \d/.test(s)), [], `${why}: never said to be at the question`);
+    };
+
+    for (const held of [false, true]) {
+      const when = held ? "landed and held" : "just pressed";
+      step(`Jump to latest, the jump ${when}: the pane goes to the end and stays`);
+      const at = await hopTo(app, 7);
+      const cut = await cutShort(app, 6, LATEST, held);
+      letGo(cut, at, held, `Jump to latest, ${when}`);
+      assert.ok(cut.short <= 4 && !cut.down, `at the end: ${J({ ...cut, tops: cut.tops.slice(-3) })}`);
+    }
+
+    step("Find opened, on the newest of its two matches");
+    const openFind = async (page) => {
+      await page.run(`(() => { const mac = /Mac|iPhone|iPad/.test(navigator.userAgent); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true })); return true; })()`);
+      await page.until(`!!(${FIELD})`, 10_000);
+      await page.run(`(() => { const i = ${FIELD}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'reconciled'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    };
+    const onMatch = (page, n, at) => page.until(`(() => { ${PANE} heard.disconnect(); return seen(${n}) && [...document.querySelectorAll('.tf-n')].some((e) => e.textContent.replace(/\\s/g, '') === '${at}/2'); })()`, 15_000);
+    await openFind(app);
+    for (const held of [false, true]) {
+      const when = held ? "landed and held" : "just pressed";
+      await onMatch(app, 8, 1);
+      step(`Find's older match, the jump ${when}: the match comes into sight and stays`);
+      const at = await hopTo(app, 7);
+      const cut = await cutShort(app, 6, OLDER, held);
+      letGo(cut, at, held, `Find, ${when}`);
+      assert.equal(cut.seen, true, `the match in sight: ${J({ ...cut, tops: cut.tops.slice(-3) })}`);
+      await onMatch(app, 6, 2);
+      // Round to the newest again.
+      await app.run(`(${OLDER}, true)`);
+    }
+
+    step("far behind the latest, on a device that never held the match (the window jumped to): its own Jump to latest");
+    for (let n = 1; n <= 30; n++) await tell(...Array.from({ length: 45 }, (_, i) => ({ kind: "text", text: `Reply ${n}, part ${i + 1}.` })));
+    for (const held of [false, true]) {
+      const when = held ? "landed and held" : "just pressed";
+      // A new one each time: only pieces far from any a device holds are jumped to in a window of their own (engine.ts, `JUMP_NEAR`).
+      const other = await secondDevice(app, `#/t/${D}`);
+      try {
+        await other.until(drawn("Reply 30, part 45."), 20_000);
+        await openFind(other);
+        // Both found, neither held: none is stepped onto until Older is pressed.
+        await other.until(`document.querySelector('.th .tf-n')?.textContent.trim() === '2'`, 15_000);
+        await other.run(`(${OLDER}, true)`);
+        await onMatch(other, 8, 1);
+        await other.until(`!!document.querySelector('.th .tf-jump-b')`, 10_000);
+        const at = await hopTo(other, 8);
+        const cut = await cutShort(other, 7, `document.querySelector('.th .tf-jump-b').click()`, held);
+        letGo(cut, at, held, `the way back from Find, ${when}`);
+        assert.ok(cut.short <= 4 && !cut.down && !cut.away, `at the live end: ${J({ ...cut, tops: cut.tops.slice(-3) })}`);
+        assert.equal(await other.run(drawn("Reply 30, part 45.")), true, "the latest is drawn");
+      } finally {
+        await other.close();
+      }
+    }
     const errors = app.said.filter((s) => s.level === "error");
     assert.deepEqual(errors, [], `no console errors: ${J(errors)}`);
   } finally {

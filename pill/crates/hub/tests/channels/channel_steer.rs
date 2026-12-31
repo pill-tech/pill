@@ -202,6 +202,20 @@ impl Line {
         self.model_is(ModelState::Limited { until: Some(now_ms() + 3_600_000) }).await;
     }
 
+    /// The turn that ended at `seq` is held, and waits on its limited model:
+    /// its own short wait ([`held_by_its_model`]) is over and was put off,
+    /// past a minute, as its model is limited. Before that, a slow hub could
+    /// find the model up again as that wait ends, and run the turn again
+    /// before it read what the test sent in between.
+    fn held_by_its_limit(&mut self, thread: &ThreadId, seq: u64) {
+        let client = &mut self.client;
+        wait("the turn held at its end, waiting on its limited model", SOON, || {
+            let retry = &client.thread(thread.as_str()).1["retry"];
+            (retry["seq"] == seq && retry["until"].as_i64().is_some_and(|until| until > now_ms() + 60_000)).then_some(())
+        });
+        assert_eq!(client.thread(thread.as_str()).0["state"], "running", "held");
+    }
+
     /// The hub stops and starts again on the same data, and the node with
     /// `live` turns comes back to it.
     async fn restart(self, live: &[ThreadId]) -> Line {
@@ -593,8 +607,7 @@ async fn an_owner_line_steer_held_by_a_limit_runs_right_after_the_turn_run_again
     let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 2, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 2)).await;
-    wait("the turn held at its end", SOON, || (line.client.thread(home.as_str()).1["retry"]["seq"] == 2).then_some(()));
-    assert_eq!(line.client.thread(home.as_str()).0["state"], "running", "held");
+    line.held_by_its_limit(&home, 2);
 
     // Steered while held: kept for the turn run again, not sent.
     line.says("@owner", "m2", "And book the dentist", vec![picture("att_01ARZ3NDEKTSV4RRFFQ69G5FB2")]).await;
@@ -867,8 +880,7 @@ async fn a_contacts_turn_run_again_after_writing_says_no_line_and_her_next_messa
     let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 5, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 5)).await;
-    wait("the turn held at its end", SOON, || (line.client.thread(home.as_str()).1["retry"]["seq"] == 5).then_some(()));
-    assert_eq!(line.client.thread(home.as_str()).0["state"], "running", "held");
+    line.held_by_its_limit(&home, 5);
     // She writes again while it is held: kept, not sent.
     line.says("@dana", "d2", "Or Friday", Vec::new()).await;
     no_steer(line.node(), &home, Duration::from_millis(500)).await;
@@ -1039,8 +1051,7 @@ async fn a_members_file_steer_held_by_a_limit_goes_with_the_turn_run_again() {
     let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 2, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 2)).await;
-    wait("the turn held at its end", SOON, || (line.client.thread(home.as_str()).1["retry"]["seq"] == 2).then_some(()));
-    assert_eq!(line.client.thread(home.as_str()).0["state"], "running", "held");
+    line.held_by_its_limit(&home, 2);
 
     // Steered from the app with a file while held: kept, not sent.
     line.client.done("thread.send_attached", json!({ "thread": home, "text": format!("And this [[pill:att:{file}:shot.png]]"), "steer": true }));

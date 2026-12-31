@@ -1,6 +1,6 @@
 # Audit: iMessage (`dev.pill.imessage`)
 
-Audited 2026-12-13.
+Audited 2026-12-13. Moved to v0.22.3 on 2026-12-31: see "v0.22.0 to v0.22.3".
 
 ## Upstream and provenance
 
@@ -8,14 +8,14 @@ Audited 2026-12-13.
 |---|---|
 | Program | imsg (Swift) |
 | Repository | https://github.com/openclaw/imsg |
-| Pinned release | `v0.22.0`, published 2026-12-09, tag commit `03659362796f995b4b13c6299306b1a5b537846d` |
+| Pinned release | `v0.22.3`, published 2026-12-23, tag commit `44083727c6179bd30695b5180ea09c42aec21117` |
 | License | `MIT` (`LICENSE`) |
 | Install | `github_release`, macOS only. `imsg-macos.zip` is one universal build (x86_64 + arm64), so both Mac platforms pin the same file. The zip root holds `imsg`, `imsg-bridge-helper.dylib` (the SIP-off injection helper, never loaded here) and two resource bundles. |
 
 | Platform | Asset | SHA-256 |
 |---|---|---|
-| `darwin_arm64` | `imsg-macos.zip` | `45dd38290a956e208cb5a4031fca172c550297a29d9704179e00f2263a5211bb` |
-| `darwin_x86_64` | `imsg-macos.zip` (same universal file) | `45dd38290a956e208cb5a4031fca172c550297a29d9704179e00f2263a5211bb` |
+| `darwin_arm64` | `imsg-macos.zip` | `cf86f2f56e1c5a16579718ae56d9b5837c801ea1ee6bb149557705dfdddb2af1` |
+| `darwin_x86_64` | `imsg-macos.zip` (same universal file) | `cf86f2f56e1c5a16579718ae56d9b5837c801ea1ee6bb149557705dfdddb2af1` |
 
 The sum matches GitHub's published digest and the release's `SHA256SUMS`, and was checked against a fresh download in the sandbox verification job. The Linux asset (`imsg-linux-x86_64.tar.gz`) is a read-only preview over a copied `chat.db`, so it is not offered.
 
@@ -30,6 +30,17 @@ The sum matches GitHub's published digest and the release's `SHA256SUMS`, and wa
   - `react` is blocked too, although it runs with SIP on. Upstream (`ReactCommand.swift`) drives the Messages window through System Events. That needs **Accessibility**, which this manifest does not ask for, and it "cannot reliably select a specific message", so a retry may toggle a reaction. It can come back with `accessibility` declared and a reliable target.
   - Still allowed with SIP on: `chats`, `group` (read-only participants), `history`, `search`, `watch`, `send` (text and `--file`), `status`, `stats`, `scheduled`, `chat-background`, `database-check`, `completions`.
 - `launch --install-agent` would install a LaunchAgent; it is covered by blocking `launch`.
+
+## v0.22.0 to v0.22.3 (2026-12-31)
+
+Read as a source diff between the two tags. imsg runs on a Mac alone, so the new binary was downloaded, hashed and unpacked here but not run.
+
+- **Fixed upstream.** `history` and `watch` showed everyone's messages where `--participants` was empty or had no value (v0.22.3). Contact names are looked up once for a page, so long chat lists answer much sooner (v0.22.2).
+- **Empty values are refused** before a command runs (`Sources/imsg/CommandProgram.swift`). Nothing Pill runs passes one: `test_args` (`chats --limit 1 --json`), the trigger (`watch --json`) and the examples each give every option a value. The agent notes say to leave an option out instead.
+- **The same commands.** `CommandRouter.swift` lists the same ones at both tags, so `blocked_subcommands` and the read-only list still name every one. No option was added.
+- **The same output.** The JSON of `chats`, `history`, `search` and `watch` is unchanged, the trigger's `guid` and `type` included.
+- **The same permissions**: Full Disk Access and Automation. The words of a refused database changed; what the node reads of them (`authorization denied`, `Full Disk Access`) is still there.
+- The macOS 26 fixes of v0.22.1 (leaving a group, Name & Photo) are to commands blocked here.
 
 ## Runtime review
 

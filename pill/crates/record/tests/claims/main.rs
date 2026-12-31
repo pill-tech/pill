@@ -20,5 +20,6 @@ mod leaf_focus_paths_and_exemptions;
 mod lease_lapse_turn_only;
 mod past_claims;
 mod releases_go_hold_guard;
+mod role_room_leases;
 mod task_paths;
 mod touch_path_validation;

@@ -60,7 +60,12 @@ use crate::{Harness, HarnessError, RunControls, Signal, send_signal, shutdown_ch
 /// typings). Bump deliberately — see the module header.
 const CURSOR_SDK_PIN: &str = "@cursor/sdk@1.0.32";
 const SHIM_NAME: &str = "zeron-cursor-shim.mjs";
-const SHIM_SOURCE: &str = include_str!("shim.mjs");
+/// The shim itself, for a host that puts it where the SDK is (Pill's Isolated
+/// VM, whose guest has the SDK and is given the shim with each run).
+pub const SHIM_SOURCE: &str = include_str!("shim.mjs");
+/// Names a program to run as the shim: for this process, or in a run's own
+/// environment by its host ([`crate::run_executable`]).
+pub const EXECUTABLE_ENV: &str = "CURSOR_SDK_SHIM_EXECUTABLE";
 /// A stopped turn normally settles `cancelled` at once. The SDK's cancel can
 /// wedge on a dead transport, leaving the run unsettled: past this the turn
 /// closes as stopped and the shim is retired; the next message resumes the
@@ -233,15 +238,22 @@ impl CursorHarness {
     /// cold catalog is fetched. A failed fetch yields none (bare SDK ids), and
     /// Max Mode defaults are left out (bare ids, as before).
     async fn catalog_for_defaults(&self) -> Vec<Model> {
-        let mut models = match self
-            .model_context()
-            .ok()
-            .flatten()
-            .and_then(|context| self.models_cache.cached_for(context.key()))
-        {
+        match self.known_catalog() {
             Some(models) => models,
-            None => self.models().await.unwrap_or_default(),
-        };
+            None => {
+                let models = self.models().await.unwrap_or_default();
+                self.without_max_mode(models)
+            }
+        }
+    }
+
+    /// The same as it was last found, asked of nobody: none when it was not.
+    fn known_catalog(&self) -> Option<Vec<Model>> {
+        let context = self.model_context().ok().flatten()?;
+        self.models_cache.cached_for(context.key()).map(|models| self.without_max_mode(models))
+    }
+
+    fn without_max_mode(&self, mut models: Vec<Model>) -> Vec<Model> {
         let max_mode = self
             .max_mode_defaults
             .lock()
@@ -257,7 +269,7 @@ impl CursorHarness {
         if let Some(p) = &self.executable {
             return Ok((p.clone(), Vec::new()));
         }
-        if let Some(p) = std::env::var_os("CURSOR_SDK_SHIM_EXECUTABLE")
+        if let Some(p) = std::env::var_os(EXECUTABLE_ENV)
             && !p.is_empty()
         {
             return Ok((PathBuf::from(p), Vec::new()));
@@ -387,19 +399,30 @@ impl Harness for CursorHarness {
         }
         // Plus requires explicit defaults, but catalog outages must not block
         // existing SDK runs. The same snapshot fills mid-session model switches.
-        let catalog = self.catalog_for_defaults().await;
+        // One its host starts itself (Pill's, in an Isolated VM) is started that
+        // way or not at all, and nothing of Cursor's runs, or is installed,
+        // here for it: what the picker found already is all it goes by.
+        let named = crate::run_executable(&request, EXECUTABLE_ENV).transpose()?;
+        if named.is_none() && self.executable.is_none() && request.env.contains_key(crate::ISOLATED_VM_ENV) {
+            return Err(crate::not_named_in_vm("Cursor"));
+        }
+        let catalog = if named.is_some() { self.known_catalog().unwrap_or_default() } else { self.catalog_for_defaults().await };
         fill_catalog_defaults(
             &catalog,
             request.model.as_deref(),
             &mut request.model_options,
         );
 
-        let lease = if self.executable.is_none() {
+        // (Its conversations are kept where it runs.)
+        let lease = if self.executable.is_none() && named.is_none() {
             Some(state::Lease::acquire(&state::state_root(), request.resume.as_deref()).await?)
         } else {
             None
         };
-        let (exe, args) = self.resolve_shim().await?;
+        let (exe, args) = match named {
+            Some(program) => (program, Vec::new()),
+            None => self.resolve_shim().await?,
+        };
         let mut cmd = Command::new(&exe);
         cmd.args(&args);
         if lease.is_some() {

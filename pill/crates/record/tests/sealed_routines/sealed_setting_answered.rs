@@ -156,7 +156,10 @@ struct Walls {
 }
 
 fn walls() -> Walls {
-    let mut w = World::new();
+    walls_in(World::new())
+}
+
+fn walls_in(mut w: World) -> Walls {
     let launch = w.project("Spring launch");
     let fair = w.project("Summer fair");
     let home = w.thread(None, "Setting up");
@@ -527,13 +530,29 @@ fn rewrite_contact_page(contact: &ContactId, body: &str) -> Command {
 /// names Tara or her page. Left where it was, the same yes writes it.
 #[test]
 fn a_contact_wiki_change_whose_asker_is_sealed_in_before_the_yes_is_not_written() {
-    let mut s = walls();
+    let dir = std::env::temp_dir().join(format!("pill-sealed-setting-assistant-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut s = walls_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
     let (assistant, tara) = assistant_with_tara(&mut s.w);
     let walled = ask(&mut s.w, &assistant, rewrite_contact_page(&tara, "Lives in Al Barsha."));
     assert_eq!(s.w.ask(&walled).thread.as_ref(), Some(&assistant), "the owner's side raises its own ask");
     let client = s.w.project("Client A");
     let vault = seal(&mut s.w, &[&client], "Clients");
+    // Moved behind the wall as a record from before such a move was
+    // refused (`#8067` P2-1) left it: the compartment opened on disk for
+    // the move, then sealed again.
+    let sealed_on_disk = |sealed: bool| {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let changed = raw
+            .execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json(?1)) WHERE id = ?2", rusqlite::params![sealed.to_string(), vault.as_str()])
+            .unwrap();
+        assert_eq!(changed, 1, "{vault} rewritten");
+    };
+    sealed_on_disk(false);
     s.w.ok(s.w.member(), Command::ThreadMove(ThreadMove { thread: assistant.clone(), project: Some(client.clone()) }));
+    sealed_on_disk(true);
     let (note, told) = refused_on_yes(&mut s.w, &walled, &assistant, REFUSED_TOLD, "assistant sealed in");
     assert!(told.starts_with("Your change (`wiki.write`) was not made"), "{told}");
     let secrets = ["Tara".to_owned(), "Dubai Marina".to_owned(), "Al Barsha".to_owned(), tara.to_string(), "Clients".to_owned(), vault.to_string()];

@@ -28,14 +28,14 @@ import { documentXml } from "./docModel";
 import { HELD_WORDS, OfficeEditSession, restoreNotice, type SessionState, type SessionView } from "./editSession";
 import type { OfficeEditorApi } from "./officeEditor";
 import { deliverableExt } from "./officeFormats";
-import { disclosureItems, lockedTargets } from "./officeOps";
+import { cellSpanOps, disclosureItems, lockedTargets, type CellWrite } from "./officeOps";
 import { ooxmlKindOf, type OfficeChangeSet, type OfficePatch } from "./officeTypes";
 import { OpJournal } from "./opJournal";
 import { DROPPED, FileTile, Streaming, useReread } from "../adapters/shared";
 import { CARD_MOST } from "../adapters/safety";
 import { OfficeSaveFlow } from "./saveFlow";
 import PresentationEditor from "./PresentationEditor";
-import { REDLINE_WORDS, planRedline, refusalSaid, rewritesKept, stampOf } from "./redlineModel";
+import { REDLINE_WORDS, planRedline, refusalSaid, rewritesKept, stampOf, type RedlinePlan } from "./redlineModel";
 import { failureWords, REFUSAL_WORDS, SESSION_WORDS, unopenedBy, unopenedWords, type UnopenedWhy } from "./refusalWords";
 import SpreadsheetEditor from "./SpreadsheetEditor";
 import { sharedOfficeWasm } from "./wasmClient";
@@ -359,7 +359,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   };
   /** What was refused was asked after the edit last landed: that edit is an earlier one, not what Undo was pressed for. */
   const refusedSince = () => landed.asked < lost.asked || landed.turn < lost.turn;
-  const stage = async (label: string, ops: OfficePatch[], at?: number): Promise<boolean> => {
+  const stage = async (label: string, ops: OfficePatch[], at?: number, cell?: CellWrite | null): Promise<boolean> => {
     // An insert that finishes after the view closed (a photo still being read) never lands in the closed session: its
     // journal would bring the picture back on the next open. One asked while the close guard settles (an insert resuming
     // from its wait on an Undo) is the guard's: `flow.settle` waits until the session is quiet, so it is saved with it.
@@ -377,13 +377,23 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     try {
       // Every edit of a Word file goes by here, so none goes round Track (`redlineModel.ts` `planRedline`).
       const who = untrack(redline) ? stamp() : null;
-      const plan = who && planRedline(ops, s.view.inspection.document, who);
+      const whole = ops[0]?.op === "docx_set_table_cell_text";
+      const planned = (list: OfficePatch[], write?: CellWrite | null) => who && planRedline(list, s.view.inspection.document, who, write);
+      const plan = planned(ops, cell);
       // Words of the member's own withdrawn and typed again: looked at before they stand, so nothing else goes with them.
-      const kept = async (was: SessionView, now: SessionView) => {
+      const kept = (p: RedlinePlan) => async (was: SessionView, now: SessionView) => {
         const [a, b] = await Promise.all([documentXml(was.bytes), documentXml(now.bytes)]);
-        return rewritesKept(plan!, { doc: was.inspection.document, xml: a }, { doc: now.inspection.document, xml: b }, who!.author) ? null : REDLINE_WORDS.holdsMore;
+        return rewritesKept(p, { doc: was.inspection.document, xml: a }, { doc: now.inspection.document, xml: b }, who!.author) ? null : REDLINE_WORDS.holdsMore;
       };
-      let r = await s.stage({ label, ops: plan?.ops ?? ops }, plan && (plan.rewrites.length || plan.withdrawn.length) ? kept : undefined);
+      const put = (list: OfficePatch[], p: RedlinePlan | null) => s.stage({ label, ops: list }, p && (p.rewrites.length || p.withdrawn.length) ? kept(p) : undefined);
+      let r = await put(plan?.ops ?? ops, plan);
+      // A cell with a symbol that is not to be written whole: in place, round the symbol. Refused too, the first is said.
+      if (!r.ok && whole && cell) {
+        const spans = cellSpanOps(cell);
+        const again = planned(spans, cell);
+        const placed = await put(again?.ops ?? spans, again);
+        if (placed.ok) r = placed;
+      }
       // A paragraph of their own that holds more than its words: struck, as anyone's is.
       if (!r.ok && plan?.withdrawn.length && !plan.rewrites.length && r.message === REDLINE_WORDS.holdsMore) r = await s.stage({ label, ops: plan.struck });
       heard += 1;

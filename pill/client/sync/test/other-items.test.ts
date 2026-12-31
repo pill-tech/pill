@@ -749,10 +749,10 @@ test("on the real feed: a fresh device at Home knows the count, follows it, clos
   try {
     const project = (await hub.ask("project", { name: "Launch" })).id as string;
     const outcome = (await hub.ask("outcome", { project, title: "Ship it" })).id as string;
-    for (let n = 0; n < 60; n++) await hub.ask("item", { outcome, title: `In it ${n}` });
-    const file = (title: string) => hub.made("item.file", { project, title, closes_on: { kind: "manual" } });
+    const file = (title: string, more: object = {}) => hub.made("item.file", { project, title, closes_on: { kind: "manual" }, ...more });
+    for (let n = 0; n < 60; n++) await file(`In it ${n}`, { outcome });
     const [one] = [await file("Loose one"), await file("Loose two")];
-    // Home on screen: the working set holds none of the project's tasks.
+    // Home on screen: the working set holds none of the project's tasks (none claimed, stuck or on a member).
     const local = await startLocal({ url: hub.url, token: hub.token, disk: new IdbDisk("other-real"), workingSet: true, project: null, ...quick });
     try {
       const { pill, engine } = local;

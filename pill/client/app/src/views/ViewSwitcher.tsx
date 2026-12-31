@@ -23,7 +23,7 @@ const ALL = "all-views";
 export function ViewSwitcher(props: { id: string; project: string | null }): JSX.Element {
   const views = useViews();
   const slugs = useWikiSlugs(() => props.project);
-  // The open one is always among them, in the last place when it is past the most (as the sidebar keeps it in sight).
+  // The open one is always among them, in the last place when it is past the most.
   const rows = createMemo(() => {
     const all = pinnedIn(views(), props.project);
     const first = all.slice(0, SWITCH_MOST);

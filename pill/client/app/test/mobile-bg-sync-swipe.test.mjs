@@ -821,7 +821,7 @@ test("wiring: the runtime wakes the sync client on resume; Back is mounted from 
   assert.match(shell, /onCaughtUp: \(fn\) => p\.onCaughtUp\(fn\),/);
   const sync = source("sync.ts");
   // Wave S3b: the line count also feeds the pages' epoch, and a new line reads again the lists a screen shows.
-  assert.match(sync, /pill\.onLineOpen\(\(\) => \{\s*lines\+\+;\s*setLink\(\(n\) => n \+ 1\);\s*paging\.relink\(\);\s*\}\);/);
+  assert.match(sync, /pill\.onLineOpen\(\(\) => \{\s*lines\+\+;\s*openedAt = Date\.now\(\);\s*setLink\(\(n\) => n \+ 1\);\s*paging\.relink\(\);\s*\}\);/);
   assert.doesNotMatch(sync, /pill\.onStatus\(\(s\) => \{[^}]*setLink/, "link is never bumped from the quiet status");
 });
 

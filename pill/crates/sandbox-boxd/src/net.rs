@@ -7,15 +7,20 @@
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::{HeaderMap, Request, Response};
+use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use pill_sandbox_sdk::http::{ApiError, Provider};
 use std::future::Future;
 use std::time::Duration;
 
-type Connector = hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>;
+type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
 /// The client requests go out on: cheap to clone into a task.
 pub type HttpClient = Client<Connector, Full<Bytes>>;
+
+/// How long a connection may take to open: one an address silently drops is
+/// then no connection made ([`OpenError`]), never a request with no answer.
+pub const CONNECT: Duration = Duration::from_secs(10);
 
 /// A client and the runtime it runs on.
 pub struct Net {
@@ -32,9 +37,14 @@ pub struct Whole {
 }
 
 impl Net {
-    pub fn new() -> Result<Net, String> {
+    /// A client that gives up on opening a connection after `connect`.
+    pub fn new(connect: Duration) -> Result<Net, String> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|err| format!("could not start: {err}"))?;
-        let connector = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(pill_sandbox_sdk::http::tls()?).https_or_http().enable_http1().build();
+        let mut http = HttpConnector::new();
+        // `https://` too: the TLS is the wrapping connector's.
+        http.enforce_http(false);
+        http.set_connect_timeout(Some(connect));
+        let connector = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(pill_sandbox_sdk::http::tls()?).https_or_http().enable_http1().wrap_connector(http);
         let client = {
             let _inside = runtime.enter();
             Client::builder(TokioExecutor::new()).build(connector)
@@ -68,9 +78,23 @@ pub fn network(provider: &'static Provider, why: String) -> ApiError {
     ApiError::Network { provider, why }
 }
 
+/// A request with no answer, and whether a connection was made for it:
+/// with none, it never left.
+#[derive(Debug)]
+pub struct OpenError {
+    pub err: ApiError,
+    pub connected: bool,
+}
+
+impl From<OpenError> for ApiError {
+    fn from(failed: OpenError) -> ApiError {
+        failed.err
+    }
+}
+
 /// A request sent: its answer's head, its body still to read.
-pub async fn open(client: &HttpClient, provider: &'static Provider, req: Request<Full<Bytes>>) -> Result<Response<Incoming>, ApiError> {
-    client.request(req).await.map_err(|err| network(provider, describe(&err)))
+pub async fn open(client: &HttpClient, provider: &'static Provider, req: Request<Full<Bytes>>) -> Result<Response<Incoming>, OpenError> {
+    client.request(req).await.map_err(|err| OpenError { connected: !err.is_connect(), err: network(provider, describe(&err)) })
 }
 
 /// A request sent and its whole answer read, at most `most` bytes.

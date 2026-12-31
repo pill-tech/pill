@@ -1224,15 +1224,16 @@ pub(crate) fn clear_claim(ctx: &Ctx, item: &mut Item, how: ClaimEndReason) {
 /// given back.
 pub(crate) fn end_claim(ctx: &Ctx, item: &mut Item, how: ClaimEndReason) -> Option<Claim> {
     let claim = item.claim.take()?;
-    note_past_claim(ctx, item, &claim.thread, how);
+    note_past_claim(ctx, item, &claim.thread, claim.claimed_at, how);
     Some(claim)
 }
 
-/// Notes in `past_claims` that `thread`'s claim on the item ended `how`,
-/// with its role's name as it is now. It is history alone, so it never
+/// Notes in `past_claims` that `thread`'s claim on the item, begun at
+/// `claimed_at` (if it said), ended `how`, with its role's name as it is
+/// now. It is history alone, so it never
 /// fails what ended the claim: a thread or role that is gone, or a row
 /// that does not read, leaves the role empty.
-pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, how: ClaimEndReason) {
+pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, claimed_at: Option<Millis>, how: ClaimEndReason) {
     let role = ctx
         .get::<Thread>(thread.as_str())
         .ok()
@@ -1241,7 +1242,7 @@ pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, how
         .and_then(|role| ctx.get::<Role>(role.as_str()).ok().flatten())
         .map(|r| r.name)
         .unwrap_or_default();
-    item.push_past_claim(PastClaim { thread: thread.clone(), role, ended_how: how, ended_at: ctx.now, round: item.round });
+    item.push_past_claim(PastClaim { thread: thread.clone(), role, ended_how: how, ended_at: ctx.now, round: item.round, claimed_at });
 }
 
 /// Closes an item with its proof. The rest follows in [`settle_timed`].
@@ -1551,6 +1552,11 @@ fn item_heard_by(ctx: &Ctx, item: &Item, why: &str, told: &ThreadId) -> R<bool> 
         let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
         if !scoped_room_for(ctx, &project, mark.as_ref())? {
             hears = told_check_in(ctx, &project, &ReactionScope::Project { project: project.clone() }, why)?;
+            // The one under way that may not be told as usual hears it word
+            // for word while it has room ([`tell_check_in_under_way`]).
+            if hears.is_none() && !delegates_not(ctx, mark.as_ref())? {
+                hears = active_check_in_with(ctx, &project)?.map(|(_, row)| row).filter(|row| under_way_has_room(row, mark.as_ref()));
+            }
         }
     }
     Ok(hears.is_some_and(|row| row.id == *told))
@@ -4172,6 +4178,11 @@ fn actor_sees_job(ctx: &Ctx, job: &Job) -> R<bool> {
 /// so neither is a sealed compartment it is not in. And the target must
 /// see the job, across no sealed wall ([`viewer_sees_job`]). A job whose
 /// thread is gone reaches nothing.
+///
+/// An item owed by a thread that is gone is its project's work, as
+/// [`ItemPlace`] has it: that thread owes it no more, so its jobs are the
+/// item's own by a claim alone. In no project, it is reached by nothing (it
+/// fails closed).
 fn job_reaches(ctx: &Ctx, job: &Job, named: bool, target: &WakeTarget) -> R<bool> {
     let Some(owner) = ctx.get::<Thread>(job.thread.as_str())? else {
         return Ok(false);
@@ -4205,18 +4216,22 @@ fn job_reaches(ctx: &Ctx, job: &Job, named: bool, target: &WakeTarget) -> R<bool
             let Some(row) = ctx.get::<Item>(item.as_str())? else {
                 return Ok(false);
             };
+            let owes = match &row.thread {
+                Some(owes) => match ctx.get::<Thread>(owes.as_str())? {
+                    None if row.project.is_none() => return Ok(false),
+                    there => there,
+                },
+                None => None,
+            };
             let claimant = row.claim.as_ref().map(|claim| &claim.thread);
-            let own = row.thread.as_ref().is_some_and(ours) || claimant.is_some_and(ours);
+            let own = owes.as_ref().is_some_and(|owes| ours(&owes.id)) || claimant.is_some_and(ours);
             if !own && (!named || owner.project.is_none() || row.project != owner.project) {
                 return Ok(false);
             }
-            // Seen by the thread that owes it (one gone sees nothing), else
-            // by its project's work, or work outside projects.
-            let viewer = match &row.thread {
-                Some(owes) => match ctx.get::<Thread>(owes.as_str())? {
-                    Some(owes) => Viewer::thread(ctx, &owes)?,
-                    None => return Ok(false),
-                },
+            // Seen by the thread that owes it, else by its project's work, or
+            // work outside projects.
+            let viewer = match &owes {
+                Some(owes) => Viewer::thread(ctx, owes)?,
                 None => Viewer::work(ctx, row.project.as_ref())?,
             };
             viewer_sees_job(ctx, &viewer, job)
@@ -7637,28 +7652,67 @@ pub(crate) fn sandbox_waiters(ctx: &Ctx) -> R<Vec<SandboxWaiter>> {
     let mut waiters = Vec::new();
     for entry in derive::order_queue(waiting) {
         let Runner::Thread { thread } = &entry.who else { continue };
-        let Some(mut row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
+        let Some(row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
         if blocked_by(ctx, &row.id)?.is_some() {
             continue;
         }
-        // Weighed as `admit_in` weighs it: where the message it takes runs,
-        // or, for a turn that takes none (the hub's carry-on of a cut one),
-        // where the thread is, whatever heads its queue.
-        let at = if crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)? {
-            row
-        } else {
-            match crate::reduce::run::head_move(ctx, &row)? {
-                crate::reduce::run::HeadMove::Stay => row,
-                crate::reduce::run::HeadMove::Move(moved, _) => *moved,
-                crate::reduce::run::HeadMove::Held(_) => continue,
-            }
-        };
+        let Some(at) = weighed_as(ctx, row)? else { continue };
         let providers = cloud_sandbox_providers(ctx, &at)?;
         if !providers.is_empty() && matches!(try_start(ctx, &at, None)?, Start::Go(..)) {
             waiters.push(SandboxWaiter { thread: thread.clone(), providers, image: at.sandbox_image.clone(), run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
         }
     }
     Ok(waiters)
+}
+
+/// The row a waiting thread's turn is weighed as, as [`admit_in`] weighs it:
+/// where the message it takes runs, or, for a turn that takes none (the
+/// hub's carry-on of a cut one), where the thread is, whatever heads its
+/// queue. None where that message's target cannot run now.
+fn weighed_as(ctx: &Ctx, mut row: Thread) -> R<Option<Thread>> {
+    if crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)? {
+        return Ok(Some(row));
+    }
+    Ok(match crate::reduce::run::head_move(ctx, &row)? {
+        crate::reduce::run::HeadMove::Stay => Some(row),
+        crate::reduce::run::HeadMove::Move(moved, _) => Some(*moved),
+        crate::reduce::run::HeadMove::Held(_) => None,
+    })
+}
+
+/// Those of `threads` that wait in the queue now for their role to have room
+/// (its `at_once`) and would start if only room were lacking: weighed again
+/// as the queue would let them in, never by what their entry says they wait
+/// for, which is what they lacked as they entered.
+///
+/// Full, the role is what [`try_start`] says first, before it looks at
+/// anything else, so each is weighed once more with room no bar
+/// (`over_room`, [`try_start_in`]). One whose place, or whose Isolated VM,
+/// is full as well is among them still. One that could not start with room
+/// everywhere is not: its model down, no account or place reaching it, its
+/// place off or that place's machine away, none of the places it is offered
+/// one its role may use, or a sealed wall in its way. Nor is one its project
+/// or the hub, paused or stopped, holds back, one an open ask blocks, or one
+/// whose entry [`admit_in`] starts no turn for: it waits for a resource, its
+/// turn was let in already, or nothing waits to run.
+pub(crate) fn role_room_waiters(ctx: &Ctx, threads: &[ThreadId]) -> R<HashSet<ThreadId>> {
+    let mut waiting = HashSet::new();
+    for thread in threads {
+        let Some(row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
+        let Some(entry) = ctx.get::<QueueEntry>(&Runner::Thread { thread: thread.clone() }.key())? else { continue };
+        let starts_no_turn = matches!(entry.waits_for, Capacity::Resource { .. }) || !entry.stranded.is_empty() || (row.turn.is_none() && row.queued.is_empty());
+        if starts_no_turn || blocked_by(ctx, thread)?.is_some() {
+            continue;
+        }
+        let only = queue_keeps_to(ctx, &entry)?;
+        let Some(at) = weighed_as(ctx, row)? else { continue };
+        if matches!(try_start(ctx, &at, only.as_ref())?, Start::Full(Capacity::Role { .. }))
+            && matches!(try_start_in(ctx, &at, only.as_ref(), true, None)?, Start::Go(..))
+        {
+            waiting.insert(thread.clone());
+        }
+    }
+    Ok(waiting)
 }
 
 /// [`admit`]; with `kept`, only of the thread whose cloud sandbox the hub
@@ -7939,8 +7993,10 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         E::ThingUpserted => upserted(ctx, event)?,
         // A job ended, however it ended: started or not (a job failed
         // before it was sent anywhere ends here too).
-        // Its thread, told of the end (a message queued, or a wake), is
-        // not settled; one its end tells nothing may be.
+        // Its thread and the one its end wakes, told of the end (a message
+        // queued, or a wake), are not settled; one its end tells nothing
+        // (its own stop, say) may be: the job was all it waited on
+        // (`run::live_wait`).
         // What it still waited for or held is let go of now when the
         // member or the hub ended it (they see all of it); a thread's stop
         // leaves that to the hub's next tick ([`let_go_of_ended_jobs`]),
@@ -7957,15 +8013,16 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
                 // on each not nudged yet, as background work ending is
                 // (`auto_settle::holds_work`), so the turn it wakes starts
                 // on a fresh idle clock.
-                crate::check_in_ops::claim_activity(ctx, job.thread.as_str())?;
-                if let Some(notify) = job.notify_thread.as_ref().filter(|t| **t != job.thread) {
-                    crate::check_in_ops::claim_activity(ctx, notify.as_str())?;
-                }
-                crate::reduce::run::check_settled_helper(ctx, &job.thread)?;
-                // Last, once whoever its end wakes is told: a slot its
-                // thread held by it alone is free.
                 let mut held_by_it = vec![&job.thread];
                 held_by_it.extend(job.notify_thread.as_ref().filter(|t| **t != job.thread));
+                for thread in &held_by_it {
+                    crate::check_in_ops::claim_activity(ctx, thread.as_str())?;
+                }
+                for thread in &held_by_it {
+                    crate::reduce::run::check_settled_helper(ctx, thread)?;
+                }
+                // Last, once whoever its end wakes is told: a slot its
+                // thread held by it alone is free.
                 work_over(ctx, &held_by_it, "job_ended")?;
             }
         }
@@ -8152,6 +8209,10 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         // One that waited for a cloud sandbox's room may run elsewhere now.
         | E::SandboxProviderRemoved
         | E::HubNodeSet => ctx.room = true,
+        // A model pill-router serves again, or routes otherwise (a
+        // subscription back behind it): a turn held as its harness could
+        // not run it may start. A look like the last makes no room.
+        E::PillRouterSynced if ["available_again", "routing_changed"].iter().any(|key| event.detail[*key].as_array().is_some_and(|models| !models.is_empty())) => ctx.room = true,
         _ => {}
     }
     claim_over(ctx, event)
@@ -9267,17 +9328,35 @@ fn age_notices(ctx: &mut Ctx) -> R<()> {
 /// check-in hears of it while it can still take a turn soon (queued for its
 /// next one, never steered, so a turn that read the board before this came
 /// still hears of it); an item's event goes to the agent-opened Hive thread
-/// that owns the item, if one is there ([`owning_coordinator`]); else a
-/// fresh one opens, told it. Not held back by a
-/// cooldown, as [`wake_dispatch`] is: what is told here is never dropped.
-/// `hive.told` says which thread heard of it.
+/// that owns the item, if one is there ([`owning_coordinator`]); else, with
+/// no check-in under way, a fresh one opens, told it. Not held back by a
+/// cooldown, as [`wake_dispatch`] is.
+///
+/// A project has one check-in under way at a time ([`active_check_in`],
+/// #27655): one that may not be told this never has a second opened beside
+/// it, nor in its place. An agent's question still never waits on it
+/// (HM-1 R4): a side worker opens, told [`QUESTION_ONLY_LINE`], that answers
+/// that question alone and leaves the project's row and its check-in as
+/// they are. So does the word of a routine's run whose routine may not
+/// delegate ([`tell_beside`]): the project is never marked for it.
+/// Anything else goes to the one under way, the project marked
+/// pending so a fresh one follows once it is done: told it for its next
+/// turn while it is blocked on its own ask; once full
+/// ([`MAX_FOLDED_LINES`]), told [`MORE_TOLD_LINE`] once, the rest left for
+/// it to find on the board (coalesced); taken over by a member, or failed
+/// last, told nothing (coalesced). `hive.told` says which thread heard of
+/// it, `coalesced` when it was not told it word for word.
 pub(crate) fn tell_hive(ctx: &mut Ctx, project: &ProjectId, about: RowRef, why: &str) -> R<ThreadId> {
     tell_hive_but(ctx, project, about, why, None)
 }
 
 /// [`tell_hive`], never telling `but`: an ask handed on from a Hive thread
-/// still live (one that no longer sees it) is never told back to it, a
-/// fresh check-in opening instead when it is the one that would be told.
+/// still live (one that no longer sees it) is never told back to it. When
+/// `but` is the project's check-in under way, a question still opens a side
+/// worker for that alone, and anything else goes to one told to act on what
+/// it names alone ([`tell_beside`]): never a second sweeping worker beside
+/// it, and never left for the check-in after it, which would not hear of an
+/// item that is not ready to place (one held outside that `but` woke).
 pub(crate) fn tell_hive_but(ctx: &mut Ctx, project: &ProjectId, about: RowRef, why: &str, but: Option<&ThreadId>) -> R<ThreadId> {
     let scope = reaction_scope(ctx, project, &about)?;
     tell_hive_in_scope(ctx, project, about, scope, why, but)
@@ -9295,7 +9374,9 @@ pub(crate) fn tell_hive_in_scope(ctx: &mut Ctx, project: &ProjectId, about: RowR
 /// [`tell_hive_but`] with `lines` told together, as one: the first says why
 /// (`hive.told`), the rest follow it in the same message, and the line
 /// that says what to do with it ([`react_line`]) once after them all. As
-/// [`tell_hive`], what is told here is never dropped: a routine's run's
+/// [`tell_hive`], what is told here is never dropped (bar the project's
+/// check-in under way, full, taken over or failed: it is marked pending and
+/// coalesced, [`tell_check_in_under_way`]): a routine's run's
 /// many readied items ([`flush_unblock_wakes`]) land in a turn of that
 /// run's, never in the project's unmarked pending check-in.
 ///
@@ -9307,7 +9388,7 @@ pub(crate) fn tell_hive_in_scope(ctx: &mut Ctx, project: &ProjectId, about: RowR
 /// place them, [`mark_pending`]). With room for none, that worker counts
 /// as full: a fresh worker of the scope opens, told them all, or, an item
 /// or outcome with no room for one more side by side ([`scoped_room_for`]),
-/// the project's check-in hears them (itself opened fresh when full too).
+/// the project's check-in hears them (full too, as [`tell_hive`] has it).
 /// Every line waiting there already: nothing is told again. The thread
 /// told, and whether lines were left out for want of room.
 fn tell_hive_lines(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&str], but: Option<&ThreadId>) -> R<(ThreadId, bool)> {
@@ -9360,7 +9441,7 @@ fn tell_hive_lines_in(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: 
         if let Some(row) = target.take() {
             match fold_into(ctx, &row, &lines, react, mark.as_ref())? {
                 Folded::Added { left_out } => {
-                    return told_hive(ctx, about, &scope, row.id, false, why, left_out);
+                    return told_hive(ctx, about, &scope, row.id, false, why, left_out, false);
                 }
                 Folded::AlreadyWaiting => {
                     reserve_for_scope(ctx, &scope, &row.id)?;
@@ -9384,7 +9465,7 @@ fn tell_hive_lines_in(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: 
                         if let Some(row) = not_but(told_check_in(ctx, project, &scope, why)?) {
                             match fold_into(ctx, &row, &lines, react, mark.as_ref())? {
                                 Folded::Added { left_out } => {
-                                    return told_hive(ctx, about, &scope, row.id, false, why, left_out);
+                                    return told_hive(ctx, about, &scope, row.id, false, why, left_out, false);
                                 }
                                 Folded::AlreadyWaiting => {
                                     reserve_for_scope(ctx, &scope, &row.id)?;
@@ -9413,16 +9494,177 @@ fn tell_hive_lines_in(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: 
         }
         None => {
             let row: Project = ctx.need(project.as_str())?;
-            // A worker for one item or outcome is told where that stands,
-            // never the whole project's ready list.
-            let focus = scope_focus(ctx, project, &scope, mark.as_ref())?;
-            let mut opening: Vec<&str> = lines.clone();
-            opening.extend(focus.as_deref());
-            opening.push(react);
-            (open_check_in_for(ctx, &row, scope.clone(), &opening)?, true)
+            // The project's check-in under way that could not be told this
+            // (running while an agent asks, blocked on its own ask, full,
+            // taken over by a member, or `but`): it stays the project's
+            // only dispatching check-in (#27655).
+            let live = match &scope {
+                ReactionScope::Project { .. } if active_check_in(ctx, project)?.is_some() => current_check_in(ctx, project)?,
+                _ => None,
+            };
+            match live {
+                // An agent's question never waits on it (HM-1 R4): a side
+                // worker answers that question alone, never sweeping the
+                // project beside it nor taking its place.
+                Some(_) if why.starts_with(QUESTION_FROM) => {
+                    let mut asking: Vec<&str> = lines.clone();
+                    asking.push(QUESTION_ONLY_LINE);
+                    (open_fresh_worker(ctx, &row, scope.clone(), &asking, &[], CarriedAt::AfterFirst, false)?, true)
+                }
+                // A routine's run whose routine may not delegate: the project
+                // is never marked for its word, as a check-in of the hub's
+                // own would place it as nobody's run's ([`scoped_dispatch`]).
+                Some(_) if delegates_not(ctx, mark.as_ref())? => {
+                    let (thread, opened) = tell_beside(ctx, &row, &lines, mark.as_ref(), but)?.heard();
+                    return told_hive(ctx, about, &scope, thread, opened, why, false, false);
+                }
+                // Never told back to `but`, nor a second sweeping worker
+                // opened beside it. Nor left for the check-in that follows:
+                // that one is told what is ready to place, and this may not
+                // be (an item held outside, woken by `but`'s own act).
+                Some(current) if Some(&current.id) == but => {
+                    let (thread, opened) = tell_beside(ctx, &row, &lines, mark.as_ref(), but)?.heard();
+                    return told_hive(ctx, about, &scope, thread, opened, why, false, false);
+                }
+                // Anything else waits for it, bounded: a fresh one follows
+                // once it is done, as a dispatch coalesced behind it does.
+                Some(current) => {
+                    let (coalesced, left_out) = tell_check_in_under_way(ctx, &current, &scope, &lines, mark.as_ref())?;
+                    mark_pending(ctx, project)?;
+                    return told_hive(ctx, about, &scope, current.id, false, why, left_out, coalesced);
+                }
+                None => {
+                    // A worker for one item or outcome is told where that
+                    // stands, never the whole project's ready list.
+                    let focus = scope_focus(ctx, project, &scope, mark.as_ref())?;
+                    let mut opening: Vec<&str> = lines.clone();
+                    opening.extend(focus.as_deref());
+                    opening.push(react);
+                    (open_check_in_for(ctx, &row, scope.clone(), &opening)?, true)
+                }
+            }
         }
     };
-    told_hive(ctx, about, &scope, thread, opened, why, false)
+    told_hive(ctx, about, &scope, thread, opened, why, false, false)
+}
+
+/// Whether what is told now is of a routine's run (`mark`) whose routine may
+/// not leave its placing to the project's own check-in
+/// ([`may_delegate_routine_placement`]).
+fn delegates_not(ctx: &Ctx, mark: Option<&RoutineId>) -> R<bool> {
+    Ok(match mark {
+        Some(routine) => !may_delegate_routine_placement(ctx, routine)?,
+        None => false,
+    })
+}
+
+/// `lines` that the project's check-in under way may not be told, told
+/// beside it: those of routine `mark`'s run, whose routine may not delegate
+/// ([`delegates_not`]), or what is never told back to it (`but`,
+/// [`tell_hive_but`]). They go to a side worker of the project's scope, told
+/// to act on what it names alone ([`ROUTINE_REACT_LINE`], in a turn of that
+/// run's; for nobody's run [`BESIDE_LINE`]), so it never sweeps the project
+/// beside that check-in, takes its place nor marks the project (#27655).
+/// One opened so before and not yet taken up hears them while it has room,
+/// so a burst opens one a fill, never one a line; what one has no room for
+/// goes on to the next, as nobody else would place it. Never the thread
+/// acting now: it is told nothing of its own doing ([`told`]).
+fn tell_beside(ctx: &mut Ctx, project: &Project, lines: &[&str], mark: Option<&RoutineId>, but: Option<&ThreadId>) -> R<Beside> {
+    let whole = ReactionScope::Project { project: project.id.clone() };
+    let (standing, says_so): (&str, fn(&str) -> bool) =
+        if mark.is_some() { (ROUTINE_REACT_LINE, |line| line == ROUTINE_REACT_LINE) } else { (BESIDE_LINE, |line| line == BESIDE_LINE) };
+    let current = current_check_in(ctx, &project.id)?.map(|t| t.id);
+    let acting = ctx.actor.thread().cloned();
+    let mut lines: Vec<&str> = lines.to_vec();
+    // The first told any of them, where more than one is.
+    let mut first: Option<ThreadId> = None;
+    for row in scope_workers_waiting(ctx, &project.id, &whole)? {
+        let beside = told_open_for(&row, mark).is_some_and(|at| tells_line(&row.queued[at], says_so));
+        if !beside || [current.as_ref(), but, acting.as_ref()].contains(&Some(&row.id)) || !may_be_told(ctx, &row, "")? {
+            continue;
+        }
+        match fold_into(ctx, &row, &lines, standing, mark)? {
+            Folded::Added { left_out: false } => return Ok(Beside::Told(first.unwrap_or(row.id))),
+            Folded::AlreadyWaiting => return Ok(first.map_or(Beside::AlreadyWaiting(row.id), Beside::Told)),
+            Folded::Added { left_out: true } => first = first.or(Some(row.id.clone())),
+            Folded::Full => {}
+        }
+        // What waits on it is its turn's: only the rest goes on, so no two
+        // turns are told it.
+        let mut rest = Vec::with_capacity(lines.len());
+        for line in lines {
+            if !waits_to_be_told_for(ctx, &row.id, line, mark)? {
+                rest.push(line);
+            }
+        }
+        lines = rest;
+    }
+    lines.push(standing);
+    let opened = open_fresh_worker(ctx, project, whole, &lines, &[], CarriedAt::AfterFirst, false)?;
+    Ok(first.map_or(Beside::Opened(opened), Beside::Told))
+}
+
+/// The side worker [`tell_beside`] told, and what that did. Of several, the
+/// first told.
+enum Beside {
+    Opened(ThreadId),
+    Told(ThreadId),
+    /// Every line waits there already: nothing was told again.
+    AlreadyWaiting(ThreadId),
+}
+
+impl Beside {
+    /// The thread, and whether it opened.
+    fn heard(self) -> (ThreadId, bool) {
+        match self {
+            Beside::Opened(thread) => (thread, true),
+            Beside::Told(thread) | Beside::AlreadyWaiting(thread) => (thread, false),
+        }
+    }
+}
+
+/// The project's check-in under way that [`tell_hive_lines`] may not tell
+/// `lines` as usual, told what it may be, bounded (#27655), on behalf of
+/// routine `mark` (or of none), as [`fold_into`] folds them: blocked on its
+/// own ask with room left, the lines themselves for its next turn, within
+/// its room; full ([`MAX_FOLDED_LINES`]), [`MORE_TOLD_LINE`] once, however
+/// many more come; taken over by a member or failed last, nothing (it may
+/// take no turn of Hive's own soon). Whether they were coalesced (not told
+/// word for word), and whether any was left out for want of room.
+fn tell_check_in_under_way(ctx: &mut Ctx, current: &Thread, scope: &ReactionScope, lines: &[&str], mark: Option<&RoutineId>) -> R<(bool, bool)> {
+    if !hives_own_turn_next(current) {
+        return Ok((true, true));
+    }
+    let react = react_line(scope, mark);
+    if told_lines(current) < MAX_FOLDED_LINES {
+        match fold_into(ctx, current, lines, react, mark)? {
+            Folded::Added { left_out } => return Ok((left_out, left_out)),
+            Folded::AlreadyWaiting => return Ok((false, false)),
+            Folded::Full => {}
+        }
+    }
+    // What it is told for its next turn says what to do with it, once.
+    if !told_waiting(current).any(|m| same_mark(m, mark) && tells_line(m, |l| l == MORE_TOLD_LINE)) {
+        let mut more = vec![MORE_TOLD_LINE];
+        if !instructed_for(current, mark) {
+            more.push(react);
+        }
+        told(ctx, &current.id, &more, false, &[])?;
+    }
+    Ok((true, true))
+}
+
+/// Whether the next turn of the check-in under way `current` is Hive's own:
+/// not taken over by a member, nor failed last.
+fn hives_own_turn_next(current: &Thread) -> bool {
+    !members_turn(current) && !failed_last(current)
+}
+
+/// Whether [`tell_check_in_under_way`] would tell `current` one line more,
+/// word for word, on behalf of routine `mark` (or of none): room is kept for
+/// the line that says what to do with it, as [`fold_into`] keeps it.
+fn under_way_has_room(current: &Thread, mark: Option<&RoutineId>) -> bool {
+    hives_own_turn_next(current) && told_lines(current) + usize::from(!instructed_for(current, mark)) < MAX_FOLDED_LINES
 }
 
 /// What [`fold_into`] did with many lines told into a worker that waits to
@@ -9794,19 +10036,22 @@ fn told_owner(ctx: &mut Ctx, about: RowRef, scope: &ReactionScope, owner: &Threa
 }
 
 /// The end of [`tell_hive_lines`]: the worker told reserves what its scope
-/// names, and `hive.told` says which thread heard of it.
-fn told_hive(ctx: &mut Ctx, about: RowRef, scope: &ReactionScope, thread: ThreadId, opened: bool, why: &str, left_out: bool) -> R<(ThreadId, bool)> {
+/// names, and `hive.told` says which thread heard of it, `coalesced` when
+/// it waits for the project's check-in under way without being told it
+/// word for word (#27655).
+#[allow(clippy::too_many_arguments)]
+fn told_hive(ctx: &mut Ctx, about: RowRef, scope: &ReactionScope, thread: ThreadId, opened: bool, why: &str, left_out: bool, coalesced: bool) -> R<(ThreadId, bool)> {
     // An item's worker told of it places it: no check-in woken meanwhile
     // counts it ready. (Never once it fell back to the project's.)
     reserve_for_scope(ctx, scope, &thread)?;
     if why.starts_with(QUESTION_FROM) {
         crate::check_in_ops::asked(ctx, &thread)?;
     }
-    ctx.emit(
-        EventKind::HiveTold,
-        about,
-        json!({ "thread": thread, "opened": opened, "why": why, "check_in": true, "scope": scope }),
-    );
+    let mut detail = json!({ "thread": thread, "opened": opened, "why": why, "check_in": true, "scope": scope });
+    if coalesced {
+        detail["coalesced"] = json!(true);
+    }
+    ctx.emit(EventKind::HiveTold, about, detail);
     Ok((thread, left_out))
 }
 
@@ -9943,7 +10188,7 @@ fn is_dispatch(line: &str) -> bool {
 /// reaction's standing line, or a check-in's in any wording a hub has said
 /// ([`check_in_line`]).
 fn instructs(line: &str) -> bool {
-    line == REACT_LINE || line == ROUTINE_REACT_LINE || line == MICRO_CHECK_IN_LINE || check_in_line(line)
+    line == REACT_LINE || line == ROUTINE_REACT_LINE || line == QUESTION_ONLY_LINE || line == BESIDE_LINE || line == MICRO_CHECK_IN_LINE || check_in_line(line)
 }
 
 /// The scope's current hidden worker, while it may still be told `why`
@@ -9954,9 +10199,15 @@ fn told_check_in(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope, why: &st
 }
 
 /// The project's check-in that would hear what is told of the project now
-/// ([`tell_hive`]). None: a fresh one opens for it.
+/// ([`tell_hive`]): one that may be told it as usual, else the one under
+/// way, which keeps its place and may be told it word for word all the same
+/// (blocked on its own ask with room left, [`tell_check_in_under_way`]).
+/// None: a fresh one opens for it.
 pub(crate) fn check_in_told(ctx: &Ctx, project: &ProjectId) -> R<Option<Thread>> {
-    told_check_in(ctx, project, &ReactionScope::Project { project: project.clone() }, "")
+    if let Some(told) = told_check_in(ctx, project, &ReactionScope::Project { project: project.clone() }, "")? {
+        return Ok(Some(told));
+    }
+    Ok(active_check_in_with(ctx, project)?.map(|(_, row)| row))
 }
 
 /// Whether a hidden worker may still be told `why` for a turn of its own
@@ -9964,7 +10215,10 @@ pub(crate) fn check_in_told(ctx: &Ctx, project: &ProjectId) -> R<Option<Thread>>
 /// by a member talking in it, and, for an agent's question, not running a
 /// turn now (one that runs may be waiting on the asker itself, a peer
 /// question, and would hold it until that turn ends). One that may not
-/// never stalls what comes: a fresh worker opens for it (HM-1 R4).
+/// never stalls an agent's question (HM-1 R4): while it is the project's
+/// check-in under way, a side worker opens for that question alone
+/// ([`QUESTION_ONLY_LINE`]), and anything else waits for it, bounded
+/// ([`tell_hive`]); else a fresh worker opens for it.
 fn may_be_told(ctx: &Ctx, thread: &Thread, why: &str) -> R<bool> {
     // One whose last turn failed may never take another: what it is told
     // would wait there unread, so a fresh worker opens for it.
@@ -10275,8 +10529,9 @@ pub(crate) fn queue_told_all_with_attachments(ctx: &mut Ctx, thread: &ThreadId, 
 /// what to do with it ([`DISPATCH_LINE`]). An item's or an outcome's opens
 /// fresh, whatever is under way or however lately one ran (HM-1 R4). The
 /// project's own goes to its current check-in while that may be told it
-/// ([`told_check_in`]), so a second check-in never opens beside it nor
-/// takes its place; else a fresh one opens. As [`dispatch`] has it, only a
+/// ([`told_check_in`]) or is under way ([`active_check_in`]), so a second
+/// check-in never opens beside it nor takes its place; else a fresh one
+/// opens. As [`dispatch`] has it, only a
 /// project that may run work again is told: an archived project, one gone,
 /// or one with no Hive role has no Hive to tell, and nothing opens. A paused or stopped
 /// project, or a paused hub, holds the worker's turn until it runs again,
@@ -10342,7 +10597,16 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], l
     // to place ready work.
     let routine_turn = mark.is_some() && scope_separates_marks(&scope);
     if matches!(scope, ReactionScope::Project { .. }) {
-        if let Some(live) = told_check_in(ctx, &project.id, &scope, all[0])? {
+        // The check-in it may be told; else, while one is under way that
+        // may not be told it (full, member-taken, or blocked), that one
+        // still: a second project check-in never opens beside it nor takes
+        // its place (#27655).
+        let live = match told_check_in(ctx, &project.id, &scope, all[0])? {
+            Some(live) => Some(live),
+            None if active_check_in(ctx, &project.id)?.is_some() => current_check_in(ctx, &project.id)?,
+            None => None,
+        };
+        if let Some(live) = live {
             // Kept behind what it was told of the ask before, it is a
             // message of its own, and says itself what to do with it.
             let from = last_told_of(&live, asks);
@@ -10364,7 +10628,7 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], l
         }
     }
     all.push(if routine_turn { ROUTINE_REACT_LINE } else { DISPATCH_LINE });
-    let fresh = open_fresh_worker(ctx, &project, scope, &all, attachments, CarriedAt::First)?;
+    let fresh = open_fresh_worker(ctx, &project, scope, &all, attachments, CarriedAt::First, true)?;
     ctx.askers_told.push((thread.clone(), fresh.clone()));
     // An answer it takes over from a worker whose turn failed on it, undone
     // now, is undone where it is told, as [`correct_told`] has it: never
@@ -10642,6 +10906,12 @@ pub(crate) fn reroute_archived_check_in(ctx: &mut Ctx, archived: &Thread) -> R<O
     if live.is_none() && !matches!(scope, ReactionScope::Project { .. }) && !scoped_room_for(ctx, &project.id, mark.as_ref())? {
         scope = ReactionScope::Project { project: project.id.clone() };
         live = told_check_in(ctx, &project.id, &scope, "")?;
+    }
+    // The project's check-in under way that may not be told it (full,
+    // member-taken, or blocked) still takes it: a second project check-in
+    // never opens beside it nor takes its place (#27655).
+    if live.is_none() && matches!(scope, ReactionScope::Project { .. }) && active_check_in(ctx, &project.id)?.is_some() {
+        live = current_check_in(ctx, &project.id)?;
     }
     let target = match live {
         Some(live) => live.id,
@@ -10980,6 +11250,7 @@ fn open_hub_thread(
         project: Some(project.id.clone()),
         title: title.to_owned(),
         named_by: NamedBy::Hive,
+        title_by_hub: false,
         role: role.map(|r| r.id),
         model,
         harness,
@@ -11169,6 +11440,23 @@ pub const REACT_LINE: &str = "React: re-place, advance or settle the work named 
 /// `WipOnly` pushes).
 pub const ROUTINE_REACT_LINE: &str = "React (routine turn): act only on what is named here (answer an ask raised for Hive with `ask_answer`, never a second message to the thread that asked); leave other ready work, dispatches and asks to the project's own check-in. Then end the turn.";
 
+/// What a side worker [`tell_hive`] opens for an agent's question is told,
+/// after the question, while the project's check-in is under way: it
+/// answers that question alone and leaves placing the project's work to
+/// that check-in, so two never sweep the project side by side (#27655).
+pub const QUESTION_ONLY_LINE: &str = "Answer only the agent's question named here (`ask_answer` or escalate); leave general project dispatch to the active check-in. Then end the turn.";
+
+/// What a side worker told of what the project's check-in under way may not
+/// be told back ([`tell_beside`]) is told to do with it: that alone, as
+/// [`ROUTINE_REACT_LINE`] has it for a routine's run's.
+pub const BESIDE_LINE: &str = "React (beside the active check-in): act only on what is named here; leave other ready work, dispatches and asks to that check-in. Then end the turn.";
+
+/// What the project's check-in under way is told, once, when more comes
+/// for it past [`MAX_FOLDED_LINES`] ([`tell_hive`]): it finds the rest on
+/// the board. Standing, so never carried on into another worker; not an
+/// instruction of its own ([`instructs`]).
+pub const MORE_TOLD_LINE: &str = "More project events arrived past the fold cap; inspect open items, stuck claims, and the board.";
+
 /// How a worker for one item is told where that item stands
 /// ([`item_focus`]): the title, then its id in backticks, then where it
 /// stands.
@@ -11197,7 +11485,7 @@ pub const OWNER_REACT_LINE: &str = "React (your items): re-place, advance or set
 /// item or outcome, or a routine whose title only starts the same way, is
 /// what happened, never standing.
 pub(crate) fn standing_line(scope: Option<&ReactionScope>, line: &str) -> bool {
-    if [REACT_LINE, ROUTINE_REACT_LINE, OWNER_REACT_LINE, DISPATCH_LINE, PENDING_LINE, MICRO_CHECK_IN_LINE].contains(&line)
+    if [REACT_LINE, ROUTINE_REACT_LINE, OWNER_REACT_LINE, QUESTION_ONLY_LINE, BESIDE_LINE, MORE_TOLD_LINE, DISPATCH_LINE, PENDING_LINE, MICRO_CHECK_IN_LINE].contains(&line)
         || check_in_line(line)
         || line.starts_with(READY_FOCUS)
         || crate::check_in::is_digest(line)
@@ -11327,6 +11615,10 @@ fn open_check_in_shown(ctx: &mut Ctx, project: &Project, lines: &[&str], shown: 
     let thread = open_check_in(ctx, project, lines)?;
     if !shown.is_empty() {
         let mut row: Project = ctx.need(project.id.as_str())?;
+        // Only the project's check-in keeps what it was shown.
+        if row.check_in.as_ref() != Some(&thread) {
+            return Ok(thread);
+        }
         row.check_in_shown = shown.iter().take(MAX_SHOWN).map(|item| item.id.clone()).collect();
         ctx.put(&mut row)?;
     }
@@ -11415,7 +11707,7 @@ fn settle_shown(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, event: &Eve
 /// works under, and leaves the project's check-in and its pending mark as
 /// they are: it never stands in for the project's.
 pub(crate) fn open_check_in_for(ctx: &mut Ctx, project: &Project, scope: ReactionScope, lines: &[&str]) -> R<ThreadId> {
-    open_fresh_worker(ctx, project, scope, lines, &[], CarriedAt::AfterFirst)
+    open_fresh_worker(ctx, project, scope, lines, &[], CarriedAt::AfterFirst, true)
 }
 
 /// Where what a fresh worker takes over from failed ones, told as its opener
@@ -11431,8 +11723,15 @@ enum CarriedAt {
 
 /// [`open_check_in_for`], handing the worker files too (the uploads an
 /// answer to an archived worker's ask brought): they go with its first
-/// line. `carried_at` says where what it takes over goes.
-fn open_fresh_worker(ctx: &mut Ctx, project: &Project, scope: ReactionScope, lines: &[&str], attachments: &[AttachmentMeta], carried_at: CarriedAt) -> R<ThreadId> {
+/// line. `carried_at` says where what it takes over goes. With
+/// `replace_check_in`, one of the project's scope becomes the project's
+/// check-in, unless one is under way ([`active_check_in`]): that one is
+/// never replaced, nor is its pending mark or what it was shown cleared.
+/// Without it (a side worker for an agent's question, [`tell_hive_lines`],
+/// or for what is told beside that check-in, [`tell_beside`]), one of the
+/// project's scope never touches the project's row, nor retires its
+/// check-in.
+fn open_fresh_worker(ctx: &mut Ctx, project: &Project, scope: ReactionScope, lines: &[&str], attachments: &[AttachmentMeta], carried_at: CarriedAt, replace_check_in: bool) -> R<ThreadId> {
     let (title, outcomes) = match &scope {
         ReactionScope::Project { .. } => (CHECK_IN.to_owned(), Vec::new()),
         ReactionScope::Item { item } => match ctx.get::<Item>(item.as_str())? {
@@ -11444,7 +11743,13 @@ fn open_fresh_worker(ctx: &mut Ctx, project: &Project, scope: ReactionScope, lin
             None => (CHECK_IN.to_owned(), Vec::new()),
         },
     };
-    let whole = matches!(scope, ReactionScope::Project { .. });
+    let project_scope = matches!(scope, ReactionScope::Project { .. });
+    // Whether it becomes the project's check-in: never beside, nor in the
+    // place of, one under way (#27655). Every caller asking to replace it
+    // checks first that none is.
+    let active = project_scope && active_check_in(ctx, &project.id)?.is_some();
+    debug_assert!(!(replace_check_in && active), "open_fresh_worker(replace_check_in=true) called while a project check-in is active");
+    let whole = project_scope && replace_check_in && !active;
     let standing_scope = scope.clone();
     let opener_mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
     let opener_told_as = (opener_mark.clone(), crate::reduce::direct::by_local_key(ctx)?);
@@ -11455,16 +11760,18 @@ fn open_fresh_worker(ctx: &mut Ctx, project: &Project, scope: ReactionScope, lin
     // first, the oldest worker's first; then what one that stays was told
     // (it holds something still), the newest first. One that stays gave its
     // queue to the next as that one opened, so what waits in it now was told
-    // after.
+    // after. A side worker supersedes nothing: the project's check-in is not
+    // its to retire. That check-in, opening, supersedes failed side workers
+    // too ([`failed_workers`]).
     let (mut retired, mut stay) = (Vec::new(), Vec::new());
-    for prev in scope_workers(ctx, &project.id, &scope)? {
-        if failed_last(&prev) {
-            let id = prev.id.clone();
-            let told = crate::reduce::check_ins::retire_failed(ctx, prev)?;
-            let archived = ctx.need::<Thread>(id.as_str())?.state == ThreadState::Archived;
-            let into = if archived { &mut retired } else { &mut stay };
-            into.push(told);
-        }
+    let superseded = if whole || !project_scope { failed_workers(ctx, &project.id, &scope)? } else { Vec::new() };
+    for id in superseded {
+        // Read afresh: retiring one before it may have changed it.
+        let Some(prev) = ctx.get::<Thread>(id.as_str())?.filter(failed_last) else { continue };
+        let told = crate::reduce::check_ins::retire_failed(ctx, prev)?;
+        let archived = ctx.need::<Thread>(id.as_str())?.state == ThreadState::Archived;
+        let into = if archived { &mut retired } else { &mut stay };
+        into.push(told);
     }
     let mut carried: Vec<(crate::reduce::check_ins::ToldAs, String)> = retired.into_iter().rev().chain(stay).flatten().collect();
     // Up to the last told as another than the opener, all of it waits ahead
@@ -11768,6 +12075,23 @@ fn scope_workers(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope) -> R<Vec
     found.retain(|thread| worker_scope(thread).as_ref() == Some(scope));
     found.sort_by(|a, b| b.id.cmp(&a.id));
     Ok(found)
+}
+
+/// The workers of a scope a fresh one supersedes as it opens, the newest
+/// first: those whose last turn failed. For the project's own scope, its
+/// check-in, and every side worker with anything waiting ([`tell_beside`],
+/// [`QUESTION_ONLY_LINE`]): the project's row never named those, so what
+/// they were told would wait on nobody until the sweep
+/// (`check_ins::CHECK_IN_IDLE_GRACE`).
+fn failed_workers(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope) -> R<Vec<ThreadId>> {
+    let mut found = scope_workers(ctx, project, scope)?;
+    if matches!(scope, ReactionScope::Project { .. }) {
+        found.extend(scope_workers_waiting(ctx, project, scope)?);
+    }
+    let mut failed: Vec<ThreadId> = found.into_iter().filter(failed_last).map(|t| t.id).collect();
+    failed.sort_by(|a, b| b.cmp(a));
+    failed.dedup();
+    Ok(failed)
 }
 
 /// How many workers for single items and outcomes a project's Hive runs
@@ -12997,7 +13321,8 @@ fn open_periodic_thread(ctx: &mut Ctx, project: &Project, opened: &crate::check_
 /// check-in would place the item as nobody's run's: the scope's own worker
 /// opens within the run's room past the Hive's ([`ROUTINE_SCOPED_OVERFLOW`]),
 /// and past that too the project's check-in hears it in a turn of that
-/// run's apart, as [`tell_hive_lines_in`] has it.
+/// run's apart, or, while one is under way that may not be told it, a side
+/// worker does ([`tell_beside`]), as [`tell_hive_lines_in`] has it.
 fn scoped_dispatch(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines: &[&str]) -> R<Dispatched> {
     let why = lines.first().copied().unwrap_or_default();
     let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
@@ -13046,7 +13371,7 @@ fn scoped_dispatch(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, line
         }
         // One that may not: a worker of the scope's own, that run's, while
         // the run has room past the Hive's; else a turn of that run's apart
-        // on the project's check-in, or on a fresh one when that is full.
+        // on the project's check-in, or on a side worker when that is full.
         if !scoped_room_for(ctx, &project.id, mark.as_ref())? {
             if let Some(thread) = scope_worker(ctx, &project.id, &whole, why)? {
                 match fold_into(ctx, &thread, lines, ROUTINE_REACT_LINE, mark.as_ref())? {
@@ -13054,6 +13379,14 @@ fn scoped_dispatch(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, line
                     Folded::AlreadyWaiting => return Ok(Dispatched::Coalesced(thread.state.as_str(), Some(thread.id))),
                     Folded::Full => {}
                 }
+            }
+            // One under way that may not be told it keeps its place (#27655).
+            if active_check_in(ctx, &project.id)?.is_some() {
+                return Ok(match tell_beside(ctx, project, lines, mark.as_ref(), None)? {
+                    Beside::Opened(thread) => Dispatched::Opened(thread),
+                    Beside::Told(thread) => Dispatched::Told(thread),
+                    Beside::AlreadyWaiting(thread) => Dispatched::Coalesced(ctx.need::<Thread>(thread.as_str())?.state.as_str(), Some(thread)),
+                });
             }
             let mut told: Vec<&str> = lines.to_vec();
             told.push(ROUTINE_REACT_LINE);
@@ -14371,9 +14704,9 @@ fn waits_to_be_told_for(ctx: &Ctx, thread: &ThreadId, line: &str, mark: Option<&
 /// an open wait is not Hive's to act on: when that wait resolves, Hive is
 /// woken then (`resolve_waits`, `fire_wake_into`).
 ///
-/// The running or waiting threads `beside` names are left out: a check-in
-/// never counts a Wiki review under way as its work, nor a Wiki review a
-/// check-in, so neither keeps the other going.
+/// The running or waiting threads `beside` names are left out: neither a
+/// periodic check-in nor a Wiki review counts a hidden check-in or a Wiki
+/// review under way as its work, so none keeps another going.
 pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn Fn(&Thread) -> bool) -> R<bool> {
     let of = [Sql::Text(project.to_string())];
     // A claimed item owed by no thread is always seen, and one said to be
@@ -14810,15 +15143,16 @@ pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Opt
 }
 
 /// Whether a project with its check-in due is active enough to be woken
-/// (`hive_check_in_skip_when_inactive`): open work (a Wiki review under
-/// way aside), or since the last check-in real routine activity
-/// ([`routine_activity_since`]: clean gate skips, gates still checking and
-/// infra-only failures aside), a discussion ran, or an outcome came ready
-/// to close. Reads only, so a
+/// (`hive_check_in_skip_when_inactive`): open work (the hub's own hidden
+/// check-ins and workers, [`is_check_in`], and Wiki reviews under way
+/// aside: what one of them files or starts is open work itself), or since
+/// the last check-in real routine activity ([`routine_activity_since`]:
+/// clean gate skips, gates still checking and infra-only failures aside),
+/// a discussion ran, or an outcome came ready to close. Reads only, so a
 /// project passed over costs nothing.
 fn active_since(ctx: &Ctx, project: &Project, since: Millis) -> R<bool> {
     let wiki_last = ctx.get::<WikiReviewSchedule>(project.id.as_str())?.and_then(|s| s.last_thread);
-    Ok(has_open_work_beside(ctx, &project.id, &|t| is_wiki_review(t, wiki_last.as_ref()))?
+    Ok(has_open_work_beside(ctx, &project.id, &|t| is_check_in(t) || is_wiki_review(t, wiki_last.as_ref()))?
         || routine_activity_since(ctx, &project.id, since)?
         || discussion_activity_since(ctx, &project.id, since, wiki_last.as_ref())?
         || outcome_ready_since(ctx, &project.id, project.last_check_in_rev)?)
@@ -21408,7 +21742,7 @@ mod last_claimer_focus {
         ];
         s.store
             .with_ctx(Actor::Hub, NOW, |ctx| {
-                let past = |thread: &ThreadId, how: ClaimEndReason, at: Millis, round: u32| PastClaim { thread: thread.clone(), role: String::new(), ended_how: how, ended_at: at, round };
+                let past = |thread: &ThreadId, how: ClaimEndReason, at: Millis, round: u32| PastClaim { thread: thread.clone(), role: String::new(), ended_how: how, ended_at: at, round, claimed_at: None };
                 for (n, c) in cases.iter().enumerate() {
                     let mut thread: Thread = ctx.need(ours.as_str())?;
                     thread.state = c.state;
@@ -21684,7 +22018,7 @@ mod last_claimer_focus {
                     (row.state, row.claim, row.round, row.auto_dispatch) = (ItemState::Open, None, 0, true);
                     row.holder = Holder::Agent { role: Some(hive.clone()) };
                     row.held_note = Some("Step 1 done:\n\tbase..head  abc..def\n".into());
-                    row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0 }];
+                    row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0, claimed_at: None }];
                     f(&mut row);
                     ctx.put_item(&mut row)?;
                     Ok(item_focus(ctx, &item, None)?.expect("the item is there"))
@@ -21859,7 +22193,7 @@ mod last_claimer_focus {
                 let mut row: Item = ctx.need(item.as_str())?;
                 (row.state, row.claim, row.round, row.auto_dispatch, row.held_note) = (ItemState::Open, None, 0, true, None);
                 row.holder = Holder::Agent { role: Some(hive.id.clone()) };
-                row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0 }];
+                row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0, claimed_at: None }];
                 ctx.put_item(&mut row)?;
                 held_event(ctx, "round 0: wait for the router")?;
                 assert_eq!(now(ctx)?.as_deref(), Some("round 0: wait for the router"), "legacy, in round");
@@ -21883,7 +22217,7 @@ mod last_claimer_focus {
                 assert!(!text.contains(WITH) && !text.contains("round 0") && !text.contains("kept: review"), "{text}");
                 // Round 1, a claim ended in it, then a legacy hold: said.
                 let mut row: Item = ctx.need(item.as_str())?;
-                row.past_claims.push(PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW, round: 1 });
+                row.past_claims.push(PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW, round: 1, claimed_at: None });
                 ctx.put_item(&mut row)?;
                 held_event(ctx, "round 1: ship it")?;
                 assert_eq!(now(ctx)?.as_deref(), Some("round 1: ship it"), "legacy, in a later round");
@@ -24170,6 +24504,166 @@ mod unblock_flush_tests {
         }
     }
 
+    /// The project's check-in, opened and told until it is full.
+    fn full_check_in(ctx: &mut Ctx, project: &ProjectId) -> crate::ctx::R<ThreadId> {
+        let row: Project = ctx.need(project.as_str())?;
+        let events: Vec<String> = (1..super::MAX_FOLDED_LINES).map(|n| format!("Event {n}")).collect();
+        let opening: Vec<&str> = std::iter::once(super::CHECK_IN_LINE).chain(events.iter().map(String::as_str)).collect();
+        super::open_check_in(ctx, &row, &opening)
+    }
+
+    /// `routine` in test: it may not leave its placing to the project's own
+    /// check-in, so what a run of it says of the project while that one is
+    /// full goes to a side worker.
+    fn in_test(ctx: &mut Ctx, routine: &RoutineId) -> crate::ctx::R<()> {
+        let mut row: Routine = ctx.need(routine.as_str())?;
+        row.state = RoutineState::Test;
+        ctx.put(&mut row)
+    }
+
+    /// What side workers told beside a check-in had waiting as their turns
+    /// failed goes on with the project's next check-in, in the order it was
+    /// told and as whose run's it was, and they are retired. One whose turn
+    /// did not fail keeps its own.
+    #[test]
+    fn what_failed_side_workers_were_told_goes_on_with_the_next_check_in() {
+        const WORDS: [&str; 3] = ["Woken: The caterer's quote", "Ready: Print the invites", "Woken: The florist's quote"];
+        let mut s = Scene::new();
+        let routine = s.routine();
+        let project = s.project.clone();
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                in_test(ctx, &routine)?;
+                let first = full_check_in(ctx, &project)?;
+                let about = crate::ctx::row_ref(&ctx.need::<Project>(project.as_str())?);
+                let mut sides = Vec::new();
+                for (n, words) in WORDS.iter().enumerate() {
+                    ctx.acting_for = (n == 1).then(|| routine.clone());
+                    let side = super::tell_hive_but(ctx, &project, about.clone(), words, Some(&first))?;
+                    ctx.acting_for = None;
+                    assert!(side != first && !sides.contains(&side), "the premise: {words} has a side worker of its own");
+                    fails_on_its_head(ctx, &side, false)?;
+                    sides.push(side);
+                }
+                let asking = format!("{}Print quotes", super::QUESTION_FROM);
+                let live = super::tell_hive_but(ctx, &project, about, &asking, Some(&first))?;
+                let lives = queue(ctx, &live)?;
+                assert!(!sides.contains(&live), "the premise: the question's is another");
+
+                // The one under way ends, and the next opens.
+                let mut row: Thread = ctx.need(first.as_str())?;
+                row.state = ThreadState::Asleep;
+                row.queued.clear();
+                ctx.put(&mut row)?;
+                let row: Project = ctx.need(project.as_str())?;
+                let next = super::open_check_in(ctx, &row, &["Opener's word", super::REACT_LINE])?;
+                assert_eq!(ctx.need::<Project>(project.as_str())?.check_in, Some(next.clone()));
+                let queued = queue(ctx, &next)?;
+                let marks: Vec<Option<&RoutineId>> = queued.iter().map(|m| m.from_routine.as_ref()).collect();
+                assert_eq!(marks, [None, Some(&routine), None], "each as it was told: {queued:?}");
+                for (message, words) in queued.iter().zip(WORDS) {
+                    assert_eq!(WORDS.iter().filter(|w| message.text.contains(**w)).collect::<Vec<_>>(), [&words], "in the order told, each once: {}", message.text);
+                }
+                assert!(queued[2].text.contains("Opener's word"), "{}", queued[2].text);
+                for side in &sides {
+                    assert_eq!(ctx.need::<Thread>(side.as_str())?.state, ThreadState::Archived, "retired");
+                }
+                assert_ne!(ctx.need::<Thread>(live.as_str())?.state, ThreadState::Archived);
+                assert_eq!(queue(ctx, &live)?, lives, "one that did not fail keeps its own");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A side worker's own act on something the project's check-in is not
+    /// told: another worker hears it, as nobody is told of its own doing
+    /// and it would be lost.
+    #[test]
+    fn a_side_workers_own_doing_is_told_to_another() {
+        let mut s = Scene::new();
+        let project = s.project.clone();
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let first = full_check_in(ctx, &project)?;
+                let about = crate::ctx::row_ref(&ctx.need::<Project>(project.as_str())?);
+                let side = super::tell_hive_but(ctx, &project, about.clone(), "Woken: The caterer's quote", Some(&first))?;
+                let waits = queue(ctx, &side)?;
+                ctx.actor = Actor::Thread { thread: side.clone() };
+                let words = "Woken: The florist's quote";
+                let other = super::tell_hive_but(ctx, &project, about, words, Some(&first));
+                ctx.actor = Actor::Hub;
+                let other = other?;
+                assert!(other != side && other != first);
+                assert!(queue(ctx, &other)?.iter().any(|m| m.text.contains(words)), "told there");
+                assert_eq!(queue(ctx, &side)?, waits, "told nothing of its own doing");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// What a side worker has no room for goes on to another, as the
+    /// project is never marked for it: every line waits once. A dispatch of
+    /// a line that waits on one already says it was coalesced, not told.
+    #[test]
+    fn what_a_side_worker_has_no_room_for_goes_on_to_another() {
+        let mut s = Scene::new();
+        let routine = s.routine();
+        let project = s.project.clone();
+        let item = s.ready("Print the invites");
+        let busy: Vec<ItemId> = (0..(super::SCOPED_FANOUT + super::ROUTINE_SCOPED_OVERFLOW) as usize).map(|n| s.ready(&format!("Busy {n}"))).collect();
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                in_test(ctx, &routine)?;
+                // What filing the items opened is done with.
+                for mut row in ctx.list::<Thread>("project = ?", &[super::Sql::Text(project.to_string())])? {
+                    if super::is_check_in(&row) {
+                        row.state = ThreadState::Archived;
+                        row.queued.clear();
+                        ctx.put(&mut row)?;
+                    }
+                }
+                let first = full_check_in(ctx, &project)?;
+                let row: Project = ctx.need(project.as_str())?;
+                let about = crate::ctx::row_ref(&row);
+                for item in busy {
+                    super::open_check_in_for(ctx, &row, ReactionScope::Item { item }, &["Earlier word"])?;
+                }
+                // Room for two more, once what to do with it is said.
+                let lines: Vec<String> = (0..super::MAX_FOLDED_LINES + 1).map(|n| format!("Ready: Badge {n:02}")).collect();
+                let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+                let (early, late) = lines.split_at(super::MAX_FOLDED_LINES - 3);
+                ctx.acting_for = Some(routine.clone());
+                let (side, _) = super::tell_hive_lines(ctx, &project, about.clone(), early, None)?;
+                assert_ne!(side, first, "the premise");
+                let at = ctx.events.len();
+                let (told, left_out) = super::tell_hive_lines(ctx, &project, about, late, None)?;
+                assert_eq!((&told, left_out), (&side, false), "the first told, and none left out");
+                let heard: Vec<&Event> = ctx.events[at..].iter().filter(|e| e.kind == EventKind::HiveTold).collect();
+                assert_eq!((heard.len(), &heard[0].detail["opened"]), (1, &json!(false)));
+                let whole = ReactionScope::Project { project: project.clone() };
+                let sides: Vec<Thread> = super::scope_workers_waiting(ctx, &project, &whole)?.into_iter().filter(|t| t.id != first).collect();
+                assert_eq!(sides.len(), 2, "one more opened for the rest");
+                let waiting: Vec<String> = sides.iter().flat_map(|t| &t.queued).flat_map(|m| m.text.lines().map(str::to_owned)).collect();
+                for line in &lines {
+                    assert_eq!(waiting.iter().filter(|l| **l == format!("- {line}")).count(), 1, "{line}: once");
+                }
+                assert!(sides.iter().all(|t| super::told_lines(t) <= super::MAX_FOLDED_LINES));
+
+                let scope = ReactionScope::Item { item };
+                let other = sides.iter().find(|t| t.id != side).unwrap().id.clone();
+                let word = ["Ready: Print the invites"];
+                assert!(matches!(super::scoped_dispatch(ctx, &row, &scope, &word)?, super::Dispatched::Told(ref to) if *to == other), "the one with room");
+                let before = queue(ctx, &other)?;
+                assert!(matches!(super::scoped_dispatch(ctx, &row, &scope, &word)?, super::Dispatched::Coalesced(_, Some(ref to)) if *to == other), "it waits there already");
+                ctx.acting_for = None;
+                assert_eq!(queue(ctx, &other)?, before, "told nothing again");
+                let after: Project = ctx.need(project.as_str())?;
+                assert_eq!((after.check_in, after.dispatch_pending), (Some(first), false), "the full one keeps its place, the project unmarked");
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// The periodic check-in is done once a turn takes its digest, never by
     /// one of what it carried on from a failed check-in, which comes first:
     /// that one done, and the digest's own turn failed, the next retries it.
@@ -25020,6 +25514,255 @@ mod settled_backlog_tests {
                 for id in &ids[1..3] {
                     assert_eq!(left(ctx, id)?.len(), waiting.len(), "{id} keeps all it holds");
                 }
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod one_check_in_tests {
+    //! #27655: an ask handed on from the project's own check-in under way
+    //! (`ask::hand_on`'s `but`) never has a second sweeping worker opened
+    //! beside it. A question still opens a side worker told only to answer
+    //! it; anything else marks the project pending and coalesces into it,
+    //! never told back to it. The project's row keeps that check-in. A
+    //! routine's run's word for a full check-in under way is told once that
+    //! more came, apart from nobody's (HM-9), never opening a second one.
+
+    use pill_proto::command::*;
+    use pill_proto::*;
+
+    use super::{active_check_in, open_check_in, tell_hive_but, tell_hive_lines, told_lines, BESIDE_LINE, CHECK_IN_LINE, MAX_FOLDED_LINES, MORE_TOLD_LINE, QUESTION_FROM, QUESTION_ONLY_LINE, REACT_LINE, ROUTINE_REACT_LINE, TOLD};
+    use crate::ctx;
+    use crate::{RecordStore, SqliteStore};
+
+    const NOW: Millis = 1_794_873_600_000;
+
+    fn lines(thread: &Thread) -> Vec<String> {
+        thread.queued.iter().flat_map(|m| m.text.lines().filter_map(|l| l.strip_prefix("- ")).map(str::to_owned).collect::<Vec<_>>()).collect()
+    }
+
+    /// The lines told `thread` marked as routine `mark`'s run (or none's).
+    fn lines_marked(thread: &Thread, mark: Option<&RoutineId>) -> Vec<String> {
+        thread
+            .queued
+            .iter()
+            .filter(|m| m.id.starts_with(TOLD) && m.from_routine.as_ref() == mark)
+            .flat_map(|m| m.text.lines().filter_map(|l| l.strip_prefix("- ")).map(str::to_owned).collect::<Vec<_>>())
+            .collect()
+    }
+
+    fn scene() -> (SqliteStore, Actor, ProjectId) {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let create = Command::ProjectCreate(ProjectCreate { id: None, name: "Spring launch".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None });
+        let applied = store.apply(&Envelope::new("c1", Actor::Member { member: owner.clone() }, create), NOW).unwrap();
+        let project: ProjectId = match applied.output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("made nothing: {other:?}"),
+        };
+        (store, Actor::Member { member: owner }, project)
+    }
+
+    #[test]
+    fn what_is_handed_on_from_the_check_in_under_way_never_opens_a_second_sweep() {
+        let (mut store, _, project) = scene();
+        store
+            .with_ctx(Actor::Hub, NOW, |ctx| {
+                let row: Project = ctx.need(project.as_str())?;
+                let c1 = open_check_in(ctx, &row, &[CHECK_IN_LINE])?;
+                assert!(active_check_in(ctx, &project)?.is_some(), "the premise: a check-in under way");
+                let before: Project = ctx.need(project.as_str())?;
+                assert_eq!(before.check_in, Some(c1.clone()));
+                let c1_lines = told_lines(&ctx.need::<Thread>(c1.as_str())?);
+
+                // A question handed on from it: a side worker of its own.
+                let why = format!("{QUESTION_FROM}Print quotes");
+                let side = tell_hive_but(ctx, &project, ctx::row_ref(&row), &why, Some(&c1))?;
+                assert_ne!(side, c1, "never told back to `but`");
+                let worker: Thread = ctx.need(side.as_str())?;
+                assert!(worker.origin.is_hidden_hub());
+                assert_eq!(worker.origin.hub_scope(), Some(&ReactionScope::Project { project: project.clone() }));
+                let said = lines(&worker);
+                assert_eq!(said[..2], [why.as_str(), QUESTION_ONLY_LINE], "{said:?}");
+                assert!(!said.iter().any(|l| l == REACT_LINE), "never a sweep: {said:?}");
+                let after: Project = ctx.need(project.as_str())?;
+                assert_eq!(after.check_in, Some(c1.clone()), "the check-in under way stays the project's");
+                assert_eq!(after.dispatch_pending, before.dispatch_pending);
+                assert_eq!(after.check_in_shown, before.check_in_shown);
+                let told: Vec<&Event> = ctx.events.iter().filter(|e| e.kind == EventKind::HiveTold).collect();
+                assert_eq!(told.len(), 1);
+                assert_eq!(told[0].detail["opened"], true);
+                assert!(told[0].detail.get("coalesced").is_none(), "{:?}", told[0].detail);
+
+                // Anything else it may not be told back: word for word to
+                // one side worker told to act on that alone, which hears
+                // what more comes while it waits. The project is not marked.
+                let threads = ctx.list::<Thread>("1 = 1", &[])?.len();
+                let whys = ["Woken: The caterer's quote", "Woken: The florist's quote"];
+                let mut heard = Vec::new();
+                for why in whys {
+                    heard.push(tell_hive_but(ctx, &project, ctx::row_ref(&row), why, Some(&c1))?);
+                }
+                assert!(heard[0] != c1 && heard[0] != side, "one of its own, not the question's");
+                assert_eq!(heard[0], heard[1], "a burst goes to one");
+                assert_eq!(ctx.list::<Thread>("1 = 1", &[])?.len(), threads + 1);
+                let said = lines(&ctx.need::<Thread>(heard[0].as_str())?);
+                for line in whys.into_iter().chain([BESIDE_LINE]) {
+                    assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{line}: once: {said:?}");
+                }
+                assert!(!said.iter().any(|l| l == REACT_LINE), "never a sweep: {said:?}");
+                assert_eq!(told_lines(&ctx.need::<Thread>(c1.as_str())?), c1_lines, "`but` is told nothing");
+                let after: Project = ctx.need(project.as_str())?;
+                assert_eq!(after.check_in, Some(c1.clone()));
+                assert_eq!(after.dispatch_pending, before.dispatch_pending);
+                let told: Vec<&Event> = ctx.events.iter().filter(|e| e.kind == EventKind::HiveTold).collect();
+                assert_eq!(told.len(), 3);
+                for (at, event) in told[1..].iter().enumerate() {
+                    assert_eq!(event.detail["thread"], heard[0].as_str());
+                    assert_eq!(event.detail["opened"], at == 0);
+                    assert!(event.detail.get("coalesced").is_none(), "{:?}", event.detail);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A routine's run's many lines for the project while its check-in
+    /// under way is full: that one is told, as the run's turn apart, once
+    /// that more came ([`MORE_TOLD_LINE`], with [`ROUTINE_REACT_LINE`]),
+    /// however often the run says more; nobody's word then is told it once
+    /// too, in nobody's message. Never a second check-in opened, never the
+    /// project's row's pointer moved; each time pending, coalesced, and the
+    /// lines reported left out for the project's own check-in to place.
+    #[test]
+    fn a_routines_word_for_a_full_check_in_under_way_is_told_once_apart() {
+        let (mut store, member, project) = scene();
+        let create = RoutineCreate {
+            id: None,
+            scope: Scope::Project { project: project.clone() },
+            name: "Sweep".into(),
+            note: String::new(),
+            reads: None,
+            when: RoutineWhen::Manual,
+            does: RoutineDoes::Turn { text: "Sweep.".into(), thread: None, role: None, to: RoutineTarget::SameThread, model: None, harness: None, effort: None, speed: None },
+            settings: RoutineSettings::default(),
+            gate: None,
+        };
+        let routine: RoutineId = match store.apply(&Envelope::new("c2", member, Command::RoutineCreate(create)), NOW).unwrap().output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("made nothing: {other:?}"),
+        };
+        store
+            .with_ctx(Actor::Hub, NOW, |ctx| {
+                let row: Project = ctx.need(project.as_str())?;
+                let events: Vec<String> = (1..MAX_FOLDED_LINES).map(|n| format!("Event {n}")).collect();
+                let mut opening: Vec<&str> = vec![CHECK_IN_LINE];
+                opening.extend(events.iter().map(String::as_str));
+                let c1 = open_check_in(ctx, &row, &opening)?;
+                assert!(active_check_in(ctx, &project)?.is_some(), "the premise: a check-in under way");
+                assert_eq!(told_lines(&ctx.need::<Thread>(c1.as_str())?), MAX_FOLDED_LINES, "the premise: full");
+                let nobodys = lines_marked(&ctx.need::<Thread>(c1.as_str())?, None);
+                let threads = ctx.list::<Thread>("1 = 1", &[])?.len();
+
+                for round in 0..2 {
+                    ctx.acting_for = Some(routine.clone());
+                    let at = ctx.events.len();
+                    let (told, left_out) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), &["Ready: Print the invites", "Ready: Book the venue"], None)?;
+                    ctx.acting_for = None;
+                    assert_eq!(told, c1, "round {round}");
+                    assert!(left_out, "round {round}: the project's own check-in places them");
+                    let heard: Vec<&Event> = ctx.events[at..].iter().filter(|e| e.kind == EventKind::HiveTold).collect();
+                    assert_eq!(heard.len(), 1, "round {round}");
+                    assert_eq!(heard[0].detail["opened"], false, "round {round}");
+                    assert_eq!(heard[0].detail["coalesced"], true, "round {round}");
+                    assert_eq!(ctx.list::<Thread>("1 = 1", &[])?.len(), threads, "round {round}: no worker opened");
+                    let now: Thread = ctx.need(c1.as_str())?;
+                    assert_eq!(lines_marked(&now, Some(&routine)), [MORE_TOLD_LINE, ROUTINE_REACT_LINE], "round {round}: the run's turn apart, once");
+                    assert_eq!(lines_marked(&now, None), nobodys, "round {round}: nobody's message untouched");
+                    let after: Project = ctx.need(project.as_str())?;
+                    assert_eq!(after.check_in, Some(c1.clone()), "round {round}");
+                    assert!(after.dispatch_pending, "round {round}");
+                }
+
+                // Nobody's word: told once that more came, in nobody's
+                // message, which says what to do already.
+                for round in 0..2 {
+                    let (told, _) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), &["Stuck: Print the banners"], None)?;
+                    assert_eq!(told, c1, "round {round}");
+                    let now: Thread = ctx.need(c1.as_str())?;
+                    let mut expected = nobodys.clone();
+                    expected.push(MORE_TOLD_LINE.to_owned());
+                    assert_eq!(lines_marked(&now, None), expected, "round {round}");
+                    assert_eq!(lines_marked(&now, Some(&routine)), [MORE_TOLD_LINE, ROUTINE_REACT_LINE], "round {round}");
+                }
+                assert_eq!(ctx.need::<Project>(project.as_str())?.check_in, Some(c1));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// The same word where the routine may not delegate (one in test): the
+    /// project is never marked for it, as its next check-in would place it
+    /// as nobody's run's. A side worker hears it, in a turn of that run's
+    /// alone, and what more comes while it waits; the full check-in under
+    /// way is told nothing and stays the project's.
+    #[test]
+    fn a_test_routines_word_for_a_full_check_in_under_way_goes_to_one_side_worker() {
+        let (mut store, member, project) = scene();
+        let create = RoutineCreate {
+            id: None,
+            scope: Scope::Project { project: project.clone() },
+            name: "Sweep".into(),
+            note: String::new(),
+            reads: None,
+            when: RoutineWhen::Manual,
+            does: RoutineDoes::Turn { text: "Sweep.".into(), thread: None, role: None, to: RoutineTarget::SameThread, model: None, harness: None, effort: None, speed: None },
+            settings: RoutineSettings::default(),
+            gate: None,
+        };
+        let routine: RoutineId = match store.apply(&Envelope::new("c2", member, Command::RoutineCreate(create)), NOW).unwrap().output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("made nothing: {other:?}"),
+        };
+        store
+            .with_ctx(Actor::Hub, NOW, |ctx| {
+                let mut in_test: Routine = ctx.need(routine.as_str())?;
+                in_test.state = RoutineState::Test;
+                ctx.put(&mut in_test)?;
+                let row: Project = ctx.need(project.as_str())?;
+                let events: Vec<String> = (1..MAX_FOLDED_LINES).map(|n| format!("Event {n}")).collect();
+                let mut opening: Vec<&str> = vec![CHECK_IN_LINE];
+                opening.extend(events.iter().map(String::as_str));
+                let c1 = open_check_in(ctx, &row, &opening)?;
+                let full = lines(&ctx.need::<Thread>(c1.as_str())?);
+                assert_eq!(full.len(), MAX_FOLDED_LINES, "the premise: full");
+
+                let mut side = None;
+                for (round, said) in [["Ready: Print the invites", "Ready: Book the venue"], ["Ready: Order the badges", "Ready: Print the invites"]].iter().enumerate() {
+                    ctx.acting_for = Some(routine.clone());
+                    let at = ctx.events.len();
+                    let (told, left_out) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), said, None)?;
+                    ctx.acting_for = None;
+                    assert!(told != c1 && !left_out, "round {round}: told word for word, beside it");
+                    assert!(side.as_ref().is_none_or(|had| *had == told), "round {round}: the same side worker");
+                    side = Some(told.clone());
+                    let heard: Vec<&Event> = ctx.events[at..].iter().filter(|e| e.kind == EventKind::HiveTold).collect();
+                    assert_eq!((heard.len(), &heard[0].detail["opened"]), (1, &serde_json::json!(round == 0)), "round {round}");
+                    assert!(heard[0].detail.get("coalesced").is_none(), "round {round}");
+                    let after: Project = ctx.need(project.as_str())?;
+                    assert_eq!(after.check_in, Some(c1.clone()), "round {round}: it stays the project's");
+                    assert!(!after.dispatch_pending, "round {round}: never marked");
+                    assert_eq!(lines(&ctx.need::<Thread>(c1.as_str())?), full, "round {round}: told nothing");
+                }
+                let side: Thread = ctx.need(side.unwrap().as_str())?;
+                let theirs = lines_marked(&side, Some(&routine));
+                assert_eq!(theirs, lines(&side), "all of it that run's");
+                for said in ["Ready: Print the invites", "Ready: Book the venue", "Ready: Order the badges", ROUTINE_REACT_LINE] {
+                    assert_eq!(theirs.iter().filter(|line| *line == said).count(), 1, "{said}: once: {theirs:?}");
+                }
+                assert!(!theirs.iter().any(|line| line == REACT_LINE), "never a sweep: {theirs:?}");
                 Ok(())
             })
             .unwrap();

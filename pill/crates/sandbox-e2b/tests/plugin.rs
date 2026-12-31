@@ -87,7 +87,7 @@ fn unmarked(id: &str, on_timeout: Option<&str>) -> Value {
 /// E2B's control plane: `isbx01abc` runs privately, `paused1` is paused,
 /// `open1` takes traffic without a token, `thread1` is a thread's sandbox
 /// paused, `job1` a kept job's running with half an hour left, `lapsed1`
-/// one running past its end; `old1`, `oldpause1` and `oldkill1` run, made
+/// one running past its end, `stopped1` one paused by `stop`; `old1`, `oldpause1` and `oldkill1` run, made
 /// before the marks, their lifecycle unsaid, `pause` and `kill`; nothing
 /// else is there.
 fn control(req: &Seen) -> Reply {
@@ -115,7 +115,12 @@ fn control(req: &Seen) -> Reply {
             d["endAt"] = json!(now_s() + 1800);
             Reply::json(200, d)
         }
-        ("POST", "/v2/sandboxes/thread1/connect") | ("POST", "/v2/sandboxes/job1/connect") => {
+        ("GET", "/sandboxes/stopped1") => {
+            let mut d = detail("stopped1", "paused", true);
+            d["metadata"]["pill_ttl_s"] = json!("4500");
+            Reply::json(200, d)
+        }
+        ("POST", "/v2/sandboxes/thread1/connect") | ("POST", "/v2/sandboxes/job1/connect") | ("POST", "/v2/sandboxes/stopped1/connect") => {
             Reply::json(201, json!({ "sandboxID": req.path().split('/').nth(3).unwrap(), "templateID": "base", "clientID": "c", "envdVersion": "0.2.0", "envdAccessToken": ENVD_TOKEN, "trafficAccessToken": TRAFFIC, "domain": "e2b.test" }))
         }
         ("POST", "/v2/sandboxes") => Reply::json(201, json!({ "sandboxID": ID, "templateID": "base", "clientID": "c", "envdVersion": "0.2.0", "envdAccessToken": ENVD_TOKEN, "trafficAccessToken": TRAFFIC, "domain": "e2b.test" })),
@@ -421,6 +426,38 @@ fn a_resume_mid_pause_waits_for_the_pause() {
     let f = fixture_with(|req| if req.path().ends_with("/connect") { Reply::json(409, json!({ "code": 409, "message": "sandbox is being paused" })) } else { control(req) }, envd);
     let out = f.plugin.run_with(&["resume", "--", "paused1"], None, &[("PILL_SANDBOX_E2B_RESUME_WAIT_MS", "500")]);
     assert_eq!(out.error_code(), Some("sandbox_stopping"), "{}", out.stdout);
+}
+
+#[test]
+fn a_resume_whose_last_ask_gets_no_answer_says_what_e2b_said_last() {
+    // `connect` answers these statuses in turn, then never in time.
+    let resume = |first: &'static [u16]| {
+        let asked = Arc::new(AtomicU32::new(0));
+        let n = asked.clone();
+        let f = fixture_with(
+            move |req| {
+                if !req.path().ends_with("/connect") {
+                    return control(req);
+                }
+                match first.get(n.fetch_add(1, Ordering::SeqCst) as usize) {
+                    Some(&status) => Reply::json(status, json!({ "code": status, "message": format!("said {status}") })),
+                    None => Reply::fault(Fault::Stall(Duration::from_secs(10))),
+                }
+            },
+            envd,
+        );
+        let out = f.plugin.run_with(&["resume", "--", "paused1"], None, &[("PILL_SANDBOX_E2B_RESUME_WAIT_MS", "1500")]);
+        assert_eq!(asked.load(Ordering::SeqCst) as usize, first.len() + 1, "{}", out.stdout);
+        out
+    };
+    // Still being paused, the last E2B said: `sandbox_stopping`, in its words.
+    let out = resume(&[409]);
+    assert_eq!((out.code, out.error_code()), (1, Some("sandbox_stopping")), "{}", out.stdout);
+    assert!(out.stdout.contains("said 409"), "{}", out.stdout);
+    // Nothing said, or something else since: it may be resuming.
+    for first in [&[][..], &[409, 503]] {
+        assert_eq!(resume(first).json, json!({ "id": "paused1", "state": "starting" }), "{first:?}");
+    }
 }
 
 #[test]
@@ -745,11 +782,10 @@ fn a_thread_s_sandbox_woken_for_a_job_keeps_its_day() {
     // Looked at first, with the key alone, then woken.
     let asked: Vec<(String, String)> = f.control.seen().iter().map(|r| (r.method.clone(), r.path().to_owned())).collect();
     assert_eq!(asked, [("GET".to_owned(), "/sandboxes/thread1".to_owned()), ("POST".to_owned(), "/v2/sandboxes/thread1/connect".to_owned())]);
-    // Nothing asked: not looked at, a day as ever.
+    // Nothing asked: a day as ever.
     let f = fixture();
     f.plugin.run(&["resume", "--", "thread1"]);
     assert_eq!(timeouts(&f, "/connect"), [86_400]);
-    assert!(f.control.seen().iter().all(|r| r.method != "GET"));
     // A kept job's, asked: the job's time.
     let f = fixture();
     f.plugin.run_with(&["resume", "--", "job1"], None, &[("PILL_SANDBOX_TTL_S", "4500")]);
@@ -759,6 +795,26 @@ fn a_thread_s_sandbox_woken_for_a_job_keeps_its_day() {
     let out = f.plugin.run_with(&["resume", "--", "gone1"], None, &[("PILL_SANDBOX_TTL_S", "4500")]);
     assert_eq!(out.error_code(), Some("not_found"), "{}", out.stdout);
     assert_eq!(timeouts(&f, "/connect"), [4500]);
+    hosts_kept_apart(&f);
+}
+
+#[test]
+fn a_kept_job_s_sandbox_woken_with_no_time_asked_keeps_its_own() {
+    // A member's wake in Settings asks no time: the sandbox's own `--ttl`
+    // again, never a thread's day.
+    let f = fixture();
+    let out = f.plugin.run(&["resume", "--", "stopped1"]);
+    assert_eq!(out.json, json!({ "id": "stopped1", "state": "running" }), "{}", out.stdout);
+    assert_eq!(timeouts(&f, "/connect"), [4500]);
+    // Running already: no more than it has left.
+    let f = fixture();
+    f.plugin.run(&["resume", "--", "job1"]);
+    let asked = timeouts(&f, "/connect");
+    assert!(asked.len() == 1 && (1790..=1800).contains(&asked[0]), "{asked:?}");
+    // One that cannot be read: a day, and `connect` says it is gone.
+    let f = fixture();
+    assert_eq!(f.plugin.run(&["resume", "--", "gone1"]).error_code(), Some("not_found"));
+    assert_eq!(timeouts(&f, "/connect"), [86_400]);
     hosts_kept_apart(&f);
 }
 
@@ -1020,4 +1076,14 @@ fn e2b_passes_the_sdk_conformance_checks() {
     // envd echoes the sandbox's token back: never shown.
     conformance::no_secret_is_echoed(&f.plugin, &f.envd, &["exec", "--", ID, "true"]);
     conformance::answers_within_its_time(&f.plugin, &f.control, &["resume", "--", ID], 5);
+}
+
+#[test]
+fn a_failed_sandbox_that_cannot_be_killed_is_starting() {
+    let refuses = |req: &Seen| if req.method == "DELETE" { Reply::json(403, json!({ "code": 403, "message": "not now" })) } else { control(req) };
+    let f = fixture_with(refuses, |req| if req.path() == "/process.Process/Start" { bytes(200, stream(b"", b"denied", json!({ "exitCode": 1, "exited": true }))) } else { envd(req) });
+    let out = f.plugin.run(&["create", "--image", "default", "--thread", "t"]);
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": ID, "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    assert!(f.control.seen().iter().any(|r| r.method == "DELETE" && r.path() == "/sandboxes/isbx01abc"));
 }

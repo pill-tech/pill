@@ -459,6 +459,55 @@ async fn a_thread_made_to_only_read_after_the_yes_sends_nothing() {
     }
 }
 
+/// An approved draft whose ask, or outward action, cannot be read is refused
+/// to be tried again, by a hosted server's tool and the hub's own: the member
+/// is never asked again for it, its yes is kept, and it goes once it can be
+/// read. One the hub can read is not approved is still to be asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_draft_that_cannot_be_read_is_tried_again_never_asked_again() {
+    let h = start_hub("ni-w5-approval-unread").await;
+    let hosted = h.raise(email(json!({ "integration_id": "google-workspace", "from_label": "Pill Ops" }))).await;
+    let unasked = h.gated(&h.thread, "google-workspace", "send_email", &hosted).await.unwrap_err();
+    assert!(unasked.contains("is not answered") && unasked.contains("Raise an Inbox ask"), "{unasked}");
+    let own = h.raise(email(json!({}))).await;
+    h.yes(&hosted).await;
+    h.yes(&own).await;
+    let (hosted_action, own_action) = (h.action(&hosted).await.id, h.action(&own).await.id);
+
+    let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // No ask's title, nor an action's summary, is a number.
+    let rows = [("r_ask", "$.title", hosted.as_str(), own.as_str()), ("r_outward_action", "$.summary", hosted_action.as_str(), own_action.as_str())];
+    for (table, field, of_hosted, of_own) in rows {
+        let mut kept = Vec::new();
+        for id in [of_hosted, of_own] {
+            let body: String = db.query_row(&format!("SELECT body FROM {table} WHERE id = ?1"), [id], |row| row.get(0)).unwrap();
+            assert_eq!(db.execute(&format!("UPDATE {table} SET body = json_set(body, '{field}', 7) WHERE id = ?1"), [id]).unwrap(), 1);
+            kept.push((id, body));
+        }
+        let by_server = h.gated(&h.thread, "google-workspace", "send_email", &hosted).await.unwrap_err();
+        let never = |_: Value, _claim: outward::Claim<'_>| async move { Err::<Value, String>("run unread".to_owned()) };
+        let by_tool = outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": own, "part": "p1" }), never).await.unwrap_err();
+        for refused in [by_server, by_tool] {
+            assert!(refused.contains("could not check") && refused.contains("retry this same call"), "{table}: {refused}");
+            assert!(!refused.contains("Inbox ask"), "{table}: {refused}");
+        }
+        for (id, body) in kept {
+            assert_eq!(db.execute(&format!("UPDATE {table} SET body = ?2 WHERE id = ?1"), [id, body.as_str()]).unwrap(), 1);
+        }
+        assert!(!h.used(&hosted).await && !h.used(&own).await, "{table}: the yes is kept");
+    }
+
+    let gate = h.gated(&h.thread, "google-workspace", "send_email", &hosted).await;
+    assert!(matches!(gate, Ok(McpGate::Outward(_))), "{gate:?}");
+    outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": own, "part": "p1" }), |_, claim| async move {
+        claim.await?;
+        Ok(sent_ok())
+    })
+    .await
+    .expect("sent once it can be read");
+}
+
 /// Refused before the provider is called (here, by the run itself; a
 /// machine away is `integrations_proxy`'s): the yes is never spent, and
 /// sends after. A provider failure after the

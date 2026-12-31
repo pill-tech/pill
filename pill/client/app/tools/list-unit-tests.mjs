@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// The web app's browser-free unit test files: every test/*.test.mjs whose code
-// drives no browser and starts no pill-hub, one `test/<name>.test.mjs` per line
+// The web app's browser-free unit test files: every test/*.test.mjs, and every
+// src/**/*.test.mjs no file in test/ imports (which runs it), whose code drives
+// no browser and starts no pill-hub, one path from the app's folder per line
 // (sorted), for CI's "Web app unit tests (no browser)" step. The rest run in
 // `npm test`, where Chrome and a built hub are.
 //
@@ -59,7 +60,7 @@
 //   --excluded  print the excluded files instead
 // Exits 1 if no browser-free test file is found.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runDirectly } from "./run-directly.mjs";
 
@@ -1648,18 +1649,26 @@ export function needsBrowserOrHub(file, opts = {}) {
 }
 
 /**
- * The test files under `dir` (test/*.test.mjs), split into browser-free and not.
+ * The test files in `dir` (test/*.test.mjs) and those kept beside the code they test (`src/` under `root`, at any
+ * depth), split into browser-free and not. One in src/ that a file in `dir` imports runs there, so is not listed again.
  * @param {string} [dir]
  * @param {string} [root] local imports outside it are not followed (default: the app)
  */
 export function classify(dir = resolve(APP, "test"), root = APP) {
   const modules = new Map();
-  const files = readdirSync(dir).filter((f) => f.endsWith(".test.mjs")).sort();
+  const isTest = (f) => f.endsWith(".test.mjs");
+  const files = readdirSync(dir).filter(isTest).map((f) => ({ rel: `${basename(dir)}/${f}`, file: resolve(dir, f) }));
+  const imported = new Set(files.flatMap(({ file }) => moduleInfo(file, { root, modules }).locals.map((l) => l.file)));
+  const src = resolve(root, "src");
+  for (const f of existsSync(src) ? readdirSync(src, { recursive: true }).filter(isTest) : []) {
+    const file = join(src, f);
+    if (!imported.has(file)) files.push({ rel: `src/${f.split(sep).join("/")}`, file });
+  }
+  files.sort((a, b) => (a.rel < b.rel ? -1 : 1));
   const unit = [];
   const excluded = [];
-  for (const f of files) {
-    const reasons = needsBrowserOrHub(resolve(dir, f), { root, modules });
-    const rel = `${basename(dir)}/${f}`;
+  for (const { rel, file } of files) {
+    const reasons = needsBrowserOrHub(file, { root, modules });
     if (reasons.length) excluded.push({ file: rel, reasons });
     else unit.push(rel);
   }

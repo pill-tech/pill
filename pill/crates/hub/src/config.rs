@@ -99,7 +99,9 @@ pub struct Config {
     /// new) before it is stopped and snapshotted (`PILL_HUB_SANDBOX_IDLE_MS`),
     /// how often idle ones are looked for (`PILL_HUB_SANDBOX_CHECK_MS`), and
     /// how long a turn waits for its sandbox to be made or woken before it
-    /// is called failed (`PILL_HUB_SANDBOX_WAKE_MS`).
+    /// is called failed (`PILL_HUB_SANDBOX_WAKE_MS`, 420 s): longer than all
+    /// the time its repositories may take to be seeded (`sandbox_seed`), so
+    /// that there is time left to make, boot and reach it.
     pub sandbox_idle_ms: u64,
     pub sandbox_check_ms: u64,
     pub sandbox_wake_ms: u64,
@@ -242,6 +244,15 @@ pub struct Config {
     /// is told when it runs again, on a fresh process
     /// (`PILL_HUB_TRANSIENT_AGAIN`, B69).
     pub transient_again: String,
+    /// How long the second run again in a row after a passing fault of its
+    /// provider waits, the first going at once
+    /// (`PILL_HUB_TRANSIENT_RESUME_MS`): doubled for each one after it, never
+    /// past `retry_most_ms`. At 30 s a turn's runs again span three and a
+    /// half minutes ([`crate::runner::MAX_TRANSIENT_RESUMES`]), so an outage
+    /// of a few minutes does not spend them all while it lasts. Apart from
+    /// `retry_least_ms`, which floors a wait an error names, and which the
+    /// faults of Pill's own (its gateway or relay away) wait.
+    pub transient_resume_ms: u64,
     /// How long a turn that stopped at a usage or rate limit, or another
     /// error its provider says to try again after, waits before it is run
     /// again, when the error does not say how long. It holds its room
@@ -423,6 +434,10 @@ pub struct Config {
     /// (`PILL_MASTER_KEY_HEX`) before its runtime started. None: found as
     /// [`crate::keys::kek`] says.
     pub master_key: Option<crate::keys::Kek>,
+    /// The desktop app that runs this hub, as `pill-hub run` took it out of
+    /// its environment ([`crate::desktop_control::take_env`]). None: no app
+    /// does, or an older one that says nothing of its update.
+    pub desktop_control: Option<crate::desktop_control::Access>,
     /// The version of the app this hub serves, said to every client in its
     /// welcome (`PILL_APP_VERSION`, else the hub's own version and the
     /// commit it was built from, so a rebuild changes it): a client that
@@ -587,7 +602,7 @@ fn beside(name: &str) -> Option<PathBuf> {
 
 /// The program `name` in `dir`, by its file's name on this system
 /// (`pill-node.exe` on Windows), where it is a file.
-fn beside_in(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn beside_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let beside = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     beside.is_file().then_some(beside)
 }
@@ -704,7 +719,7 @@ impl Config {
             naming_held_ms: 2_500,
             sandbox_idle_ms: 30 * 60_000,
             sandbox_check_ms: 60_000,
-            sandbox_wake_ms: 300_000,
+            sandbox_wake_ms: 420_000,
             sandbox_wake_retry_ms: 15_000,
             sandbox_revoke_ms: crate::sandbox_links::REVOKE_WITHIN.as_millis() as u64,
             sandbox_list_each_ms: crate::board::LIST_EACH_WITHIN.as_millis() as u64,
@@ -737,6 +752,7 @@ impl Config {
             max_signin_runs: 8,
             signin_again: "Your last turn failed before it finished: its harness was refused a sign-in, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.".into(),
             transient_again: "Your last turn failed before it finished: its model's provider hit a passing error, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.".into(),
+            transient_resume_ms: 30_000,
             retry_ms: 60_000,
             retry_most_ms: 15 * 60_000,
             retry_least_ms: 1_000,
@@ -786,6 +802,7 @@ impl Config {
             clients: None,
             clients_room: 1_024,
             master_key: None,
+            desktop_control: None,
             app_version: built_version(),
             decide_chat: None,
             memory_assist: false,
@@ -977,6 +994,9 @@ impl Config {
         }
         if let Some(text) = var("PILL_HUB_TRANSIENT_AGAIN") {
             config.transient_again = text;
+        }
+        if let Some(ms) = number("PILL_HUB_TRANSIENT_RESUME_MS")? {
+            config.transient_resume_ms = ms.max(1);
         }
         if let Some(ms) = number("PILL_HUB_RETRY_MS")? {
             config.retry_ms = ms.max(1);
@@ -1484,6 +1504,16 @@ mod tests {
         assert_eq!(watched(&config), (0, 15_000, 0, 1), "0 bypasses the stall and the canary; the repeat is a millisecond at least");
         let err = read_runner_watch(&mut config, &numbers(&[("PILL_HUB_RUNNER_STALL_MS", "a minute")])).unwrap_err();
         assert!(err.contains("PILL_HUB_RUNNER_STALL_MS"), "{err}");
+    }
+
+    /// A turn waits for its cloud sandbox longer than its repositories may
+    /// take to be seeded, with two minutes at least to make, boot and reach
+    /// it: a slow seeding of a large one never ends the turn by itself.
+    #[test]
+    fn a_turn_outwaits_its_sandboxs_whole_seeding() {
+        let config = Config::at("/nowhere");
+        let (wake, seeding) = (std::time::Duration::from_millis(config.sandbox_wake_ms), config.sandbox_seed.total);
+        assert!(wake >= seeding + std::time::Duration::from_secs(120), "{wake:?} for a seeding of {seeding:?}");
     }
 
     /// A parked cloud sandbox wake is tried again after 15 s at first,

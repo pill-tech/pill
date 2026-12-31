@@ -7,6 +7,7 @@ import "../i18n/catalogs/en/fleet";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { awaySaid } from "./placesWords";
 
 /** How often a machine whose sign-in waits for its approval is read again. */
 export const POLL_MS = 2000;
@@ -31,8 +32,8 @@ export function safeSignInHref(href: unknown): string {
 /** The command that signs a harness in on the machine itself. */
 export const cliHint = (harness: string): string => `pill-node sign-in ${harness}`;
 
-/** What a machine's row says of its account. */
-export function stateWords(row: Pick<NodeHarnessSignIn, "state" | "label">): string {
+/** What a machine's row says of its account. `away`: why one that did not answer is away, as its State on Places says it ("Updating"). */
+export function stateWords(row: Pick<NodeHarnessSignIn, "state" | "label">, away = awaySaid()): string {
   switch (row.state) {
     case "signed_in":
       // Muse's own word for a stored key is the key the hub granted, never a sign-in of the node's.
@@ -44,7 +45,7 @@ export function stateWords(row: Pick<NodeHarnessSignIn, "state" | "label">): str
     case "not_installed":
       return t("settingsInline.harnesses.notInstalled");
     case "offline":
-      return t("settings.deviceConnections.offline");
+      return away;
     case "unsupported":
       return t("settings.nodeSignIn.needsPillUpdate");
     case "error":

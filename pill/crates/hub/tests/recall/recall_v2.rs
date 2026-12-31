@@ -1957,8 +1957,10 @@ async fn board_posts_and_wiki_pages_are_recalled_by_project_and_never_reach_a_co
     hub.stop().await;
 }
 
-/// A place in a file finds the range that starts there, a Chinese word the
-/// run it starts, and a symbol the index drops costs the search nothing.
+/// A place in a file finds the range that starts there, a host the web
+/// addresses on it, a Chinese word the run it starts, and a symbol the
+/// index drops costs the search nothing. A wiki page is found by the files
+/// it names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
     let t0 = 1_900_000_000_000;
@@ -1971,6 +1973,19 @@ async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
     board_post(&hub, "said", &worker, "reviews", "See store.rs line 3237").await;
     board_post(&hub, "port", &worker, "reviews", "It runs on boat.dev:8080").await;
     board_post(&hub, "plan", &worker, "reviews", "部署计划 is ready").await;
+    board_post(&hub, "health", &worker, "reviews", "Up: https://boat.dev:8080/health").await;
+    board_post(&hub, "docs", &worker, "reviews", "Read https://boat.dev/docs").await;
+    board_post(&hub, "merge", &worker, "reviews", "store.rs needs a 3-way merge").await;
+    board_post(&hub, "short", &worker, "reviews", "store.rs:3-10 opens it").await;
+    board_post(&hub, "local", &worker, "reviews", "Open http://localhost:5173/inbox").await;
+    board_post(&hub, "count", &worker, "reviews", "localhost served 51730 pages").await;
+    wiki_page(&mut member, &pill, "queries", "Queries", "Built in `store.rs`, shown by `index.ts` and `app.js`.");
+    wiki_page(&mut member, &pill, "layout", "Layout", "The record is `crates/record/src/store.rs`; its lantern is elsewhere.");
+    wiki_page(&mut member, &pill, "ending", "Ending", "The kestrel guard is in guard.py.");
+    wiki_page(&mut member, &pill, "hosting", "Hosting", "Read https://kite.dev/docs and https://kite.ai/start; it opens http://localhost:5173/inbox.");
+    wiki_page(&mut member, &pill, "apart", "Apart", "The heron: localhost, then 5173.5 or 5173 and 8080 there.");
+    wiki_page(&mut member, &pill, "relay", "Relay", "Up at https://wave.dev:8080/health, once the relay and everything behind it has started.");
+    wiki_page(&mut member, &pill, "others", "Others", "Kept in datastore.rs, store.rst and guard.pyc, by mykite.dev.");
 
     let me = Actor::Member { member: owner.clone() };
     for (query, board) in [
@@ -1979,13 +1994,46 @@ async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
         ("store.rs:3237-3286", vec!["The guard is at store.rs:3237-3286."]),
         ("store.rs:323", vec![]),
         ("store.rs 3237", vec!["See store.rs line 3237", "Also store.rs:3200,3237"]),
-        ("boat.dev:8080", vec!["It runs on boat.dev:8080"]),
+        ("store.rs:3", vec!["store.rs:3-10 opens it"]),
+        ("boat.dev:8080", vec!["Up: https://boat.dev:8080/health", "It runs on boat.dev:8080"]),
+        ("boat.dev", vec!["Read https://boat.dev/docs", "Up: https://boat.dev:8080/health", "It runs on boat.dev:8080"]),
+        ("https://boat.dev", vec!["Read https://boat.dev/docs", "Up: https://boat.dev:8080/health"]),
+        ("https://boat.dev:8080", vec!["Up: https://boat.dev:8080/health"]),
+        ("https://boat.dev:8080/health", vec!["Up: https://boat.dev:8080/health"]),
+        ("https://boat.dev/docs", vec!["Read https://boat.dev/docs"]),
+        ("https://", vec!["Read https://boat.dev/docs", "Up: https://boat.dev:8080/health"]),
+        ("localhost:5173", vec!["Open http://localhost:5173/inbox"]),
+        ("http://localhost:5173", vec!["Open http://localhost:5173/inbox"]),
+        ("http://localhost:5173/inbox", vec!["Open http://localhost:5173/inbox"]),
+        ("localhost", vec!["localhost served 51730 pages", "Open http://localhost:5173/inbox"]),
         ("部署", vec!["部署计划 is ready"]),
         ("部署 Ⓐ", vec!["部署计划 is ready"]),
     ] {
         let found = registry_read(&hub.record, &with(&hub, None, None, t0 + MINUTE), &me, "recall.search", json!({ "query": query, "project": "all" })).await.unwrap();
         let said: Vec<&str> = found["board"].as_array().unwrap().iter().map(|hit| hit["text"].as_str().unwrap()).collect();
         assert_eq!(said, board, "{query}: {found}");
+    }
+    for (query, pages) in [
+        ("store.rs", vec!["layout", "queries"]),
+        ("src/store.rs", vec!["layout"]),
+        ("guard.py", vec!["ending"]),
+        ("kestrel guard.py", vec!["ending"]),
+        ("lantern store.rs", vec!["layout", "queries"]),
+        ("kite.dev", vec!["hosting"]),
+        ("https://kite.dev/docs", vec!["hosting"]),
+        ("kite.ai", vec!["hosting"]),
+        ("localhost:5173", vec!["hosting", "apart"]),
+        ("http://localhost:5173", vec!["hosting", "apart"]),
+        ("wave.dev:8080", vec!["relay"]),
+        ("heron, e.g. 5173", vec!["apart"]),
+        ("index.ts", vec!["queries"]),
+        ("app.js", vec!["queries"]),
+        ("store.rs index.ts", vec!["queries", "layout"]),
+        ("crates/record/src/store.rs", vec!["layout"]),
+        ("lanterns", vec!["layout"]),
+    ] {
+        let found = registry_read(&hub.record, &with(&hub, None, None, t0 + MINUTE), &me, "recall.search", json!({ "query": query, "project": "all" })).await.unwrap();
+        assert_eq!(wiki_order(&found), pages, "{query}: {found}");
     }
     hub.stop().await;
 }

@@ -12,7 +12,7 @@ import { Ic } from "../ui";
 import { composing } from "../shell/inlineRename";
 import { PANEL_WIDTH } from "./lineage";
 import { searchMode } from "./sidePanel";
-import { STRIP_MOST, clockOf, frameNo, isDevice, kindName, stepSelection } from "./liveSession";
+import { STRIP_MOST, clockOf, frameNo, isDevice, sessionName, stepSelection } from "./liveSession";
 import type { SessionRow } from "./liveSession";
 import { hydrateFrames, useFramesOnWake, useSessionFrames } from "./sessionStore";
 import { paneOwnsKey } from "./paneScope";
@@ -58,7 +58,7 @@ export function SessionScreenshotStrip(props: SessionScreenshotStripProps): JSX.
     (gone) => void (gone && setPickedSeq(null)),
   );
   const mode = () => stripMode(props.host(), props.phone);
-  const name = () => kindName(props.session.kind);
+  const name = () => sessionName(props.session);
   let filmEl: HTMLOListElement | undefined;
   let expandEl: HTMLButtonElement | undefined;
   let bigEl: HTMLDivElement | undefined;

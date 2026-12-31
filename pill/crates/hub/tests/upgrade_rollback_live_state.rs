@@ -1936,10 +1936,10 @@ fn a_live_record_from_schema_20_upgrades_to_21_with_its_views_approvals_as_they_
     let after = table_names(&raw(&path));
     assert!(tables.is_subset(&after), "no table is dropped");
     // Those every open makes, at whatever version, and no step of its own
-    // (`schema::ensure_rollback_tables`, and `curated_state` with the check
-    // of the curated index).
+    // (`schema::ensure_rollback_tables`, `schema::ensure_job_key_scrub`, and
+    // `curated_state` with the check of the curated index).
     #[cfg(not(feature = "next-schema"))]
-    assert_eq!(after.difference(&tables).map(String::as_str).collect::<Vec<_>>(), ["board_seq_floor", "curated_state", "rollback_reconciled", "rollback_rev_gaps"], "the step changes no table");
+    assert_eq!(after.difference(&tables).map(String::as_str).collect::<Vec<_>>(), ["board_seq_floor", "curated_state", "job_key_scrub", "rollback_reconciled", "rollback_rev_gaps"], "the step changes no table");
     assert_eq!(integrity(&path), "ok");
     let bytes = std::fs::read(&path).unwrap();
     let mut old_reader = raw(&path);
@@ -1967,7 +1967,7 @@ fn a_live_record_from_schema_21_upgrades_to_22_with_no_table_changed() {
     assert!(tables.is_subset(&after), "no table is dropped");
     // Those every open makes, as from schema 20 above.
     #[cfg(not(feature = "next-schema"))]
-    assert_eq!(after.difference(&tables).map(String::as_str).collect::<Vec<_>>(), ["board_seq_floor", "curated_state", "rollback_reconciled", "rollback_rev_gaps"], "the step changes no table");
+    assert_eq!(after.difference(&tables).map(String::as_str).collect::<Vec<_>>(), ["board_seq_floor", "curated_state", "job_key_scrub", "rollback_reconciled", "rollback_rev_gaps"], "the step changes no table");
     assert_eq!(integrity(&path), "ok");
     let bytes = std::fs::read(&path).unwrap();
     let mut old_reader = raw(&path);

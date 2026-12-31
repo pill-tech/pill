@@ -129,7 +129,7 @@ test("several are named by what they are together, each with its kind's outline 
   for (const i of ["i-phone", "i-globe", "i-lock", "i-cloud", "i-layers"]) assert.ok(sprite.includes(`<symbol id="${i}" viewBox="0 0 24 24">`), i);
   // The stand-in has every scenario the sign-off sheet draws.
   const fx = source("demo/sessionFixtures.ts");
-  assert.match(fx, /export const SCENARIOS = \["ios", "android", "browser", "vault", "unknown", "multi", "two", "ipad", "two_ios", "multi_devices_4", "ios_vault", "ios_browser", "none"\] as const;/);
+  assert.match(fx, /export const SCENARIOS = \["ios", "android", "browser", "vault", "unknown", "multi", "two", "ipad", "two_ios", "multi_devices_4", "ios_vault", "ios_browser", "win", "mac", "linux", "linux_169", "sbx_android", "win_connecting", "win_reconnecting", "win_frames", "win_control", "win_shared", "win_ios", "two_win", "none"\] as const;/);
 });
 
 test("one quiet capsule, the whole of it one target: no Stop on its face (kept in the thread), inset focus, no View buttons, rows whose body opens the thread", () => {
@@ -301,7 +301,8 @@ test("the live preview draws computer use's forms, its enlarged view, Screenshot
   assert.match(t, />\s*Open live view\s*</);
   assert.match(t, /role="radiogroup" aria-label="Live sessions"/, "a switch when more than one is live in the thread");
   assert.match(t, /const device = \(\) => isDevice\(current\(\)\?\.kind \?\? ""\);/);
-  assert.match(t, /<div class=\{cls\} data-device=\{device\(\) \? "" : undefined\}/, "a device's screen fitted upright");
+  assert.match(t, /const framed = \(\) => \(device\(\) \? "" : desktop\(\) \? "desktop" : undefined\);/, "a device's screen fitted upright, a sandbox's desktop in its own shape");
+  assert.match(t, /<div class=\{cls\} data-device=\{framed\(\)\}/);
   assert.match(source("thread/cua-preview.css"), /\.lsp \.cua-pic>img,\.lsp-big \.cua-pic>img\{position:absolute;inset:0;width:100%;height:100%;object-fit:contain\}/, "every frame whole, never cut");
   const th = source("thread/Thread.tsx");
   assert.match(th, /<LiveSessionPreview\s+thread=\{props\.id\}/);
@@ -356,7 +357,7 @@ test("a device is framed in its own shape, its picture and its stream in the one
   assert.match(t, /"--lsp-ar": r\.toFixed\(4\)/);
   assert.match(t, /<img class="cua-img"/, "the picture carries the class its rules are keyed on");
   const css = source("thread/cua-preview.css");
-  assert.match(css, /\n\.cua-pic\[data-device\]>img,\.lsp-live-wrap\[data-device\]\{--lsp-w:/, "one rule for both");
+  assert.match(css, /\n\.cua-pic\[data-device\]>:is\(img,\.lsp-none\),\.lsp-live-wrap\[data-device\]\{--lsp-w:/, "one rule for both");
   assert.match(t, /const loaded = createMemo\([\s\S]*?createEffect\(loaded, /, "only a new frame is silent and not yet drawing, never a heartbeat's");
   assert.match(t, /const driven = createMemo\([\s\S]*?createEffect\(driven, /, "focused once a frame");
   assert.match(t, /const upright = createMemo\(/, "docked only as the device turns");
@@ -894,12 +895,16 @@ async function wakeWorld(t, { kind = "web", hidden = false, open = true, session
       const [__loading, __setLoading] = __signal(false);
       __w.loading = (on) => __setLoading(on);
       const useRowsLoaded = () => ({ rows: __rows, loaded: () => !__loading() });`,
+    "../features": "const hasFeature = () => true;",
     "../platform": "const getPlatform = () => ({ kind: globalThis.__wake.kind, onResume: (fn) => (globalThis.__wake.resume.add(fn), () => (globalThis.__wake.offResume++, globalThis.__wake.resume.delete(fn))), onBackground: (fn) => ((globalThis.__wake.background ??= new Set()).add(fn), () => globalThis.__wake.background.delete(fn)) });",
     "../ui": "const Ic = () => null;",
     "../kit/Toast": "const toast = () => {};",
     "./cua": "const FOLD_SLOT_PAD = 0, fitBand = () => null, fits = () => true, formFor = () => 'tile', tileEnd = () => 0, usableGutter = () => 0, viewportEndRoom = () => 0;",
     "./CuaPreview": "const useTileDrag = () => ({});",
   });
+  // `machineKeys.ts` asks for the window's keys once, as the page loads, and keeps them: not a view's to let go.
+  assert.equal(win.listeners, 3, "keydown, keypress and keyup alone, as the page loads");
+  win.listeners = 0;
   const settle = async () => {
     solid.flush();
     for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
@@ -1421,7 +1426,8 @@ test("liveEmbedUrl keeps what connects Browser Use's v4 viewer in its fragment, 
   assert.equal(L.liveEmbedUrl("https://ios-prod-20.run.cloud/?token=t#wss=a", { interactive: false }), "https://ios-prod-20.run.cloud/?token=t&embed=1");
   // A new browser's differs by its fragment alone: another address, so a frame loaded anew.
   assert.notEqual(L.liveEmbedUrl(raw, { interactive: false }), L.liveEmbedUrl(`${raw}2`, { interactive: false }));
-  assert.equal(liveSource().match(/<Show when=\{(watchSrc|bigSrc)\(\)\} keyed>/g)?.length, 2);
+  assert.equal(liveSource().match(/<Show when=\{!sandbox\(\) && (watchSrc|bigSrc)\(\)\} keyed>/g)?.length, 2);
+  assert.match(liveSource(), /<Show when=\{sandbox\(\) && big\(\) === inBig \? \(inBig \? bigSrc\(\) : watchSrc\(\)\) : null\} keyed>/, "a cloud sandbox's viewer too");
 });
 
 test("liveEmbedUrl frames Browser Use's viewer alone, its query kept, its fragment dropped, its switches set", () => {
@@ -1606,7 +1612,7 @@ test("#51867 m1: an expired viewer whose refresh brings no new address is let go
 
 test("the Run Cloud viewer is heard from its own frame and origin alone; its sound goes to that origin, never *", () => {
   const t = code(liveSource());
-  assert.match(t, /if \(!el\?\.isConnected \|\| e\.source !== el\.contentWindow \|\| !untrack\(device\)\) return;/, "its own frame");
+  assert.match(t, /if \(!el\?\.isConnected \|\| e\.source !== el\.contentWindow \|\| !untrack\(runCloud\)\) return;/, "its own frame, a Run Cloud viewer's alone");
   assert.match(t, /if \(!origin \|\| e\.origin !== origin\) return;/, "its own origin");
   assert.match(t, /window\.addEventListener\("message", onViewer\);\s*onCleanup\(\(\) => window\.removeEventListener\("message", onViewer\)\);/);
   assert.match(t, /to\.postMessage\(\{ type: "run-cloud:audio-control", muted: next \}, origin\);/);
@@ -1620,8 +1626,8 @@ test("the Run Cloud viewer is heard from its own frame and origin alone; its sou
   assert.match(t, /const held = untrack\(big\) && !!bigEl && !!document\.activeElement && bigEl\.contains\(document\.activeElement\);/, "focus in the enlarged view goes to Close");
   assert.match(t, /<button type="button" class="btn lsp-audio" aria-pressed=\{muted\(\) \? "false" : "true"\} onClick=\{toggleSound\}>\s*<Ic i=\{muted\(\) \? "i-speak-off" : "i-speak"\} class="ic s" \/>\s*<span>Sound<\/span>/, "one word, its state in aria-pressed alone");
   assert.doesNotMatch(t, />\s*\{muted\(\) \? "Unmute" : "Mute"\}/);
-  assert.match(t, /\{soundBtn\(\)\}\s*\{takeoverBtn\(\)\}\s*\{liveLink\(\)\}\s*\{stop\(\)\}/, "Sound, Take over, Open live view, Stop, then close");
-  assert.match(t, /<Show when=\{device\(\) && bigSrc\(\)\}>/, "the enlarged view's, a simulator's alone");
+  assert.match(t, /\{soundBtn\(\)\}\s*\{takeoverBtn\(\)\}\s*\{keyboardBtn\(\)\}[\s\S]{0,120}?\{liveLink\(\)\}\s*\{stop\(\)\}/, "Sound, Take over, Open live view, Stop, then close");
+  assert.match(t, /<Show when=\{runCloud\(\) && bigSrc\(\)\}>/, "the enlarged view's, a simulator's alone");
   assert.match(source("sync.ts"), /export async function readIntegrationSession\(session_id: string, limit\?: number, opts: \{ refreshLiveUrl\?: boolean \} = \{\}\)/);
   const css = source("thread/cua-preview.css");
   assert.match(css, /\.lsp-big \.btn\.lsp-audio\{display:inline-flex;[^}]*border-radius:var\(--u-r-pill,999px\)\}/, "a pill");
@@ -1670,7 +1676,8 @@ test("Open live view never opens Browser Use's bare viewer, which connects to no
   assert.equal(L.openableLiveUrl(null), null);
   const t = code(liveSource());
   assert.match(t, /const liveUrl = \(\) => openableLiveUrl\(safeLiveUrl\(current\(\)\?\.live_url\)\);/);
-  assert.match(t, /\(openUrl\(\) \|\| embeddable\(\) \? 52 : 24\) \+ \(screens\(\)\.length > 1 \? switchH\(/, "the fold counts the row it draws (Open live view or Expand), then the switch");
+  assert.match(t, /const expandable = \(\) => sandbox\(\) \|\| embeddable\(\);/, "a sandbox's pictures too");
+  assert.match(t, /\(openUrl\(\) \|\| expandable\(\) \? 52 : 24\) \+ \(screens\(\)\.length > 1 \? switchH\(/, "the fold counts the row it draws (Open live view or Expand), then the switch");
 });
 
 test("the whole live view is held in memory alone: heard, read, let go with the session; never the disk or the outbox", () => {
@@ -1680,7 +1687,7 @@ test("the whole live view is held in memory alone: heard, read, let go with the 
   assert.match(t, /if \(answer\.live_url\) keepLiveUrl\(session, answer\.live_url_seq, answer\.live_url, true\);/, "a read replaces whatever number it has");
   assert.match(t, /if \(liveUrls\.delete\(id\)\) setLiveMoved/, "let go with the session (forgetGone)");
   assert.doesNotMatch(t, /localStorage|sessionStorage|indexedDB/);
-  assert.match(t, /const openUrl = \(\) => safeLiveUrl\(liveFull\(\)\) \?\? liveUrl\(\);/, "Open live view opens the whole address while it is held");
+  assert.match(t, /const openUrl = \(\) => \(sandbox\(\) \? null : safeLiveUrl\(liveFull\(\)\) \?\? liveUrl\(\)\);/, "Open live view opens the whole address while it is held; a sandbox's, which signs its viewer in, never");
   assert.match(t, /<Show when=\{openUrl\(\)\}>/);
   const engine = sync("src/engine.ts");
   assert.match(engine, /case "integration_session_live_url": \{[\s\S]*?this\.post\(\{ op: "integration_live_url", frame: live \}\);/);
@@ -1698,11 +1705,13 @@ test("watched, the live view is inert and passes the pointer through; the fold c
   assert.match(t, /const WATCH_SANDBOX = "allow-scripts allow-same-origin allow-forms";/, "watched, it opens no window");
   assert.doesNotMatch(t, /allow-top-navigation/, "never this page's navigation");
   const frames = t.match(/<iframe[\s\S]*?\/>/g) ?? [];
-  assert.equal(frames.length, 3, "the watched frame, and the enlarged view's watched and taken-over frames");
+  assert.equal(frames.length, 5, "the watched frame, the enlarged view's watched and taken-over frames, and a cloud sandbox's viewer watched and driven");
   for (const f of frames) {
-    assert.match(f, /allow="autoplay"/.test(f) ? /sandbox=\{WATCH_SANDBOX\}/ : /sandbox=\{LIVE_SANDBOX\}/, f);
+    assert.match(f, /tabindex="-1"/.test(f) ? /sandbox=\{WATCH_SANDBOX\}/ : /sandbox=\{LIVE_SANDBOX\}/, f);
     assert.match(f, /referrerpolicy="no-referrer"/, f);
   }
+  const own = frames.filter((f) => /onLoad=\{\(\) => setStreaming\(true\)\}/.test(f));
+  assert.deepEqual(own.map((f) => /allow="([^"]*)"/.exec(f)?.[1] ?? null), [null, "clipboard-read; clipboard-write"], "a sandbox's viewer: nothing allowed while it is watched, the clipboard once it is driven");
   const watched = frames.filter((f) => /allow="autoplay"/.test(f));
   assert.equal(watched.length, 2);
   for (const f of watched) assert.match(f, /tabindex="-1"/, f);
@@ -1710,32 +1719,39 @@ test("watched, the live view is inert and passes the pointer through; the fold c
   assert.match(t, /<div class="lsp-live-wrap" inert data-device=\{device\(\) \? "" : undefined\} data-streaming=\{device\(\) && streaming\(\) \? "" : undefined\}>\s*<iframe ref=\{\(el\) => \(liveFrame = el\)\} class="lsp-frame" src=\{src\} title=\{`\$\{head\(\)\} live view`\} tabindex="-1"/);
   assert.match(t, /const watchSrc = \(\) => \(big\(\) \? null : embedSrc\(\{ interactive: false, fit: props\.phone \|\| form\(\) === "tile" \|\| form\(\) === "fold" \}\)\);/, "one viewer at a time");
   assert.match(t, /if \(!active\(\)\) return null;/, "only while it runs");
-  assert.match(t, /if \(!provider \|\| provider !== \(device\(\) \? "run_cloud" : "browser_use"\) \|\| framesRefused\(\)\.has\(provider\)\) return null;/, "its own provider's viewer alone, never once that provider's frame was refused");
+  assert.match(t, /if \(!provider \|\| provider !== providerOfKind\(current\(\)\?\.kind \?\? ""\) \|\| framesRefused\(\)\.has\(provider\)\) return null;/, "its own provider's viewer alone, never once that provider's frame was refused");
   assert.match(t, /<Show when=\{foldShown\(\)\}>[\s\S]*?\{picture\("cua-pic cua-pic-f", watchFrame\)\}[\s\S]*?class="btn lsp-expand"[\s\S]*?Expand/, "mounted only in the opened fold, with Expand");
-  assert.match(t, /<div class="lsp-stage">\s*<button type="button" class="cua-open"[\s\S]*?<\/button>\s*\{watchFrame\(\)\}\s*<\/div>/, "laid over the picture beside the expand button, never inside it");
+  assert.match(t, /<div class="lsp-stage" data-screen=\{desktop\(\) \? "desktop" : sandbox\(\) \? "phone" : undefined\}>\s*<button type="button" class="cua-open"[\s\S]*?<\/button>\s*\{watchFrame\(\)\}\s*<\/div>/, "laid over the picture beside the expand button, never inside it");
   const css = source("thread/cua-preview.css");
   assert.match(css, /\n\.lsp-live-wrap\{position:absolute;inset:0;[^}]*pointer-events:none\}/);
   assert.match(css, /\n\.lsp-live-wrap\[data-takeover\]\{pointer-events:auto\}/, "no box drawn round a frame taken over: the pressed pill says it");
   assert.match(css, /\n\.cua-pv\.lsp\[data-form="wide"\]>\.lsp-stage\{grid-area:pic\}/);
 });
 
-test("Take over is the enlarged view's toggle: pressed, focused, and off again on close, a switch or a stop", () => {
+test("Take over is the enlarged view's one button: Hand back once taken, focused, and off again on close, a switch or a stop", () => {
   const t = code(liveSource());
-  assert.match(t, /<button type="button" class="btn lsp-takeover" aria-pressed=\{takeover\(\) \? "true" : "false"\} onClick=\{\(\) => setTakeover\(!takeover\(\)\)\}>\s*Take over\s*<\/button>/, "one label, its state in aria-pressed alone");
+  // Every kind says what the press does next (ui-spec 4): the same node, never a pressed `Take over`.
+  const btn = /const takeoverBtn = [\s\S]*?<\/button>/.exec(t)[0];
+  assert.match(btn, /<button type="button" class="btn lsp-takeover" data-taken=\{taken\(\) \? "" : undefined\}/);
+  assert.match(btn, /asking\(\) === "human" \? "Taking over" : taken\(\) \? "Hand back" : "Take over"/);
+  assert.doesNotMatch(btn, /aria-pressed/);
+  assert.equal(btn.match(/<button/g).length, 1);
+  assert.match(t, /const taken = \(\) => \(sandbox\(\) \? human\(\) : takeover\(\)\);/);
+  assert.match(t, /if \(!sandbox\(\)\) return void setTakeover\(!takeover\(\)\);/, "Run Cloud's and Browser Use's ask the hub nothing");
   assert.doesNotMatch(t, /"Watch"/);
   const css = source("thread/cua-preview.css");
-  assert.match(css, /\.lsp-big \.btn\.lsp-takeover\[aria-pressed="true"\]\{background:var\(--u-button,var\(--button\)\);color:var\(--u-on-button,var\(--on-button\)\)\}/, "pressed: the solid pill in both modes");
-  assert.match(css, /\n\.lsp-big\{container-type:inline-size\}\n@container \(max-width:520px\)\{\.lsp-big>\.cua-hd\{flex-wrap:wrap;row-gap:8px\}\.lsp-big>\.cua-hd>\.cua-h\{flex:1 1 100%\}/, "a narrow view's title keeps a row of its own, by the view's own width");
+  assert.match(css, /\.btn\.lsp-takeover\[data-taken\]\{background:var\(--u-button,var\(--button\)\);color:var\(--u-on-button,var\(--on-button\)\);--u-wash:var\(--u-wash-pri\)\}/, "pressed: the solid pill in both modes, and its hover step");
+  assert.match(css, /\n\.lsp-big\{container-type:inline-size\}\n@container \(max-width:520px\)\{\.lsp-big>\.cua-hd\{flex-wrap:wrap;row-gap:8px\}\.lsp-big>\.cua-hd>\.cua-h\{flex:1 1 0;max-width:max-content\}\.lsp-big>\.cua-hd>\.cua-tools\{flex:1 1 100%;flex-wrap:wrap\}/, "a narrow view's title keeps a row of its own, by the view's own width");
+  assert.match(css, /@container \(max-width:520px\)\{\.lsp-big>\.cua-hd:has\(>\.lsp-said\)>\.cua-h\{flex:1 1 0\}\.lsp-big>\.cua-hd>\.lsp-said\{margin-inline-start:auto\}\}/, "what it says stands at the row's end, so its OS never moves");
   assert.doesNotMatch(css, /@media \(max-width:520px\)\{\.lsp-big/, "never the viewport's width");
   assert.match(t, /const \[takeover, setTakeover\] = createSignal\(false/);
   assert.match(t, /const closeBig = \(byHand = true\) => \{\s*setBig\(false\);\s*setTakeover\(false\);/, "closed");
-  assert.match(t, /createEffect\(sessionId, \(_, was\) => void \(was !== undefined && \(endTakeover\(\), resetDevice\(\)\)\)\);/, "another session");
-  assert.match(t, /createEffect\(active, \(on\) => void \(!on && endTakeover\(\)\)\);/, "no longer running");
+  assert.match(t, /createEffect\(sessionId, \(_, was\) => void \(was !== undefined && \(endTakeover\(\), resetDevice\(\), giveBack\(\)\)\)\);/, "another session");
+  assert.match(t, /createEffect\(active, \(on\) => void \(!on && \(endTakeover\(\), setHere\(null\), \(mine = null\)\)\)\);/, "no longer running");
   assert.match(t, /const endTakeover = \(\) => \{\s*if \(!untrack\(takeover\)\) return;\s*setTakeover\(false\);\s*if \(untrack\(big\)\) queueMicrotask\(\(\) => bigEl\?\.querySelector<HTMLElement>\("\.cua-big-x"\)\?\.focus/, "ended by itself: the focus goes to Close, never the body");
   assert.match(t, /setFoldSuppressed\(false\);\s*setTakeover\(false\);/, "another thread");
   assert.match(t, /<>\s*\{takeover\(\) \? \(\s*<div class="lsp-live-wrap" data-takeover="" [^>]*>\s*<iframe ref=\{\(el\) => \(\(bigFrame = el\), \(liveFrame = el\)\)\}/, "switched as Take over is pressed, even on the same address (Run Cloud's)");
   assert.match(t, /bigFrame\?\.isConnected && bigFrame\.focus\(\{ preventScroll: true \}\)/, "focused as it comes");
-  assert.match(t, /\{takeoverBtn\(\)\}\s*\{liveLink\(\)\}\s*\{stop\(\)\}/, "Take over, Open live view, Stop, then close");
   assert.match(t, /document\.addEventListener\("securitypolicyviolation", \(e\) => \{\s*const refused = refusedProvider\(e\);\s*if \(refused && !untrack\(framesRefused\)\.has\(refused\)\) setFramesRefused/, "per provider");
 });
 
@@ -1743,7 +1759,8 @@ test("the stand-in's live views are the demo's own pages on this origin, framed 
   const t = code(liveSource());
   assert.match(t, /const HARNESS_EMBED_PATH = "\/__demo\/live-browser";/);
   assert.match(t, /const HARNESS_DEVICE_PATH = "\/__demo\/live-device";/);
-  assert.match(t, /if \(u\.origin !== location\.origin\) return null;\s*if \(u\.pathname === HARNESS_EMBED_PATH\) return embedParams\(u, opts\);\s*if \(u\.pathname === HARNESS_DEVICE_PATH\) return runCloudEmbedParams\(u\);\s*return null;/);
+  assert.match(t, /const HARNESS_DESKTOP_PATH = "\/__demo\/live-desktop";/);
+  assert.match(t, /if \(u\.origin !== location\.origin\) return null;\s*if \(u\.pathname === HARNESS_EMBED_PATH\) return embedParams\(u, opts\);\s*if \(u\.pathname === HARNESS_DEVICE_PATH\) return runCloudEmbedParams\(u\);\s*if \(u\.pathname === HARNESS_DESKTOP_PATH\) \{\s*if \(opts\.interactive\) u\.searchParams\.set\("drive", "1"\);\s*return u\.href;\s*\}\s*return null;/);
   assert.match(t, /if \(f\) return id && !deadFixtureViews\.has\(id\) \? harnessEmbedUrl\(f\.embedUrls\?\.\[id\], opts\) : null;/);
   assert.equal(L.liveEmbedUrl("http://127.0.0.1:4100/__demo/live-browser?site=northwind", { interactive: false }), null);
   assert.equal(L.liveEmbedUrl("http://127.0.0.1:4100/__demo/live-device?platform=ios", { interactive: false }), null);

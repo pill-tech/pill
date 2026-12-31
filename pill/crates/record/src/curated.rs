@@ -2297,19 +2297,87 @@ pub(crate) struct Found {
     pub damage: Option<rusqlite::Error>,
 }
 
+/// One page of a read of the curated tier in its order: what it gives, and
+/// where the next begins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CuratedPage<T> {
+    pub found: Vec<T>,
+    /// How many documents the read has gone through with this page, given or
+    /// left out: where the next page begins. None where there are no more,
+    /// however few this one gave.
+    pub next: Option<u32>,
+}
+
+/// The most documents one read of the curated tier goes through to give as
+/// many as it was asked for, however many it leaves out: what holds the
+/// time a reader of the record is kept by it.
+pub const READ_MOST: u32 = 10_000;
+/// The most documents of one page of a read that goes on: what holds how
+/// many are kept at once with their words. Each page matches the words
+/// again, so a small one makes a deep read slow: [`READ_MOST`] documents, a
+/// few asked for, are gone through in six pages of this, thirteen of 1,000.
+const PAGE_MOST: u32 = 4_000;
+/// How many times as many each page of a read that goes on asks for as the
+/// one before: each page matches the words again.
+const READ_ON: u32 = 4;
+
+/// The first `limit` that `hold` leaves of what `page` gives, a page at a
+/// time (told how many documents to pass and the most to give), each
+/// document read once: on past those left out until there are as many as
+/// were asked for, there are no more, or `read_most` were gone through
+/// (`limit` at least), whatever is left by then given, and said in the log.
+/// Every page is to be of one state of the record
+/// ([`crate::SqliteStore::snapshot`]).
+pub fn filled<T, E>(limit: u32, read_most: u32, page: impl FnMut(u32, u32) -> Result<CuratedPage<T>, E>, hold: impl FnMut(Vec<T>) -> Result<Vec<T>, E>) -> Result<Vec<T>, E> {
+    let (left, stopped) = filled_or_stopped(limit, read_most, page, hold)?;
+    if let Some(past) = stopped {
+        // Numbers alone: never the words asked for, nor what was left out.
+        eprintln!("pill-record: a read of the curated tier stopped at its ceiling: {past} documents gone through for {} of the {limit} asked for, and there may be more", left.len());
+    }
+    Ok(left)
+}
+
+/// [`filled`], and how many documents it had gone through where it stopped
+/// at `read_most` with fewer than `limit` and maybe more to read. Pages grow
+/// by [`READ_ON`], to [`PAGE_MOST`] at most; what is left to go through is
+/// read at once as soon as it fits in one.
+fn filled_or_stopped<T, E>(limit: u32, read_most: u32, mut page: impl FnMut(u32, u32) -> Result<CuratedPage<T>, E>, mut hold: impl FnMut(Vec<T>) -> Result<Vec<T>, E>) -> Result<(Vec<T>, Option<u32>), E> {
+    let read_most = read_most.max(limit);
+    let mut left: Vec<T> = Vec::new();
+    let (mut past, mut most) = (0, limit);
+    let mut stopped = None;
+    while left.len() < limit as usize {
+        if past >= read_most {
+            stopped = Some(past);
+            break;
+        }
+        let rest = read_most - past;
+        if past > 0 && rest <= PAGE_MOST {
+            most = rest;
+        }
+        let CuratedPage { found, next } = page(past, most.min(rest))?;
+        left.extend(hold(found)?);
+        let Some(on) = next else { break };
+        past = on;
+        most = most.saturating_mul(READ_ON).min(PAGE_MOST);
+    }
+    left.truncate(limit as usize);
+    Ok((left, stopped))
+}
+
 /// The documents a search's words find, best first, as `hits(fts, score)`:
 /// those of the kinds in `?2`, said within `[?3, ?4)`, that the caller may
-/// be given ([`reach_cond`]), at most `?11`. Two that score the same are in
-/// the order they were indexed. A statement reads the rest of a document,
-/// and what supersedes it, for these alone, never for all that match.
-/// `CROSS JOIN` keeps the words matched once, and each match's row read by
-/// its key (`alike_sql` says what SQLite does unasked).
+/// be given ([`reach_cond`]), at most `?11` past the first `?15`. Two that
+/// score the same are in the order they were indexed. A statement reads the
+/// rest of a document, and what supersedes it, for these alone, never for
+/// all that match. `CROSS JOIN` keeps the words matched once, and each
+/// match's row read by its key (`alike_sql` says what SQLite does unasked).
 fn hits_sql() -> String {
     format!(
         "hits(fts, score) AS MATERIALIZED (\
            SELECT f.rowid, {RANK} AS score FROM curated_fts f CROSS JOIN curated_doc d ON d.fts = f.rowid \
            WHERE curated_fts MATCH ?1 AND d.kind IN (SELECT value FROM json_each(?2)) AND d.at >= ?3 AND d.at < ?4 AND {reach_d} \
-           ORDER BY score, f.rowid LIMIT ?11)",
+           ORDER BY score, f.rowid LIMIT ?11 OFFSET ?15)",
         reach_d = reach_cond("d"),
     )
 }
@@ -2337,57 +2405,57 @@ fn search_sql() -> String {
 /// supersedes it where the caller reaches that one too
 /// ([`CuratedHit::superseded_by`]): how it ranks is the hub's to say, by
 /// the time a question asks about. One whose words are gone is left out and
-/// said ([`Found::damage`]), and takes no other's place.
+/// said ([`Found::damage`]), and takes no other's place: the search reads on
+/// past it, [`READ_MOST`] documents at most.
 pub(crate) fn search(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> R<Found> {
-    let Some(query) = match_query(terms) else { return Ok(Found::default()) };
-    if limit == 0 || reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
-        return Ok(Found::default());
-    }
-    let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
-    let kinds = serde_json::to_string(kinds)?;
-    let sql = search_sql();
-    // The gate is held in SQL, so a post it keeps out never takes a place;
-    // a little more is read only for the check after, which never differs.
-    let fetch = (limit as i64).saturating_add(8);
-    let (found, read) = search_most(conn, reach, &sql, &query, &kinds, after, before, &reach_params, fetch, limit)?;
-    // Those left out may have taken the places of others, where there were
-    // as many as were asked for: read once more, further on.
-    if found.damage.is_some() && found.hits.len() < limit as usize && read >= fetch && fetch < FETCH_MOST {
-        return Ok(search_most(conn, reach, &sql, &query, &kinds, after, before, &reach_params, FETCH_MOST, limit)?.0);
-    }
-    Ok(found)
+    let mut damage = None;
+    let page = |past, most| {
+        let (page, gone) = search_page(conn, reach, terms, kinds, after, before, past, most)?;
+        damage = damage.take().or(gone);
+        Ok::<_, crate::ctx::Stop>(page)
+    };
+    let hits = filled(limit, READ_MOST, page, Ok)?;
+    Ok(Found { hits, damage })
 }
 
-/// How many documents a search reads the second time, where words that are
-/// gone left it short.
-const FETCH_MOST: i64 = 600;
-
-/// [`search`], reading the best `fetch` its words find; and how many it read.
+/// One page of [`search`]: at most `most` of the documents its words find,
+/// past the best `past`; and what says the words of one of them are gone.
 #[allow(clippy::too_many_arguments)]
-fn search_most(conn: &Connection, reach: &CuratedReach, sql: &str, query: &str, kinds: &str, after: Option<Millis>, before: Option<Millis>, p: &ReachParams, fetch: i64, limit: u32) -> R<(Found, i64)> {
-    let mut stmt = conn.prepare_cached(sql)?;
+pub(crate) fn search_page(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>, past: u32, most: u32) -> R<(CuratedPage<CuratedHit>, Option<rusqlite::Error>)> {
+    let nothing = || (CuratedPage { found: Vec::new(), next: None }, None);
+    let Some(query) = match_query(terms) else { return Ok(nothing()) };
+    if most == 0 || reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
+        return Ok(nothing());
+    }
+    let p = &ReachParams::of(conn, reach, kinds.contains(&"board"))?;
+    // The gate is held in SQL, so a post it keeps out never takes a place;
+    // a little more is read only for the check after, which never differs.
+    let fetch = most.saturating_add(8);
+    let mut stmt = conn.prepare_cached(&search_sql())?;
     let rows = stmt.query_map(
-        params![query, kinds, after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled],
+        params![query, serde_json::to_string(kinds)?, after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled, past],
         hit_with_words,
     )?;
-    let mut found = Found::default();
+    let (mut found, mut damage) = (Vec::new(), None);
     let mut caller = None;
     let mut read = 0;
     for hit in rows {
         read += 1;
         let Some(hit) = hit? else {
-            found.damage.get_or_insert_with(words_gone);
+            damage.get_or_insert_with(words_gone);
             continue;
         };
         if !gate_allows(reach, &hit.kind, hit.project.as_ref(), hit.path.as_deref()) || !note_seen(conn, reach, &mut caller, &hit.kind, &hit.row_id)? {
             continue;
         }
-        found.hits.push(hit);
-        if found.hits.len() >= limit as usize {
+        found.push(hit);
+        if found.len() >= most as usize {
             break;
         }
     }
-    Ok((found, read))
+    // As many as were wanted, or as could be read: there may be more.
+    let next = (found.len() >= most as usize || read >= fetch).then(|| past.saturating_add(read));
+    Ok((CuratedPage { found, next }, damage))
 }
 
 /// The most documents [`get_by_ids`] reads at once: a planner names three
@@ -2504,20 +2572,69 @@ fn catalogue_matched_sql() -> String {
     )
 }
 
+/// Which documents of a catalogue a page is of ([`catalogue_page`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogueOf {
+    /// The newest first, of every kind asked for but board posts.
+    Newest,
+    /// Those that hold the most of the words first, of every kind asked for.
+    Matched,
+}
+
+/// What [`catalogue_page`] reads of the newest documents: two said at once
+/// in the order they were indexed, so a page never gives one of another's.
+fn catalogue_newest_sql() -> String {
+    format!(
+        "SELECT {CATALOGUE_COLUMNS} FROM curated_doc d \
+         LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
+         WHERE d.kind IN (SELECT value FROM json_each(?2)) AND {reach_d} \
+         ORDER BY d.at DESC, d.fts LIMIT ?11 OFFSET ?15",
+        reach_r = reach_cond("r"),
+        reach_d = reach_cond("d"),
+    )
+}
+
 /// The catalogue a planner chooses from, of what `reach` lets in (held in
 /// SQL as [`search`] holds it): the newest `newest` documents of `kinds`
 /// other than board posts, then the `matched` that hold the most of
 /// `terms` of every one of `kinds` (a board post only so), each once.
 pub(crate) fn catalogue(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], newest: u32, matched: u32) -> R<Vec<CatalogueEntry>> {
-    if reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
-        return Ok(Vec::new());
+    let mut out = catalogue_page(conn, reach, terms, kinds, CatalogueOf::Newest, 0, newest)?.found;
+    if matched > 0 {
+        let before = out.len();
+        // A few more, for those among the newest already.
+        for one in catalogue_page(conn, reach, terms, kinds, CatalogueOf::Matched, 0, matched.saturating_add(8))?.found {
+            if !out.iter().any(|o| o.doc_id == one.doc_id) {
+                out.push(one);
+            }
+        }
+        out.truncate(before + matched as usize);
     }
-    let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
-    let p = &reach_params;
-    let columns = CATALOGUE_COLUMNS;
-    let entry = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(CatalogueEntry, Option<String>)> {
-        Ok((
-            CatalogueEntry {
+    Ok(out)
+}
+
+/// One page of a [`catalogue`]'s documents `of` one order: those of the
+/// `most` past the first `past` that `reach` lets in.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn catalogue_page(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], of: CatalogueOf, past: u32, most: u32) -> R<CuratedPage<CatalogueEntry>> {
+    let nothing = || CuratedPage { found: Vec::new(), next: None };
+    let kinds: Vec<&str> = kinds.iter().copied().filter(|kind| of == CatalogueOf::Matched || *kind != "board").collect();
+    if most == 0 || reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
+        return Ok(nothing());
+    }
+    let (sql, query) = match of {
+        CatalogueOf::Newest => (catalogue_newest_sql(), None),
+        CatalogueOf::Matched => match match_query(terms) {
+            Some(query) => (catalogue_matched_sql(), Some(query)),
+            None => return Ok(nothing()),
+        },
+    };
+    let p = &ReachParams::of(conn, reach, kinds.contains(&"board"))?;
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map(
+        params![query, serde_json::to_string(&kinds)?, i64::MIN, i64::MAX, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, most, p.owner, p.circle, p.walled, past],
+        |row| {
+            let entry = CatalogueEntry {
                 doc_id: row.get(0)?,
                 kind: row.get(1)?,
                 row_id: row.get(2)?,
@@ -2526,47 +2643,21 @@ pub(crate) fn catalogue(conn: &Connection, reach: &CuratedReach, terms: &[String
                 superseded_by: row.get(5)?,
                 project: row.get::<_, Option<String>>(6)?.and_then(|p| ProjectId::parse(&p).ok()),
                 thread: row.get::<_, Option<String>>(7)?.and_then(|t| ThreadId::parse(&t).ok()),
-            },
-            row.get(8)?,
-        ))
-    };
-    let mut out: Vec<CatalogueEntry> = Vec::new();
+            };
+            Ok((entry, row.get::<_, Option<String>>(8)?))
+        },
+    )?;
+    let mut found = Vec::new();
     let mut caller = None;
-    let mut push = |found: Vec<(CatalogueEntry, Option<String>)>, out: &mut Vec<CatalogueEntry>| -> R<()> {
-        for (one, path) in found {
-            if gate_allows(reach, &one.kind, one.project.as_ref(), path.as_deref()) && !out.iter().any(|o| o.doc_id == one.doc_id) && note_seen(conn, reach, &mut caller, &one.kind, &one.row_id)? {
-                out.push(one);
-            }
+    let mut read = 0;
+    for row in rows {
+        let (one, path) = row?;
+        read += 1;
+        if gate_allows(reach, &one.kind, one.project.as_ref(), path.as_deref()) && note_seen(conn, reach, &mut caller, &one.kind, &one.row_id)? {
+            found.push(one);
         }
-        Ok(())
-    };
-    let not_board: Vec<&str> = kinds.iter().copied().filter(|k| *k != "board").collect();
-    if newest > 0 && !not_board.is_empty() {
-        let sql = format!(
-            "SELECT {columns} FROM curated_doc d \
-             LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
-             WHERE d.kind IN (SELECT value FROM json_each(?2)) AND {reach_d} \
-             ORDER BY d.at DESC LIMIT ?11",
-            reach_r = reach_cond("r"),
-            reach_d = reach_cond("d"),
-        );
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let found = stmt
-            .query_map(params![rusqlite::types::Null, serde_json::to_string(&not_board)?, 0, 0, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, newest as i64, p.owner, p.circle, p.walled], entry)?
-            .collect::<Result<Vec<_>, _>>()?;
-        push(found, &mut out)?;
     }
-    if let Some(query) = match_query(terms).filter(|_| matched > 0) {
-        let sql = catalogue_matched_sql();
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let found = stmt
-            .query_map(params![query, serde_json::to_string(kinds)?, i64::MIN, i64::MAX, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, matched as i64 + 8, p.owner, p.circle, p.walled], entry)?
-            .collect::<Result<Vec<_>, _>>()?;
-        let before = out.len();
-        push(found, &mut out)?;
-        out.truncate(before + matched as usize);
-    }
-    Ok(out)
+    Ok(CuratedPage { found, next: (read >= most).then(|| past.saturating_add(read)) })
 }
 
 /// One superseded document the caller reaches, with the newer one that
@@ -3560,7 +3651,7 @@ fn in_place_sql(columns: &str) -> String {
         "SELECT {columns} FROM curated_fts f JOIN curated_doc d ON d.fts = f.rowid \
          LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
          WHERE curated_fts MATCH ?1 AND d.kind IN (SELECT value FROM json_each(?2)) AND d.at >= ?3 AND d.at < ?4 AND {reach_d} \
-         ORDER BY {RANK} LIMIT ?11",
+         ORDER BY {RANK} LIMIT ?11 OFFSET ?15",
         reach_r = reach_cond("r"),
         reach_d = reach_cond("d"),
     )
@@ -3574,13 +3665,97 @@ pub(crate) fn found_in_place(conn: &Connection, reach: &CuratedReach, terms: &[S
     let mut stmt = conn.prepare_cached(&in_place_sql(&hit_columns(RANK))).unwrap();
     let kinds = serde_json::to_string(kinds).unwrap();
     let (after, before, fetch) = (after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), limit as i64 + 8);
-    let rows = stmt.query_map(params![match_query(terms), kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled], hit_of).unwrap();
+    let rows = stmt.query_map(params![match_query(terms), kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled, 0], hit_of).unwrap();
     rows.map(Result::unwrap).count()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a caller leaves out is read past: as many as were asked for are
+    /// given, in their order, while there are that many, each read once and
+    /// in pages of no more than [`PAGE_MOST`].
+    #[test]
+    fn what_is_left_out_is_read_past_a_page_at_a_time_and_each_once() {
+        let filled_of = |limit: u32, read_most: u32, all: u32, least: u32| {
+            let mut read = Vec::new();
+            let page = |past: u32, most: u32| {
+                assert!(most > 0 && most <= PAGE_MOST.max(limit), "a page of {most}");
+                let found: Vec<u32> = (past..all.min(past + most)).collect();
+                read.extend(found.iter().copied());
+                let next = (found.len() == most as usize).then_some(past + most);
+                Ok::<_, ()>(CuratedPage { found, next })
+            };
+            let left = filled(limit, read_most, page, |found| Ok(found.into_iter().filter(|n| *n >= least).collect())).unwrap();
+            assert!(read.iter().copied().eq(0..read.len() as u32), "each once, in order");
+            (left, read.len() as u32)
+        };
+        assert_eq!(filled_of(3, READ_MOST, 10, 0), (vec![0, 1, 2], 3));
+        let (left, read) = filled_of(3, READ_MOST, 5_000, 4_000);
+        assert_eq!(left, [4_000, 4_001, 4_002]);
+        assert!(read <= 4_003 + PAGE_MOST, "no more than a page past the last: {read}");
+        assert_eq!(filled_of(3, READ_MOST, 4_001, 4_000), (vec![4_000], 4_001));
+        assert_eq!(filled_of(3, READ_MOST, 12, 12), (vec![], 12));
+        assert_eq!(filled_of(0, READ_MOST, 12, 1), (vec![], 0));
+        // No more than it may go through, whatever is left by then given.
+        assert_eq!(filled_of(3, 100, 5_000, 4_000), (vec![], 100));
+        assert_eq!(filled_of(3, 100, 5_000, 99), (vec![99], 100));
+        // But as many as were asked for, always.
+        assert_eq!(filled_of(200, 100, 5_000, 0), ((0..200).collect(), 200));
+    }
+
+    /// The pages of a read that keeps nothing: a turn's few hundred
+    /// documents in two, the most any read goes through in six. Each matches
+    /// the words again.
+    #[test]
+    fn a_read_goes_on_in_as_few_pages_as_hold_its_words() {
+        let pages_of = |limit: u32, read_most: u32| {
+            let mut pages = Vec::new();
+            let page = |past: u32, most: u32| {
+                pages.push((past, most));
+                Ok::<_, ()>(CuratedPage { found: vec![(); most as usize], next: Some(past + most) })
+            };
+            let (left, stopped) = filled_or_stopped(limit, read_most, page, |_| Ok(Vec::new())).unwrap();
+            assert_eq!((left.len(), stopped), (0, Some(read_most)));
+            pages
+        };
+        assert_eq!(pages_of(16, 500), [(0, 16), (16, 484)]);
+        assert_eq!(pages_of(30, READ_MOST), [(0, 30), (30, 120), (150, 480), (630, 1_920), (2_550, 4_000), (6_550, 3_450)]);
+    }
+
+    /// A read is said to have stopped at its ceiling only where it gives
+    /// fewer than were asked for and there may be more.
+    #[test]
+    fn a_read_that_stops_at_its_ceiling_says_so() {
+        let stopped_of = |limit: u32, read_most: u32, all: u32, least: u32| {
+            let page = |past: u32, most: u32| {
+                let found: Vec<u32> = (past..all.min(past + most)).collect();
+                let next = (found.len() == most as usize).then_some(past + most);
+                Ok::<_, ()>(CuratedPage { found, next })
+            };
+            filled_or_stopped(limit, read_most, page, |found| Ok(found.into_iter().filter(|n| *n >= least).collect())).unwrap().1
+        };
+        assert_eq!(stopped_of(3, 100, 5_000, 4_000), Some(100), "none by then");
+        assert_eq!(stopped_of(3, 100, 5_000, 99), Some(100), "one by then");
+        assert_eq!(stopped_of(3, 100, 5_000, 97), None, "as many as were asked for, at the ceiling");
+        assert_eq!(stopped_of(3, 100, 90, 89), None, "no more to read");
+        assert_eq!(stopped_of(0, 100, 5_000, 0), None, "none asked for");
+    }
+
+    /// A page that gives fewer than were asked for says whether there are
+    /// more: what it left out is never taken for the end.
+    #[test]
+    fn a_short_page_is_told_apart_from_the_last() {
+        let page = |found: Vec<u32>, next| Ok::<_, ()>(CuratedPage { found, next });
+        let pages = |past: u32, _: u32| match past {
+            0 => page(vec![], Some(11)),
+            11 => page(vec![1], Some(23)),
+            23 => page(vec![2], None),
+            _ => panic!("read past the end: {past}"),
+        };
+        assert_eq!(filled(5, READ_MOST, pages, Ok), Ok(vec![1, 2]));
+    }
 
     /// Tables set aside together are dropped together or not at all, each
     /// round by itself, and never in a caller's transaction.
@@ -4345,7 +4520,7 @@ mod tests {
     /// what it makes now.
     #[test]
     fn what_a_row_is_indexed_as_changes_only_with_its_version() {
-        const MADE_AT: (u32, u32) = (2, 2);
+        const MADE_AT: (u32, u32) = (2, 3);
         const MADE: &[&str] = &[
             "rule|project|-|-|Count at dawn|at=5|by=-||Count at dawn. Never at dusk.|",
             "role|workspace|-|-|Ruff counter|at=9|by=-||Hand every tally here.|",
@@ -4790,12 +4965,12 @@ mod tests {
             };
             let query = match_query(&["read-only audit handoff discipline", "1 left edge-api", "plover"][draw(3)].split(' ').map(str::to_owned).collect::<Vec<_>>()).unwrap();
             let (after, before) = [(i64::MIN, i64::MAX), (30, i64::MAX), (i64::MIN, 70), (30, 70)][draw(4)];
-            let most = [3, 18, 600][draw(3)];
+            let (most, past) = [(3, 0), (18, 0), (600, 0), (18, 5)][draw(4)];
             let kinds = serde_json::to_string(&kinds).unwrap();
             let rows = |sql: &str| -> Vec<Vec<rusqlite::types::Value>> {
                 let mut stmt = conn.prepare_cached(sql).unwrap();
                 let wide = stmt.column_count();
-                stmt.query_map(params![query, kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, most, p.owner, p.circle, p.walled], |row| (0..wide).map(|n| row.get(n)).collect())
+                stmt.query_map(params![query, kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, most, p.owner, p.circle, p.walled, past], |row| (0..wide).map(|n| row.get(n)).collect())
                     .unwrap()
                     .collect::<Result<_, _>>()
                     .unwrap()

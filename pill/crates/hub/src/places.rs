@@ -608,6 +608,7 @@ impl Places {
                 if let (Some(provider), Some(links)) = (ws.sandbox_providers.iter().find(|p| p.id == a.provider), self.sandbox_links()?) {
                     links.provider_removed(provider).await;
                 }
+                self.sandboxes.provider_left(&a.provider);
                 Ok(None)
             }
             Command::SandboxStop(a) => {

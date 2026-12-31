@@ -44,7 +44,7 @@ const STUBS = {
     export const phone = () => false;
     export const place = () => globalThis.__other.place;
     export const previousPlace = () => null;
-    export const go = () => {}, goBack = () => {}, closeTo = () => {};`,
+    export const go = () => {}, goBack = () => {}, closeTo = () => {}, parentOf = () => null;`,
   "shell/shownPlace": `
     export const shownPlace = () => globalThis.__other.place;
     export const shownScreen = () => globalThis.__other.place.screen;

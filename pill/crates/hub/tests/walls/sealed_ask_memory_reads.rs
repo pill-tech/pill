@@ -17,7 +17,9 @@
 //! thread finds as many of the others as it asked for.
 //!
 //! An ask whose threads were never behind a wall is told as ever, one a
-//! removed thread left among them, and the member is told of every one.
+//! removed thread left in a project among them; one it left in no project is
+//! told to no thread from then on, the owner's assistant's own included. The
+//! member and the hub are told of every one.
 //!
 //! `itm_01MB3FXGGTVF964DE5MEC851H3` (`#92633`).
 //!
@@ -28,6 +30,9 @@ use crate::common;
 use std::sync::Arc;
 
 use common::*;
+use pill_hub::recall::relevance::build_turn_relevance_block_in;
+use pill_hub::recall::RelevanceTold;
+use pill_hub::registry::{read as registry_read, ReadWith};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::command::*;
 use pill_proto::*;
@@ -457,5 +462,99 @@ async fn asks_kept_from_a_thread_never_take_the_places_of_those_it_sees() {
     let answered = read(&mut watching, "recall.ask", json!({ "question": "osprey?", "limit": 3, "include_raw": true }));
     assert!(asks_in(&answered).iter().any(|id| open.contains(id)), "the answer has one it sees: {answered}");
     assert!(!answered.to_string().contains("Osprey osprey"), "and none it does not: {answered}");
+    hub.stop().await;
+}
+
+/// An answered ask in no project, on a thread of none: the owner's assistant
+/// is told of it while that thread is there, and is not once the thread is
+/// removed (`Viewer::sees_ask` fails closed: no project says whose it was).
+/// The member is told of it either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_in_no_project_is_told_to_no_thread_once_its_own_is_removed() {
+    let Started { _scratch, hub, mut member, owner } = start("ask-memory-no-project").await;
+    let assistant = owners_assistant(&hub, &owner).await;
+    let errands = member.created("thread.create", json!({ "title": "Errands", "short_desc": LEADS, "harness": "a-harness" }));
+    let ask = raise(&mut member, json!({ "thread": errands, "title": TITLE, "context": CONTEXT, "blocking": false, "parts": question() }));
+    let row = member.ask_row(&ask);
+    assert!(row["project"].is_null() && row["thread"] == json!(errands), "the premise: in no project: {row}");
+    answer(&mut member, &ask);
+    let marks = [TITLE, "kelpmark", "sablemark"];
+    let mut assisting = as_thread(&hub, &assistant);
+    assert_told(&mut assisting, "osprey hatch", &ask, &marks, true, "the owner's assistant, with its thread there");
+    member.done("thread.remove", json!({ "thread": errands }));
+    assert_told(&mut assisting, "osprey hatch", &ask, &marks, false, "the owner's assistant, with its thread removed");
+    assert_told(&mut member, "osprey hatch", &ask, &marks, true, "the member, with its thread removed");
+    hub.stop().await;
+}
+
+/// The hub, which reads for no thread, is told of every ask, as the member
+/// is: one kept from the project's own threads, and what it replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hub_is_told_of_an_ask_kept_from_every_thread_of_its_project() {
+    let Started { _scratch, hub, mut member, .. } = start("ask-memory-hub").await;
+    let launch = member.created("project.create", json!({ "name": "Launch" }));
+    let vault = sealed_project(&mut member, "Vault");
+    let lead = member.created("thread.create", json!({ "project": launch, "title": "Lead", "short_desc": LEADS }));
+    let watcher = member.created("thread.create", json!({ "project": launch, "title": "Watcher" }));
+    let other = member.created("thread.create", json!({ "project": launch, "title": "Side helper", "parent": { "thread": lead, "as": "helper" } }));
+    let plain = raise(&mut member, json!({ "thread": lead, "title": "Osprey hatch week", "blocking": false, "parts": question() }));
+    answer(&mut member, &plain);
+    let kept = answered(&hub, &mut member, &launch, &lead, &other, Named::Raised);
+    supersede(&hub, &format!("ask:{kept}"), &format!("ask:{plain}")).await;
+    member.done("thread.move", json!({ "thread": other, "project": vault }));
+    assert_told(&mut as_thread(&hub, &watcher), "osprey hatch", &kept, &[TITLE, "kelpmark"], false, "the premise: a thread of its project");
+
+    let with = ReadWith { now: T0, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: Shown::Unsaid };
+    for (name, args) in [("recall.search", json!({ "query": "osprey hatch", "project": "all" })), ("recall.ask", json!({ "question": "osprey hatch?", "project": "all", "include_raw": true }))] {
+        let found = Box::pin(registry_read(&hub.record, &with, &Actor::Hub, name, args)).await.unwrap_or_else(|why| panic!("`{name}`: {why}"));
+        assert!(asks_in(&found).contains(&kept), "{name}: the hub is told of it: {found}");
+        let replaced = found["asks"].as_array().unwrap().iter().find(|hit| hit["id"] == json!(plain)).unwrap_or_else(|| panic!("{name}: no {plain}: {found}"));
+        assert_eq!(replaced["superseded_by"], json!(format!("ask:{kept}")), "{name}: and that it replaced another: {found}");
+    }
+    hub.stop().await;
+}
+
+/// However many asks are kept from a thread, its turn is told of one it sees
+/// that bears on it: those kept from it never take its place among what a
+/// turn weighs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asks_kept_from_a_thread_never_crowd_one_it_sees_out_of_its_turn() {
+    let Started { _scratch, hub, mut member, .. } = start("ask-memory-turn").await;
+    let launch = member.created("project.create", json!({ "name": "Launch" }));
+    let vault = sealed_project(&mut member, "Vault");
+    let lead = member.created("thread.create", json!({ "project": launch, "title": "Lead", "short_desc": LEADS }));
+    let watcher = member.created("thread.create", json!({ "project": launch, "title": "Watcher" }));
+    let other = member.created("thread.create", json!({ "project": launch, "title": "Side helper", "parent": { "thread": lead, "as": "helper" } }));
+    let me = member_id(&mut member);
+    let item = filed(&mut member, json!({ "project": launch, "thread": other, "title": "Thank the warden", "holder": { "kind": "member", "member": me } }));
+    // Better matches than the one it sees, and more than a turn weighs.
+    let mut kept = Vec::new();
+    for n in 0..24 {
+        let ask = raise(&mut member, json!({ "thread": lead, "item": item, "title": format!("Osprey lantern supplier {n}"), "blocking": false, "parts": question() }));
+        answer(&mut member, &ask);
+        kept.push(format!("ask:{ask}"));
+    }
+    let long = "the ringing station keeps its notes in the long shed by the north ridge ".repeat(3);
+    let seen = raise(&mut member, json!({ "thread": lead, "title": "Osprey lantern supplier for the ringing station", "context": long, "blocking": false, "parts": [{ "id": "p1", "kind": "text", "question": "Which shed?" }] }));
+    answer(&mut member, &seen);
+    let seen = format!("ask:{seen}");
+    let watcher = ThreadId::parse(&watcher).unwrap();
+    let turn = || {
+        let (hub, id) = (&hub, watcher.clone());
+        async move {
+            hub.record
+                .read(move |store| {
+                    let row = store.find::<Thread>(id.as_str())?.expect("the thread is there");
+                    Ok(build_turn_relevance_block_in(&[], store, &row, "Order from the osprey lantern supplier", None, &RelevanceTold::default(), T0))
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let before = turn().await;
+    assert!(!before.injected.is_empty() && before.injected.iter().all(|id| kept.contains(id)), "the premise: the others match better: {before:?}");
+    member.done("thread.move", json!({ "thread": other, "project": vault }));
+    let after = turn().await;
+    assert_eq!(after.injected, [seen].into(), "the one it sees, and no other: {after:?}");
     hub.stop().await;
 }

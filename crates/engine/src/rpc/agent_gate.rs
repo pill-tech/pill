@@ -604,6 +604,7 @@ mod tests {
             for (chat, cwd) in [("own", own.cwd.as_deref().unwrap()), ("set", "/set"), ("project", "/repo"), ("moved", "~"), ("bare", "~"), ("blank", "/repo")] {
                 let gated = with_caller(caller.clone(), async { rpc.agent_gate(methods::QUEUE_COMMAND, run(chat)) }).await.unwrap();
                 assert_eq!(gated["command"]["request"]["cwd"], cwd, "{caller:?} {chat}");
+                assert_eq!(gated["byAgent"], true, "its host is told: {caller:?} {chat}");
             }
             for to in [None, Some("another-device")] {
                 let mut call = run("not-here");

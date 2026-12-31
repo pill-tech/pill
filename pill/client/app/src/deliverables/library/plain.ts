@@ -53,8 +53,9 @@ export const formatOf = (ext: string, head: Uint8Array = new Uint8Array()): stri
   const said = latin(head.subarray(0, 32));
   // Bytes first, unless its name says it better (an old Word file and an old Excel one begin alike).
   const by = MAGIC.find(([m]) => said.startsWith(m))?.[1];
-  if (!head.length) return ENDINGS[ext] ?? "";
-  return by && !(by === "Office 97 document" && ENDINGS[ext]) ? by : (ENDINGS[ext] ?? (head.subarray(0, 512).every((c) => c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127)) ? "Text file" : "Binary file"));
+  const named = Object.hasOwn(ENDINGS, ext) ? ENDINGS[ext] : undefined;
+  if (!head.length) return named ?? "";
+  return by && !(by === "Office 97 document" && named) ? by : (named ?? (head.subarray(0, 512).every((c) => c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127)) ? "Text file" : "Binary file"));
 };
 
 /** The formats with a word of their own, and the kinds a name stands before (`SQLite database`, `RAR archive`). */

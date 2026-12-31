@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { SYNC_FRAMES, load } from "./ts.mjs";
 
 const { read, keepTurns, sameData, withBackground } = await load("thread/blocks", SYNC_FRAMES);
@@ -116,7 +117,7 @@ test("the same data: lists, objects, a key more or less, a hole and nothing told
 
 // --- Which of the thread's children is the last, said in an attribute (thread/paneMarks.ts) -------------------------------
 
-const { markLast } = await load("thread/paneMarks");
+const { lastMark } = await load("thread/paneMarks");
 /** An element as far as this asks of it: its classes, its attributes, its children. */
 const el = (cls, children = []) => ({
   attrs: {},
@@ -135,9 +136,32 @@ const el = (cls, children = []) => ({
 
 test("the list's last child but its screen reader's line is marked, and only it", () => {
   const [a, b, sr] = [el("ag"), el("ag"), el("sr")];
-  markLast(el("msgs", [a, b, sr]));
+  lastMark(() => el("msgs", [a, b, sr])).mark();
   assert.equal(b.attrs["data-last"], "");
   assert.ok(!("data-last" in a.attrs) && !("data-last" in sr.attrs));
-  markLast(el("msgs", [sr]));
+  lastMark(() => el("msgs", [sr])).mark();
   assert.ok(!("data-last" in sr.attrs));
+  lastMark(() => undefined).mark();
+});
+
+test("the mark moves the moment it is asked to, to one child at a time, and is written only as it moves", () => {
+  const [a, b, sr] = [el("ag"), el("me"), el("sr")];
+  const drawn = [a, sr];
+  const { mark } = lastMark(() => el("msgs", drawn));
+  mark();
+  assert.equal(a.attrs["data-last"], "");
+  drawn.splice(1, 0, b);
+  mark();
+  assert.ok(!("data-last" in a.attrs), "gone from the last reply as the message under it is drawn");
+  assert.equal(b.attrs["data-last"], "");
+  b.setAttribute = a.setAttribute = () => assert.fail("written again with nothing moved");
+  mark();
+});
+
+test("the thread moves the mark before it reads how the page is laid out: first thing as its turns, or its end, are drawn", () => {
+  const thread = readFileSync(new URL("../src/thread/Thread.tsx", import.meta.url), "utf8");
+  const virtual = readFileSync(new URL("../src/thread/virtual.ts", import.meta.url), "utf8");
+  assert.match(thread, /\n    onDrawn: lastDrawn\.mark,\n/);
+  assert.match(thread, /uploading\(\)\],\s*\(\) => \{\s*(?:\/\/[^\n]*\s*)*lastDrawn\.mark\(\);/, "before a message just sent is taken to the top");
+  assert.match(virtual, /\(\) => \[span\(\), o\.items\(\)\] as const,\s*\(\[range, items\], previous\) => \{\s*o\.onDrawn\?\.\(\);/, "before the list holds the turn read");
 });

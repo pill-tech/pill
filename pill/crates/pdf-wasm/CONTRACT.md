@@ -28,7 +28,7 @@ Every export throws (or the Rust `api` returns `Err`) a JSON object:
     "value": "…" | ["…"] | null,
     "options": ["Yes"],                 // on-states / choice exports
     "choices": [{ "export": "us", "display": "United States" }],
-    "read_only": false, "multiline": false, "max_len": null,
+    "read_only": false, "multiline": false, "password": false, "max_len": null,
     "widgets": [{ "page": 0, "rect": [72, 90, 300, 110], "on_state": "Yes" }]
   }],
   "annotations": [{
@@ -140,20 +140,26 @@ leaves no room for them (below).
 
 In a font file of the field's own (`/ReaderFontFile`) U+200D is drawn as given,
 and one glyph stands for the letter before it and the joiner together. In
-left-to-right words that is the letter's. In right-to-left words it is the
-joiner's, which is the space's glyph and reads as whichever of the two is drawn
-first (line by line, each from its left). In a field with its own Vazirmatn,
-`سال ۱۴۰۳ ه‍.ش` is copied with `ه` and the joiner for every space, and `ه‍ را` with
-its spaces but without its `ه`.
+left-to-right words that is the letter's, but for a stretch with letters that a
+Persian digit starts, which is shaped right to left. There, and in right-to-left
+words, it is the joiner's, which is the space's glyph and reads as whichever of
+the two is drawn first (line by line, each from its left). In a field with its
+own Vazirmatn, `سال ۱۴۰۳ ه‍.ش` is copied with `ه` and the joiner for every
+space, and `ه‍ را` with its spaces but without its `ه`; so too `۲‍ ABC x` with
+`۲` and the joiner for every space, and `۱۲ AB‍C x` without its `B`.
 
 A text field with a `/MaxLen` takes that many seen characters: a mark that isn't
-seen (those above, and those left out of the drawing) never costs a letter its
-place or its cell. `/MaxLen` counts every character of the stored value, though,
-and other readers cut a longer one at its end. So where the letters leave too
-little room, the last of the marks are left out of the stored value: `U+200E
-ABCDEFGH` in eight cells is stored as `ABCDEFGH`. It is drawn with all of them:
-`U+200F -٤٥٦٧٨٩٠` still has its minus on the right. In a password every character
-counts, seen or not.
+seen (the direction marks, the space of no width and the joiners, and those left
+out of the drawing) never costs a letter its place or its cell. A soft hyphen
+(U+00AD) does, in any face, as Helvetica draws it as a hyphen: `При`, U+00AD and
+`ветАВГ` in eight are kept as far as `ветА`. `/MaxLen` counts every character of
+the stored value, though, and other readers cut a longer one at its end. So where
+the letters leave too little room, the last of the marks are left out of the
+stored value: `U+200E ABCDEFGH` in eight cells is stored as `ABCDEFGH`. It is
+drawn with all of them: `U+200F -٤٥٦٧٨٩٠` still has its minus on the right. In a
+password every character counts, seen or not (`password` in `form_fields` says
+which fields those are). The app's own fields hold what is typed to the same
+count (`pdfMaxLen.ts`).
 
 Letters no one face has are refused (`invalid`, "A form field can't hold
 “中”."), never drawn as `?`. One face draws all of a field's words, so letters

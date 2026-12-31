@@ -33,7 +33,9 @@
 # fails that call first and settles the prompt after (agy_acp_server 1.5.2's
 # order); "agy-cancel-hold-adopted-race" and "agy-cancel-hold-spawning-race"
 # fail it so but settle end_turn, "agy-cancel-hold-spawning-exit" exits right
-# after settling, "agy-cancel-hold-spawning-wedge" fails it and never settles.
+# after settling (its answer has no newline, so it is read only as stdout
+# closes), "agy-cancel-hold-spawning-wedge" fails it and never settles, and
+# "agy-cancel-hold-spawning-signin" fails it and asks to be signed in.
 # "agy-cancel-busy" spawns
 # the child, says so and settles end_turn, then carries on on the wire by
 # itself from 0.3 s on (unowned frames: a self-continued turn) until a
@@ -78,8 +80,14 @@ while read -r line; do
       CANCEL_CUTS=
     fi
     if [ "$CANCEL_ENDS" = wedge ]; then CANCEL_HELD=; continue; fi
+    if [ "$CANCEL_ENDS" = signin ]; then
+      # past the failed call, which goes out on stdout, not stderr.
+      sleep 0.5
+      printf 'Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/auth?client_id=fake\n' >&2
+      exec sleep 30
+    fi
     if [ "$CANCEL_ENDS" = exit ]; then
-      emit "{\"id\":$CANCEL_HELD,\"result\":{\"stopReason\":\"cancelled\"}}"
+      printf '{"id":%s,"result":{"stopReason":"cancelled"}}' "$CANCEL_HELD"
       exit 0
     fi
     emit "{\"id\":$CANCEL_HELD,\"result\":{\"stopReason\":\"$CANCEL_ENDS\"}}"
@@ -187,6 +195,7 @@ while read -r line; do
       || has "$line" 'agy-cancel-hold-spawning-race'; then CANCEL_ENDS=end_turn; fi
     if has "$line" 'agy-cancel-hold-spawning-exit'; then CANCEL_ENDS=exit; fi
     if has "$line" 'agy-cancel-hold-spawning-wedge'; then CANCEL_ENDS=wedge; fi
+    if has "$line" 'agy-cancel-hold-spawning-signin'; then CANCEL_ENDS=signin; fi
   elif has "$line" '"method":"session/prompt"' && has "$line" 'agy-cancel-busy'; then
     emit '{"method":"session/update","params":{"sessionId":"agy-1","update":{"sessionUpdate":"tool_call","toolCallId":"agy-1:5","title":"Running start_subagent","kind":"other","status":"in_progress","rawInput":{}}}}'
     emit '{"method":"session/update","params":{"sessionId":"agy-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"agy-1:5","status":"completed","rawOutput":{"isError":false}}}}'

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { rows } from "./ask-options-probes.mjs";
-import { CHECKS } from "./appearance-settings-probes.mjs";
+import { CHECKS, FRACTION } from "./appearance-settings-probes.mjs";
 
 const J = JSON.stringify;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -151,7 +151,7 @@ test("Appearance: the builder, a theme as a file, and the search", { timeout: 30
       // In a narrow column (an iPad held upright) it is drawn while it fits beside the whole name, at every text size; a
       // longer name has the row to itself, and the chip is read out alone.
       const named = (name) => app.run(`(() => { const i = document.querySelector("input[aria-labelledby='ap-name-n']"); i.value = ${J(name)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
-      const LONG = "A calm harbour at dusk, seen from the old quay";
+      const LONG = "M".repeat(48); // the most letters a theme's name has (CUSTOM_THEME_NAME_MAX), the widest there is
       await app.send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1194, deviceScaleFactor: 0, mobile: false });
       await app.until(`document.querySelector('.us-page > .u-bar').dataset.trailRoom === 'one'`, 5_000);
       for (const fontScale of [85, 100, 125])
@@ -262,12 +262,16 @@ test("Appearance on the phone: its value on the list, sheets for its pickers, ta
   }
 });
 
-// What WebKit is held to as well (appearance-settings-engines.mjs), at every size of a window and an iPad.
-for (const touch of [false, true])
-  test(`Appearance, ${touch ? "under a finger" : "with a mouse"}: the checks every engine passes`, { timeout: 480_000 }, async (t) => {
+// What WebKit is held to as well (appearance-settings-engines.mjs), at every size of a window and an iPad, and on a
+// screen whose pixels are parts of the page's.
+for (const { as, touch, width, height, scale, checks } of [
+  { as: "with a mouse", touch: false, width: 1440, height: 900, checks: CHECKS },
+  { as: "under a finger", touch: true, width: 834, height: 1194, checks: CHECKS },
+  { as: `under a finger at ${FRACTION.scale}x`, touch: true, width: FRACTION.width, height: FRACTION.height, scale: FRACTION.scale, checks: [FRACTION.check] },
+])
+  test(`Appearance, ${as}: the checks every engine passes`, { timeout: 480_000 }, async (t) => {
     process.env.PILL_DEMO_HUB_ENV = OFFER;
-    const [width, height] = touch ? [834, 1194] : [1440, 900];
-    const app = await openApp({ width, height, hover: !touch, signal: t.signal });
+    const app = await openApp({ width, height, scale, hover: !touch, signal: t.signal });
     try {
       if (touch) {
         await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -286,9 +290,12 @@ for (const touch of [false, true])
       await ready();
       await reload();
       const size = (w, h) => app.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 0, mobile: false });
-      for (const c of CHECKS) 
+      const tab = async (back) => {
+        for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: back ? 8 : 0 });
+      };
+      for (const c of checks)
         await t.test(c.name, async () => {
-          await c.run({ name: "chrome", touch, hub: app.hub, run: (e) => app.run(e), until: (e, ms) => app.until(e, ms), size, reload });
+          await c.run({ name: "chrome", touch, hub: app.hub, run: (e) => app.run(e), until: (e, ms) => app.until(e, ms), size, tab, reload });
           assert.equal(await app.run(threw), null, "the page threw");
         });
     } finally {

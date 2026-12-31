@@ -420,9 +420,12 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Agent processes an earlier run left with no parent. Stopped before the
-    // engine starts, so nothing the engine starts can be among them.
-    let orphans = process::stop_orphans(&mark, Some(&engine_dir));
+    // Agent processes, and jobs cut short, an earlier run left with no
+    // parent. Stopped before the engine starts, so nothing the engine starts
+    // can be among them.
+    let orphans = process::stop_orphans(&mark, Some(&engine_dir), Some(&config.data));
+    // From here on this run's own jobs are recorded, for the next start.
+    let _job_ledger = pill_node::jobs::attach_ledger(&config.data);
     if !orphans.is_empty() {
         let which: Vec<String> = orphans.iter().map(|orphan| format!("{} {}", orphan.pid, orphan.name)).collect();
         tracing::warn!(count = orphans.len(), processes = ?which, "stopped processes left by an earlier run");
@@ -453,8 +456,8 @@ fn main() -> anyhow::Result<()> {
     // open-file limit is raised, which its workers and their agents get.
     let coalition = pill_node::coalition::start(&config.data, files.1, sandbox.is_some());
     // Thread scopes (Linux, a node systemd runs as a service): each thread's
-    // run in a scope of its own, so what it leaves running outlives a
-    // restart of the node's unit, as it does on macOS. After the sweep too,
+    // run, and each job, in a scope of its own, so what it leaves running
+    // outlives a restart of the node's unit, as it does on macOS. After the sweep too,
     // and never with the coalition pool, which is macOS's alone.
     let scopes = if coalition.is_active() { pill_node::systemd_scope::ScopesHandle::inactive() } else { pill_node::systemd_scope::start(&config.data, sandbox.is_some()) };
 
@@ -922,6 +925,8 @@ fn vm_command() -> anyhow::Result<()> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     match args.first().map(String::as_str) {
         Some("check") => {
+            // Why a machine is refused is in the log alone, with what to do about it.
+            pill_node::stderr_log::reasons("vm check");
             let options = pill_node::vm::check::Options {
                 image: flag("--image").map(std::path::PathBuf::from),
                 data: flag("--data").map(std::path::PathBuf::from),

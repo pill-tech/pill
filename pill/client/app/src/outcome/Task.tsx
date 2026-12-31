@@ -102,6 +102,9 @@ function useHolder(i: () => Row): () => string {
   };
 }
 
+/** The value of the holder's own row where the list offers none for it (`Holder`): picked, nothing changes. */
+const UNLISTED = "held";
+
 /** Give it to someone else (board 10e: the chip opens a list): the
  * workspace's member, each of the project's roles (and the workspace's),
  * or any agent. Each with its mark: a role's harness. */
@@ -113,11 +116,14 @@ function Holder(props: { i: Row }): JSX.Element {
   const mine = createMemo(() => roles().filter((r) => !r.built_in && (((r.scope ?? {}) as Row).kind === "workspace" || ((r.scope ?? {}) as Row).project === props.i.project)));
   const h = () => holderOf(props.i);
   const role = () => (h().kind === "agent" && h().role ? mine().find((r) => r.id === h().role) : undefined);
+  // Someone outside, or a system, is held by name alone, and nobody it can be given to: listed first while it holds the task,
+  // so a name cut short on the chip is read whole on any screen.
+  const unlisted = () => (h().kind === "outside" || h().kind === "system" ? name() : "");
   const value = () => {
     const x = h();
     if (x.kind === "member") return `m:${str(x.member)}`;
     if (x.kind === "agent") return x.role ? `r:${str(x.role)}` : "agent";
-    return "";
+    return unlisted() ? UNLISTED : "";
   };
   const [open, setOpen] = createSignal(false);
   const give = (v: string | null) => {
@@ -142,6 +148,11 @@ function Holder(props: { i: Row }): JSX.Element {
           <div class="pkr plr">
             <section class="pkpl">
               <Listbox class="pkl pklp" aria-label={t("outcomes.holder.name")} value={value()} onValueChange={give}>
+                <Show when={unlisted()}>
+                  <ListboxItem value={UNLISTED}>
+                    <span class="pkn">{unlisted()}</span>
+                  </ListboxItem>
+                </Show>
                 <For each={members()}>
                   {(m) => (
                     <ListboxItem value={`m:${str(m.id)}`}>

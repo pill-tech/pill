@@ -37,6 +37,8 @@ export interface Subject {
   query?: boolean;
   /** The command's own words, quieter than what it was about: the line over it already says them in words. */
   command?: boolean;
+  /** Every one of those words is the command's own and none was given to it: Raw alone says them. */
+  own?: boolean;
   /** An `https:` address, checked by the parser that says it (`httpsHref`). */
   href?: string;
 }
@@ -63,6 +65,33 @@ export interface ResultRow {
 export interface MatchFile {
   path: string;
   lines: Array<{ n: number | null; text: string }>;
+  /** Where it is opened from, when its path is said from the folder searched. */
+  open?: string;
+  /** The machine it is on, where the call named one: it is opened there. */
+  node?: string;
+  /** Its name is said and never pressed: another server named it, and none of this machine's files is it. */
+  gone?: boolean;
+}
+
+/** A file a listing found, a row each. */
+export interface FileRow {
+  path: string;
+  open?: string;
+  node?: string;
+  /** A folder is said and never pressed: what opens here is a file. */
+  folder?: boolean;
+  /** Nor is one another server named (`MatchFile.gone`). */
+  gone?: boolean;
+}
+
+/** One file of a change that has several: said over its lines. */
+export interface FileHead {
+  added: number;
+  removed: number;
+  /** New, deleted, or where it was moved from. */
+  note?: string;
+  /** Its name is said and never pressed, as nothing is there to open: it was deleted, or is a repository's or another server's and not this machine's. */
+  gone?: boolean;
 }
 
 export interface TableCol {
@@ -72,16 +101,32 @@ export interface TableCol {
   mono?: boolean;
   flag?: boolean;
   time?: boolean;
+  /** Kept on one line where the table has columns: a short one, its words never broken for a long one's. */
+  fit?: boolean;
+  /** What the row is read for though something else names it (what was said, beside who said it): as plain as the name is. */
+  main?: boolean;
+  /** Words of any length about the row: on a narrow pane a line of their own under the rest, however short they are. */
+  own?: boolean;
+  /** A command: no flag of it is broken. */
+  command?: boolean;
 }
 
 export type Section =
   | { kind: "records"; rows: RecordRow[] }
-  | { kind: "diff"; path: string; patch: string; numbered: boolean; lines: number }
+  /** `head`: its file said over it, for one of several. `lines` 0: its file alone (moved, or a change not drawn).
+   * `read`: lines of a file as they were read, no change at all. */
+  | { kind: "diff"; path: string; patch: string; numbered: boolean; lines: number; head?: FileHead; read?: boolean }
+  | { kind: "files"; rows: FileRow[] }
+  /** One thing and how it stands, a glyph and a word: a task, an outcome. With no `title`, or one the line over it says
+   * whole, how it stands is what is read first. `id`: which it was, where the call has no name of it: drawn by the name the record has. */
+  | { kind: "card"; glyph: string; hue: Hue; title: string; state: string; id?: string }
   | { kind: "mail"; subject: string; body: string }
-  | { kind: "bubble"; body: string; said?: Status }
+  /** `ticks`: what is between backticks is code, as Pill's own threads read it. A text another app shows has its backticks. */
+  | { kind: "bubble"; body: string; said?: Status; ticks?: boolean }
   | { kind: "results"; rows: ResultRow[] }
   | { kind: "matches"; query: string; files: MatchFile[]; total: number }
-  | { kind: "words"; body: string }
+  /** `web`: words of a page on the web, by its address, "" where they are of several: none of their links is a file's. */
+  | { kind: "words"; body: string; web?: string }
   | { kind: "console"; command: string; output: string }
   /** `hrefs`: each row's own page, "" for one with none. A `flag` column's cells are `yes`, `no` or "". */
   | { kind: "table"; cols: TableCol[]; rows: string[][]; hrefs?: string[] }
@@ -93,6 +138,8 @@ export interface ActionPresentation {
   subject: Subject | null;
   /** Someone it went to, drawn as a person in place of a subject. */
   person?: { name: string; address: string };
+  /** The one file it read, where it is: a bar over the view opens it, whatever the action's own line calls it. */
+  file?: { path: string; node?: string; place?: string };
   /** What it was given, each a chip. What came back is never one: that is the tally's. */
   facts: Fact[];
   /** What came back, counted, over its rows: `2 open`, `1 draft`. */
@@ -106,6 +153,8 @@ export interface ActionPresentation {
    * post) as it was written, never as one escaped line. */
   raw: {
     command: string | null;
+    /** The tool it called, by its own name. */
+    tool?: string;
     input: string;
     written: Array<{ k: string; v: string }>;
     /** What an integration's program printed, out of the answer it came in, and the rest of that answer as JSON. */

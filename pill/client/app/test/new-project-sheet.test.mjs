@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { createLatencyProxy } from "./latency-proxy.mjs";
 import { SCROLLERS_EXPR } from "./layout-lint.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
@@ -119,12 +120,13 @@ after(async () => {
   stop.abort();
 });
 
-/** Home, then the rail's +: the sheet up with its two roles. */
+/** Home, then the rail's +: the sheet up with the name focused, then its team opened to its two roles. */
 async function openSheet() {
   await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
   await app.until(`!${SHEET} && !!document.querySelector('.rail button.npr')`, 15_000);
   await app.run(`document.querySelector('.rail button.npr').click()`);
-  await app.until(`${SHEET}?.querySelectorAll('.np-role').length === 2 && !!${STEP("Workhorse")}`, 15_000);
+  await app.until(`!!${SHEET} && document.activeElement === ${NAME}`, 15_000).catch(async () => assert.fail(`the name has the focus on the desktop: ${J(await app.run(`document.activeElement?.className`))}`));
+  await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2 && !!${STEP("Workhorse")}`, 15_000);
 }
 const closeSheet = async () => {
   await app.run(`${SHEET}?.querySelector('.u-sheet-x')?.click()`);
@@ -157,7 +159,6 @@ test("1: Create is off with no name; the icon and Enter in the name reach projec
   await app.run(`document.querySelector('.rail').scrollTo({ top: 0 })`);
   await openSheet();
   assert.equal(await app.run(`${CREATE}.disabled`), true, "off with no name");
-  assert.equal(await app.run(`document.activeElement === ${NAME}`), true, "the name has the focus on the desktop");
   await app.run(typeIn(NAME, "   "));
   await sleep(100);
   assert.equal(await app.run(`${CREATE}.disabled`), true, "off with only spaces");
@@ -291,7 +292,7 @@ test("4: the kept address opens the sheet over Settings and leaves no entry that
   await app.until(`location.hash === '#/' || location.hash === '' || location.hash === '#'`, 15_000).catch(() => {});
   const before = await app.run(`location.hash`);
   await app.run(`location.hash = '#/settings/projects/add'`);
-  await app.until(`!!${SHEET}?.querySelector('.np-role') && location.hash === '#/settings'`, 15_000);
+  await app.until(`${TEAM} && !!${SHEET}?.querySelector('.np-role') && location.hash === '#/settings'`, 15_000);
   await sleep(400);
   assert.equal(await app.run(`!!${SHEET}`), true, "the sheet stays up once the address has moved");
   await closeSheet();
@@ -354,7 +355,7 @@ test("7: the old page and popup are gone from the bundle", () => {
   const dir = resolve(HERE, "../dist/assets");
   const js = readdirSync(dir).filter((f) => f.endsWith(".js")).map((f) => readFileSync(resolve(dir, f), "utf8")).join("\n");
   for (const gone of ["We suggest you create the project with an agent in", "Checkout redesign", "Enter a whole number from 1 to 999."]) assert.ok(!js.includes(gone), gone);
-  for (const here of ["Set up with an agent", "Starts with", "The one you talk to. It plans the work."]) assert.ok(js.includes(here), here);
+  for (const here of ["Set up with an agent", "Team & models", "The one you talk to. It plans the work."]) assert.ok(js.includes(here), here);
 });
 
 test("8: closed while it creates and opened again, the sheet is a new one: never Creating, never the left draft's refusal", async () => {
@@ -367,7 +368,7 @@ test("8: closed while it creates and opened again, the sheet is a new one: never
   await app.until(`${CREATE}?.getAttribute('aria-busy') === 'true'`, 5_000);
   await closeSheet();
   await app.run(`document.querySelector('.rail button.npr').click()`);
-  await app.until(`${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
+  await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
   // Through the left draft's refusal (it lands 2s after the press) and a beat after.
   const samples = [];
   const end = Date.now() + 2600;
@@ -444,7 +445,7 @@ test("9: Escape closes the top layer alone: the icon picker (a popover on the de
     await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
     await sleep(300);
     await app.run(`window.__pillNewProject.open()`);
-    await app.until(`${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
+    await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
     await sleep(500);
     await app.run(typeIn(NAME, "Spring catalogue"));
     await pickThenEscape("390", true);

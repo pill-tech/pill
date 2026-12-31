@@ -55,20 +55,20 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use pill_plugin::integration::{AuthField, ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
+use pill_plugin::integration::{AuthField, ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, ProfileSpec, RunFolderRule, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, allowed_above_reason, blocked_flag, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, flag_value_off_hosts, flag_value_off_hosts_reason, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, argparse_tail_reason, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, read_only_unlisted, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, refused_for_restart, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
-    PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
+    PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, host_matches_allowlist, http_probe_check, http_probe_url_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, config_flag_override, config_flag_override_normalized, config_flag_override_argparse, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
     TelegramAuthRun, TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_SESSION_STRING_ENV,
 };
 pub use pill_proto::integrations_exec::OwnerStep;
 use pill_proto::wire::ToolSpec;
 use pill_proto::{
-    clamp_to_offered, format_offered_tiers, highest_offered_tier, offered_tiers_normalize, tier_offered, Actor, CapabilityTier, Command, EffectiveIntegrationAccess, EffectiveRuntime, IntegrationAccessRequestRow,
-    IntegrationConnectionRow, IntegrationProfileRow, IntegrationRequestAccess, IntegrationRequestState, Member, MemberRole, NodeId, Rejected, Thread, ThreadId,
+    clamp_to_offered, format_offered_tiers, highest_offered_tier, offered_tiers_normalize, tier_offered, Actor, CapabilityTier, Command, EffectiveIntegrationAccess, EffectiveRuntime, IntegrationAccessOutcome, IntegrationAccessRequestRow,
+    IntegrationConnectionRow, IntegrationProfileRow, IntegrationRequestAccess, IntegrationRequestState, IntegrationUnavailableReason, Member, MemberRole, NodeId, Rejected, Thread, ThreadId,
 };
 use pill_record::SqliteStore;
 use serde_json::{json, Value};
@@ -118,12 +118,12 @@ pub use planning::{
 };
 pub(crate) use planning::{
     bound_args, github_git_blocked_stderr, proxied_github_git_check, proxied_path_check,
-    proxied_path_check_for_os, runs_offline, GITHUB_GIT_BLOCKED_HINT,
+    proxied_path_check_for_os, runs_offline, site_bills_2xx, GITHUB_GIT_BLOCKED_HINT,
 };
 use planning::{
     flags_pass_at, manifest_cidrs, manifest_hosts, pin_level, pinned_split, plan_run_held, plugin_tier,
     profiles_add_no_host, proto_tier, proxy_clamp_said, signing_way, PASTED_CODE_IS_THE_OWNERS,
-    PASTED_CODE_NEEDS_A_NEWER_SCREEN, SITE_CHECKS,
+    PASTED_CODE_NEEDS_A_NEWER_SCREEN,
 };
 pub use suggest::{
     agent_managed_node, agent_managed_node_marker, catalog_note, fit, fit_words, guidance, matches_query,
@@ -215,7 +215,8 @@ use owner_setup::{
 };
 #[cfg(test)]
 use owner_setup::{
-    install_program, machines_for, node_visible_to_thread, on_the_wire, os_support_of, unrecorded_step,
+    install_program, machines_for, node_visible_to_thread, on_the_wire, on_weighed_machine, os_support_of,
+    unrecorded_step,
     MACHINES_BYTES_MOST, PLANNED_DIR, TELEGRAM_SESSION_COMMAND,
 };
 pub use routine_triggers::{
@@ -370,9 +371,10 @@ pub const FOLDER: &str = "integrations";
 /// ([`client_catalog`], `integration_catalog`, `integration_suggest`, a
 /// View's integrations to connect) and refused a new connection
 /// ([`check_member_command`]). Their manifests stay in the catalog, so one
-/// connected before still runs, and `integration_catalog` lists it while
-/// its connection is on. To offer one again, take its line out here
-/// and in the client's `HIDDEN_CATALOG_IDS`
+/// connected before stays callable, and runs where its server or CLI does
+/// (Microsoft Sentinel's does not start in the sandbox), and
+/// `integration_catalog` lists it while its connection is on. To offer one
+/// again, take its line out here and in the client's `HIDDEN_CATALOG_IDS`
 /// (`client/app/src/settings/integrations/catalog.ts`), held 1:1 by
 /// `the_hidden_built_ins_are_the_clients`.
 pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[
@@ -450,7 +452,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     "output_kb": { "type": "integer", "description": "Per stream: 1 to 1024, default 64; stdout: up to and by default 65536 with output_file." },
                     "stdin": text("UTF-8 stdin, up to 512 KiB (`--body-file -`)."),
                     "output_file": text("Write raw stdout (up to 64 MiB) to this file in the thread's folder; its parent must exist."),
-                    "folder": text("Start in this folder of the thread's, for tools that work there (Bruno, Pandoc); others start empty: use full paths."),
+                    "folder": text("Start in this folder of the thread's, for tools that work there (Bruno, Pandoc); others get an empty one, deleted after: use full paths."),
                     // Its entries are checked as they are read ([`exec_input_files`]).
                     "input_files": { "type": "array", "items": { "type": ["string", "object"] }, "description": "Thread files or folders put in its cwd: `dist` or `{from, to?}`." },
                     // As short as `job_start`'s: every thread is sent it. Its

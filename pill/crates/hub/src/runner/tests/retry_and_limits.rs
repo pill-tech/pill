@@ -191,9 +191,8 @@ fn a_queued_helper_is_told_with_its_place_in_line_its_wait_and_why() {
 /// A shared router serving every maker's models: a harness on it is
 /// told only the models it may run, as the record has it. Antigravity is
 /// never told of the router's Claude or GPT, Codex of no other maker's,
-/// OpenCode of all, Muse Code of Meta's and those of no maker's; a
-/// harness's own name for a model wins, and
-/// a model with no row goes by the id the router serves it as.
+/// OpenCode and Muse Code of all; a harness's own name for a model wins,
+/// and a model with no row goes by the id the router serves it as.
 #[test]
 fn a_turn_on_a_shared_router_is_told_only_the_models_its_harness_may_run() {
     let router: pill_proto::Account = serde_json::from_value(serde_json::json!({
@@ -216,15 +215,15 @@ fn a_turn_on_a_shared_router_is_told_only_the_models_its_harness_may_run() {
     let accounts = vec![router];
     let mut routing = pill_proto::Routing::default();
     // Muse Code too: an OpenAI-compatible provider fits it (it sends the
-    // Responses API), and it is told of Meta's models and those of no
-    // maker's, never another maker's.
+    // Responses API), and off its own account it is told of any maker's
+    // models, never of one a row names for another harness alone.
     for harness in ["antigravity", "codex", "opencode", "muse"] {
         routing.harnesses.insert(harness.into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::Api, provider: Some("shared-router".into()) });
     }
     let told = |harness: &str| api_models_for(harness, &wire::TurnAuth::Api, &routing, &accounts, std::slice::from_ref(&named), None, None);
     assert_eq!(told("antigravity"), ["gemini-4-carbon", "glm-5.3"]);
     assert_eq!(told("codex"), ["claude-for-codex", "glm-5.3", "gpt-6-sol"]);
-    assert_eq!(told("muse"), ["glm-5.3", "muse-spark-1.3"]);
+    assert_eq!(told("muse"), ["claude-haiku-5-5", "gemini-4-carbon", "glm-5.3", "gpt-6-sol", "house-large", "muse-spark-1.3"]);
     assert_eq!(told("Muse Code"), told("muse"));
     assert_eq!(told("opencode"), ["claude-haiku-5-5", "gemini-4-carbon", "glm-5.3", "gpt-6-sol", "house-large", "muse-spark-1.3"]);
 }
@@ -744,6 +743,7 @@ fn an_isolated_vm_that_cannot_run_the_harness_is_never_run_again() {
         "Antigravity exited unexpectedly (exit code 126): starting\npill: agy cannot run: its Isolated VM's network is off, and it reaches its models through that alone (turn the network on for this thread, its project or this machine)",
         "Codex exited unexpectedly (exit code 127): codex is not installed in the thread's Isolated VM",
         "Codex exited unexpectedly (exit code 126)\nstderr: this machine cannot run an Isolated VM: no KVM",
+        "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: this machine cannot run an Isolated VM with a network (its VM driver provides no network device), and it reaches its models through that alone (a driver with pill-vm-net networking is required), and an isolated thread's harness never runs on this machine itself",
         "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 127): pill: agy does not run: the run holds no model credential the VM's proxy can carry (a sign-in stays on the machine), and an isolated thread's harness never runs on this machine itself. Provide an API key, or run it in a thread that is not isolated",
         "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: the VM's proxy cannot carry ANTHROPIC_API_KEY (anthropic: the value cannot be a header), and an isolated thread's harness never runs on this machine itself",
     ] {
@@ -3018,6 +3018,66 @@ fn runs_again_after_the_first_wait_a_spread_moment() {
     assert!(resume_wait(3, Duration::from_secs(60), Duration::from_secs(5), "thr_a") <= Duration::from_secs(5), "never past the most");
 }
 
+/// The outage of 2026-12-24: for nearly three minutes every Antigravity
+/// session's call to Google's Cloud Code API was cut, and each thread spent
+/// its runs again within a minute. Both errors it left are a passing fault of
+/// the provider, and an outage once the runs again are spent; and at the
+/// hub's defaults those now span more than three minutes.
+#[test]
+fn a_provider_outage_of_three_minutes_does_not_spend_the_runs_again() {
+    for error in [
+        r#"harness protocol error: session/new: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#,
+        r#"harness protocol error: Antigravity could not restore session 5f0c2d1e-7a34-4c55-9b0e-2f6f7f3f9a10; the next message tries again: harness protocol error: session/resume: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#,
+    ] {
+        assert!(transient_resume(error), "{error}");
+        assert_eq!(ResumeKind::of(error), ResumeKind::Provider, "{error}");
+        assert!(!session_lost_in_process(error), "the provider's, not its process's: {error}");
+        assert!(outage_stop(error), "{error}");
+    }
+
+    let config = crate::Config::at("/nowhere");
+    let wait = |attempt: u8, thread: &str| resume_wait_of(ResumeKind::Provider, false, attempt, &config, thread);
+    for thread in (0..20).map(|n| format!("thr_{n}")) {
+        let waits: Vec<Duration> = (1..=MAX_TRANSIENT_RESUMES).map(|attempt| wait(attempt, &thread)).collect();
+        assert_eq!(waits[0], Duration::ZERO, "a single blip goes at once");
+        assert!(waits.windows(2).all(|two| two[0] < two[1]), "longer each time: {waits:?}");
+        assert!(waits[1] <= Duration::from_secs(33), "a short hiccup is soon over: {waits:?}");
+        let all: Duration = waits.iter().sum();
+        assert!(all >= Duration::from_secs(180) && all <= Duration::from_secs(240), "{all:?}: {waits:?}");
+    }
+    for attempt in 2..=MAX_TRANSIENT_RESUMES {
+        let apart: std::collections::HashSet<Duration> = (0..20).map(|n| wait(attempt, &format!("thr_{n}"))).collect();
+        assert!(apart.len() > 1, "threads hit at once come back apart");
+    }
+    // Never past the hub's most, however long the wait is set.
+    let mut short = crate::Config::at("/nowhere");
+    (short.transient_resume_ms, short.retry_most_ms) = (60_000, 5_000);
+    assert!((1..=MAX_TRANSIENT_RESUMES).all(|n| resume_wait_of(ResumeKind::Provider, false, n, &short, "thr_a") <= Duration::from_secs(5)));
+}
+
+/// Only a provider's fault waits as long as an outage: what comes back in
+/// seconds waits the hub's least wait as it did, and what no wait changes
+/// goes at once.
+#[test]
+fn a_fault_that_is_no_providers_waits_as_it_did() {
+    let config = crate::Config::at("/nowhere");
+    let (least, most) = (Duration::from_millis(config.retry_least_ms), Duration::from_millis(config.retry_most_ms));
+    assert_eq!(least, Duration::from_secs(1), "the floor of a named wait stands");
+    for attempt in 1..=MAX_TRANSIENT_RESUMES {
+        let wait = |kind| resume_wait_of(kind, false, attempt, &config, "thr_a");
+        for kind in [ResumeKind::GatewayRelay, ResumeKind::Silence, ResumeKind::LeaseExpired, ResumeKind::McpInit] {
+            assert_eq!(wait(kind), resume_wait(attempt, least, most, "thr_a"), "{kind:?}");
+            assert!(wait(kind) < Duration::from_secs(5), "{kind:?}");
+        }
+        assert_eq!(resume_wait_of(ResumeKind::Provider, true, attempt, &config, "thr_a"), resume_wait(attempt, least, most, "thr_a"), "its agent's process lost");
+        assert_eq!(wait(ResumeKind::GatewayAuth), gateway_auth_resume_wait(attempt, least, most, "thr_a"));
+        assert!(wait(ResumeKind::GatewayAuth) > Duration::ZERO && wait(ResumeKind::GatewayAuth) < Duration::from_secs(10));
+        for kind in [ResumeKind::PoisonedHistory, ResumeKind::FileDecode, ResumeKind::ContentBlocked, ResumeKind::LeaseRotated] {
+            assert_eq!(wait(kind), Duration::ZERO, "{kind:?}");
+        }
+    }
+}
+
 /// B69 Review 1, M5: what a reconcile runs again as a passing fault
 /// the hub never handled: only a failed end of the turn running now,
 /// not told to the record already, not run again from already.
@@ -3945,7 +4005,7 @@ fn a_run_once_more_that_made_progress_runs_once_more_again_up_to_the_most() {
 /// a count with the end it was last taken up from.
 #[test]
 fn transient_resumes_are_bounded() {
-    assert!((2..=3).contains(&MAX_TRANSIENT_RESUMES), "{MAX_TRANSIENT_RESUMES}");
+    assert!((2..=4).contains(&MAX_TRANSIENT_RESUMES), "{MAX_TRANSIENT_RESUMES}");
     let kept: KeptResume = serde_json::from_str(r#"{"count":2,"seq":9}"#).unwrap();
     assert_eq!(kept, KeptResume { count: 2, seq: 9, ..Default::default() });
     assert!(serde_json::from_str::<KeptResume>("").is_err(), "an empty column reads as none kept");
@@ -4779,7 +4839,7 @@ fn a_claim_ended_since_a_stop_is_told_from_any_other() {
     let other = b133_thread(2);
     let ended = |thread: &ThreadId, at: Millis| {
         let mut item = fix4_item(1, "open", None);
-        item.past_claims.push(pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::HandedBack, ended_at: at, round: 0 });
+        item.past_claims.push(pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::HandedBack, ended_at: at, round: 0, claimed_at: None });
         item
     };
     let since = |items: &[Item], thread: &ThreadId, at: Millis| crate::limit_watch::claims_ended_at(items).get(thread).is_some_and(|ended| *ended >= at);
@@ -7025,7 +7085,7 @@ fn only_someones_own_message_waits_behind_a_fenced_head() {
 fn an_item_says_whose_claim_ended_as_it_settled() {
     let ours = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
     let theirs = ThreadId::parse("thr_01JD0000000000000000000002").unwrap();
-    let past = |thread: &ThreadId, ended_at: Millis| pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::Finished, ended_at, round: 0 };
+    let past = |thread: &ThreadId, ended_at: Millis| pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::Finished, ended_at, round: 0, claimed_at: None };
     let mut item = fix4_item(1, "open", None);
     item.past_claims = vec![past(&theirs, 10), past(&ours, 20)];
     assert_eq!(claims_ended_on(&item, 20), std::slice::from_ref(&ours));

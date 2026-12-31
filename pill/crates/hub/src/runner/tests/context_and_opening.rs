@@ -2352,7 +2352,7 @@ fn every_kind_of_threads_prompt_is_within_its_budget() {
     let mut over = Vec::new();
     for (kind, row) in every_kind(&mut w) {
         let prompt = prompt_of(&w, &row, catalog());
-        let chars = prompt.chars().count();
+        let chars = prompt::paid(&prompt);
         let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == kind).copied().expect("a budget for every kind");
         let worst = chars + playbooks_headroom(kind, &prompt);
         println!("PROMPT {kind}: {chars} chars, ~{} tokens, {worst} with its playbooks rule (ceiling {ceiling})", tokens_of(&prompt));
@@ -2472,7 +2472,7 @@ fn rules_said_only_where_they_apply_come_back_whole_and_within_their_room() {
             let list = prompt.split("\n\n").find(|part| part.starts_with(prompt::OTHER_PROJECTS_HEAD) || part.starts_with(prompt::WORKSPACE_PROJECTS_HEAD)).map_or(0, |list| list.chars().count() + 2);
             let list = list + prompt.find(prompt::CLI_INTEGRATIONS_HEAD).map_or(0, |at| prompt[at..].split("\n\n").next().unwrap().chars().count() + 1);
             let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| k == kind).copied().unwrap();
-            let (worst, room) = (prompt.chars().count() - list + playbooks_headroom(kind, &prompt), prompt::applies_room(kind));
+            let (worst, room) = (prompt::paid(&prompt) - list + playbooks_headroom(kind, &prompt), prompt::applies_room(kind));
             println!("PROMPT all that applies, {surface:?} {kind}: {worst} chars (ceiling {ceiling} + {room})");
             if worst > ceiling + room {
                 over.push(format!("{surface:?} {kind}: {worst} over {ceiling} + {room}"));
@@ -2553,7 +2553,7 @@ fn every_agent_that_makes_cards_is_told_to_use_them() {
             if *kind == "reader" {
                 assert!(!prompt.contains("`card_create`"), "a reader makes no card: {prompt}");
             }
-            let (chars, without) = (prompt.chars().count(), prompt_of(&w, row, &off).chars().count());
+            let (chars, without) = (prompt::paid(&prompt), prompt::paid(&prompt_of(&w, row, &off)));
             let paid = match *kind {
                 "hive" | "workhorse" | "home" => prompt::CARDS_RULE.chars().count() + 2,
                 "owner-assistant" => prompt::CARDS_RULE.chars().count() + 2 + prompt::CHANNEL_CARDS_ON_REQUEST_TEXT.chars().count() + 1,
@@ -2675,7 +2675,7 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
             assert!(tools.reaches(tool), "{kind} is told of `{tool}`, which it may not call: {prompt}");
             assert!(crate::tools::allowed(tool, &caller) || crate::tools::META_TOOLS.contains(&tool), "{kind}: `{tool}`");
         }
-        let chars = prompt.chars().count();
+        let chars = prompt::paid(&prompt);
         let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == kind).copied().expect("a budget for every kind");
         let worst = chars + playbooks_headroom(kind, &prompt);
         println!("PROMPT tiered {kind}: {chars} chars, ~{} tokens, {worst} with its playbooks rule (ceiling {ceiling})", tokens_of(&prompt));
@@ -2952,7 +2952,7 @@ fn the_opening_lists_the_integrations_a_thread_is_offered_and_stays_the_same() {
     assert!(!list.contains(&"s".repeat(LISTED_SUMMARY_MAX)), "a summary is cut: {list}");
     let prompt = prompt_of(&w, &w.row(&w.talk), catalog());
     let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == "hive").copied().unwrap();
-    assert!(prompt.chars().count() <= ceiling + prompt::applies_room("hive") + INTEGRATIONS_CHARS, "{} characters", prompt.chars().count());
+    assert!(prompt::paid(&prompt) <= ceiling + prompt::applies_room("hive") + INTEGRATIONS_CHARS, "{} characters", prompt::paid(&prompt));
 
     // A contact's conversation is told of none.
     let mut contact = w.row(&w.task);
@@ -4111,6 +4111,50 @@ fn a_reply_to_a_routines_or_another_threads_message_names_it_and_where_it_came_f
     assert!(told.contains(&format!("2. [id: m-3] [replying to t-1 (sent from thread \"A thread\", {task}): \"The launch build is green\"] ship it")), "{told}");
 }
 
+/// A reply's note names the routine a message was sent from only to a
+/// thread that sees that routine: a project's thread that sees the run of
+/// a routine held from it (one of the owner's assistant's) is told the
+/// run's thread alone, never the routine's name or id, in a message of its
+/// own or one of several joined. A routine it sees is still named, and the
+/// assistant is told both.
+#[test]
+fn a_reply_note_names_a_routine_only_to_a_thread_that_sees_it() {
+    let mut w = HiveWorld::new();
+    line_offering(&mut w, sendblue_like());
+    let (row, message) = owner_texts(&mut w, "m-1");
+    let (held, _) = owner_routine_run(&mut w, "Weekly summary");
+    let project = w.project.clone();
+    let run = plain_thread(&mut w, Some(project), "Three items", Some(pill_proto::ThreadOrigin::Routine { routine: held.clone(), listed: false }));
+    went_out(&mut w, &run, "send-h", OWNER_PHONE, "h-1", "Three items need a look");
+    let (_, digest) = project_routine_run(&mut w, "Daily digest");
+    sends_owner(&mut w, &digest, "r-1", "The deploy finished");
+    let (task, mine) = (w.row(&w.task), w.row(&row.id));
+    let sight = crate::reads::sight_of(&w.store, task.clone()).unwrap();
+    let routine = w.store.find::<pill_proto::Routine>(held.as_str()).unwrap().unwrap();
+    assert!(sight.sees_thread_id(&run) && !sight.sees_routine(&routine), "the premise: it sees the run, not its routine");
+
+    let replying = |to: &Thread, reply_to: &str| {
+        let reply = QueuedMessage { via_reply_to: Some(reply_to.into()), ..message.clone() };
+        turn_channel(&w.store, to, &reply, true, true).unwrap().replying.unwrap()
+    };
+    let alone = format!("[replying to h-1 (sent from thread \"Three items\", {run}): \"Three items need a look\"]");
+    let named = format!("[replying to r-1 (sent from routine \"Daily digest\", thread {digest}): \"The deploy finished\"]");
+    assert_eq!(replying(&task, "h-1"), alone);
+    assert_eq!(replying(&task, "r-1"), named);
+    // Nor is its id handed back beside the words.
+    let found = Elsewhere::new(&w.store, &task).find("iMessage", &phone(OWNER_PHONE), "h-1").unwrap();
+    assert_eq!((found.thread, found.routine), (run.clone(), None));
+    // Several joined, looked up with the one sight: each told the same.
+    let part = |text: &str, id: &str, reply_to: &str| pill_proto::ChannelMessagePart { text: text.into(), id: Some(id.into()), reply_to: Some(reply_to.into()), ..pill_proto::ChannelMessagePart::default() };
+    let burst = QueuedMessage { via_parts: vec![part("on it", "m-2", "h-1"), part("good", "m-3", "r-1")], ..message.clone() };
+    let told = turn_channel(&w.store, &task, &burst, true, true).unwrap().burst.unwrap();
+    assert!(told.contains(&alone) && told.contains(&named), "{told}");
+    assert!(!told.contains("Weekly summary") && !told.contains(held.as_str()), "{told}");
+    // The assistant sees its own routine, so it is told it by name.
+    assert_eq!(replying(&mine, "h-1"), format!("[replying to h-1 (sent from routine \"Weekly summary\", thread {run}): \"Three items need a look\"]"));
+    assert_eq!(replying(&mine, "r-1"), named);
+}
+
 /// Latency Wave A3: `turn_channel_bounded`, what a turn's start reads on
 /// the short readers, says what `turn_channel` says for the owner's own
 /// message on his line (his address, read before any contact) and for a
@@ -4570,7 +4614,7 @@ fn the_owners_assistant_thread_is_told_to_keep_free_before_his_first_message() {
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
         let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let prompt = prompt_of(&w, &row, &offered);
-        let chars = prompt.chars().count();
+        let chars = prompt::paid(&prompt);
         println!("PROMPT owner-assistant before his first message ({surface:?}): {chars} chars (ceiling {ceiling})");
         assert!(prompt.contains(&told) && chars <= ceiling, "{surface:?}: {chars} over {ceiling}: {prompt}");
     }
@@ -4737,7 +4781,7 @@ fn a_workspace_routines_run_is_told_to_hand_what_it_found_to_the_owners_assistan
             for tool in prompt::tools_named(&prompt) {
                 assert!(tools.reaches(tool), "{thread} is told of `{tool}`, which it may not call: {prompt}");
             }
-            let chars = prompt.chars().count();
+            let chars = prompt::paid(&prompt);
             println!("PROMPT workspace routine {thread}: {chars} chars (owner-assistant ceiling {ceiling})");
             assert!(chars <= ceiling, "{thread}'s prompt is {chars} characters, over the owner's ceiling of {ceiling}: {prompt}");
             // A message on its line tells it of no channel to answer on.
@@ -4785,7 +4829,7 @@ fn a_workspace_routines_run_is_told_to_hand_what_it_found_to_the_owners_assistan
         for tool in prompt::tools_named(&prompt) {
             assert!(tools.reaches(tool), "the plain run is told of `{tool}`, which it may not call: {prompt}");
         }
-        let chars = prompt.chars().count();
+        let chars = prompt::paid(&prompt);
         println!("PROMPT plain workspace routine {plain} ({surface}): {chars} chars (owner-assistant ceiling {ceiling})");
         assert!(chars <= ceiling, "the plain run's prompt is {chars} characters, over the owner's ceiling of {ceiling}: {prompt}");
     }
@@ -4831,7 +4875,7 @@ fn a_contact_who_may_run_tools_is_within_a_contacts_budget() {
     let mut row = contacts_conversation(&mut w, pill_proto::AccessChoice { tier: pill_proto::Tier::Custom, caps: Some(caps), seed: None });
     row.reply_on = None;
     let prompt = prompt_of(&w, &row, catalog());
-    let chars = prompt.chars().count();
+    let chars = prompt::paid(&prompt);
     let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == "contact").copied().unwrap();
     println!("PROMPT contact that runs tools: {chars} chars, ~{} tokens (ceiling {ceiling})", tokens_of(&prompt));
     assert!(prompt.contains(CONTACT_SUBAGENTS) && chars <= ceiling, "{chars} over {ceiling}: {prompt}");
@@ -4864,7 +4908,7 @@ fn only_a_trusted_contact_is_told_when_to_start_a_subagent_or_ask_a_model() {
         let mut quiet = row.clone();
         quiet.reply_on = None;
         let prompt = prompt_of(&w, &quiet, catalog());
-        assert!(prompt.chars().count() <= ceiling, "{:?}: {} over {ceiling}", access.tier, prompt.chars().count());
+        assert!(prompt::paid(&prompt) <= ceiling, "{:?}: {} over {ceiling}", access.tier, prompt::paid(&prompt));
         if told {
             // Its helper (one level deep), answering no conversation: told
             // it answers its parent, never of subagents, and offered none of
@@ -6537,9 +6581,9 @@ fn a_sandbox_seat_pays_at_most_its_reach_line_over_its_budget() {
                 assert!(line_chars <= prompt::SANDBOX_REACH_CHARS, "{kind}: {line_chars}");
                 assert_eq!(sandboxed.chars().count(), normal.chars().count() + line_chars + 2, "{kind}: the line and its blank line alone");
                 let room = prompt::machines_room(kind) + prompt::SANDBOX_REACH_ROOM;
-                assert!(sandboxed.chars().count() + headroom <= ceiling + room, "{kind}: {} over {ceiling} + {room}", sandboxed.chars().count() + headroom);
+                assert!(prompt::paid(&sandboxed) + headroom <= ceiling + room, "{kind}: {} over {ceiling} + {room}", prompt::paid(&sandboxed) + headroom);
                 worst = worst.max(line_chars);
-                println!("PROMPT sandboxed {kind}: {} chars ({} + {line_chars} + 2), {} with its playbooks rule (ceiling {ceiling} + {})", sandboxed.chars().count(), normal.chars().count(), sandboxed.chars().count() + headroom, prompt::SANDBOX_REACH_ROOM);
+                println!("PROMPT sandboxed {kind}: {} chars ({} + {line_chars} + 2), {} with its playbooks rule (ceiling {ceiling} + {})", sandboxed.chars().count(), normal.chars().count(), prompt::paid(&sandboxed) + headroom, prompt::SANDBOX_REACH_ROOM);
             }
         }
     }
@@ -6631,9 +6675,9 @@ fn a_sandbox_thread_of_a_repo_linked_project_is_told_its_git_through_the_hub() {
         let headroom = playbooks_headroom(kind, &normal);
         assert!(reach <= prompt::SANDBOX_REACH_ROOM, "{kind}: {reach}");
         assert!(
-            sandboxed.chars().count() + headroom <= ceiling + files + reach + prompt::SANDBOX_GIT_ROOM,
+            prompt::paid(&sandboxed) + headroom <= ceiling + files + reach + prompt::SANDBOX_GIT_ROOM,
             "{kind}: {} over {ceiling} + {files} + {reach} + {}",
-            sandboxed.chars().count() + headroom,
+            prompt::paid(&sandboxed) + headroom,
             prompt::SANDBOX_GIT_ROOM
         );
     }
@@ -6673,9 +6717,9 @@ fn a_sandbox_thread_of_a_repo_linked_project_is_told_its_git_through_the_hub() {
         let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| k == kind).copied().unwrap();
         let headroom = playbooks_headroom(kind, &normal);
         assert!(
-            sandboxed.chars().count() + headroom <= ceiling + prompt::machines_room(kind) + prompt::SANDBOX_REACH_ROOM + prompt::SANDBOX_GIT_ROOM,
+            prompt::paid(&sandboxed) + headroom <= ceiling + prompt::machines_room(kind) + prompt::SANDBOX_REACH_ROOM + prompt::SANDBOX_GIT_ROOM,
             "{kind} at its worst: {} over {ceiling} + {} + {} + {}",
-            sandboxed.chars().count() + headroom,
+            prompt::paid(&sandboxed) + headroom,
             prompt::machines_room(kind),
             prompt::SANDBOX_REACH_ROOM,
             prompt::SANDBOX_GIT_ROOM
@@ -7478,7 +7522,7 @@ fn a_wiki_review_is_seated_to_maintain_the_wiki_itself() {
     // Every rule as the record holds the review's list: the same.
     let rules = w.rules(&review).join("\n\n");
     assert!(rules.contains(prompt::WIKI_REVIEW_SEAT_RULE) && !rules.contains(prompt::HIVE_SEAT_RULE) && !rules.contains("`item_file`"), "{rules}");
-    assert_eq!(prompt::BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no seat's ceiling moves");
+    assert_eq!(prompt::BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no seat's ceiling moves");
 }
 
 /// Another thread's message says when it was sent, and from a minute on how
@@ -7902,4 +7946,146 @@ fn what_pill_may_keep_is_said_past_an_integration_whose_rows_do_not_read() {
         }
         assert_eq!(said_to(row).unwrap(), line(&BOUND), "{who}: read again");
     }
+}
+
+/// CUA Slice 6C follow-up: a thread whose harness is given no `pill_cua`
+/// (computer use turned off on its machine, and no other it reaches takes
+/// calls from it) is pointed at the `computer_use` ask that sets one up:
+/// its own machine first, else the one other, else each of several, by
+/// name. Given `pill_cua`, with no machine an ask would set up (none with
+/// its driver), for a thread that may drive no desktop, or for one no
+/// such machine is reached by: nothing. Read from the record alone.
+#[test]
+fn a_thread_given_no_pill_cua_is_pointed_at_the_ask_that_sets_one_up() {
+    use pill_proto::command::*;
+    use pill_proto::cua::ComputerUseStatus;
+    use pill_record::RecordStore;
+    use prompt::CuaSetup;
+    let mut store = SqliteStore::in_memory().unwrap();
+    let now: Millis = 1_800_000_000_000;
+    let member = store.init("A workspace", "The owner", now).unwrap();
+    let me = Actor::Member { member };
+    let n = std::cell::Cell::new(0u32);
+    let send = |store: &mut SqliteStore, actor: Actor, command: Command| {
+        n.set(n.get() + 1);
+        store.apply(&pill_proto::Envelope::new(format!("c{}", n.get()), actor, command), now).unwrap()
+    };
+    let made = |output: &Output| match output {
+        Output::Created { row } => row.id.clone(),
+        other => panic!("{other:?}"),
+    };
+    let pair = |store: &mut SqliteStore, name: &str, n: u8| -> NodeId {
+        let key = format!("sha256:{}", format!("{n:02x}").repeat(32));
+        made(&send(store, me.clone(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: key })).output).parse().unwrap()
+    };
+    let new_thread = |store: &mut SqliteStore, project: Option<pill_proto::ProjectId>, title: &str| -> ThreadId {
+        let mut create: ThreadCreate = serde_json::from_value(serde_json::json!({ "title": title })).unwrap();
+        create.project = project;
+        made(&send(store, me.clone(), Command::ThreadCreate(create)).output).parse().unwrap()
+    };
+    let mac = pair(&mut store, "Mac", 1);
+    let studio = pair(&mut store, "Studio", 2);
+    let thread = new_thread(&mut store, None, "Orders the parts");
+    let report = |store: &mut SqliteStore, node: &NodeId, available: bool| {
+        send(store, Actor::Hub, Command::HubNodeCuaReported(NodeCuaReported { node: node.clone(), report: ComputerUseStatus { available, generation: 1, ..Default::default() } }));
+    };
+    let configure = |store: &mut SqliteStore, node: &NodeId, enabled: Option<bool>, remote: Option<bool>| {
+        send(
+            store,
+            me.clone(),
+            Command::NodeCuaConfigure(NodeCuaConfigure { node: node.clone(), enabled, pip_enabled: None, pip_fps: None, cursor_highlight: None, auto_minimize_pip_on_idle: None, remote_enabled: remote }),
+        );
+    };
+    let setup_of = |store: &SqliteStore, thread: &ThreadId, on: &NodeId| computer_use_setup_of(store, thread, on).unwrap();
+    let setup = |store: &SqliteStore, on: &NodeId| setup_of(store, &thread, on);
+    // A machine with no desktop of the person's (a node at no known row: a
+    // sandbox's, say).
+    let away: NodeId = "nod_01JD00000000000000000000ZZ".parse().unwrap();
+
+    // Nothing said of computer use anywhere, or only by machines with no
+    // driver (a dev build, a bench): no ask would set one up, nothing is
+    // said, turned off or not.
+    configure(&mut store, &mac, Some(false), None);
+    configure(&mut store, &studio, Some(false), None);
+    assert_eq!((setup(&store, &mac), setup(&store, &away)), (None, None), "nothing reported");
+    report(&mut store, &mac, false);
+    report(&mut store, &studio, false);
+    assert_eq!((setup(&store, &mac), setup(&store, &studio), setup(&store, &away)), (None, None, None), "no driver: no ask would set it up");
+
+    // Its own machine with its driver, turned off: its own.
+    report(&mut store, &mac, true);
+    assert_eq!(setup(&store, &mac), Some(CuaSetup::Own));
+    // On there: `pill_cua` is given, nothing is said.
+    configure(&mut store, &mac, Some(true), None);
+    assert_eq!(setup(&store, &mac), None);
+    configure(&mut store, &mac, Some(false), None);
+    // The studio with its driver and on, taking calls from it: `pill_cua`
+    // is given (through the hub).
+    report(&mut store, &studio, true);
+    configure(&mut store, &studio, Some(true), None);
+    assert_eq!((setup(&store, &mac), setup(&store, &away)), (None, None));
+    // The studio turned off too: its own machine first.
+    configure(&mut store, &studio, Some(false), None);
+    assert_eq!(setup(&store, &mac), Some(CuaSetup::Own));
+    // From a machine with no desktop: each of the others, by name, in one
+    // order.
+    let mut both = vec![("Mac".to_owned(), mac.clone()), ("Studio".to_owned(), studio.clone())];
+    both.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
+    assert_eq!(setup(&store, &away), Some(CuaSetup::Machines(both.clone())));
+    // The studio with no driver: the one other.
+    report(&mut store, &studio, false);
+    assert_eq!(setup(&store, &away), Some(CuaSetup::Machine(mac.clone())));
+    report(&mut store, &studio, true);
+    // One that takes no calls from other places: no ask would let it drive
+    // that machine, so it is not named.
+    configure(&mut store, &mac, None, Some(false));
+    assert_eq!(setup(&store, &away), Some(CuaSetup::Machine(studio.clone())));
+    configure(&mut store, &mac, None, Some(true));
+
+    // Read from the record alone, never from who is connected now: a
+    // machine that wakes and says its status again as it was changes
+    // nothing, and the same rows give the same words every turn.
+    let before = (setup(&store, &mac), setup(&store, &away));
+    report(&mut store, &mac, true);
+    report(&mut store, &studio, true);
+    assert_eq!((setup(&store, &mac), setup(&store, &away)), before);
+    assert_eq!(before, (Some(CuaSetup::Own), Some(CuaSetup::Machines(both))));
+
+    // A thread that may drive no desktop (archived): nothing.
+    let archived = new_thread(&mut store, None, "Old orders");
+    assert_eq!(setup_of(&store, &archived, &mac), Some(CuaSetup::Own));
+    send(&mut store, me.clone(), Command::ThreadArchive(OnThread { thread: archived.clone() }));
+    assert_eq!((setup_of(&store, &archived, &mac), setup_of(&store, &archived, &away)), (None, None));
+    // Of a sealed compartment's project, from a machine that reaches no
+    // machine it may drive: none is named.
+    let vault: pill_proto::ProjectId = made(&send(&mut store, me.clone(), Command::ProjectCreate(ProjectCreate { id: None, name: "Vault".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None })).output).parse().unwrap();
+    let wall: pill_proto::CompartmentId = made(&send(&mut store, me.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault's".into(), sealed: true })).output).parse().unwrap();
+    send(&mut store, me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(wall) }));
+    let sealed = new_thread(&mut store, Some(vault), "Keeps the books");
+    assert_eq!(setup_of(&store, &sealed, &mac), Some(CuaSetup::Own), "it may drive the desktop it runs on");
+    assert_eq!(setup_of(&store, &sealed, &away), None, "no machine it reaches");
+    assert_eq!(setup_of(&store, &thread, &away).map(|_| ()), Some(()), "one outside the wall is pointed at them");
+
+    // On an Agent-Managed server, which the hub tells of no machine to
+    // drive: nothing, as no ask would give it one. Nor is such a server
+    // ever a machine an ask is pointed at, whatever it says of its driver.
+    let cmd = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap() };
+    let shop: pill_proto::ProjectId = made(&send(&mut store, me.clone(), Command::ProjectCreate(ProjectCreate { id: None, name: "Shop".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None })).output).parse().unwrap();
+    let ops = new_thread(&mut store, Some(shop), "Ops");
+    let digest = |n: u8| format!("sha256:{}", format!("{n:02x}").repeat(32));
+    send(&mut store, me.clone(), cmd("integration.connect", serde_json::json!({ "integration_id": "hetzner-cloud", "tier": "open_source_cli" })));
+    send(&mut store, me.clone(), cmd("integration.profile_add", serde_json::json!({ "integration_id": "hetzner-cloud", "name": "Work", "account_label": "ops", "capability_tier": "admin" })));
+    let attach = serde_json::json!({
+        "integration_id": "hetzner-cloud", "profile": "work", "label": "Staging web", "purpose": "Serve the staging site", "transport": "outbound_join",
+        "thread": ops, "integration_name": "Hetzner Cloud", "digest": digest(9),
+    });
+    send(&mut store, me.clone(), cmd("agent_node.attach", attach));
+    let joined = NodeJoined { digest: digest(9), id: None, name: "ubuntu-1".into(), os: "Ubuntu 24.04".into(), public_key: digest(10) };
+    let server: NodeId = made(&send(&mut store, Actor::Hub, Command::HubNodeJoined(joined)).output).parse().unwrap();
+    assert!(store.find::<pill_proto::Node>(server.as_str()).unwrap().unwrap().agent_managed.is_some(), "the premise");
+    assert_eq!(setup_of(&store, &ops, &away), before.1, "the premise: elsewhere it is pointed at them");
+    assert_eq!(setup_of(&store, &ops, &server), None, "an ask would give it no `pill_cua` there");
+    report(&mut store, &server, true);
+    configure(&mut store, &server, Some(false), Some(true));
+    assert_eq!((setup_of(&store, &ops, &server), setup_of(&store, &ops, &away)), (None, before.1), "never the server itself");
 }

@@ -19,7 +19,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), { say: "" });
 const css = read("design/unified.css");
 const T = await load("kit/toastModel");
-const { letterIs } = await load("shell/shortcuts");
+const { letterIs } = await load("shell/letterIs");
 
 /** A clock the test turns by hand. */
 function clock() {
@@ -281,6 +281,8 @@ test("a press something else took is not the toast's, but for ⌘Z in words that
   assert.deepEqual(press({ key: "k", code: "KeyK" }), nothing, "another chord");
   assert.deepEqual(press({ key: "y", code: "KeyZ", prevented: false }), nothing, "QWERTZ's Ctrl+Y, where QWERTY has Z");
   assert.deepEqual(press({ key: "z", code: "KeyY", prevented: false }), undone, "QWERTZ's Ctrl+Z");
+  assert.deepEqual(press({ key: ";", code: "KeyZ", prevented: false }), nothing, "Dvorak's Ctrl+;, where QWERTY has Z");
+  assert.deepEqual(press({ key: "à", code: "KeyZ", prevented: false }), nothing, "bépo's Ctrl+à, there too");
   const esc = { key: "Escape", code: "Escape", ctrlKey: false, inToasts: true };
   assert.deepEqual(press(esc), nothing, "an Escape something took, in the untouched words too");
   assert.deepEqual(press({ ...esc, prevented: false }), { undo: 0, escape: 1 });
@@ -309,7 +311,7 @@ test("the drawn deck: top-right, transform-origin top, unscaled heights watched,
   assert.match(src, /aria-label="Dismiss"/);
   assert.match(src, /if \(e\.key === "Escape" && !e\.isComposing\) \{\s*if \(!host\?\.contains\(document\.activeElement\)\) return;/, "Escape only from inside the toasts: the page keeps its own (P2-1)");
   assert.match(src, /if \(e\.repeat \|\| yielding \|\| isTypingActive\(document, \{ includeSelect: true \}\)\) return;/, "⌘Z once per press, left to a field being typed in (P2-2) or a select (M3; both held in typing.test.mjs), never a toast stepped aside unseen (M1)");
-  assert.match(src, /const undoChord = \(e\.metaKey \|\| e\.ctrlKey\) && !e\.shiftKey && !e\.altKey && letterIs\(e, "z"\);/, "the letter Z, wherever the layout has it (`letterIs`, shell/shortcuts.ts: the next test)");
+  assert.match(src, /const undoChord = \(e\.metaKey \|\| e\.ctrlKey\) && !e\.shiftKey && !e\.altKey && letterIs\(e, "z"\);/, "the letter Z, wherever the layout has it (`letterIs`, shell/letterIs.ts: the next test)");
   assert.match(rules(".u-toast-item"), /transform-origin: top center;/);
   assert.match(rules(".u-toast-item"), /transition:\s*transform 320ms var\(--u-toast-spring\)/);
   assert.match(rules(".u-toast-stack"), /width: 356px;/);
@@ -317,7 +319,7 @@ test("the drawn deck: top-right, transform-origin top, unscaled heights watched,
   assert.match(rules('html[data-u-at="phone"] .u-toast-stack'), /top: max\(12px, var\(--u-safe-t\)\);[\s\S]*right: calc\(12px \+ var\(--u-safe-r\)\);[\s\S]*left: calc\(12px \+ var\(--u-safe-l\)\);/, "the phone: full width at the top, 12px past a sideways notch");
 });
 
-test("the Undo's Z is the letter typed, and the key's place only where the layout types no Latin letter", () => {
+test("the Undo's Z is the letter typed, and the key's place only for another script's letter or a key with no character", () => {
   const z = (key, code) => letterIs({ key, code }, "z");
   assert.equal(z("z", "KeyZ"), true, "QWERTY");
   assert.equal(z("Z", "KeyZ"), true, "Caps Lock");
@@ -325,7 +327,17 @@ test("the Undo's Z is the letter typed, and the key's place only where the layou
   assert.equal(z("y", "KeyZ"), false, "QWERTZ: Ctrl+Y (Redo) is not Undo");
   assert.equal(z("w", "KeyZ"), false, "AZERTY: Ctrl+W is not Undo");
   assert.equal(z("z", "KeyW"), true, "AZERTY");
+  assert.equal(z(";", "KeyZ"), false, "Dvorak: Ctrl+; is not Undo");
+  assert.equal(z("z", "Slash"), true, "Dvorak");
+  assert.equal(z("à", "KeyZ"), false, "bépo: Ctrl+à is not Undo");
+  assert.equal(z("À", "KeyZ"), false, "bépo, Caps Lock");
+  assert.equal(z("z", "BracketLeft"), true, "bépo");
   assert.equal(z("я", "KeyZ"), true, "Cyrillic, by the key's place");
+  assert.equal(z("ζ", "KeyZ"), true, "Greek");
+  assert.equal(z("ז", "KeyZ"), true, "Hebrew");
+  assert.equal(z("ئ", "KeyZ"), true, "Arabic");
+  assert.equal(z("ॆ", "KeyZ"), true, "Hindi, a vowel sign");
+  assert.equal(z("Unidentified", "KeyZ"), true, "a key with no character");
   assert.equal(z("н", "KeyY"), false, "Cyrillic, another key");
 });
 
@@ -804,7 +816,11 @@ test("a toast that goes stays top right on every page, an open ask's too: nothin
   // The phone: its top, or under its bar with an action, so Back and the stepper stay pressable.
   assert.match(rules('html[data-u-at="phone"] .u-toast-stack'), /top: max\(12px, var\(--u-safe-t\)\);/);
   assert.match(rules('html[data-u-at="phone"] .u-toast-stack[data-act="1"]'), /top: max\(calc\(max\(12px, var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 8px\), calc\(var\(--u-sy-off-foot, 0px\) \+ 8px\)\);/);
-  // Every rule that says where the stack's top is: those four places and no other, whatever page is open.
+  // While a View is customized they stand over the View: under its bar, beside the panel, so neither its name and `×` nor
+  // the View's own bar is ever under one (the Customize panel's spec, section 2; measured in view-customize-browser.test.mjs).
+  assert.match(rules('html[data-u-toast-under-bar="1"] .u-toast-stack'), /right: calc\(16px \+ var\(--u-safe-r\) \+ var\(--u-toast-beside, 0px\)\);/);
+  assert.match(read("views/ViewScreen.tsx"), /root\.dataset\.uToastUnderBar = "1";[\s\S]{0,120}return \(\) => \{\s*delete root\.dataset\.uToastUnderBar;/, "and only while it is open");
+  // Every rule that says where the stack's top is: those places and no other, whatever page is open.
   const tops = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .filter(([, sel, body]) => /\.u-toast-stack(?![-\w])[^\s>+~,]*\s*(,|$)/.test(sel.trim()) && /(^|[;\s])(top|inset|inset-block|inset-block-start|transform|translate|margin-top):/.test(body))
     .flatMap(([, sel]) => sel.split(",").map((s) => s.trim()));
@@ -814,6 +830,8 @@ test("a toast that goes stays top right on every page, an open ask's too: nothin
     'html[data-u-at="phone"] .u-toast-stack',
     'html[data-u-at="phone"] .u-toast-stack[data-act="1"]',
     'html[data-u-at="phone"] .u-toast-stack[data-persistent="1"]',
+    'html[data-u-toast-under-bar="1"] .u-toast-stack',
+    'html[data-u-at="phone"][data-u-toast-under-bar="1"] .u-toast-stack',
   ].sort());
   // Nothing in the app measures an ask's head row for the toasts, or says on the root that an ask is open for them.
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(new URL(`${e.name}/`, dir)) : /\.(css|tsx?)$/.test(e.name) ? [new URL(e.name, dir)] : []));

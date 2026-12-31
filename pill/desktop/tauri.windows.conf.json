@@ -1,11 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "mainBinaryName": "Pill",
+  "app": {
+    "security": { "freezePrototype": false }
+  },
   "bundle": {
     "targets": ["nsis", "msi"],
     "publisher": "Pill Technologies OÜ",
     "copyright": "Copyright © 2026 Pill Technologies OÜ",
-    "externalBin": ["binaries/pill-hub", "binaries/pill-node", "binaries/pill-gateway", "binaries/pill-watchdog", "binaries/pill-shim", "binaries/pill-sendblue", "binaries/pill-linq", "binaries/pill-zoho-cliq", "binaries/pill-dropbox-sign", "binaries/pill-quickbooks", "binaries/pill-printenv", "binaries/pill-photon", "binaries/pill-whatsapp", "binaries/pill-telegram", "binaries/pill-sandbox-boat", "binaries/pill-sandbox-instabox", "binaries/pill-sandbox-daytona", "binaries/pill-sandbox-e2b", "binaries/pill-sandbox-boxd", "binaries/pill-sandbox-sprites", "binaries/pill-sandbox-modal", "binaries/pill-sandbox-blaxel", "binaries/pill-sandbox-morph", "binaries/pill-vm-krun", "binaries/pill-vm-net", "binaries/cua-driver"],
+    "externalBin": ["binaries/pill-hub", "binaries/pill-node", "binaries/pill-gateway", "binaries/pill-watchdog", "binaries/pill-dictation-worker", "binaries/pill-shim", "binaries/pill-sendblue", "binaries/pill-linq", "binaries/pill-zoho-cliq", "binaries/pill-dropbox-sign", "binaries/pill-quickbooks", "binaries/pill-printenv", "binaries/pill-photon", "binaries/pill-whatsapp", "binaries/pill-telegram", "binaries/pill-sandbox-boat", "binaries/pill-sandbox-instabox", "binaries/pill-sandbox-daytona", "binaries/pill-sandbox-e2b", "binaries/pill-sandbox-boxd", "binaries/pill-sandbox-sprites", "binaries/pill-sandbox-modal", "binaries/pill-sandbox-blaxel", "binaries/pill-sandbox-morph", "binaries/pill-vm-krun", "binaries/pill-vm-net", "binaries/cua-driver"],
     "resources": {
       "resources/app/": "app/",
       "resources/plugins/": "plugins/",

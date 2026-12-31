@@ -580,9 +580,11 @@ impl TouchedPath {
         std::iter::once((self.repo.as_deref(), self.path.as_str())).chain(split)
     }
 
-    /// Whether it may be in the repository of the key `repo`.
+    /// Whether it is in the repository of the key `repo`: the one its own `:`
+    /// may name, over one only assumed ([`TouchedPath::assumed_in`]), as it may
+    /// be another's (`acme/web:src/a.rs` where the only one is `acme/api`).
     pub fn is_in(&self, repo: &str) -> bool {
-        self.readings().any(|(own, _)| own == Some(repo))
+        self.readings().last().is_some_and(|(own, _)| own == Some(repo))
     }
 
     /// Whether it is the same path in the same repository, however either is
@@ -2475,7 +2477,7 @@ pub struct WikiAssetUpload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
     /// Or a file kept already, by its id (`att_...`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::command::blank_as_none", skip_serializing_if = "Option::is_none")]
     pub attachment: Option<AttachmentId>,
     /// Needed with `data_base64`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2943,7 +2945,7 @@ fn age_words(ms: Millis) -> String {
 }
 
 /// The first line of the index a thread is shown at the start of a turn.
-pub const WIKI_INDEX_HEAD: &str = "Project wiki (call wiki_read(slug) when relevant; update via wiki_write if you change current truth; call wiki_flag_stale if you spot something outdated; after your file changes land (merged to the default branch, if you work on branches), call wiki_check_watch_paths with their paths):";
+pub const WIKI_INDEX_HEAD: &str = "Project wiki (call wiki_read(slug) when relevant; update via wiki_write if you change current truth; call wiki_flag_stale if you spot something outdated; after your file changes land (merged to the default branch, if you work on branches), call wiki_check_watch_paths with their paths, and `repo` where the project has several):";
 
 /// The line that counts the pages the index leaves out.
 fn left_out(left: usize) -> String {
@@ -3940,6 +3942,10 @@ mod tests {
         assert!(said.is_same(&TouchedPath::at("logs/T10:00.json", Some("acme/api")).unwrap()) && said.is_in("acme/api"));
         assert!(!said.is_same(&TouchedPath::at("logs/T10:00.json", None).unwrap()));
         assert!(!said.is_same(&TouchedPath::at("logs/T10:00.json", Some("acme/web")).unwrap()));
+        // One that may name a repository is not said to be in an assumed one.
+        let assumed = |path: &str| TouchedPath::read_among(path, None, &known[..1]).unwrap().assumed_in(Some("acme/api"));
+        assert!(assumed("src/a.rs").is_in("acme/api") && assumed("acme/api:src/a.rs").is_in("acme/api"));
+        assert!(assumed("acme/web:src/a.rs").is_in("acme/web") && !assumed("acme/web:src/a.rs").is_in("acme/api"));
     }
 
     #[test]
@@ -4114,7 +4120,7 @@ mod tests {
     #[test]
     fn the_index_head_is_one_line_and_names_the_watch_check() {
         assert_eq!(WIKI_INDEX_HEAD.lines().count(), 1);
-        assert!(WIKI_INDEX_HEAD.contains("wiki_check_watch_paths"));
+        assert!(WIKI_INDEX_HEAD.contains("wiki_check_watch_paths") && WIKI_INDEX_HEAD.contains("`repo`"));
     }
 
     /// An index entry carries its body's size, and says when the body is

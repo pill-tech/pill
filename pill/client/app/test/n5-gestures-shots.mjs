@@ -1,5 +1,5 @@
-// Pictures of Wave N5's gestures (UI Quality Gate L2/L3): a swipe back held part of the way (the pane following the
-// finger over the dimmed screen behind it), a row swiped right (Pin and Unread) and left (More and Settle, or Snooze on
+// Pictures of Wave N5's gestures (UI Quality Gate L2/L3): a swipe back held part of the way (on a phone the pane follows
+// the finger over the dimmed list behind it; on a tablet the pane stays and the edge's mark is drawn), a row swiped right (Pin and Unread) and left (More and Settle, or Snooze on
 // an ask's row), on the sidebar, Agent Activity, a routine's runs and the Inbox. Phone 390x844 and tablet 834x1194 under a finger (coarse
 // pointer); desktop 1440x900 with a mouse, at rest and hovered (no leading tray ever drawn there). The Inbox's list beside
 // an open ask under a finger too: an iPad on its side (wide, 1366x1024) and a touch desktop (deskfinger, 1440x900). Ink
@@ -45,6 +45,8 @@ const measure = (li) => `(() => {
   }
   const a = document.querySelector('.app.r27');
   if (a?.dataset.swbActive) { const p = a.querySelector(':scope > [data-swb-pane]'); o.swb = { active: a.dataset.swbActive, x: p && p.style.transform, pane: p && b(p), peek: [...a.querySelectorAll(':scope > :is(.sh,.rail,.col)')].map((e) => getComputedStyle(e).display) }; }
+  const m = document.querySelector('.u-swb:not([data-out])');
+  if (m) o.mark = { armed: 'armed' in m.dataset, label: m.querySelector('.u-swb-l')?.textContent ?? null, box: b(m) };
   o.vw = innerWidth; o.mode = document.documentElement.dataset.mode;
   return o;
 })()`;
@@ -275,7 +277,8 @@ for (const [key, mode] of DEVICES.flatMap((d) => ["ink", "paper"].map((m) => [d,
           await closeRows(app);
         });
 
-        // A swipe back held part of the way (~45% of the pane), over the screen behind it.
+        // A swipe back held part of the way (~45% of the pane): on a phone over the list behind it; on a tablet, whose
+        // sidebar is on screen already, nothing moves and the edge's mark says let go goes back (shell/swipeBack.ts).
         await section("swipeback", async () => {
           if (!tid) throw new Error("no thread for the row");
           await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(tid)} } })`);
@@ -289,13 +292,18 @@ for (const [key, mode] of DEVICES.flatMap((d) => ["ink", "paper"].map((m) => [d,
             await f.touch("touchMove", x0 + Math.round((pane.w * 0.45 * i) / 12), Math.round(v.h / 2));
             await sleep(16);
           }
-          await app.until(`document.querySelector('.app.r27')?.dataset.swbActive === 'drag'`, 3000);
+          if (v.device === "phone") await app.until(`document.querySelector('.app.r27')?.dataset.swbActive === 'drag'`, 3000);
+          else {
+            await app.until(`!!document.querySelector('.u-swb[data-armed]:not([data-out])')`, 3000);
+            const at = await app.run(`(() => { const a = document.querySelector('.app.r27'); return { swb: a.dataset.swbActive ?? null, x: a.querySelector(':scope > .th').getBoundingClientRect().left }; })()`);
+            if (at.swb !== null || Math.abs(at.x - pane.x) > 1) throw new Error(`a tablet's pane moved under the swipe: ${J(at)}, at rest ${pane.x}`);
+          }
           await picture(app, `${base}-swipeback-mid`, null, 120);
           // Back to the edge before letting go: it springs home, nothing goes back.
           await f.touch("touchMove", x0 + 4, Math.round(v.h / 2));
           await sleep(30);
           await f.touch("touchEnd");
-          await app.until(`!document.querySelector('.app.r27[data-swb-active]')`, 3000).catch(() => {});
+          await app.until(`!document.querySelector('.app.r27[data-swb-active], .u-swb')`, 3000).catch(() => {});
         });
 
         // Agent Activity's two-line rows: swiped right and left, then one whose thread settles while it stands open on Pin

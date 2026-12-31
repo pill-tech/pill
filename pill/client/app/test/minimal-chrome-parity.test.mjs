@@ -115,7 +115,7 @@ test("under a finger a 44px target paints a 32px pill: a transparent border hold
 
 test("a finger's rules are found by what they hold: a coarse block a later feature adds, before or after, moves none", () => {
   const other = "@media (pointer:coarse){.x{color:red}}";
-  for (const [css, holds] of [[surface, ".dlv-bar .dlv-btn{"], [adapters, ".dla :is(.dla-tools,.pdfe-bar) .dla-tool{"], [pdfCss, ":is(.pdfe-bar,.pdfe-dialog-head) :is(.pdfe-tool,.pdfe-chip){"]]) {
+  for (const [css, holds] of [[surface, ".dlv-bar .dlv-btn{"], [adapters, ".dla :is(.dla-tools,.pdfe-bar) .dla-tool{"], [pdfCss, ":is(.pdfe-bar,.pdfe-dialog-head) :is(.pdfe-tool,.pdfe-chip){box-sizing:border-box;"]]) {
     const { text } = atRuleHolding(css, "@media (pointer:coarse)", holds);
     assert.equal(atRuleHolding(`${other}\n${css}\n${other}`, "@media (pointer:coarse)", holds).text, text, holds);
   }
@@ -204,8 +204,9 @@ test("Step 4: the plate under a finger only, fills as colours, Docs folds, a sav
   assert.match(adapters, /\.dla \.dla-stepper input\[type\]\{background:none;box-shadow:none\}/, "V1(a): outweighs `.dla input[type=number]`");
   // P1-2: no plated control's state writes the `background` shorthand (it resets `background-clip`).
   const plated = /\.(dlv-icon-btn|dlv-btn|dlv-tool|dlv-rev-btn|dlv-tab|dlv-mb-t|dlv-docs-menu|dlv-sheet-stat-pick|dla-tool|pdfe-tool|pdfe-chip|dlv-notes-btn|dlv-compare-btn|dla-review-chip|pdfe-swatch)\b/;
-  // (A ::before or ::after has no plate: a swatch's is the colour itself.)
-  const own = (sel) => splitList(sel).some((x) => plated.test(x) && !/::(?:before|after)$/.test(x));
+  // (A ::before or ::after has no plate: a swatch's is the colour itself. Nor has the field a sheet's name is typed in,
+  // inside its tab: the tab is the plate.)
+  const own = (sel) => splitList(sel).some((x) => plated.test(x) && !/::(?:before|after)$/.test(x) && x !== ".dlv-tab-edit>.dlv-tab-input");
   for (const [name, css] of [["deliverables.css", surface], ["document.css", docCss], ["sheet.css", sheetCss], ["sheets-parity.css", sheetsCss], ["slides-parity.css", slidesCss], ["docs-parity.css", docsCss], ["adapters.css", adapters], ["pdf-editor.css", pdfCss]])
     for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (own(m[1].trim())) assert.doesNotMatch(m[2], /(^|;)background:(var\(|none|transparent|color-mix\()/, `${name}: ${m[1].trim()} writes background-color`);
   assert.match(surface, /\.dlv \.dlv-sheet-stat-pick\{\s*--u-clear:6px;box-sizing:border-box;border:6px solid transparent/, "the stat picker's plate outweighs its own `border:0`");
@@ -247,7 +248,17 @@ test("Step 4: the plate under a finger only, fills as colours, Docs folds, a sav
   assert.match(docs, /<Show when=\{chromeEdit\(\)\}>\s*<Menu>\s*<MenuTrigger class="dlv-docs-menu">\{DOCS_WORDS\.insert\}/);
   // The keys' place is a tone inside the same face, never a ring to hold off it (design/no-focus-outline.css).
   assert.match(surface, /\n\.dlv :is\(\.dlv-tool,\.dla-tool\):focus-visible:not\(\.is-primary,\.dlv-sp-present-btn\):not\(\[aria-pressed=true\],\[aria-checked=true\]\):not\(\[aria-expanded=true\]\)\{background-color:var\(--dlv-over\);color:var\(--u-text\)\}/);
-  assert.doesNotMatch(surface, /:focus-visible\{outline-offset/);
+  // Windows' High Contrast alone keeps its ring, and so may place it: its blocks are taken out, each to its own brace.
+  const HC = "@media (forced-colors:active)";
+  let plain = surface;
+  for (let at = plain.indexOf(`${HC}{`); at >= 0; at = plain.indexOf(`${HC}{`)) {
+    let depth = 0, end = at + HC.length;
+    do depth += plain[end] === "{" ? 1 : plain[end] === "}" ? -1 : 0;
+    while (++end < plain.length && depth > 0);
+    assert.equal(depth, 0, "a High Contrast block closes");
+    plain = plain.slice(0, at) + plain.slice(end);
+  }
+  assert.doesNotMatch(plain, /:focus-visible\{outline-offset/);
 });
 
 // ---------------------------------------------------------------------------------------------------- in a page

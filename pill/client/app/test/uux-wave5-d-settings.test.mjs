@@ -366,7 +366,7 @@ test("New project: a sheet with no page, its words, and Set up with an agent car
   const np = source("project/NewProject.tsx");
   assert.doesNotMatch(np, /NewProjectPage|NewProjectDialog|We suggest you create the project/, "the page and the popup are gone");
   assert.match(np, /<Sheet\s+open=\{isOpen\(\)\}\s+title="New project"\s+wide\s+class="np-sh"/);
-  for (const w of ['placeholder="Project name"', 'aria-label="Project name"', 'aria-label="Choose an icon"', "Starts with", "The one you talk to. It plans the work.", "Does the work Hive hands out.", 'none="Choose a model"', "Set up with an agent"]) assert.ok(np.includes(w), w);
+  for (const w of ['placeholder="Project name"', 'aria-label="Project name"', 'aria-label="Choose an icon"', "Team & models", "The one you talk to. It plans the work.", "Does the work Hive hands out.", 'none="Choose a model"', "Set up with an agent"]) assert.ok(np.includes(w), w);
   assert.match(np, /\{busy\(\) \? "Creating" : "Create"\}/);
   assert.match(np, /return w \? `Not created\. \$\{/, "the refusal: Not created., then the hub's reason");
   assert.match(np, /const busy = \(\) => !!draftId\(\) && busyFor\(\) === draftId\(\);/, "Creating belongs to the draft it was for");

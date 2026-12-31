@@ -17,31 +17,39 @@
 //! - [`protocol`]: `describe`'s, `endpoint`'s and the screens' answers as
 //!   types, v1.2 resources and header-authenticated endpoints included, and
 //!   v1.7's daemon frames and archive uploads.
+//! - [`daemon`]: v1.7's `daemon`, a plugin that stays running: its requests
+//!   read, done many at once, cancelled and each answered once.
+//! - [`ticket`]: one request's cancel, time and sandbox, which [`http`]'s
+//!   calls and waits heed.
 //! - [`util`]: environment, times, names and idempotency keys.
 //! - `testing` (feature `testing`): a stand-in API with faults on demand,
 //!   a runner that fails on any printed secret, and conformance checks.
 
 pub mod args;
+pub mod daemon;
 pub mod deadline;
 pub mod fail;
 pub mod http;
 pub mod protocol;
 pub mod redact;
+pub mod ticket;
 pub mod untar;
 pub mod util;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use args::{after_dashes, exit_code, flag, no_more, one_of, option, options, port, sandbox_id, shell_line};
-pub use deadline::{answer_deadline, call_timeout, within_call, Deadline, ANSWER_MARGIN, TIMEOUT_VAR};
-pub use fail::{codes, finish, json_panics, Done, Fail};
+pub use args::{after_dashes, exit_code, flag, no_more, one_of, option, options, port, port_of, sandbox_id, shell_line};
+pub use daemon::{Asked, Daemon};
+pub use deadline::{answer_deadline, answer_within, call_timeout, within_call, within_time, Deadline, ANSWER_MARGIN, TIMEOUT_VAR};
+pub use fail::{codes, failed_create, finish, json_panics, Done, Fail};
 pub use http::{segment, Api, ApiError, Auth, Method, Provider};
 pub use protocol::{Capabilities, Describe, DescribeAndroid, DescribeMacos, DescribeResources, DescribeWindows, EndpointAnswer, EndpointRevokeAnswer, Fields, RamGb, SizeTier};
 pub use protocol::{ScreenActionAnswer, ScreenActionRequest, ScreenStartAnswer, ScreenStopAnswer, ScreenStreamAnswer, ScreenStreamRevokeAnswer, ScreenTakeoverAnswer, ScreenVncAnswer};
 pub use protocol::{upload_dest, CreateAnswer, ErrorAnswer, UploadTarAnswer, UploadTarCompression, UploadTarRequest};
 pub use protocol::{DaemonCancel, DaemonReady, DaemonRequest, DaemonResponse, ExecAnswer, ExecRequest, DAEMON_MAX_LINE_BYTES, DAEMON_METHODS, DAEMON_PROTOCOL};
 pub use redact::{has_url_token, redact, redact_bytes, redact_secrets, redact_url_tokens};
+pub use ticket::Ticket;
 pub use util::epoch_s;
 
 /// The name pill always gives a provider's key, besides its own.

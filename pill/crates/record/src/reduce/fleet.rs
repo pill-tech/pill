@@ -9,7 +9,7 @@
 //! `fleet.update_start` (`pill-hub`'s way in): the record keeps what it is
 //! given.
 
-use pill_proto::fleet::{AutoUpdate, FleetAutoStart, FleetCounts, FleetProgress, FleetRollout, FleetUpdateStart, RolloutState, SetAutoUpdate, SetReleaseChannel, UpdateAvailable, UpdateChecked, CHANNELS};
+use pill_proto::fleet::{AutoUpdate, FleetAutoStart, FleetCounts, FleetProgress, FleetRollout, FleetUpdateStart, HubDesktopUpdate, RolloutState, SetAutoUpdate, SetReleaseChannel, UpdateAvailable, UpdateChecked, CHANNELS};
 use pill_proto::*;
 use serde_json::json;
 
@@ -171,6 +171,9 @@ pub(crate) fn progress(ctx: &mut Ctx, a: &FleetProgress) -> R<Output> {
     fleet.counts = a.counts;
     fleet.updated_at = now;
     ctx.put(&mut row)?;
+    // Not `FleetSet`, which is a rollout started or steered: this is said at
+    // every step of one, so screens are told of it.
+    ctx.emit(EventKind::FleetProgressed, ctx::row_ref(&row), json!({ "version": a.target_version, "state": word(state), "wave": a.wave }));
     Ok(Output::Done)
 }
 
@@ -213,9 +216,38 @@ pub(crate) fn update_checked(ctx: &mut Ctx, a: &UpdateChecked) -> R<Output> {
             });
             ctx.emit(EventKind::UpdateAvailable, ctx::row_ref(&row), detail);
         }
-        Some(_) => {}
-        None => offer_gone(ctx, &row, was.as_ref()),
+        None if was.is_some() => offer_gone(ctx, &row, was.as_ref()),
+        // No release newly offered or gone, but the row moved: screens are
+        // told, and nobody is notified of the same release again.
+        _ => {
+            let version = a.available.as_ref().map(|found| plain(&found.version));
+            ctx.emit(EventKind::UpdateChecked, ctx::row_ref(&row), json!({ "version": version, "running": row.hub_version }));
+        }
     }
+    Ok(Output::Done)
+}
+
+/// `hub.desktop_update`: where the update of the desktop app that runs the
+/// hub stands. It moves the row, so every screen is told; how far a download
+/// has come alone does not.
+pub(crate) fn desktop_update(ctx: &mut Ctx, a: &HubDesktopUpdate) -> R<Output> {
+    let mut row = workspace(ctx)?;
+    let same = match (&row.desktop_update, &a.update) {
+        (None, None) => true,
+        (Some(held), Some(now)) => held.same_standing(now),
+        _ => false,
+    };
+    if same {
+        return skipped("it stands there already");
+    }
+    row.desktop_update = a.update.clone();
+    ctx.put(&mut row)?;
+    // Without one the revision stays, and no screen is told of the change.
+    let said = match &row.desktop_update {
+        Some(now) => json!({ "phase": now.phase, "version": now.available_version }),
+        None => json!({ "cleared": true }),
+    };
+    ctx.emit(EventKind::DesktopUpdateSet, ctx::row_ref(&row), said);
     Ok(Output::Done)
 }
 
@@ -246,6 +278,8 @@ pub(crate) fn set_channel(ctx: &mut Ctx, a: &SetReleaseChannel) -> R<Output> {
     row.release_channel = channel.to_owned();
     let was = row.update_available.take();
     ctx.put(&mut row)?;
+    // Said with nothing on offer too, or no screen is told of the switch.
+    ctx.emit(EventKind::ReleaseChannelSet, ctx::row_ref(&row), json!({ "release_channel": row.release_channel }));
     offer_gone(ctx, &row, was.as_ref());
     Ok(Output::Done)
 }

@@ -3,7 +3,7 @@
 // - Sign-in ("Pairing" for a browser, "Permission" for a machine's own setting, "Health" where it signs in to
 //   nothing): the account, the way in it took, its server, what was typed that is not secret, then its state, the
 //   machine it is on, when it was last checked and what ends by itself, a fact a row; the fix as the section's action.
-//   Its level is Can do's alone. A password vault (Bitwarden, OpenBao) says `Locked` and `Unlocks per lease in Inbox`
+//   Its level is Can do's alone. A password vault (Bitwarden, OpenBao) says `Locked` and `Unlocks each time in Inbox`
 //   on a Vault row, with Lock now (NI-W4).
 // - Can do: its level, offered only among the levels the integration offers (#11966). Raising it signs in again, at
 //   the level asked for, since the vendor must grant more: the choice goes back, and the level rises only once the
@@ -30,7 +30,7 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftAfter, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, profilesNow, seenFacts, shownAs, unifiedIds, workingLevel } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, profilesNow, seenFacts, shownAs, unifiedChildrenOf, unifiedIds, workingLevel } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
 import { NOT_SIGNED_IN, lastErrorSays, saidHere } from "./lastError";
@@ -214,17 +214,24 @@ export function autoReauthSays(at: "integration" | "profile" | "off"): { value: 
 }
 
 /**
+ * What a last profile's Disconnect says goes: its integration, as its page is titled; but the browser alone where another
+ * one shown under the same integration stays connected (`others`): "Disconnect Chrome", never "Disconnect Your Browser"
+ * with Dia still there.
+ */
+export const goesAs = (e: Pick<Entry, "id" | "name">, p: Pick<ProfileRow, "name">, others: boolean): string => (others ? p.name : backendName(e));
+
+/**
  * The confirm before a profile goes: the last one disconnects the integration; a browser's pairing is revoked. One that
  * signs in to nothing has no sign-in to remove, so none is said. Dia is "Dia", as its page is titled (`backendName`), and
- * a profile of that same name is not said to be its own only one: what goes is said alone.
+ * a profile of that same name is not said to be its own only one: what goes is said alone. `others`: as `goesAs`.
  */
-export function removeSays(e: Pick<Entry, "id" | "auth" | "name"> & Partial<Pick<Entry, "setup">>, k: Pick<ConnectionRow, "way"> | undefined, p: Pick<ProfileRow, "name" | "provider">, last: boolean, here: string): { title: string; lead: string; ok: string } {
+export function removeSays(e: Pick<Entry, "id" | "auth" | "name"> & Partial<Pick<Entry, "setup">>, k: Pick<ConnectionRow, "way"> | undefined, p: Pick<ProfileRow, "name" | "provider">, last: boolean, here: string, others = false): { title: string; lead: string; ok: string } {
   const stays = t("settings.profile.extensionStaysBrowserUntilRemove");
-  const name = backendName(e);
+  const name = goesAs(e, p, others);
   if (e.auth === "extension_pair")
     return {
       title: last ? t("settingsInline.profile.disconnect", { name }) : t("settings.profile.revokeSPairing", { name: p.name }),
-      lead: t("settings.profile.agentsCanNoLongerUse", { v: last ? t("settings.profile.onlyBrowser", { name: p.name }) : "", name: p.name, here, stays }),
+      lead: t("settings.profile.agentsCanNoLongerUse", { v: last && !others ? t("settings.profile.onlyBrowser", { name: p.name }) : "", name: p.name, here, stays }),
       ok: last ? t("settingsInline.agentManagedSandboxes.disconnect2") : t("settings.places.revoke"),
     };
   const goes = profileSignsIn(e, p, k) ? t("settings.profile.signRemoved", { here }) : "";
@@ -755,7 +762,17 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   const [why, setWhy] = createSignal("");
   const pair = () => props.entry.auth === "extension_pair";
   const last = () => profilesOf(rows.profiles(), props.entry.id).length <= 1;
-  const says = () => removeSays(props.entry, props.k, props.p, last(), props.here);
+  /** Dia still connected, on Chrome's page: Dia's own already goes by its own name. */
+  const others = () => unifiedChildrenOf(props.entry.id).some((id) => !!connectionOf(rows.connections(), id));
+  /**
+   * Where the last one's Disconnect goes back to: Your Browser's page while another browser on it stays connected, from
+   * Chrome's page or Dia's, as with one of two paired; else the list.
+   */
+  const back = (): string[] => {
+    const page = shownAs(props.entry.id);
+    return unifiedIds(page).some((id) => id !== props.entry.id && !!connectionOf(rows.connections(), id)) ? [page] : [];
+  };
+  const says = () => removeSays(props.entry, props.k, props.p, last(), props.here, others());
   const uses = () =>
     props.places
       .filter((pl) => {
@@ -770,8 +787,9 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     const { entry, k, p, here } = props;
     // Never over a list still on its way: one of two would be taken for the last, and the other's pairing left behind.
     if (!rows.profilesLoaded()) return;
-    const name = backendName(entry);
+    const name = goesAs(entry, p, others());
     const wasLast = last();
+    const to = wasLast ? back() : [entry.id];
     const paired = pair();
     setBusy(true);
     const stayed = late.pressed();
@@ -794,12 +812,12 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     const left = leftAfter(entry, k, [p], a, here);
     if (earlier.length) toast(doneSays(name, [...earlier, { names: p.name, one: true, left, of: entry.id }]));
     else toast(left ? noteAfter(done, left.trim()) : done);
-    if (still) props.go("integrations", wasLast ? [] : [entry.id]);
+    if (still) props.go("integrations", to);
   };
   return (
     <>
       <LDanger
-        label={rows.profilesLoaded() && last() ? t("settingsInline.area.disconnect", { name: backendName(props.entry) }) : pair() ? t("settings.profile.revokePairing") : t("settings.profile.removeProfile2")}
+        label={rows.profilesLoaded() && last() ? t("settingsInline.area.disconnect", { name: goesAs(props.entry, props.p, others()) }) : pair() ? t("settings.profile.revokePairing") : t("settings.profile.removeProfile2")}
         disabled={!rows.profilesLoaded()}
         onPress={() => {
           // Opened again while it runs, it is the same press; one refused while this was closed says why once.

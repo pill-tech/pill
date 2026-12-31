@@ -137,10 +137,10 @@ if want tests; then
 fi
 
 if want fulltests; then
-  # Every suite `npm test` runs (test/*.test.mjs), one file at a time, never a hand-picked list. A file that fails is run
-  # again at HEAD (a flake?) and at the base (`BASE_SRC` put back, its own tests too): only one failing twice at HEAD and
-  # passing at the base is the change's.
-  step "every suite: test/*.test.mjs"
+  # Every suite `npm test` runs (as tools/list-unit-tests.mjs has them: those in test/, and those in src/ none of them
+  # imports), one file at a time, never a hand-picked list. A file that fails is run again at HEAD (a flake?) and at the
+  # base (`BASE_SRC` put back, its own tests too): only one failing twice at HEAD and passing at the base is the change's.
+  step "every suite npm test runs"
   CHROME=$(sh "$ROOT/pill/client/sync/bench/chrome.sh" 2>"$LOGS/chrome.log" | tail -1); export CHROME
   mkdir -p "$LOGS/full"
   # FULL_SHARD=i/n runs every n-th file from the i-th (0-based), so the suite splits over n jobs; each file's result is
@@ -150,15 +150,21 @@ if want fulltests; then
   # port between files is told apart from a real failure.
   jobs=${FULL_JOBS:-6}
   list=(); k=0
-  for f in "$APP"/test/*.test.mjs; do
-    k=$((k + 1)); [ $(((k - 1) % sn)) = "$si" ] && list+=("$(basename "$f")")
-  done
-  one() { if (cd "$APP" && timeout 1200 node --test --test-concurrency=1 --test-timeout=180000 "test/$1" >"$LOGS/full/$1.log" 2>&1); then echo "  ok $1"; else echo "  FAILED $1"; fi; }
+  (cd "$APP" && node --input-type=module -e '
+    import { classify } from "./tools/list-unit-tests.mjs";
+    const { unit, excluded } = classify();
+    for (const file of [...unit, ...excluded.map((e) => e.file)].sort()) console.log(file);
+  ') >"$LOGS/full/files.txt"; RES[fulltests_list]=$?
+  while read -r f; do
+    k=$((k + 1)); [ $(((k - 1) % sn)) = "$si" ] && list+=("$f")
+  done <"$LOGS/full/files.txt"
+  # A file's log is named by its path, `/` as `__`.
+  one() { if (cd "$APP" && timeout 1200 node --test --test-concurrency=1 --test-timeout=180000 "$1" >"$LOGS/full/${1//\//__}.log" 2>&1); then echo "  ok $1"; else echo "  FAILED $1"; fi; }
   export -f one; export APP LOGS
   printf '%s\n' "${list[@]}" | xargs -P "$jobs" -I{} bash -c 'one "$1"' _ {} | tee "$LOGS/full/results.txt"
   fails=()
   while read -r t; do
-    (cd "$APP" && timeout 1200 node --test --test-concurrency=1 --test-timeout=180000 "test/$t" >"$LOGS/full/$t.alone.log" 2>&1) && echo "  ok alone $t (failed beside others)" || fails+=("$t")
+    (cd "$APP" && timeout 1200 node --test --test-concurrency=1 --test-timeout=180000 "$t" >"$LOGS/full/${t//\//__}.alone.log" 2>&1) && echo "  ok alone $t (failed beside others)" || fails+=("$t")
   done < <(sed -n 's/^  FAILED //p' "$LOGS/full/results.txt")
   n=${#list[@]}
   echo "  shard $shard: $n of $k files, ${#fails[@]} failed alone too"
@@ -166,13 +172,13 @@ if want fulltests; then
   for t in "${fails[@]}"; do
     again=1 # it failed alone too, above
     base=skipped
-    if [ -n "${BASE_APP:-}" ] && [ -f "$BASE_APP/test/$t" ]; then
-      (cd "$BASE_APP" && timeout 1200 node --test --test-concurrency=1 --test-timeout=180000 "test/$t" >"$LOGS/full/$t.base.log" 2>&1); base=$?
+    if [ -n "${BASE_APP:-}" ] && [ -f "$BASE_APP/$t" ]; then
+      (cd "$BASE_APP" && timeout 1200 node --test --test-concurrency=1 --test-timeout=180000 "$t" >"$LOGS/full/${t//\//__}.base.log" 2>&1); base=$?
     fi
     verdict="pre-existing or environment"
     [ "$again" != 0 ] && [ "$base" = 0 ] && { verdict="THE CHANGE'S"; mine=$((mine + 1)); }
     echo "  FAIL $t: again=$again base=$base: $verdict"
-    grep -m6 -E "not ok|AssertionError|Error:" "$LOGS/full/$t.alone.log" | cut -c1-240 | sed 's/^/      /'
+    grep -m6 -E "not ok|AssertionError|Error:" "$LOGS/full/${t//\//__}.alone.log" | cut -c1-240 | sed 's/^/      /'
   done
   RES[fulltests_mine]=$mine
   (cd "$APP" && npm run -s layout-lint >"$LOGS/layout-lint.log" 2>&1); RES[layout_lint]=$?

@@ -45,7 +45,9 @@ import {
   dashboardName,
   declared,
   faultAction,
+  faultFoundAt,
   faultOf,
+  faultWords,
   featureOf,
   isSelfOnly,
   linesTarget,
@@ -384,6 +386,8 @@ function LSec(props: { title?: string; children: JSX.Element }): JSX.Element {
 
 /** What `channel.check` said, as a channel's page reads it: never a key. */
 interface PageCheck {
+  /** The hub's words for the fault as this was asked (`faultWords`). */
+  heard?: string;
   ok: boolean;
   error_kind?: string;
   reason?: string;
@@ -657,11 +661,13 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
   // `missing`, `invalid` and `conflict`, sent with no secrets as the wizard sends it when it resumes (8.2).
   const { checked, checking, check } = liveCheck<PageCheck>({
     fault: createMemo(() => faultOf(props.c, health())),
+    foundAt: createMemo(() => faultFoundAt(props.c, health())),
     can: () => !!pluginId() && !away(),
     ask: async () => {
+      const heard = str(health()?.reason);
       const now = savedHere && savedHere.over === props.c.rev ? savedHere.settings : settings();
       const out = await act("channel.check", resumeCheck({ name: name(), plugin: pluginId() }, now).args);
-      return out.ok ? checkOfOutput(out.output) : null;
+      return out.ok ? { ...checkOfOutput(out.output), heard } : null;
     },
     failed: () => say(t("assistant.lines.checkFailed")),
   });
@@ -671,7 +677,7 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
   const atFault = () => away() || (checked() ? !checked()!.ok : channelState(props.c, health()).fault);
   const stateWord = () => (checked()?.ok && !away() && !line().paused && props.c.setting_up !== true ? t("assistant.connected") : pageStateWord(props.c, checked() && !checked()!.ok ? { state: "down" } : health(), checking()));
   const faultKind = () => checked()?.error_kind ?? (str(health()?.error_kind) || undefined);
-  const faultReason = () => (away() ? stoppedWords(places(), ctx.d.nodes(), str(ctx.d.workspace()?.local_node), str(props.c.place)) : checked()?.reason ?? str(health()?.reason));
+  const faultReason = () => (away() ? stoppedWords(places(), ctx.d.nodes(), str(ctx.d.workspace()?.local_node), str(props.c.place)) : faultWords(checked(), health()));
   const fault = createMemo<FaultAction>(() => (away() ? { label: t("assistant.lines.runOnHub"), field: null, which: null } : faultAction(faultKind(), fields(), checked())));
   const update = async (patch: Row) => {
     const out = await act("assistant.line.update", { line: name(), ...patch });

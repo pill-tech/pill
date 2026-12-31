@@ -9,6 +9,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Cloud servers, firewalls, snapshots and object storage",
+  "about": "Creates, reinstalls or cancels VPS and VDS servers, and manages private networks and stored SSH keys.",
   "tags": ["cloud", "servers", "contabo", "vps", "vds", "firewalls", "snapshots"],
   "setup_url": "https://my.contabo.com/api/details",
   "category": "software_cloud",

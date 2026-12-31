@@ -38,6 +38,12 @@
 # check` or `cargo clippy` with `--all-targets`. A plain `cargo check -p X`
 # has the crate's own features; add `-p pill-workspace-hack` to share what
 # the others compiled.
+#
+# A `cargo build` that names an example has them too, in every program it
+# builds: client/sync's `npm run stand-in` makes its pill-hub that way, with
+# this list and the hub's other dev-dependency features (pill-release's
+# test-fixtures, pill-git-confine's testing). That hub is for tests, demos and
+# client/sync's `measure` and `scale`, never to ship.
 hakari-package = "pill-workspace-hack"
 dep-format-version = "4"
 resolver = "2"

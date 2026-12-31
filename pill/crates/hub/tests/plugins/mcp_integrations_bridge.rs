@@ -53,15 +53,19 @@ fn bundled() -> PathBuf {
 /// `ex-tools` and `ex-local` made from Perplexity's manifest.
 fn plugins(dir: &Path) -> PathBuf {
     let root = dir.join("plugins");
-    let read = |id: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(bundled().join(id).join("pill-plugin.json")).unwrap()).unwrap() };
-    let mut made = vec![("perplexity", read("perplexity")), ("better-stack", read("better-stack"))];
-    let mut tools = read("perplexity");
+    let read = |manifest: PathBuf| -> Value { serde_json::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap() };
+    // Each path whole and literal: the merge train's drift guard reads them
+    // here, for RUNTIME_READS (pill-merge-train.mjs).
+    let perplexity = read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/perplexity/pill-plugin.json"));
+    let better_stack = read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/better-stack/pill-plugin.json"));
+    let mut made = vec![("perplexity", perplexity.clone()), ("better-stack", better_stack)];
+    let mut tools = perplexity.clone();
     tools["id"] = json!("dev.pill.ex-tools");
     tools["name"] = json!("Ex Tools");
     tools["runtime"]["command"] = json!("ex-tools-mcp");
     tools["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
     made.push(("ex-tools", tools));
-    let mut local = read("perplexity");
+    let mut local = perplexity;
     local["id"] = json!("dev.pill.ex-local");
     local["name"] = json!("Ex Local");
     local["runtime"]["command"] = json!("ex-local-mcp");

@@ -1,0 +1,128 @@
+/* A project's Overview, redesigned (project/ProjectOverview.tsx): the frame is an overview's (glance/glance.css: the bar and
+   the composer stay, what is between them scrolls); here are its wider canvas, the row that says a project is off, and the
+   band of what is now. The outcomes are outcome/ledger.css. */
+
+/* The outcomes take 960px, so a long title stands on one line beside its figures; the composer keeps a thread's 768 on the
+   same centre line, where it is once its first message has opened the discussion. */
+.bd .app.r27:not(.phn) > .main.dk.s10e.pjo.po > .mh {
+  margin-inline: max(16px, calc((100% - 960px) / 2));
+}
+.bd .app.r27:not(.phn) > .main.dk.s10e.pjo.po > .pj-gl {
+  padding-inline: max(16px, calc((100% - 960px) / 2));
+}
+.po > .pj-gl {
+  gap: 20px;
+}
+
+/* What runs under the bar fades out, as what runs under the composer does (glance.css), never a title cut in half. */
+.bd .app.r27:not(.phn) > .main.dk.s10e.pjo.po > .pj-gl[data-under] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+/* ---------- paused or stopped ---------- */
+.po-off {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 6px 6px 12px;
+  padding-inline: 12px 6px;
+  box-sizing: border-box;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.po-off > .ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+.po-off > .u-btn {
+  margin-inline-start: auto;
+  background: var(--u-control);
+}
+
+/* ---------- now ---------- */
+.nb > .gl-h {
+  margin-bottom: 8px;
+}
+/* The names whole where there is room, short where there is not; said whole either way (each choice's own name). */
+.nb-s {
+  display: none;
+}
+.nb-seg > button,
+.nb > .gl-h > .nb-one {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+}
+.nb-seg > button {
+  align-items: center;
+}
+.nb-seg > button > b,
+.nb-one > b {
+  color: var(--u-text-2);
+  font-weight: 500;
+}
+.nb-seg > button > b.yours,
+.nb-one > b.yours {
+  color: var(--u-text);
+  font-weight: 600;
+}
+.app .nb .nb-end {
+  display: none;
+}
+/* Every list's rows are one height, whatever a row has to say, so the outcomes under the band stand still as it changes
+   list. */
+.nb .gl-l > .gl-r,
+.nb .gl-l > .gl-r > .gl-o {
+  min-height: max(52px, var(--u-row-2));
+}
+.nb-none {
+  display: flex;
+  align-items: center;
+  min-height: var(--u-row-2);
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+@container gl (max-width: 440px) {
+  .nb > .gl-h > .nb-seg {
+    display: flex;
+    flex: 1;
+  }
+  .nb-seg > button {
+    flex: 1;
+    padding-inline: 4px;
+  }
+  .nb-seg .nb-w {
+    display: none;
+  }
+  .nb-seg .nb-s {
+    display: inline;
+  }
+  .app .gl .nb .nb-top {
+    display: none;
+  }
+  /* A finger's height, in the room that parts the band from the outcomes. */
+  .app .gl .nb .nb-end {
+    display: inline-flex;
+    margin-block: -4px -12px;
+  }
+  /* The rank stands on the title's first line, at its end. */
+  .nb .gl-n {
+    width: auto;
+    min-width: 28px;
+  }
+}
+/* High Contrast paints the choice made, and says the ink on it: its count is in that ink, not the page's. */
+@media (forced-colors: active) {
+  .nb-seg > button > b,
+  .nb-seg > button > b.yours {
+    color: inherit;
+  }
+}

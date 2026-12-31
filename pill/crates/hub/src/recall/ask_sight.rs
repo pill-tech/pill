@@ -9,21 +9,24 @@
 //! by the rule the record's own commands name one by
 //! (`SqliteStore::asks_unseen_by`, `Viewer::sees_ask`): one the thread does
 //! not see is left out, and is never named as what replaced another
-//! document. A removed thread is judged by its row as it was kept, so what
-//! an open one left is still remembered.
+//! document. A removed thread an ask of a project names is judged by its row
+//! as it was kept, so what an open one left there is still remembered; one
+//! an ask in no project names fails closed, and only the member and the hub
+//! are told of that ask from then on, never the owner's assistant.
 //!
 //! Every read of the tier for a caller goes through here
 //! ([`search`], [`by_ids`], [`superseded_for`], [`catalogue`]), but for a
 //! turn's own relevance, which holds every kind to a stricter sight of its
 //! own (`relevance::hold_to_sight`). What is left out never takes a place: a
-//! read goes on for more until it has as many as it was asked for, or there
-//! are no more. The member and the hub, who see every ask, are given what
-//! the tier gives.
+//! read goes on for more, a page at a time, until it has as many as it was
+//! asked for or there are no more, through `CURATED_READ_MOST` documents at
+//! most (`pill_record::curated_filled`). The member and the hub, who see
+//! every ask, are given what the tier gives.
 
 use std::collections::{HashMap, HashSet};
 
 use pill_proto::{Ask, Millis, ProjectId, Thread};
-use pill_record::{CatalogueEntry, CuratedHit, CuratedReach, SqliteStore, StoreError, Superseded};
+use pill_record::{curated_filled, CatalogueEntry, CatalogueOf, CuratedHit, CuratedReach, SqliteStore, StoreError, Superseded, CURATED_READ_MOST};
 
 /// The asks a thread sees among the curated tier's documents, each weighed
 /// once.
@@ -118,33 +121,11 @@ impl Found for CatalogueEntry {
     }
 }
 
-/// How many times as many are read each time what was left out leaves too
-/// few.
-const READ_ON: u32 = 4;
-
-/// The first `limit` that `hold` leaves of what `read` gives, asked for as
-/// many as it is told: read again for more while too few are left and there
-/// are more.
-fn filled<T>(limit: u32, mut read: impl FnMut(u32) -> Result<Vec<T>, StoreError>, mut hold: impl FnMut(Vec<T>) -> Result<Vec<T>, StoreError>) -> Result<Vec<T>, StoreError> {
-    let mut asked = limit;
-    loop {
-        let found = read(asked)?;
-        let last = found.len() < asked as usize || asked == u32::MAX;
-        let mut left = hold(found)?;
-        if last || left.len() >= limit as usize {
-            left.truncate(limit as usize);
-            return Ok(left);
-        }
-        asked = asked.saturating_mul(READ_ON);
-    }
-}
-
 /// `SqliteStore::curated_search`, for whom `reach` is of: at most `limit` of
 /// what it is told of.
 pub(crate) fn search(store: &SqliteStore, reach: &CuratedReach, words: &str, kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> Result<Vec<CuratedHit>, StoreError> {
-    let read = |most: u32| store.curated_search(reach, words, kinds, after, before, most);
-    let Some(mut sight) = AskSight::of(store, reach)? else { return read(limit) };
-    filled(limit, read, |hits| sight.hold(hits))
+    let Some(mut sight) = AskSight::of(store, reach)? else { return store.curated_search(reach, words, kinds, after, before, limit) };
+    curated_filled(limit, CURATED_READ_MOST, |past, most| store.curated_search_page(reach, words, kinds, after, before, past, most), |hits| sight.hold(hits))
 }
 
 /// `SqliteStore::curated_get_by_ids`, for whom `reach` is of.
@@ -179,34 +160,13 @@ pub(crate) fn catalogue(store: &SqliteStore, reach: &CuratedReach, words: &str, 
         return Ok(left);
     }
     // Some were left out: each of the two read on for others in their places.
-    let mut out = filled(newest, |most| store.curated_catalogue(reach, words, kinds, most, 0), |entries| sight.hold(entries))?;
+    let page = |of| move |past, most| store.curated_catalogue_page(reach, words, kinds, of, past, most);
+    let mut out = curated_filled(newest, CURATED_READ_MOST, page(CatalogueOf::Newest), |entries| sight.hold(entries))?;
     let had: HashSet<String> = out.iter().map(|entry| entry.doc_id.clone()).collect();
-    out.extend(filled(
-        matched,
-        |most| store.curated_catalogue(reach, words, kinds, 0, most),
-        |entries| {
-            let mut left = sight.hold(entries)?;
-            left.retain(|entry| !had.contains(&entry.doc_id));
-            Ok(left)
-        },
-    )?);
+    out.extend(curated_filled(matched, CURATED_READ_MOST, page(CatalogueOf::Matched), |entries| {
+        let mut left = sight.hold(entries)?;
+        left.retain(|entry| !had.contains(&entry.doc_id));
+        Ok(left)
+    })?);
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// As many as were asked for are given while there are that many, in
-    /// their order, whatever is left out before them.
-    #[test]
-    fn what_is_left_out_is_read_past() {
-        let read = |all: u32| move |most: u32| Ok((0..all.min(most)).collect::<Vec<u32>>());
-        let past = |least: u32| move |found: Vec<u32>| Ok(found.into_iter().filter(|n| *n >= least).collect::<Vec<u32>>());
-        assert_eq!(filled(3, read(10), past(0)).unwrap(), [0, 1, 2]);
-        assert_eq!(filled(3, read(5_000), past(4_000)).unwrap(), [4_000, 4_001, 4_002]);
-        assert_eq!(filled(3, read(4_001), past(4_000)).unwrap(), [4_000]);
-        assert_eq!(filled(3, read(12), past(12)).unwrap(), [0u32; 0]);
-        assert_eq!(filled(0, read(12), past(1)).unwrap(), [0u32; 0]);
-    }
 }

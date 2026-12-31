@@ -142,11 +142,11 @@ export function focusStep(bar: HTMLElement | null | undefined, step: HeldStep, a
 /** What is modal over a file: its own keys, wherever the focus is. */
 const MODAL = '[role="dialog"][aria-modal="true"], [role="alertdialog"], dialog[open], [role="menu"]';
 
-/** Whether an arrow pressed now is the walk's: nothing has the focus, or the Overlay, the file's name, `×` or a step has. */
+/** Whether an arrow pressed now is the walk's: nothing has the focus, or the Overlay, the frame over a thread, the file's name, `×` or a step has. */
 function walks(file: HTMLElement): boolean {
   if (file.closest("[inert]")) return false;
   const on = pageFocus();
-  if (on && on !== document.body) return on.matches(".dlo") ? on.contains(file) : file.contains(on) && on.matches(".dlv-title, .dlv-close, [data-step]");
+  if (on && on !== document.body) return on.matches(".dlo, .dlp") ? on.contains(file) : file.contains(on) && on.matches(".dlv-title, .dlv-close, [data-step]");
   return ![...document.querySelectorAll(MODAL)].some((m) => !m.contains(file) && !m.closest("[inert]") && m.getClientRects().length > 0);
 }
 

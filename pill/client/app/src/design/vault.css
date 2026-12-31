@@ -1365,6 +1365,15 @@ html[data-u-at="phone"] .vt-set-e > .vt-seg.u-seg {
   border-radius: calc(var(--u-r-window) + 4px);
   background: var(--u-step);
   cursor: text;
+  transition: background-color 120ms linear;
+}
+/* Typed in, it is lit a step, and what stands in it with it. On a panel half that step: at 8% its placeholder falls under
+   4.5:1 (a phone's rows stand on one with no `.u-on-panel`: settings-surfaces.css). */
+.vt-tf-f:focus-within {
+  background: color-mix(in srgb, var(--u-text) 8%, var(--u-step));
+}
+:is(.u-on-panel, html[data-u-at="phone"]) .vt-tf-f:focus-within {
+  background: color-mix(in srgb, var(--u-text) 4%, var(--u-step));
 }
 .vt-tk {
   display: inline-flex;
@@ -1376,6 +1385,7 @@ html[data-u-at="phone"] .vt-set-e > .vt-seg.u-seg {
   background: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
   color: var(--u-text);
   font: var(--u-t-ui);
+  transition: background-color 120ms linear;
 }
 .vt-tk-t {
   min-width: 0;
@@ -1423,6 +1433,12 @@ html[data-u-at="phone"] .vt-set-e > .vt-seg.u-seg {
 .vt-tf-go.u-btn {
   flex: none;
   background: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
+}
+.vt-tf-f:focus-within :is(.vt-tk, .vt-tf-go.u-btn) {
+  background: color-mix(in srgb, var(--u-text) 20%, var(--u-step));
+}
+:is(.u-on-panel, html[data-u-at="phone"]) .vt-tf-f:focus-within :is(.vt-tk, .vt-tf-go.u-btn) {
+  background: color-mix(in srgb, var(--u-text) 16%, var(--u-step));
 }
 .vt-tf-h.u-field-h {
   margin: 0;

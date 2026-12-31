@@ -372,7 +372,7 @@ test("a note on a picture in a live page with no part to answer is the page's ow
 
 test("every Markdown host of an ask, a page, a notice and a deliverable says where its pictures' notes go", () => {
   const words = src("md/Words.tsx");
-  assert.match(words, /still: !!props\.stillImages,\s*noteTo: \(\) => props\.noteTo,/, "hub pictures take the words' noteTo");
+  assert.match(words, /still: told\.stillImages,\s*noteTo: \(\) => given\(\)\.noteTo,/, "hub pictures take the words' noteTo");
   assert.match(src("md/LocalImage.tsx"), /const notesTo = \(\): PictureNotesTo => \(props\.noteTo !== undefined \? props\.noteTo : draft\(\)\);/);
   assert.match(src("md/LocalImage.tsx"), /showFile\(\{ kind: "local", blob, name: file \|\| "Picture" \}, notesTo\(\),/);
   assert.match(src("review/Review.tsx"), /stillImages=\{props\.still\} noteTo=\{props\.noteTo\} \/>/);

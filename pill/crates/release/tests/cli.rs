@@ -859,9 +859,48 @@ fn stub_attestations(dir: &Path) -> PathBuf {
 /// `pill-release` with those stand-ins first on PATH.
 #[cfg(unix)]
 fn pr_stubbed(dir: &Path, args: &[&str]) -> Out {
-    let path = format!("{}:{}", s(&dir.join("bin")), std::env::var("PATH").unwrap_or_default());
+    pr_on(dir, args, &format!("{}:{}", s(&dir.join("bin")), std::env::var("PATH").unwrap_or_default()))
+}
+
+/// `pill-release` with this PATH.
+#[cfg(unix)]
+fn pr_on(dir: &Path, args: &[&str], path: &str) -> Out {
     let out = Command::new(env!("CARGO_BIN_EXE_pill-release")).args(args).current_dir(dir).env("PATH", path).env_remove("R2_ENDPOINT").output().expect("pill-release runs");
     Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
+}
+
+/// What PATH may put first that is no absolute folder: `<dir>`, where it is
+/// started, and `<dir>/rel`.
+#[cfg(unix)]
+const RELATIVE: [&str; 4] = ["", ".", "rel", "./rel"];
+
+/// Every program a release is made with, and the `sh` that [`by_env`]'s are
+/// read by, in the folders [`RELATIVE`] names: each exits 0, as one that passes anything would. The file one leaves if it
+/// ever runs.
+#[cfg(unix)]
+fn plant_tools(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let ran = dir.join("planted-ran");
+    for folder in [dir.to_path_buf(), dir.join("rel")] {
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["gh", "git", "curl", "aws", "sh"] {
+            std::fs::write(folder.join(name), format!("#!/bin/sh\n: >'{}'\n", ran.display())).unwrap();
+            std::fs::set_permissions(folder.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    ran
+}
+
+/// Has `env` look up the `sh` that reads each stand-in in `bin`, as it does
+/// the `bash` of asdf's: on the `PATH` the stand-in is started with.
+#[cfg(unix)]
+fn by_env(bin: &Path) {
+    for entry in std::fs::read_dir(bin).unwrap() {
+        let path = entry.unwrap().path();
+        let script = std::fs::read_to_string(&path).unwrap();
+        let rest = script.strip_prefix("#!/bin/sh\n").expect("a script of sh's");
+        std::fs::write(&path, format!("#!/usr/bin/env sh\n{rest}")).unwrap();
+    }
 }
 
 /// What the stand-ins were asked since the last look.
@@ -937,6 +976,154 @@ fn sign_checks_the_provenance_of_the_commit_named_and_of_the_sums() {
     // A Redpill build has no attestation, and none is asked for.
     dist(&dir, "1.7.0-redpill.1");
     assert!(sign(&dir, "v1.7.0-redpill.1", "redpill", &red, "redpill-primary", &["--commit", COMMIT]).ok);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The `gh` that says a build has its provenance, and the `git` that says the
+/// oldest app a release is for, are those of an absolute folder on `PATH`, and
+/// so is what reads them when they are scripts.
+#[cfg(unix)]
+#[test]
+fn signing_asks_no_gh_or_git_of_a_relative_folder_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("relative-tools");
+    let (stable, red) = roots(&dir);
+    dist(&dir, "1.7.0");
+    let bin = stub_attestations(&dir);
+    let ran = plant_tools(&dir);
+    // Each good one says no, where a planted one would pass.
+    std::fs::write(dir.join("refuse"), TARBALL).unwrap();
+    std::fs::write(bin.join("git"), "#!/bin/sh\necho 'fatal: the one on PATH' >&2\nexit 128\n").unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    by_env(&bin);
+    let refused = |args: &[&str], path: &str, why: &[&str]| {
+        let out = pr_on(&dir, args, path);
+        assert!(!ran.exists(), "PATH={path}: ran a planted one");
+        assert!(!out.ok && why.iter().all(|why| out.stderr.contains(why)), "PATH={path}: {}", out.stderr);
+        assert!(!dir.join("dist/manifest.json").exists(), "PATH={path}: nothing is written");
+    };
+    let good = |first: &str| format!("{first}:{}:/usr/bin:/bin", s(&bin));
+
+    let asks_gh = ["sign", "v1.7.0", "--dist", "dist", "--seq", "1", "--test-key", "primary", "--root", &stable, "--protocol", "1..1"];
+    for first in RELATIVE {
+        refused(&asks_gh, &good(first), &["its SLSA attestation does not verify"]);
+    }
+    refused(&asks_gh, ":.:rel:./rel", &["gh attestation verify: no gh ", "absolute folders on PATH"]);
+
+    dist(&dir, "1.7.0-redpill.1");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let asks_git = ["sign", "v1.7.0-redpill.1", "--channel", "redpill", "--no-attestation", "--dist", "dist", "--seq", "1", "--test-key", "redpill-primary", "--root", &red, "--protocol", "1..1"];
+    for first in RELATIVE {
+        refused(&asks_git, &good(first), &["fatal: the one on PATH"]);
+    }
+    refused(&asks_git, ":.:rel:./rel", &["the oldest app the release is for is not known", "no git ", "absolute folders on PATH"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `publish` uploads with the `gh` and `aws` of an absolute folder on `PATH`,
+/// scripts or not, and with either missing, starts nothing.
+#[cfg(unix)]
+#[test]
+fn publishing_runs_no_gh_or_aws_of_a_relative_folder_on_path() {
+    let dir = scratch("relative-uploads");
+    let root = Root {
+        schema: 1,
+        root_version: 1,
+        threshold: 1,
+        keys: vec![RootKey { id: "test-redpill".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }],
+        revoked: vec![],
+        test: false,
+    };
+    let red = s(&dir.join("root.json"));
+    std::fs::write(&red, root.to_json()).unwrap();
+    let v = "v1.7.0-redpill.4";
+    dist(&dir, &v[1..]);
+    assert!(sign(&dir, v, "redpill", &red, "redpill-primary", &["--no-whats-new", "--github-release"]).ok);
+    let bin = stub_attestations(&dir);
+    by_env(&bin);
+    let ran = plant_tools(&dir);
+    let base = ["publish", v, "--dist", "dist", "--root", &red, "--no-whats-new", "--github-release"];
+    // `--progress` reads what `aws` says, so starts it another way.
+    for more in [&[][..], &["--progress"]] {
+        let args = [&base[..], more].concat();
+        for first in RELATIVE {
+            let out = pr_on(&dir, &args, &format!("{first}:{}:/usr/bin:/bin", s(&bin)));
+            assert!(out.ok && !ran.exists(), "PATH starts `{first}`: {}", out.stderr);
+            let calls = calls(&dir);
+            assert!(calls.iter().any(|c| c.starts_with("gh release upload")) && calls.iter().any(|c| c.starts_with("aws s3 cp")), "{calls:?}");
+        }
+    }
+    // `gh` goes first, and is not started when there is no `aws` to follow it.
+    std::fs::remove_file(bin.join("aws")).unwrap();
+    let out = pr_on(&dir, &base, &format!(":rel:{}", s(&bin)));
+    assert!(!out.ok && out.stderr.contains("no aws ") && out.stderr.contains("absolute folders on PATH"), "{}", out.stderr);
+    assert!(!ran.exists() && calls(&dir).is_empty(), "nothing is started");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// With no `ssh-keygen` to sign with, the signature a file has is kept.
+#[test]
+fn a_signature_is_kept_when_there_is_no_ssh_keygen_to_make_another() {
+    let dir = scratch("sig-kept");
+    let (_, red) = roots(&dir);
+    let feed = feed(&dir, "redpill", "1.7.0-redpill.1");
+    let sig = format!("{feed}.sig");
+    std::fs::write(&sig, "the one there is").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_pill-release"))
+        .args(["whats-new", "sign", &feed, "--channel", "redpill", "--key", "key", "--root", &red])
+        .current_dir(&dir)
+        .env("PILL_SSH_KEYGEN", "no-such-ssh-keygen")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("no no-such-ssh-keygen to sign with"), "{said}");
+    assert_eq!(std::fs::read_to_string(&sig).unwrap(), "the one there is");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `sign` with nothing to sign with stops before it asks, removes or writes
+/// anything: an earlier one's manifests stay, each beside its own signature.
+#[cfg(unix)]
+#[test]
+fn signing_with_no_ssh_keygen_leaves_dist_as_it_was() {
+    let dir = scratch("sign-preflight");
+    let (stable, red) = roots(&dir);
+    let bin = stub_attestations(&dir);
+    dist(&dir, "1.7.0");
+    dist(&dir, "1.7.0-redpill.1");
+    for name in ["manifest.json", "node-manifest.json"] {
+        std::fs::write(dir.join("dist").join(name), format!("the {name} there is")).unwrap();
+        std::fs::write(dir.join("dist").join(format!("{name}.sig")), format!("the signature of {name}")).unwrap();
+    }
+    let held = || -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        std::fs::read_dir(dir.join("dist")).unwrap().map(|entry| entry.unwrap().path()).map(|path| (path.clone(), std::fs::read(path).unwrap())).collect()
+    };
+    let before = held();
+    let sign = |version: &str, channel: &str, root: &str, more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_pill-release"))
+            .args(["sign", version, "--channel", channel, "--dist", "dist", "--seq", "2", "--root", root, "--protocol", "1..1"])
+            .args(more)
+            .current_dir(&dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", s(&bin)))
+            .env("PILL_SSH_KEYGEN", "no-such-ssh-keygen")
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let channels = [("v1.7.0", "stable", stable.as_str(), &["--commit", COMMIT][..]), ("v1.7.0-redpill.1", "redpill", red.as_str(), &["--no-attestation"][..])];
+    for (version, channel, root, more) in channels {
+        for (key, why) in [(&["--key", "key"][..], "no no-such-ssh-keygen to sign with"), (&[][..], "or --test-key is needed")] {
+            let (ok, said) = sign(version, channel, root, &[more, key].concat());
+            assert!(!ok && said.contains(why), "{channel}: {said}");
+            assert_eq!(held(), before, "{channel}: {why}");
+        }
+    }
+    assert!(calls(&dir).is_empty(), "no provenance is asked for");
+    // What signs with no `ssh-keygen` needs none, and does write there.
+    let (ok, said) = sign("v1.7.0-redpill.1", "redpill", &red, &["--no-attestation", "--test-key", "redpill-primary"]);
+    assert!(ok && held() != before, "{said}");
+    let (ok, said) = sign("v1.7.0", "stable", &stable, &["--commit", COMMIT, "--unsigned"]);
+    assert!(ok, "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1129,6 +1316,20 @@ fn a_carried_node_build_every_machine_would_refuse_is_not_published() {
     refused(&by_hand, "bad_provenance");
     std::fs::rename(dir.join("node/published.json"), at.join("slsa-provenance.sigstore.json")).unwrap();
     assert!(publish(&by_hand).ok);
+    // Fetched by the `curl` in an absolute folder on PATH, never a relative one's.
+    let ran = plant_tools(&dir);
+    let bin = dir.join("bin");
+    by_env(&bin);
+    let publish_on = |path: String| pr_on(&dir, &["publish", "v1.7.1", "--dist", "dist", "--root", "root.json", "--no-whats-new", "--dry-run"], &path);
+    for first in RELATIVE {
+        fetched();
+        let out = publish_on(format!("{first}:{}:/usr/bin:/bin", s(&bin)));
+        assert!(out.ok && !ran.exists() && fetched() > 0, "PATH starts `{first}`: {}", out.stderr);
+    }
+    std::fs::rename(bin.join("curl"), dir.join("node/curl")).unwrap();
+    let out = publish_on(format!(":rel:{}", s(&bin)));
+    assert!(!out.ok && !ran.exists() && out.stderr.contains("no curl ") && out.stderr.contains("absolute folders on PATH"), "{}", out.stderr);
+    std::fs::rename(dir.join("node/curl"), bin.join("curl")).unwrap();
     // A Sigstore root that lets go of the keys the build was signed under
     // strands it, however good the release is itself.
     carry(ROTATED);
@@ -1627,6 +1828,56 @@ fn signing_a_sigstore_root_by_touch_alone_keeps_the_signature_made_with_the_pin(
     assert_eq!(signed(&with_pin), one(&with_pin));
     assert_eq!(signed(&touched), one(&with_pin));
     assert_eq!(signed(&with_pin_again), one(&with_pin_again));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Signing runs the `ssh-keygen` in an absolute folder on `PATH`, never one of
+/// the folder it is started in, whatever `PATH` puts first. Not on macOS, where
+/// Homebrew's would come before `PATH`.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn signing_runs_no_ssh_keygen_of_a_relative_folder_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("keygen-path");
+    let place = |folder: &str, mode: u32, script: &str| {
+        let folder = dir.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("ssh-keygen");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(mode)).unwrap();
+        (s(&folder), s(&program))
+    };
+    let ran = dir.join("planted-ran");
+    let planted = format!("#!/bin/sh\n: >'{}'\nexit 3\n", ran.display());
+    place("", 0o755, &planted);
+    place("bin", 0o755, &planted);
+    // What `env` would read the good one with, were its PATH this one's.
+    for folder in ["", "bin"] {
+        std::fs::copy(dir.join("ssh-keygen"), dir.join(folder).join("sh")).unwrap();
+    }
+    // Passed over as the system does: it may not be run.
+    let (plain, _) = place("plain", 0o644, &planted);
+    // Says what it was run as, and fails: what it signs is no matter here.
+    let (good, program) = place("good", 0o755, "#!/usr/bin/env sh\necho \"ran as $0\" >&2\nexit 9\n");
+    std::fs::write(dir.join("next.json"), sigstore_root_ahead(1, |_| ())).unwrap();
+    rotated_roots(&dir);
+    let sign = |path: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_pill-release"))
+            .args(["sigstore-root", "sign", "next.json", "--key", "stick", "--root", "root.json"])
+            .current_dir(&dir)
+            .env_remove("PILL_SSH_KEYGEN")
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && !ran.exists(), "PATH={path}: ran a planted one");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for first in ["", ".", "bin", "./bin", plain.as_str()] {
+        let said = sign(&format!("{first}:{good}:/usr/bin:/bin"));
+        assert!(said.contains(&format!("signing with {program}")) && said.contains(&format!("ran as {program}")), "PATH starts `{first}`: {said}");
+    }
+    let said = sign(":.:bin");
+    assert!(said.contains("absolute folders on PATH") && said.contains("PILL_SSH_KEYGEN"), "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

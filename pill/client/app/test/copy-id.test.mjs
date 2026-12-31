@@ -8,24 +8,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
-
-/** The app, its `run` saying which expression failed: an error the protocol gives (such as "Promise was collected") names no line of its own. */
-function traced(app) {
-  const run = app.run;
-  app.run = async (expression) => {
-    try {
-      return await run(expression);
-    } catch (e) {
-      e.message = `${e.message}\n  while running: ${String(expression).replace(/\s+/g, " ").slice(0, 400)}`;
-      throw e;
-    }
-  };
-  return app;
-}
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -209,6 +196,28 @@ async function holdToasts(app, on = true) {
   }
   await app.run(`(document.querySelector('.u-toast-stack')?.dispatchEvent(new PointerEvent(${J(on ? "pointerenter" : "pointerleave")}, { pointerType: 'mouse' })), true)`);
 }
+/** How long a copy button shows its tick (`CopyId.tsx`). */
+const TICK_MS = Number(/^const TICK_MS = (\d+);$/m.exec(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/CopyId.tsx"), "utf8"))?.[1]);
+/**
+ * Holds the ticks of the copies made from now on, so a loaded machine never sees one clear itself before it is read;
+ * `false` lets go: each held tick's own timer runs at once.
+ */
+async function holdTicks(app, on = true) {
+  assert.ok(TICK_MS > 0, "CopyId.tsx's TICK_MS");
+  await app.run(on
+    ? `(() => {
+      const wait = window.setTimeout, held = [];
+      window.setTimeout = (run, ms, ...rest) => {
+        if (ms !== ${TICK_MS}) return wait(run, ms, ...rest);
+        const id = wait(run, 3_600_000, ...rest);
+        held.push([id, run]);
+        return id;
+      };
+      window.__letTicks = () => { window.setTimeout = wait; for (const [id, run] of held) { clearTimeout(id); run(); } return held.length; };
+      return true;
+    })()`
+    : `(window.__letTicks(), true)`);
+}
 /** Every copy button's words, what the toast says: none hold an ID. */
 const shown = `[document.querySelector('${CARD} .u-toast-t')?.textContent ?? '', ...[...document.querySelectorAll('.cpi')].flatMap((b) => [b.textContent, b.getAttribute('aria-label') ?? '', b.getAttribute('title') ?? ''])].join('\\n')`;
 /**
@@ -284,11 +293,13 @@ async function byTouch(app) {
 
 async function clickCopy(app, selector, id, words) {
   await app.run(`window.__copied = []`);
+  await holdTicks(app);
   await app.run(`document.querySelector(${J(selector)}).click()`);
   await app.until(`${copied}.length === 1`);
   assert.deepEqual(await app.run(copied), [id], `${selector} copies its own ID`);
   assert.equal(await app.until(`(${toast}) === ${J(words)} && (${toast})`), words);
   assert.equal(await app.run(`document.querySelector(${J(selector)}).dataset.copied`), "true", "the tick shows it was copied");
+  await holdTicks(app, false);
 }
 
 /** Copy thread ID from the head's More, by real clicks on More and on the item (U2-B, 7.2). */
@@ -311,7 +322,7 @@ async function realClick(app, selector) {
 }
 
 test("threads: the header and its menu, a helper's card, a sidebar row (live, settled, a long swipe, its drag), the queue", async (t) => {
-  const app = traced(await openApp({ rich: true, listen: true, signal: t.signal }));
+  const app = await openApp({ rich: true, listen: true, signal: t.signal });
   try {
     await byTouch(app);
     const threads = rows(app.hub, "thread");
@@ -380,19 +391,20 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
 
     // A sidebar row: Copy ID in its `···` menu (the row's one action on hover or focus), and a press on it is not the row's.
     const sideRow = `[...document.querySelectorAll('.col li.trw')].find((li) => li.querySelector('.row .one')?.textContent === ${J(lead.title)})`;
+    // The seed's threads are still at work, so the list may be drawn again between two calls: a row is waited for and
+    // read (`read`, given it as `li`) in the same step, never found in one call and read in the next.
+    const onRow = async (li, read) => (await app.until(`(() => { const li = ${li}; return li?.querySelector('.ra .row-more') ? { v: (${read})(li) } : null; })()`)).v;
     const chooseInRowMenu = async (li, label) => {
-      await app.run(`(${li}).querySelector('.ra .row-more').click()`);
-      await app.until(`!!document.querySelector('.rmn:popover-open')`);
-      await app.run(`[...document.querySelectorAll('.rmn:popover-open .mi')].find((m) => m.textContent.trim() === ${J(label)}).click()`);
+      await onRow(li, `(li) => li.querySelector('.ra .row-more').click()`);
+      await app.until(`(() => { const mi = [...document.querySelectorAll('.rmn:popover-open .mi')].find((m) => m.textContent.trim() === ${J(label)}); if (!mi) return false; mi.click(); return true; })()`);
     };
-    await app.until(`!!(${sideRow})?.querySelector('.ra .row-more')`);
-    assert.equal(await app.run(`(${sideRow}).querySelector('.ra .row-more').getAttribute('aria-label')`), `More actions for ${lead.title}`);
-    assert.equal(await app.run(`!!(${sideRow}).querySelector('.ra .cpi')`), false, "no Copy ID icon on the row: it is in the menu");
-    assert.equal(await app.run(`(${sideRow}).querySelector('.ra .row-more svg').getAttribute('class')`), "ic s", "a row's icon is the small one");
+    const own = await onRow(sideRow, `(li) => ({ label: li.querySelector('.ra .row-more').getAttribute('aria-label'), copy: !!li.querySelector('.ra .cpi'), icon: li.querySelector('.ra .row-more svg').getAttribute('class') })`);
+    assert.equal(own.label, `More actions for ${lead.title}`);
+    assert.equal(own.copy, false, "no Copy ID icon on the row: it is in the menu");
+    assert.equal(own.icon, "ic s", "a row's icon is the small one");
     // Another row's copy, from the lead: its own ID, and the row does not open.
     const otherRow = `[...document.querySelectorAll('.col section[aria-label=Discussions] li.trw')].find((li) => li.querySelector('.ra .row-more') && !li.querySelector('.row[aria-current]'))`;
-    await app.until(`!!(${otherRow})`);
-    const otherName = await app.run(`(${otherRow}).querySelector('.row .one').textContent`);
+    const otherName = await onRow(otherRow, `(li) => li.querySelector('.row .one').textContent`);
     const otherAt = `[...document.querySelectorAll('.col section[aria-label=Discussions] li.trw')].find((li) => li.querySelector('.row .one')?.textContent === ${J(otherName)})`;
     await app.run(`window.__copied = []`);
     await chooseInRowMenu(otherAt, "Copy ID");
@@ -402,8 +414,8 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
     assert.ok(await app.run(`location.hash.includes(${J(lead.id)})`), "the row did not open");
 
     // Its drag: held from the `···` press until that pointer lets go or is cancelled; never another's.
-    const held = await app.run(`(() => {
-      const li = ${sideRow}; const b = li.querySelector('.ra .row-more');
+    const held = await onRow(sideRow, `(li) => {
+      const b = li.querySelector('.ra .row-more');
       const down = (pointerId, button = 0) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button, pointerId, pointerType: 'touch' }));
       const out = {};
       down(5); out.pressed = li.draggable;
@@ -412,16 +424,16 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
       down(6); window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 6 })); out.letGo = li.draggable;
       down(7, 2); out.rightButton = li.draggable;
       return out;
-    })()`);
+    }`);
     assert.deepEqual(held, { pressed: false, otherLetGo: false, cancelled: true, letGo: true, rightButton: true });
 
     // A long swipe: Settle takes the room; the `···` and More give it up.
-    const long = await app.run(`(() => {
-      const li = ${sideRow}; li.dataset.sw = 'move'; li.dataset.swFull = '';
+    const long = await onRow(sideRow, `(li) => {
+      li.dataset.sw = 'move'; li.dataset.swFull = '';
       const d = (s) => getComputedStyle(li.querySelector(s)).display;
       const out = { menu: d('.ra .row-more'), more: d('.ra .sw-more'), settle: d('.ra .stl') };
       delete li.dataset.sw; delete li.dataset.swFull; return out;
-    })()`);
+    }`);
     assert.equal(long.menu, "none", `the row's menu hides on a long swipe: ${J(long)}`);
     assert.equal(long.more, "none", `More hides on a long swipe: ${J(long)}`);
     assert.notEqual(long.settle, "none", "Settle stays");
@@ -491,7 +503,7 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
 });
 
 test("a copy that fails says so; with no Clipboard API, a real click copies through the selection", async (t) => {
-  const app = traced(await openApp({ signal: t.signal }));
+  const app = await openApp({ signal: t.signal });
   try {
     const t = rows(app.hub, "thread").find((x) => x.title === "Client address in the dashboard");
     await app.run(stub(true));
@@ -531,7 +543,7 @@ test("a copy that fails says so; with no Clipboard API, a real click copies thro
 });
 
 test("outcomes and tasks by touch: headers, menus, the project page's rows (open, Later, columns), task rows, closed and dropped tasks; no sidebar row copy", async (t) => {
-  const app = traced(await openApp({ signal: t.signal }));
+  const app = await openApp({ signal: t.signal });
   try {
     await byTouch(app);
     const outcome = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1" && !o.parent);
@@ -675,7 +687,7 @@ test("outcomes and tasks by touch: headers, menus, the project page's rows (open
 });
 
 test("an iPad by touch: rows with a copy are 44px and its target stays in its row, the sidebar's outcome rows have none; narrow, an open task's header copies the task", async (t) => {
-  const app = traced(await openApp({ width: 834, height: 1112, signal: t.signal }));
+  const app = await openApp({ width: 834, height: 1112, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     const outcome = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1" && !o.parent);
@@ -905,7 +917,7 @@ function holds(shape, digits, at) {
 }
 
 test("the sidebar's Outcomes on a phone by touch: no row copy, the title keeps only the rank's room, at 1, 2 and 3 digits, Settled too", async (t) => {
-  const app = traced(await openApp({ width: 390, height: 844, signal: t.signal }));
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await byTouch(app);
@@ -927,7 +939,7 @@ test("the sidebar's Outcomes on a phone by touch: no row copy, the title keeps o
 });
 
 test("the sidebar's Outcomes at phone width with a mouse: no row copy, on hover or focus either", async (t) => {
-  const app = traced(await openApp({ width: 390, height: 844, hover: true, signal: t.signal }));
+  const app = await openApp({ width: 390, height: 844, hover: true, signal: t.signal });
   try {
     assert.equal(await app.run(`matchMedia('(any-hover: hover) and (pointer: fine)').matches`), true, "a mouse");
     const project = seedOutcomes(app, 14);
@@ -969,7 +981,7 @@ const headTarget = (sel) => `(() => {
 
 test("the sidebar's Outcomes on an iPad by touch, held both ways: no row copy, the title keeps only its rank's room, at 1, 2 and 3 digits; the Outcome's header copies", async (t) => {
   for (const [width, height] of [[834, 1194], [1366, 1024]]) {
-    const app = traced(await openApp({ width, height, signal: t.signal }));
+    const app = await openApp({ width, height, signal: t.signal });
     try {
       await byTouch(app);
       await app.run(stub());
@@ -1010,7 +1022,7 @@ const TRACKPAD = "--blink-settings=primaryHoverType=1,availableHoverTypes=2,prim
 const seenOf = (li) => `getComputedStyle((${li}).querySelector(':scope > .cpr')).opacity`;
 
 test("the sidebar's Outcomes on a desktop: Copy ID only on hover, keyboard focus or its tick, 4px beside the rank on its line (keyboard focus draws no ring), at 1, 2 and 3 digits, Later and Settled, either direction", async (t) => {
-  const app = traced(await openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   const away = () => app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1400, y: 880 });
   const hover = async (sel) => {
     await app.run(`((${sel}).scrollIntoView({ block: 'center' }), true)`);
@@ -1093,6 +1105,7 @@ test("the sidebar's Outcomes on a desktop: Copy ID only on hover, keyboard focus
     const rank = await app.run(`(${first}).querySelector(':scope > .ogh').getBoundingClientRect().left`);
     await app.run(`window.__copied = []`);
     await app.run(`((${first}).querySelector(':scope > .cpr').setAttribute('data-test-copy', ''), true)`);
+    await holdTicks(app);
     await realClick(app, "[data-test-copy]");
     await app.until(`${copied}.length === 1`);
     assert.deepEqual(await app.run(copied), [firstId]);
@@ -1101,6 +1114,7 @@ test("the sidebar's Outcomes on a desktop: Copy ID only on hover, keyboard focus
     await away();
     assert.equal(await app.run(`(${first}).querySelector(':scope > .cpr').dataset.copied`), "true", "the tick");
     assert.equal(await app.run(seenOf(first)), "1", "its tick holds it shown");
+    await holdTicks(app, false);
     await app.until(`${seenOf(first)} === '0'`, 5_000);
 
     // A settled outcome: its copy at the row's end, on hover only; clicked, it copies and opens nothing.
@@ -1161,7 +1175,7 @@ test("the sidebar's Outcomes on a desktop: Copy ID only on hover, keyboard focus
 test("the sidebar's Outcomes on an iPad with a Magic Keyboard (a coarse pointer and a trackpad that hovers): Copy ID only on hover, on the 44px row's first line, 4px beside the rank, no room kept; one tap or click opens a row", async (t) => {
   // iPadOS with a trackpad: its main pointer a finger (`pointer:coarse`, `hover:none`), and one that hovers besides.
   // Headless Chrome takes its pointers from Blink's settings, not media emulation (header-drag-grip-shots.mjs).
-  const app = traced(await openApp({ width: 1366, height: 1024, chrome: [TRACKPAD], signal: t.signal }));
+  const app = await openApp({ width: 1366, height: 1024, chrome: [TRACKPAD], signal: t.signal });
   try {
     assert.equal(await app.run(`matchMedia('(pointer: coarse) and (hover: none) and (any-hover: hover)').matches`), true, "an iPad with a trackpad");
     await app.run(stub());
@@ -1242,7 +1256,7 @@ test("the sidebar's Outcomes on an iPad with a Magic Keyboard (a coarse pointer 
 
 test("the queue by touch on a phone and an iPad: two-line rows stay 52px, the counts line up with the times; a copy in its row on an iPad, none on a phone", async (t) => {
   for (const [width, height] of [[390, 844], [834, 1112]]) {
-    const app = traced(await openApp({ width, height, rich: true, signal: t.signal }));
+    const app = await openApp({ width, height, rich: true, signal: t.signal });
     try {
       if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
       await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -1289,7 +1303,7 @@ test("the queue's group headings: a 44px target by touch on a 1024px tablet, 32p
     return { heads: await app.run(queueHeads), width: await app.run(`document.querySelector('.main .qgs').getBoundingClientRect().width`) };
   };
   // A finger at 1024×800: the queue is wide enough for its one-line headings, each a 44px target.
-  const touch = traced(await openApp({ width: 1024, height: 800, rich: true, signal: t.signal }));
+  const touch = await openApp({ width: 1024, height: 800, rich: true, signal: t.signal });
   try {
     await byTouch(touch);
     const { heads, width } = await open(touch);
@@ -1301,7 +1315,7 @@ test("the queue's group headings: a 44px target by touch on a 1024px tablet, 32p
     await touch.close();
   }
   // A mouse: the headings keep the queue's own 32px (--tap), at 1440×900 and 1024×800 alike.
-  const mouse = traced(await openApp({ width: 1440, height: 900, rich: true, hover: true, signal: t.signal }));
+  const mouse = await openApp({ width: 1440, height: 900, rich: true, hover: true, signal: t.signal });
   try {
     for (const [width, height] of [[1440, 900], [1024, 800]]) {
       await mouse.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
@@ -1316,7 +1330,7 @@ test("the queue's group headings: a 44px target by touch on a 1024px tablet, 32p
 });
 
 test("a phone: the thread's header on one line with Copy ID in More, an outcome's and a task's headers copy, 44px targets, no row copy", async (t) => {
-  const app = traced(await openApp({ width: 390, height: 844, signal: t.signal }));
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });

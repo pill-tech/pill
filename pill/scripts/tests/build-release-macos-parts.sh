@@ -19,10 +19,15 @@
 #     libkrun too, hardened, timestamped, with their own entitlements; and
 #     check-macos-signatures.sh stops a build whose packed tarball holds one
 #     that is not, inside PillNode.app or out;
+#   - a tarball that package.sh fails on, or that fails a check of it, is
+#     removed, and with it every one whose dictation worker that run was for,
+#     or was still to be run;
 #   - an identity or a timestamp for the VM's helpers that the check would
 #     refuse stops the build before anything is compiled;
 #   - a tool whose --version or -v goes on long past the line looked for is
 #     still known by it (GNU tar, and the ld that needs -ld_classic);
+#   - cargo is given 3 jobs, in both workspaces, unless the caller says how
+#     many (CARGO_BUILD_JOBS);
 #   - the values and knobs that are refused.
 #
 #   bash pill/scripts/tests/build-release-macos-parts.sh
@@ -90,6 +95,8 @@ while [ "$#" -gt 0 ]; do
 done
 p="$f"; [ ! -d "$f" ] || p="$f/Contents/MacOS/pill-node"
 [ -f "$p" ] || exit 1
+# One program, by its arch and name, that gets no timestamp, whatever is asked.
+case "$f" in */bin/"${FAKE_NO_STAMP:-none}") stamp=0 ;; esac
 body() { LC_ALL=C sed '/^@sig /d' "$p"; }
 case "$mode" in
   sign)
@@ -117,7 +124,10 @@ case "$mode" in
         echo "TeamIdentifier=$(sed -n 's/.*(\([A-Z0-9]*\))$/\1/p' <<<"$who")"
       fi
     } >&2 ;;
-  ents) LC_ALL=C sed -n 's/^@sig .* ents=\(.*\) identity=.*/\1/p' "$p" ;;
+  # A plist, as the real one's, and nothing at all for none.
+  ents)
+    LC_ALL=C sed -n 's/^@sig .* ents=\(.*\) identity=.*/\1/p' "$p" \
+      | sed -e '/^$/d' -e 's:</key>:</key><true/>:g' -e 's:.*:<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>&</dict></plist>:' ;;
 esac
 FAKE
 # The two halves, in the order given, without their signatures (lipo drops them).
@@ -140,16 +150,25 @@ while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --manifest-path
 where="$(dirname "$m")"
 echo "cargo ${where##*/pill} $t" >>"$CALLS"
 echo "flags ${where##*/pill} ${RUSTFLAGS-}" >>"$CALLS"
+echo "jobs ${where##*/pill} ${CARGO_BUILD_JOBS-unset}" >>"$CALLS"
 case "$where" in
   */crates/node) bins="pill-node pill-shim pill-printenv" ;;
   *) bins="$FAKE_BINS" ;;
 esac
 for b in $bins; do
+  # One that does not build, for one target.
+  [ "${FAKE_UNBUILT:-}" != "$t/$b" ] || continue
   macho "$where/target/$t/release/$b" "$b for $t, cgu $CARGO_PROFILE_RELEASE_CODEGEN_UNITS, ${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-none} ${PILL_TELEGRAM_API_ID-none}"
 done
 FAKE
-printf '#!/bin/bash\necho "rustc $*" >>"$CALLS"\necho "rustc 0.0.0"\n' >"$fake/rustc"
+cat >"$fake/rustc" <<'FAKE'
+#!/bin/bash
+echo "rustc $*" >>"$CALLS"
+if [ "$*" = "--print sysroot" ]; then echo /rh/toolchains/t; else echo "rustc 0.0.0"; echo "commit-hash: c0ffee"; fi
+FAKE
 printf '#!/bin/bash\nexit 0\n' >"$fake/rustup"
+# This Mac's archs; FAKE_NO_ARCH names one it cannot run.
+printf '#!/bin/bash\n[ "${FAKE_NO_ARCH:-}" != "$1" ] || exit 1\nshift; exec "$@"\n' >"$fake/arch"
 chmod 755 "$fake"/*
 FAKE_BINS="$(sed -n 's/^bins=(\(.*\))$/\1/p' "$here/build-release.sh")"
 export FAKE_BINS
@@ -161,7 +180,14 @@ checkout() { # <dir>: a stand-in checkout; its fixed link is this test's own
   (cd "$repo" && "$gtar" -cf - LICENSE NOTICE THIRD_PARTY_NOTICES.md pill/README.md pill/packaging pill/plugins pill/desktop/icons) | "$gtar" -xf - -C "$1"
   for f in package.sh make-macos-node-app.sh macos-sign.sh check-macos-app.sh check-macos-signatures.sh; do cp "$here/$f" "$p/scripts/"; done
   for f in pill-node.entitlements vm/krun/pill-vm-krun.entitlements vm/darwin/pill-vm-darwin.entitlements; do cp "$here/../crates/node/$f" "$p/crates/node/$f"; done
+  mkdir -p "$p/crates/dictation-worker"
+  cp "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" "$p/crates/dictation-worker/"
   sed "s#/tmp/pill-release-src#$tmp/link#" "$here/build-release.sh" >"$p/scripts/build-release.sh"
+  # The dictation worker's own check, which has its own tests.
+  cat >"$p/scripts/check-dictation-worker.sh" <<'FAKE'
+echo "check-dictation-worker $*" >>"$CALLS"
+[ -z "${FAKE_WORKER_BAD:-}" ] || { echo "check-dictation-worker.sh: did not refuse" >&2; exit 1; }
+FAKE
   cat >"$p/scripts/sync-cua-driver.sh" <<'FAKE'
 while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --out-dir) o="$2"; shift ;; esac; shift; done
 macho "$o/cua-driver" "cua-driver for $t"; codesign --sign x --identifier cua.cua-driver "$o/cua-driver"
@@ -197,13 +223,15 @@ br() { # <checkout> [VAR=value...] -- <arguments>: build-release.sh, no secret b
   : >"$CALLS"
   env -u PILL_RELEASE_MODE -u PILL_MACOS_ARCHES -u PILL_MACOS_PART -u PILL_BUILD_VERSION -u PILL_PACKAGE_ALLOW_MISSING -u PILL_ALLOW_MISSING_PROVIDER_SECRETS \
     -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR \
-    -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP -u PILL_MACOS_NOTARY_PROFILE -u APPLE_API_KEY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER \
+    -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP -u PILL_MACOS_NOTARY_PROFILE -u APPLE_API_KEY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_BUILD_JOBS \
     PATH="$fake:$PATH" ${vars[@]+"${vars[@]}"} "$BASH" "$tmp/$c/pill/scripts/build-release.sh" "$@"
 }
 secrets=(PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET=$ag PILL_TELEGRAM_API_ID=$tg_id PILL_TELEGRAM_API_HASH=$tg_hash)
 
 # --------------------------------------------- in one go, and in parts
+jobs_given() { sed -n 's/^jobs //p' "$CALLS" | sort -u | tr '\n' ';'; }
 exits "in one go, as ever" 0 br whole "${secrets[@]}" -- "$version" macos "$tmp/app" "$tmp/o-whole"
+is "  ... 3 jobs by default, in both workspaces" "$(jobs_given)" " 3;/crates/node 3;"
 is "  ... three tarballs" "$(cd "$tmp/o-whole/dist" && echo *)" "pill-v$version-macos-aarch64.tar.gz pill-v$version-macos-universal.tar.gz pill-v$version-macos-x86_64.tar.gz"
 mkdir -p "$tmp/parts"
 for a in aarch64 x86_64; do
@@ -217,6 +245,14 @@ for a in aarch64 x86_64; do
   # As a workflow's artifact brings it: no mode of its own.
   install -m 0600 "$tmp/o-$c/part/pill-v$version-macos-$a-part.tar" "$tmp/parts/"
 done
+while IFS='|' read -r set want; do
+  exits "a part, CARGO_BUILD_JOBS='$set'" 0 br arm "${secrets[@]}" PILL_MACOS_PART=aarch64 CARGO_BUILD_JOBS="$set" -- "$version" macos "$tmp/o-jobs"
+  is "  ... $want jobs, in both workspaces" "$(jobs_given)" " $want;/crates/node $want;"
+done <<'JOBS'
+1|1
+8|8
+|3
+JOBS
 join() { br join PILL_MACOS_PART=join "$@"; }
 exits "joined, with no secret" 0 join -- --parts "$tmp/parts" "$version" macos "$tmp/app" "$tmp/o-join"
 if grep -Eq '^(cargo|rustc|libkrun)' "$CALLS"; then bad "  ... nothing compiled: $(cat "$CALLS")"; else ok "  ... nothing compiled"; fi
@@ -271,6 +307,8 @@ exits "ad hoc, --vm-helpers signs nothing again" 0 env -u PILL_MACOS_SIGN_IDENTI
 is "  ... each as its build left it" "$(for f in "${vm[@]}"; do sig_of "$tmp/o-whole/bin/aarch64/$f"; done | sed 's/^id=[^ ]* //' | sort -u)" "runtime=0 stamp=0 ents= identity=-"
 exits "with a Developer ID in PILL_MACOS_SIGN_IDENTITY alone" 0 br whole "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-devid"
 cp "$tmp/out" "$tmp/devid.out"
+worked() { grep '^check-dictation-worker' "$CALLS"; }
+is "  ... each dictation worker run, held to its own archs" "$(worked)" "check-dictation-worker --arch aarch64 $tmp/o-devid/bin/aarch64/pill-dictation-worker --arch x86_64 $tmp/o-devid/bin/x86_64/pill-dictation-worker --arch universal $tmp/o-devid/bin/universal/pill-dictation-worker"
 for a in aarch64 x86_64 universal; do
   t="pill-v$version-macos-$a"
   has "  ... $a: read back from its tarball" "$tmp/devid.out" "check-macos-signatures.sh: $t: "
@@ -287,6 +325,51 @@ for a in aarch64 x86_64 universal; do
     is "  ... $a: $f, loose" "$(sig_of "$tmp/un-devid/$t/$f")" "$want identity=$devid"
   done
 done
+# A tarball that fails a check is not left for a later --dist to take.
+packed() { (cd "$1/dist" && find . -name '*.tar.gz' | sed "s#^\./pill-v[^/]*-macos-##;s#\.tar\.gz\$##" | LC_ALL=C sort | tr '\n' ' '); }
+is "  ... and all three tarballs are there" "$(packed "$tmp/o-devid")" "aarch64 universal x86_64 "
+exits "a tarball whose signatures fail stops the build" 1 br whole "${secrets[@]}" "${signed[@]}" FAKE_NO_STAMP=x86_64/pill-vm-net -- "$version" macos "$tmp/app" "$tmp/o-badsig"
+has "  ... the one before it had passed" "$tmp/out" "check-macos-signatures.sh: pill-v$version-macos-aarch64: "
+has "  ... saying why" "$tmp/err" "pill-v$version-macos-x86_64: pill-vm-net has no secure timestamp"
+is "  ... before any dictation worker is run" "$(worked)" ""
+is "  ... and neither is left" "$(packed "$tmp/o-badsig")" ""
+exits "a dictation worker that loads any library stops the build" 1 br whole "${secrets[@]}" "${signed[@]}" FAKE_WORKER_BAD=1 -- "$version" macos "$tmp/app" "$tmp/o-badworker"
+has "  ... once every tarball was packed" "$tmp/out" "check-macos-signatures.sh: pill-v$version-macos-universal: "
+is "  ... and none is left" "$(packed "$tmp/o-badworker")" ""
+# (In a checkout of its own, whose check-macos-app.sh refuses x86_64's as unpacked.)
+checkout "$tmp/mispacked"
+{ printf 'case "$1" in */pill-packed-node-app.*-macos-x86_64/*) echo "FAIL as unpacked"; exit 1 ;; esac\n'; cat "$here/check-macos-app.sh"; } >"$tmp/mispacked/pill/scripts/check-macos-app.sh"
+exits "a tarball that packs PillNode.app wrong stops the build" 1 br mispacked "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-mispacked"
+has "  ... saying which" "$tmp/err" "pill-v$version-macos-x86_64.tar.gz packs PillNode.app wrong"
+is "  ... and neither it nor the one before it is left" "$(packed "$tmp/o-mispacked")" ""
+# (In a checkout of its own, whose package.sh stops halfway through x86_64's.)
+checkout "$tmp/unpacked"
+{ printf 'if [ "$3" = x86_64 ]; then echo half >"$6/pill-v$1-$2-$3.tar.gz"; echo "package.sh: no space left" >&2; exit 3; fi\n'; cat "$here/package.sh"; } >"$tmp/unpacked/pill/scripts/package.sh"
+exits "a tarball that package.sh fails on stops the build" 1 br unpacked "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-unpacked"
+has "  ... the one before it had passed" "$tmp/out" "check-macos-signatures.sh: pill-v$version-macos-aarch64: "
+has "  ... saying why" "$tmp/err" "package.sh: no space left"
+is "  ... before any dictation worker is run" "$(worked)" ""
+is "  ... and neither the half of it nor the one before it is left" "$(packed "$tmp/o-unpacked")" ""
+# One arch's Redpill build: its dictation worker is held to that arch alone.
+for a in aarch64 x86_64; do
+  fast=(PILL_RELEASE_MODE=fast PILL_MACOS_ARCHES=$a)
+  exits "a fast Redpill build of $a alone, with a Developer ID" 0 br whole "${secrets[@]}" "${signed[@]}" "${fast[@]}" -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-$a"
+  has "  ... its signatures read back" "$tmp/out" "check-macos-signatures.sh: pill-v$version-redpill.1-macos-$a: "
+  is "  ... its dictation worker run, for its arch" "$(worked)" "check-dictation-worker --arch $a $tmp/o-one-$a/bin/$a/pill-dictation-worker"
+  exits "  ... and one that loads any library stops it" 1 br whole "${secrets[@]}" "${signed[@]}" "${fast[@]}" FAKE_WORKER_BAD=1 -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-$a"
+  is "  ... and leaves no tarball" "$(packed "$tmp/o-one-$a")" ""
+done
+exits "  ... ad hoc, it is not run" 0 br whole "${secrets[@]}" "${fast[@]}" -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-adhoc"
+is "  ... as no signature is read back" "$(worked)" ""
+# A signed dry run that could not build one arch's checks the other's, for its arch.
+# (In a checkout of its own: the others have one built before.)
+checkout "$tmp/unbuilt"
+unbuilt=(FAKE_UNBUILT=x86_64-apple-darwin/pill-dictation-worker)
+exits "a signed dry run with one arch's dictation worker alone" 0 br unbuilt "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" PILL_PACKAGE_ALLOW_MISSING=1 -- "$version" macos "$tmp/app" "$tmp/o-half"
+is "  ... runs that one, held to its arch" "$(worked)" "check-dictation-worker --arch aarch64 $tmp/o-half/bin/aarch64/pill-dictation-worker"
+exits "  ... and one that loads any library stops it" 1 br unbuilt "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" FAKE_WORKER_BAD=1 PILL_PACKAGE_ALLOW_MISSING=1 -- "$version" macos "$tmp/app" "$tmp/o-half"
+is "  ... and takes the tarball it was run for, no other" "$(packed "$tmp/o-half")" "universal x86_64 "
+exits "  ... and no other build goes on without one" 1 br unbuilt "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" -- "$version" macos "$tmp/app" "$tmp/o-half-real"
 # --vm-helpers alone, given these variables and no other of its own.
 other="Developer ID Application: Other (OTHERTEAM9)"
 vm_sign() { env -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP PATH="$fake:$PATH" "$@" "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/aarch64"; }
@@ -313,16 +396,20 @@ is "  ... but its own" "$(sig_of "$tmp/o-devid/bin/aarch64/pill-vm-darwin")" "id
 
 # What the check would refuse at the end stops the build at the start.
 early() { # <name> <text> [VAR=value...]
-  local name="$1" text="$2"; shift 2
+  local name="$1" text="$2" calls; shift 2
   rm -rf "$tmp/o-early"
   exits "$name" 2 br whole "${secrets[@]}" "$@" -- "$version" macos "$tmp/app" "$tmp/o-early"
   has "  ... saying why" "$tmp/err" "$text"
-  if [ -s "$CALLS" ] || [ -e "$tmp/o-early/bin" ]; then bad "  ... before anything is built: $(cat "$CALLS")"; else ok "  ... before anything is built"; fi
+  # Asking rustc which it is (for the path maps) builds nothing.
+  calls="$(grep -vxE 'rustc (--print sysroot|-vV)' "$CALLS" || true)"
+  if [ -n "$calls" ] || [ -e "$tmp/o-early/bin" ]; then bad "  ... before anything is built: $calls"; else ok "  ... before anything is built"; fi
 }
 early "another identity for the VM's helpers" "PILL_VM_SIGN_IDENTITY ($other) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY="$other"
 early "the VM's helpers ad hoc beside a Developer ID" "PILL_VM_SIGN_IDENTITY (-) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY=-
 early "a Developer ID for the VM's helpers alone" "PILL_VM_SIGN_IDENTITY ($devid) is not PILL_MACOS_SIGN_IDENTITY (-;" PILL_VM_SIGN_IDENTITY="$devid"
 early "no timestamp for the VM's helpers alone" "PILL_VM_SIGN_TIMESTAMP=none leaves" "${signed[@]}" PILL_VM_SIGN_TIMESTAMP=none
+early "a Mac that cannot run an arch it signs" "this Mac runs no x86_64 program" "${signed[@]}" FAKE_NO_ARCH=-x86_64
+exits "  ... builds the other alone" 0 br whole "${secrets[@]}" "${signed[@]}" FAKE_NO_ARCH=-x86_64 PILL_RELEASE_MODE=fast PILL_MACOS_ARCHES=aarch64 -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-early"
 exits "PILL_VM_SIGN_IDENTITY is not read for another os" 0 br whole PILL_RELEASE_PLAN_ONLY=1 PILL_VM_SIGN_IDENTITY="$other" -- "$version-redpill.1" windows "$tmp/app" "$tmp/o-early"
 exits "the same identity in both, and no timestamp (offline)" 0 br whole "${secrets[@]}" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_VM_SIGN_IDENTITY="$devid" -- "$version" macos "$tmp/app" "$tmp/o-offline"
 is "  ... none asked for, of any helper, nor by its own build" "$(for f in "${vm[@]}"; do sig_of "$tmp/o-offline/bin/aarch64/$f"; done | sed 's/^id=[^ ]* //;s/ents=[^ ]* //' | sort -u); $(sort -u "$tmp/o-offline/bin/aarch64/built-with")" "runtime=1 stamp=0 identity=$devid; PILL_VM_SIGN_IDENTITY unset"
@@ -352,6 +439,20 @@ checked "another team's" aarch64 "lib/libkrun.1.dylib is not signed as PillNode.
 checked "no hardened runtime" aarch64 "pill-vm-krun has no hardened runtime" codesign --timestamp --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no secure timestamp" aarch64 "pill-vm-krun has no secure timestamp" codesign --options runtime --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no entitlement" aarch64 "pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" pill-vm-krun
+checked "the dictation worker without its entitlement" universal "pill-dictation-worker (arm64) is missing the entitlement com.apple.security.cs.disable-library-validation" codesign --options runtime --timestamp --sign "$devid" pill-dictation-worker
+# With no entitlement but that one, whatever else is in the plist it is signed with.
+plist_of() { local f="$1"; shift; { printf '<plist version="1.0"><dict>'; printf '<key>%s</key><true/>' "$@"; printf '</dict></plist>\n'; } >"$f"; }
+dyld=com.apple.security.cs.allow-dyld-environment-variables
+plist_of "$tmp/more.plist" com.apple.security.cs.disable-library-validation "$dyld"
+checked "the dictation worker with one entitlement more" aarch64 "pill-dictation-worker holds an entitlement that is not its own ($dyld)" codesign --options runtime --timestamp --entitlements "$tmp/more.plist" --sign "$devid" pill-dictation-worker
+checked "  ... in a universal one, each arch" universal "pill-dictation-worker (x86_64) holds an entitlement that is not its own ($dyld)" codesign --options runtime --timestamp --entitlements "$tmp/more.plist" --sign "$devid" pill-dictation-worker
+plist_of "$tmp/more.plist" "$dyld"
+checked "the dictation worker with another in its entitlement's place" aarch64 "pill-dictation-worker is missing the entitlement com.apple.security.cs.disable-library-validation; holds an entitlement that is not its own ($dyld)" codesign --options runtime --timestamp --entitlements "$tmp/more.plist" --sign "$devid" pill-dictation-worker
+checked "the dictation worker's entitlement on the hub" aarch64 "pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" codesign --options runtime --timestamp --entitlements "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" --sign "$devid" pill-hub
+# The one at the top alone, whatever else has its name.
+stray_worker() { cp pill-dictation-worker "$1" && codesign --options runtime --timestamp --entitlements "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" --sign "$devid" "$1"; }
+checked "a copy of the dictation worker in PillNode.app, with its entitlement" aarch64 "PillNode.app/Contents/MacOS/pill-dictation-worker holds the entitlement com.apple.security.cs.disable-library-validation" stray_worker PillNode.app/Contents/MacOS/pill-dictation-worker
+checked "a copy of it in another folder" aarch64 "plugins/pill-dictation-worker holds the entitlement com.apple.security.cs.disable-library-validation" stray_worker plugins/pill-dictation-worker
 checked "changed since it was signed" aarch64 "pill-vm-net does not verify" sh -c 'printf "x\n" >>pill-vm-net'
 checked "a program of no name it knows" aarch64 "plugins/new-helper does not verify" macho plugins/new-helper "a new helper"
 # Inside PillNode.app: the app itself still verifies.
@@ -373,6 +474,31 @@ is "  ... and nothing else wrong" "$(grep -c '^check-macos-signatures.sh: ' "$tm
 checked "no PillNode.app" aarch64 "has no PillNode.app" rm -rf PillNode.app
 exits "check-macos-signatures.sh: an ad hoc build's tarball" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" "$tmp/o-whole/dist/pill-v$version-macos-aarch64.tar.gz"
 has "  ... saying why" "$tmp/err" "PillNode.app is not signed with a Developer ID"
+
+# --app: Pill.app and all in it, the same (its main program is PillNode.app's
+# here, as the stand-in codesign has it).
+app_audit() { # <name> <code> <text> <command given the app's folder>...
+  local name="$1" code="$2" text="$3" t="pill-v$version-macos-universal"; shift 3
+  rm -rf "$tmp/one"; mkdir -p "$tmp/one"
+  "$gtar" -xpzf "$tmp/o-devid/dist/$t.tar.gz" -C "$tmp/one"
+  local a="$tmp/one/$t/PillNode.app"
+  mv "$a" "$tmp/one/Pill.app"
+  a="$tmp/one/Pill.app"
+  cp "$tmp/one/$t/pill-hub" "$tmp/one/$t/pill-dictation-worker" "$a/Contents/MacOS/"
+  (cd "$a" && export PATH="$fake:$PATH" && "$@" && { [ "$1" = codesign_app ] || codesign_app "$devid"; })
+  exits "check-macos-signatures.sh --app: $name" "$code" env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" --app "$a"
+  if [ "$code" = 0 ]; then has "  ... saying so" "$tmp/out" "$text"; else has "  ... saying why" "$tmp/err" "Pill.app: $text"; fi
+}
+codesign_app() { codesign --options runtime --timestamp --identifier dev.pill.desktop --sign "$1" "$PWD"; }
+macos=Contents/MacOS worker_plist="$here/../crates/dictation-worker/pill-dictation-worker.entitlements" anylib=com.apple.security.cs.disable-library-validation
+app_audit "signed throughout" 0 "programs and libraries in it, each signed as it is ($devid" true
+app_audit "the dictation worker without its entitlement, in each arch" 1 "$macos/pill-dictation-worker (x86_64) is missing the entitlement $anylib" codesign --options runtime --timestamp --sign "$devid" "$macos/pill-dictation-worker"
+app_audit "the dictation worker's entitlement on the hub, in each arch" 1 "$macos/pill-hub (arm64) holds the entitlement $anylib, which is pill-dictation-worker's alone" codesign --options runtime --timestamp --entitlements "$worker_plist" --sign "$devid" "$macos/pill-hub"
+app_audit "no dictation worker" 1 "has no $macos/pill-dictation-worker" rm "$macos/pill-dictation-worker"
+app_audit "a program of another team's" 1 "$macos/pill-hub (x86_64) is not signed as Pill.app is" codesign --options runtime --timestamp --sign "$other" "$macos/pill-hub"
+app_audit "an ad hoc app" 1 "Pill.app is not signed with a Developer ID" codesign_app -
+exits "check-macos-signatures.sh --app: no app" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" --app "$tmp/none.app"
+exits "check-macos-signatures.sh --app: two of them" 2 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" --app "$tmp/one" "$tmp/one"
 
 # ------------------------------------------------ what stops the join
 refused() { # <name> <parts> <text>

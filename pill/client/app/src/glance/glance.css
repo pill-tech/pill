@@ -34,6 +34,8 @@
 .gl-e,.gl-a{flex:none;color:var(--u-text-2);font:var(--u-t-val);white-space:nowrap}
 .gl-e{width:88px;overflow:hidden;text-overflow:ellipsis}
 .gl-a{min-width:56px;text-align:end}
+/* The rank of the outcome a thread works on, where a list says it: a column of its own, kept empty for one on none. */
+.gl-n{flex:none;width:40px;color:var(--u-text-2);font:var(--u-t-val);text-align:end;white-space:nowrap}
 
 /* The answer is the button: it says what it sends. One width per list would ragged the words; its end edge is shared. */
 .app .gl .gl-do{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;min-width:76px;max-width:200px;height:var(--u-tap);min-height:var(--u-tap);padding:0 14px;border:0;border-radius:var(--u-r-pill);background:var(--u-control-g);box-shadow:none;color:var(--u-text);font:var(--u-t-ui)}
@@ -51,6 +53,8 @@
 .gl-d{box-sizing:border-box;width:96px;height:8px;margin-block-start:6px;border-radius:var(--u-r-pill);background:var(--u-control-g);overflow:hidden}
 .gl-d>i{display:block;height:100%;border-radius:inherit;background:var(--u-text);transition:width var(--u-move) var(--u-ease)}
 @media (hover:hover){.gl-r:hover .gl-d{background:color-mix(in srgb,var(--u-text) 12%,transparent)}}
+/* Its share not known yet: its column is kept, so the count beside it never moves as it comes. */
+.gl-d[data-known=no]{visibility:hidden}
 .gl-of{color:var(--u-text-2);white-space:nowrap}
 .gl-of>b{color:var(--u-text);font-weight:600}
 .gl-st{grid-column:4;color:var(--u-text);font-weight:600;text-align:end;white-space:nowrap}

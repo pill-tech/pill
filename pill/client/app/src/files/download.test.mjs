@@ -228,6 +228,8 @@ test("a type the hub told by a file's first bytes never adds a second ending: a 
     ["IMG_0001.CR2", "image/tiff"],
     ["DSC_0001.ARW", "image/tiff"],
     ["MVI_0001.THM", "image/jpeg"],
+    ["IMG_0001.HIF", "image/heic"],
+    ["DSC_0001.HIF", "image/heif"],
     ["out.log", "audio/mpeg"],
     ["settings.reg", "audio/mpeg"],
     ["clip.qt", "video/quicktime"],
@@ -244,6 +246,9 @@ test("a type the hub told by a file's first bytes never adds a second ending: a 
     ["Demo v1.2", "video/mp4", "Demo v1.2.mp4"],
     ["Interview 2026.12", "audio/mpeg", "Interview 2026.12.mp3"],
     ["Scan v1.2", "image/tiff", "Scan v1.2.tif"],
+    ["Photo", "image/heic", "Photo.heic"],
+    ["Photo", "Image/HEIF; charset=binary", "Photo.heif"],
+    ["Photo 2026.12", "image/heic", "Photo 2026.12.heic"],
     ["Bracket v1.2", "model/step", "Bracket v1.2.step"],
     ["Bracket.final", "model/step", "Bracket.final.step"],
     ["Report 2026.12", "application/pdf", "Report 2026.12.pdf"],
@@ -259,13 +264,16 @@ test("a DXF or DWG with no ending gets its own, by every name its type goes by i
 const SPLIT_TYPES = ["application/zip", "application/gzip", "application/x-tar", "application/x-7z-compressed", "application/vnd.rar"];
 
 test("a split archive's part keeps its number, which its unarchiver joins the parts by; a version is still none", async () => {
-  for (const type of SPLIT_TYPES) for (const name of ["photos.001", "photos.002", "photos.zip.001", "photos.7z.120", "photos.ZIP.999", "photos.7z.1000", "backup-2026.7z.100", "backup-2026.001"]) assert.equal(await savedAs(name, type), name, `${name}, ${type}`);
+  for (const type of SPLIT_TYPES) for (const name of ["photos.001", "photos.002", "photos.zip.001", "photos.7z.120", "photos.ZIP.999", "photos.7z.1000", "photos.7z.0001", "photos.zip.00012", "photos.tar.0100", "photos.tgz.0002", "photos.tar.gz.0003", "photos.RAR.0001", "backup-2026.7z.100", "backup-2026.001"]) assert.equal(await savedAs(name, type), name, `${name}, ${type}`);
   assert.equal(await savedAs("photos.001", "Application/Zip; charset=binary"), "photos.001");
   for (const [name, mime, want] of [
     ["Bracket v1.2", "application/zip", "Bracket v1.2.zip"],
     ["Report 2026.12", "application/zip", "Report 2026.12.zip"],
     ["Build 4.120", "application/zip", "Build 4.120.zip"],
-    // From .100 up, a title's number unless a file's own ending is before it.
+    // From .100 up, or of more digits, a title's number or a year unless an archive's own ending is before it.
+    ["Results.csv.2026", "application/zip", "Results.csv.2026.zip"],
+    ["Plan.pdf.120", "application/x-7z-compressed", "Plan.pdf.120.7z"],
+    ["Scan.0001", "application/zip", "Scan.0001.zip"],
     ["Report No.123", "application/zip", "Report No.123.zip"],
     ["Fig.120", "application/x-7z-compressed", "Fig.120.7z"],
     ["Rev.100", "application/vnd.rar", "Rev.100.rar"],
@@ -746,7 +754,7 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 const TEMPLATE = "application/vnd.openxmlformats-officedocument";
 /** Files whose name has an ending that isn't the type they are given: Android's Downloads would add that type's. */
 const OTHER_ENDING = [
-  ...SPLIT_TYPES.flatMap((t) => [["photos.001", t], ["photos.7z.120", t], ["photos.7z.1000", t]]),
+  ...SPLIT_TYPES.flatMap((t) => [["photos.001", t], ["photos.7z.120", t], ["photos.7z.1000", t], ["photos.7z.0001", t]]),
   ["Title.sldx", PPTX_TYPE],
   ["model.xlsm", XLSX_TYPE],
   ["app.apk", "application/zip"],
@@ -754,6 +762,7 @@ const OTHER_ENDING = [
   ["photos.r00", "application/vnd.rar"],
   ["IMG_0001.CR3", "video/mp4"],
   ["DSC_0001.NEF", "image/tiff"],
+  ["IMG_0001.HIF", "image/heic"],
   ["photo.jfif", "image/jpeg"],
   ["main.rs", "text/markdown"],
   ["feed.rss", "application/xml"],
@@ -772,6 +781,7 @@ const OWN_ENDING = [
   ["report.pdf", "application/pdf"],
   ["clip.m4v", "video/mp4"],
   ["photo.jpeg", "image/jpeg"],
+  ["IMG_0001.HEIC", "image/heic"],
   ["page.htm", "text/html"],
   ["Bracket.stp", "application/step"],
   ["Site.dxf", "image/x-dxf"],

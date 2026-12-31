@@ -11,7 +11,7 @@ import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
 import "../i18n/catalogs/en/threadBoot";
 
-export type SessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock";
+export type SessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock" | "sandbox_desktop" | "sandbox_android";
 export type SessionState = "active" | "stopping" | "stopped" | "reaped" | "teardown_failed";
 
 /** The fields of an `integration_session` row these screens read. */
@@ -31,6 +31,17 @@ export interface SessionRow {
   idle_ttl_ms?: number;
   expires_at?: number | null;
   frame_count?: number;
+  /** A cloud sandbox's screen alone: what it runs (`windows`, `macos`, `linux`, `android`). */
+  sandbox_os?: string | null;
+  /** How that screen is watched: `vnc`, the provider's own viewer (`iframe`), or its pictures (`frames`). */
+  live_stream_mode?: string | null;
+  /** The screen's size, in pixels. */
+  width?: number | null;
+  height?: number | null;
+  /** Who drives it (`agent`, `human`), as the hub says it: the one truth of it, never a flag kept here. */
+  controller?: string | null;
+  /** Whether the agent is held back while a person drives it. */
+  agent_paused?: boolean | null;
 }
 
 /** One live frame of a session's screen (`IntegrationPipFrameEvent`). */
@@ -75,13 +86,56 @@ export const KIND_NAME: Readonly<Record<SessionKind, string>> = {
   get vault_unlock() {
     return t("threadBoot.live.vault");
   },
+  get sandbox_desktop() {
+    return t("threadBoot.live.desktop");
+  },
+  get sandbox_android() {
+    return t("threadBoot.live.androidSim");
+  },
 };
 
 /** A kind a newer hub knows and this client does not: named plainly, never dropped. */
 export const kindName = (kind: string): string => KIND_NAME[kind as SessionKind] ?? t("threadBoot.live.session");
 
+/** A cloud sandbox's screen: its row says who drives it, and the hub takes it over and hands it back. */
+export const isSandboxScreen = (kind: string): boolean => kind === "sandbox_desktop" || kind === "sandbox_android";
+
+/** What a cloud sandbox's desktop runs, as a word (never a logo); "" where the hub does not say, or for any other kind. */
+export function osWord(s: Pick<SessionRow, "kind" | "sandbox_os">): string {
+  if (s.kind !== "sandbox_desktop") return "";
+  return s.sandbox_os === "windows" ? "Windows" : s.sandbox_os === "macos" ? "macOS" : s.sandbox_os === "linux" ? "Linux" : "";
+}
+
+/** One session's name: its kind's, and a desktop's by what it runs (`Windows Desktop`; `Desktop` where that is not said). */
+export function sessionName(s: Pick<SessionRow, "kind" | "sandbox_os"> | null | undefined): string {
+  if (!s) return kindName("");
+  switch (osWord(s)) {
+    case "Windows":
+      return t("threadBoot.live.windowsDesktop");
+    case "macOS":
+      return t("threadBoot.live.macosDesktop");
+    case "Linux":
+      return t("threadBoot.live.linuxDesktop");
+    default:
+      return kindName(s.kind);
+  }
+}
+
+/**
+ * The word of the OS chip in a preview's head: only where the session's own label stands there and does not say it
+ * already (the name of a session with no label says it itself).
+ */
+export function osChip(s: Pick<SessionRow, "kind" | "sandbox_os" | "label"> | null | undefined): string {
+  const os = s ? osWord(s) : "";
+  const label = s?.label?.trim() ?? "";
+  return os && label && !label.toLowerCase().includes(os.toLowerCase()) ? os : "";
+}
+
+/** The kinds that run in Run Cloud's viewer: it speaks `postMessage`, and has the device's sound and its way up. */
+export const isRunCloud = (kind: string): boolean => kind === "run_cloud_ios" || kind === "run_cloud_android";
+
 /** The kinds whose screen is a phone's: drawn upright, fitted whole (`object-fit: contain`). */
-export const isDevice = (kind: string): boolean => kind === "run_cloud_ios" || kind === "run_cloud_android";
+export const isDevice = (kind: string): boolean => isRunCloud(kind) || kind === "sandbox_android";
 
 /** The kinds with a live screen at all: a vault has none. */
 export const hasScreen = (kind: string): boolean => kind !== "vault_unlock";
@@ -160,9 +214,9 @@ export function nextTick(s: SessionRow, now: number): number {
   return 60_000 - into || 60_000;
 }
 
-/** The name of one session in the chrome: its kind's, never counted (`iOS Sim`, `Vault`, `Session`). */
-export function chromeName(s: Pick<SessionRow, "kind">): string {
-  return kindName(s.kind);
+/** The name of one session in the chrome, never counted (`iOS Sim`, `Windows Desktop`, `Vault`, `Session`). */
+export function chromeName(s: Pick<SessionRow, "kind" | "sandbox_os">): string {
+  return sessionName(s);
 }
 
 /** Each kind's plural, as a count of several of one kind says it. */
@@ -171,23 +225,23 @@ const KIND_PLURAL = {
   run_cloud_android: "threadBoot.live.androidSims",
   browser_use_cloud: "threadBoot.live.browsers",
   vault_unlock: "threadBoot.live.vaults",
+  sandbox_desktop: "threadBoot.live.desktops",
+  sandbox_android: "threadBoot.live.androidSims",
 } as const satisfies Record<SessionKind, Key>;
 
 /**
- * What several sessions are called together: all of one kind by its plural (`2 iOS Sims`, `3 Browsers`, `2 Vaults`),
- * phones of both kinds as `2 Devices`, anything mixed (or a kind this client does not know) as `3 Live`. One alone is
- * its kind's name.
+ * What several sessions are called together: all of one plural by it (`2 iOS Sims`, `3 Browsers`, `2 Desktops` of any
+ * OS, an Android phone of either provider's `2 Android Sims`), phones of both kinds as `2 Devices`, anything mixed (or a
+ * kind this client does not know) as `3 Live`. One alone is its own name.
  */
-export function summaryName(live: readonly Pick<SessionRow, "kind">[]): string {
+export function summaryName(live: readonly Pick<SessionRow, "kind" | "sandbox_os">[]): string {
   const n = live.length;
   const many = String(n);
   if (n === 0) return "";
   if (n === 1) return chromeName(live[0]!);
-  const kinds = new Set(live.map((s) => s.kind));
-  if (kinds.size === 1) {
-    const plural = KIND_PLURAL[live[0]!.kind as SessionKind];
-    if (plural) return t(plural, { n: many });
-  }
+  const plurals = new Set(live.map((s) => KIND_PLURAL[s.kind as SessionKind] as (typeof KIND_PLURAL)[SessionKind] | undefined));
+  const [plural] = plurals;
+  if (plurals.size === 1 && plural) return t(plural, { n: many });
   if (live.every((s) => isDevice(s.kind))) return t("threadBoot.live.devices", { n: many });
   return t("threadBoot.live.live", { n: many });
 }
@@ -200,7 +254,7 @@ export function sessionKindIcon(kind: string): "i-phone" | "i-globe" | "i-lock" 
   return "i-cloud";
 }
 
-/** The icon of several together: all phones a phone, all browsers a globe, all vaults a lock, a mix the layers. */
+/** The icon of several together: all phones a phone, all browsers a globe, all desktops a cloud, all vaults a lock, a mix the layers. */
 export function summaryIcon(live: readonly Pick<SessionRow, "kind">[]): "i-phone" | "i-globe" | "i-lock" | "i-cloud" | "i-layers" {
   if (!live.length) return "i-cloud";
   if (live.length === 1) return sessionKindIcon(live[0]!.kind);
@@ -208,7 +262,7 @@ export function summaryIcon(live: readonly Pick<SessionRow, "kind">[]): "i-phone
   const kinds = new Set(live.map((s) => s.kind));
   if (kinds.size === 1) {
     const one = sessionKindIcon(live[0]!.kind);
-    if (one !== "i-cloud") return one;
+    if (one !== "i-cloud" || live[0]!.kind === "sandbox_desktop") return one;
   }
   return "i-layers";
 }
@@ -288,8 +342,8 @@ export function popRows(live: readonly SessionRow[], now: number, pending: Reado
     return {
       id: s.id,
       kind: s.kind,
-      name: (typeof s.label === "string" && s.label.trim()) || kindName(s.kind),
-      kindWord: kindName(s.kind),
+      name: (typeof s.label === "string" && s.label.trim()) || sessionName(s),
+      kindWord: sessionName(s),
       icon: sessionKindIcon(s.kind),
       timer: timerOf(s, now),
       action: actionWord(s.kind),
@@ -721,14 +775,28 @@ export function isRunCloudViewerHost(host: unknown): boolean {
   return RUN_CLOUD_VIEWER.test(h) && !h.slice(0, -".run.cloud".length).endsWith("-box");
 }
 
-/** Whose viewer an address is: Browser Use's, Run Cloud's, or none. */
-export type LiveProvider = "browser_use" | "run_cloud";
+/** The one host a cloud sandbox's own viewer may be framed from: instabox.sh's, exactly (`pill_proto::SANDBOX_VIEWER_HOST`). */
+const SANDBOX_VIEWER_HOST = "dashboard.instabox.sh";
+/**
+ * The whole address of one, and nothing else: a sandbox's id, and what signs its viewer in as the fragment. A query, a
+ * port, a sign-in, a path past the id or another switch is refused, never dropped (`pill_proto::sandbox_viewer_url`).
+ */
+const SANDBOX_VIEWER = /^https:\/\/dashboard\.instabox\.sh\/desktop\/[A-Za-z0-9_-]{1,160}#token=[A-Za-z0-9\-_.~+/=%]+$/;
+
+/** Whose viewer an address is: Browser Use's, Run Cloud's, a cloud sandbox's, or none. */
+export type LiveProvider = "browser_use" | "run_cloud" | "sandbox";
+
+/** Whose viewer a kind of session is framed in; none for one that is never framed. */
+export function providerOfKind(kind: string): LiveProvider | null {
+  return isRunCloud(kind) ? "run_cloud" : isSandboxScreen(kind) ? "sandbox" : kind === "browser_use_cloud" ? "browser_use" : null;
+}
 export function liveProviderOf(url: unknown): LiveProvider | null {
   if (typeof url !== "string" || !url) return null;
   try {
     const host = new URL(url).hostname.toLowerCase();
     if (host === LIVE_BROWSER_HOST) return "browser_use";
     if (isRunCloudViewerHost(host)) return "run_cloud";
+    if (host === SANDBOX_VIEWER_HOST) return "sandbox";
   } catch {
     // Not an address.
   }
@@ -787,12 +855,14 @@ export function runCloudEmbedParams(u: URL): string {
 /**
  * A session's whole live view as a frame may load it, none for anything else (so nothing is framed): no sign-in, no
  * port, nothing past 2048 characters, never a DevTools or CDP path or a backslash, its fragment dropped but for what
- * connects Browser Use's, on one of two kinds of host:
+ * connects it, on one of three kinds of host:
  *
  * - Browser Use's viewer, `https://live.browser-use.com` alone, what connects it kept (`#wss=…`, or `?wss=…` in its
  *   query) and its switches set (`embedParams`);
  * - a Run Cloud simulator's signed viewer (`isRunCloudViewerHost`), with its signed query (`?device=…&token=…`; one
- *   without connects to nothing, so it is none), `embed=1` added and nothing else (never `readOnly`, `ui` or `fit`).
+ *   without connects to nothing, so it is none), `embed=1` added and nothing else (never `readOnly`, `ui` or `fit`);
+ * - a cloud sandbox's own viewer, as given (`SANDBOX_VIEWER`): whether it takes input is the address's own, so it is
+ *   given no switch.
  *
  * The address is a bearer one: held in memory alone (never a row, the disk or a log).
  */
@@ -800,6 +870,7 @@ export function liveEmbedUrl(raw: unknown, opts: EmbedOpts): string | null {
   if (typeof raw !== "string") return null;
   const t = raw.trim();
   if (!t || t.length > 2048 || /[\s\u0000-\u001f\u007f\\]/.test(t)) return null;
+  if (SANDBOX_VIEWER.test(t)) return t;
   const m = /^https:\/\/([^/?#]*)/i.exec(t);
   // Read off the text itself: `URL` drops a default port (`:443`) and would hide it.
   if (!m || m[1]!.includes("@") || m[1]!.includes(":")) return null;
@@ -878,11 +949,13 @@ export function liveRetryWait(tries: number): number | null {
 }
 
 /**
- * Whether a session should have a live view and has none here: it runs, its provider streams it (Run Cloud, Browser Use),
- * none is `held`, and its viewer has not said it is over (`dead`: only a new address, which the hub sends, takes its place).
+ * Whether a session should have a live view's address and has none here: it runs, its provider streams it (Run Cloud,
+ * Browser Use, a cloud sandbox shown in its provider's viewer: one shown by VNC has no address), none is `held`, and its
+ * viewer has not said it is over (`dead`: only a new address, which the hub sends, takes its place).
  */
-export function lacksLiveView(s: Pick<SessionRow, "kind" | "state"> | null | undefined, held: boolean, dead: boolean): boolean {
-  return !!s && s.state === "active" && (isDevice(s.kind) || s.kind === "browser_use_cloud") && !held && !dead;
+export function lacksLiveView(s: Pick<SessionRow, "kind" | "state" | "live_stream_mode"> | null | undefined, held: boolean, dead: boolean): boolean {
+  if (!s || s.state !== "active" || held || dead) return false;
+  return isSandboxScreen(s.kind) ? s.live_stream_mode === "iframe" : providerOfKind(s.kind) !== null;
 }
 
 /**

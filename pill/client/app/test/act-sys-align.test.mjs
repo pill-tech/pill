@@ -202,12 +202,13 @@ test("the laid-in rows are the components' own markup", async () => {
     assert.match(body, /<div class="sys-h">/, name);
     assert.match(body, /<button type="button" class="fold sys-btn"/, name);
     assert.match(body, /<span class="sys-at" id=\{`\$\{body\(\)\}-at`\}>\s*<Stamp at=\{props\.turn\.at\} class="sys-ts" \/>\s*<\/span>\s*<\/button>/, name);
-    assert.match(body, /<RemoveQueued onRemove=\{props\.onRemove\} \/>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<Show when=\{opens\(\)\}>\s*<span class="act-c sys-chv" aria-hidden="true" onClick=\{\(\) => props\.onToggle\(\)\}>\s*<Ic i="i-chev" class="ic s chv" \/>\s*<\/span>\s*<\/Show>\s*<\/div>/, name);
+    assert.match(body, /<RemoveQueued onRemove=\{props\.onRemove\}(?: all=\{batch\(\)\?\.messages\})? \/>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<Show when=\{opens\(\)\}>\s*<span class="act-c sys-chv" aria-hidden="true" onClick=\{\(\) => props\.onToggle\(\)\}>\s*<Ic i="i-chev" class="ic s chv" \/>\s*<\/span>\s*<\/Show>\s*<\/div>/, name);
     assert.match(body, /<div class="sys-body" id=\{body\(\)\}>/, name);
   }
   // The Open (another thread's line) and the Remove (a queued line): the same quiet button, before the chevron.
   assert.match(fn("AgentMessage"), /<button\s+type="button"\s+class="ib sys-go"\s+aria-label=\{go\(\)\}[\s\S]*?<Ic i="i-go" class="ic s" \/>\s*<\/button>\s*<\/Show>\s*<RemoveQueued/);
-  assert.match((await inEnglish("thread"))(fn("RemoveQueued")), /<button\s+type="button"\s+class="ib sys-go"\s+aria-label="Remove from queue"[\s\S]*?<Ic i="i-x" class="ic s" \/>/);
+  assert.match(fn("RemoveQueued"), /<button\s+type="button"\s+class="ib sys-go"\s+aria-label=\{said\(\)\}\s+title=\{said\(\)\}[\s\S]*?<Ic i="i-x" class="ic s" \/>/);
+  assert.match((await inEnglish("thread"))(fn("RemoveQueued")), /const said = \(\) => \(props\.all \? [^\n]* : "Remove from queue"\);/);
 });
 
 const FRAMES = [

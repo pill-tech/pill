@@ -121,10 +121,11 @@ const ONE_WORD: &[(&str, &str)] = &[
 /// only as a task writes it, in capitals ([`Asked::new`]), never the "us"
 /// of "help us"; a tag or alias, never a pronoun, may say `us`
 /// ([`law_places`]). "Polish" names Poland only where it is no verb
-/// ([`VERB_PLACES`]): "polish law" and "Polish Journal of Laws" are Poland,
+/// ([`verb_place`]): "polish law" and "Polish Journal of Laws" are Poland,
 /// never "polish this summary" nor "Polish it". A key of "" is a region or
 /// a state whose words would otherwise say another place ("Latin American"
-/// is not American, "New South Wales" not Wales): it names no law's place.
+/// is not American, "New South Wales" not Wales, nor is an "American
+/// Express" bill US law): it names no law's place.
 /// A phrase of US federal Indian law ("Indian Child Welfare", "Indian
 /// gaming", "Indian tribes", "Bureau of Indian Affairs", "Indian Health
 /// Service") is the United States, never India: the longest name said
@@ -230,7 +231,7 @@ const JURISDICTIONS: &[(&str, &[&str], Option<&str>)] = &[
     ("us-nm", &["new mexico"], Some("us")),
     (
         "",
-        &["europe", "european", "latin america", "latin american", "south america", "south american", "north america", "north american", "central america", "central american", "new england"],
+        &["american express", "europe", "european", "latin america", "latin american", "south america", "south american", "north america", "north american", "central america", "central american", "new england"],
         None,
     ),
 ];
@@ -307,13 +308,8 @@ fn us_written(task: &str) -> String {
 }
 
 /// Place names ([`JURISDICTIONS`]) that are also a verb ("polish this
-/// summary"), in any case: one names no place where it is the task's last
-/// word or the next word is one a verb takes ([`VERB_NEXT`]: "Polish this
-/// summary", "polish it up", "polishes the draft") or joins it to another
-/// verb or a purpose with no place after ([`VERB_JOINS`]: "polish and
-/// shorten", "polish for clarity"), and the place before any other
-/// ("polish law", "Polish Journal of Laws", "Polish and German law"). A
-/// tag or alias says them in lower case ([`law_places`]).
+/// summary"). One names its place, and is no verb, by what follows it
+/// ([`verb_place`]). A tag or alias says them in lower case ([`law_places`]).
 const VERB_PLACES: &[&str] = &["polish"];
 
 /// The words that follow a [`VERB_PLACES`] word only where it is the verb:
@@ -322,23 +318,211 @@ const VERB_NEXT: &[&str] = &[
     "this", "that", "these", "those", "the", "a", "an", "my", "our", "your", "his", "her", "their", "its", "it", "them", "me", "us", "up", "off", "some", "all", "every", "each", "then",
 ];
 
-/// The words that follow a [`VERB_PLACES`] word where it is the verb unless
-/// a place's name comes next: "polish and shorten my summary", "polish for
-/// clarity", but "Polish and German law" and "Polish and North Korean law"
-/// are Poland.
+/// The words that join a [`VERB_PLACES`] word to another verb or a purpose
+/// ("polish and shorten my summary", "polish for clarity"), unless a place's
+/// name comes next ("Polish and German law").
 const VERB_JOINS: &[&str] = &["and", "or", "for", "so", "until", "before", "again"];
 
-/// A task's words as [`Asked::places`] reads them: [`us_written`], in lower
-/// case, with a [`VERB_PLACES`] word (or its plural) read as the verb left
-/// empty, so it names no place nor joins a name of many words.
+/// Words that, joined to a [`VERB_PLACES`] word by "and" or "or", say
+/// another law beside its place's, though [`JURISDICTIONS`] names no place
+/// by them: "Polish and English contract law", "Polish and foreign
+/// statutes".
+const JOINED_LAWS: &[&str] = &["english", "international", "foreign", "domestic", "comparative", "national"];
+
+/// Nouns of a place's law: in lower case, a [`VERB_PLACES`] word before one
+/// is the place ("polish employment law"), before any other the verb.
+const LAW_NOUNS: &[&str] = &["law", "statute", "constitution", "legislation", "regulation", "act", "court", "civil", "criminal", "penal", "labour", "labor"];
+
+/// Nouns of a statute among [`LAW_NOUNS`]: one before a text's noun is what
+/// the text is of ("Polish law summary", "polish statutes report"). Never
+/// "court": "polish court opinion summary" is the verb.
+const STATUTE_NOUNS: &[&str] = &["law", "statute", "act", "constitution", "legislation"];
+
+/// Nouns of a text one polishes: a [`VERB_PLACES`] word before one is the
+/// verb ("polish legal brief citing court opinions"), unless a law noun is
+/// right after it ("Polish draft law") or a statute's before it
+/// ([`STATUTE_NOUNS`]).
+const DRAFT_NOUNS: &[&str] = &[
+    "wording", "grammar", "prose", "copy", "text", "writing", "draft", "summary", "summaries", "brief", "memo", "memorandum", "letter", "email", "essay", "paper", "paragraph", "sentence", "report",
+    "note", "motion", "complaint", "petition", "argument", "introduction", "intro", "conclusion", "abstract", "slide", "deck", "presentation", "post", "document", "doc",
+];
+
+/// How many words after a [`VERB_PLACES`] word are read for the noun it
+/// stands before, to the first stop word.
+const NOUN_WITHIN: usize = 5;
+
+/// A task's word as written, as [`verb_place`] reads it.
+struct Written {
+    lower: String,
+    /// It starts with a capital.
+    capital: bool,
+    /// It starts the task, a sentence, a line or a quote, where any word has
+    /// a capital.
+    opens: bool,
+    /// Only spaces are between it and the word before.
+    follows: bool,
+}
+
+/// A task's words as written, "US" read as the United States
+/// ([`us_written`]).
+fn written_words(task: &str) -> Vec<Written> {
+    let text = us_written(task);
+    let mut words: Vec<Written> = Vec::new();
+    let (mut opens, mut follows) = (true, false);
+    for piece in text.split_inclusive(|c: char| !c.is_alphanumeric()) {
+        let word = piece.trim_end_matches(|c: char| !c.is_alphanumeric());
+        if !word.is_empty() {
+            words.push(Written { lower: word.to_lowercase(), capital: word.starts_with(char::is_uppercase), opens, follows });
+            (opens, follows) = (false, true);
+        }
+        let between = &piece[word.len()..];
+        follows &= between.trim().is_empty();
+        opens |= between.contains(['.', ':', ';', '!', '?', '\n', '"', '“', '(']);
+    }
+    words
+}
+
+/// Whether the [`VERB_PLACES`] word at `at` is the verb, and names no place:
+///
+/// - as the task's last word, or before a word only a verb takes
+///   ([`VERB_NEXT`]: "Polish this summary", "polish it up");
+/// - before a joining word ([`VERB_JOINS`]: "polish and shorten my summary",
+///   "polish for clarity"), unless a place comes next ("Polish and North
+///   Korean law"), or "and" or "or" joins it to another law
+///   ([`JOINED_LAWS`]) or, both written as names, to another name ("Polish or
+///   New York contract law");
+/// - before a noun of a text ([`DRAFT_NOUNS`]: "polish wording in my
+///   summary") and, in lower case, before any but a law's ([`LAW_NOUNS`]:
+///   "polish employment law"); never right after "the" or "this" where a
+///   noun of either comes next ("summarize the polish law report", but "do
+///   the polish pass on my summary").
+///
+/// A capital inside a sentence ("compare Polish and foreign statutes",
+/// "translate this Polish brief") is a name's: the place, whatever noun or
+/// verb seems to follow, but never before [`VERB_NEXT`]. In a task all in
+/// capitals or in title case a capital says nothing.
+fn verb_place(words: &[Written], at: usize) -> bool {
+    let lower = |at: usize| words.get(at).map(|w| w.lower.as_str());
+    let any_of = |known: &[&str], word: &str| known.iter().any(|k| same_number(word, k));
+    if !any_of(VERB_PLACES, &words[at].lower) {
+        return false;
+    }
+    let Some(next) = lower(at + 1).filter(|next| !VERB_NEXT.contains(next)) else { return true };
+    let capital = words[at].capital;
+    let name = capital && !words[at].opens && words.iter().any(|w| !w.capital && w.lower.chars().count() >= 4);
+    if VERB_JOINS.contains(&next) {
+        let rest: Vec<String> = words[at + 2..].iter().map(|w| w.lower.clone()).collect();
+        if places_named(&rest, false).1.first() == Some(&true) {
+            return false;
+        }
+        let Some(joined) = words.get(at + 2).filter(|_| matches!(next, "and" | "or")) else { return true };
+        if lower(at + 3).is_some_and(|after| VERB_NEXT.contains(&after)) {
+            return true;
+        }
+        let both_names = capital && joined.capital && !words[at + 1].capital;
+        return !(name || both_names || JOINED_LAWS.contains(&joined.lower.as_str()));
+    }
+    if name {
+        return false;
+    }
+    let nouns: Vec<&str> = words[at + 1..].iter().take(NOUN_WITHIN).map(|w| w.lower.as_str()).take_while(|w| !stop_word(w)).collect();
+    let law = |word: &str| any_of(LAW_NOUNS, word);
+    let determined = at > 0 && words[at].follows && matches!(words[at - 1].lower.as_str(), "the" | "this");
+    if determined && nouns.iter().any(|noun| law(noun) || any_of(DRAFT_NOUNS, noun)) {
+        return false;
+    }
+    let of_statute = |i: usize| nouns[..i].iter().any(|noun| any_of(STATUTE_NOUNS, noun));
+    let draft = nouns.iter().enumerate().any(|(i, noun)| any_of(DRAFT_NOUNS, noun) && !nouns.get(i + 1).is_some_and(|after| law(after)) && !of_statute(i));
+    draft || (!capital && !nouns.iter().any(|noun| law(noun)))
+}
+
+/// A task's words as [`Asked::places`] reads them: in lower case, with a
+/// [`VERB_PLACES`] word read as the verb ([`verb_place`]) left empty, so it
+/// names no place nor joins a name of many words.
 fn place_words(task: &str) -> Vec<String> {
-    let words: Vec<String> = us_written(task).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
-    let place_next = |from: usize| words.get(from..).is_some_and(|rest| places_named(rest, false).1.first() == Some(&true));
-    let verb = |at: usize| {
-        VERB_PLACES.iter().any(|place| same_number(&words[at], place))
-            && words.get(at + 1).is_none_or(|next| VERB_NEXT.contains(&next.as_str()) || (VERB_JOINS.contains(&next.as_str()) && !place_next(at + 2)))
+    let words = written_words(task);
+    (0..words.len()).map(|at| if verb_place(&words, at) { String::new() } else { words[at].lower.clone() }).collect()
+}
+
+/// What a bill for money is of: "gas bill", "credit card bill", "overdue
+/// bill". Left out where a legislature's bill is as likely ("energy",
+/// "power", "childcare", "infrastructure"): those are the member's only as "my"
+/// or "our" bill ([`household_bill`]).
+const HOUSEHOLD_BILLS: &[&str] = &[
+    "gas", "electric", "electricity", "water", "sewer", "sewage", "trash", "garbage", "heating", "utility", "utilities", "phone", "telephone", "cell", "mobile", "landline", "wireless", "internet",
+    "wifi", "cable", "tv", "satellite", "streaming", "hospital", "medical", "doctor", "dental", "dentist", "vet", "veterinary", "ambulance", "pharmacy", "parking", "toll", "towing", "mechanic",
+    "plumber", "hotel", "restaurant", "bar", "dinner", "lunch", "grocery", "card", "rent", "closing", "daycare", "overdue", "unpaid", "itemized", "monthly",
+];
+
+/// Words that make a task about a household bill one of law, or of a
+/// legislature, too: "federal regulations on my medical bills", "my
+/// senator's vote on the dental bill". "Court", "case" and "rule" are only
+/// beside some words ([`law_asked`]); "code", "notice" and "research" never:
+/// a hospital bill has a code.
+const LAW_ASKS: &[&str] = &[
+    "law", "legal", "statute", "regulation", "legislation", "act", "federal", "congress", "congressional", "senate", "senator", "parliament", "legislature", "sponsor", "bipartisan", "government", "cfr",
+    "usc", "compliance", "regulatory", "opinion", "docket", "pacer", "lawsuit", "suit", "litigation", "citation", "filing", "ruling", "judgment", "precedent",
+];
+
+/// What a court charges: "the court fee on my parking bill" is no court
+/// case.
+const COURT_CHARGES: &[&str] = &["fee", "cost", "fine"];
+
+/// Whether a task (its [`raw_words`]) asks of law or a legislature: it says
+/// one of [`LAW_ASKS`], a court but for what it charges
+/// ([`COURT_CHARGES`]), a case but for "in case", a rule on something ("FCC
+/// rules on phone bills", never "the rule for splitting the bill"), or the
+/// US Code, or cites it or the CFR with dots ("42 U.S.C. 1395").
+fn law_asked(raw: &[String]) -> bool {
+    let any_of = |known: &[&str], word: &str| known.iter().any(|k| same_number(word, k));
+    // "In case", "in any case", "in this case": no legal matter.
+    let in_case = |before: &[String]| match before {
+        [.., last] if last == "in" => true,
+        [.., first, last] => first == "in" && matches!(last.as_str(), "any" | "this" | "that" | "either"),
+        _ => false,
     };
-    (0..words.len()).map(|at| if verb(at) { String::new() } else { words[at].clone() }).collect()
+    raw.iter().enumerate().any(|(at, w)| {
+        let after = raw.get(at + 1).map(String::as_str);
+        any_of(LAW_ASKS, w)
+            || (same_number(w, "court") && !after.is_some_and(|after| any_of(COURT_CHARGES, after)))
+            || w == "cases"
+            || (w == "case" && !in_case(&raw[..at]))
+            || (same_number(w, "rule") && after == Some("on"))
+            || (w == "us" && after == Some("code"))
+            || [["u", "s", "c"], ["c", "f", "r"]].iter().any(|cited| raw[at..].iter().take(3).eq(cited))
+    })
+}
+
+/// Whether a task (its [`raw_words`]) is about a bill for money, and asks
+/// nothing of law ([`law_asked`]): "bill" there is no bill in Congress. A
+/// bill is one where the word before it says what for ([`HOUSEHOLD_BILLS`]),
+/// where it is "my" or "our" bill with only what it is of between ("our last
+/// energy bill", never "my senator's bill" nor "my notes on the bill"), or
+/// where it is from one ("the bill from the electric company"). Only the
+/// bill's own words are read, so "my court case" and "our federal grant"
+/// stay legal matters.
+fn household_bill(raw: &[String]) -> bool {
+    let household = |w: &String| HOUSEHOLD_BILLS.contains(&w.as_str());
+    let bill = |at: usize| {
+        let owned = raw[at.saturating_sub(3)..at].iter().rev().find(|w| stop_word(w) || w.chars().count() == 1).is_some_and(|w| matches!(w.as_str(), "my" | "our"));
+        let from = raw.get(at + 1).is_some_and(|w| w == "from") && raw[at + 2..].iter().take(3).any(household);
+        owned || from || (at > 0 && household(&raw[at - 1]))
+    };
+    !law_asked(raw) && raw.iter().enumerate().any(|(at, w)| same_number(w, "bill") && bill(at))
+}
+
+/// Verbs of looking a law up: another country's law says them of itself
+/// ("Finds a Korean statute", "Reads UK Acts"), which says nothing of which
+/// law a task that names no place is after. They weigh there only as a tag;
+/// for US law ("search cases on qualified immunity") and for a law of a
+/// place the task names ("read article 5 of the Polish constitution"), as
+/// any other word.
+const LOOKUP_WORDS: &[&str] = &["find", "read", "search", "fetch"];
+
+/// Whether a stem is one of [`LOOKUP_WORDS`]'.
+fn lookup_word(word: &str) -> bool {
+    static STEMS: OnceLock<std::collections::BTreeSet<String>> = OnceLock::new();
+    STEMS.get_or_init(|| LOOKUP_WORDS.iter().map(|w| stem(w)).collect()).contains(word)
 }
 
 /// Words any law says ("law", "article", "act"): a law of its own places
@@ -491,6 +675,12 @@ pub struct Asked {
     /// not: "polish" in "polish this paragraph" names no place, and is
     /// still no law's subject.
     pub(super) place_stems: std::collections::BTreeSet<String>,
+    /// It is about a bill for money and says no word of law
+    /// ([`household_bill`]).
+    pub(super) household_bill: bool,
+    /// It says "federal" and names no place: US law first, any other federal
+    /// law after ([`seat_laws`]).
+    federal: bool,
 }
 
 impl Asked {
@@ -500,22 +690,33 @@ impl Asked {
         let placed: Vec<String> = raw_words(&us_written(task)).collect();
         let (_, at) = places_named(&placed, false);
         let place_stems = placed.iter().zip(at).filter(|(_, at)| *at).map(|(w, _)| stem(w)).collect();
-        Asked { unique: task_words(task).map(|w| stem(&w)).collect(), raw_stems: raw.iter().map(|w| stem(w)).collect(), raw, places, place_stems }
+        Asked {
+            unique: task_words(task).map(|w| stem(&w)).collect(),
+            raw_stems: raw.iter().map(|w| stem(w)).collect(),
+            household_bill: household_bill(&raw),
+            federal: places.is_empty() && raw.iter().any(|w| w == "federal"),
+            raw,
+            places,
+            place_stems,
+        }
     }
 }
 
 /// How an integration fits a task ([`fit_words`]), in the order
 /// [`rank`] sorts by after its score: its words the task has (its
-/// category and shelf words aside), whether the task names it, and how
-/// many of those are its tags or its note's; and what of its score only
-/// its category or shelf gives ([`CATEGORY_WEIGHT`] each), which never
-/// makes it fit.
+/// category and shelf words aside), whether the task names it, how many of
+/// those are its tags or its note's, and how many its names or tags alone,
+/// said whole; whether the task says a phrase of it whole; and what of its
+/// score only its category or shelf gives ([`CATEGORY_WEIGHT`] each), which
+/// never makes it fit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fit {
     pub score: usize,
     pub matched: usize,
     pub named: bool,
     pub tagged: usize,
+    pub own: usize,
+    pub phrased: bool,
     pub shelf: usize,
 }
 
@@ -532,17 +733,20 @@ pub(super) fn says(words: &[String], whole: &[String]) -> bool {
 /// offered for ([`Words::veto`]), or, for a law integration of its own
 /// places ([`Words::places`]), where the task names places, none of them
 /// its, or has none of its words but places, or, naming none of its places,
-/// none but the words any law says ([`GENERIC_LAW`]); unless the task names
-/// it by its id or name. One entry's words, read alone: [`rank`] reads
-/// them once per catalog.
+/// none but the words any law says ([`GENERIC_LAW`]), or is about a
+/// household bill ([`household_bill`]); unless the task names it by its id
+/// or name. Another country's law's own verbs of looking up
+/// ([`LOOKUP_WORDS`]) weigh nothing where the task names none of its places.
+/// One entry's words, read alone: [`rank`] reads them once per
+/// catalog.
 pub fn fit(entry: &Entry, task: &str) -> usize {
     fit_words(&entry.words(), &Asked::new(task)).map_or(0, |fit| fit.score)
 }
 
 /// [`fit`], over words and a task already read; `None` where it does not
-/// fit at all (vetoed, a law of other places, a law of its own places
-/// whose words the task has are only places or, naming none of them, only
-/// the words any law says, or nothing in common).
+/// fit at all (vetoed, a law of other places, a law for a household bill, a
+/// law of its own places whose words the task has are only places or, naming
+/// none of them, only the words any law says, or nothing in common).
 pub fn fit_words(words: &Words, asked: &Asked) -> Option<Fit> {
     let said = |known: &&Identity| says(&asked.raw, &known.words);
     let strong = words.identity.iter().filter(said).any(|known| known.strong);
@@ -559,6 +763,16 @@ pub fn fit_words(words: &Words, asked: &Asked) -> Option<Fit> {
     if bound && !asked.places.is_empty() && asked.places.is_disjoint(&words.places) {
         return None;
     }
+    // Whether the task names a place whose law it is.
+    let placed = !asked.places.is_disjoint(&words.places);
+    // "Research why my gas bill went up" is no bill in Congress, "the
+    // Canadian dental bill" is one in Canada's Parliament.
+    if bound && !placed && asked.household_bill {
+        return None;
+    }
+    // A law of no place the task names and not the US's, whose verbs of
+    // looking up say nothing of the law a task is after.
+    let elsewhere = bound && !placed && !words.places.contains("us");
     let mut fit = Fit::default();
     // What the words other than places weigh, a name, tag or text each:
     // a law integration needs one ("translate the menu into Japanese",
@@ -589,11 +803,16 @@ pub fn fit_words(words: &Words, asked: &Asked) -> Option<Fit> {
                 }
                 fit.matched += 1;
                 fit.tagged += 1;
+                fit.own += 1;
+                fit.phrased = true;
             }
         }
     }
     for w in asked.unique.iter().filter(|w| !counted.contains(w)) {
         let weight = words.weight(w);
+        if elsewhere && weight < TAG_WEIGHT && lookup_word(w) {
+            continue;
+        }
         if weight == CATEGORY_WEIGHT {
             fit.score += weight;
             fit.shelf += weight;
@@ -609,6 +828,7 @@ pub fn fit_words(words: &Words, asked: &Asked) -> Option<Fit> {
                 }
             }
             fit.matched += 1;
+            fit.own += usize::from(weight >= TAG_WEIGHT);
         }
         if words.tagged.contains(w) || words.recommended.contains(w) {
             fit.tagged += 1;
@@ -621,7 +841,7 @@ pub fn fit_words(words: &Words, asked: &Asked) -> Option<Fit> {
         fit.named = true;
         fit.score += IDENTITY_BOOST;
     }
-    if bound && (beside_places == 0 || (specific == 0 && asked.places.is_disjoint(&words.places))) {
+    if bound && (beside_places == 0 || (specific == 0 && !placed)) {
         return None;
     }
     (fit.score > 0).then_some(fit)
@@ -752,16 +972,18 @@ pub fn matches_query(words: &Words, query: &str) -> bool {
 /// The integrations of `catalog` a task fits, best first, at most
 /// [`SUGGEST_MOST`]: what `integration_suggest` names. One it is not
 /// named for must weigh [`FIT_LEAST`] without its category and shelf
-/// words. Ties go to the one with more of the task's words (its category
-/// and shelf aside), then the one it names, then a law of a place the task
-/// names ([`Words::places`]: "the Congressional Record" is GovInfo's, never
-/// a call recorder's), then the one with more of them among its tags and
-/// note, then the one with more of them among its names
-/// and tags as written, not as a form ("to-do" is Todoist's tag; "printer"
-/// is only a form of OpenSCAD's "printing"), then the one whose rarest name
-/// or tag the task says fewer integrations claim ("subtitles" is FFmpeg's
-/// alone, "video" many tools'), then by id. The task is read once, and each entry's words
-/// are read once per catalog.
+/// words. Ties go to the one a word of the task is the name of ("email my
+/// representative about a bill" is Emails'), then the one with more of the
+/// task's words (its category and shelf aside), then the one it names, then
+/// a law of a place the task names ([`Words::places`]: "the Congressional
+/// Record" is GovInfo's, never a call recorder's), then the one with more of
+/// them among its tags and note, then the one with more of them among its
+/// names and tags as written, not as a form ("to-do" is Todoist's tag;
+/// "printer" is only a form of OpenSCAD's "printing"), then the one whose
+/// rarest name or tag the task says fewer integrations claim ("subtitles" is
+/// FFmpeg's alone, "video" many tools'), then by id. The laws among them
+/// then take their places in their own order ([`seat_laws`]). The task is
+/// read once, and each entry's words are read once per catalog.
 pub fn rank<'a>(catalog: &'a Catalog, task: &str) -> Vec<(usize, &'a Entry)> {
     rank_among(catalog, task, |_| true)
 }
@@ -778,24 +1000,74 @@ pub(super) fn rank_among<'a>(catalog: &'a Catalog, task: &str, offered: impl Fn(
     let claims = |words: &Words, w: &String| words.named.contains(w) || words.tagged.contains(w);
     let claimed: BTreeMap<&String, usize> = asked.unique.iter().map(|w| (w, catalog.all_words().values().filter(|words| claims(words, w)).count())).collect();
     let raw: std::collections::BTreeSet<&String> = asked.raw.iter().collect();
-    let mut ranked: Vec<(Fit, bool, usize, usize, &Entry)> = catalog
+    let mut ranked: Vec<Ranked> = catalog
         .iter()
-        .filter(|e| offered(e))
-        .filter_map(|e| {
-            let words = catalog.words(&e.id)?;
-            let fit = fit_words(words, &asked)?;
-            let written = raw.iter().filter(|w| words.written.contains(**w)).count();
-            let rarest = claimed.iter().filter(|(w, _)| claims(words, w)).map(|(_, n)| *n).min().unwrap_or(usize::MAX);
-            let placed = !words.places.is_disjoint(&asked.places);
-            Some((fit, placed, written, rarest, e))
+        .filter(|entry| offered(entry))
+        .filter_map(|entry| {
+            let words = catalog.words(&entry.id)?;
+            Some(Ranked {
+                fit: fit_words(words, &asked)?,
+                called: words.names.iter().any(|name| asked.raw.iter().any(|w| is_task_word(w) && same_number(w, name))),
+                placed: !words.places.is_disjoint(&asked.places),
+                written: raw.iter().filter(|w| words.written.contains(**w)).count(),
+                rarest: claimed.iter().filter(|(w, _)| claims(words, w)).map(|(_, n)| *n).min().unwrap_or(usize::MAX),
+                places: &words.places,
+                entry,
+            })
         })
-        .filter(|(fit, ..)| fit.named || fit.score - fit.shelf >= FIT_LEAST)
+        .filter(|one| one.fit.named || one.fit.score - one.fit.shelf >= FIT_LEAST)
         .collect();
-    ranked.sort_by(|(a, pa, wa, ra, x), (b, pb, wb, rb, y)| {
-        b.score.cmp(&a.score).then(b.matched.cmp(&a.matched)).then(b.named.cmp(&a.named)).then(pb.cmp(pa)).then(b.tagged.cmp(&a.tagged)).then(wb.cmp(wa)).then(ra.cmp(rb)).then_with(|| x.id.cmp(&y.id))
+    ranked.sort_by(|a, b| {
+        let order = b.fit.score.cmp(&a.fit.score).then(b.called.cmp(&a.called)).then(b.fit.matched.cmp(&a.fit.matched)).then(b.fit.named.cmp(&a.fit.named)).then(b.placed.cmp(&a.placed));
+        order.then(b.fit.tagged.cmp(&a.fit.tagged)).then(b.written.cmp(&a.written)).then(a.rarest.cmp(&b.rarest)).then_with(|| a.entry.id.cmp(&b.entry.id))
     });
+    seat_laws(&asked, &mut ranked);
     ranked.truncate(SUGGEST_MOST);
-    ranked.into_iter().map(|(fit, .., e)| (fit.score, e)).collect()
+    ranked.into_iter().map(|one| (one.fit.score, one.entry)).collect()
+}
+
+/// An integration that fits a task, with what [`rank`] sorts it by.
+#[derive(Clone, Copy)]
+struct Ranked<'a> {
+    fit: Fit,
+    /// A word of the task is its one-word id or name as written
+    /// ([`Words::names`]), or its plural or singular.
+    called: bool,
+    /// The task names a place it reads the law of.
+    placed: bool,
+    written: usize,
+    rarest: usize,
+    places: &'a std::collections::BTreeSet<&'static str>,
+    entry: &'a Entry,
+}
+
+/// Reorders the laws of their own places ([`Words::places`]) among the
+/// positions they hold, every other integration left where it is.
+/// "Federal" with no place named is US law ([`Asked::federal`]): where one of
+/// the US fits, any other country's comes after it ("the federal statute that
+/// governs my retirement plan" is GovInfo's before Australia's), still
+/// offered, unless the task names it or says a phrase of it whole ("Criminal
+/// Code" is Canada's). Then, of two US laws that weigh the same, first the
+/// one with more of the task's words among its names and tags: "federal court
+/// opinions" are CourtListener's ("courts", "opinions") before GovInfo's,
+/// which only mentions them. Never so between countries: "research
+/// legislation on tax rules" would be five other countries' ("research" and
+/// "legislation" are their tags), GovInfo cut.
+fn seat_laws(asked: &Asked, ranked: &mut [Ranked]) {
+    let seats: Vec<usize> = (0..ranked.len()).filter(|&at| !ranked[at].places.is_empty()).collect();
+    let mut laws: Vec<Ranked> = seats.iter().map(|&at| ranked[at]).collect();
+    let home = asked.federal && laws.iter().any(|law| law.places.contains("us"));
+    let elsewhere = |law: &Ranked| home && !law.places.contains("us") && !law.fit.named && !law.fit.phrased;
+    laws.sort_by_key(|law| (elsewhere(law), std::cmp::Reverse(law.fit.score)));
+    let ours: Vec<usize> = (0..laws.len()).filter(|&at| laws[at].places.contains("us")).collect();
+    let mut us: Vec<Ranked> = ours.iter().map(|&at| laws[at]).collect();
+    us.sort_by_key(|law| std::cmp::Reverse((law.fit.score, law.fit.own)));
+    for (at, law) in ours.into_iter().zip(us) {
+        laws[at] = law;
+    }
+    for (at, law) in seats.into_iter().zip(laws) {
+        ranked[at] = law;
+    }
 }
 
 /// What holds a connection none of whose profiles is usable, the one the
@@ -817,6 +1089,10 @@ pub(super) fn blocked_by(states: &[pill_proto::ProfileAuthState]) -> &'static st
     }
 }
 
+/// What a suggestion says to do next of one the thread is given whose every
+/// use cannot run now (signed out, the vault locked).
+pub(super) const UNAVAILABLE_NEXT: &str = "it is given to this thread but cannot run now: suggest the owner put right what `unavailable` says, in plain words; no access request is needed";
+
 /// What a suggestion says to do next: an MCP server it may use, through
 /// its MCP tools; any other, through `integration_exec`. A thread in an
 /// Isolated VM (`in_vm`) is named no test: it is refused one
@@ -824,6 +1100,8 @@ pub(super) fn blocked_by(states: &[pill_proto::ProfileAuthState]) -> &'static st
 pub(super) fn next_step(entry: &Entry, one: &Value, in_vm: bool) -> &'static str {
     if one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
         if is_mcp(entry) { "use it through its MCP tools" } else { "use it: `integration_exec`" }
+    } else if one["unavailable"].as_array().is_some_and(|u| !u.is_empty()) {
+        UNAVAILABLE_NEXT
     } else if one["state"] == "not_checked" && in_vm {
         "it is connected but not checked yet: suggest the owner run Test connection in Settings, in plain words"
     } else if one["state"] == "not_checked" {
@@ -841,6 +1119,17 @@ pub(super) fn next_step(entry: &Entry, one: &Value, in_vm: bool) -> &'static str
         "ask for it: `integration_request_access`"
     } else {
         "suggest connecting it to the owner, in plain words"
+    }
+}
+
+/// What a suggestion says to do next ([`next_step`]), where a thread on the
+/// machine that keeps it (`on_host`), given nothing of it, may still ask for
+/// it; one it is given that cannot run now is never sent to ask.
+pub(super) fn suggest_next(entry: &Entry, one: &Value, on_host: bool, in_vm: bool) -> &'static str {
+    if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) && one.get("unavailable").is_none() {
+        "ask for it: `integration_request_access`"
+    } else {
+        next_step(entry, one, in_vm)
     }
 }
 
@@ -904,10 +1193,8 @@ pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) 
                 let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(connection.as_slice(), &profiles, &entry.id, None).contains(node));
                 let next = if access_unread {
                     ACCESS_UNREAD_NEXT
-                } else if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) {
-                    "ask for it: `integration_request_access`"
                 } else {
-                    next_step(entry, &one, in_vm)
+                    suggest_next(entry, &one, on_host, in_vm)
                 };
                 one["next"] = json!(next);
                 if let Some(fields) = one.as_object_mut() {

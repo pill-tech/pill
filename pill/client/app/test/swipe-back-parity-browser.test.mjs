@@ -5,7 +5,9 @@
 // - gate item 3, as #62368 has it: the phone's root screens (Home's Inbox, the Settings list, a project's list) opened
 //   from a thread have no Back, and an edge swipe on one goes nowhere (phone-root-back-browser.test.mjs has every root).
 //   A full Chrome has a Back of its own on that swipe, which loads the page before this one; `chrome-headless-shell`
-//   (sync/bench/chrome.sh) has none, so only a full Chrome shows the swipe held from it (`swipeBack.ts`, `stay`).
+//   (sync/bench/chrome.sh) has none, so only a full Chrome shows the swipe held from it (`swipeBack.ts`, `stay`):
+//   `npm run test:full-chrome` runs this file in one;
+// - a tablet, whose sidebar is on screen already: the edge's mark alone, no pane moved, and Back as it is let go.
 //
 //   CHROME=… node --test test/swipe-back-parity-browser.test.mjs      (needs target/release/pill-hub)
 
@@ -24,10 +26,10 @@ const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 
-/** A phone under a finger: touch on, coarse pointer, loaded again so the shell puts its swipe back in. */
-async function phoneApp(t) {
+/** A phone (or a screen of the size given) under a finger: touch on, coarse pointer, loaded again so the shell puts its swipe back in. */
+async function phoneApp(t, { width = 390, height = 844 } = {}) {
   const { openApp } = await import("./browser.mjs");
-  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  const app = await openApp({ width, height, signal: t.signal });
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/` });
@@ -168,6 +170,53 @@ test("the mark a held swipe draws is the app's own Back: a line in the pill's in
     const mark = await app.run(`(() => { const m = document.querySelector('.u-swb'), v = m.querySelector('svg'), c = getComputedStyle(v), r = v.getBoundingClientRect(); return { fill: c.fill, stroke: c.stroke, ink: getComputedStyle(m).color, line: parseFloat(c.strokeWidth), size: [Math.round(r.width), Math.round(r.height)], use: v.querySelector('use').getAttribute('href') }; })()`);
     assert.deepEqual({ fill: mark.fill, stroke: mark.stroke, line: mark.line, size: mark.size, use: mark.use }, { fill: "none", stroke: mark.ink, line: 2, size: [20, 20], use: "#i-back" }, J(mark));
     await touch("touchEnd");
+  } finally {
+    await app.close();
+  }
+});
+
+test("on a tablet a swipe in from the edge, begun over the sidebar, draws the mark and moves no pane: let go short it stays, let go past the mark it goes Back", { skip }, async (ctx) => {
+  const { app, touch, go } = await phoneApp(ctx, { width: 834, height: 1194 });
+  try {
+    const project = app.world.projects[0];
+    const [a, b] = rows(app.hub, "thread").filter((x) => x.project === project && x.title && !x.parent && x.state !== "archived");
+    assert.ok(a && b, "two threads of the project's");
+    const thread = (x) => ({ project, screen: { kind: "thread", id: x.id } });
+    const on = (x) => `location.hash.includes(${J(`/t/${x.id}`)}) && !!document.querySelector('.app.r27:not(.phn) > .th:not([data-parked])')`;
+    // From the project's own page, so Back leads to what a phone draws under its pane: the one a tablet must not.
+    await go({ project, screen: { kind: "none" } }, `!!document.querySelector('.app.r27:not(.phn) > .col') && !location.hash.includes('/t/')`);
+    await go(thread(a), on(a));
+    const now = () => app.run(`(() => { const s = document.querySelector('.app.r27'), m = document.querySelector('.u-swb:not([data-out])'); return { swb: s.dataset.swbActive ?? null, peek: s.dataset.swbPeek ?? null, x: Math.round(s.querySelector(':scope > .th:not([data-parked])').getBoundingClientRect().left), armed: m ? 'armed' in m.dataset : null, open: document.querySelectorAll('li[data-sw]').length }; })()`);
+    const rest = await now();
+    assert.ok(rest.x > 40, `the sidebar stands beside the thread, over the edge a swipe comes in from: ${J(rest)}`);
+    /** A finger in from the edge to `dx`, held there. */
+    const hold = async (dx) => {
+      await touch("touchStart", 6, 597);
+      for (let i = 1; i <= 10; i++) {
+        await touch("touchMove", 6 + (dx * i) / 10, 597);
+        await sleep(16);
+      }
+    };
+
+    await hold(240);
+    await app.until(`!!document.querySelector('.u-swb[data-armed]:not([data-out])')`, 5_000);
+    assert.deepEqual(await now(), { ...rest, armed: true }, "held: the mark alone, armed; no pane moved, no list peeked, no row of the sidebar swiped");
+    // Back to the edge before it is let go: nothing goes back.
+    await touch("touchMove", 10, 597);
+    await app.until(`!document.querySelector('.u-swb[data-armed]')`, 5_000);
+    // Stood still there past the 80ms a flick's speed is read over.
+    await sleep(120);
+    await touch("touchMove", 9, 597);
+    await touch("touchEnd");
+    await app.until(`!document.querySelector('.u-swb')`, 5_000);
+    assert.ok(await app.run(on(a)), "let go short: still on the thread");
+
+    await go(thread(b), on(b));
+    await hold(240);
+    await app.until(`!!document.querySelector('.u-swb[data-armed]:not([data-out])')`, 5_000);
+    await touch("touchEnd");
+    await app.until(on(a), 5_000);
+    assert.deepEqual(await now(), rest, "Back on the thread before it, nothing of the swipe left");
   } finally {
     await app.close();
   }

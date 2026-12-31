@@ -29,7 +29,7 @@ use bytes::Bytes;
 use pill_proto::client::{slim_thread, Have, ThreadPageBucket};
 use pill_proto::reads::ThreadSearchKind;
 use pill_proto::{
-    seen_key, Actor, AnyRow, AskId, Change, IntegrationRequestId, IntegrationRequestState, ItemId, Job, JobId, MemberId, MemberRole, Millis, NoticeId, OutcomeId,
+    seen_key, Actor, AnyRow, AskId, Change, Holder, IntegrationRequestId, IntegrationRequestState, ItemId, Job, JobId, MemberId, MemberRole, Millis, NoticeId, OutcomeId,
     ProjectId, ProjectRole, ProjectState, Rank, ReactionScope, Revision, Role, RowKind, RowRef, Scope, SeenList, SyncCollection, ParentAs, Thread,
     ThreadId, ThreadOrigin, ThreadState, WakeId, WakeState, WakeTarget,
 };
@@ -389,9 +389,21 @@ pub(crate) struct ItemFacts {
     pub created: Revision,
     /// The thread that holds its claim, while it is owed.
     pub claim: Option<ThreadId>,
+    /// Said to be stuck, while it is owed.
+    pub stuck: bool,
+    /// Held by a member (on them, not an agent), while it is owed.
+    pub held_by_member: bool,
 }
 
 impl ItemFacts {
+    /// Whether a working set holds it whatever place is on screen: claimed,
+    /// stuck, or on a member. A project's page says how many of each there
+    /// are from the rows held alone, so a device opened on another place
+    /// must not lack one.
+    fn held_anywhere(&self) -> bool {
+        self.claim.is_some() || self.stuck || self.held_by_member
+    }
+
     /// The project whose "Other" it is in: a project's item in no outcome.
     fn other_of(&self) -> Option<&ProjectId> {
         self.project.as_ref().filter(|_| self.outcome.is_none())
@@ -906,6 +918,8 @@ impl Mirror {
                     rank: item.rank.clone(),
                     created: item.created_rev,
                     claim: item.claim.as_ref().filter(|_| item.state.owed()).map(|claim| claim.thread.clone()),
+                    stuck: item.state.owed() && item.stuck.is_some(),
+                    held_by_member: item.state.owed() && matches!(item.holder, Holder::Member { .. }),
                 };
                 let is = facts.other_of().cloned();
                 let was = self.items.insert(item.id.clone(), facts).and_then(|was| was.other_of().cloned());
@@ -1383,12 +1397,12 @@ impl Mirror {
     }
 
     /// The open items a working set holds: those of the place on screen
-    /// (Home's, with none), every one claimed, and every one an open ask or
-    /// a pending wake is for. The rest of a project's are asked for a page
-    /// at a time.
+    /// (Home's, with none), every one claimed, stuck or on a member, and
+    /// every one an open ask or a pending wake is for. The rest of a
+    /// project's are asked for a page at a time.
     pub(crate) fn working_set_items(&self, on_screen: Option<&ProjectId>) -> HashSet<ItemId> {
         let mut out: HashSet<ItemId> =
-            self.items.iter().filter(|(_, facts)| facts.project.as_ref() == on_screen || facts.claim.is_some()).map(|(item, _)| item.clone()).collect();
+            self.items.iter().filter(|(_, facts)| facts.project.as_ref() == on_screen || facts.held_anywhere()).map(|(item, _)| item.clone()).collect();
         out.extend(self.asks.values().filter_map(|ask| ask.item.clone()).filter(|item| self.items.contains_key(item)));
         out.extend(self.wake_items.values().filter(|item| self.items.contains_key(*item)).cloned());
         out
@@ -2923,8 +2937,8 @@ mod tests {
         rows.extend((100..200).map(|n| worker(n, on_outcome(&other), none.clone())));
         let mut mirror = Mirror::new(Packing::default(), 100);
         mirror.load(rows, Revision(300));
-        mirror.items.insert(item(1), ItemFacts { project: None, outcome: Some(deep.clone()), rank: Rank::first(), created: Revision(1), claim: None });
-        mirror.items.insert(item(2), ItemFacts { project: None, outcome: Some(other.clone()), rank: Rank::first(), created: Revision(1), claim: None });
+        mirror.items.insert(item(1), ItemFacts { project: None, outcome: Some(deep.clone()), rank: Rank::first(), created: Revision(1), claim: None, stuck: false, held_by_member: false });
+        mirror.items.insert(item(2), ItemFacts { project: None, outcome: Some(other.clone()), rank: Rank::first(), created: Revision(1), claim: None, stuck: false, held_by_member: false });
 
         assert_eq!(mirror.outcome_subtree(&root), HashSet::from([root.clone(), part.clone(), deep.clone()]));
         assert_eq!(mirror.outcome_subtree(&deep), HashSet::from([deep.clone()]));

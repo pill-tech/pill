@@ -9,12 +9,22 @@ use std::path::{Path, PathBuf};
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest};
 use pill_plugin::runner::{check_blocked_dotted_flags, check_blocked_flags, check_blocked_flags_for_tier, check_blocked_subcommands};
 
-fn integrations_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations")
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "cadquery" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/cadquery/pill-plugin.json"),
+        "figma" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/figma/pill-plugin.json"),
+        "gltf-tools" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/gltf-tools/pill-plugin.json"),
+        "kicad" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/kicad/pill-plugin.json"),
+        "pdfcpu" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pdfcpu/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
 }
 
 fn load(folder: &str) -> IntegrationManifest {
-    let path = integrations_dir().join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{folder}: {err}"));
     IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{folder}: {err}"))
 }
@@ -36,9 +46,10 @@ const FOLDERS: [&str; 5] = ["kicad", "gltf-tools", "cadquery", "pdfcpu", "figma"
 #[test]
 fn each_ships_valid_with_an_icon_and_an_audit() {
     for folder in FOLDERS {
-        let dir = integrations_dir().join(folder);
+        let path = manifest_of(folder);
+        let dir = path.parent().unwrap();
         let m = load(folder);
-        assert_eq!(m.check(Some(&dir), true), Ok(()), "{folder}");
+        assert_eq!(m.check(Some(dir), true), Ok(()), "{folder}");
         assert_eq!(m.id, format!("dev.pill.{folder}"), "{folder}: id and folder agree");
         assert!(dir.join("icon.svg").is_file() && dir.join("AUDIT.md").is_file(), "{folder}: icon and audit");
         assert!(m.install.as_ref().is_some_and(|i| i.no_auto_update), "{folder}: never updates itself");

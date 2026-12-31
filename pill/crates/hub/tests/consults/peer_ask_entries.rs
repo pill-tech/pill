@@ -37,8 +37,9 @@
 //!     while the record still waits on it (the node sent the call again),
 //!     and answered in place, whether the answer comes after the new hub
 //!     looks for what was left or before, and told once even as it crosses
-//!     the call sent again; with nothing waiting on it any more, it closes
-//!     as no longer waited for. With a wait longer than one call (#12652
+//!     the call sent again; one whose entry never reached the transcript
+//!     shows its answer as `late`; with nothing waiting on it any more, it
+//!     closes as no longer waited for. With a wait longer than one call (#12652
 //!     P2-1): an answer between two calls of the wait taken up settles it
 //!     answered in place, with no answer of its own; and one timed out after
 //!     it was taken up, asked again by its turn, waits again and settles
@@ -845,6 +846,12 @@ async fn left_waiting_with(name: &str, env: &[(&str, &str)], wait_ms: u64) -> (P
 
 /// As [`left_waiting_with`], the hub killed and none started after it.
 async fn left_by_a_killed_hub(name: &str, env: &[(&str, &str)], wait_ms: u64) -> (Peers, String, String, Ask, Value) {
+    killed_with_a_question_out(name, env, wait_ms, true).await
+}
+
+/// As [`left_by_a_killed_hub`]; the asker's entry `written` into its
+/// transcript before the hub was killed, or not.
+async fn killed_with_a_question_out(name: &str, env: &[(&str, &str)], wait_ms: u64, written: bool) -> (Peers, String, String, Ask, Value) {
     let mut p = Peers::open_with(name, ENTRIES, env).await;
     let (asker, peer) = (p.asker.clone(), p.peer.clone());
     p.run(&peer, "Work on the parser").await;
@@ -853,7 +860,9 @@ async fn left_by_a_killed_hub(name: &str, env: &[(&str, &str)], wait_ms: u64) ->
     let call = p.call(&asker, "thread_ask_peer", arguments.clone()).await;
     let (order, out) = p.node.ask_entry(&asker, PeerAskState::Waiting).await;
     assert!(order.open);
-    p.echo(&order, 70).await;
+    if written {
+        p.echo(&order, 70).await;
+    }
     p.hub.kill();
     (p, call, out.ask_id.clone(), out, arguments)
 }
@@ -891,13 +900,23 @@ async fn a_blocking_question_across_a_restart_is_answered_in_place_when_the_answ
 }
 
 /// 11b. The same, with the answer in before the new hub looks for what was
-/// left: the entry closes as the wait ended, answered, never timed out.
+/// left: the entry closes as the wait ended, answered, never timed out. The
+/// peer answers once the call sent again waits on the question: one that
+/// answers before is steered instead
+/// ([`an_answer_before_the_call_is_sent_again_after_a_restart_settles_in_place`]).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_blocking_question_across_a_restart_is_answered_in_place_when_the_answer_comes_first() {
-    let (mut p, call, question, out, arguments) = left_waiting("peer-entries-restart-before").await;
-    let (asker, peer) = (p.asker.clone(), p.peer.clone());
-    p.back_live(&[asker.clone(), peer.clone()]).await;
+    let (mut p, call, question, out, arguments) = left_by_a_killed_hub("peer-entries-restart-before", &[], 120_000).await;
+    let asker = p.asker.clone();
+    let hub = started_here(&mut p).await;
     p.call_again(&asker, &call, "thread_ask_peer", arguments).await;
+    // Kept as asked once the record named the call's question, its watch
+    // begun before that.
+    let by = Instant::now() + QUICK;
+    while hub.tools.peer_waits().asked_kept() == 0 {
+        assert!(Instant::now() < by, "the call sent again never waited on its question");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     p.answer(&question, "8443").await;
     let answer = p.answer_of(&call, QUICK).await;
     assert_eq!(answer["status"], "answered", "{answer}");
@@ -912,6 +931,48 @@ async fn a_blocking_question_across_a_restart_is_answered_in_place_when_the_answ
         })
         .await;
     p.node.no_answer_entry(&asker, Duration::from_millis(500)).await;
+    p.away().await;
+    hub.stop().await;
+}
+
+/// 11b, where no call watches it yet: the answer settles before the node has
+/// sent the call again and before the new hub looks for what was left. It is
+/// steered into the turn that waits on it, and the asker's entry closes
+/// answered in place all the same, with no answer of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_before_the_call_is_sent_again_after_a_restart_settles_in_place() {
+    let (mut p, _call, question, out, _arguments) = left_waiting("peer-entries-restart-unwatched").await;
+    let (asker, peer) = (p.asker.clone(), p.peer.clone());
+    p.back_live(&[asker.clone(), peer]).await;
+    p.answer(&question, "8443").await;
+    p.node.steer_of(&asker, "8443").await;
+
+    let (order, done) = settled(&mut p, &question).await;
+    assert_eq!((done.state, done.answer.as_deref(), done.asked_at), (PeerAskState::Answered, Some("8443"), out.asked_at));
+    assert!(!order.open);
+    p.node.no_answer_entry(&asker, Duration::from_millis(500)).await;
+}
+
+/// 11b, where the asker's entry never reached its transcript before the hub
+/// was killed: there is none to answer in place, whether the answer comes
+/// before the new hub looks for it or after. It is steered into the turn, and
+/// shows as an answer of its own, late.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_a_restart_with_no_entry_left_to_settle_arrives_late() {
+    for looked in [false, true] {
+        let (mut p, _call, question, _out, _arguments) = killed_with_a_question_out("peer-entries-restart-unwritten", &[], 120_000, false).await;
+        p.hub.start_again();
+        let (asker, peer) = (p.asker.clone(), p.peer.clone());
+        p.back_live(&[asker.clone(), peer.clone()]).await;
+        if looked {
+            stays_waiting(&mut p, PAST_GRACE).await;
+        }
+        p.answer(&question, "8443").await;
+        p.node.steer_of(&asker, "8443").await;
+        let (_, late) = p.node.answer_entry(&asker).await;
+        assert_eq!((late.ask_id.as_str(), late.arrival, late.answer.as_str(), &late.peer_thread), (question.as_str(), PeerArrival::Late, "8443", &peer), "looked: {looked}");
+        stays_waiting(&mut p, Duration::from_millis(500)).await;
+    }
 }
 
 /// 11b, held where the two cross: the answer settles once the call sent
@@ -993,15 +1054,23 @@ struct Crossed {
     out: Ask,
 }
 
-async fn crossed(name: &str) -> Crossed {
-    let (mut p, call, question, out, _arguments) = left_by_a_killed_hub(name, &[], 120_000).await;
+/// The hub after the one killed, started in this process, with the node
+/// back on it and both threads' turns still running there.
+async fn started_here(p: &mut Peers) -> pill_hub::Hub {
     let (asker, peer) = (p.asker.clone(), p.peer.clone());
     let hub = pill_hub::Hub::start(pill_hub::Config::at(&p.hub.data), std::sync::Arc::new(pill_hub::SystemClock)).await.unwrap();
-    let line = StandIn::hello_full(&format!("ws://{}", hub.node_address()), &p.node_id, &p.node_key, Some(&[asker.clone(), peer]), false, ENTRIES).await;
+    let line = StandIn::hello_full(&format!("ws://{}", hub.node_address()), &p.node_id, &p.node_key, Some(&[asker, peer]), false, ENTRIES).await;
     p.node = match line {
         Greeted::Welcomed(node, _) => Node::new(node),
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
+    hub
+}
+
+async fn crossed(name: &str) -> Crossed {
+    let (mut p, call, question, out, _arguments) = left_by_a_killed_hub(name, &[], 120_000).await;
+    let asker = p.asker.clone();
+    let hub = started_here(&mut p).await;
     let again = hub.tools.peer_waits().watch(&asker, &call);
     p.answer(&question, "8443").await;
     // Read off what is held: an `op_wait` on it would take it itself.

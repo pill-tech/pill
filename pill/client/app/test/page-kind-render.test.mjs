@@ -455,7 +455,7 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   assert.match(view, /full=\{props\.placement !== "panel"\}/);
   assert.match(view, /const source = \(\) => asked\(\) === "source";/);
   assert.match(view, /<LivePage page=\{pageId\(\)\} html=\{html\(\)!\} adapter=\{props\} host=\{host\} zoom=\{zoom\} gone=\{!!live\(\)\?\.gone\} \/>/);
-  // Its zoom stands after the page's own tracks, dimmed with them; a narrow surface has it over the page's foot (#59658).
+  // Its zoom stands after the page's own tracks, dimmed with them; a narrow surface has it in the line under the page (#59658).
   assert.match(tools, /<\/span>\s*<ZoomTool zoom=\{props\.zoom\} disabled=\{props\.off\} \/>\s*<Show when=\{props\.full\}>/);
   assert.match(view, /<CodeOrPlain name=\{props\.deliverable\.name\} text=\{t\.text\(\)!\} path=\{path\(\)\} adapter=\{props\} \/>/);
   // Never a frame of its own.
@@ -465,14 +465,14 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   const css = src("deliverables/adapters/adapters.css").replace(/\/\*[\s\S]*?\*\//g, "");
   // The zoom leaves the line only where the line has no room for it: later in a panel (no Full screen there), sooner for a
   // finger's 44px, and for the phone's frame whatever points at it.
-  const over = (sel, w) => new RegExp(`@container dlv \\(max-width:${w}px\\)\\{\\s*${sel} \\.dla-page-tools>\\.dla-zoomer\\{display:none\\}\\s*${sel} \\.dla-zoomer\\.dla-zoom-over\\{display:inline-flex\\}\\s*\\}`);
+  const over = (sel, w) => new RegExp(`@container dlv \\(max-width:${w}px\\)\\{\\s*${sel} \\.dla-page-tools>\\.dla-zoomer\\{display:none\\}\\s*${sel} :is\\(\\.dla-page-foot,\\.dla-zoomer\\.dla-zoom-foot\\)\\{display:flex\\}\\s*\\}`);
   const [ANY, WIDE, PHONE] = ["\\.dlv", "\\.dlv:not\\(\\[data-placement=panel\\]\\)", 'html\\[data-u-at="phone"\\] '];
   for (const [sel, w] of [[WIDE, 413.98], [ANY, 373.98], [WIDE, 503.98], [ANY, 451.98], [PHONE + WIDE, 503.98], [PHONE + ANY, 451.98]]) assert.match(css, over(sel, w), `${sel} ${w}`);
   // A phone on its side has one bar for everything: the zoom is never in it.
-  assert.match(css, /\.dlv\[data-placement=mobile\]\[data-short-wide=true\] \.dla-page-tools>\.dla-zoomer\{display:none\}\s*\.dlv\[data-placement=mobile\]\[data-short-wide=true\] \.dla-zoomer\.dla-zoom-over\{display:inline-flex\}/);
-  // Over the page it is flat, on the tone of what floats.
-  assert.match(css, /\.dla-zoomer\.dla-zoom-over::before\{background:var\(--u-float\)\}/);
-  assert.doesNotMatch(/\.dla-zoomer\.dla-zoom-over\{[^}]*\}/.exec(css)[0], /shadow|background/);
+  assert.match(css, /\.dlv\[data-placement=mobile\]\[data-short-wide=true\] \.dla-page-tools>\.dla-zoomer\{display:none\}\s*\.dlv\[data-placement=mobile\]\[data-short-wide=true\] :is\(\.dla-page-foot,\.dla-zoomer\.dla-zoom-foot\)\{display:flex\}/);
+  // Under the page, never over it: a row of the column the page's frame is in, nothing placed out of the flow.
+  assert.doesNotMatch(css, /dla-zoom-over/);
+  assert.doesNotMatch(/\.dla-page-foot\{[^}]*\}/.exec(css)[0] + /\.dla-zoomer\.dla-zoom-foot\{[^}]*\}/.exec(css)[0], /position|inset|z-index|shadow|border:/);
   assert.match(css, /\.dla-html-live\{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden\}/);
   // In the surface the page is the frame: no tray round it (`--vw-mat`), so a phone's stage keeps its whole 16px.
   assert.match(css, /\.dla-html-live>\.viz\.vhv:not\(\.vfull\)\{--vw-mat:0px;display:flex;flex-direction:column;flex:1;gap:0;min-height:0;margin:0;padding:0;border:0;border-radius:0;background:transparent\}/);
@@ -488,6 +488,8 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   assert.match(css, /\.dla-page-tools\{display:flex;flex:1 1 auto;align-items:center;gap:8px;min-width:0\}/);
   assert.match(css, /\.dla-page-tools>\.dla-page-full\{margin-inline-start:auto\}/);
   assert.match(css, /\.dlv-tool-row:has\(\.dla-page-tools\),\.dlv-bottom:has\(\.dla-page-tools\)\{padding-inline:var\(--u-gutter\)\}/);
+  // A phone's bar under a finger ends 8px from the edge (deliverables.css); the line under it ends where the bar does.
+  assert.match(css, /@media \(pointer:coarse\)\{\s*@container dlv \(max-width:440px\)\{\s*\.dlv\[data-placement=mobile\]:not\(:has\(>\.dlv-bar \.dlv-sig-btn\)\)>\.dlv-bottom:has\(\.dla-page-tools\)\{padding-inline-end:8px\}/);
   assert.match(css, /\.dlv-tool-row \.dlv-tools:has\(>\.dla-page-tools\),\.dlv-bottom>\.dlv-tools:has\(>\.dla-page-tools\)\{flex:1 1 auto;margin:0\}/);
   for (const w of ["495", "567"]) assert.match(css, new RegExp(`@container dlv \\(max-width:${w}\\.98px\\)`));
   assert.match(css, /@container dlv \(max-width:495\.98px\)\{\s*\.dla-page-tools>\.vsg\.vsg-w>\[data-slot=segmented-control-item\]\{padding:0\}\s*\.dla-page-tools>\.vsg\.vsg-w \.ic\{display:block\}/);
@@ -530,7 +532,7 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   assert.ok(css.indexOf(".pgr-a .btn.pgr-note.is-on{") > css.indexOf(".pgr-a .btn.ton.is-on{"), "after the toggle's own pressed look, at its weight");
   // Its tracks are drawn in the pair every choice in the app is (the buttons' tone, then the tone of what the ask
   // stands on), on the ground and on a panel alike.
-  assert.match(css, /\.pgr-a\.is-view\{--vt-h:32px;--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-track:var\(--step,var\(--u-step\)\);--vt-on:var\(--surf,var\(--u-surf\)\)\}/);
+  assert.match(css, /\.pgr-a\.is-view\{--vt-h:min\(32px,var\(--u-tap,32px\)\);--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-track:var\(--step,var\(--u-step\)\);--vt-on:var\(--surf,var\(--u-surf\)\)\}/);
   assert.doesNotMatch(css, /\.pgr-(b|c|t|v)[^{}]*\{[^}]*box-shadow:inset 0 0 0 1px/, "no ring on what a page's tray or its tracks draw");
   // A small page among an ask's blocks: its window is the one container it has, at every width (one of things compared
   // keeps no tinted box of its own round it: one soft panel, never one nested in another).
@@ -547,16 +549,19 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   const canvas = src("design/canvas.css").replace(/\/\*[\s\S]*?\*\//g, "");
   // One kind of track wherever a view's tools are drawn: a glyph a part, named by its word, sized from the control's
   // own height (32px with a mouse; 44px to press under a finger, the part in force a 32px face).
-  assert.match(canvas, /\.vsg\{--vt-h:32px;--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-bx:min\(2px,var\(--vt-pad\)\);/);
+  assert.match(canvas, /\.vsg\{--vt-h:min\(32px,var\(--u-tap,32px\)\);--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-bx:min\(2px,var\(--vt-pad\)\);/);
+  assert.match(canvas, /\.viz\.vhv\{[^}]*--vt-h:min\(32px,var\(--u-tap,32px\)\);/, "never painted taller than it is pressed (28px at Compact density)");
+  assert.match(css, /@media \(forced-colors:active\)\{\s*\.pgr-a>\.btn\.ghost\{--_edge:ButtonBorder;background-color:ButtonFace!important\}/, "High Contrast: Expand and Full screen have the edge the Note beside them has");
   assert.match(canvas, /:where\(html\[data-u-at="phone"\],\.phn\) \.vsg\{--vt-h:44px\}/, "a phone paints what it presses, as its buttons do");
   // A web page's Note and Full screen, in its header, are pressed and painted as the tracks beside them are.
-  assert.match(css, /\.pgr-a\.is-view>\.btn\{box-sizing:border-box;height:auto;min-height:var\(--u-tap,32px\);border:solid transparent;border-width:var\(--vt-pad\) 0;background-clip:padding-box\}/);
+  assert.match(css, /\.pgr-a\.is-view>\.btn\{box-sizing:border-box;height:auto;min-height:var\(--u-tap,32px\);border:solid transparent;border-width:var\(--vt-pad\) 0;border-radius:calc\(var\(--vt-h\) \/ 2\) \/ calc\(var\(--u-tap,32px\) \/ 2\);background-clip:padding-box\}/);
   assert.match(canvas, /\.vsg>\[data-slot=segmented-control-item\]\{[^}]*min-width:var\(--u-tap,32px\);height:var\(--u-tap,32px\);/);
   assert.match(canvas, /\.vsg \.vtw\{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset\(50%\);white-space:nowrap\}/, "the word is read out, never taken out of the tree");
   // A track is a pill, flat: its track a tone step, the part in force the surface's tone again (the kit's `.u-seg`),
   // with no ring, no edge and no corner of a host's own.
   assert.match(canvas, /\.vsg::before\{content:"";position:absolute;inset:var\(--vt-pad\) 0;border-radius:var\(--u-r-pill,999px\);background:var\(--vt-track,var\(--u-step\)\)\}/);
-  assert.match(canvas, /\.vsg>\[data-slot=segmented-control-item\]\{[^}]*border-radius:var\(--u-r-pill,999px\);/);
+  // A corner whose two sides are not as thick says a radius for each, so what is painted inside them ends in a half circle.
+  assert.match(canvas, /\.vsg>\[data-slot=segmented-control-item\]\{[^}]*border-width:calc\(var\(--vt-pad\) \+ 2px\) var\(--vt-bx\);border-radius:calc\(var\(--vt-h\)\/2 - 2px \+ var\(--vt-bx\)\)\/calc\(var\(--u-tap,32px\)\/2\);/);
   assert.match(canvas, /\.vsg>\[data-slot=segmented-control-item\]:is\(\[aria-checked=true\],\[aria-pressed=true\]\)\{background-color:var\(--vt-on,var\(--u-surf\)\);color:var\(--u-text\)\}/);
   const views = canvas.slice(canvas.indexOf(".vsg{"), canvas.indexOf(".vev{"));
   assert.ok(views.length > 2000, "the views' own rules");
@@ -577,7 +582,7 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   // Note and Full screen are pills the tone of the tracks beside them, as they are in a host's own bar; pressed, Note
   // is a tone step deeper, flat.
   assert.match(canvas, /\.vhv \.vta>\.ib\{[^}]*border-radius:var\(--u-r-pill,999px\);background-color:var\(--vt-track\);background-clip:padding-box;/);
-  assert.match(canvas, /\.vhv \.vta \.lk\{[^}]*border-radius:var\(--u-r-pill,999px\);background-color:var\(--vt-track\);background-clip:padding-box;/);
+  assert.match(canvas, /\.vhv \.vta \.lk\{[^}]*border-width:var\(--vt-pad\) 0;border-radius:calc\(var\(--vt-h\) \/ 2\) \/ calc\(var\(--u-tap,32px\) \/ 2\);background-color:var\(--vt-track\);background-clip:padding-box;/);
   assert.match(canvas, /\.vhv \.vta \.lk\.on\{background-color:color-mix\(in srgb,var\(--text\) 18%,transparent\);color:var\(--text\)\}/);
   // Held while the host's own note box is open (PageReview `busy`), Note is faded whole to the kit's dim, as the same
   // Note is in an ask's header, with no pointer and no hover's lift: never a press that looks live and does nothing (#49944).
@@ -586,7 +591,9 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   assert.match(canvas, /\.vhv \.vta \.lk:disabled\{opacity:var\(--u-dim,\.45\);color:var\(--text-2\);cursor:default\}/);
   // Full screen's face ends the bar on the sheet's edge under a finger too: its wider target keeps its room at the
   // face's other side, inside the bar (never a margin that pulls it past the bar's end).
-  assert.match(canvas, /\.vhv:not\(\.vfull\)>\.vh \.vta>\.ib:last-child\{border-inline-end-width:0;border-inline-start-width:calc\(var\(--vt-pad\) \* 2\)\}/);
+  assert.match(canvas, /\.vhv:not\(\.vfull\)>\.vh \.vta>\.ib:last-child\{border-inline-end-width:0;border-inline-start-width:calc\(var\(--vt-pad\) \* 2\);border-start-start-radius:calc\(var\(--vt-h\) \/ 2 \+ var\(--vt-pad\) \* 2\) calc\(var\(--u-tap,32px\) \/ 2\);border-end-start-radius:calc\(var\(--vt-h\) \/ 2 \+ var\(--vt-pad\) \* 2\) calc\(var\(--u-tap,32px\) \/ 2\);border-start-end-radius:calc\(var\(--vt-h\) \/ 2\) calc\(var\(--u-tap,32px\) \/ 2\);border-end-end-radius:calc\(var\(--vt-h\) \/ 2\) calc\(var\(--u-tap,32px\) \/ 2\)\}/);
+  // Done, 36px to press with a mouse round a 32px face, is as round as the Note beside it.
+  assert.match(canvas, /\.vhv \.vhv-close\{[^}]*border-radius:calc\(var\(--vt-h,32px\) \/ 2\) \/ calc\(max\(36px,var\(--u-tap,32px\)\) \/ 2\);background-clip:padding-box;/);
   assert.doesNotMatch(canvas, /\.vta>\.ib[^{}]*\{[^}]*margin-inline-end:calc\(/, "no tool pulled past the bar's end");
   assert.match(canvas, /\.viz\.vhv:has\(>\.vh\)>\.vpw\{border-radius:calc\(var\(--vw-r\) - var\(--vw-mat\)\);overflow:clip;background:var\(--ground\)\}/);
   assert.match(canvas, /@container vhv \(max-width:540px\)\{\s*\.vhv:not\(\.vfull\)>\.vh>\.vtb\{flex:1 1 100%\}\s*\.vhv:not\(\.vfull\)>\.vh>\.vtb>\.vta\{margin-inline-start:auto\}/);

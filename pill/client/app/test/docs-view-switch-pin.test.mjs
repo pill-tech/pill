@@ -76,6 +76,12 @@ test("behind the switch is the band's own ground, and after it the strip's own p
   assert.equal(Number(pad[2]), ROOM, "the room after the pinned switch is the strip's own padding: where the switch rests when everything fits");
 });
 
+test("in Windows' High Contrast the ground stays: a gradient is dropped there unless its box opts out, and it is the page's own colour, as the band is", () => {
+  const forced = [...DOCUMENT.matchAll(/@media \(forced-colors:active\)\{([^{}\n]*viewswitch[^{}\n]*)\{([^{}]*)\}\}/g)];
+  assert.deepEqual(forced.map((m) => [m[1], m[2]]), [[".dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-viewswitch::after", "forced-color-adjust:none;--u-panel:Canvas"]], "one rule, for both directions: the ground keeps its fade, in Canvas");
+  assert.match(rules(WRAP.exec(DOCUMENT)[2])[3].body, /var\(--u-panel\)/, "by the name the ground is drawn with");
+});
+
 test("the strip's far-end fade gives way to the switch's, as long, and a tool the keys take stops clear of both", () => {
   const [strip] = rules(WRAP.exec(DOCUMENT)[2]);
   const pad = /^--_fade-r:0px;scroll-padding-inline-end:(\d+)px$/.exec(strip.body);

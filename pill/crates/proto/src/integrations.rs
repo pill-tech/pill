@@ -791,40 +791,108 @@ pub fn resolve_integration_access(
     profile: Option<&IntegrationProfileId>,
     now: Millis,
 ) -> Option<EffectiveIntegrationAccess> {
-    if work.thread.is_some_and(Thread::contact_conversation) || !sees_thread(work.reaching, work.reaching) {
-        return None;
-    }
-    let connection = view.connection(integration_id).filter(|c| c.enabled)?;
-    if connection.vault_state.is_some_and(|vault| !vault.open_at(now)) {
-        return None;
-    }
-    let row = match profile {
-        Some(id) => {
-            let row = view.profiles_of(integration_id).find(|p| &p.id == id)?;
-            if !row.auth_state.usable() {
-                return None;
-            }
-            Some(row)
+    resolve_integration_access_status(view, work, integration_id, profile, now).usable()
+}
+
+/// Why a use `work` is given cannot run now: its profile's sign-in is not
+/// good ([`ProfileAuthState::usable`]), or the connection's vault is
+/// locked. Said only of a use the work is given
+/// ([`IntegrationAccessOutcome::Unavailable`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntegrationUnavailableReason {
+    /// Its profile is not signed in as it must be (`expired`, `locked`,
+    /// `permission_revoked`, `unchecked`, `missing_binary`), and why in
+    /// words, as the hub's check kept it.
+    AuthNotOk { state: ProfileAuthState, reason: Option<String> },
+    /// The connection's vault is locked (or its unlock ran out).
+    VaultLocked,
+}
+
+/// What [`resolve_integration_access_status`] finds of a use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntegrationAccessOutcome {
+    /// Given, and it runs now.
+    Usable(EffectiveIntegrationAccess),
+    /// Given (the access it would have, held as a usable one's is), but
+    /// it cannot run until the owner signs it in again or unlocks it.
+    Unavailable { access: EffectiveIntegrationAccess, reason: IntegrationUnavailableReason },
+    /// Not given, or nothing to give: never says whether such a profile is
+    /// there, nor anything of it.
+    Denied,
+}
+
+impl IntegrationAccessOutcome {
+    /// The access, only where it runs now.
+    pub fn usable(self) -> Option<EffectiveIntegrationAccess> {
+        match self {
+            IntegrationAccessOutcome::Usable(access) => Some(access),
+            IntegrationAccessOutcome::Unavailable { .. } | IntegrationAccessOutcome::Denied => None,
         }
+    }
+}
+
+/// [`resolve_integration_access`], telling a use the work is given but
+/// that cannot run now ([`IntegrationAccessOutcome::Unavailable`]: its
+/// profile's sign-in not good, or the connection's vault locked) from one
+/// it is not given ([`IntegrationAccessOutcome::Denied`]).
+///
+/// Whether it is given is decided first, wholly as for a usable one: a
+/// contact's conversation, a sealed-wall straddler, a connection switched
+/// off, a profile not the integration's own, a place given nothing that
+/// holds where the work runs, and a grant below every offered level are
+/// each `Denied`, whatever the profile's sign-in. So `Unavailable` names
+/// only a profile the work would use were it signed in.
+pub fn resolve_integration_access_status(
+    view: &IntegrationAccessView<'_>,
+    work: &IntegrationWork<'_>,
+    integration_id: &str,
+    profile: Option<&IntegrationProfileId>,
+    now: Millis,
+) -> IntegrationAccessOutcome {
+    if work.thread.is_some_and(Thread::contact_conversation) || !sees_thread(work.reaching, work.reaching) {
+        return IntegrationAccessOutcome::Denied;
+    }
+    let Some(connection) = view.connection(integration_id).filter(|c| c.enabled) else {
+        return IntegrationAccessOutcome::Denied;
+    };
+    let row = match profile {
+        Some(id) => match view.profiles_of(integration_id).find(|p| &p.id == id) {
+            Some(row) => Some(row),
+            None => return IntegrationAccessOutcome::Denied,
+        },
         // An integration with profiles is used through one of them.
-        None if view.profiles_of(integration_id).next().is_some() => return None,
+        None if view.profiles_of(integration_id).next().is_some() => return IntegrationAccessOutcome::Denied,
         None => None,
     };
     // Allow once lasts while its thread does: never for one archived.
     let live = work.thread.filter(|t| t.state != ThreadState::Archived);
     let mut least: Option<(CapabilityTier, IntegrationAccessVia)> = None;
     for place in IntegrationPlace::of_work(work.reaching) {
-        let (tier, via) = best_in(view, work, &place, live, integration_id, row, now)?;
+        let Some((tier, via)) = best_in(view, work, &place, live, integration_id, row, now) else {
+            return IntegrationAccessOutcome::Denied;
+        };
         if least.as_ref().is_none_or(|(had, _)| tier < *had) {
             least = Some((tier, via));
         }
     }
-    let (capability_tier, via) = least?;
+    let Some((capability_tier, via)) = least else {
+        return IntegrationAccessOutcome::Denied;
+    };
     // Never past what the integration offers: held down to the most it
     // offers below, and none where it offers nothing that small.
-    let capability_tier = clamp_to_offered(&connection.capability_tiers, capability_tier)?;
+    let Some(capability_tier) = clamp_to_offered(&connection.capability_tiers, capability_tier) else {
+        return IntegrationAccessOutcome::Denied;
+    };
     let node_id = row.and_then(|r| r.node_id.clone()).or_else(|| connection.default_node_id.clone());
-    Some(EffectiveIntegrationAccess { integration_id: integration_id.to_owned(), profile: row.map(|r| r.id.clone()), capability_tier, node_id, via })
+    let access = EffectiveIntegrationAccess { integration_id: integration_id.to_owned(), profile: row.map(|r| r.id.clone()), capability_tier, node_id, via };
+    // Given: only now is it said whether it runs.
+    if connection.vault_state.is_some_and(|vault| !vault.open_at(now)) {
+        return IntegrationAccessOutcome::Unavailable { access, reason: IntegrationUnavailableReason::VaultLocked };
+    }
+    if let Some(row) = row.filter(|r| !r.auth_state.usable()) {
+        return IntegrationAccessOutcome::Unavailable { access, reason: IntegrationUnavailableReason::AuthNotOk { state: row.auth_state, reason: row.auth_reason.clone() } };
+    }
+    IntegrationAccessOutcome::Usable(access)
 }
 
 /// The most one place is given of a profile (none: an integration with no
@@ -1321,6 +1389,17 @@ pub struct IntegrationProfileSecretSet {
     /// The name of a secret the hub keeps; left out, the member is asked.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub secret_ref: String,
+    /// The machine the profile was kept on when a thread asked (set by the
+    /// hub, [`crate::hub_filled`], never by a caller): a profile moved off
+    /// that machine since is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    /// True when a thread asked for a hosted server's API-key profile, kept
+    /// at the hub (set by the hub, [`crate::hub_filled`], never by a caller):
+    /// it never falls through to a machine if the profile's way in changed
+    /// since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hub_keyed: bool,
 }
 
 /// `integration.profile_secret_clear`, as a thread asks for it: a
@@ -1333,6 +1412,17 @@ pub struct IntegrationProfileSecretClear {
     /// The secrets' names in the manifest; none: every one.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
+    /// The machine the profile was kept on when a thread asked (set by the
+    /// hub, [`crate::hub_filled`], never by a caller): a profile moved off
+    /// that machine since is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    /// True when a thread asked for a hosted server's API-key profile, kept
+    /// at the hub (set by the hub, [`crate::hub_filled`], never by a caller):
+    /// it never falls through to a machine if the profile's way in changed
+    /// since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hub_keyed: bool,
 }
 
 /// `integration.plugin_add`, as a thread asks for it: one of the owner's
@@ -1891,6 +1981,117 @@ mod tests {
         assert!(VaultState::Unlocked { until_ms: None }.open_at(i64::MAX));
         assert!(VaultState::Unlocked { until_ms: Some(10) }.open_at(9));
         assert!(!VaultState::Unlocked { until_ms: Some(10) }.open_at(10));
+    }
+
+    /// A profile the work is given whose sign-in is not good, or whose
+    /// connection's vault is locked, is `Unavailable` (still no use from
+    /// `resolve_integration_access`); one it is not given is `Denied`
+    /// whatever its sign-in: never told apart from one not there.
+    #[test]
+    fn a_given_profile_signed_out_is_unavailable_and_an_ungiven_one_stays_denied() {
+        let mut idg = ids();
+        let (open, other, sealed): (ProjectId, ProjectId, ProjectId) = (idg.id(60), idg.id(61), idg.id(62));
+        let studio: NodeId = idg.id(63);
+        let personal: IntegrationProfileId = idg.id(64);
+        let place = IntegrationPlace::Project { project: open.clone() };
+        let thread: Thread = serde_json::from_value(serde_json::json!({
+            "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5FB1", "state": "warm", "origin": { "kind": "hub", "why": "replies" }, "rev": 1, "created_rev": 1,
+        }))
+        .expect("a thread");
+        let contact: Thread = serde_json::from_value(serde_json::json!({
+            "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5FB2", "state": "warm", "origin": { "kind": "hub", "why": "replies" }, "rev": 1, "created_rev": 1,
+            "assistant": { "session_context": "message_assistant", "contact_id": "ctc_01JD0000000000000000000012", "contact_name": "Noor",
+                "contact_tier": "trusted", "line": "iMessage", "agent": false, "stored": true, "reads": true },
+        }))
+        .expect("a contact's conversation");
+        assert!(contact.contact_conversation());
+        let policy = |place: IntegrationPlace, runtime: RuntimeScope, tier: CapabilityTier| IntegrationAccessPolicy {
+            place,
+            integration_id: "github".into(),
+            all_profiles: true,
+            max_capability_tier: tier,
+            profiles: Vec::new(),
+            runtime,
+            updated_at: 1,
+            rev: Revision::ZERO,
+            created_rev: Revision::ZERO,
+        };
+        let mut expired = profile(personal.clone(), "github", CapabilityTier::Admin);
+        expired.slug = "personal".into();
+        expired.node_id = Some(studio.clone());
+        expired.auth_state = ProfileAuthState::Expired;
+        expired.auth_reason = Some("HTTP 401: Bad credentials".into());
+        let profiles = [expired];
+        let policies = [
+            policy(place.clone(), RuntimeScope::All, CapabilityTier::Standard),
+            policy(IntegrationPlace::Project { project: sealed.clone() }, RuntimeScope::All, CapabilityTier::Admin),
+            policy(IntegrationPlace::Project { project: other.clone() }, RuntimeScope::Scoped { nodes: crate::NodeScope::All, sandboxes: false, vms: false }, CapabilityTier::Admin),
+        ];
+        let sandbox = EffectiveRuntime::Sandbox { provider: "sbx_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap() };
+        let side = |project: Option<&ProjectId>, sealed: bool| ReachCtx { project: project.cloned(), compartment: sealed.then(idg_compartment), sealed, ..ReachCtx::default() };
+        let status = |connections: &[IntegrationConnectionRow], reaching: &Reaching, thread: &Thread| {
+            let view = IntegrationAccessView { connections, profiles: &profiles, policies: &policies, thread_grants: &[] };
+            let work = IntegrationWork::thread(reaching, thread, Some(&sandbox));
+            let plain = resolve_integration_access(&view, &work, "github", Some(&personal), 5);
+            let got = resolve_integration_access_status(&view, &work, "github", Some(&personal), 5);
+            assert_eq!(plain, got.clone().usable(), "the plain resolver is the status's usable part");
+            got
+        };
+        let open_work = Reaching::work(side(Some(&open), false));
+        let connections = [connection("github", None)];
+
+        // Given, signed out: Unavailable, with its state, reason and access.
+        match status(&connections, &open_work, &thread) {
+            IntegrationAccessOutcome::Unavailable { access, reason } => {
+                assert_eq!(reason, IntegrationUnavailableReason::AuthNotOk { state: ProfileAuthState::Expired, reason: Some("HTTP 401: Bad credentials".into()) });
+                assert_eq!(access.profile.as_ref(), Some(&personal));
+                assert_eq!(access.capability_tier, CapabilityTier::Standard, "held as a usable one's is");
+                assert_eq!(access.node_id.as_ref(), Some(&studio));
+            }
+            other => panic!("given and expired: {other:?}"),
+        }
+        // Given, the vault locked: Unavailable, the vault said first.
+        let mut locked = connection("github", None);
+        locked.vault_state = Some(VaultState::Locked);
+        assert!(matches!(status(&[locked.clone()], &open_work, &thread), IntegrationAccessOutcome::Unavailable { reason: IntegrationUnavailableReason::VaultLocked, .. }));
+        // An unlock that ran out is a locked vault too.
+        let mut ran_out = connection("github", None);
+        ran_out.vault_state = Some(VaultState::Unlocked { until_ms: Some(5) });
+        assert!(matches!(status(&[ran_out], &open_work, &thread), IntegrationAccessOutcome::Unavailable { reason: IntegrationUnavailableReason::VaultLocked, .. }));
+
+        // Never given: Denied, the same as a profile not there.
+        let home = Reaching::work(side(None, false));
+        assert_eq!(status(&connections, &home, &thread), IntegrationAccessOutcome::Denied, "no grant");
+        assert_eq!(status(&[locked.clone()], &home, &thread), IntegrationAccessOutcome::Denied, "no grant, the vault locked");
+        let view = IntegrationAccessView { connections: &connections, profiles: &profiles, policies: &policies, thread_grants: &[] };
+        let missing: IntegrationProfileId = idg.id(65);
+        assert_eq!(resolve_integration_access_status(&view, &IntegrationWork::thread(&open_work, &thread, Some(&sandbox)), "github", Some(&missing), 5), IntegrationAccessOutcome::Denied, "not there");
+        assert_eq!(resolve_integration_access_status(&view, &IntegrationWork::thread(&open_work, &thread, Some(&sandbox)), "github", None, 5), IntegrationAccessOutcome::Denied, "used through a profile");
+        // A contact's conversation: Denied, in a place given it.
+        assert_eq!(status(&connections, &open_work, &contact), IntegrationAccessOutcome::Denied, "a contact's conversation");
+        assert_eq!(status(&[locked.clone()], &open_work, &contact), IntegrationAccessOutcome::Denied, "a contact's conversation, the vault locked");
+        // Straddling a sealed wall, both sides given: Denied.
+        let straddling = Reaching { own: side(Some(&open), false), root: side(Some(&sealed), true), between: Vec::new() };
+        assert_eq!(status(&connections, &straddling, &thread), IntegrationAccessOutcome::Denied, "a sealed-wall straddler");
+        // Given only on machines, the thread in a sandbox: Denied.
+        let nodes_only = Reaching::work(side(Some(&other), false));
+        assert_eq!(status(&connections, &nodes_only, &thread), IntegrationAccessOutcome::Denied, "out of the runtime scope");
+        assert_eq!(status(&[locked], &nodes_only, &thread), IntegrationAccessOutcome::Denied, "out of the runtime scope, the vault locked");
+        // Switched off: Denied.
+        let mut off = connection("github", None);
+        off.enabled = false;
+        assert_eq!(status(&[off], &open_work, &thread), IntegrationAccessOutcome::Denied, "switched off");
+        // Given below every level offered: Denied.
+        let mut admin_only = connection("github", None);
+        admin_only.capability_tiers = vec![CapabilityTier::Admin];
+        assert_eq!(status(&[admin_only], &open_work, &thread), IntegrationAccessOutcome::Denied, "below every offered level");
+        // Signed in again: usable, as before.
+        let mut fine = profiles[0].clone();
+        fine.auth_state = ProfileAuthState::Ok;
+        fine.auth_reason = None;
+        let fine = [fine];
+        let view = IntegrationAccessView { connections: &connections, profiles: &fine, policies: &policies, thread_grants: &[] };
+        assert!(matches!(resolve_integration_access_status(&view, &IntegrationWork::thread(&open_work, &thread, Some(&sandbox)), "github", Some(&personal), 5), IntegrationAccessOutcome::Usable(_)));
     }
 
     #[test]

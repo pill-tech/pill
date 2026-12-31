@@ -108,7 +108,8 @@ test("T6: the host keeps the choice in the device's own store, and the address's
   assert.match(lay, /e\.isTrusted/);
   assert.match(lay, /addEventListener\("storage"/, "in any tab");
   assert.match(lay, /ResizeObserver/, "the host is measured, never the window");
-  assert.match(lay, /setAttribute\("inert", ""\)/, "over the pane the pane is inert");
+  assert.match(lay, /createEffect\(over, \(over\) => \(over && box \? coverPane\(box\) : undefined\)\);/, "over the pane the pane is inert");
+  assert.match(source("thread/besideFocus.ts"), /setAttribute\("inert", ""\)/);
   assert.match(lay, /lnp-scrim/);
   assert.match(lay, /e\.key !== "Escape"/);
   assert.match(lay, /\[role="menu"\]/, "a menu or a sheet takes Escape first");

@@ -24,20 +24,23 @@
 //!   runs out of time, is cancelled there, and a daemon that leaves that
 //!   unanswered is asked whether it answers at all ([`settle`]). A sandbox
 //!   made for a `create` cancelled so is destroyed ([`destroy_made`]).
+//!   One let go of before it was written is never written, and a daemon that
+//!   reads nothing of what waits for it is ended ([`write_line`]): what it
+//!   never got is run as commands.
 //!
 //! What a call says is the same either way ([`call`]), so nothing that reads
 //! a plugin's answer knows which it was. A heavy job is given its provider's
 //! program and secret alone (`crate::sandboxes::JobRun`), so the daemon is
 //! found by those ([`ROUTES`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::sandboxes::{self, Called, Described, Group, TarUpload, OUTPUT_MOST, TIMEOUT_VAR, TTL_VAR};
@@ -57,11 +60,20 @@ const DESTROY_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_sec
 const EXIT_WITHIN: Duration = Duration::from_millis(500);
 /// The longest a daemon that keeps failing is passed over for.
 const PASSED_OVER_MOST: Duration = Duration::from_secs(300);
+/// The longest a provider's `upload_tar` that keeps hanging is passed over for.
+const TAR_PASSED_OVER_MOST: Duration = Duration::from_secs(60 * 60);
+/// How much longer than [`Times::tar_least`] an `upload_tar` is given for
+/// each MiB before running out of time says that it hangs, not that its
+/// archive is large.
+const TAR_PER_MIB: Duration = Duration::from_secs(1);
 /// The most of one line of a daemon's stderr read, of it logged, and how many
 /// lines are logged a minute.
 const STDERR_LINE_MOST: usize = 16 * 1024;
 const STDERR_SHOWN_MOST: usize = 400;
 const STDERR_LINES_A_MINUTE: u32 = 20;
+/// How long after a `resume` was answered what a daemon says on its stderr
+/// may be of it still: the two come by ways of their own.
+const SAID_LATE: Duration = Duration::from_secs(2);
 
 /// How long each thing a daemon does may take.
 #[derive(Clone, Copy, Debug)]
@@ -81,11 +93,19 @@ pub(crate) struct Times {
     /// How long a request let go of may take to be answered all the same,
     /// before it is forgotten. A `create` has its own time where that is more.
     pub settle: Duration,
+    /// How long one may read nothing at all of a line written to it.
+    pub unread: Duration,
+    /// The least an `upload_tar` is given for its running out of time to say
+    /// that it hangs.
+    pub tar_least: Duration,
+    /// How long a provider whose `upload_tar` hung is sent no archive at
+    /// first, doubled each time.
+    pub tar_pass_over: Duration,
 }
 
 impl Default for Times {
     fn default() -> Times {
-        Times { ready: Duration::from_secs(5), grace: Duration::from_secs(3), ping: Duration::from_secs(10), pass_over: Duration::from_secs(5), steady: Duration::from_secs(60), idle: Duration::from_secs(10 * 60), settle: Duration::from_secs(60) }
+        Times { ready: Duration::from_secs(5), grace: Duration::from_secs(3), ping: Duration::from_secs(10), pass_over: Duration::from_secs(5), steady: Duration::from_secs(60), idle: Duration::from_secs(10 * 60), settle: Duration::from_secs(60), unread: Duration::from_secs(10), tar_least: Duration::from_secs(30), tar_pass_over: Duration::from_secs(5 * 60) }
     }
 }
 
@@ -153,23 +173,44 @@ struct Route {
 #[derive(Default)]
 pub(crate) struct DaemonPool {
     each: Mutex<HashMap<Key, Arc<Keeper>>>,
+    /// The providers removed ([`DaemonPool::leave`]), read and written under
+    /// [`ROUTES`]' lock.
+    left: Mutex<HashSet<String>>,
+    /// The providers whose `upload_tar` hung, and none came whole since.
+    hung: Mutex<HashMap<Key, Hung>>,
     times: Times,
 }
 
+/// A provider's `upload_tar` that ran out of its time: what would be sent so
+/// is sent over `exec` meanwhile, never waiting that long again in each new
+/// sandbox.
+struct Hung {
+    /// How often in a row.
+    times: u32,
+    /// When that was last counted: calls under way together count once.
+    counted: Instant,
+    /// None is asked before then.
+    again_at: Instant,
+    /// The program that hung: another in its place is asked at once.
+    of: Stamp,
+}
+
 impl DaemonPool {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))] // as the tests that use it
     pub(crate) fn with_times(times: Times) -> DaemonPool {
         DaemonPool { times, ..DaemonPool::default() }
     }
 
     /// Notes what a provider's plugin takes, and the secret it is given now.
     /// A daemon of the same provider with another program or secret is let
-    /// go, as is one of a plugin that says it takes none any more.
-    pub(crate) fn note(self: &Arc<Self>, provider: &str, program: &Path, secrets: &[(String, String)], takes: Takes) {
+    /// go, as is one of a plugin that says it takes none any more. A provider
+    /// removed has none, whatever its plugin takes.
+    pub(crate) fn note(self: &Arc<Self>, provider: &str, program: &Path, secrets: &[(String, String)], mut takes: Takes) {
         let key = Key::of(provider, program, secrets);
         let ours = Arc::downgrade(self);
         {
             let mut routes = held(&ROUTES);
+            takes.daemon &= !held(&self.left).contains(provider);
             routes.retain(|k, route| route.pool.strong_count() > 0 && (k.provider != provider || *k == key || !route.pool.ptr_eq(&ours)));
             routes.insert(key.clone(), Route { pool: ours, takes });
         }
@@ -179,19 +220,42 @@ impl DaemonPool {
             let old: Vec<Key> = each.keys().filter(|k| k.provider == provider && (**k != key || !takes.daemon)).cloned().collect();
             old.iter().filter_map(|k| each.remove(k)).collect()
         };
+        held(&self.hung).retain(|k, _| k.provider != provider || *k == key);
     }
 
     /// Lets go of a provider's daemon, and of the secret it was given: that is
     /// kept no more. What it was asked is answered first.
     pub(crate) fn forget(self: &Arc<Self>, provider: &str) {
+        self.let_go(provider, false);
+    }
+
+    /// [`DaemonPool::forget`], of a provider that is removed: no other daemon
+    /// is started for it, whatever is still asked of it.
+    pub(crate) fn leave(self: &Arc<Self>, provider: &str) {
+        self.let_go(provider, true);
+    }
+
+    fn let_go(self: &Arc<Self>, provider: &str, for_good: bool) {
         let ours = Arc::downgrade(self);
-        held(&ROUTES).retain(|k, route| k.provider != provider || !route.pool.ptr_eq(&ours));
+        {
+            let mut routes = held(&ROUTES);
+            if for_good {
+                held(&self.left).insert(provider.to_owned());
+            }
+            routes.retain(|k, route| k.provider != provider || !route.pool.ptr_eq(&ours));
+        }
         // Ended only once the lock is let go.
         let _gone: Vec<Arc<Keeper>> = {
             let mut each = held(&self.each);
             let old: Vec<Key> = each.keys().filter(|k| k.provider == provider).cloned().collect();
             old.iter().filter_map(|k| each.remove(k)).collect()
         };
+        held(&self.hung).retain(|k, _| k.provider != provider);
+    }
+
+    /// Whether a provider's `upload_tar` is passed over now, having hung.
+    fn tar_passed_over(&self, key: &Key) -> bool {
+        held(&self.hung).get(key).is_some_and(|hung| Instant::now() < hung.again_at && hung.of == Stamp::of(&key.program))
     }
 
     fn keeper(&self, key: Key) -> Arc<Keeper> {
@@ -200,17 +264,82 @@ impl DaemonPool {
 }
 
 /// What a provider's plugin takes, as last noted ([`DaemonPool::note`]):
-/// nothing of v1.7 where nothing was.
+/// nothing of v1.7 where nothing was. No archive while its `upload_tar` is
+/// passed over, having hung ([`TarCall`]).
 pub(crate) fn takes(provider: &str, program: &Path, secrets: &[(String, String)]) -> Takes {
     let key = Key::of(provider, program, secrets);
-    held(&ROUTES).get(&key).filter(|route| route.pool.strong_count() > 0).map(|route| route.takes).unwrap_or_default()
+    let Some((pool, mut takes)) = route_of(&key) else { return Takes::default() };
+    takes.upload_tar &= !pool.tar_passed_over(&key);
+    takes
+}
+
+/// Whose daemons a provider's are, and what its plugin takes, as last noted.
+fn route_of(key: &Key) -> Option<(Arc<DaemonPool>, Takes)> {
+    held(&ROUTES).get(key).and_then(|route| Some((route.pool.upgrade()?, route.takes)))
+}
+
+/// One `upload_tar` under way: whether it hung is noted for its provider's
+/// next ([`DaemonPool::hung`]), as it ends or is let go of.
+struct TarCall {
+    of: Option<(Weak<DaemonPool>, Key)>,
+    began: Instant,
+    within: Duration,
+    /// The least it had to be given for its running out of time to count.
+    least: Duration,
+    /// Whether it unpacked its archive.
+    done: bool,
+}
+
+impl TarCall {
+    fn begin(provider: &str, program: &Path, secrets: &[(String, String)], archive: &Path, within: Duration) -> TarCall {
+        let (key, began) = (Key::of(provider, program, secrets), Instant::now());
+        let pool = route_of(&key).map(|(pool, _)| pool);
+        let mib = std::fs::metadata(archive).map_or(0, |meta| u32::try_from(meta.len().div_ceil(1024 * 1024)).unwrap_or(u32::MAX));
+        let least = pool.as_ref().map_or(Duration::MAX, |pool| pool.times.tar_least.saturating_add(TAR_PER_MIB.saturating_mul(mib)));
+        if let Some(hung) = pool.as_ref().map(|pool| held(&pool.hung)).as_mut().and_then(|hung| hung.get_mut(&key)) {
+            // The one that asks whether it works again: no other waits on it.
+            hung.again_at = hung.again_at.max(began + within);
+        }
+        TarCall { of: pool.map(|pool| (Arc::downgrade(&pool), key)), began, within, least, done: false }
+    }
+}
+
+impl Drop for TarCall {
+    fn drop(&mut self) {
+        let Some((pool, key)) = self.of.take() else { return };
+        let Some(pool) = pool.upgrade() else { return };
+        let mut hung = held(&pool.hung);
+        if self.done {
+            hung.remove(&key);
+            return;
+        }
+        // A plugin told its time answers a little before it is up: nearly all
+        // of it spent is all of it.
+        let now = Instant::now();
+        if self.within < self.least || now.duration_since(self.began) < self.within.mul_f64(0.9) {
+            return;
+        }
+        let of = Stamp::of(&key.program);
+        let times = match hung.get(&key).filter(|hung| hung.of == of) {
+            Some(before) if before.counted > self.began => before.times,
+            Some(before) => before.times.saturating_add(1),
+            None => 1,
+        };
+        let wait = pool.times.tar_pass_over.saturating_mul(1u32 << (times - 1).min(16)).min(TAR_PASSED_OVER_MOST);
+        eprintln!("pill-hub: {} upload-tar spent all {} s it had: what would be sent so is sent over exec for {} s", key.program.display(), self.within.as_secs(), wait.as_secs());
+        hung.insert(key, Hung { times, counted: now, again_at: now + wait, of });
+    }
 }
 
 /// The keeper of a provider's daemon, where its plugin takes one.
 fn keeper_of(provider: &str, program: &Path, secrets: &[(String, String)]) -> Option<Arc<Keeper>> {
     let key = Key::of(provider, program, secrets);
-    let pool = held(&ROUTES).get(&key).filter(|route| route.takes.daemon)?.pool.upgrade()?;
-    Some(pool.keeper(key))
+    // Under the one lock, so none is kept once its provider was let go of.
+    let routes = held(&ROUTES);
+    let pool = routes.get(&key).filter(|route| route.takes.daemon)?.pool.upgrade()?;
+    let keeper = pool.keeper(key);
+    drop(routes);
+    Some(keeper)
 }
 
 /// Keeps one provider's daemon: starts it when it is first asked something,
@@ -370,11 +499,47 @@ struct AskedNow {
     queued: usize,
     /// Why the daemon is asked nothing any more.
     ended: Option<String>,
+    /// The sandboxes it was asked to `resume`, by the request's id, and when
+    /// each was answered ([`Asked::resumes`]).
+    resumes: Vec<(u64, String, Option<Instant>)>,
+}
+
+impl AskedNow {
+    /// Lets go of each `resume` over for long enough to say no more of.
+    fn forget_resumes(&mut self) {
+        let each = &self.each;
+        self.resumes.retain(|(id, _, answered)| answered.map_or(each.contains_key(id), |at| at.elapsed() < SAID_LATE));
+    }
 }
 
 impl Asked {
     fn ended(&self) -> Option<String> {
         held(&self.now).ended.clone()
+    }
+
+    /// The sandboxes it is asked to `resume` now, or was a moment ago: a line
+    /// of its stderr names no request, and a plugin warns there of one it
+    /// could not keep running longer ([`crate::sandboxes::Sandboxes::renew`]).
+    fn resumes(&self) -> Vec<String> {
+        let mut now = held(&self.now);
+        now.forget_resumes();
+        let mut each: Vec<String> = now.resumes.iter().map(|(_, sandbox, _)| sandbox.clone()).collect();
+        each.sort();
+        each.dedup();
+        each
+    }
+
+    /// Lets go of a request that waits to be written still: it never is, and
+    /// whoever waits for it is told so. Whether it did.
+    fn unsend(&self, id: u64) -> bool {
+        let mut now = held(&self.now);
+        if now.each.get(&id).is_none_or(|waiting| waiting.sent) {
+            return false;
+        }
+        if let Some(waiting) = now.each.remove(&id) {
+            let _ = waiting.tell.send(Err(Missed::Unsent));
+        }
+        true
     }
 
     /// Nothing more is asked of it; what it wrote already is still heard.
@@ -397,8 +562,8 @@ impl Asked {
         held(&self.now).ended = Some(format!("exited {code}"));
     }
 
-    /// Whether a line may be written, and from now on may have been read.
-    /// Never once the daemon ended: what waits is told it was not sent, and
+    /// Whether a line may be written, and from now on may have been read. Not
+    /// a request let go of meanwhile ([`Asked::unsend`]). Never once the daemon ended: what waits is told it was not sent, and
     /// is run another way, so it is not to reach one that runs on a moment.
     fn sending(&self, id: Option<u64>) -> bool {
         let mut now = held(&self.now);
@@ -429,7 +594,13 @@ impl Asked {
         let text = String::from_utf8_lossy(line);
         let Ok(mut said) = serde_json::from_str::<Value>(&text) else { return };
         let (Some(id), Some(ok)) = (said["id"].as_u64(), said["ok"].as_bool()) else { return };
-        let Some(Waiting { method, tell, .. }) = held(&self.now).each.remove(&id) else { return };
+        let Some(Waiting { method, tell, .. }) = ({
+            let mut now = held(&self.now);
+            now.resumes.iter_mut().filter(|(of, ..)| *of == id).for_each(|(_, _, answered)| *answered = Some(Instant::now()));
+            now.each.remove(&id)
+        }) else {
+            return;
+        };
         // What a command printed is looked through once it is decoded
         // ([`as_called`]): its base64 may hold a short secret's letters by
         // chance, and cut there it could not be decoded.
@@ -480,9 +651,39 @@ async fn next_line<R: AsyncBufRead + Unpin>(from: &mut R, most: usize) -> Line {
     }
 }
 
-/// Logs what a daemon says on its stderr, no secret in it, and keeps its
-/// last line in `last`. It belongs to no request, so none is dropped for it.
-async fn hear_stderr(from: tokio::process::ChildStderr, shown: String, hidden: Vec<String>, last: Arc<Mutex<String>>) {
+/// Why a line could not be written ([`write_line`]).
+#[derive(Debug, PartialEq, Eq)]
+struct Unwritten {
+    /// As [`Asked::end`] says it.
+    why: &'static str,
+    /// Whether all of it was taken all the same, so it may be read.
+    whole: bool,
+}
+
+/// Writes `line` whole. Why not: nobody reads it any more, or `most` passed
+/// with nothing more of it read, what was taken to be written included.
+async fn write_line(to: &mut (impl AsyncWrite + Unpin), line: &[u8], most: Duration) -> Result<(), Unwritten> {
+    const CLOSED: &str = "closed its stdin";
+    const UNREAD: &str = "reads nothing any more";
+    let mut rest = line;
+    while !rest.is_empty() {
+        match tokio::time::timeout(most, to.write(rest)).await {
+            Ok(Ok(wrote)) if wrote > 0 => rest = &rest[wrote..],
+            Ok(_) => return Err(Unwritten { why: CLOSED, whole: false }),
+            Err(_) => return Err(Unwritten { why: UNREAD, whole: false }),
+        }
+    }
+    match tokio::time::timeout(most, to.flush()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(Unwritten { why: CLOSED, whole: true }),
+        Err(_) => Err(Unwritten { why: UNREAD, whole: true }),
+    }
+}
+
+/// Has `say` log what a daemon says on its stderr, no secret in it, and keeps
+/// its last line in `last`. It belongs to no request, so none is dropped for
+/// it; one that may be of a `resume` names its sandbox ([`Asked::resumes`]).
+async fn hear_stderr(from: impl AsyncRead + Unpin, shown: String, hidden: Vec<String>, last: Arc<Mutex<String>>, asked: Arc<Asked>, say: impl Fn(String)) {
     // A secret of many lines comes a line at a time here.
     let mut hidden = hidden;
     let parts: Vec<String> = hidden.iter().filter(|s| s.contains('\n')).flat_map(|s| s.lines()).map(str::trim).filter(|l| l.len() >= 8).map(str::to_owned).collect();
@@ -512,7 +713,11 @@ async fn hear_stderr(from: tokio::process::ChildStderr, shown: String, hidden: V
                 }
                 said = said.saturating_add(1);
                 if said <= STDERR_LINES_A_MINUTE {
-                    eprintln!("pill-hub: {shown}'s daemon: {text}");
+                    let of = match asked.resumes() {
+                        none if none.is_empty() => String::new(),
+                        some => format!(" (asked to keep running or wake {})", some.join(", ")),
+                    };
+                    say(format!("pill-hub: {shown}'s daemon{of}: {text}"));
                 }
                 *held(&last) = text;
             }
@@ -559,7 +764,8 @@ impl Daemon {
         let hidden = sandboxes::hidden_values(secrets);
         let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return Err("could not be asked anything".into()) };
         let last = Arc::new(Mutex::new(String::new()));
-        let mut erring = Task(tokio::spawn(hear_stderr(stderr, program.display().to_string(), hidden.clone(), last.clone())));
+        let asked = Arc::new(Asked::default());
+        let mut erring = Task(tokio::spawn(hear_stderr(stderr, program.display().to_string(), hidden.clone(), last.clone(), asked.clone(), |line| eprintln!("{line}"))));
         let mut stdout = BufReader::with_capacity(64 * 1024, stdout);
         let first = match tokio::time::timeout(times.ready, next_line(&mut stdout, MAX_LINE_BYTES)).await {
             Ok(Line::Whole(line)) => sandboxes::read_answer(&line, b"", Some(0), &sandboxes::looked_for(&hidden)),
@@ -586,7 +792,6 @@ impl Daemon {
         }
 
         let (to, mut lines) = mpsc::unbounded_channel::<Outgoing>();
-        let asked = Arc::new(Asked::default());
         let writing = Task(tokio::spawn({
             let (asked, group) = (asked.clone(), group.clone());
             async move {
@@ -595,13 +800,13 @@ impl Daemon {
                         asked.wrote(&out, false);
                         continue;
                     }
-                    let whole = stdin.write_all(&out.line).await.is_ok() && stdin.flush().await.is_ok();
-                    asked.wrote(&out, whole);
-                    if !whole {
+                    let wrote = write_line(&mut stdin, &out.line, times.unread).await;
+                    asked.wrote(&out, wrote.as_ref().map_or_else(|cut| cut.whole, |()| true));
+                    if let Err(Unwritten { why, .. }) = wrote {
                         // It can be asked nothing any more, whether it runs on
                         // or something it started holds its stdout open.
                         held(&group).kill();
-                        asked.end("closed its stdin");
+                        asked.end(why);
                         return;
                     }
                 }
@@ -672,6 +877,7 @@ impl Daemon {
     /// lines queued under one lock, so a larger id is always written later.
     fn write(&self, method: &'static str, params: Value, told: Duration) -> Option<(u64, oneshot::Receiver<Result<Frame, Missed>>)> {
         let told = u64::try_from(told.as_millis()).unwrap_or(u64::MAX);
+        let resumes = (method == "resume").then(|| params["sandbox_id"].as_str().map(str::to_owned)).flatten();
         let mut line = serde_json::to_vec(&json!({ "method": method, "params": params, "timeout_ms": told })).ok()?;
         // Its id goes in last, with nothing written over under the lock.
         line.pop();
@@ -691,13 +897,20 @@ impl Daemon {
             now.last = id;
             now.queued += len;
             now.each.insert(id, Waiting { method, sent: false, tell });
+            now.forget_resumes();
+            now.resumes.extend(resumes.map(|sandbox| (id, sandbox, None)));
             id
         };
         *held(&self.used) = Instant::now();
         Some((id, answer))
     }
 
+    /// Lets go of a request: never written if it was not yet, else cancelled
+    /// there.
     fn cancel(&self, id: u64) {
+        if self.asked.unsend(id) {
+            return;
+        }
         let mut line = json!({ "method": "cancel", "params": { "id": id } }).to_string().into_bytes();
         line.push(b'\n');
         let mut now = held(&self.asked.now);
@@ -904,6 +1117,7 @@ impl Staged {
                 Err(err) if err.kind() == AlreadyExists => {}
                 Err(err) if folder.is_none() && matches!(err.kind(), PermissionDenied | ReadOnlyFilesystem) => {
                     let own = std::env::temp_dir().join(format!("pill-hub-staged-{}", random()?));
+                    #[cfg_attr(not(unix), allow(unused_mut))]
                     let mut making = std::fs::DirBuilder::new();
                     #[cfg(unix)]
                     std::os::unix::fs::DirBuilderExt::mode(&mut making, 0o700);
@@ -1089,8 +1303,10 @@ async fn call_holding(provider: &str, program: &Path, args: &[&str], secrets: &[
 
 /// Runs a plugin's `upload-tar` (v1.7) of an archive, by its daemon where
 /// the provider keeps one. The daemon reads a file of its own ([`Staged`]),
-/// there until it answers whatever becomes of the caller, or of `tar`'s.
+/// there until it answers whatever becomes of the caller, or of `tar`'s. One
+/// that hangs has the provider's next passed over for a while ([`takes`]).
 pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(String, String)], sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Result<Called, String> {
+    let mut call = TarCall::begin(provider, program, secrets, tar.archive, within);
     let keep = match takes(provider, program, secrets).daemon {
         true => Some(Arc::new(Staged::of(tar.archive).await.map_err(|err| format!("the archive could not be read: {err}"))?)),
         false => None,
@@ -1102,7 +1318,9 @@ pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(Strin
         args.extend(["--sha256", sha256]);
     }
     let plain = [(TIMEOUT_VAR, within.as_secs().max(1).to_string())];
-    call_holding(provider, program, &args, secrets, &plain, within, None, keep.clone()).await
+    let called = call_holding(provider, program, &args, secrets, &plain, within, None, keep.clone()).await;
+    call.done = called.as_ref().is_ok_and(|called| called.code == Some(0));
+    called
 }
 
 /// Whether a plugin's daemon starts and answers a `ping` (`pill-hub plugin
@@ -1926,6 +2144,75 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         assert_eq!(lab.lines("cli"), [format!("upload-tar -- sb-1 --dest {dest} --compression gzip --file {}", archive.display())]);
     }
 
+    /// A provider whose `upload_tar` hung is sent no archive for a while,
+    /// longer each time it hangs again, asked by one alone in between, until
+    /// one is unpacked there or its plugin is another. Calls that hang
+    /// together, and one let go of as its time is up, count once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_that_hangs_is_not_asked_again_for_a_while() {
+        const GIVEN: Duration = Duration::from_secs(1);
+        for daemon in [true, false] {
+            let lab = Lab::new("tar-hangs", Times { tar_least: Duration::ZERO, grace: Duration::from_millis(100), ..Times::default() });
+            let plain = Takes { daemon, upload_tar: true };
+            lab.note(plain);
+            let (archive, dest) = (lab.dir.join("a.tar"), lab.dir.join("boxes/sb-1/w").to_string_lossy().into_owned());
+            assert!(std::process::Command::new("tar").arg("-cf").arg(&archive).arg("-C").arg(&lab.dir).arg("pill-sandbox-lab").status().unwrap().success());
+            let tar = TarUpload { archive: &archive, dest: &dest, compression: TarCompression::None, sha256: None };
+            let send = |within| upload_tar(&lab.provider, &lab.plugin, &lab.secrets, "sb-1", &tar, within);
+            let now = || takes(&lab.provider, &lab.plugin, &lab.secrets);
+            let times = || held(&lab.pool.hung).values().map(|hung| hung.times).collect::<Vec<_>>();
+            let waits = || held(&lab.pool.hung).values().map(|hung| hung.again_at.duration_since(hung.counted)).next().unwrap();
+            let over = || held(&lab.pool.hung).values_mut().for_each(|hung| hung.again_at = Instant::now());
+            assert_eq!(now(), plain);
+
+            lab.put("tar-slow", "");
+            let (one, two) = tokio::join!(send(GIVEN * 2), send(GIVEN * 2));
+            assert!(one.is_err() && two.is_err(), "{one:?} {two:?}");
+            assert_eq!((now(), times()), (Takes { daemon, upload_tar: false }, vec![1]), "daemon {daemon}");
+            assert_eq!(waits(), Times::default().tar_pass_over);
+            // What it says of itself is read again meanwhile.
+            lab.note(plain);
+            assert!(!now().upload_tar);
+
+            // Asked again after that, by one alone.
+            over();
+            assert_eq!(now(), plain);
+            tokio::select! {
+                came = send(SOON) => panic!("{came:?}"),
+                () = until("no other asks", || !now().upload_tar) => {}
+            }
+            assert_eq!(times(), [1], "let go of early: says nothing");
+            over();
+            assert!(tokio::time::timeout(GIVEN * 2 - Duration::from_millis(100), send(GIVEN * 2)).await.is_err());
+            assert_eq!((now().upload_tar, times()), (false, vec![2]), "let go of as its time was up");
+            assert_eq!(waits(), Times::default().tar_pass_over * 2);
+
+            // Another plugin in its place is asked at once.
+            lab.put("pill-sandbox-lab", &format!("{PLUGIN}\n"));
+            assert_eq!(now(), plain);
+            lab.lift("tar-slow");
+            assert_eq!(send(SOON).await.unwrap().code, Some(0));
+            assert_eq!((now(), times()), (plain, Vec::new()), "unpacked: forgotten");
+        }
+    }
+
+    /// Too little time for its archive says nothing of a provider, nor does
+    /// a refusal: the next is sent whole there as well.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_given_too_little_time_or_refused_is_asked_again() {
+        let lab = Lab::new("tar-short", Times { grace: Duration::from_millis(100), ..Times::default() });
+        let archive = lab.dir.join("a.tar");
+        lab.put("a.tar", "a");
+        let tar = TarUpload { archive: &archive, dest: "/w", compression: TarCompression::None, sha256: None };
+        let send = |within| upload_tar(&lab.provider, &lab.plugin, &lab.secrets, "sb-1", &tar, within);
+        lab.put("tar-slow", "");
+        assert!(send(Duration::from_secs(1)).await.is_err());
+        lab.lift("tar-slow");
+        lab.put("tar-says", "network");
+        assert_eq!(send(SOON * 3).await.unwrap().code, Some(1));
+        assert!(held(&lab.pool.hung).is_empty() && takes(&lab.provider, &lab.plugin, &lab.secrets).upload_tar);
+    }
+
     /// Where an archive can have no other name it is copied, for the hub
     /// alone to read; where nothing may be put beside it, into a folder that
     /// is the hub's alone. Neither is left behind.
@@ -1972,5 +2259,180 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         std::os::unix::fs::symlink(&archive, &link).unwrap();
         assert_eq!(new_private(&link).unwrap_err().kind(), ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&archive).unwrap(), "whole");
+    }
+
+    /// What is let go of before it was written is never written, nor its
+    /// cancel: nothing is run for nobody. What was written is cancelled.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_let_go_of_before_it_was_written_never_is() {
+        let asked = Asked::default();
+        let wait = |id, sent| {
+            let (tell, answer) = oneshot::channel();
+            held(&asked.now).each.insert(id, Waiting { method: "exec", sent, tell });
+            answer
+        };
+        let (mut waits, mut sent) = (wait(1, false), wait(2, true));
+        assert!(asked.unsend(1) && !asked.unsend(2) && !asked.unsend(3));
+        assert_eq!(waits.try_recv().unwrap().err(), Some(Missed::Unsent));
+        assert!(sent.try_recv().is_err(), "it may have been read");
+        assert!(!asked.sending(Some(1)) && asked.sending(Some(2)));
+
+        // Behind a line longer than a pipe holds, and a daemon slow to read it.
+        let lab = Lab::new("unsent", Times::default());
+        let daemon = Daemon::start(&lab.plugin, &lab.secrets, Times::default()).await.unwrap();
+        let _stuck = daemon.write("exec", json!({ "command": ["stuck"] }), SOON).unwrap();
+        until("stuck", || lab.lines("turned").len() == 1).await;
+        let _long = daemon.write("exec", json!({ "command": ["x".repeat(1 << 20)] }), SOON).unwrap();
+        let (last, mut answer) = daemon.write("create", json!({}), SOON).unwrap();
+        daemon.cancel(last);
+        assert_eq!(answer.try_recv().unwrap().err(), Some(Missed::Unsent));
+        let queued = held(&daemon.asked.now).queued;
+        assert!(queued < (1 << 20) + 4096, "no cancel of it is queued: {queued}");
+    }
+
+    /// A daemon that reads nothing more of what is written to it is ended
+    /// once that has lasted, with nobody out of time yet: what it never got is
+    /// run as a command, in the time its caller has left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_daemon_that_reads_nothing_more_is_ended_and_what_waits_is_run() {
+        let lab = Lab::new("unread", Times { unread: Duration::from_secs(2), ..Times::default() });
+        let long = SOON * 3;
+        let waits = || held(&lab.pool.each).values().any(|keeper| keeper.now.try_lock().is_ok_and(|now| now.daemon.as_ref().is_some_and(|daemon| held(&daemon.asked.now).queued > 1 << 20)));
+        let (stuck, fed, made) = tokio::join!(
+            lab.call(&["exec", "--", "sb-1", "stuck"], long, None),
+            async {
+                until("stuck", || lab.lines("turned").len() == 1).await;
+                lab.call(&["exec", "--", "sb-1", "wc", "-c"], long, Some(vec![b'x'; 1 << 20])).await
+            },
+            async {
+                // Behind the long one, which no pipe holds whole.
+                until("the long one is being written", waits).await;
+                lab.create(long).await
+            }
+        );
+        assert!(stuck.unwrap_err().contains("(unexpected eof)"), "it may have been done");
+        assert_eq!(fed.unwrap().stdout.trim(), (1 << 20).to_string(), "cut short on its way, it was not");
+        assert_eq!(made.unwrap().out["state"], "running");
+        assert_eq!(lab.lines("made").len(), 1, "once");
+        until("ended", || !runs(lab.pids()[0])).await;
+        assert_eq!(lab.lines("cli").len(), 2);
+    }
+
+    /// A line is written whole however slowly it is read, so long as it is.
+    #[tokio::test(start_paused = true)]
+    async fn a_line_read_slowly_is_written_whole_and_one_not_read_is_not() {
+        use tokio::io::AsyncReadExt;
+        let most = Duration::from_secs(10);
+        let (mut to, mut from) = tokio::io::duplex(4);
+        let read = tokio::spawn(async move {
+            let mut got = Vec::new();
+            while got.len() < 20 {
+                tokio::time::sleep(Duration::from_secs(9)).await;
+                let mut some = [0u8; 4];
+                from.read_exact(&mut some).await.unwrap();
+                got.extend(some);
+            }
+            (got, from)
+        });
+        assert_eq!(write_line(&mut to, &[7u8; 20], most).await, Ok(()));
+        let (got, from) = read.await.unwrap();
+        assert_eq!(got, [7u8; 20]);
+        assert_eq!(write_line(&mut to, &[7u8; 20], most).await, Err(Unwritten { why: "reads nothing any more", whole: false }));
+        drop(from);
+        assert_eq!(write_line(&mut to, &[7u8; 20], most).await, Err(Unwritten { why: "closed its stdin", whole: false }));
+    }
+
+    /// A pipe that takes all it is given, and then fails to pass it on, or
+    /// never does.
+    struct Unpassed {
+        fails: bool,
+    }
+
+    impl AsyncWrite for Unpassed {
+        fn poll_write(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, bytes: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            if self.fails { std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into())) } else { std::task::Poll::Pending }
+        }
+
+        fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A line taken whole may be read, whatever came after: it is said so, and
+    /// never waited on for good. What asked it is not told it was never sent.
+    #[tokio::test(start_paused = true)]
+    async fn a_line_taken_whole_and_not_passed_on_may_have_been_read() {
+        for (fails, why) in [(true, "closed its stdin"), (false, "reads nothing any more")] {
+            assert_eq!(write_line(&mut Unpassed { fails }, b"{}\n", Duration::from_secs(10)).await, Err(Unwritten { why, whole: true }));
+        }
+        let asked = Asked::default();
+        let (tell, mut answer) = oneshot::channel();
+        held(&asked.now).each.insert(1, Waiting { method: "exec", sent: false, tell });
+        assert!(asked.sending(Some(1)));
+        asked.wrote(&Outgoing { id: Some(1), line: b"{}\n".to_vec() }, true);
+        asked.end("closed its stdin");
+        assert_eq!(answer.try_recv().unwrap().err(), Some(Missed::Lost));
+    }
+
+    /// A provider removed has its daemon ended at once, and no other is
+    /// started for what is still asked of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_providers_daemon_is_ended_and_none_started_again() {
+        let lab = Lab::new("left", Times::default());
+        assert_eq!(lab.sh("echo on").await.unwrap().stdout, "on\n");
+        let pid = lab.pids()[0];
+        lab.pool.leave(&lab.provider);
+        until("ended", || !runs(pid)).await;
+        assert!(held(&lab.pool.each).is_empty());
+        // Asked again, to destroy what is left there.
+        lab.note(Takes { daemon: true, upload_tar: true });
+        assert_eq!(takes(&lab.provider, &lab.plugin, &lab.secrets), Takes { daemon: false, upload_tar: true });
+        assert_eq!(lab.sh("echo still").await.unwrap().stdout, "still\n");
+        assert_eq!((lab.pids().len(), lab.lines("cli").len()), (1, 1));
+        // A secret let go of alone, it is had again.
+        let other = Lab::new("forgot", Times::default());
+        other.sh("echo on").await.unwrap();
+        other.pool.forget(&other.provider);
+        other.note(Takes { daemon: true, upload_tar: true });
+        other.sh("echo on").await.unwrap();
+        assert_eq!(other.pids().len(), 2);
+    }
+
+    /// What a daemon warns of on its stderr as it is asked to keep a sandbox
+    /// running longer names that sandbox, though it does not; nothing else it
+    /// says there does.
+    #[tokio::test]
+    async fn a_warning_of_a_renewal_names_its_sandbox() {
+        let asked = Arc::new(Asked::default());
+        let ask = |id: u64, sandbox: &str| {
+            let (tell, _) = oneshot::channel();
+            let mut now = held(&asked.now);
+            now.each.insert(id, Waiting { method: "resume", sent: true, tell });
+            now.resumes.push((id, sandbox.to_owned(), None));
+        };
+        let said = |text: &'static str| {
+            let asked = asked.clone();
+            async move {
+                let lines = Mutex::new(Vec::new());
+                hear_stderr(text.as_bytes(), "/p/lab".into(), vec!["hush-hush".into()], Arc::default(), asked, |line| held(&lines).push(line)).await;
+                lines.into_inner().unwrap()
+            }
+        };
+        assert_eq!(said("up\n").await, ["pill-hub: /p/lab's daemon: up"]);
+        ask(1, "sb-b");
+        ask(2, "sb-a");
+        assert_eq!(said("warning: hush-hush not moved on\n").await, ["pill-hub: /p/lab's daemon (asked to keep running or wake sb-a, sb-b): warning: [redacted] not moved on"]);
+        // Answered: what it said just before may still come.
+        asked.hear(br#"{"id":1,"ok":true,"result":{"state":"running"}}"#, &[]);
+        assert_eq!(asked.resumes(), ["sb-a", "sb-b"]);
+        held(&asked.now).resumes.iter_mut().filter(|(id, ..)| *id == 1).for_each(|r| r.2 = Instant::now().checked_sub(SAID_LATE));
+        assert_eq!(asked.resumes(), ["sb-a"]);
+        // Let go of unanswered, it is no more asked.
+        held(&asked.now).each.remove(&2);
+        assert!(asked.resumes().is_empty() && held(&asked.now).resumes.is_empty());
     }
 }

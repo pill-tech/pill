@@ -1034,7 +1034,8 @@ pub struct QuickReply {
     pub placeholder: String,
 }
 
-/// Notifications with this collapse id leave the member's devices.
+/// Notifications with this collapse id leave the member's devices; an empty
+/// one names none, and only the badge is set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NotifyDismiss {
     pub collapse_id: String,

@@ -5,7 +5,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pill_files::ingest::{class_of, image_dims, ingest, ingest_file, ingest_staged_file, make_media_preview, make_media_preview_with, make_preview, make_preview_using, Cancel, MediaPreview, safe_name, sniff, wants_media_preview, IngestError, IngestOptions, MAX_PIXELS, MEDIA_PREVIEW_MOST};
+use pill_files::ingest::{class_of, image_dims, ingest, ingest_file, ingest_staged_file, make_media_preview, make_media_preview_with, make_preview, Cancel, MediaPreview, safe_name, sniff, wants_media_preview, IngestError, IngestOptions, MAX_PIXELS, MEDIA_PREVIEW_MOST};
+#[cfg(unix)]
+use pill_files::ingest::make_preview_using;
 use pill_proto::{AttachmentClass, AttachmentId, IdGen};
 use sha2::{Digest, Sha256};
 

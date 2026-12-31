@@ -930,7 +930,7 @@ mod tests {
     fn least_tier_is_the_least_allowed_level_offered_or_every_level_when_none_is_named() {
         use pill_plugin::integration::CapabilityTier as Manifest;
         let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
-        let (read, write) = (words(&["search", "issues"]), words(&["api", "graphql"]));
+        let (read, write) = (words(&["search", "issues"]), words(&["issue", "close", "7"]));
         let with = |tiers: Vec<Manifest>| {
             let mut entry = crate::integrations::catalog().get("github").cloned().expect("github is built in");
             entry.manifest.runtime.capability_tiers = tiers;

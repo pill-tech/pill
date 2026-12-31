@@ -91,6 +91,10 @@
 //! 31. Refused and asked again in the same turn, it is nobody's yet still,
 //!     and told once: had then, the asker is never woken for it.
 //! 32. The same of an answer sent on the local key's word alone.
+//! 33. A wait is counted from when the hub took the call (`*_since`), on
+//!     its own monotonic clock: one spent already answers how the job stands
+//!     at once (its handle, or its end), one partly spent waits only what is
+//!     left, and `op_wait` the same.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -1946,4 +1950,64 @@ async fn an_answer_on_the_local_keys_word_its_node_dropped_is_told_once_and_mark
         ends_unwoken(&mut o, "a turn woken for the answer again").await;
         o.stop().await;
     }
+}
+
+/// 33. #29213: `job_start`'s and `op_wait`'s `wait_ms` is counted from when
+/// the hub took the call, never from when the record took the job: a wait
+/// the hub spent already (a stall before it began) answers at once with
+/// the job's handle, so the node's deadline never loses it; one partly
+/// spent waits only what is left; one whose job ended says the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_is_counted_from_when_the_hub_took_the_call() {
+    use pill_hub::tools::AssistantCaller;
+    let mut o = Ops::open_in_process("ops-job-wait-since").await;
+    let thread = o.asker.clone();
+    o.run(&thread, "Build it").await;
+    let job = o.job(&thread, "cargo build").await;
+    o.says(&job, vec![JobOutKind::Started]).await;
+    let tools = o.hub().tools.clone();
+    let ops = tools.ops();
+    let ago = |by: Duration| tokio::time::Instant::now().checked_sub(by).expect("the clock has run that long");
+
+    // Spent already (taken 6s ago, a 5s wait): its handle, at once.
+    let asked = Instant::now();
+    let said = ops.wait_job_since(&thread, "call-spent", job.as_str(), Duration::from_secs(5), ago(Duration::from_secs(6))).await.unwrap();
+    assert!(asked.elapsed() < Duration::from_millis(500), "answered at once: {:?}", asked.elapsed());
+    assert_eq!((said["status"].as_str(), said["op"].as_str(), said["job_id"].as_str()), (Some("still_running"), Some(job.as_str()), Some(job.as_str())), "{said}");
+    ops.call_done(&thread, "call-spent");
+
+    // Partly spent (a 400ms wait taken 250ms ago): only what is left.
+    let asked = Instant::now();
+    let said = ops.wait_job_since(&thread, "call-part", job.as_str(), Duration::from_millis(400), ago(Duration::from_millis(250))).await.unwrap();
+    let took = asked.elapsed();
+    assert!(took >= Duration::from_millis(100) && took < Duration::from_millis(390), "waited what was left, not a fresh wait: {took:?}");
+    assert_eq!(said["status"], "still_running", "{said}");
+    ops.call_done(&thread, "call-part");
+
+    // `op_wait`, spent already: as it stands, at once.
+    let asked = Instant::now();
+    let (content, error) = ops.call_since(&thread, "call-op-wait", "op_wait", &AssistantCaller::Work, &json!({ "id": job, "wait_ms": 5_000 }), ago(Duration::from_secs(6))).await;
+    assert!(asked.elapsed() < Duration::from_millis(500), "answered at once: {:?}", asked.elapsed());
+    assert_eq!(error, None, "{content}");
+    let said: Value = serde_json::from_str(&content).unwrap();
+    assert_eq!((said["status"].as_str(), said["job_id"].as_str()), (Some("still_running"), Some(job.as_str())), "{said}");
+    ops.call_done(&thread, "call-op-wait");
+
+    // Ended: a spent wait says the end, at once.
+    o.says(&job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+    let mut said = Value::Null;
+    for at in 0..100 {
+        let call = format!("call-ended-{at}");
+        let asked = Instant::now();
+        said = ops.wait_job_since(&thread, &call, job.as_str(), Duration::from_secs(5), ago(Duration::from_secs(6))).await.unwrap();
+        assert!(asked.elapsed() < Duration::from_millis(500), "answered at once: {:?}", asked.elapsed());
+        ops.call_done(&thread, &call);
+        if said["status"] == "done" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!((said["status"].as_str(), said["exit_code"].as_i64(), said["job_id"].as_str()), (Some("done"), Some(0), Some(job.as_str())), "{said}");
+    assert_eq!(ops.calls_kept(), 0, "every call let go");
+    o.stop().await;
 }

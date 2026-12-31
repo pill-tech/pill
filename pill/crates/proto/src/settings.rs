@@ -1066,6 +1066,20 @@ pub const HUMAN_ONLY_COMMANDS: &[(&str, &str)] = &[
         "consult.pause",
         "a client's Pause on a consult's card: a thread pauses its own consult with `consult_model` (`action: \"pause\"`), which answers what it said so far",
     ),
+    // The desktop app restarted into its update: it ends every turn on that
+    // machine, the caller's own among them, so his press alone does it.
+    (
+        "fleet.desktop_restart",
+        "the owner's Restart on the desktop app that runs the hub: it stops the hub and every thread on its machine, the caller's too",
+    ),
+    (
+        "fleet.desktop_update",
+        "the owner's Update on the desktop app that runs the hub: once it is ready the app restarts by itself, and stops every thread on its machine",
+    ),
+    (
+        "fleet.desktop_cancel_restart",
+        "the owner's Cancel on the restart the desktop app that runs the hub counts down to",
+    ),
     // Secrets pasted, and trusting a machine's key or the hub's move.
     (
         "account.finish_sign_in",
@@ -1407,6 +1421,9 @@ pub fn hub_filled(command: &str) -> &'static [&'static str] {
         // A connection's levels are the catalog manifest's, set by the hub
         // (`check_member_command`), never a caller's.
         "integration.connect" => &["capability_tiers"],
+        // Where the profile was kept as the thread asked: on that machine,
+        // or at the hub (`check_thread_setup_step`).
+        "integration.profile_secret_set" | "integration.profile_secret_clear" => &["node_id", "hub_keyed"],
         // The plugin as the member's ask shows it (its hash, where it is),
         // set by the hub as the thread asks (`check_thread_setup_step`).
         "integration.plugin_add" => &["canonical_file", "pinned_sha256"],
@@ -2741,7 +2758,7 @@ mod tests {
         let node: crate::NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
         let profile: crate::IntegrationProfileId = "ipf_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
         let install = crate::Command::IntegrationInstall(crate::IntegrationInstall { integration_id: "github".into(), node_id: node, profile_id: None });
-        let secret = crate::Command::IntegrationProfileSecretSet(crate::IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "work".into(), field: "GITHUB_TOKEN".into(), secret_ref: String::new() });
+        let secret = crate::Command::IntegrationProfileSecretSet(crate::IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "work".into(), field: "GITHUB_TOKEN".into(), secret_ref: String::new(), node_id: None, hub_keyed: false });
         let approve = crate::Command::IntegrationPluginApprove(crate::IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() });
         let remove = crate::Command::IntegrationProfileRemove(crate::IntegrationProfileRemove { profile });
         for command in [&install, &secret, &approve] {
@@ -2785,6 +2802,46 @@ mod tests {
         assert_eq!(serde_json::to_value(&shown).unwrap(), json!({ "plugin": "acme.weather", "manifest_sha256": "sha256:00", "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5F01", "file": "/w/pill-plugin.json" }));
         let before: crate::IntegrationPluginApprove = serde_json::from_value(json!({ "plugin": "acme.weather" })).unwrap();
         assert_eq!(serde_json::to_value(before).unwrap(), json!({ "plugin": "acme.weather" }));
+    }
+
+    /// Where a profile was kept as a thread asked to keep or forget its
+    /// secrets is the hub's to fill in: no tool shows it, and one asked
+    /// before it was kept reads as naming none, and is written as it was.
+    #[test]
+    fn a_profiles_secrets_steps_pins_are_the_hubs() {
+        let specs = registry();
+        let node = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01";
+        for (name, args) in [
+            ("integration.profile_secret_set", json!({ "integration_id": "github", "profile_id": "work", "field": "GITHUB_TOKEN", "secret_ref": "GH_KEPT" })),
+            ("integration.profile_secret_clear", json!({ "integration_id": "github", "profile_id": "work", "keys": ["GITHUB_TOKEN"] })),
+        ] {
+            assert_eq!(hub_filled(name), ["node_id", "hub_keyed"], "{name}");
+            let mut takes: Vec<&str> = specs.iter().find(|spec| spec.name == name).unwrap().args["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+            // The registry's own schema keeps them, for the record's check
+            // that each setting able to name a machine is weighed by it.
+            assert!(hub_filled(name).iter().all(|pin| takes.contains(pin)), "{name}: {takes:?}");
+            takes.retain(|field| !hub_filled(name).contains(field));
+            takes.sort_unstable();
+            let mut said: Vec<&str> = args.as_object().unwrap().keys().map(String::as_str).collect();
+            said.sort_unstable();
+            assert_eq!(takes, said, "{name}: what a tool shows");
+
+            let pins = |args: &serde_json::Value| {
+                let command: crate::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+                let back = serde_json::to_value(&command).unwrap()["args"].clone();
+                match command {
+                    crate::Command::IntegrationProfileSecretSet(a) => (a.node_id, a.hub_keyed, back),
+                    crate::Command::IntegrationProfileSecretClear(a) => (a.node_id, a.hub_keyed, back),
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert_eq!(pins(&args), (None, false, args.clone()), "{name}: from before the pins");
+            for (pin, read) in [(json!({ "node_id": node }), (Some(node.parse().unwrap()), false)), (json!({ "hub_keyed": true }), (None, true))] {
+                let mut pinned = args.clone();
+                pinned.as_object_mut().unwrap().extend(pin.as_object().unwrap().clone());
+                assert_eq!(pins(&pinned), (read.0, read.1, pinned.clone()), "{name}: kept in its ask");
+            }
+        }
     }
 
     /// Every command a member may send is a thread's tool or, with a
@@ -3216,6 +3273,9 @@ mod tests {
             "sidebar_page.ready_ack",
             "sidebar_page.report_error",
             "consult.pause",
+            "fleet.desktop_restart",
+            "fleet.desktop_update",
+            "fleet.desktop_cancel_restart",
             "mcp_server.add",
         ] {
             assert!(human_only(name) && !offered_to_threads(name, crate::Caller::Member), "{name} is the member's alone");

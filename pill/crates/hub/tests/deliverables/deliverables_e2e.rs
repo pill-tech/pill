@@ -99,6 +99,11 @@ fn number(value: f64) -> Value {
     json!({ "type": "number", "value": value })
 }
 
+/// By when a write may be staged, as a call begun now has it.
+fn in_time() -> tokio::time::Instant {
+    tokio::time::Instant::now() + pill_hub::deliverables::STAGED_WITHIN
+}
+
 fn sha(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -460,7 +465,7 @@ async fn a_write_whose_revision_is_refused_is_put_back_and_a_save_not_committed_
 
     // Written, then its revision refused: the machine's file is put back
     // to the version it replaced, only while it is still what was written.
-    let written = source.write_back(&agent, &deliverable, &patched, &sha(&book), None).await.unwrap();
+    let written = source.write_back(&agent, &deliverable, &patched, &sha(&book), None, in_time()).await.unwrap();
     assert_eq!(written.content_ref, RevisionContentRef::NodeSnapshot { node: w.node.clone(), path: PATH.into(), snapshot_id: None });
     assert_eq!((written.replaced_snapshot.as_deref(), written.sha256.as_str()), (Some("1900000000000-000000000001"), sha(&patched).as_str()));
     assert_eq!(w.file(), patched);
@@ -482,14 +487,14 @@ async fn a_write_whose_revision_is_refused_is_put_back_and_a_save_not_committed_
 
     // Not the bytes it was made against: nothing staged.
     let stages = w.machine.lock().unwrap().stages;
-    let stale = source.write_back(&agent, &deliverable, &patched, &"0".repeat(64), None).await.unwrap_err();
+    let stale = source.write_back(&agent, &deliverable, &patched, &"0".repeat(64), None, in_time()).await.unwrap_err();
     assert!(matches!(&stale, ByteSourceError::Conflict { current_sha256: Some(now), .. } if *now == sha(&book)), "{stale:?}");
     assert_eq!(w.machine.lock().unwrap().stages, stages);
     // A change on the machine between the look and the commit: the staged
     // save is dropped there at once, the file as it was.
     w.machine.lock().unwrap().conflict_next = true;
     let aborts = w.machine.lock().unwrap().aborts.len();
-    let raced = source.write_back(&agent, &deliverable, &patched, &sha(&book), None).await.unwrap_err();
+    let raced = source.write_back(&agent, &deliverable, &patched, &sha(&book), None, in_time()).await.unwrap_err();
     assert!(matches!(raced, ByteSourceError::Conflict { .. }), "{raced:?}");
     {
         let machine = w.machine.lock().unwrap();
@@ -499,7 +504,7 @@ async fn a_write_whose_revision_is_refused_is_put_back_and_a_save_not_committed_
     assert_eq!(w.file(), book);
     // A thread on no machine: refused, never a missing back end.
     let elsewhere = Actor::Thread { thread: w.elsewhere.clone() };
-    assert!(matches!(source.write_back(&elsewhere, &deliverable, &patched, &sha(&book), None).await, Err(ByteSourceError::Refused(_))));
+    assert!(matches!(source.write_back(&elsewhere, &deliverable, &patched, &sha(&book), None, in_time()).await, Err(ByteSourceError::Refused(_))));
     w.hub.stop().await;
 }
 
@@ -532,7 +537,7 @@ async fn an_agents_patch_keeps_a_kept_files_new_bytes_and_lets_them_go_when_refu
     // deliverable's own untouched.
     let deliverable = w.deliverable(&plan).await;
     let source = HubByteSource::new(Arc::downgrade(&w.hub.way));
-    let written = source.write_back(&w.agent_actor(), &deliverable, &body, &row.sha256, None).await.unwrap();
+    let written = source.write_back(&w.agent_actor(), &deliverable, &body, &row.sha256, None, in_time()).await.unwrap();
     let RevisionContentRef::Attachment { attachment: fresh } = &written.content_ref else { panic!("{:?}", written.content_ref) };
     assert_ne!(fresh, attachment, "a file of its own, even for the same bytes");
     assert!(pill_hub::attachments::recall(&stores.uploads, fresh).is_some());
@@ -676,7 +681,7 @@ async fn a_person_who_opens_it_by_the_time_an_agents_lease_is_taken_holds_it_and
         (machine.stats.len(), machine.stages, machine.commits.len())
     };
     let (stats, stages, commits) = counts(&w);
-    let held = source.write_back(&w.agent_actor(), &deliverable, &patched, &sha(&book), None).await.unwrap_err();
+    let held = source.write_back(&w.agent_actor(), &deliverable, &patched, &sha(&book), None, in_time()).await.unwrap_err();
     assert!(matches!(&held, ByteSourceError::HumanLease(lease) if lease.holder == "the owner in the office editor"), "{held:?}");
     let (stats_now, stages_now, commits_now) = counts(&w);
     assert!(stats_now > stats, "looked for once the lease was taken");
@@ -720,9 +725,9 @@ impl DeliverableByteSource for HeadMovesAfterWrite {
         self.inner.can_write(deliverable)
     }
 
-    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>, until: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
         Box::pin(async move {
-            let written = self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version).await?;
+            let written = self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version, until).await?;
             let way = self.way.upgrade().expect("the hub");
             let pill_proto::DeliverableSource::Node { node, path, .. } = &deliverable.source else { panic!("a machine's file") };
             let args = json!({ "deliverable": deliverable.id, "content_ref": { "kind": "node_snapshot", "node": node, "path": path, "snapshot_id": "theirs" }, "sha256": "c".repeat(64), "byte_size": 1, "summary": "A person's save", "expect_head": deliverable.head_revision });
@@ -2187,9 +2192,9 @@ impl DeliverableByteSource for Scripted {
         self.writable && self.inner.can_write(deliverable)
     }
 
-    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>, until: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
         self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version)
+        self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version, until)
     }
 
     fn undo_write<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, written: &'a WrittenBack, before: &'a [u8]) -> BoxFut<'a, Result<String, ByteSourceError>> {
@@ -2538,7 +2543,7 @@ async fn a_deliverables_file_on_a_machine_is_no_other_members_to_read_or_write()
     for refused in [
         source.read_source(&her, &deliverable).await.map(drop),
         source.read_content(&her, &deliverable, &content).await.map(drop),
-        source.write_back(&her, &deliverable, b"mine now", &sha(&book), None).await.map(drop),
+        source.write_back(&her, &deliverable, b"mine now", &sha(&book), None, in_time()).await.map(drop),
     ] {
         assert!(matches!(&refused, Err(ByteSourceError::Refused(why)) if why.contains("only the workspace's owner")), "{refused:?}");
     }

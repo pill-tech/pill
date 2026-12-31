@@ -152,10 +152,28 @@ export function sidecarDir(binDir) {
 }
 
 /**
- * How long a program's `--version` may take: headroom for a full sweep on a busy build sandbox (mlflow's took 9-10 s
- * alone and 14.65 s, then over 20 s, in full runs), a hang still caught well inside a minute.
+ * How long a program's `--version` may take: headroom for a full sweep on a busy build sandbox, a hang still caught
+ * well inside a minute.
  */
 export const VERSION_TIMEOUT_MS = 45_000;
+/**
+ * The same for a program uv installed. uv compiles none of its Python: a module is compiled by the first run that
+ * loads it, which is this one for a built-in with no connection test to run it sooner (mlflow, prowler). Prowler's
+ * took 18.5 s on idle CPUs (5.5 s the second time), 49 s in a full gate on a slow disk and 79 s with six busy loops a
+ * CPU. A hang is still an `exec_hang`, only later.
+ */
+export const UV_VERSION_TIMEOUT_MS = 180_000;
+/** How long `m`'s program may take to say its version. */
+export const versionTimeoutOf = (m) => (m.strategy === "uv" ? UV_VERSION_TIMEOUT_MS : VERSION_TIMEOUT_MS);
+
+/** What a program is asked, in order, until one answers. */
+const VERSION_ARGS = [["--version"], ["version"], ["--help"], ["-h"]];
+/**
+ * The programs asked something else, and why. Prowler's `--version` alone asks GitHub for its newest tag, with no
+ * switch to turn that off (its AUDIT.md), and Pill refuses it in every call; its `--help` loads the same modules and
+ * asks nobody.
+ */
+const VERSION_ARGS_OF = { prowler: [["--help"], ["-h"]] };
 
 /**
  * Runs an installed program's version (then help) under a throwaway home with
@@ -179,7 +197,7 @@ export async function versionProbe({ program, nodeData, binDir = null, helpers =
   if (/\.(jar|py|js|mjs|cjs|rb|pl)$/i.test(program)) return { found: true, linked: path === linked, path, ok: true, cause: "interpreted", skipped: true };
   const runEnv = { ...env, PATH, HOME: home, NO_COLOR: "1", CI: "1", TERM: "dumb", DO_NOT_TRACK: "1" };
   let last = null;
-  for (const args of [["--version"], ["version"], ["--help"], ["-h"]]) {
+  for (const args of Object.hasOwn(VERSION_ARGS_OF, program) ? VERSION_ARGS_OF[program] : VERSION_ARGS) {
     const t0 = Date.now();
     // stdin is /dev/null (closed for reading): a prompt sees end of input at once, and a program that exits first never breaks a pipe.
     const r = await runCommand(path, args, { env: runEnv, timeoutMs });
@@ -279,10 +297,14 @@ export async function remoteMcpProbe(url, { oauth = true, timeoutMs = 15_000 } =
 
 // ------------------------------------------------------------ root causes
 
+/** The hub's words for a machine it gave up waiting on (its files.rs `MACHINE_DID_NOT_ANSWER`). */
+export const HUB_GAVE_UP = "the machine did not answer";
+
 /** The root cause an install's error says. */
 export function installRootCause(error) {
   const t = String(error ?? "");
   if (!t) return "unknown";
+  if (t.includes(HUB_GAVE_UP)) return "timeout";
   if (/ETARGET|No matching version|notarget/i.test(t)) return "npm_etarget";
   if (/E404|404 Not Found|status 404|HTTP 404|\b404\b/i.test(t)) return "asset_404";
   if (/sha-?256|checksum|digest/i.test(t) && /mismatch|differ|does not match|expected/i.test(t)) return "sha_mismatch";

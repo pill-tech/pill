@@ -85,8 +85,8 @@ test("the composer's words are measured against the thread, the composer bounded
   // its own height comes as `--th-h` (watchPane), `100cqh` only the fallback.
   assert.doesNotMatch(app, /\.bd \.app\.r27>\.th\{container-type:size\}/);
   assert.match(app, /\.bd \.app\.r27>\.th\{container:none;contain:size style\}/);
-  assert.match(app, /\.bd \.app\.r27>\.th \.comp \.rte\{max-height:min\(240px,max\(64px,calc\(var\(--th-h,100cqh\) - var\(--_cmp-x\) - var\(--_cmp-desk,0px\) - var\(--_cmp-more,0px\) - var\(--u-safe-b,0px\)\)\)\)\}/);
-  assert.match(app, /\.bd \.app\.r27>\.th\{--_cmp-x:300px\}/, "the 300px the words always left");
+  assert.match(app, /\.bd \.app\.r27>\.th \.comp \.rte\{max-height:min\(240px,max\(64px,calc\(var\(--th-h,100cqh\) - var\(--_cmp-x\) - var\(--_cmp-desk,0px\) - var\(--_cmp-more,0px\) - var\(--th-lists,0px\) - var\(--u-safe-b,0px\)\)\)\)\}/);
+  assert.match(app, /\.bd \.app\.r27>\.th\{--_cmp-x:max\(300px,calc\(var\(--th-top,0px\) \+ 195px\)\)\}/, "the 300px the words always left, more under a title of two lines");
   assert.match(app, /\.bd \.app\.r27>\.th>\.desk\[data-desk=new\]~\.cmp\{--_cmp-desk:72px\}/);
   assert.match(app, /html\[data-u-kb\] \.bd \.app\.r27>\.th>\.desk\[data-desk=new\]~\.cmp\{--_cmp-desk:20px\}/);
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp\{display:flex;flex-direction:column;max-height:100%\}/);

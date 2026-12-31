@@ -240,6 +240,136 @@ fn a_profile_the_thread_may_not_use_is_never_named_to_it() {
     assert!(pick(&both, None, "aws").unwrap_err().contains("work, orbix"), "several of its own are listed");
 }
 
+/// A profile a thread is given whose sign-in expired (`gh`'s 401 on the
+/// machine that keeps it) is said as such by a run, the catalog and a
+/// suggestion, never as a use to ask the owner for; to a thread not given
+/// it, exactly as before, nothing of it named.
+#[test]
+fn a_given_profile_signed_out_is_said_as_such_and_an_ungiven_one_never_named() {
+    use pill_proto::{Envelope, IntegrationProfileChecked, Output};
+    use pill_record::RecordStore;
+    let mut store = SqliteStore::in_memory().unwrap();
+    let now = 1_900_000_000_000;
+    let owner = Actor::Member { member: store.init("A workspace", "The owner", now).unwrap() };
+    let mut n = 0;
+    let mut send = |store: &mut SqliteStore, actor: &Actor, command: Command| -> String {
+        n += 1;
+        match store.apply(&Envelope::new(format!("c{n}"), actor.clone(), command), now).unwrap_or_else(|err| panic!("c{n}: {err}")).output {
+            Output::Created { row } => row.id,
+            _ => String::new(),
+        }
+    };
+    let named = |name: &str, args: Value| -> Command { serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}")) };
+    let mac: NodeId = send(&mut store, &owner, named("node.pair", json!({ "name": "the MacBook", "public_key": format!("sha256:{}", "1a".repeat(32)) }))).parse().unwrap();
+    let project = send(&mut store, &owner, named("project.create", json!({ "name": "Ops" })));
+    let given: ThreadId = send(&mut store, &owner, named("thread.create", json!({ "title": "Gate review", "project": project, "target": format!("node:{mac}") }))).parse().unwrap();
+    let outsider: ThreadId = send(&mut store, &owner, named("thread.create", json!({ "title": "Morning things", "target": format!("node:{mac}") }))).parse().unwrap();
+    send(&mut store, &owner, named("integration.connect", json!({ "integration_id": "github", "default_node": mac })));
+    let mut added = |store: &mut SqliteStore, name: &str, slug: &str| send(store, &owner, named("integration.profile_add", json!({ "integration_id": "github", "name": name, "slug": slug, "account_label": slug, "node": mac, "capability_tier": "admin" })));
+    let personal = added(&mut store, "Personal", "personal");
+    let work = added(&mut store, "Work", "work");
+    send(&mut store, &owner, named("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "github", "profiles": [{ "profile": personal, "max_capability_tier": "standard" }] })));
+    let checked = |profile: &str, state: ProfileAuthState, reason: Option<&str>| Command::HubIntegrationProfileChecked(IntegrationProfileChecked::found(profile.parse().unwrap(), state, reason.map(str::to_owned)));
+    // Another profile, given to neither, keeps the connection connected.
+    send(&mut store, &Actor::Hub, checked(&work, ProfileAuthState::Ok, None));
+    send(&mut store, &Actor::Hub, checked(&personal, ProfileAuthState::Ok, None));
+
+    let on_mac = EffectiveRuntime::Node { node: mac.clone() };
+    let github = bundled().get("github").unwrap().clone();
+    let run = |store: &SqliteStore, thread: &ThreadId, named: Option<&str>| run_as(store, thread, "github", named, &github, false, now).unwrap().map(|run| run.profile.unwrap().slug);
+    let told = |store: &SqliteStore, thread: &ThreadId| {
+        let (connections, profiles) = (store.all::<IntegrationConnectionRow>().unwrap(), store.all::<IntegrationProfileRow>().unwrap());
+        described(store, &github, thread, Some(&on_mac), &connections, &profiles, None, now).unwrap()
+    };
+    assert_eq!(run(&store, &given, None), Ok("personal".to_owned()));
+    assert!(told(&store, &given).get("unavailable").is_none(), "signed in: as before");
+    let outsider_before = (run(&store, &outsider, None), run(&store, &outsider, Some("personal")), told(&store, &outsider));
+
+    // The machine's `gh` answers 401: the hub keeps it expired.
+    send(&mut store, &Actor::Hub, checked(&personal, ProfileAuthState::Expired, Some("HTTP 401: Bad credentials\n(https://api.github.com/user)")));
+
+    for named in [None, Some("personal"), Some("PERSONAL"), Some(personal.as_str())] {
+        let why = run(&store, &given, named).unwrap_err();
+        for part in ["github is given to this thread but cannot run now", "profile `personal`: its sign-in expired", "the MacBook", mac.as_str(), "HTTP 401: Bad credentials", "signs it in again in Settings, Integrations", "no access request needed"] {
+            assert!(why.contains(part), "{named:?}: {part:?} in {why}");
+        }
+        assert!(!why.contains("integration_request_access") && !why.contains('\n') && !why.contains("work"), "{named:?}: {why}");
+    }
+    let one = told(&store, &given);
+    assert_eq!((&one["connected"], &one["usable"]), (&json!(true), &json!([])), "`usable` stays what runs: {one}");
+    let listed = &one["unavailable"][0];
+    assert_eq!((&listed["profile"], &listed["name"], &listed["tier"], &listed["auth_state"]), (&json!("personal"), &json!("Personal"), &json!("standard"), &json!("expired")), "{one}");
+    assert_eq!((&listed["node_id"], &listed["node"]), (&json!(mac), &json!("the MacBook")), "{one}");
+    assert!(listed["reason"].as_str().unwrap().contains("401"), "{one}");
+    assert_eq!(suggest_next(&github, &one, true, false), UNAVAILABLE_NEXT);
+
+    // One it names that it is not given, and one not there: the same words.
+    let (hidden, missing) = (run(&store, &given, Some("work")).unwrap_err(), run(&store, &given, Some("nope")).unwrap_err());
+    assert_eq!(hidden, "github has no profile \"work\" this thread may use (not found, or not given to its place): `integration_catalog` lists those it may");
+    assert_eq!(hidden.replace("\"work\"", "X"), missing.replace("\"nope\"", "X"));
+
+    // Not given it: nothing at all moved.
+    assert_eq!((run(&store, &outsider, None), run(&store, &outsider, Some("personal")), told(&store, &outsider)), outsider_before);
+    assert_eq!(outsider_before.0.unwrap_err(), "this thread may not use github here: ask the owner (`integration_request_access`)");
+    assert_eq!(suggest_next(&github, &outsider_before.2, true, false), "ask for it: `integration_request_access`");
+    // Nor where the thread runs is not known: nothing, either way.
+    let nowhere = granted(&store, &given, "github", &store.all::<IntegrationProfileRow>().unwrap(), None, now).unwrap();
+    assert!(nowhere.usable.is_empty() && nowhere.unavailable.is_empty());
+}
+
+/// A thread on the machine that keeps it may ask for one it is given
+/// nothing of; one it is given that cannot run now is never sent to ask, on
+/// its machine or anywhere.
+#[test]
+fn a_suggestion_on_the_host_asks_only_for_what_the_thread_is_not_given() {
+    let github = bundled().get("github").unwrap().clone();
+    let bare = json!({ "connected": true, "usable": [], "remote_ok": false });
+    assert_eq!(suggest_next(&github, &bare, true, false), "ask for it: `integration_request_access`");
+    assert_eq!(suggest_next(&github, &bare, false, false), "it runs only on the machine that keeps it: a thread there may use it");
+    let mut given = bare.clone();
+    given["unavailable"] = json!([{ "profile": "personal", "auth_state": "expired" }]);
+    for on_host in [true, false] {
+        assert_eq!(suggest_next(&github, &given, on_host, false), UNAVAILABLE_NEXT, "on its host: {on_host}");
+    }
+    assert!(!UNAVAILABLE_NEXT.contains("integration_request_access"));
+    let usable = json!({ "connected": true, "usable": [{ "profile": "personal", "tier": "standard" }], "remote_ok": true });
+    assert_eq!(suggest_next(&github, &usable, true, false), "use it: `integration_exec`");
+}
+
+/// A locked vault is said as one, with the owner's unlock and no sign-in
+/// state; one the thread could not reach from where it runs says why, and
+/// promises no "try again".
+#[test]
+fn a_locked_vault_and_an_unreachable_use_are_said_as_such() {
+    let store = SqliteStore::in_memory().unwrap();
+    let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+    let access = EffectiveIntegrationAccess { node_id: Some(node.clone()), ..access() };
+    let locked: Unavailable = (None, access.clone(), IntegrationUnavailableReason::VaultLocked);
+    let said = unavailable_said(&store, "ffmpeg", &[(&locked, None)]);
+    for part in ["ffmpeg is given to this thread but cannot run now", "profile `default`: its vault is locked", node.as_str(), "the owner unlocks it in Settings, Integrations", "no access request needed", "try again once the owner has fixed it"] {
+        assert!(said.contains(part), "{part:?} in {said}");
+    }
+    assert!(!said.contains("integration_request_access") && !said.contains("expired"), "{said}");
+    let listed = unavailable_json(&store, &locked, CapabilityTier::Standard);
+    assert_eq!(listed, json!({ "profile": "default", "tier": "standard", "vault_locked": true, "node_id": node, "fix": "the owner unlocks it in Settings, Integrations" }));
+    // Unreachable from here even once fixed: why, and no "try again", for
+    // it or any said beside it.
+    let far = "FFmpeg runs only on the machine that keeps it (its owner turned off Other machines and sandboxes): a thread on that machine may use it";
+    let expired: Unavailable = (None, access, IntegrationUnavailableReason::AuthNotOk { state: ProfileAuthState::Expired, reason: None });
+    let said = unavailable_said(&store, "ffmpeg", &[(&expired, None), (&locked, Some(far))]);
+    assert!(said.contains("its sign-in expired") && said.contains(&format!("even then, from where this thread runs: {far}")), "{said}");
+    assert!(said.contains("no access request needed") && !said.contains("try again"), "{said}");
+}
+
+#[test]
+fn a_checks_reason_is_said_on_one_line_and_cut() {
+    assert_eq!(reason_said("  HTTP 401:\n\tBad   credentials \u{7}"), Some("HTTP 401: Bad credentials".into()));
+    assert_eq!(reason_said(" \n "), None);
+    let long = reason_said(&"x".repeat(UNAVAILABLE_REASON_MOST + 50)).unwrap();
+    assert_eq!(long.chars().count(), UNAVAILABLE_REASON_MOST + 1);
+    assert!(long.ends_with('…'));
+}
+
 #[test]
 fn an_unknown_runtime_uses_nothing_and_a_host_only_tool_is_asked_for_only_on_its_host() {
     let store = SqliteStore::in_memory().unwrap();
@@ -886,6 +1016,8 @@ async fn a_hosted_server_with_no_sign_in_kept_is_told_as_it_is_given() {
         }
         let (one, given) = told().await;
         assert_eq!((given, &one["connected"], &one["usable"]), (1, &json!(true), &lent), "{one}");
+        // The other, given too, is listed apart, whatever its row says yet.
+        assert_eq!((one["unavailable"].as_array().map(Vec::len), &one["unavailable"][0]["profile"], &one["unavailable"][0]["auth_state"]), (Some(1), &json!("personal"), &json!("expired")), "{one}");
         assert!(exec_said("linear").await.contains(runs_no_program), "one signed in is enough");
     }
     let states = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap();

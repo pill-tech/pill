@@ -44,7 +44,7 @@ use pill_sandbox_sdk::args::{after_dashes, flag, no_more, option, options};
 use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, EndpointRevokeAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::now_s;
-use pill_sandbox_sdk::{call_timeout, codes, epoch_s, exit_code, port, sandbox_id, shell_line, untar, within_call, Deadline, Done, Fail};
+use pill_sandbox_sdk::{call_timeout, codes, epoch_s, exit_code, failed_create, port, sandbox_id, shell_line, untar, within_call, Deadline, Done, Fail};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -509,6 +509,9 @@ pub fn create_fail(err: ApiError) -> Fail {
     api::fail(err)
 }
 
+/// `create`: a sandbox for `thread`, waited for until it is deployed. Still
+/// on its way when the time is up: `starting`. One that failed is deleted,
+/// and one that could not be deleted is `starting` too, for pill to destroy.
 pub fn create(c: &Client, env: &Env, thread: &str, project: Option<&str>, size: &str, ttl_s: Option<u64>) -> Result<Value, Fail> {
     let deadline = Deadline::within(env.create_wait, "create").with_request(Duration::from_secs(60));
     let said = |id: &str, state: &str| json!({ "id": id, "state": state, "image": size });
@@ -537,6 +540,15 @@ pub fn create(c: &Client, env: &Env, thread: &str, project: Option<&str>, size: 
     };
     let id = name_of(&made).unwrap_or(&name).to_owned();
     sandbox_id(&id).map_err(|_| Fail::bad_answer("blaxel.ai gave a name pill cannot pass on"))?;
+    // It failed: deleted (one already gone is), else kept as `starting`.
+    let failed = |fail: Fail| {
+        let deleted = match c.call(Method::DELETE, &sandbox_path(&id), None, deadline.cleanup()) {
+            Err(err) if !gone(&err) => Err(api::fail(err)),
+            _ => Ok(()),
+        };
+        let held = env.held();
+        failed_create(said(&id, "starting"), fail, deleted, &held.iter().map(String::as_str).collect::<Vec<_>>())
+    };
     let mut now = made;
     loop {
         let state = status_of(&now);
@@ -544,17 +556,20 @@ pub fn create(c: &Client, env: &Env, thread: &str, project: Option<&str>, size: 
             return Ok(said(&id, "running"));
         }
         if FAILED.contains(&state.as_str()) || GONE.contains(&state.as_str()) {
-            let _ = c.call(Method::DELETE, &sandbox_path(&id), None, REQUEST);
-            return Err(Fail::new(1, codes::CREATE_FAILED, format!("blaxel.ai's sandbox {id} did not start (it is {state}){}", why_failed(&now, &env.held()))));
+            return failed(Fail::new(1, codes::CREATE_FAILED, format!("blaxel.ai's sandbox {id} did not start (it is {state}){}", why_failed(&now, &env.held()))));
         }
         if deadline.left() < env.poll + Duration::from_millis(500) {
             return Ok(said(&id, "starting"));
         }
         std::thread::sleep(env.poll);
-        match get(c, &id, deadline.request()?) {
+        let Ok(within) = deadline.request() else {
+            return Ok(said(&id, "starting"));
+        };
+        match get(c, &id, within) {
             Ok(got) => now = got,
-            Err(err) if err.is_transient() || gone(&err) => {}
-            Err(err) => return Err(api::fail(err)),
+            // A moment's trouble, or asked too often: look again.
+            Err(err) if err.is_transient() || gone(&err) || err.status().is_some_and(|s| s >= 500 || s == 429) => {}
+            Err(err) => return failed(api::fail(err)),
         }
     }
 }

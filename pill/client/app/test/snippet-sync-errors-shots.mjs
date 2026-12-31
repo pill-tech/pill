@@ -20,7 +20,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { cmd, openApp } from "./browser.mjs";
+import { cmd, openApp, evalInSession } from "./browser.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -385,11 +385,7 @@ async function pair() {
     const { targetId } = await app.cdp("Target.createTarget", { url: "about:blank", browserContextId });
     const { sessionId } = await app.cdp("Target.attachToTarget", { targetId, flatten: true });
     const p = (method, params = {}) => app.cdp(method, params, sessionId);
-    const phoneRun = async (expression) => {
-      const got = await p("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-      if (got.exceptionDetails) throw new Error(J(got.exceptionDetails).slice(0, 800));
-      return got.result.value;
-    };
+    const phoneRun = (expression) => evalInSession(app.cdp, sessionId, expression);
     const phone = {
       run: phoneRun,
       send: p,

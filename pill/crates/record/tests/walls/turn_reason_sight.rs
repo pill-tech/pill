@@ -348,6 +348,65 @@ fn a_check_in_in_a_vm_of_its_own_is_told_of_no_bare_machine() {
     assert!(waits.contains(told[0]), "told to that check-in: {waits}");
 }
 
+/// The same check-in while it runs blocked on an ask of its own: it is told
+/// word for word for its next turn all the same (#27655), so it is weighed
+/// by where it is kept, never by its role alone.
+#[test]
+fn a_blocked_check_in_in_a_vm_of_its_own_is_told_of_no_bare_machine() {
+    let Two { mut w, office, mac, path, .. } = two("blocked-check-in-vm");
+    let on_mac = |w: &mut World| {
+        let (thread, _) = worker(w, &office);
+        w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: Some(ExecTarget::Node { node: mac.clone() }), continue_with: None }));
+        thread
+    };
+    let first = on_mac(&mut w);
+    fails(&mut w, &first, FULL);
+    let check_in = w.store.find::<Project>(office.as_str()).unwrap().unwrap().check_in.expect("the check-in told of it");
+    // It runs, what it was told taken, and blocks on an ask of its own.
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: check_in.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "{:?}", started.output);
+    for message in row(&w, &check_in).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: check_in.clone(), message: message.id })).unwrap();
+    }
+    let mut part = PartKind::Text.example();
+    part["id"] = "p1".into();
+    w.ok(
+        World::agent(&check_in),
+        Command::AskRaise(AskRaise {
+            retention_sources: Default::default(),
+            kept_media: Vec::new(),
+            deliverables: Vec::new(),
+            project: None,
+            id: None,
+            item: None,
+            thread: Some(check_in.clone()),
+            to: None,
+            title: "Which budget?".into(),
+            attachments: Vec::new(),
+            blocking: true,
+            gate: None,
+            gates: Vec::new(),
+            parts: vec![serde_json::from_value(part).unwrap()],
+            together: false,
+            brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+            blocks: Vec::new(),
+        }),
+    );
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.target', ?1) WHERE id = ?2", [format!("vm:{mac}").as_str(), check_in.as_str()]).unwrap(), 1);
+    drop(raw);
+    assert_eq!(row(&w, &check_in).state, ThreadState::Running, "the premise");
+    assert!(row(&w, &check_in).queued.is_empty(), "the premise: nothing waits in it");
+
+    let second = on_mac(&mut w);
+    let failed = fails(&mut w, &second, FULL);
+    let told: Vec<&Event> = events_of(&failed.events, EventKind::HiveTold).into_iter().filter(|e| e.detail["why"].as_str().is_some_and(|why| why.contains(second.as_str()))).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].detail["thread"], check_in.as_str(), "told to that check-in");
+    let waits: String = row(&w, &check_in).queued.iter().map(|message| message.text.as_str()).collect();
+    assert!(waits.contains(UNTOLD) && !waits.contains(FULL), "{waits}");
+}
+
 /// A thread set to run in any sandbox ran in one of a provider its reader is
 /// not told of: why it failed is not told, though the words name nothing. Nor
 /// is it kept on a routine's run for work the provider no longer serves.
@@ -394,6 +453,158 @@ fn a_turn_in_any_sandbox_is_weighed_by_the_provider_it_ran_in() {
     ends(&mut w, &thread);
     let error = kept(&w, &id);
     assert!(error.starts_with("its turn failed: no such sandbox provider reaches this work") && !error.contains(FULL), "{error}");
+}
+
+/// Two sandbox providers that serve everyone, the first of a name to keep,
+/// and `project` set to run in any sandbox.
+fn in_any_sandbox(w: &mut World, project: &ProjectId) -> Vec<SandboxProviderId> {
+    for (plugin, name) in [("/opt/lab", "SECRET Lab"), ("/opt/open", "Everyone's")] {
+        w.ok(w.member(), command("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } })));
+    }
+    w.ok(w.member(), command("project.set_target", json!({ "project": project, "target": "sandbox:auto" })));
+    w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().map(|provider| provider.id).collect()
+}
+
+/// A turn set to run in any sandbox that failed before it was in one: its
+/// project's Hive is told why only where it is told of every provider the
+/// turn may have been tried at. One kept for that thread alone may have been
+/// it; one its work may not use withholds nothing.
+#[test]
+fn a_turn_in_no_sandbox_yet_is_weighed_by_a_provider_kept_for_its_thread() {
+    for told in [false, true] {
+        let Two { mut w, launch, office, .. } = two(&format!("unstarted-kept-{told}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        let (worker, _) = worker(&mut w, &office);
+        let reach = if told {
+            json!({ "projects": { "kind": "only", "projects": [launch] }, "threads": { "kind": "none" } })
+        } else {
+            json!({ "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": [worker] } })
+        };
+        w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": ids[0] }, "reach": reach, "force": true })));
+        let failed = fails(&mut w, &worker, FULL);
+        assert_eq!(row(&w, &worker).sandbox_providers().count(), 0, "the premise: in none yet");
+        let said = hive_told(&failed.events, "A worker failed holding its claim");
+        assert!(said.ends_with(&format!(": {}", if told { FULL } else { UNTOLD })), "told {told}: {said}");
+    }
+}
+
+/// So too a helper's parent, whose work its helper's is as well: a provider
+/// kept from either is none the helper may use, so it withholds nothing.
+/// Where that leaves none, nothing says whose the words are: not told.
+#[test]
+fn a_turn_in_no_sandbox_yet_is_weighed_by_every_provider_its_work_may_use() {
+    let Two { mut w, launch, office, .. } = two("unstarted");
+    let ids = in_any_sandbox(&mut w, &office);
+    // Both serve everyone; the first is kept for its project, then for the
+    // other; then neither serves its project.
+    for (kept_for, to_launch, to_office) in [(None, true, true), (Some((0, &office)), true, true), (Some((0, &launch)), true, true), (Some((1, &launch)), false, false)] {
+        if let Some((provider, project)) = kept_for {
+            w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": ids[provider] }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } }, "force": true })));
+        }
+        for (parents, told) in [(&launch, to_launch), (&office, to_office)] {
+            let parent = w.thread(Some(parents), "Parent");
+            let mut create = new_thread(Some(&office), "Helper");
+            create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+            let helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+            w.ok(w.member(), command("thread.wait_helpers", json!({ "thread": parent, "indefinite": true })));
+            fails(&mut w, &helper, FULL);
+            assert_eq!(row(&w, &helper).sandbox_providers().count(), 0, "the premise: in none yet");
+            let said: String = row(&w, &parent).queued.iter().map(|message| message.text.as_str()).collect();
+            assert!(said.contains(&format!("({helper}) failed: {}. Check its thread", if told { FULL } else { UNTOLD })), "{kept_for:?}, told {told}: {said}");
+        }
+    }
+}
+
+/// The sandbox provider, kept for whom `reach` says.
+fn provider_kept(w: &mut World, provider: &SandboxProviderId, reach: serde_json::Value) {
+    w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": provider }, "reach": reach, "force": true })));
+}
+
+fn for_project(project: &ProjectId) -> serde_json::Value {
+    json!({ "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } })
+}
+
+/// A turn of the thread's, run in a sandbox of `provider` and completed: it
+/// lives there from then on.
+fn ran_in(w: &mut World, thread: &ThreadId, provider: &SandboxProviderId) {
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "{:?}", started.output);
+    let turn = row(w, thread).turn;
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone().expect("its turn"), node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(provider.clone()), sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Completed, reason: None })).unwrap();
+    assert_eq!(row(w, thread).sandbox_provider.as_ref(), Some(provider), "the premise: kept as its turn ended");
+}
+
+/// The provider a thread lives in says nothing of a later turn that never
+/// started: that one is weighed by every provider it may have been tried at
+/// too, as its project's Hive is told why it failed.
+#[test]
+fn a_later_turn_in_no_sandbox_yet_is_weighed_by_more_than_the_provider_an_earlier_one_ran_in() {
+    for (case, told) in [("thread", false), ("elsewhere", true), ("everyone", true)] {
+        let Two { mut w, launch, office, .. } = two(&format!("later-{case}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        let (worker, _) = worker(&mut w, &office);
+        match case {
+            "thread" => provider_kept(&mut w, &ids[0], json!({ "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": [worker] } })),
+            "elsewhere" => provider_kept(&mut w, &ids[0], for_project(&launch)),
+            _ => {}
+        }
+        ran_in(&mut w, &worker, &ids[1]);
+        let failed = fails(&mut w, &worker, FULL);
+        assert_eq!(row(&w, &worker).sandbox_provider.as_ref(), Some(&ids[1]), "the premise: the earlier turn's still");
+        let said = hive_told(&failed.events, "A worker failed holding its claim");
+        assert!(said.ends_with(&format!(": {}", if told { FULL } else { UNTOLD })), "{case}: {said}");
+    }
+}
+
+/// Nor is it told where its work may use no provider any more, to a parent
+/// told of the one an earlier turn ran in.
+#[test]
+fn a_later_turn_no_provider_serves_is_told_to_none_by_the_one_an_earlier_one_ran_in() {
+    let Two { mut w, launch, office, .. } = two("later-none");
+    let ids = in_any_sandbox(&mut w, &office);
+    let helpers = [&launch, &office].map(|parents| {
+        let parent = w.thread(Some(parents), "Parent");
+        let mut create = new_thread(Some(&office), "Helper");
+        create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+        let helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+        ran_in(&mut w, &helper, &ids[1]);
+        w.ok(w.member(), command("thread.wait_helpers", json!({ "thread": parent, "indefinite": true })));
+        (parent, helper)
+    });
+    for provider in &ids {
+        provider_kept(&mut w, provider, for_project(&launch));
+    }
+    for (parent, helper) in helpers {
+        fails(&mut w, &helper, FULL);
+        assert_eq!(row(&w, &helper).sandbox_provider.as_ref(), Some(&ids[1]), "the premise: the earlier turn's still");
+        let said: String = row(&w, &parent).queued.iter().map(|message| message.text.as_str()).collect();
+        assert!(said.contains(&format!("({helper}) failed: {UNTOLD}. Check its thread")) && !said.contains(FULL), "{said}");
+    }
+}
+
+/// A routine's turn that no provider serves any more as it fails: its run,
+/// which every thread of the work reads, keeps that and never why, though an
+/// earlier run's turn was in a sandbox.
+#[test]
+fn a_routines_turn_no_provider_serves_keeps_no_reason_on_its_run() {
+    for ran_before in [false, true] {
+        let Two { mut w, launch, office, .. } = two(&format!("routine-none-{ran_before}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        let id = routine(&mut w, &office, RoutineWhen::Manual, turning());
+        if ran_before {
+            let thread = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+            ran_in(&mut w, &thread, &ids[1]);
+        }
+        let thread = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+        assert_eq!(row(&w, &thread).sandbox_provider.as_ref(), ran_before.then_some(&ids[1]), "the premise");
+        for provider in &ids {
+            provider_kept(&mut w, provider, for_project(&launch));
+        }
+        fails(&mut w, &thread, FULL);
+        let errors: Vec<String> = w.store.all::<Run>().unwrap().into_iter().filter(|run| run.routine == id).filter_map(|run| run.error).collect();
+        assert!(errors.len() == 1 && errors[0].starts_with("its turn failed: no such sandbox provider reaches this work") && !errors[0].contains(FULL), "ran before {ran_before}: {errors:?}");
+    }
 }
 
 /// A contact's conversation is told of no place, one on no machine that

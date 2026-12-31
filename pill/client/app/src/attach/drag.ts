@@ -221,7 +221,8 @@ const FRAME_MS = 1000 / 60;
  * pointer is over the list, `move` shows where the row would land and says so (`true`), and no reference target is
  * marked; off the list it clears its mark (`false`), and the drag is a reference's again. Let go over the list, `drop`
  * puts it there (`true`: never also dropped as a reference). `cancel` clears every mark, however the drag ended (after
- * a drop too). `scroller`: the list that scrolls as the pointer nears its edge.
+ * a drop too). `scroller`: the list that scrolls as the pointer nears its edge; `inset`: how much of its foot something
+ * stands over (a phone's dock), where that edge is then, and past which the list goes on scrolling; null, nothing does.
  */
 export interface PointerReorder {
   start?: () => void;
@@ -229,6 +230,7 @@ export interface PointerReorder {
   drop: (x: number, y: number) => boolean;
   cancel: () => void;
   scroller?: () => HTMLElement | null;
+  inset?: () => { bottom: number } | null;
 }
 
 let pointerDrag: { ref: PendingRef | null; ghost: HTMLElement | null; over: RefDropTarget | null; order: PointerReorder | null; ordering: boolean } | null = null;
@@ -339,8 +341,10 @@ export function chipAt(at: { x: number; y: number }, chip: { w: number; h: numbe
  * press that is not the row's to drag (on one of its actions, while it is renamed, mid-sweep). `reorder`: the row's
  * place among its list's, read as the drag starts (none: a reference only). A row with an order and no reference (a View
  * on a hub that takes none) is only put in order: no chip follows the pointer, and nothing off the list is marked.
+ * `grip`: a press on the row's own handle, where a finger drags at once, with no hold: the page never pans from there. One
+ * let go where it was is a tap still, the handle's click.
  */
-export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | null; off?: (e: PointerEvent) => boolean; reorder?: () => PointerReorder | null | undefined }): void {
+export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | null; off?: (e: PointerEvent) => boolean; reorder?: () => PointerReorder | null | undefined; grip?: (e: PointerEvent) => boolean }): void {
   keepNoPan(el);
   el.addEventListener("pointerdown", (down) => {
     if (!down.isPrimary || down.button !== 0 || down.altKey || down.ctrlKey || down.metaKey || down.shiftKey || pointerDrag || opts.off?.(down)) return;
@@ -348,7 +352,8 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
     const id = down.pointerId;
     const x0 = down.clientX;
     const y0 = down.clientY;
-    let held = !touch;
+    const gripped = touch && !!opts.grip?.(down);
+    let held = !touch || gripped;
     let hold = 0;
     let engaged = false;
     let lastX = x0;
@@ -357,7 +362,7 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
     // context menu took the press (`menuTookHold`): from there, a move past `MENU_SLOP_PX` drags.
     let nowX = x0;
     let nowY = y0;
-    let restAt: { x: number; y: number } | null = null;
+    let restAt: { x: number; y: number } | null = gripped ? { x: x0, y: y0 } : null;
     let scrolling = 0;
     // The chip's size, read once as it is drawn: its words do not change under a drag.
     let chip = { w: 0, h: 0 };
@@ -404,10 +409,11 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
       const s = d?.order?.scroller?.();
       if (!d || !s) return void (edgeTs = 0);
       const box = s.getBoundingClientRect();
+      const inset = d.order?.inset?.() ?? null;
       const across = s.scrollWidth > s.clientWidth + 1 && s.scrollHeight <= s.clientHeight + 1;
-      const [at, lo, hi, side0, side1] = across ? [lastX, box.left, box.right, box.top, box.bottom] : [lastY, box.top, box.bottom, box.left, box.right];
+      const [at, lo, hi, side0, side1] = across ? [lastX, box.left, box.right, box.top, box.bottom] : [lastY, box.top, box.bottom - (inset?.bottom ?? 0), box.left, box.right];
       const side = across ? lastY : lastX;
-      if (side < side0 || side > side1 || at < lo - 24 || at > hi + 24) return void (edgeTs = 0);
+      if (side < side0 || side > side1 || at < lo - 24 || (!inset && at > hi + 24)) return void (edgeTs = 0);
       const depth = at < lo + EDGE_PX ? -Math.min(EDGE_PX, lo + EDGE_PX - at) : at > hi - EDGE_PX ? Math.min(EDGE_PX, at - (hi - EDGE_PX)) : 0;
       if (!edgeArmed) {
         const from = across ? edgeAt.x : edgeAt.y;
@@ -576,8 +582,10 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
       d.ghost?.remove();
       delete document.documentElement.dataset.dragging;
     }
+    // On the handle it is the row's from the start.
+    if (gripped) holdingTouch = el;
     // A finger held still lifts the row: from then on its moves drag it, never the list under it.
-    if (touch)
+    if (touch && !gripped)
       hold = window.setTimeout(() => {
         // A sweep that began on the same hold (sooner) has the finger: this row stands down.
         if (sweeping()) return void stop();

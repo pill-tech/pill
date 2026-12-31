@@ -46,6 +46,11 @@
 // number before the outbox is read (`command`'s `!outboxPending` gate), and `slow-launch-command-kept` that one made
 // while the launch's read was on its way is kept on the device once it lands (the put after `tryAdopt`).
 //
+// And `slow-zombie-drain`, `slow-zombie-drain-converged`: faults of this model, not of the engine. A welcome read late
+// (`stale` on the line's own socket) is timed as a slow round trip, and a line that slow is given up to `DEAD_AFTER_MOST`
+// of silence, not `DEAD_AFTER`. A drain of a fixed 63 s ended before a zombie line was found dead, and called the
+// commands still waiting on it stuck. The drain now lasts as long as the line may (`drainRounds`).
+//
 // Planted bug (`--plant-bug`): `stale-frames-bleed`, a socket layer that hands what a dead connection had queued to
 // the connection open now (as a WebView reusing one native socket object across a resume would): the line reads an
 // old session's catch-up, batches and answers as the new one's. It breaks no-stale-socket-bleed.
@@ -69,6 +74,7 @@ import { digest } from "../src/digest.js";
 import { Engine } from "../src/engine.js";
 import { VERSION, WORKING_SET_FEATURE } from "../src/frames.js";
 import type { Change, ClientFrame, Row } from "../src/frames.js";
+import { DEAD_AFTER, DEAD_AFTER_MOST } from "../src/line.js";
 import type { ToPage } from "../src/protocol.js";
 import { saidOf } from "./said.js";
 
@@ -80,6 +86,11 @@ const DB = "mobile";
 const THREADS = ["thr_03100000000000000000000000", "thr_03200000000000000000000000"] as const;
 const TITLES = ["A", "B"] as const;
 const OPEN_MS = 20;
+/** One round of a drain: the clock moved on, then what the hub answered moved on it. */
+const DRAIN_STEP_MS = 4_000;
+const DRAIN_ANSWER_MS = 200;
+/** The rounds a drain takes to find a silent line dead at `DEAD_AFTER`, dial again and catch up. */
+const DRAIN_ROUNDS = 16;
 
 /** A database factory that keeps every connection it opened, so the test can close them under the page. */
 class Factory extends IDBFactory {
@@ -365,6 +376,8 @@ interface App {
   /** Commands made while a slow launch's read was still waiting. */
   madeWhileSlow: number;
   zombies: number;
+  /** Drains begun on a zombie line given longer than `DEAD_AFTER`. */
+  slowZombies: number;
   stales: number;
   /** Stale frames that came on a socket not the line's: what no-stale-socket-bleed checks. */
   bleedChecks: number;
@@ -425,6 +438,7 @@ interface Snap {
   slowed: number;
   madeWhileSlow: number;
   zombies: number;
+  slowZombies: number;
   stales: number;
   bleedChecks: number;
   restarts: number;
@@ -435,6 +449,14 @@ interface Snap {
 const lineSocket = (e: Engine): number | null => lineSock(e)?.n ?? null;
 const lineSock = (e: Engine): FakeSocket | null => (e as unknown as { line: { socket: FakeSocket | null } }).line.socket;
 let sockets = 0;
+/** Silence after which the engine's line is dead now: longer than `DEAD_AFTER` once a slow round trip was measured. */
+const lineDeadAfter = (e: Engine): number => (e as unknown as { line: { deadAfter: number } }).line.deadAfter;
+/**
+ * The rounds a drain takes: as many more as the line gives a silent hub past `DEAD_AFTER`, and never more than its own
+ * most (`DEAD_AFTER_MOST`), so a line that waits longer than it may still fails the drain.
+ */
+const drainRounds = (e: Engine): number =>
+  DRAIN_ROUNDS + Math.ceil((Math.min(lineDeadAfter(e), DEAD_AFTER_MOST) - DEAD_AFTER) / (DRAIN_STEP_MS + DRAIN_ANSWER_MS));
 /** The engine's outbox is not read yet (`outboxPending`): nothing is kept on the device by number until it is. */
 const pending = (e: Engine): boolean => (e as unknown as { outboxPending: boolean }).outboxPending;
 
@@ -540,6 +562,7 @@ const engineHost = host<App, Act, Reply, Snap>({
       slowWaiting: false,
       madeWhileSlow: 0,
       zombies: 0,
+      slowZombies: 0,
       stales: 0,
       bleedChecks: 0,
       restarts: 0,
@@ -639,12 +662,15 @@ const engineHost = host<App, Act, Reply, Snap>({
           app.shown = true;
           app.engine.handle({ op: "shown", visible: true });
         }
-        // Long enough for the keepalive to find a zombie line (nothing heard past `deadAfter`, 45 s) and dial again.
-        for (let i = 0; i < 16; i++) {
-          await app.clock.advanceMs(i === 0 ? 50 : 4_000);
+        // Long enough for the keepalive to find a zombie line (nothing heard past the line's `deadAfter`: 45 s, up to
+        // 90 s once a welcome read late was timed as a slow round trip) and dial again.
+        const rounds = drainRounds(app.engine);
+        if (rounds > DRAIN_ROUNDS && app.hub.conn === null && lineSock(app.engine)?.readyState === 1) app.slowZombies += 1;
+        for (let i = 0; i < rounds; i++) {
+          await app.clock.advanceMs(i === 0 ? 50 : DRAIN_STEP_MS);
           tick(app.hub);
           app.hub.conn?.sock.deliver();
-          await app.clock.advanceMs(200);
+          await app.clock.advanceMs(DRAIN_ANSWER_MS);
           app.hub.conn?.sock.deliver();
         }
         const d = app.engine.digest();
@@ -688,6 +714,7 @@ const engineHost = host<App, Act, Reply, Snap>({
       slowed: app.slowed,
       madeWhileSlow: app.madeWhileSlow,
       zombies: app.zombies,
+      slowZombies: app.slowZombies,
       stales: app.stales,
       bleedChecks: app.bleedChecks,
       restarts: app.restarts,
@@ -783,6 +810,7 @@ export default test<Act, undefined, { engine: typeof engineHost }>({
     if (s.slowed > 0) w.collect("launch read slow");
     if (s.madeWhileSlow > 0) w.collect("made while the launch read");
     if (s.zombies > 0) w.collect("zombie");
+    if (s.slowZombies > 0) w.collect("drained from a slow zombie");
     if (s.stales > 0) w.collect("stale delivered");
     if (s.bleedChecks > 0) w.collect("stale on a dead socket");
     if (s.restarts > 0) w.collect("relaunched");

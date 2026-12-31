@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { LIVE } from "./pillpal.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const args = process.argv.slice(2);
 const di = args.indexOf("--dist");
@@ -121,7 +122,7 @@ for (const [device, width, height] of [
         await app.run(`__pill.the().until((s) => !!s.member)`);
         await app.run(`location.hash = '#/settings/projects/add', true`);
         // Open, both pals drawn, their first spawn played out and the stages at rest.
-        await app.until(`(() => { const c = ${PALS}; return c.length === 2 && !!window.__pillStage && c.every((cv) => { const p = __pillStage.pose(cv); return p && p.frames > 1 && p.clip === 'idle' && !cv.parentElement.classList.contains('pps-jump'); }); })()`, 60_000);
+        await app.until(`${TEAM} && (() => { const c = ${PALS}; return c.length === 2 && !!window.__pillStage && c.every((cv) => { const p = __pillStage.pose(cv); return p && p.frames > 1 && p.clip === 'idle' && !cv.parentElement.classList.contains('pps-jump'); }); })()`, 60_000);
         await wait(600);
         const rest = await app.run(LOOK);
         // Slowed, the spawn again on both: its drop's first frames.

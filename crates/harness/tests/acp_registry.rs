@@ -143,3 +143,34 @@ async fn a_registry_agent_installs_launches_and_is_removed() {
     assert!(!harness.installed());
     assert!(!root.path().join("fake-agent").exists());
 }
+
+/// An agent of the registry's is whatever its entry says, and no host names a
+/// program to start one by in an Isolated VM: there it does not run at all.
+#[tokio::test]
+async fn a_registry_agent_never_runs_for_an_isolated_vm() {
+    use zeron_harness::{CancellationToken, RunControls};
+    let agent = zeron_proto::RegistryAgent::new("some-agent").unwrap();
+    let request = zeron_proto::RunRequest {
+        mcp: None,
+        prompt: "hi".into(),
+        prompt_prefix: None,
+        harness: None,
+        model: None,
+        reasoning: None,
+        model_options: Default::default(),
+        cwd: String::new(),
+        sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+        auto_approve: true,
+        access: Default::default(),
+        plan: false,
+        attachments: Vec::new(),
+        worktree: None,
+        resume: None,
+        env: [("PILL_VM".to_owned(), "vm-1".to_owned())].into(),
+        bare_system_prompt: None,
+        extra_mcp: Vec::new(),
+    };
+    let controls = RunControls { realtime: None, execution_lease: None, request_input: Box::new(|_| tokio::sync::oneshot::channel().1), steering: tokio::sync::mpsc::channel(1).1, interrupt: CancellationToken::new(), turn: Default::default() };
+    let refused = zeron_harness::AcpHarness::registry(agent, "Some Agent").run(request, controls).await.err().expect("it did not start").to_string();
+    assert!(refused.contains("never runs on the machine itself"), "{refused}");
+}

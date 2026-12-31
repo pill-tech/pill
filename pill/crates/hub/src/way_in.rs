@@ -160,6 +160,10 @@ pub struct WayIn {
     /// Whether a sweep of the files an ask stopped showing runs now
     /// ([`WayIn::sweep_dropped_ask_media`]): one at a time.
     pub(crate) ask_sweeping: std::sync::atomic::AtomicBool,
+    /// The hub is stopping, or draining: its machines are let go, and what one
+    /// did not answer for that is no word of what it did
+    /// ([`crate::integrations::stripe_link::resume_denials`]).
+    pub(crate) stopping: std::sync::atomic::AtomicBool,
     /// When the last such sweep could not finish, if it did not: the next
     /// waits [`crate::attachments::ASK_SWEEP_BACKOFF`] from then.
     pub(crate) ask_sweep_failed_at: Mutex<Option<pill_proto::Millis>>,
@@ -692,16 +696,17 @@ impl WayIn {
         &self.lines
     }
 
-    /// The hub's own publish of a stock View ([`crate::stock_views::publish`]),
+    /// The hub's own publish of a stock View, or of a member's edits carried
+    /// to a newer one ([`crate::stock_views::publish_run`]),
     /// its leases let go and their members' devices told as for any publish.
     ///
     /// In a task of its own, which a dropped line does not end: the record
     /// finishes a publish whose caller has gone, so its bundle is written
     /// and its leases let go whether or not anyone still waits.
-    pub async fn publish_stock_view(&self, up: pill_proto::SidebarPageUpsert) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    pub async fn publish_stock_view(&self, up: pill_proto::SidebarPageUpsert) -> Result<(pill_proto::Applied, Option<pill_proto::view_offers::StockViewChecked>), pill_proto::Rejected> {
         let failed = |error: String| pill_proto::Rejected::Failed { error };
         let way = self.me.get().and_then(std::sync::Weak::upgrade).ok_or_else(|| failed("the hub is stopping".into()))?;
-        tokio::spawn(async move { crate::stock_views::publish(&way.record, &way.sidebar_pages, &way.view_contracts, Some(&way.lines), up).await })
+        tokio::spawn(async move { crate::stock_views::publish_run(&way.record, &way.sidebar_pages, &way.view_contracts, Some(&way.lines), way.page_actions.get(), up).await })
             .await
             .map_err(|err| failed(format!("the stock publish stopped: {err}")))?
     }
@@ -1764,6 +1769,13 @@ impl WayIn {
         if is_mcp_server_command(&envelope.command) && envelope.actor.member().is_none() {
             return Err(Rejected::MembersOnly { command: envelope.command.name().to_owned() });
         }
+        // The desktop app updated, restarted into its update or held back from
+        // it: asked of the app by the hub, never applied. The owner's own press
+        // alone, so nobody else's is asked of him either: refused before
+        // anything is looked at.
+        if let Some(press) = crate::desktop_control::Press::of(&envelope.command) {
+            return built_on_heap(|| self.desktop_press(press, &envelope.actor)).await.map(|done| Applying::Answered(Box::new(done)));
+        }
         // Folder access is a thread's to ask for only where the app shows it
         // (`crate::tools::FOLDER_ACCESS_FEATURE`): the member's own is taken
         // whatever this hub says.
@@ -2067,6 +2079,31 @@ impl WayIn {
             return built_on_heap(|| self.keep_pasted(envelope)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         Ok(Applying::Onward(Box::new(envelope)))
+    }
+
+    /// `fleet.desktop_restart`: the desktop app that runs this hub quits into
+    /// the update it has ready and opens again, the hub with it.
+    /// `fleet.desktop_update`: it downloads the one it found first, and goes in
+    /// by itself half a minute after; `fleet.desktop_cancel_restart`: it does
+    /// not. The workspace's owner alone: a thread's would end the turn it is
+    /// sent from, and every other on the machine.
+    async fn desktop_press(&self, press: crate::desktop_control::Press, actor: &Actor) -> Result<Applied, Rejected> {
+        use crate::desktop_control::Refused;
+        if !matches!(actor, Actor::Member { .. }) {
+            return Err(Rejected::MembersOnly { command: press.command().to_owned() });
+        }
+        if crate::registry::is_other_member(&self.record, actor).await.map_err(|error| Rejected::Failed { error })? {
+            return Err(Rejected::not_allowed("only the workspace's owner updates or restarts the desktop app"));
+        }
+        let Some(fleet) = self.places.fleet.get() else { return Err(Rejected::invalid(press.not_desktop())) };
+        match fleet.desktop.press(press).await {
+            Ok(version) => {
+                eprintln!("pill-hub: the owner {} ({version})", press.said());
+                Ok(Applied { revision: self.record.revision(), events: Vec::new(), output: pill_proto::Output::Done, replayed: false })
+            }
+            Err(Refused::No(why)) => Err(Rejected::invalid(why)),
+            Err(Refused::Failed(why)) => Err(Rejected::Failed { error: why }),
+        }
     }
 
     /// A profile removed, or a connection with its profiles: once kept, each
@@ -4048,10 +4085,11 @@ impl WayIn {
             (Some(thread), Command::SidebarPageUpsert(_), Some(files)) => built_on_heap(|| files.runs_in(&self.record, thread)).await.map_err(|error| Rejected::Failed { error })?,
             _ => Default::default(),
         };
-        let staged = crate::sidebar_pages::stage(&self.record, &self.sidebar_pages, &envelope.actor, &mut envelope.command, runs).await?;
+        let staged = crate::sidebar_pages::stage_sent(&self.record, &self.sidebar_pages, Some(&envelope.id), &envelope.actor, &mut envelope.command, runs).await?;
         // A new bundle smoke checked, new actions preflighted on their nodes,
-        // before the record publishes them.
-        if let Some(staged) = &staged {
+        // before the record publishes them. Never one it took before, which
+        // it only answers again.
+        if let Some(staged) = staged.as_ref().filter(|staged| !staged.told_again()) {
             crate::record::begin_call().await;
             crate::sidebar_page_actions::before_publish(self.page_actions.get(), &self.record, &envelope.actor, &envelope.shown, &envelope.command, staged).await?;
         }
@@ -5929,7 +5967,10 @@ impl WayIn {
         upload.at.clear();
         upload.media_type.clear();
         upload.size = 0;
-        let (path, data, attachment) = (upload.path.take(), upload.data_base64.take(), upload.attachment.take());
+        // Blank is absent: a harness may fill an optional string with "" (a
+        // blank `attachment` is read as none before it comes here).
+        let filled = |text: &String| !text.trim().is_empty();
+        let (path, data, attachment) = (upload.path.take().filter(filled), upload.data_base64.take().filter(filled), upload.attachment.take());
         let given = [path.is_some(), data.is_some(), attachment.is_some()].into_iter().filter(|given| *given).count();
         if given > 1 {
             return Err(Rejected::invalid("give the picture once: a `path`, `data_base64` or an `attachment`, one of them"));

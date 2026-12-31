@@ -30,8 +30,11 @@ fn create_takes_a_size_which_wins_over_the_image() {
         assert_eq!((out.code, out.json["state"].as_str(), out.json["image"].as_str()), (0, Some("running"), Some(size)), "{image} {size}: {}", out.stdout);
         assert_eq!(made(&mock)["type"], size, "{image} {size}");
     }
-    // From a warm base, `--size default` asks no size: the base's own.
-    plugin.run(&["create", "--image", "large", "--thread", "thr_b", "--from", "pill-base", "--size", "default"]);
+    // From a warm base, `--size default` is asked as any size is; with no
+    // `--size` it is the base's own.
+    plugin.run(&["create", "--image", "default", "--thread", "thr_b", "--from", "pill-base", "--size", "default"]);
+    assert_eq!((&made(&mock)["type"], &made(&mock)["from"]), (&"default".into(), &"pill-base".into()));
+    plugin.run(&["create", "--image", "default", "--thread", "thr_b", "--from", "pill-base"]);
     assert!(made(&mock).get("type").is_none(), "{}", made(&mock));
     plugin.run(&["create", "--image", "default", "--thread", "thr_b", "--from", "pill-base", "--size", "small"]);
     assert_eq!(made(&mock)["type"], "small");

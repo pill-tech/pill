@@ -1,0 +1,39 @@
+/* The app's one offer to turn on notifications (`MobilePushPrompt.tsx`): the kit's sheet as the app's own update has it
+   (`MobileOtaModal.css`), held by its tone alone, no wider and no taller than a title, a line and two buttons need. */
+html[data-u-at] .u-sheet.u-sheet-in.mpp {
+  width: min(336px, calc(100% - 32px));
+  box-shadow: none;
+}
+html[data-u-at="phone"] .u-sheet.u-sheet-in.mpp {
+  width: 100%;
+}
+html[data-u-at] .mpp > .u-sheet-h {
+  min-height: 0;
+  padding: 20px 20px 0;
+}
+html[data-u-at="phone"] .mpp > .u-sheet-h {
+  padding: 12px 16px 0;
+}
+html[data-u-at] .mpp > .u-sheet-b {
+  padding: 8px 20px 0;
+}
+html[data-u-at="phone"] .mpp > .u-sheet-b {
+  padding: 8px 16px 0;
+}
+.mpp .u-sheet-d {
+  margin: 0;
+  text-wrap: balance;
+}
+/* The pair fills the window on a tablet, one width each. A finger's button is painted 36 in its 44: 4 of the room round
+   them is their own. */
+html[data-u-at] .mpp > .u-sheet-f {
+  padding: 16px 20px;
+}
+html:not([data-u-at="phone"]) .mpp > .u-sheet-f > .u-btn {
+  flex: 1 1 0;
+  justify-content: center;
+  min-width: 0;
+}
+html[data-u-at="phone"] .mpp > .u-sheet-f {
+  padding: 16px 16px 4px;
+}

@@ -1,4 +1,4 @@
-// Sidebar Pages (S3): the publish-time lint. It has the spec's 25 rule ids in order (Kit 2's six last), finds every bad fixture
+// Sidebar Pages (S3): the publish-time lint. It has the spec's 26 rule ids in order (Kit 2's six, then `customize`, last), finds every bad fixture
 // under its rule with words that say what to do, passes the good ones clean, closes the known ways round it, reports
 // at most a few findings per rule, and runs in time linear in the bundle (a 2 MiB adversarial bundle in well under a
 // second). The fixtures are written to be shared with the hub's lint.
@@ -14,12 +14,13 @@ import { load } from "./ts.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = JSON.parse(readFileSync(resolve(HERE, "fixtures/sidebar-pages-lint.json"), "utf8"));
 const { lintPage, lintHtml, kitNeeded, ruleSays, RULES, RULE_IDS, KIT3_CLASSES, KIT3_HELPERS, KIT3_TOKENS, MOST_PER_RULE, MOST_FINDINGS } = await load("sidebar-pages/lint");
+const { blockProblems } = await load("sidebar-pages/customize");
 const { KIT_LEAST, KIT_VERSION } = await load("sidebar-pages/types");
 
-const CANON = ["raw-color", "shadow", "gradient", "radius", "font", "emoji", "h1", "position-fixed", "viewport-height", "inline-handler", "eval", "external-url", "empty", "size", "script-src", "stylesheet-link", "embed", "icon", "clipboard-api", "kit-api", "undeclared-port", "port-escape", "unlabelled-control", "status-dot", "drag-only"];
-const KIT2 = CANON.slice(19);
+const CANON = ["raw-color", "shadow", "gradient", "radius", "font", "emoji", "h1", "position-fixed", "viewport-height", "inline-handler", "eval", "external-url", "empty", "size", "script-src", "stylesheet-link", "embed", "icon", "clipboard-api", "kit-api", "undeclared-port", "port-escape", "unlabelled-control", "status-dot", "drag-only", "customize"];
+const KIT2 = CANON.slice(19, 25);
 
-test("lint: the spec's 25 rule ids, core 12, structural 6, clipboard-api then Kit 2's 6, each with its words", () => {
+test("lint: the spec's 26 rule ids, core 12, structural 6, clipboard-api, Kit 2's 6 then customize, each with its words", () => {
   assert.deepEqual([...RULE_IDS], CANON);
   assert.deepEqual(Object.keys(RULES), CANON);
   assert.deepEqual(FIX.rules, CANON, "the shared fixtures name the same ids");
@@ -35,7 +36,7 @@ test("lint: every bad fixture is found under its rule, with words that say what 
     assert.ok(it.message.startsWith(RULES[f.rule]), f.name);
     assert.ok(it.line >= 1, f.name);
   }
-  const rules = new Set([...FIX.bad, ...FIX.kit2].map((f) => f.rule));
+  const rules = new Set([...FIX.bad, ...FIX.kit2, ...FIX.customize].map((f) => f.rule));
   for (const r of CANON) if (r !== "size") assert.ok(rules.has(r), `a fixture for ${r}`);
 });
 
@@ -83,6 +84,39 @@ test("lint: kit 3's cases are found, passed and held to kit 2 exactly as the hub
   }
 });
 
+// A View's settings, the hub's linter's cases too (`sidebar_page_customize_fixtures_are_found_alike_under_either_kit`).
+test("lint: customize finds every bad settings block at the hub's line in the hub's words, and passes every good one", () => {
+  assert.ok(FIX.customize.length >= 30 && FIX.customize_ok.length >= 4);
+  for (const f of FIX.customize) {
+    for (const kit of [2, 3]) {
+      const found = lintPage(f.html, { kit });
+      assert.deepEqual(found.map((x) => [x.rule, x.line, x.excerpt]), f.found.map((why) => ["customize", f.line, why]), `${f.name} under kit ${kit}`);
+      assert.ok(found.every((x) => x.message === RULES.customize), f.name);
+    }
+    assert.equal(kitNeeded(f.html), 2, f.name);
+  }
+  for (const f of FIX.customize_ok) {
+    assert.equal(kitNeeded(f.html), f.needs, f.name);
+    for (let kit = f.needs; kit <= 3; kit++) assert.deepEqual(lintPage(f.html, { kit }), [], `${f.name} under kit ${kit}`);
+  }
+});
+
+// The hub's `a_bad_settings_block_is_told_however_much_else_is_wrong`.
+test("lint: a bad settings block is told however much else is wrong before it", () => {
+  const more = ["<h1>A</h1>", '<iframe></iframe>', '<p onclick="a()">x</p>', '<a href="https://a.example">x</a>', '<p style="box-shadow: 0 0 1px; border-radius: 3px; position: fixed">x</p>', "<button><svg></svg></button>"].map((x) => `${x}\n`.repeat(6)).join("");
+  const found = lintPage(`${more}<script type="application/json" id="pill-customize">{}</script>\n<script>pill.ready();</script>`);
+  assert.equal(found.length, 30);
+  assert.deepEqual(found.filter((x) => x.rule === "customize").map((x) => x.excerpt), ["`v` is 1"]);
+});
+
+test("lint: a settings block is read as the hub's JSON reader reads it", () => {
+  const nested = (n) => `{"v":1,"controls":[],"x":${"[".repeat(n - 1)}1${"]".repeat(n - 1)}}`;
+  assert.deepEqual(blockProblems(nested(127)), ["no key `x` in a block"]);
+  for (const none of [nested(128), nested(6000), '{"v":1e999,"controls":[]}', '{"v":1,"controls":["\\ud800"]}', '{"v":1,"\\udc00":1}', "", "\ufeff{}"]) assert.deepEqual(blockProblems(none), ["not JSON"], none.slice(0, 40));
+  // What an object has by itself is nothing the block said.
+  assert.deepEqual(blockProblems('{"v":1,"controls":[{"id":"constructor","at":"show","type":"toggle","label":"A"}]}'), ["constructor: no `default`"]);
+});
+
 test("lint: a Page's kit is what it uses, in the hub's own words", () => {
   for (const f of FIX.kits) {
     assert.equal(kitNeeded(f.html), f.kit, f.name);
@@ -108,14 +142,16 @@ test("lint: each rule's words name nothing the kit lacks", () => {
   assert.ok(ground.message.endsWith("a ground takes its tint, var(--u-tint-merged)."), ground.message);
 });
 
-test("lint: every stock View needs kit 2 and passes under either kit", () => {
+test("lint: every stock View needs the kit its manifest says and passes under it and each later one", () => {
   const root = resolve(HERE, "../../../crates/hub/stock_views");
   const views = readdirSync(root, { recursive: true }).filter((f) => f.endsWith("index.html"));
   assert.equal(views.length, 56);
   for (const f of views) {
     const html = readFileSync(resolve(root, f), "utf8");
-    assert.equal(kitNeeded(html), 2, f);
-    for (const kit of [2, 3]) assert.deepEqual(lintPage(html, { kit }), [], `${f} under kit ${kit}`);
+    const { kit: said } = JSON.parse(readFileSync(resolve(root, f, "../manifest.json"), "utf8"));
+    assert.ok(said >= KIT_LEAST && said <= KIT_VERSION, `${f}: kit ${said}`);
+    assert.equal(kitNeeded(html), said, f);
+    for (let kit = said; kit <= KIT_VERSION; kit++) assert.deepEqual(lintPage(html, { kit }), [], `${f} under kit ${kit}`);
   }
 });
 
@@ -165,8 +201,9 @@ test("lint: the ways round it are closed", () => {
   assert.ok(rules("<p data-x'>hi</p><h1>A</h1>").has("h1"));
   // An unclosed quoted value is dropped with the rest by the browser: no false findings after it, and no hang.
   assert.ok(!rules('<p title="unclosed><h1>A</h1>').has("h1"));
-  // An svg script that closes itself is not a body that swallows the markup after it.
-  assert.ok(rules('<svg><script href="data:,1"/></svg><h1>A</h1>').has("h1"));
+  // A script or a style that closes itself is open, as the hub's lint and the stamp read it (the fixtures' `tags`): what
+  // follows is its body, and is read as that.
+  assert.ok(rules('<script/>eval("1");</script>').has("eval"));
   // `location` that is not the page's is left alone.
   assert.ok(!rules("<script>const location = 1; obj.location = 2; if (location == 3) {}</script>").has("external-url"));
   assert.ok(rules("<script>self.location.href='/x'</script>").has("external-url"));

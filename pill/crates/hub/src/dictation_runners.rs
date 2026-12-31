@@ -22,7 +22,7 @@
 //! C library and the ONNX Runtime it loads, pinned in
 //! [`pill_proto::dictation::resident_runner_catalog`]) in
 //! `<hub_data>/dictation/runners/parakeet_onnx_resident/`, checked by
-//! loading it in `pill-hub dictation-worker --check-lib` before it is kept
+//! loading it in the worker (`--check-lib`) before it is kept
 //! ([`crate::dictation_worker`]). Whisper's pins carry `whisper-server`
 //! beside `whisper-cli` ([`installed_extra_binary`]).
 //!
@@ -744,17 +744,12 @@ pub async fn starts(binary: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether Parakeet's resident library at `lib` loads in the worker of
-/// `worker` (the hub's own program): `dictation-worker --check-lib`, given
+/// Whether Parakeet's resident library at `lib` loads in `worker`
+/// ([`crate::dictation::own_worker`]): `dictation-worker --check-lib`, given
 /// [`CHECK_LIB_WITHIN`], answers that it is sherpa-onnx's pinned version
 /// with every symbol the worker calls.
 pub async fn check_lib(worker: &Path, lib: &Path) -> Result<(), String> {
-    let mut command = tokio::process::Command::new(worker);
-    command.arg(crate::dictation_worker::SUBCOMMAND).arg("--check-lib").arg(lib);
-    if let Some(dir) = lib.parent() {
-        command.env(LIBRARY_PATH_ENV, library_path(dir));
-    }
-    crate::keys::kek::scrub(command.as_std_mut());
+    let mut command = worker_command(worker, "--check-lib", lib);
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let deadline = tokio::time::Instant::now() + CHECK_LIB_WITHIN;
     let run = async { spawn_retrying_busy(&mut command, Some(deadline)).await?.wait_with_output().await };
@@ -774,13 +769,35 @@ pub async fn check_lib(worker: &Path, lib: &Path) -> Result<(), String> {
     }
 }
 
+/// Parakeet's `worker`, started to check (`--check-lib`) or serve (`--lib`)
+/// the library at `lib`. It runs code that is not Pill's, so it inherits
+/// nothing of the hub's environment, where keys and client secrets may be:
+/// it is given the one variable its loader needs, and on macOS not even that
+/// (the library names the one beside it, and the worker loads both by their
+/// whole paths).
+pub fn worker_command(worker: &Path, flag: &str, lib: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(worker);
+    command.arg(crate::dictation_worker::SUBCOMMAND).arg(flag).arg(lib).env_clear();
+    #[cfg(not(target_os = "macos"))]
+    if let Some(dir) = lib.parent() {
+        command.env(LIBRARY_PATH_ENV, library_path(dir));
+    }
+    // Windows' own libraries are found by it.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    command
+}
+
 /// [`LIBRARY_PATH_ENV`] with `dir` first, before whatever the hub's own
 /// environment has there.
+#[cfg(not(target_os = "macos"))]
 pub fn library_path(dir: &Path) -> std::ffi::OsString {
     library_path_of(dir, std::env::var_os(LIBRARY_PATH_ENV))
 }
 
-/// [`library_path`] given what the environment has.
+/// The loader's path with `dir` first, given what the environment has.
 pub fn library_path_of(dir: &Path, was: Option<std::ffi::OsString>) -> std::ffi::OsString {
     let mut paths = vec![dir.to_path_buf()];
     paths.extend(was.iter().flat_map(std::env::split_paths).filter(|p| !p.as_os_str().is_empty()));
@@ -793,24 +810,24 @@ pub fn library_path_of(dir: &Path, was: Option<std::ffi::OsString>) -> std::ffi:
 const SIGNING_REFUSALS: &[&str] = &["different team id", "library validation", "not valid for use in process", "disallowed by system policy", "code signature invalid", "code signing blocked"];
 
 /// Whether a resident library was refused for how it is signed (macOS
-/// library validation): never loadable by this build of the hub.
+/// library validation): never loadable by this build of the worker.
 pub fn signing_refused(why: &str) -> bool {
     let why = why.to_ascii_lowercase();
     SIGNING_REFUSALS.iter().any(|said| why.contains(said))
 }
 
-/// The marker kept when this hub's program may never load Parakeet's
+/// The marker kept when this hub's worker may never load Parakeet's
 /// resident library (macOS library validation): beside the runners.
 pub fn unsupported_marker(data: &Path) -> PathBuf {
     runners_dir(data).join(format!("{RESIDENT_KEY}.unsupported.json"))
 }
 
-/// What the marker is kept for: this program (its size and when it was
-/// written) and this pin. Another of either is tried again.
+/// What the marker is kept for: this worker (its program's size and when it
+/// was written) and this pin. Another of either is tried again.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Unsupported {
-    pub hub_exe_len: u64,
-    pub hub_exe_mtime_ms: u64,
+    pub worker_len: u64,
+    pub worker_mtime_ms: u64,
     pub pin_version: String,
     pub pin_sha256: String,
     /// Why, as the loader said it.
@@ -819,13 +836,13 @@ pub struct Unsupported {
 }
 
 impl Unsupported {
-    /// The marker for `worker` (the hub's program) and `pin`, if it can be read.
+    /// The marker for `worker` and `pin`, if it can be read.
     pub fn of(worker: &Path, pin: &RunnerArchive, why: &str) -> Option<Unsupported> {
         let meta = std::fs::metadata(worker).ok()?;
         let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
         Some(Unsupported {
-            hub_exe_len: meta.len(),
-            hub_exe_mtime_ms: u64::try_from(mtime.as_millis()).unwrap_or(u64::MAX),
+            worker_len: meta.len(),
+            worker_mtime_ms: u64::try_from(mtime.as_millis()).unwrap_or(u64::MAX),
             pin_version: pin.version.clone(),
             pin_sha256: pin.sha256.clone(),
             why: why.chars().take(400).collect(),
@@ -833,7 +850,7 @@ impl Unsupported {
     }
 
     fn same(&self, other: &Unsupported) -> bool {
-        (self.hub_exe_len, self.hub_exe_mtime_ms, &self.pin_version, &self.pin_sha256) == (other.hub_exe_len, other.hub_exe_mtime_ms, &other.pin_version, &other.pin_sha256)
+        (self.worker_len, self.worker_mtime_ms, &self.pin_version, &self.pin_sha256) == (other.worker_len, other.worker_mtime_ms, &other.pin_version, &other.pin_sha256)
     }
 }
 
@@ -849,18 +866,22 @@ pub fn mark_unsupported(data: &Path, worker: &Path, pin: &RunnerArchive, why: &s
     }
 }
 
-/// Whether the marker says this program may not load this pin's library:
-/// kept for this very program and pin. A marker for another (the hub
-/// updated, the pin moved) is passed over, and the library tried again.
+/// Takes the marker away: the library was loaded after all.
+pub fn clear_unsupported(data: &Path) {
+    let _ = std::fs::remove_file(unsupported_marker(data));
+}
+
+/// Whether the marker says this worker may not load this pin's library:
+/// kept for this very program and pin. A marker for another (the worker
+/// updated, or `pill-dictation-worker` there now where the hub ran it
+/// itself; the pin moved) is passed over, and the library tried again.
 pub fn resident_unsupported(data: &Path, worker: &Path, pin: &RunnerArchive) -> bool {
     let Some(kept) = std::fs::read(unsupported_marker(data)).ok().and_then(|text| serde_json::from_slice::<Unsupported>(&text).ok()) else { return false };
     Unsupported::of(worker, pin, "").is_some_and(|now| kept.same(&now))
 }
 
 /// The variable the loader searches libraries by, set on the worker to its
-/// library's folder.
-#[cfg(target_os = "macos")]
-pub const LIBRARY_PATH_ENV: &str = "DYLD_LIBRARY_PATH";
+/// library's folder. None on macOS ([`worker_command`]).
 #[cfg(all(unix, not(target_os = "macos")))]
 pub const LIBRARY_PATH_ENV: &str = "LD_LIBRARY_PATH";
 /// Windows finds a program's libraries on its `PATH`.
@@ -1559,6 +1580,37 @@ mod tests {
         assert_eq!(library_path_of(dir, Some("".into())), dir.as_os_str());
     }
 
+    /// The worker inherits none of the hub's environment, whatever is in it:
+    /// it says what it was given.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_worker_is_given_nothing_of_the_hubs_environment() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pill-dictation-worker-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let worker = dir.join("worker");
+        std::fs::write(&worker, "#!/bin/sh\necho \"$*\"\nexec /usr/bin/env\n").unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(std::env::var_os("PATH").is_some() && std::env::var_os("CARGO_MANIFEST_DIR").is_some(), "this process has some to pass on");
+        let lib = dir.join("lib/libsherpa-onnx-c-api");
+        for flag in ["--check-lib", "--lib"] {
+            let mut command = worker_command(&worker, flag, &lib);
+            command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
+            let ran = spawn_retrying_busy(&mut command, None).await.unwrap().wait_with_output().await.unwrap();
+            let said = String::from_utf8(ran.stdout).unwrap();
+            let (args, given) = said.split_once('\n').unwrap();
+            assert_eq!(args, format!("dictation-worker {flag} {}", lib.display()));
+            // What `sh` sets for itself aside.
+            let given: Vec<&str> = given.lines().filter(|line| !["PWD=", "OLDPWD=", "SHLVL=", "_="].iter().any(|own| line.starts_with(own))).collect();
+            #[cfg(target_os = "macos")]
+            assert_eq!(given, [""; 0]);
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(given, [format!("{LIBRARY_PATH_ENV}={}", library_path(lib.parent().unwrap()).to_string_lossy())]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// macOS's library validation is told apart from any other failure to
     /// load; the marker holds for this very program and pin alone, and is
     /// passed over once the hub's program is rebuilt or the pin moves.
@@ -1583,10 +1635,18 @@ mod tests {
         assert!(unsupported_marker(&data).exists());
         assert!(resident_unsupported(&data, &worker, &pin), "the same program and pin");
         let kept: Unsupported = serde_json::from_slice(&std::fs::read(unsupported_marker(&data)).unwrap()).unwrap();
-        assert_eq!((kept.hub_exe_len, kept.pin_sha256.as_str()), (5, pin.sha256.as_str()));
+        assert_eq!((kept.worker_len, kept.pin_sha256.as_str()), (5, pin.sha256.as_str()));
         // The hub rebuilt (written again, another size and time).
         std::fs::write(&worker, b"a newer hub").unwrap();
         assert!(!resident_unsupported(&data, &worker, &pin), "another build of the hub tries again");
+        // Refused in the hub's own program, then a release with
+        // `pill-dictation-worker` beside it: tried again there.
+        mark_unsupported(&data, &worker, &pin, "not valid for use in process");
+        let beside = data.join("pill-dictation-worker");
+        std::fs::write(&beside, b"a worker").unwrap();
+        assert!(resident_unsupported(&data, &worker, &pin) && !resident_unsupported(&data, &beside, &pin), "another worker tries again");
+        clear_unsupported(&data);
+        assert!(!unsupported_marker(&data).exists());
         mark_unsupported(&data, &worker, &pin, "not valid for use in process");
         let file = std::fs::File::options().write(true).open(&worker).unwrap();
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
@@ -1595,6 +1655,23 @@ mod tests {
         pin.sha256 = "1".repeat(64);
         assert!(!resident_unsupported(&data, &worker, &pin), "another pin tries again");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// `pill-dictation-worker` takes on a Mac the files of the very archives
+    /// the hub installs: a pin moved here is moved there too.
+    #[test]
+    fn the_worker_is_pinned_to_the_macs_archives_the_hub_installs() {
+        let pins = resident_runner_catalog();
+        let macs: Vec<_> = pins.iter().filter(|pin| pin.os == "macos").collect();
+        assert_eq!(macs.len(), crate::dictation_worker::pins::MACOS.len());
+        for theirs in &crate::dictation_worker::pins::MACOS {
+            let ours = macs.iter().find(|pin| pin.arch == theirs.arch).unwrap();
+            assert_eq!(ours.sha256, theirs.archive_sha256, "{}: read each file's SHA-256 out of the new archive", theirs.arch);
+            let mut kept: Vec<&str> = Pin::of_runner(ours).files.iter().map(|&(_, to)| to.rsplit('/').next().unwrap()).collect();
+            kept.sort_unstable();
+            assert_eq!(kept, theirs.files.map(|(name, _)| name), "{}", theirs.arch);
+            assert_eq!(ours.version, format!("v{}", crate::dictation_worker::ABI_VERSION));
+        }
     }
 
     /// The pinned resident libraries, unless a test stands in for the

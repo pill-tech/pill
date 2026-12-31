@@ -78,6 +78,19 @@ server's program is in the workspace: there a session opens only without an
 `tests/muse_folder_mcp_live.rs` checks it against a real `muse`, without a
 login: run it for each new pin.
 
+A trusted folder's `.muse/hooks.json` names commands Muse runs by itself, outside
+its sandbox. On the member's machine they run, as Claude Code's do. In an
+Isolated VM the driver never passes `--trust-workspace`. `pill-node vm-exec` adds
+it in the guest, once it has found there the policy by which Muse runs no hook
+(`extensions.hooks.fallback_enabled: false` in `/etc/muse/enterprise-policy.json`,
+which the node shares read only) and a Muse Code build seen to hold to it. Muse
+reads the policy only with `MUSE_EXPERIMENTAL_ENTERPRISE_CONFIG=1`, and does not
+say whether it did. Without the policy, as in a VM up since before there was
+one, Muse runs untrusted: no hooks, but no rules or skills of the folder's and no
+subagent tools either. `muse_folder_mcp_live.rs` checks the driver's part, and
+`a_real_muse_starts_the_guests_servers_and_none_of_its_folders` in `pill-node` the
+guest's: run both for each new pin.
+
 `tests/muse.rs` replays sessions recorded from a real Muse Code 1.4.x host
 (`tests/fixtures/muse/*.ndjson`, through `fake-muse.py`).
 

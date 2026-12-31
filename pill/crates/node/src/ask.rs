@@ -1573,7 +1573,7 @@ async fn run_reading(node: &Arc<Node>, ask: &AskHarness, job: &Active, mut stopp
         cleanup.auth = auth;
     }
     if let Some(turn) = warm.as_deref_mut() {
-        turn.state.auth = auth;
+        turn.signed_in(&ask.harness, auth);
     }
     node.shared.set_ephemeral(
         &chat,
@@ -2394,7 +2394,7 @@ async fn run_bare(node: &Arc<Node>, ask: &AskHarness, job: &Active, mut stopped:
             // earlier turns instead.
             let mut resume = None;
             if let Some(turn) = warm.as_deref_mut() {
-                turn.state.auth = auth;
+                turn.signed_in(&ask.harness, auth);
                 let mode = *turn.state.mode.get_or_insert_with(|| if node.shared.native_warm_ok(&ask.harness, auth) { WarmMode::Native } else { WarmMode::Replay });
                 native = mode == WarmMode::Native && (turn.first || turn.state.resume.is_some());
                 if native {
@@ -2554,10 +2554,23 @@ pub struct WarmState {
     /// The mode its last turn was signed in for (B126): what its home's
     /// usage is read in as it ends ([`end_warm`]).
     pub auth: crate::grants::RunAuth,
+    /// Whether any turn of it, the one running included, may have left a
+    /// copy of a sign-in in its folder ([`may_hold_sign_in`]). Never unset:
+    /// a later turn through the gateway takes no copy away.
+    pub may_hold_sign_in: bool,
+}
+
+/// Whether a run of `harness` signed in as `auth` may leave a copy of a
+/// sign-in in its job's folder: any but one through the gateway, whose home
+/// is given none ([`read_only_home`], [`crate::settings::bare_antigravity_home`]).
+/// So said too where the hub sent no settings for the harness: which way it
+/// runs is not known then.
+fn may_hold_sign_in(settings: &pill_proto::wire::Settings, harness: &str, auth: crate::grants::RunAuth) -> bool {
+    auth != crate::grants::RunAuth::Api || !crate::settings::for_harness(settings, harness).is_some_and(|table| crate::settings::reaches_gateway(table, auth))
 }
 
 impl WarmState {
-    fn new(id: &str, data: &Path, ask: &AskHarness) -> WarmState {
+    fn new(id: &str, data: &Path, ask: &AskHarness, may_hold_sign_in: bool) -> WarmState {
         WarmState {
             harness: ask.harness.clone(),
             thread: ask.session_thread.clone(),
@@ -2569,6 +2582,7 @@ impl WarmState {
             resume: None,
             history: Vec::new(),
             auth: crate::grants::RunAuth::of(Some(&ask.auth)),
+            may_hold_sign_in,
         }
     }
 }
@@ -2647,8 +2661,11 @@ impl WarmSessions {
     /// Session `id` taken for a turn of `ask` at `now`: what it keeps. Only
     /// one idle, within [`WARM_IDLE_TTL`], kept for the same thread,
     /// harness and folder to read. One past its time is ended here
-    /// (returned for the caller to put away).
-    pub fn take(&self, id: &str, ask: &AskHarness, now: Instant) -> Result<WarmState, (NotWarm, Option<Box<WarmState>>)> {
+    /// (returned for the caller to put away). `may_hold_sign_in`: whether
+    /// this turn may leave a copy of a sign-in in its folder, noted here
+    /// before the turn runs, so a shed meanwhile closes it
+    /// ([`WarmSessions::close_all`]).
+    pub fn take(&self, id: &str, ask: &AskHarness, may_hold_sign_in: bool, now: Instant) -> Result<WarmState, (NotWarm, Option<Box<WarmState>>)> {
         let mut kept = self.locked();
         let Some(entry) = kept.get_mut(id) else { return Err((NotWarm::Gone, None)) };
         let same = entry.state.thread == ask.session_thread && pill_proto::api::harness_id(&entry.state.harness) == pill_proto::api::harness_id(&ask.harness) && entry.state.read_only_thread == ask.read_only_thread;
@@ -2663,7 +2680,29 @@ impl WarmSessions {
             return Err((NotWarm::Gone, gone));
         }
         entry.busy = true;
+        entry.state.may_hold_sign_in |= may_hold_sign_in;
         Ok(entry.state.clone())
+    }
+
+    /// Session `id`'s turn may leave a copy of a sign-in in its folder,
+    /// learnt once it was signed in ([`WarmTurn::signed_in`]).
+    fn note_sign_in(&self, id: &str) {
+        if let Some(entry) = self.locked().get_mut(id) {
+            entry.state.may_hold_sign_in = true;
+        }
+    }
+
+    /// The node's settings changed to `settings`: each session kept, idle or
+    /// running a turn, that a turn as its last was signed in may leave a copy
+    /// of a sign-in in under them is noted so. A turn signed in just before
+    /// ([`WarmTurn::signed_in`]) has its home made under the settings of when
+    /// it runs, so one its harness no longer reaches the gateway under gives
+    /// it a copy though it was signed in with none. Never unsaid: one that
+    /// ran under the settings before keeps what it was noted.
+    pub fn note_settings(&self, settings: &pill_proto::wire::Settings) {
+        for entry in self.locked().values_mut() {
+            entry.state.may_hold_sign_in |= may_hold_sign_in(settings, &entry.state.harness, entry.state.auth);
+        }
     }
 
     /// A turn of session `id` ended at `now`: what it keeps now, idle. Where
@@ -2673,7 +2712,9 @@ impl WarmSessions {
         let mut kept = self.locked();
         match kept.get_mut(id) {
             Some(entry) => {
-                entry.state = state;
+                // Said once, it stays so, whatever the turn gives back.
+                let may_hold_sign_in = entry.state.may_hold_sign_in || state.may_hold_sign_in;
+                entry.state = WarmState { may_hold_sign_in, ..state };
                 entry.busy = false;
                 entry.last = now;
                 None
@@ -2704,16 +2745,17 @@ impl WarmSessions {
         idle.into_iter().filter_map(|id| kept.remove(&id)).map(|entry| entry.state).collect()
     }
 
-    /// Every session of `harness` (of every harness, for none) closed, as
-    /// the hub closes one ([`WarmSessions::close`]): the idle ones given
-    /// back to put away now; one whose turn runs is gone from here, and put
-    /// away as that turn ends ([`WarmSessions::put_back`]).
-    pub fn close_all(&self, harness: Option<&str>) -> Vec<WarmState> {
+    /// Every session of `harness` (of every harness, for none) in `scope`
+    /// closed, as the hub closes one ([`WarmSessions::close`]): the idle ones
+    /// given back to put away now; one whose turn runs is gone from here, and
+    /// put away as that turn ends ([`WarmSessions::put_back`]).
+    pub fn close_all(&self, harness: Option<&str>, scope: ShedScope) -> Vec<WarmState> {
         let harness = harness.map(pill_proto::api::harness_id);
         let mut kept = self.locked();
         let closed: Vec<String> = kept
             .iter()
             .filter(|(_, entry)| harness.as_ref().is_none_or(|harness| pill_proto::api::harness_id(&entry.state.harness) == *harness))
+            .filter(|(_, entry)| scope == ShedScope::All || entry.state.may_hold_sign_in)
             .map(|(id, _)| id.clone())
             .collect();
         closed.into_iter().filter_map(|id| kept.remove(&id)).filter(|entry| !entry.busy).map(|entry| entry.state).collect()
@@ -2898,19 +2940,33 @@ fn remove_folder_sync(folder: &Path, whose: &str) -> Result<(), String> {
 /// is what the sleep waits for.
 pub const SHED_ENGINE_WITHIN: Duration = Duration::from_secs(2);
 
+/// Which warm sessions a shed closes ([`shed_sign_ins`]). Standbys, and the
+/// folders an earlier shed left, go whichever it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShedScope {
+    /// Every one: a grant was taken back, or may have been, or the sandbox
+    /// goes to sleep.
+    All,
+    /// Those that may hold a copy of a sign-in alone
+    /// ([`WarmState::may_hold_sign_in`]): a take-back that found nothing to
+    /// take back. One that only ever ran through the gateway holds none, and
+    /// is kept for its next turn.
+    SignInHoldersOnly,
+}
+
 /// On a sandbox server, a grant of `harness` taken back (or, for none, the
 /// sandbox going to sleep: every harness's): no copy of a sign-in in the
 /// node's job folders (`<data>/ephemeral`: a Codex consult's `auth.json`,
 /// an Antigravity home's `acp_token.json`) outlives it. Its standbys end,
-/// and its warm consults' sessions are closed as the hub closes one; their
-/// folders are taken away before this returns. One whose turn runs is put
-/// away as that turn ends, and a standby being opened is turned away as it
-/// is put ([`StandbyPool::put`]), its folder with it. The hub warms them
-/// again as it needs them. A folder that could not be taken away is kept,
-/// and tried again first by every shed after (a sleep's too). Fails,
-/// saying which, while any folder could not be taken away.
-pub async fn shed_sign_ins(node: &Arc<Node>, harness: Option<&str>, why: &'static str) -> Result<(), String> {
-    shed_from(&node.asks.standbys, &node.asks.warm, &node.asks.shed_left, harness, why, Pooled::end, |state| put_away_warm(node, state, Some(SHED_ENGINE_WITHIN))).await
+/// and its warm consults' sessions in `scope` are closed as the hub closes
+/// one; their folders are taken away before this returns. One whose turn
+/// runs is put away as that turn ends, and a standby being opened is turned
+/// away as it is put ([`StandbyPool::put`]), its folder with it. The hub
+/// warms them again as it needs them. A folder that could not be taken away
+/// is kept, and tried again first by every shed after (a sleep's too).
+/// Fails, saying which, while any folder could not be taken away.
+pub async fn shed_sign_ins(node: &Arc<Node>, harness: Option<&str>, scope: ShedScope, why: &'static str) -> Result<(), String> {
+    shed_from(&node.asks.standbys, &node.asks.warm, &node.asks.shed_left, harness, scope, why, Pooled::end, |state| put_away_warm(node, state, Some(SHED_ENGINE_WITHIN))).await
 }
 
 /// [`shed_sign_ins`]'s work on a pool, the warm sessions and the folders
@@ -2922,6 +2978,7 @@ async fn shed_from<T: Alive, F: std::future::Future<Output = Result<(), String>>
     warm: &WarmSessions,
     left: &Mutex<Vec<PathBuf>>,
     harness: Option<&str>,
+    scope: ShedScope,
     why: &'static str,
     end_standby: impl Fn(T) -> PathBuf,
     put_away: impl Fn(WarmState) -> F,
@@ -2930,7 +2987,7 @@ async fn shed_from<T: Alive, F: std::future::Future<Output = Result<(), String>>
         None | Some(None) => standbys.flush(),
         Some(Some(id)) => standbys.flush_harness(id),
     };
-    let closed = warm.close_all(harness);
+    let closed = warm.close_all(harness, scope);
     if !ended.is_empty() || !closed.is_empty() {
         tracing::info!(harness = ?harness, standbys = ended.len(), warm = closed.len(), why, "sign-ins' copies in system jobs' folders taken away");
     }
@@ -3034,6 +3091,18 @@ pub struct WarmTurn {
 }
 
 impl WarmTurn {
+    /// The turn is signed in, as `auth`: kept on its state, and whether its
+    /// folder may hold a copy of a sign-in from now, on its session in the
+    /// pool too where it may (the harness's settings may have changed since
+    /// it was taken).
+    fn signed_in(&mut self, harness: &str, auth: crate::grants::RunAuth) {
+        self.state.auth = auth;
+        if may_hold_sign_in(&self.node.shared.settings(), harness, auth) {
+            self.state.may_hold_sign_in = true;
+            self.node.asks.warm.note_sign_in(&self.id);
+        }
+    }
+
     /// The turn ended: kept (`keep`) and given back idle, or ended.
     fn finish(self, keep: bool) {
         if !keep {
@@ -3057,7 +3126,7 @@ impl WarmTurn {
     /// Its node, id and state, the turn marked done (no [`Drop`] of its own).
     fn settled(mut self) -> (Arc<Node>, String, WarmState) {
         self.done = true;
-        let state = std::mem::replace(&mut self.state, WarmState { harness: String::new(), thread: None, read_only_thread: None, folder: PathBuf::new(), chat: None, journal_seq: 0, mode: None, resume: None, history: Vec::new(), auth: crate::grants::RunAuth::Api });
+        let state = std::mem::replace(&mut self.state, WarmState { harness: String::new(), thread: None, read_only_thread: None, folder: PathBuf::new(), chat: None, journal_seq: 0, mode: None, resume: None, history: Vec::new(), auth: crate::grants::RunAuth::Api, may_hold_sign_in: true });
         (self.node.clone(), self.id.clone(), state)
     }
 }
@@ -3086,8 +3155,9 @@ fn warm_turn(node: &Arc<Node>, ask: &AskHarness) -> Result<Option<WarmTurn>, Str
         return Ok(None);
     }
     let now = Instant::now();
+    let may_hold = may_hold_sign_in(&node.shared.settings(), &ask.harness, crate::grants::RunAuth::of(Some(&ask.auth)));
     if let Some(id) = &ask.session_id {
-        return match node.asks.warm.take(id, ask, now) {
+        return match node.asks.warm.take(id, ask, may_hold, now) {
             Ok(state) => Ok(Some(WarmTurn { node: node.clone(), id: id.clone(), state, first: false, resumed: false, done: false })),
             Err((NotWarm::Busy, _)) => Err("a turn of this warm session runs already".to_owned()),
             Err((NotWarm::Gone, ended)) => {
@@ -3099,7 +3169,7 @@ fn warm_turn(node: &Arc<Node>, ask: &AskHarness) -> Result<Option<WarmTurn>, Str
         };
     }
     let id = WarmSessions::new_id();
-    let state = WarmState::new(&id, &node.shared.config.data, ask);
+    let state = WarmState::new(&id, &node.shared.config.data, ask, may_hold);
     match node.asks.warm.open(&id, state.clone(), now) {
         Ok(ended) => {
             end_warm(node, ended, "the least lately used, ended for room");
@@ -4332,7 +4402,18 @@ mod tests {
             resume: None,
             history: Vec::new(),
             auth: crate::grants::RunAuth::Api,
+            may_hold_sign_in: false,
         }
+    }
+
+    /// The hub's settings of a harness as shipped (`harnesses/<name>.json`):
+    /// its variables and files.
+    fn shipped(name: &str) -> pill_proto::wire::HarnessSettings {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../harnesses/{name}.json"))).unwrap();
+        let table: Value = serde_json::from_str(&text).unwrap();
+        let env = table["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect();
+        let files = table["files"].as_array().into_iter().flatten().map(|f| pill_proto::wire::SettingsFile { path: f["path"].as_str().unwrap_or_default().to_owned(), body: f["body"].as_str().unwrap_or_default().to_owned() }).collect();
+        pill_proto::wire::HarnessSettings { harness: name.to_owned(), env, files, ..Default::default() }
     }
 
     fn turn_of(thread: &str, harness: &str, session: &str) -> AskHarness {
@@ -4364,14 +4445,7 @@ mod tests {
     /// gateway on API goes on to its install.
     #[tokio::test]
     async fn a_sandbox_consult_on_a_sign_in_of_its_own_is_refused_before_any_install() {
-        use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant, HarnessSettings, Settings, TurnAuth};
-        let shipped = |name: &str| -> HarnessSettings {
-            let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../harnesses/{name}.json"))).unwrap();
-            let table: Value = serde_json::from_str(&text).unwrap();
-            let env = table["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect();
-            let files = table["files"].as_array().into_iter().flatten().map(|f| pill_proto::wire::SettingsFile { path: f["path"].as_str().unwrap_or_default().to_owned(), body: f["body"].as_str().unwrap_or_default().to_owned() }).collect();
-            HarnessSettings { harness: name.to_owned(), env, files, ..HarnessSettings::default() }
-        };
+        use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant, Settings, TurnAuth};
         let names = ["claude-code", "codex"];
         let settings = Settings { address: Some("http://127.0.0.1:1".into()), harnesses: names.iter().map(|name| shipped(name)).collect(), ..Settings::default() };
         let grant = HarnessGrant { harness: "codex".into(), account: "a".into(), version: 1, expires_at: None, files: vec![GrantFile { path: "{home}/auth.json".into(), write: GrantWrite::Whole { body: "{}".into() } }], revoked: false };
@@ -4412,15 +4486,15 @@ mod tests {
         let pool = WarmSessions::default();
         let base = Instant::now();
         assert!(pool.open("ws-1", warm_state(Some(A), "claude-code"), base).unwrap().is_empty());
-        assert_eq!(pool.take("ws-1", &turn_of(A, "claude-code", "ws-1"), base).unwrap_err().0, NotWarm::Busy, "its first turn runs");
+        assert_eq!(pool.take("ws-1", &turn_of(A, "claude-code", "ws-1"), false, base).unwrap_err().0, NotWarm::Busy, "its first turn runs");
         assert!(pool.put_back("ws-1", warm_state(Some(A), "claude-code"), base).is_none());
-        assert_eq!(pool.take("ws-1", &turn_of(B, "claude-code", "ws-1"), base).unwrap_err().0, NotWarm::Gone, "another thread's");
-        assert_eq!(pool.take("ws-1", &turn_of(A, "codex", "ws-1"), base).unwrap_err().0, NotWarm::Gone, "another harness's");
-        assert_eq!(pool.take("ws-9", &turn_of(A, "claude-code", "ws-9"), base).unwrap_err().0, NotWarm::Gone, "none kept");
-        assert!(pool.take("ws-1", &turn_of(A, "claude", "ws-1"), base).is_ok(), "the same harness by another name");
+        assert_eq!(pool.take("ws-1", &turn_of(B, "claude-code", "ws-1"), false, base).unwrap_err().0, NotWarm::Gone, "another thread's");
+        assert_eq!(pool.take("ws-1", &turn_of(A, "codex", "ws-1"), false, base).unwrap_err().0, NotWarm::Gone, "another harness's");
+        assert_eq!(pool.take("ws-9", &turn_of(A, "claude-code", "ws-9"), false, base).unwrap_err().0, NotWarm::Gone, "none kept");
+        assert!(pool.take("ws-1", &turn_of(A, "claude", "ws-1"), false, base).is_ok(), "the same harness by another name");
         assert!(pool.put_back("ws-1", warm_state(Some(A), "claude-code"), base + Duration::from_secs(60)).is_none());
         // Past its time: ended as it is asked for, handed back to put away.
-        let (why, ended) = pool.take("ws-1", &turn_of(A, "claude-code", "ws-1"), base + Duration::from_secs(60) + WARM_IDLE_TTL).unwrap_err();
+        let (why, ended) = pool.take("ws-1", &turn_of(A, "claude-code", "ws-1"), false, base + Duration::from_secs(60) + WARM_IDLE_TTL).unwrap_err();
         assert_eq!(why, NotWarm::Gone);
         assert!(ended.is_some() && pool.is_empty());
         // Closed while idle: put away now; while its turn runs: by the turn.
@@ -4450,8 +4524,8 @@ mod tests {
         }
         let ended = pool.open("ws-a9", warm_state(Some(A), "claude-code"), base + Duration::from_secs(10)).unwrap();
         assert_eq!(ended.len(), 1);
-        assert!(pool.take("ws-a0", &turn_of(A, "claude-code", "ws-a0"), base).is_err(), "the least lately used went");
-        assert!(pool.take("ws-a1", &turn_of(A, "claude-code", "ws-a1"), base + Duration::from_secs(11)).is_ok());
+        assert!(pool.take("ws-a0", &turn_of(A, "claude-code", "ws-a0"), false, base).is_err(), "the least lately used went");
+        assert!(pool.take("ws-a1", &turn_of(A, "claude-code", "ws-a1"), false, base + Duration::from_secs(11)).is_ok());
         assert_eq!(pool.len(), WARM_PER_THREAD_MOST);
         // Another thread's never makes room from this one's beyond the node's bound.
         let threads: Vec<String> = (0..10).map(|n| format!("thr_01JD00000000000000000001{n:02}")).collect();
@@ -4473,7 +4547,7 @@ mod tests {
         // The reaper: idle ones past their time alone.
         let late = pool.reap(base + Duration::from_secs(25) + WARM_IDLE_TTL);
         assert!(!late.is_empty());
-        assert!(pool.take("ws-a1", &turn_of(A, "claude-code", "ws-a1"), base).unwrap_err().0 == NotWarm::Busy, "a session whose turn runs is never reaped");
+        assert!(pool.take("ws-a1", &turn_of(A, "claude-code", "ws-a1"), false, base).unwrap_err().0 == NotWarm::Busy, "a session whose turn runs is never reaped");
         assert_eq!(late.len(), 21, "every idle one");
         assert!(pool.flush().is_empty(), "none idle left");
         assert_eq!(pool.len(), 3, "only those whose turn runs are left");
@@ -4830,7 +4904,7 @@ mod tests {
 
         // Codex's grant taken back: its sessions alone; its idle one's
         // folder gone now, the one whose turn runs put away as it ends.
-        shed_from(&pool, &warm, &left, Some("codex"), "its grant was taken back", end, put_away).await.unwrap();
+        shed_from(&pool, &warm, &left, Some("codex"), ShedScope::All, "its grant was taken back", end, put_away).await.unwrap();
         assert!(!ephemeral.join("ws-codex").exists(), "gone before it returned");
         assert_eq!((pool.len(), warm.len()), (2, 1), "another harness's kept: the hub's next job finds them");
         let busy = warm.put_back("ws-codex-busy", state("ws-codex-busy", "codex"), now).expect("closed: its turn puts it away");
@@ -4838,16 +4912,16 @@ mod tests {
         assert!(holds(&ephemeral, token).iter().all(|at| !at.to_string_lossy().contains("codex")), "{:?}", holds(&ephemeral, token));
 
         // Antigravity's taken back: its standby and its session.
-        shed_from(&pool, &warm, &left, Some("antigravity"), "its grant was taken back", end, put_away).await.unwrap();
+        shed_from(&pool, &warm, &left, Some("antigravity"), ShedScope::All, "its grant was taken back", end, put_away).await.unwrap();
         assert!(!ephemeral.join("standby-ag").exists() && !ephemeral.join("ws-ag").exists());
         assert_eq!((pool.len(), warm.len()), (1, 0));
 
         // The sandbox goes to sleep: every harness's.
-        shed_from(&pool, &warm, &left, None, "the sandbox goes to sleep", end, put_away).await.unwrap();
+        shed_from(&pool, &warm, &left, None, ShedScope::All, "the sandbox goes to sleep", end, put_away).await.unwrap();
         assert!(pool.is_empty() && warm.is_empty());
         assert_eq!(holds(&ephemeral, token), Vec::<PathBuf>::new(), "no sign-in's bytes left");
         // Nothing to take away: done all the same.
-        shed_from(&pool, &warm, &left, None, "the sandbox goes to sleep", end, put_away).await.unwrap();
+        shed_from(&pool, &warm, &left, None, ShedScope::All, "the sandbox goes to sleep", end, put_away).await.unwrap();
 
         // A folder that could not be taken away fails it, saying which, and
         // is kept: the next shed (a sleep's) tries it first, failing while
@@ -4856,7 +4930,7 @@ mod tests {
         home("ws-stuck", "auth.json");
         warm.open("ws-stuck", state("ws-stuck", "codex"), now).unwrap();
         warm.put_back("ws-stuck", state("ws-stuck", "codex"), now);
-        let why = shed_from(&pool, &warm, &left, Some("codex"), "its grant was taken back", end, |_: WarmState| async { Err("ws-stuck could not be removed".to_owned()) }).await.unwrap_err();
+        let why = shed_from(&pool, &warm, &left, Some("codex"), ShedScope::All, "its grant was taken back", end, |_: WarmState| async { Err("ws-stuck could not be removed".to_owned()) }).await.unwrap_err();
         assert!(why.contains("ws-stuck"), "{why}");
         assert!(warm.is_empty(), "closed all the same");
         assert_eq!(*left.lock().unwrap(), vec![ephemeral.join("ws-stuck")], "kept, to try again");
@@ -4866,15 +4940,213 @@ mod tests {
         let odd = ephemeral.join("ws-odd");
         std::fs::write(&odd, "not a folder").unwrap();
         left.lock().unwrap().push(odd.clone());
-        let why = shed_from(&pool, &warm, &left, None, "the sandbox goes to sleep", end, put_away).await.unwrap_err();
+        let why = shed_from(&pool, &warm, &left, None, ShedScope::All, "the sandbox goes to sleep", end, put_away).await.unwrap_err();
         assert!(why.contains("ws-odd") && !why.contains("ws-stuck"), "{why}");
         assert!(!ephemeral.join("ws-stuck").exists(), "tried again first, and gone");
         assert_eq!(*left.lock().unwrap(), vec![odd.clone()], "only what is still there is kept");
         std::fs::remove_file(&odd).unwrap();
-        shed_from(&pool, &warm, &left, None, "the sandbox goes to sleep", end, put_away).await.unwrap();
+        shed_from(&pool, &warm, &left, None, ShedScope::All, "the sandbox goes to sleep", end, put_away).await.unwrap();
         assert!(left.lock().unwrap().is_empty());
         assert_eq!(holds(&ephemeral, token), Vec::<PathBuf>::new(), "no sign-in's bytes left");
 
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Which turns may leave a copy of a sign-in in a session's folder: any
+    /// but one through the gateway; and any of a harness the hub sent no
+    /// settings for, or whose settings never point it at the gateway.
+    #[test]
+    fn only_a_turn_through_the_gateway_leaves_no_sign_in() {
+        use crate::grants::RunAuth;
+        use pill_proto::wire::{HarnessSettings, Settings};
+        let settings = Settings { harnesses: vec![shipped("claude-code"), shipped("codex"), HarnessSettings { harness: "own-way".into(), ..HarnessSettings::default() }], ..Settings::default() };
+        for name in ["claude-code", "codex"] {
+            assert!(!may_hold_sign_in(&settings, name, RunAuth::Api), "{name} through the gateway");
+            assert!(may_hold_sign_in(&settings, name, RunAuth::Account), "{name} on its account");
+        }
+        assert!(may_hold_sign_in(&settings, "own-way", RunAuth::Api), "never reaches the gateway");
+        assert!(may_hold_sign_in(&settings, "opencode", RunAuth::Api), "no settings: not known");
+        assert!(may_hold_sign_in(&Settings::default(), "claude-code", RunAuth::Api), "no settings: not known");
+    }
+
+    /// A take-back that found nothing to take back
+    /// ([`ShedScope::SignInHoldersOnly`]) keeps its harness's warm sessions
+    /// that only ever ran through the gateway, idle or running a turn, for
+    /// their next turn; it closes every one that may hold a copy of a
+    /// sign-in: one a turn ran in on the account once, whatever ran in it
+    /// since, and one whose running turn is on it. It ends the harness's
+    /// standbys and tries the folders an earlier shed left all the same.
+    /// Any other take-back, and a sleep, close them all.
+    #[tokio::test]
+    async fn a_take_back_of_nothing_keeps_the_warm_sessions_that_never_held_a_sign_in() {
+        struct Standby(PathBuf);
+        impl Alive for Standby {
+            fn is_alive(&self) -> bool {
+                true
+            }
+        }
+        let data = std::env::temp_dir().join(format!("pill-ask-shed-scope-{}", uuid::Uuid::new_v4().simple()));
+        let ephemeral = data.join(EPHEMERAL_DIR);
+        let folder = |name: &str| -> PathBuf {
+            let folder = ephemeral.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let state = |name: &str, harness: &str| WarmState { folder: ephemeral.join(name), ..warm_state(Some(A), harness) };
+        let now = Instant::now();
+        let end = |standby: Standby| standby.0;
+        let put_away = |state: WarmState| async move { remove_folder(&state.folder, "a warm session's").await };
+        let why = "its grant was taken back";
+
+        // As the pool is before each shed: Codex's sessions, and one of
+        // Claude Code's that may hold a sign-in.
+        let filled = || {
+            let warm = WarmSessions::default();
+            for (id, harness) in [("ws-idle", "codex"), ("ws-busy", "codex"), ("ws-back", "codex"), ("ws-moved", "codex")] {
+                folder(id);
+                warm.open(id, WarmState { thread: Some(ThreadId::parse(A).unwrap()), ..state(id, harness) }, now).unwrap();
+                assert!(warm.put_back(id, state(id, harness), now).is_none());
+            }
+            folder("ws-claude");
+            warm.open("ws-claude", WarmState { thread: Some(ThreadId::parse(B).unwrap()), may_hold_sign_in: true, ..state("ws-claude", "claude-code") }, now).unwrap();
+            // Its state as a turn gives it back never unsays it.
+            assert!(warm.put_back("ws-claude", WarmState { thread: Some(ThreadId::parse(B).unwrap()), ..state("ws-claude", "claude-code") }, now).is_none());
+            // Through the gateway, its turn running.
+            assert!(!warm.take("ws-busy", &turn_of(A, "codex", "ws-busy"), false, now).unwrap().may_hold_sign_in);
+            // Through the gateway, on the account, and through it again: idle.
+            let on_account = warm.take("ws-back", &turn_of(A, "codex", "ws-back"), true, now).unwrap();
+            assert!(on_account.may_hold_sign_in, "said to the turn");
+            assert!(warm.put_back("ws-back", on_account, now).is_none());
+            let through = warm.take("ws-back", &turn_of(A, "codex", "ws-back"), false, now).unwrap();
+            assert!(through.may_hold_sign_in, "never unsaid");
+            assert!(warm.put_back("ws-back", WarmState { may_hold_sign_in: false, ..through }, now).is_none());
+            // Moved to the account by the turn that runs now.
+            warm.take("ws-moved", &turn_of(A, "codex", "ws-moved"), true, now).unwrap();
+            assert_eq!(warm.len(), 5);
+            warm
+        };
+        let kept = |warm: &WarmSessions| {
+            let mut ids: Vec<String> = warm.locked().keys().cloned().collect();
+            ids.sort();
+            ids
+        };
+
+        // Nothing was held to take back.
+        let warm = filled();
+        let pool = StandbyPool::default();
+        pool.put("cx".into(), Some(zeron_proto::HarnessId::Codex), Standby(folder("standby-cx")), pool.generation(), now);
+        pool.put("cc".into(), Some(zeron_proto::HarnessId::ClaudeCode), Standby(folder("standby-cc")), pool.generation(), now);
+        let left = Mutex::new(vec![folder("ws-left")]);
+        shed_from(&pool, &warm, &left, Some("codex"), ShedScope::SignInHoldersOnly, why, end, put_away).await.unwrap();
+        assert_eq!(kept(&warm), ["ws-busy", "ws-claude", "ws-idle"]);
+        assert!(ephemeral.join("ws-idle").exists() && ephemeral.join("ws-busy").exists());
+        assert!(!ephemeral.join("ws-back").exists(), "it may hold a copy: gone before it returned");
+        assert!(ephemeral.join("ws-moved").exists(), "its turn puts it away as it ends");
+        assert!(warm.put_back("ws-moved", state("ws-moved", "codex"), now).is_some(), "given back to be put away");
+        assert!(!ephemeral.join("ws-left").exists() && left.lock().unwrap().is_empty(), "an earlier shed's folder tried again");
+        assert!(!ephemeral.join("standby-cx").exists() && ephemeral.join("standby-cc").exists(), "its harness's standbys end as ever");
+        // The next turn goes on in it.
+        assert!(warm.take("ws-idle", &turn_of(A, "codex", "ws-idle"), false, now).is_ok());
+        // One learnt to hold a sign-in only as it was signed in.
+        warm.note_sign_in("ws-idle");
+        shed_from(&pool, &warm, &left, Some("codex"), ShedScope::SignInHoldersOnly, why, end, put_away).await.unwrap();
+        assert_eq!(kept(&warm), ["ws-busy", "ws-claude"]);
+
+        // Something was, or it is not known: every one of the harness's.
+        let warm = filled();
+        shed_from(&pool, &warm, &left, Some("codex"), ShedScope::All, why, end, put_away).await.unwrap();
+        assert_eq!(kept(&warm), ["ws-claude"]);
+        assert!(!ephemeral.join("ws-idle").exists());
+
+        // A sleep: every one of every harness's, and every standby.
+        let warm = filled();
+        shed_from(&pool, &warm, &left, None, ShedScope::All, "the sandbox goes to sleep", end, put_away).await.unwrap();
+        assert!(warm.is_empty() && pool.is_empty());
+        assert!(!ephemeral.join("ws-claude").exists() && !ephemeral.join("standby-cc").exists());
+
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Settings a harness no longer reaches the gateway under have each of
+    /// its warm sessions noted as one that may hold a copy of a sign-in, idle
+    /// or running a turn: that turn may have been signed in before them and
+    /// have its home made after. It stays so once the turn gives its state
+    /// back, and once the settings are as they were; a take-back that found
+    /// nothing to take back closes them. Settings that leave it on the
+    /// gateway note nothing, nor do they of another harness.
+    #[tokio::test]
+    async fn settings_that_lose_the_gateway_are_noted_on_every_warm_session() {
+        use pill_proto::wire::{HarnessSettings, Settings};
+        struct Never;
+        impl Alive for Never {
+            fn is_alive(&self) -> bool {
+                false
+            }
+        }
+        let through = Settings { harnesses: vec![shipped("codex"), shipped("claude-code")], ..Settings::default() };
+        let lost = Settings { harnesses: vec![HarnessSettings { harness: "codex".into(), ..HarnessSettings::default() }, shipped("claude-code")], ..Settings::default() };
+        let now = Instant::now();
+        let warm = WarmSessions::default();
+        for (id, harness) in [("ws-idle", "codex"), ("ws-busy", "codex"), ("ws-claude", "claude-code")] {
+            warm.open(id, warm_state(Some(A), harness), now).unwrap();
+            assert!(warm.put_back(id, warm_state(Some(A), harness), now).is_none());
+        }
+        let running = warm.take("ws-busy", &turn_of(A, "codex", "ws-busy"), false, now).unwrap();
+        let noted = |id: &str| warm.locked().get(id).unwrap().state.may_hold_sign_in;
+
+        warm.note_settings(&through);
+        assert!(!noted("ws-idle") && !noted("ws-busy") && !noted("ws-claude"), "still through the gateway");
+        warm.note_settings(&lost);
+        assert!(noted("ws-idle") && noted("ws-busy"));
+        assert!(!noted("ws-claude"), "another harness's");
+        // Given back by a turn that never knew, and the settings back.
+        assert!(!running.may_hold_sign_in);
+        assert!(warm.put_back("ws-busy", running, now).is_none());
+        warm.note_settings(&through);
+        assert!(noted("ws-idle") && noted("ws-busy"), "never unsaid");
+
+        // One running again as nothing is found to take back, one idle.
+        warm.take("ws-busy", &turn_of(A, "codex", "ws-busy"), false, now).unwrap();
+        let put_away = Mutex::new(Vec::new());
+        let (pool, left) = (StandbyPool::<Never>::default(), Mutex::new(Vec::new()));
+        for harness in ["codex", "claude-code"] {
+            shed_from(&pool, &warm, &left, Some(harness), ShedScope::SignInHoldersOnly, "its grant was taken back", |_| PathBuf::new(), |state: WarmState| {
+                put_away.lock().unwrap().push(state.harness);
+                async { Ok(()) }
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(*put_away.lock().unwrap(), ["codex"], "the idle one, now");
+        assert!(warm.put_back("ws-busy", warm_state(Some(A), "codex"), now).is_some(), "the running one, as its turn ends");
+        assert!(warm.take("ws-claude", &turn_of(A, "claude-code", "ws-claude"), false, now).is_ok(), "kept");
+    }
+
+    /// A turn is noted as it is signed in, on what it keeps and on its
+    /// session in the pool alike: on its account, or where its harness no
+    /// longer reaches the gateway under the settings of now (they changed
+    /// since it was taken). One through the gateway notes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_signed_in_notes_its_session_where_it_may_hold_a_sign_in() {
+        use crate::grants::RunAuth;
+        use pill_proto::wire::{HarnessSettings, Settings};
+        let place = crate::node::test_node::Place::new("ask-signed-in");
+        let node = place.node().await;
+        let through = Settings { harnesses: vec![shipped("codex")], ..Settings::default() };
+        let lost = Settings { harnesses: vec![HarnessSettings { harness: "codex".into(), ..HarnessSettings::default() }], ..Settings::default() };
+        for (name, settings, auth, holds) in [("the gateway", &through, RunAuth::Api, false), ("its account", &through, RunAuth::Account, true), ("the gateway lost", &lost, RunAuth::Api, true)] {
+            node.shared.set_settings(through.clone());
+            let ask = AskHarness { keep_session: true, session_id: None, ..turn_of(A, "codex", "") };
+            let mut turn = warm_turn(&node, &ask).unwrap().expect("a warm session");
+            let id = turn.id.clone();
+            let noted = || node.asks.warm.locked().get(&id).unwrap().state.may_hold_sign_in;
+            assert!(turn.first && !turn.state.may_hold_sign_in && !noted(), "{name}: taken through the gateway");
+            node.shared.set_settings(settings.clone());
+            turn.signed_in("codex", auth);
+            assert_eq!((turn.state.may_hold_sign_in, noted(), turn.state.auth), (holds, holds, auth), "{name}");
+            turn.finish(true);
+            assert_eq!(node.asks.warm.close(&id).flatten().expect("kept, idle").may_hold_sign_in, holds, "{name}: as it was given back");
+        }
+        node.engine.shutdown().await;
     }
 }

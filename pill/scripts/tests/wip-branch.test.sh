@@ -164,7 +164,8 @@ for name in "Claude (workhorse)" "Claude"; do
   GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL=noreply@anthropic.com git -C "$a" commit -q --amend --no-edit
   exits "push with committer '$name <noreply@anthropic.com>' is refused" 2 p
   says "  ... names the committer" "$tmp/err" "committer: $name <noreply@anthropic.com>"
-  says "  ... says how to re-author" "$tmp/err" "--reset-author"
+  says "  ... an amend alone makes it the caller's" "$tmp/err" "at each stop run \`git commit --amend --no-edit\`, then"
+  says_not "  ... and leaves the author, who is a person" "$tmp/err" "--reset-author"
 done
 git -C "$a" commit -q --amend --author="Claude Code <x@example.com>" -m "feat: change
 
@@ -172,9 +173,12 @@ Co-authored-by: Codex <codex@openai.com>"
 exits "push with an AI trailer and an AI author is refused" 2 p
 says "  ... names the trailer" "$tmp/err" "Co-authored-by: Codex <codex@openai.com>"
 says "  ... and the author, in the same run" "$tmp/err" "author: Claude Code <x@example.com>"
-says "  ... re-authors onto origin/main, as the merge train says it" "$tmp/err" "git rebase origin/main --exec 'git commit --amend --no-edit --reset-author'"
-says_not "  ... never from the oldest commit's parent" "$tmp/err" "^ --exec"
-says "  ... a first push needs no lease" "$tmp/err" "then push again):"
+says "  ... one pass, from where the branch left main, for both" "$tmp/err" "\`git rebase -i $(git -C "$a" merge-base origin/main HEAD | cut -c1-12)\` and mark each named commit \`edit\`, them alone"
+says "  ... amended once, the author reset with the trailer dropped" "$tmp/err" "run \`git commit --amend --reset-author\`, deleting its AI trailer lines, then"
+says_not "  ... never every commit of the branch" "$tmp/err" "--exec"
+says_not "  ... no merge in it, so no check for one" "$tmp/err" "git diff"
+says "  ... a first push needs no lease" "$tmp/err" "fix them, then push again"
+says_not "  ... nor is told of one" "$tmp/err" "--force-with-lease"
 git -C "$a" commit -q --amend --reset-author -m "feat: change"
 same "  ... the author and committer are back to Tester" "$(git -C "$a" log -1 --format='%an <%ae> %cn <%ce>')" "Tester <tester@example.com> Tester <tester@example.com>"
 same "  ... still nothing on origin" "$(wip_refs)" ""
@@ -515,36 +519,102 @@ URLS
 done
 
 # ------------------------------------------------- push: re-authoring as told
-# An AI-authored commit, then main merged in (someone else's work), then one
-# more: the advice, followed verbatim, re-authors only the branch's own
-# commits; main's stay out of it and keep their author (never <oldest>^,
-# which flattens the merge and replays main's commit as the re-author's).
+# advised <repo>: follows the advice kept in $tmp/said, its commands as they are
+# said: an `edit` on each named commit (a `break` after a named merge), and
+# at each stop the amend, --reset-author only where an AI author is named.
+advised() {
+  local r="$1" keep cmd stop at msg
+  keep="$(sed -n 's/^  2\. keep .*: `\(git update-ref [^`]*\)`$/\1/p' "$tmp/said")"
+  cmd="$(sed -n 's/^  [23]\. `\(git rebase [^`]*\)`.*/\1/p' "$tmp/said")"
+  stop="$(sed -n 's/^  [34]\. at each stop run `\([^`]*\)`.*/\1/p' "$tmp/said")"
+  [ -n "$cmd" ] && [ -n "$stop" ] || return 1
+  sed -n 's/^  \([0-9a-f]\{12\}\) .*/\1/p' "$tmp/said" | sort -u >"$tmp/named"
+  # What each stop is for, by subject: a commit has a new id once replayed.
+  : >"$tmp/authored"
+  for at in $(sed -n 's/^  \([0-9a-f]\{12\}\) author: .*/\1/p' "$tmp/said"); do
+    git -C "$r" log -1 --format=%s "$at" >>"$tmp/authored"
+  done
+  cat >"$tmp/todo.sh" <<'TODO'
+awk -v named="$NAMED" 'BEGIN { n = split(named, at, " ") }
+  { sha = $1 == "merge" ? $3 : $2; hit = 0
+    for (i = 1; i <= n; i++) if (length(sha) >= 4 && (index(at[i], sha) == 1 || index(sha, at[i]) == 1)) hit = 1
+    if (hit && $1 == "pick") sub(/^pick/, "edit")
+    print
+    if (hit && $1 == "merge") print "break" }' "$1" >"$1.new" && mv "$1.new" "$1"
+TODO
+  [ -z "$keep" ] || git -C "$r" ${keep#git } || return 1
+  stops=0
+  NAMED="$(tr '\n' ' ' <"$tmp/named")" GIT_SEQUENCE_EDITOR="sh '$tmp/todo.sh'" git -C "$r" ${cmd#git } || return 1
+  while [ -d "$r/.git/rebase-merge" ]; do
+    stops=$((stops + 1))
+    [ "$stops" -le 20 ] || return 1
+    msg="$(git -C "$r" log -1 --format=%B | grep -v '^Co-authored-by: Codex ')"
+    set -- ${stop#git }
+    if grep -qF 'adding `--reset-author` where' "$tmp/said" && grep -qxF "$(git -C "$r" log -1 --format=%s)" "$tmp/authored"; then set -- "$@" --reset-author; fi
+    git -C "$r" "$@" -q -m "$msg" 2>/dev/null || git -C "$r" "$@" -q || return 1
+    GIT_EDITOR=true git -C "$r" rebase --continue || return 1
+  done
+}
+# An AI-authored commit, someone else's work, then main merged in (their
+# work too, the merge edited by hand), then one more of theirs with an AI
+# trailer: the advice, followed, stops at the two named commits alone. No one
+# else's commit is re-authored, main's stays as it is (never <oldest>^, which
+# flattens the merge and replays it), and the check it ends with finds the
+# edit the merge made again lost, and nothing of what the branch has gained
+# since it was refused.
 r="$tmp/reauthor"
 git clone -q "$origin" "$r" 2>/dev/null
 git -C "$r" switch -q -c wip/reauthor origin/main
+by_other() { GIT_AUTHOR_NAME="Other Person" GIT_AUTHOR_EMAIL=other@example.com "$@"; }
 echo one >"$r/one.txt" && git -C "$r" add one.txt
 GIT_AUTHOR_NAME="Claude Opus 5.5" GIT_AUTHOR_EMAIL=noreply@anthropic.com git -C "$r" commit -qm "feat: one"
+echo mid >"$r/mid.txt" && git -C "$r" add mid.txt && by_other git -C "$r" commit -qm "feat: mid"
 other="$tmp/other"
 git clone -q "$origin" "$other" 2>/dev/null
 echo theirs >"$other/theirs.txt" && git -C "$other" add theirs.txt
-GIT_AUTHOR_NAME="Other Person" GIT_AUTHOR_EMAIL=other@example.com git -C "$other" commit -qm "main: someone else's work"
+by_other git -C "$other" commit -qm "main: someone else's work"
 git -C "$other" push -q origin HEAD:main
 git -C "$r" fetch -q origin
-git -C "$r" merge -q --no-edit origin/main
-echo two >"$r/two.txt" && git -C "$r" add two.txt && git -C "$r" commit -qm "feat: two"
+main1="$(git -C "$r" rev-parse origin/main)"
+git -C "$r" merge -q --no-ff --no-commit origin/main >/dev/null 2>&1
+echo "by hand" >"$r/hand.txt" && git -C "$r" add hand.txt && git -C "$r" commit -qm "merge main"
+echo two >"$r/two.txt" && git -C "$r" add two.txt && by_other git -C "$r" commit -qm "feat: two
+
+Co-authored-by: Codex <codex@openai.com>"
 exits "a branch with an AI author under a merged main is refused" 2 bash -c "cd '$r' && bash '$push'"
-cmd="$(sed -n "s/.*with \`\\(git rebase [^\`]*\\)\`.*/\\1/p" "$tmp/err")"
-same "  ... the advice is onto origin/main" "${cmd%% --exec*}" "git rebase origin/main"
-exits "  ... the advice, followed verbatim, runs" 0 bash -c "cd '$r' && $cmd"
-same "  ... only the branch's own commits, re-authored; main's left out" \
-  "$(git -C "$r" log --format='%s|%an' origin/main..HEAD | tr '\n' ' ')" "feat: two|Tester feat: one|Tester "
-same "  ... main's commit keeps its author" "$(git -C "$r" log -1 --format=%an origin/main)" "Other Person"
+says "  ... the merge is kept, from the main it merged" "$tmp/err" "\`git rebase -i --rebase-merges $(git -C "$r" rev-parse origin/main | cut -c1-12)\` and mark"
+says "  ... the author reset only where an AI's is named" "$tmp/err" "run \`git commit --amend\` (adding \`--reset-author\` where an AI author is named), deleting its AI trailer lines"
+pre=refs/worktree/pre-rebase
+says "  ... the head from before the rebase kept" "$tmp/err" "2. keep the branch's head from before the rebase: \`git update-ref $pre HEAD\`"
+says "  ... then the files checked against it" "$tmp/err" "5. before you push, check that \`git diff $pre HEAD\` is empty"
+says "  ... and how to put them back" "$tmp/err" "\`git restore --source=$pre --staged --worktree :/\` and commit that"
+cp "$tmp/err" "$tmp/said"
+echo later >"$r/later.txt" && echo "fixed since" >"$r/two.txt" && git -C "$r" add later.txt two.txt && git -C "$r" commit -qm "feat: later"
+old="$(git -C "$r" rev-parse HEAD)"
+exits "  ... the advice, followed, runs" 0 advised "$r"
+same "  ... one stop for each named commit" "$stops" 2
+same "  ... only the AI's commit is re-authored" \
+  "$(git -C "$r" log --no-merges --topo-order --format='%s|%an' "$main1..HEAD" | sort | tr '\n' ' ')" "feat: later|Tester feat: mid|Other Person feat: one|Tester feat: two|Other Person "
+exits "  ... main's own commit is still in it" 0 git -C "$r" merge-base --is-ancestor "$main1" HEAD
+same "  ... the check finds what the merge made again lost" "$(git -C "$r" diff --name-status "$pre" HEAD)" "$(printf 'D\thand.txt')"
+exits "  ... it is put back as told" 0 git -C "$r" restore "--source=$pre" --staged --worktree :/
+git -C "$r" commit -qm "keep the merge's edit"
+same "  ... and the check is empty" "$(git -C "$r" diff "$old" HEAD)" ""
 exits "  ... and the push goes through" 0 bash -c "cd '$r' && bash '$push'"
+# On a history main never had, nothing is to be rewritten where it is.
+git -C "$r" switch -q --orphan wip/afresh
+echo afresh >"$r/afresh.txt" && git -C "$r" add afresh.txt
+GIT_AUTHOR_NAME="Claude Opus 5.5" GIT_AUTHOR_EMAIL=noreply@anthropic.com git -C "$r" commit -qm "feat: afresh"
+exits "an AI author on a branch that shares no commit with main is refused" 2 bash -c "cd '$r' && bash '$push'"
+says "  ... to be replayed onto it" "$tmp/err" "the branch shares no commit with origin/main, so do not rewrite it where it is: replay your own changes alone onto it (\`git rebase --onto origin/main <old-base>\`"
+says_not "  ... never rewritten from its root" "$tmp/err" "git rebase -i"
+says_not "  ... nor told first to rewrite its commits" "$tmp/err" "rewrite the named commits"
+git -C "$r" switch -q wip/reauthor
 # Once wip/<slug> is up, a rewrite needs the lease: said as one the script
 # takes (from wip/<slug> itself), never one it refuses (elsewhere).
 GIT_AUTHOR_NAME="Claude Opus 5.5" GIT_AUTHOR_EMAIL=noreply@anthropic.com git -C "$r" commit -q --amend --no-edit --reset-author
 exits "an AI author after wip/<slug> is up is refused" 2 bash -c "cd '$r' && bash '$push'"
-says "  ... from wip/<slug>: push again with the lease" "$tmp/err" "then push again with --force-with-lease):"
+says "  ... from wip/<slug>: push again with the lease" "$tmp/err" "fix them, then push again with --force-with-lease"
 git -C "$r" switch -q -c fix/reauthor
 exits "  ... and from another branch" 2 bash -c "cd '$r' && bash '$push' reauthor"
 says "  ... says to push from wip/<slug> itself" "$tmp/err" "push again from the branch wip/reauthor itself, with --force-with-lease (it is refused from fix/reauthor)"

@@ -66,6 +66,11 @@ import { apart, pngPixels } from "../docs-paper-selection-probe.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, "../..");
 const J = JSON.stringify;
+/**
+ * What lies under a point of a sheet, in the page. By touch the fill handle answers over an unseen layer of its own above
+ * the grid (`.dlv-fill-area`, sheet-po2b.css): read as the handle, so as part of the cell the handle stands in.
+ */
+const UNDER = `((x, y) => { const e = document.elementFromPoint(x, y); return e?.matches('.dlv-fill-area') ? e.closest('.dlv-grid-wrap').querySelector('.dlv-fill-handle') : e; })`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -994,7 +999,7 @@ async function domSteps(browser, view, demo, engine, report) {
 const IS_CLEAR = `((c) => {
   if (!c) return null;
   const w = c.closest('.dlv-grid-wrap'), r = w.getBoundingClientRect(), b = c.getBoundingClientRect();
-  const hit = (x, ys) => ys.every((y) => c.contains(document.elementFromPoint(x, y)));
+  const hit = (x, ys) => ys.every((y) => c.contains(${UNDER}(x, y)));
   // The room: past the corner, and past the last frozen column's and row's own heads.
   const past = (side, axis) => Math.max(...[...w.querySelectorAll('.dlv-corner, thead th[data-col], tbody tr>th')].filter((e) => e.matches('.dlv-corner') || (getComputedStyle(e)[axis] !== 'auto' && (axis === 'left' ? e.matches('thead th') : e.matches('tbody th')))).map((e) => e.getBoundingClientRect()[side]));
   const room = [Math.min(r.left + w.clientLeft + w.clientWidth, innerWidth) - past('right', 'left'), Math.min(r.top + w.clientTop + w.clientHeight, innerHeight) - past('bottom', 'top')];
@@ -1445,7 +1450,7 @@ const DRIVE = (root) => `(() => {
   const read = (k) => {
     const p = port(), c = td(k), b = c.getBoundingClientRect(), R = (x) => Math.round(x * 10) / 10;
     const out = Math.max(0, b.bottom - p.bottom, b.right - p.right, p.top - b.top, p.left - b.left);
-    const clear = [b.left + 3, b.left + b.width / 2, b.right - 3].map((x) => ([b.top + 3, b.top + b.height / 2, b.bottom - 3].every((y) => c.contains(document.elementFromPoint(x, y))) ? 1 : 0)).join('');
+    const clear = [b.left + 3, b.left + b.width / 2, b.right - 3].map((x) => ([b.top + 3, b.top + b.height / 2, b.bottom - 3].every((y) => c.contains(${UNDER}(x, y))) ? 1 : 0)).join('');
     return ['at=' + k, 'scroll=' + at().map(R).join(','), 'cutOff=' + R(out), 'inView=' + (out <= 0.5), 'clear=' + clear];
   };
   /** Cell \`k\` picked well inside the grid: where its middle is, to be clicked. */
@@ -1519,9 +1524,11 @@ async function everywhere(browser, view, demo, scheme, steps, prefix = "") {
     }
   });
 
-  await using("frozen", demo.file.frozen, async ({ p, page, note }) => {
+  await using("frozen", demo.file.frozen, async ({ p, page, pick, note }) => {
     // A cell in each pane, away from its edges: one in either frozen column, one in either frozen row.
     for (const [name, axis, n] of [["col-0", 0, 0], ["col-1", 0, 1], ["row-0", 1, 0], ["row-1", 1, 1]]) {
+      // The last one's pick put away past the panes: by touch its handle answers over the next row's cells too, and a phone has room for few.
+      await pick("30:9");
       const k = await page(`
         const w = wrap(); w.scrollTo(150, 260); await rest();
         if (w.scrollLeft < 40 || w.scrollTop < 100) throw new Error('nowhere to scroll: ' + at());
@@ -1801,7 +1808,7 @@ async function openFrom(p, page, btn) {
       const seen = (x, y) => x > v.left + 1 && x < Math.min(innerWidth, v.right) - 1 && y < Math.min(innerHeight, v.bottom) - 1;
       for (const [dx, dy] of [[0, 0], [0, 20], [-20, 4], [-20, 20], [20, 4], [20, 20], [20, -4], [20, -20], [4, -20]]) {
         const [x, y] = [cx + end * dx * z, cy + dy * z];
-        if (seen(x, y) && document.elementFromPoint(x, y)?.closest('.dlv-fill-handle') !== f) handle.push([dx, dy, String(document.elementFromPoint(x, y)?.className)].join(' '));
+        if (seen(x, y) && ${UNDER}(x, y)?.closest('.dlv-fill-handle') !== f) handle.push([dx, dy, String(document.elementFromPoint(x, y)?.className)].join(' '));
       }
       const [r, c] = cell.dataset.cell.split(':').map(Number), next = td((r + cell.rowSpan) + ':' + c), nb = next?.getBoundingClientRect();
       if (nb) for (const dx of [-20, -11, -3]) {
@@ -2196,7 +2203,7 @@ async function wideSteps({ p, page, pick, note }, name, root, view) {
     const off = port().right - td(${J(k)}).getBoundingClientRect().right - ${inset};
     if (Math.abs(off) > 1.5) throw new Error('the end of ${k} not ${inset}px in: ' + off);
     const b = td(${J(k)}).getBoundingClientRect(), x = b.right - 45, y = b.top + b.height / 2;
-    if (!td(${J(k)}).contains(document.elementFromPoint(x, y))) throw new Error('nothing of ${k} to press at ' + x + ',' + y);
+    if (!td(${J(k)}).contains(${UNDER}(x, y))) throw new Error('nothing of ${k} to press at ' + x + ',' + y);
     return [x, y];`);
 
   const [wider, room] = await page(`return ${ROOM("5:3")}`);
@@ -2544,7 +2551,7 @@ const PANES = `(() => {
   const line = w.querySelector('td[data-cell="1:0"]').getBoundingClientRect();
   return { line: { x: line.left, top: line.top, bottom: line.bottom }, x: r.left + w.clientLeft, y: r.top + w.clientTop, w: w.clientWidth, h: w.clientHeight, bottom: row.bottom, right: col.right, most: [w.scrollWidth - w.clientWidth, w.scrollHeight - w.clientHeight] };
 })()`;
-const CORNER_HITS = `(() => { const bad = []; for (const r of [0, 2]) { const b = document.querySelector(${J(EXPANDED)} + ' .dlv-grid td[data-cell="' + r + ':0"]').getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest('td,th'); if (at?.dataset.cell !== r + ':0') bad.push(r + ':0>' + (at?.dataset.cell ?? at?.tagName)); } return bad; })()`;
+const CORNER_HITS = `(() => { const bad = []; for (const r of [0, 2]) { const b = document.querySelector(${J(EXPANDED)} + ' .dlv-grid td[data-cell="' + r + ':0"]').getBoundingClientRect(); const at = ${UNDER}(b.left + b.width / 2, b.top + b.height / 2)?.closest('td,th'); if (at?.dataset.cell !== r + ':0') bad.push(r + ':0>' + (at?.dataset.cell ?? at?.tagName)); } return bad; })()`;
 
 /** The header's cells (row 3, those whole in view) with no black line along their top edge. */
 async function blackTops(p) {
@@ -2879,7 +2886,7 @@ async function mergedAcross(p, z, engine) {
     // At 3x WebKit softens the join of a line drawn and one left clear: a lone pixel there, a third of a px, is told, not failed.
     if (n === 1 && pic.k >= 3 && engine === "webkit") soft.push(`${[...where][0]}`);
     else if (n) bad.push(`across ${x}: ${n}px (${[...where].slice(0, 6).join(", ")})`);
-    const hits = await p.run(`(() => { const bad = []; for (const c of document.querySelectorAll(${J(`${EXPANDED} .dlv-grid tr[data-r]>td`)})) { const [r, k] = c.dataset.cell.split(':').map(Number); if (r > 2 || k > 1) continue; const b = c.getBoundingClientRect(); for (const f of [0.1, 0.5, 0.9]) { const at = document.elementFromPoint(b.left + b.width * f, b.top + b.height * f)?.closest('td,th'); if (at !== c) bad.push(c.dataset.cell + '>' + (at?.dataset.cell ?? at?.tagName)); } } return bad; })()`);
+    const hits = await p.run(`(() => { const bad = []; for (const c of document.querySelectorAll(${J(`${EXPANDED} .dlv-grid tr[data-r]>td`)})) { const [r, k] = c.dataset.cell.split(':').map(Number); if (r > 2 || k > 1) continue; const b = c.getBoundingClientRect(); for (const f of [0.1, 0.5, 0.9]) { const at = ${UNDER}(b.left + b.width * f, b.top + b.height * f)?.closest('td,th'); if (at !== c) bad.push(c.dataset.cell + '>' + (at?.dataset.cell ?? at?.tagName)); } } return bad; })()`);
     if (hits.length) bad.push(`across ${x}: ${hits.join("+")}`);
   }
   // The first row past the panes, beside the frozen column: as the rows after the merge below it.
@@ -2985,7 +2992,7 @@ async function panesHold(p, panes, z, engine, merges = [], aside = 0, far = [7, 
       if (px.size) (joinsOnly([...px.values()], pic.k, engine) ? soft : bad).push(`${axis} ${d}: ${px.size}px (${[...where].slice(0, 5).join(" ")}${under === undefined ? "" : `; the frozen rows end at y${(under - port.y).toFixed(2)}`})`);
       // A point in a cell: with nothing aside, where none of the panes' cells stands under another of them.
       const gone = J(loose.map((m) => `${m.r0}:${m.c0}`));
-      const hits = aside ? [] : await p.run(`(() => { const bad = []; const r0 = ${WRAP}.getBoundingClientRect(); for (const c of document.querySelectorAll(${J(`${EXPANDED} .dlv-grid tr[data-r]>td`)})) { const [r, k] = c.dataset.cell.split(':').map(Number); if (${axis === "y" ? `r >= ${n} || k > 8` : `k >= ${n} || r > 8`} || ${gone}.includes(c.dataset.cell)) continue; const b = c.getBoundingClientRect(); const [x, y] = [b.left + b.width / 2, b.top + b.height / 2]; if (x > Math.min(innerWidth, r0.right) - 4 || y > Math.min(innerHeight, r0.bottom) - 4) continue; const at = document.elementFromPoint(x, y)?.closest('td,th'); if (at !== c) bad.push(c.dataset.cell + '>' + (at?.dataset.cell ?? at?.tagName)); } return bad; })()`);
+      const hits = aside ? [] : await p.run(`(() => { const bad = []; const r0 = ${WRAP}.getBoundingClientRect(); for (const c of document.querySelectorAll(${J(`${EXPANDED} .dlv-grid tr[data-r]>td`)})) { const [r, k] = c.dataset.cell.split(':').map(Number); if (${axis === "y" ? `r >= ${n} || k > 8` : `k >= ${n} || r > 8`} || ${gone}.includes(c.dataset.cell)) continue; const b = c.getBoundingClientRect(); const [x, y] = [b.left + b.width / 2, b.top + b.height / 2]; if (x > Math.min(innerWidth, r0.right) - 4 || y > Math.min(innerHeight, r0.bottom) - 4) continue; const at = ${UNDER}(x, y)?.closest('td,th'); if (at !== c) bad.push(c.dataset.cell + '>' + (at?.dataset.cell ?? at?.tagName)); } return bad; })()`);
       if (hits.length) bad.push(`${axis} ${d}: ${hits.join("+")}`);
     }
   }

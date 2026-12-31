@@ -1511,3 +1511,74 @@ async fn an_ask_kept_from_the_thread_that_asks_while_the_planner_chose_is_never_
     }
     hub.stop().await;
 }
+
+/// An ask that replaced one the question found, kept from the thread that
+/// asks while the planner chose: what was found then says no more that
+/// anything replaced it, neither its field nor its snippet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_replaced_an_ask_is_not_told_once_it_is_kept_while_the_planner_chose() {
+    let _timing = timing().await;
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner: _owner } = start("recall-m5-replaced-since", t0).await;
+    let acme = member.created("project.create", json!({ "name": "Acme" }));
+    let vault = member.created("project.create", json!({ "name": "Vault" }));
+    let compartment = member.created("compartment.create", json!({ "name": "Vault's", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+    let lead = member.created("thread.create", json!({ "title": "Lead", "short_desc": "Leads the work", "project": acme }));
+    let asking = member.created("thread.create", json!({ "title": "Asks", "project": acme }));
+    let other = member.created("thread.create", json!({ "title": "Side helper", "project": acme, "parent": { "thread": lead, "as": "helper" } }));
+    // Found by the question's own words, and thinly: the planner is waited for.
+    let found = owner_ask(&mut member, Some(&lead), "Which day does the heron gate open?", "On Tuesday");
+    let raised = connect_thread(&hub, &ThreadId::parse(&other).unwrap(), t0).done("ask.raise", json!({ "thread": lead, "title": "Cormorant shelf", "context": "A test fixture.", "blocking": false, "parts": [{ "id": "p1", "kind": "text", "question": "Which shelf?" }] }));
+    let kept = raised["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("{raised}")).to_owned();
+    member.done("ask.answer", json!({ "ask": kept, "part": "p1", "value": { "kind": "text", "text": "The sablemark shelf" }, "through": "web" }));
+    supersede(&hub, &format!("ask:{kept}"), &[format!("ask:{found}")]).await;
+
+    let script = Script { plan_terms: vec!["egret".into()], plan_as_of: "current".into(), ..Script::default() };
+    let (held, begun) = (script.plan_held.clone(), script.plan_begun.clone());
+    let model = Model::start(script);
+    let decider = model.decider(&hub);
+    decider.use_memory_assist();
+    let actor = Actor::Thread { thread: ThreadId::parse(&asking).unwrap() };
+    let question = json!({ "question": "when does the heron gate open?", "include_raw": true });
+    let hit = |answer: &Value| answer["asks"].as_array().unwrap().iter().find(|hit| hit["id"] == json!(found)).cloned().unwrap_or_else(|| panic!("no {found}: {answer}"));
+    let before = ask(&hub, Some(&decider), t0 + MINUTE, &actor, question.clone()).await;
+    assert_eq!(hit(&before)["superseded_by"], json!(format!("ask:{kept}")), "the premise: said to be replaced: {before}");
+    assert!(hit(&before)["snippet"].as_str().unwrap().contains("Cormorant shelf"), "the premise: by its title too: {before}");
+    // The planner is shown that it was, and not by what.
+    let shown = || {
+        let seen = model.seen.lock().unwrap();
+        let planner = seen.iter().rfind(|s| s.system.contains(PLANNER)).expect("the planner was asked");
+        let entries = block(&planner.user, "catalogue_json");
+        entries.iter().find(|e| e["id"] == json!(format!("ask:{found}"))).cloned().unwrap_or_else(|| panic!("not shown {found}: {entries:?}"))
+    };
+    assert_eq!(shown()["superseded"], json!(true), "the premise");
+
+    held.store(true, Ordering::SeqCst);
+    let first = begun.load(Ordering::SeqCst);
+    let sealed_meanwhile = async {
+        let began = Instant::now();
+        while begun.load(Ordering::SeqCst) == first {
+            assert!(began.elapsed() < Duration::from_secs(10), "the premise: the planner is asked again");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Past the first searches, which run beside the planner.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        member.done("thread.move", json!({ "thread": other, "project": vault }));
+        held.store(false, Ordering::SeqCst);
+    };
+    let (after, ()) = tokio::join!(ask(&hub, Some(&decider), t0 + 2 * MINUTE, &actor, question.clone()), sealed_meanwhile);
+    assert_eq!(shown()["superseded"], json!(true), "the premise: shown before it was kept");
+    assert!(hit(&after)["superseded_by"].is_null(), "still said to be replaced: {after}");
+    assert!(hit(&after)["snippet"].as_str().unwrap().contains("heron gate"), "its own words are kept: {after}");
+    for mark in ["Cormorant", "sablemark", kept.as_str()] {
+        assert!(!after.to_string().contains(mark), "told `{mark}` of what is kept from it since: {after}");
+    }
+
+    // Asked again, the planner is not shown that anything replaced it: that
+    // would tell of an ask kept from the thread.
+    let again = ask(&hub, Some(&decider), t0 + 3 * MINUTE, &actor, question).await;
+    assert!(hit(&again)["superseded_by"].is_null(), "{again}");
+    assert!(shown().get("superseded").is_none(), "shown that it was replaced: {}", shown());
+    hub.stop().await;
+}

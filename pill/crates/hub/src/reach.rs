@@ -558,6 +558,7 @@ pub(crate) mod tests {
             hue: 0,
             title: "t".into(),
             named_by: NamedBy::Hive,
+            title_by_hub: false,
             ask: None,
             role: None,
             model: None,

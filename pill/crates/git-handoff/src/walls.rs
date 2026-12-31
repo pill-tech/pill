@@ -1,19 +1,25 @@
-//! git kept by the system to the folders it is to write: Landlock on Linux,
-//! Seatbelt (`sandbox-exec`) on macOS. It reads, runs and connects as it would.
+//! git kept by the system to the folders it is to read and write: Landlock on
+//! Linux, Seatbelt (`sandbox-exec`) on macOS. It connects as it would.
 //!
-//! One whose words are passed on ([`crate::Git::reading_within`]) is kept in
-//! what it reads as well ([`reading_only`]): its folders, git itself and what
-//! any program needs of the system's.
+//! One run in a thread's folder ([`crate::Git::within`],
+//! [`crate::Git::reading_within`]) is kept in both ([`reading_only`]): it reads
+//! in its folders, git itself and what any program needs of the system's, and
+//! in single files of ours it is given by name (a staged bundle, never the
+//! folder that is in). So are those that look for other repositories before it.
+//! An `init` alone is kept in what it writes and reads as it would
+//! ([`writing_only`]): it is run in a folder of ours, which no thread reaches.
+//!
+//! What a file is by another name (a hard link) is no matter to either: it is
+//! looked for before git runs ([`pill_git_confine::hold_within`]). What is there
+//! and how large it is, both let git ask of any path.
 //!
 //! Where neither is (Windows, a Linux kernel without Landlock) git runs with
-//! what was looked at before it alone ([`pill_git_confine::hold_within`]): a
-//! folder swapped for a link in the moment after is followed. No Isolated VM,
-//! whose guest writes the folder from outside this machine's own rules, runs
-//! on such a Linux (its helper is held by Landlock, or not started).
+//! what was looked at before it alone: a folder swapped for a link in the
+//! moment after is followed. No Isolated VM, whose guest writes the folder from
+//! outside this machine's own rules, runs on such a Linux (its helper is held by
+//! Landlock, or not started).
 
-use std::path::Path;
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pill_git_confine::Folder;
@@ -51,9 +57,10 @@ pub(crate) fn writing_only(bin: &Path, _folders: &[&Folder]) -> Result<Command, 
 }
 
 /// [`writing_only`] for a git that also reads in `reads` and `writes` alone,
-/// and what it needs of the system's.
+/// `read_files` (each a file, by its path as it really is), and what it needs of
+/// the system's.
 #[cfg(target_os = "linux")]
-pub(crate) fn reading_only(bin: &Path, reads: &[&Folder], writes: &[&Folder]) -> Result<Command, String> {
+pub(crate) fn reading_only(bin: &Path, reads: &[&Folder], read_files: &[PathBuf], writes: &[&Folder]) -> Result<Command, String> {
     use pill_platform::confinement::linux;
     use std::os::fd::AsFd;
     use std::os::unix::process::CommandExt;
@@ -61,7 +68,7 @@ pub(crate) fn reading_only(bin: &Path, reads: &[&Folder], writes: &[&Folder]) ->
     let mut command = Command::new(bin);
     let abi = linux::abi();
     if abi >= 1 {
-        let paths: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).chain(programs(bin)).collect();
+        let paths: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).chain(programs(bin)).chain(read_files.iter().filter(|file| file.is_file()).cloned()).collect();
         let plan = linux::reader_plan(&reads.iter().map(|folder| folder.as_fd()).collect::<Vec<_>>(), &paths, &writes.iter().map(|folder| folder.as_fd()).collect::<Vec<_>>(), abi)?;
         // SAFETY: as in [`writing_only`].
         unsafe { command.pre_exec(move || linux::apply(&plan)) };
@@ -70,16 +77,16 @@ pub(crate) fn reading_only(bin: &Path, reads: &[&Folder], writes: &[&Folder]) ->
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn reading_only(bin: &Path, reads: &[&Folder], writes: &[&Folder]) -> Result<Command, String> {
+pub(crate) fn reading_only(bin: &Path, reads: &[&Folder], read_files: &[PathBuf], writes: &[&Folder]) -> Result<Command, String> {
     let paths = |folders: &[&Folder]| folders.iter().map(|folder| folder.path().to_path_buf()).collect::<Vec<_>>();
-    let profile = seatbelt_reading(&paths(reads), &programs(bin), &paths(writes))?;
+    let profile = seatbelt_reading(&paths(reads), &programs(bin), read_files, &paths(writes))?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command.arg("-p").arg(profile).arg(bin);
     Ok(command)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn reading_only(bin: &Path, _reads: &[&Folder], _writes: &[&Folder]) -> Result<Command, String> {
+pub(crate) fn reading_only(bin: &Path, _reads: &[&Folder], _read_files: &[PathBuf], _writes: &[&Folder]) -> Result<Command, String> {
     Ok(Command::new(bin))
 }
 
@@ -174,28 +181,30 @@ fn quoted(path: &Path) -> Result<String, String> {
     Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
-/// [`seatbelt`] for a git that reads nothing but `reads`, `programs`, `writes`
-/// and what any program needs of the system's. The last rule that matches
-/// holds. What is there, and how large, is still told: git looks at each folder
-/// on the way to its own.
+/// [`seatbelt`] for a git that reads nothing but `reads`, `programs`, `writes`,
+/// the files `read_files` and what any program needs of the system's. The last
+/// rule that matches holds. What is there, and how large, is still told: git
+/// looks at each folder on the way to its own.
 ///
 /// (Of `/usr/local`, `/opt` and `/Library`, where a repository may be, programs
 /// alone. `xcrun_db` is where Apple's `git` finds the real one, at a cost each
 /// time it cannot: in the temporary folder the system gives each user.)
 #[cfg(any(target_os = "macos", test))]
-fn seatbelt_reading(reads: &[PathBuf], programs: &[PathBuf], writes: &[PathBuf]) -> Result<String, String> {
+fn seatbelt_reading(reads: &[PathBuf], programs: &[PathBuf], read_files: &[PathBuf], writes: &[PathBuf]) -> Result<String, String> {
     const SYSTEM: [&str; 32] = [
         "/System", "/bin", "/sbin", "/dev", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share", "/Library/Apple", "/Library/Developer", "/Applications", "/private/var/db", "/private/etc/gitattributes", "/private/etc/localtime", "/usr/local/bin", "/usr/local/lib", "/usr/local/libexec",
         "/usr/local/Cellar", "/usr/local/opt", "/usr/local/share/git-core", "/opt/homebrew/bin", "/opt/homebrew/lib", "/opt/homebrew/libexec", "/opt/homebrew/Cellar", "/opt/homebrew/opt", "/opt/homebrew/share/git-core", "/opt/local/bin", "/opt/local/lib", "/opt/local/libexec", "/opt/local/share/git-core", "/nix/store",
     ];
     let mut rules = seatbelt(&writes.iter().map(PathBuf::as_path).collect::<Vec<_>>())?;
     rules.push_str("(deny file-read-data (subpath \"/\"))\n(allow file-read-data (literal \"/\"))\n");
-    for path in SYSTEM.iter().map(Path::new).chain(programs.iter().chain(reads).chain(writes).map(PathBuf::as_path)) {
+    let folders = SYSTEM.iter().map(Path::new).chain(programs.iter().chain(reads).chain(writes).map(PathBuf::as_path)).map(|path| (path, "subpath"));
+    // (By its own path alone: were it a folder by then, nothing in it.)
+    for (path, by) in folders.chain(read_files.iter().map(|file| (file.as_path(), "literal"))) {
         // (All there is would be let in again.)
         if path.parent().is_none() {
             return Err(format!("{}: git is not kept to what it reads in all of a disk", path.display()));
         }
-        rules.push_str(&format!("(allow file-read-data (subpath {}))\n", quoted(path)?));
+        rules.push_str(&format!("(allow file-read-data ({by} {}))\n", quoted(path)?));
     }
     rules.push_str("(allow file-read-data (regex #\"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db$\"))\n");
     Ok(rules)
@@ -216,7 +225,7 @@ mod tests {
     #[test]
     fn a_macs_profile_for_a_reader_keeps_all_but_its_folders_from_it() {
         let of = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<Vec<_>>();
-        let profile = seatbelt_reading(&of(&["/code/a/own"]), &of(&["/Users/a/git/bin/git"]), &of(&["/private/var/folders/x/pill-git-1"])).unwrap();
+        let profile = seatbelt_reading(&of(&["/code/a/own"]), &of(&["/Users/a/git/bin/git"]), &[], &of(&["/private/var/folders/x/pill-git-1"])).unwrap();
         // All is denied first, and nothing after.
         let denied = profile.find("(deny file-read-data (subpath \"/\"))\n").unwrap();
         assert_eq!(profile.matches("(deny file-read").count(), 1, "{profile}");
@@ -233,8 +242,25 @@ mod tests {
         assert!(profile.ends_with("(allow file-read-data (regex #\"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db$\"))\n"), "{profile}");
         assert_eq!(profile.matches("(allow file-write* file-link (subpath").count(), 1, "{profile}");
         assert!(profile.contains("(allow file-write* file-link (subpath \"/private/var/folders/x/pill-git-1\"))"));
-        assert!(seatbelt_reading(&of(&["/a\n(allow file-read-data)"]), &[], &[]).is_err());
-        assert!(seatbelt_reading(&of(&["/"]), &[], &[]).is_err());
+        assert!(seatbelt_reading(&of(&["/a\n(allow file-read-data)"]), &[], &[], &[]).is_err());
+        assert!(seatbelt_reading(&of(&["/"]), &[], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn a_macs_profile_gives_a_file_by_its_own_path_and_not_the_folder_it_is_in() {
+        let of = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let bundle = "/Users/a/.pill/node/git-handoffs/gh-\"1\".in";
+        let profile = seatbelt_reading(&of(&["/code/a/own"]), &[], &of(&[bundle]), &[]).unwrap();
+        let denied = profile.find("(deny file-read-data (subpath \"/\"))\n").unwrap();
+        let given = profile.find("(allow file-read-data (literal \"/Users/a/.pill/node/git-handoffs/gh-\\\"1\\\".in\"))\n").unwrap();
+        assert!(denied < given, "{profile}");
+        // Named once, and nothing above it at all: no other bundle staged there.
+        assert_eq!(profile.matches("/Users/a").count(), 1, "{profile}");
+        // (The other is `/`, which lists what is there.)
+        assert_eq!(profile.matches("(allow file-read-data (literal ").count(), 2, "{profile}");
+        for bad in ["/", "/a\n(allow file-read-data)"] {
+            assert!(seatbelt_reading(&[], &[], &of(&[bad]), &[]).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -1431,10 +1431,21 @@ function LivePage(props: { page: string; html: string; adapter: DeliverableAdapt
           />
         )}
       </Show>
-      {/* A narrow surface's one line of tools has no room for it: it stands over the page's foot there (adapters.css). */}
       <Show when={whole() && !props.gone}>
-        <ZoomTool zoom={props.zoom} class="dla-zoom-over" />
+        <PageFoot zoom={props.zoom} />
       </Show>
+    </div>
+  );
+}
+
+/**
+ * The line under a page, never over it: a page's own buttons at its foot (an app's Pause and Reset) are always clear.
+ * It holds the zoom where the tools' own line has no room for it, and is not drawn where it has (adapters.css).
+ */
+function PageFoot(props: { zoom: PageZoom }): JSX.Element {
+  return (
+    <div class="dla-page-foot">
+      <ZoomTool zoom={props.zoom} class="dla-zoom-foot" />
     </div>
   );
 }

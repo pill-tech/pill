@@ -11364,3 +11364,19 @@ async fn a_warm_caches_refusal_of_a_bridge_past_what_is_sent_stands_unless_a_syn
     let got = fetch(&w, "gho_late", &full).await.unwrap();
     assert_eq!((got["bridged_commits"].as_u64(), got["commit"].as_str()), (Some(1), Some(late.as_str())), "{got}");
 }
+
+/// `git_fetch` with no `repo`, of several, on a machine that is connected
+/// but does not answer: `repo` is asked for within [`ORIGIN_WAIT`], never
+/// after the wait a bundle is given ([`NODE_WAIT`]).
+#[tokio::test(start_paused = true)]
+async fn a_machine_that_does_not_say_its_origin_never_holds_up_the_refusal_to_guess() {
+    let tmp = Tmp::new();
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let several = ProjectOrigin { bare: tmp.0.join("never-reached.git"), repos: vec!["https://github.com/org/other".into(), "https://github.com/org/proj".into()] };
+    let began = tokio::time::Instant::now();
+    let why = git_fetch_with(&project_flow(&store, &project, &several, &SilentNode, &thread_n(83), false, 1), &json!({ "branch": "main" }), false, true).await.unwrap_err();
+    assert_eq!(why, pick_repo(&several.repos, None).unwrap_err());
+    let waited = began.elapsed();
+    assert!(waited >= ORIGIN_WAIT && waited < ORIGIN_WAIT * 2 && ORIGIN_WAIT < NODE_WAIT, "{waited:?}");
+}

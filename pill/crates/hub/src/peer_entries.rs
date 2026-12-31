@@ -34,7 +34,8 @@
 //! What is open is held here, in memory, at most [`OPEN_MOST`]: after a
 //! hub restart an answer to a question asked before it still shows on the
 //! asker as a [`EntryBody::PeerAnswer`], read from the record's event, as
-//! `Late` or `Woke` ([`PeerEntries::came_back`]). What a hub before this
+//! `Late` or `Woke`, unless the asker still waits on it: it then settles
+//! the asker's own entry ([`PeerEntries::came_back`]). What a hub before this
 //! one left open is settled a little after each node is first back
 //! ([`PeerEntries::node_up`], [`PeerEntries::settle_orphans`]), read from
 //! the node's transcripts ([`Transcripts::peers_of`]) and the record. The
@@ -44,17 +45,19 @@
 //! (`Inner::adopted_out`) and settles in place as the wait ends, a wait
 //! longer than one call as an open one does (answered between two calls of
 //! it, in place); one whose wait already ended on this hub, before it was
-//! looked for, closes as it ended (`Inner::resolved_out`); any other no
-//! longer waits (`TimedOut`, when its asker stopped if this hub saw it, else
-//! now), and one sent without waiting stays `Sent`; each closes. One the
-//! turn asks again ([`PeerEntries::waits_again`]) waits again: its entry
-//! taken up for as long again, one this run closed as no longer waited for
-//! taken up again (`Inner::closed_out`), and a wait kept as ended before it
-//! was looked for no longer holds. The asked thread's, where its
-//! question is still out and its asker still there, is taken up again
-//! (`Inner::adopted`) and settles in place as it is answered or given back;
-//! otherwise it closes as answered or given back where this hub saw it
-//! (`Inner::resolved`), as no longer waited for where its asker is gone (as
+//! looked for, closes as it ended (`Inner::resolved_out`), and an answer
+//! that ended it so with no entry found to show it shows as one of its own,
+//! `Late` (`Inner::unplaced`); any other no longer waits (`TimedOut`, when
+//! its asker stopped if this hub saw it, else now), and one sent without
+//! waiting stays `Sent`; each closes. One the turn asks again
+//! ([`PeerEntries::waits_again`]) waits again: its entry taken up for as
+//! long again, one this run closed as no longer waited for taken up again
+//! (`Inner::closed_out`), and a wait kept as ended before it was looked for
+//! no longer holds. The asked thread's, where its question is still out and
+//! its asker still there, is taken up again (`Inner::adopted`) and settles
+//! in place as it is answered or given back; otherwise it closes as
+//! answered or given back where this hub saw it (`Inner::resolved`), as no
+//! longer waited for where its asker is gone (as
 //! [`PeerEntries::asker_gone`] says it), and as ended where its question is
 //! no longer out.
 //!
@@ -274,6 +277,9 @@ struct Inner {
     ours_order: VecDeque<String>,
     /// The nodes looked over for orphans in this hub's run: each once.
     scanned: HashSet<NodeId>,
+    /// Those of them looked over to the end: no entry a hub before this one
+    /// left is found there any more.
+    looked: HashSet<NodeId>,
     /// The asked thread's entries a hub before this one left waiting,
     /// whose question is still out: settled in place as it is answered or
     /// given back, or its asker goes.
@@ -293,6 +299,11 @@ struct Inner {
     /// [`RESOLVED_MOST`].
     resolved_out: HashMap<String, Leg>,
     resolved_out_order: VecDeque<String>,
+    /// The answers in `resolved_out` no call took, by question, each as an
+    /// answer of its own: said once its asker's node was looked over and no
+    /// entry there shows it ([`Inner::looked_over`]). Only of questions
+    /// `resolved_out` keeps.
+    unplaced: HashMap<String, Said>,
     /// The asker's entries this run closed of questions it does not hold
     /// (taken up and settled, or a hub before this one's settled when
     /// looked for), as last said, by question: one its turn asks again
@@ -384,13 +395,20 @@ fn orphan_settled(entry: &EntryBody, asker_alive: bool, pending: bool, resolved:
 /// waiting (any other: as [`orphan_settled`] says). As its wait ended on
 /// this hub before it was looked for (`resolved_out`); else taken up while
 /// the record still waits on it (`still_waits`); else no longer waited
-/// for, since its asker stopped (`stopped_at`) or now.
+/// for, since its asker stopped (`stopped_at`) or now. One that hub left
+/// timed out while the record still waited on it is answered too where its
+/// answer came in place here: that answer shows nowhere else
+/// ([`PeerEntries::came_back`]).
 fn outgoing_settled(entry: &EntryBody, still_waits: bool, resolved_out: Option<&Leg>, stopped_at: Option<Millis>, now: Millis) -> Option<Orphan> {
-    let EntryBody::PeerAsk { direction: PeerDirection::Outgoing, blocking: true, state: PeerAskState::Waiting, .. } = entry else {
+    let EntryBody::PeerAsk { direction: PeerDirection::Outgoing, blocking: true, state: state @ (PeerAskState::Waiting | PeerAskState::TimedOut), .. } = entry else {
         return orphan_settled(entry, true, false, None, now);
     };
-    if let Some(leg) = resolved_out {
+    let waiting = *state == PeerAskState::Waiting;
+    if let Some(leg) = resolved_out.filter(|leg| waiting || leg.state == PeerAskState::Answered) {
         return Some(Orphan::Close(Box::new(with_leg(entry, leg))));
+    }
+    if !waiting {
+        return orphan_settled(entry, true, false, None, now);
     }
     if still_waits {
         return Some(Orphan::Adopt);
@@ -479,6 +497,7 @@ impl Inner {
         while self.resolved_out_order.len() > RESOLVED_MOST {
             if let Some(oldest) = self.resolved_out_order.pop_front() {
                 self.resolved_out.remove(&oldest);
+                self.unplaced.remove(&oldest);
             }
         }
     }
@@ -573,6 +592,15 @@ impl Inner {
                 None
             }
         }
+    }
+
+    /// `node` was looked over to the end, holding the threads `on` says: the
+    /// answers kept for an entry of theirs that was not found (it never
+    /// reached the transcript), to say now, each as an answer of its own.
+    fn looked_over(&mut self, node: &NodeId, on: impl Fn(&ThreadId) -> bool) -> Vec<Said> {
+        self.looked.insert(node.clone());
+        let ids: Vec<String> = self.resolved_out_order.iter().filter(|id| self.unplaced.get(*id).is_some_and(|said| on(&said.thread))).cloned().collect();
+        ids.iter().filter_map(|id| self.unplaced.remove(id)).collect()
     }
 
     /// This run began `id`.
@@ -696,8 +724,11 @@ pub struct CameBack<'a> {
     /// `waiting`, the next not yet made), an answer is `waited` but not
     /// `delivered`: it is still the answer the asker waits on, and settles
     /// its entry in place. The record may still say `waited` for a wait the
-    /// hub has stopped on its side (a call its node gave up): that entry is
-    /// `TimedOut` already, so only one still `Waiting` settles in place.
+    /// hub has stopped on its side (a call its node gave up): an entry this
+    /// hub holds is `TimedOut` already then, so of those only one still
+    /// `Waiting` settles in place. One a hub before this one left, not
+    /// looked for yet, settles in place whether that hub left it `Waiting`
+    /// or `TimedOut` ([`outgoing_settled`]).
     pub waited: bool,
     /// When the record took it (the event's time).
     pub at: Millis,
@@ -949,6 +980,7 @@ impl PeerEntries {
         inner.pending.retain(|(of, _), _| of != thread);
         inner.adopted.retain(|_, adopted| &adopted.asked != thread);
         inner.adopted_out.retain(|_, adopted| &adopted.asker != thread);
+        inner.unplaced.retain(|_, said| &said.thread != thread);
         inner.closed_out.retain(|_, closed| &closed.asker != thread);
         let kept: HashSet<String> = inner.closed_out.keys().cloned().collect();
         inner.closed_out_order.retain(|id| kept.contains(id));
@@ -1000,7 +1032,15 @@ impl PeerEntries {
     /// running turn (`Async`); but where the asker's entry a hub before this
     /// one left is taken up, an answer a call took, or one that came between
     /// two calls of its wait, settles it in place as an open one does, with
-    /// no answer of its own. A question given back then shows nothing
+    /// no answer of its own. So does one that came before that entry was
+    /// looked for ([`ORPHAN_GRACE`]) while the record still waited on it
+    /// (`waited`, not `queued`), with no call parked yet: the node has not
+    /// sent the call again, or its wait is between two calls. It is kept as
+    /// how the wait ended, for the entry to settle by when it is found; where
+    /// none is found to show it, it is late, said then
+    /// (`Inner::unplaced`). Not where this hub saw that wait stop, closed
+    /// the entry already, or looked the asker's node over and took up none:
+    /// the answer is late at once then. A question given back then shows nothing
     /// new on the asker, whose entry a hub before this one left is settled
     /// apart ([`PeerEntries::settle_orphans`]); the asked thread's, taken
     /// up, settles in place, and one not looked for yet is settled so when
@@ -1014,6 +1054,7 @@ impl PeerEntries {
             (false, true, Ok(by)) if !back.delivered => Some(self.names(back.asker, &by).await.1),
             _ => None,
         };
+        let on = self.wired.get().and_then(|wired| wired.transcripts.view(back.asker)).and_then(|view| view.runner());
         let mut inner = self.inner();
         let Some(open) = inner.open.get_mut(back.question) else {
             // The asker's entry a hub before this one left, taken up: in
@@ -1021,11 +1062,27 @@ impl PeerEntries {
             // on it with no call parked (between two calls of one wait), as
             // an open one is; one that woke the asker is waited on in no turn.
             let taken_up = inner.adopted_out.get(back.question).is_some_and(|adopted| &adopted.asker == back.asker);
-            let in_place = back.delivered || (taken_up && back.waited && !back.queued);
+            // Or not looked for yet, its wait not seen to stop here: the
+            // same, settled when it is found (`Inner::resolved_out`). Once
+            // its node was looked over, none is found any more.
+            let pending_orphan = !on.is_some_and(|node| inner.looked.contains(&node))
+                && !inner.ours.contains(back.question)
+                && !inner.closed_out.contains_key(back.question)
+                && !inner.adopted_out.contains_key(back.question)
+                && inner.resolved_out.get(back.question).is_none_or(|leg| leg.state != PeerAskState::TimedOut);
+            let in_place = back.delivered || ((taken_up || pending_orphan) && back.waited && !back.queued);
             let mut said = Vec::new();
-            if let Some(named) = unknown_named.filter(|_| !in_place) {
+            // Of its own, unless in place. In an entry not looked for yet:
+            // kept, should none be found.
+            let mut unplaced = None;
+            if let Some(named) = unknown_named {
                 let arrival = if back.queued { PeerArrival::Woke } else { PeerArrival::Late };
-                said.push(peer_answer(back.asker, back.question, back.by, &named, arrival, back.text));
+                let answer = peer_answer(back.asker, back.question, back.by, &named, arrival, back.text);
+                match (in_place, taken_up) {
+                    (false, _) => said.push(answer),
+                    (true, false) => unplaced = Some(answer),
+                    (true, true) => {}
+                }
             }
             // The asked thread's own entry, where a hub before this one
             // left it waiting: settled in place if it was taken up, else
@@ -1052,6 +1109,9 @@ impl PeerEntries {
                 (true, false) => out.stop(at),
             }
             said.extend(inner.out_ended(back.question, Some(back.asker), out));
+            if let Some(answer) = unplaced {
+                inner.unplaced.insert(back.question.to_owned(), answer);
+            }
             self.say_all(&mut inner, said);
             return;
         };
@@ -1160,8 +1220,10 @@ impl PeerEntries {
     /// each question its transcripts still say is open that this run does
     /// not hold, began or took up already (`Inner::orphan`), as
     /// [`orphan_settled`] says, from what the record says of its asker and
-    /// whether its question is still out. Said as any entry is (kept for a
-    /// node away). How many it closed.
+    /// whether its question is still out. Then each answer kept for an entry
+    /// that none of them shows is said as one of its own
+    /// ([`Inner::looked_over`]). Said as any entry is (kept for a node away).
+    /// How many it closed.
     pub async fn settle_orphans(&self, node: &NodeId) -> usize {
         let Some(wired) = self.wired.get() else { return 0 };
         let (transcripts, on) = (wired.transcripts.clone(), node.clone());
@@ -1190,9 +1252,6 @@ impl PeerEntries {
             let inner = self.inner();
             found.into_iter().filter(|(_, entry)| inner.orphan(entry)).collect()
         };
-        if orphans.is_empty() {
-            return 0;
-        }
         // What the record says of each asked thread's question (whether its
         // asker is still there, and whether the question is still out), and
         // of each asker's blocking wait (whether its turn runs and still
@@ -1265,6 +1324,9 @@ impl PeerEntries {
                 (Some(Orphan::Close(closed)), _) => {
                     eprintln!("pill-hub: question {ask_id} on thread {thread} was left open by a hub before this one: settled");
                     if direction == PeerDirection::Outgoing {
+                        if matches!(&*closed, EntryBody::PeerAsk { state: PeerAskState::Answered, .. }) {
+                            inner.unplaced.remove(&ask_id);
+                        }
                         inner.close_out(&ask_id, AdoptedOut { asker: thread.clone(), entry: (*closed).clone() });
                     }
                     said.push(Said { thread, key: ask_key(&ask_id), open: false, entry: *closed });
@@ -1279,6 +1341,7 @@ impl PeerEntries {
             }
         }
         let settled = said.len();
+        said.extend(inner.looked_over(node, |thread| wired.transcripts.view(thread).is_some_and(|view| view.held_by(node))));
         self.say_all(&mut inner, said);
         settled
     }
@@ -1703,15 +1766,150 @@ mod tests {
     }
 
     /// After a restart nothing is held of the question: an answer the
-    /// record still waited on, taken by no call, still shows as an answer
-    /// of its own, so it is never lost.
+    /// record still waited on, taken by no call (the node has not sent it
+    /// again yet), is no answer of its own. It is kept as how the wait
+    /// ended, and the asker's entry settles answered by it when it is
+    /// looked for: one still waiting, and one the hub before had timed out
+    /// while the record waited on, so the answer is never lost.
     #[tokio::test]
-    async fn an_answer_the_record_waited_on_after_a_restart_still_shows() {
+    async fn an_answer_the_record_waited_on_before_its_orphan_is_looked_for_settles_it_in_place() {
         let peer = thread(PEER).to_string();
         let entries = PeerEntries::default();
         entries.came_back(back_waited("q1", &peer, true, "8443", false, false, true, 40)).await;
-        assert_eq!(answers_said(&entries), vec![(PeerArrival::Late, "8443".to_owned())]);
+        assert!(answers_said(&entries).is_empty(), "no answer of its own");
+        assert!(said(&entries).is_empty(), "nothing is said until it is looked for");
         assert_eq!(entries.open(), 0);
+        let leg = entries.inner().resolved_out.get("q1").cloned().expect("kept");
+        assert_eq!((leg.state, leg.answer.as_deref(), leg.answered_at), (PeerAskState::Answered, Some("8443"), Some(40)));
+        for state in [PeerAskState::Waiting, PeerAskState::TimedOut] {
+            for still_waits in [true, false] {
+                let entry = left("q1", PeerDirection::Outgoing, true, state);
+                assert_eq!(closed(outgoing_settled(&entry, still_waits, Some(&leg), None, 90)), (PeerAskState::Answered, Some("8443".into()), Some(40)), "{state:?}");
+            }
+        }
+        // The call the node sends again is told the same: nothing more.
+        entries.wait_over("q1", &answered("8443"));
+        assert!(said(&entries).is_empty());
+        assert_eq!(entries.inner().resolved_out.get("q1").map(|leg| leg.state), Some(PeerAskState::Answered));
+    }
+
+    /// This hub saw the wait stop before the answer came (its call given
+    /// up, or the record's time out): the answer is late, and the wait
+    /// stays timed out for its orphan.
+    #[tokio::test]
+    async fn an_answer_after_an_orphans_wait_stopped_here_still_arrives_late() {
+        let peer = thread(PEER).to_string();
+        for by_record in [false, true] {
+            let entries = PeerEntries::default();
+            match by_record {
+                true => entries.waited(&thread(ASKER), "q1", 30),
+                false => entries.wait_over("q1", &WaitOver::GivenUp),
+            }
+            assert_eq!(entries.inner().resolved_out.get("q1").map(|leg| leg.state), Some(PeerAskState::TimedOut));
+            entries.came_back(back_waited("q1", &peer, true, "8443", false, false, true, 40)).await;
+            assert_eq!(answers_said(&entries), vec![(PeerArrival::Late, "8443".to_owned())], "by_record: {by_record}");
+            let leg = entries.inner().resolved_out.get("q1").cloned().expect("kept");
+            assert_eq!((leg.state, leg.answer.as_deref()), (PeerAskState::TimedOut, None), "stays timed out");
+            assert_eq!(closed(outgoing_settled(&left("q1", PeerDirection::Outgoing, true, PeerAskState::Waiting), true, Some(&leg), None, 90)).0, PeerAskState::TimedOut);
+        }
+    }
+
+    /// The asker's entry was looked for and closed as no longer waited for,
+    /// and its turn did not ask again: the answer is late.
+    #[tokio::test]
+    async fn an_answer_to_an_orphan_closed_already_arrives_late() {
+        let peer = thread(PEER).to_string();
+        let entries = PeerEntries::default();
+        entries.inner().close_out("q1", AdoptedOut { asker: thread(ASKER), entry: left("q1", PeerDirection::Outgoing, true, PeerAskState::TimedOut) });
+        entries.came_back(back_waited("q1", &peer, true, "8443", false, false, true, 40)).await;
+        assert_eq!(answers_said(&entries), vec![(PeerArrival::Late, "8443".to_owned())]);
+        assert_eq!(count_of(&entries, ASKER, PeerAskState::Answered), 0);
+    }
+
+    /// The asker's entry never reached its transcript before the hub that
+    /// said it was gone: an answer the record waited on is late, not lost.
+    /// One that came before the asker's node was looked over is said once it
+    /// was and no entry shows it; one after, at once. Where an entry is found,
+    /// it alone shows the answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_whose_orphan_is_not_found_arrives_late() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-peer-unplaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let (node, other) = (NodeId::parse("nod_01JD0000000000000000000051").unwrap(), NodeId::parse("nod_01JD0000000000000000000052").unwrap());
+        let peer = thread(PEER).to_string();
+        // The asker's transcript, on its node, with one entry left waiting.
+        let piece = pill_proto::wire::EntryFrame {
+            thread: thread(ASKER),
+            seq: 1,
+            at: 10,
+            block: 70,
+            open: true,
+            entry: Some(left("found", PeerDirection::Outgoing, true, PeerAskState::Waiting)),
+            detail: None,
+            turn: None,
+            ask: None,
+            retract: false,
+        };
+        assert_eq!(hub.transcripts.take(&node, &piece), crate::transcripts::Taken::Next);
+        hub.transcripts.write(&node, piece).await;
+        hub.transcripts.flush().await;
+        assert!(hub.transcripts.view(&thread(ASKER)).is_some_and(|view| view.held_by(&node)));
+        assert_eq!(hub.transcripts.peers_of(&thread(ASKER)).unwrap().len(), 1, "the entry left is written");
+        let entries = PeerEntries::default();
+        entries.wire(hub.nodes.clone(), hub.record.clone(), hub.transcripts.clone(), clock);
+
+        for q in ["found", "unwritten"] {
+            entries.came_back(back_waited(q, &peer, true, q, false, false, true, 40)).await;
+        }
+        entries.settle_orphans(&other).await;
+        assert!(answers_said(&entries).is_empty(), "its own node is not looked over yet");
+
+        assert_eq!(entries.settle_orphans(&node).await, 1);
+        assert_eq!(last_ask(&entries, ASKER), (PeerAskState::Answered, Some("found".into()), Some(40), false), "in place");
+        assert_eq!(answers_said(&entries), vec![(PeerArrival::Late, "unwritten".to_owned())]);
+        assert!(entries.inner().unplaced.is_empty());
+
+        entries.came_back(back_waited("after", &peer, true, "after", false, false, true, 50)).await;
+        assert_eq!(answers_said(&entries), vec![(PeerArrival::Late, "unwritten".to_owned()), (PeerArrival::Late, "after".to_owned())]);
+        assert!(entries.inner().unplaced.is_empty());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An answer kept for an entry not looked for yet goes with what was
+    /// kept of its question, and with its asker.
+    #[tokio::test]
+    async fn an_answer_kept_for_its_orphan_is_let_go_with_its_question_or_asker() {
+        let peer = thread(PEER).to_string();
+        let entries = PeerEntries::default();
+        entries.came_back(back_waited("q0", &peer, true, "8443", false, false, true, 40)).await;
+        assert!(entries.inner().unplaced.contains_key("q0"));
+        for n in 1..=RESOLVED_MOST {
+            entries.inner().resolve_out(&format!("q{n}"), Leg::new(PeerAskState::TimedOut));
+        }
+        assert!(entries.inner().unplaced.is_empty(), "no more kept than the waits that ended");
+        entries.came_back(back_waited("last", &peer, true, "8443", false, false, true, 40)).await;
+        assert!(entries.inner().unplaced.contains_key("last"));
+        entries.thread_removed(&thread(ASKER));
+        assert!(entries.inner().unplaced.is_empty());
+    }
+
+    /// Before its orphan is looked for, an answer the record no longer
+    /// waited on arrives late, and one that wakes the asker arrives woke.
+    #[tokio::test]
+    async fn an_answer_not_waited_on_or_waking_after_a_restart_shows_on_its_own() {
+        let peer = thread(PEER).to_string();
+        for (queued, waited, arrival) in [(false, false, PeerArrival::Late), (true, false, PeerArrival::Woke), (true, true, PeerArrival::Woke)] {
+            let entries = PeerEntries::default();
+            entries.came_back(back_waited("q1", &peer, true, "8443", queued, false, waited, 40)).await;
+            assert_eq!(answers_said(&entries), vec![(arrival, "8443".to_owned())], "queued: {queued}, waited: {waited}");
+            assert_eq!(entries.inner().resolved_out.get("q1").map(|leg| leg.state), Some(PeerAskState::TimedOut));
+        }
     }
 
     #[tokio::test]

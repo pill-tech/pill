@@ -16,11 +16,16 @@
 //! the hub and the node hold (proto's `argparse_blocked_flag`); and the
 //! audited Python `argparse` built-ins turn it on.
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest};
-use pill_plugin::runner::{argparse_blocked_flag_in, blocked_flag_in, check_blocked_flags, check_blocked_flags_for_tier, exec_integration, exec_setup_step, ExecRequest, ProfileId, RunnerError};
+use pill_plugin::runner::{argparse_blocked_flag_in, blocked_flag_in, check_blocked_flags, check_blocked_flags_for_tier, RunnerError};
+#[cfg(unix)]
+use pill_plugin::runner::{exec_integration, exec_setup_step, ExecRequest, ProfileId};
 use pill_proto::integrations_exec::{argparse_blocked_flag, argparse_blocked_flag_reason, passes_argparse_cluster_flag, passes_flag, BlockedFlagRule};
 use serde_json::{json, Value};
 
@@ -248,8 +253,10 @@ fn the_runners_rule_is_the_hubs_and_the_nodes() {
     assert!(blocked_flag_in(&rules, &[], &[], &v(&["lookup", "-mb"])).is_some());
 }
 
+#[cfg(unix)]
 struct TempDir(PathBuf);
 
+#[cfg(unix)]
 impl TempDir {
     fn new(label: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("pill-argparse-{label}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -262,12 +269,14 @@ impl TempDir {
     }
 }
 
+#[cfg(unix)]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(unix)]
 fn echo() -> PathBuf {
     std::env::var_os("PATH")
         .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("echo")).find(|candidate| candidate.is_file()))
@@ -317,9 +326,16 @@ async fn the_runner_refuses_before_anything_starts_and_setup_steps_are_the_hosts
 /// read older `argparse` clusters (the Click ones refuse `-m=b` themselves).
 #[test]
 fn the_python_argparse_builtins_turn_it_on() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
-    for name in ["adeu", "burp-suite", "citeurl", "opentimelineio", "prowler"] {
-        let raw: Value = serde_json::from_str(&std::fs::read_to_string(root.join(name).join("pill-plugin.json")).unwrap()).unwrap();
+    // Each path whole and literal: the merge train's drift guard reads them
+    // here, for RUNTIME_READS (pill-merge-train.mjs).
+    for (name, manifest) in [
+        ("adeu", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/adeu/pill-plugin.json")),
+        ("burp-suite", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/burp-suite/pill-plugin.json")),
+        ("citeurl", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/citeurl/pill-plugin.json")),
+        ("opentimelineio", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/opentimelineio/pill-plugin.json")),
+        ("prowler", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/prowler/pill-plugin.json")),
+    ] {
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap();
         let manifest = IntegrationManifest::from_value(raw).unwrap();
         assert!(manifest.runtime.argparse_clusters(), "{name}: runtime.argparse_clusters");
         let letters: Vec<&str> = manifest.runtime.blocked_flags.iter().map(|entry| entry.flag.as_str()).filter(|flag| flag.len() == 2 && !flag.starts_with("--")).collect();

@@ -56,6 +56,39 @@ const BANNED: &[&str] = &[
 /// their packages, calls and hosts above are looked for.
 const SOURCE_ONLY: &[&str] = &["posthog", "mixpanel", "statsig"];
 
+/// A vendor's SDK by its exact package or call: what no catalog test needs to
+/// name, so it is looked for there whatever the catalog names
+/// ([`catalog_test_banned`]). Narrow on purpose: a manifest may well install
+/// `@sentry/cli` or have a `hotjar` entry, and its tests then name them. Each
+/// holds a banned word, so everywhere else that word finds it. No manifest
+/// may name one, or [`catalog_literals`] would pass over it:
+/// `scripts/audit-integrations.mjs` refuses it, by its own copy of this list
+/// ([`the_integration_audit_refuses_the_same_sdks`]).
+const SDK_WORDS: &[&str] = &[
+    "@posthog/ai",
+    "posthog-js",
+    "posthog-node",
+    "posthog-rs",
+    "posthog_rs",
+    "posthog-react-native",
+    "posthog.init(",
+    "posthog.capture(",
+    "posthog.identify(",
+    "@sentry/browser",
+    "@sentry/node",
+    "mixpanel-browser",
+    "mixpanel-node",
+    "mixpanel.init(",
+    "mixpanel.track(",
+    "@amplitude/analytics-",
+    "@datadog/browser-",
+    "@statsig/js-client",
+    "statsig-js",
+    "statsig-node",
+    "hotjar.initialize(",
+    "gtag(",
+];
+
 fn source_banned() -> Vec<&'static str> {
     BANNED.iter().chain(SOURCE_ONLY).copied().collect()
 }
@@ -101,9 +134,9 @@ const CATALOG_FILES: &[&str] = &[
 /// Tests of that catalog. They name its entries, setup pages and site hosts
 /// to check the manifests; they ship nothing, so in them every banned word
 /// is looked for but those the catalog itself names
-/// ([`catalog_test_banned`]: an SDK package, an SDK call or a vendor the
-/// catalog has no entry for is still found). A catalog test is one named for
-/// it, so a new one needs no entry here: a test file directly in
+/// ([`catalog_test_banned`]: an SDK's package or call in [`SDK_WORDS`], or a
+/// vendor the catalog does not name, is still found). A catalog test is one
+/// named for it, so a new one needs no entry here: a test file directly in
 /// `crates/<crate>/tests/` or in its `integrations` group's folder there,
 /// named `integration*.rs`, or directly in `client/app/test/` named
 /// `integrations-*.test.mjs`; and the plugin crate's `mcp_triggers_*.rs`,
@@ -186,10 +219,14 @@ fn catalog_strings(root: &Path) -> Vec<String> {
 }
 
 /// The banned words a catalog test is held to: the source's, but those
-/// that some catalog string itself names (today `posthog`, `posthog.com`,
-/// `sentry.io` and `datadoghq`). It follows the catalog, with no list to keep.
+/// that some catalog string itself names (`posthog.com`, say), which follows
+/// the catalog with no list to keep; and every one of [`SDK_WORDS`], whatever
+/// the catalog names.
 fn catalog_test_banned(strings: &[String]) -> Vec<&'static str> {
-    source_banned().into_iter().filter(|b| !strings.iter().any(|s| s.to_ascii_lowercase().contains(b))).collect()
+    let named = |word: &str| strings.iter().any(|s| s.to_ascii_lowercase().contains(word));
+    let mut held: Vec<&'static str> = source_banned().into_iter().filter(|b| SDK_WORDS.contains(b) || !named(b)).collect();
+    held.extend(SDK_WORDS.iter().filter(|w| !BANNED.contains(w)));
+    held
 }
 
 /// Each of `strings` that names one of `banned`, as the catalog files and
@@ -263,6 +300,14 @@ const V1_0_1_NOTES: &[&str] = &[
     "restores posthog (including its read-only permission level), datadog, neon, todoist, and stripe with hosted browser sign-in",
 ];
 
+/// Agent Browser's guide to deriving a site's API client, shipped word for
+/// word as upstream has it, which may name Hotjar: in the one phrase that
+/// tells an agent to ignore a page's calls to analytics.
+const DERIVE_CLIENT_GUIDE: &str = "crates/node/src/integrations/agent_browser_skills/skill-data/derive-client/SKILL.md";
+
+/// That phrase, exactly (lowercase, as the scan compares).
+const DERIVE_CLIENT_IGNORES: &str = "ignore analytics and infrastructure noise: telemetry endpoints (`/collect`, `/track`, `/beacon`, `/log`), third-party domains (google-analytics, segment, sentry, datadog, intercom, hotjar), and static assets.";
+
 /// The source scan: what it looks for, and what it passes over in the
 /// catalog's own files.
 struct Scan {
@@ -303,7 +348,8 @@ impl Scan {
 /// the line that spells the name of PostHog's catalog entry; in the Vault's
 /// brand marks, the line that lists the services known by name alone; in the
 /// v1.0.1 release's manifest, its changelog's two phrases on PostHog's
-/// sign-in; and nothing else. Elsewhere, nothing.
+/// sign-in; in Agent Browser's derive-client guide, the phrase that says
+/// which calls to ignore; and nothing else. Elsewhere, nothing.
 fn passed_over(rel: &Path) -> Vec<String> {
     if rel == Path::new(CODEX_HARNESS) {
         vec![CODEX_GATES_OFF.to_owned()]
@@ -313,6 +359,8 @@ fn passed_over(rel: &Path) -> Vec<String> {
         vec![VAULT_NAMED_ALSO.to_owned()]
     } else if rel == Path::new(V1_0_1_MANIFEST) {
         V1_0_1_NOTES.iter().map(|phrase| (*phrase).to_owned()).collect()
+    } else if rel == Path::new(DERIVE_CLIENT_GUIDE) {
+        vec![DERIVE_CLIENT_IGNORES.to_owned()]
     } else {
         Vec::new()
     }
@@ -395,13 +443,30 @@ fn the_built_app_names_no_telemetry_vendor() {
 /// SDK, call or ingest host is found in a catalog file, in any other source
 /// file and in the bundle; a catalog literal is found outside the catalog
 /// files; a catalog test is held to every banned word the catalog does not
-/// itself name. The catalog's strings are read, never written here, so a
-/// manifest's edit cannot turn this red.
+/// itself name, and to an SDK's whatever it names. Held to a catalog of its
+/// own, never the real one: a manifest-only change is merged with no Rust
+/// built, so none may turn this red. The scans above read the real one.
 #[test]
 fn a_catalog_literal_hides_nothing_else() {
-    let root = pill();
     let source = source_banned();
-    let strings = catalog_strings(&root);
+    // Vendors as manifests name them: a folder, a name, a host, a page, a
+    // package, prose, and characters a literal escapes.
+    let strings = [
+        "posthog",
+        "mixpanel",
+        "Statsig",
+        "hotjar",
+        "mcp.posthog.com",
+        "https://docs.sentry.io/product/sentry-mcp/",
+        "mcp-eu.mixpanel.com",
+        "app.datadoghq.com",
+        "@sentry/cli",
+        "npm install -g \"@sentry/cli\"",
+        "Reads PostHog's flags.\nNever a `write`.",
+        "$HOME\\.posthog",
+        "resend",
+    ]
+    .map(str::to_owned);
     let source_literals = catalog_literals(&strings, &source);
     let built_literals = catalog_literals(&strings, BANNED);
 
@@ -467,10 +532,19 @@ fn a_catalog_literal_hides_nothing_else() {
     let test_banned = catalog_test_banned(&strings);
     for word in &source {
         let catalog_names_it = strings.iter().any(|s| s.to_ascii_lowercase().contains(word));
-        assert_eq!(test_banned.contains(word), !catalog_names_it, "a catalog test may name {word} only as the catalog does");
+        assert_eq!(test_banned.contains(word), SDK_WORDS.contains(word) || !catalog_names_it, "a catalog test may name {word} only as the catalog does");
     }
+    for word in SDK_WORDS {
+        assert!(BANNED.iter().any(|b| word.contains(b)), "{word} is looked for in catalog tests alone: ban it, or a word it holds, everywhere");
+    }
+    // A catalog that names every banned word, SDKs and all: the most any
+    // manifest could take off the list.
+    let everything: Vec<String> = source.iter().chain(SDK_WORDS).map(|word| (*word).to_owned()).collect();
+    let least_banned = catalog_test_banned(&everything);
+    assert!(least_banned.iter().all(|word| SDK_WORDS.contains(word)), "nothing but the SDKs is left: {least_banned:?}");
     for sdk in [
         "import * as Sentry from \"@sentry/node\";",
+        "import * as Sentry from \"@sentry/browser\";",
         "import posthog from \"posthog-js\";",
         "posthog.init(key)",
         "posthog.capture(\"signup\")",
@@ -480,12 +554,26 @@ fn a_catalog_literal_hides_nothing_else() {
         "import { StatsigClient } from \"@statsig/js-client\";",
         "hotjar.initialize(id)",
     ] {
-        assert!(!named(sdk, &test_banned, &[]).is_empty(), "a catalog test never names an SDK: {sdk}");
+        for held in [&test_banned, &least_banned] {
+            assert!(!named(sdk, held, &[]).is_empty(), "a catalog test never names an SDK, whatever the catalog names: {sdk}");
+        }
     }
     for s in &vendor {
         let quoted = serde_json::to_string(s).unwrap();
         assert!(named(&quoted, &test_banned, &[]).is_empty(), "a catalog test may quote the catalog: {quoted}");
     }
+}
+
+/// `scripts/audit-integrations.mjs`, which reads every manifest before it is
+/// merged and builds no Rust, refuses one naming any of [`SDK_WORDS`]: its
+/// list is this one, word for word (its `--self-test` checks the same).
+#[test]
+fn the_integration_audit_refuses_the_same_sdks() {
+    let script = std::fs::read_to_string(pill().join("scripts/audit-integrations.mjs")).unwrap();
+    let (_, list) = script.split_once("\nconst TELEMETRY_SDK_WORDS = [\n").expect("TELEMETRY_SDK_WORDS in the audit script");
+    let (list, _) = list.split_once("\n];\n").unwrap();
+    let words: Vec<&str> = list.lines().map(|line| line.trim().trim_start_matches('\'').trim_end_matches("',")).collect();
+    assert_eq!(words, SDK_WORDS);
 }
 
 /// The catalog's descriptions in other languages may name an entry by its
@@ -731,6 +819,49 @@ fn only_the_v1_0_1_manifest_s_changelog_names_posthog_s_sign_in() {
         assert_eq!(lower.matches(phrase).count(), 1, "in its notes: {phrase}");
     }
     assert!(named(&text, &banned, &passed_over(manifest)).is_empty());
+}
+
+/// Agent Browser's derive-client guide may name Hotjar in the one exact
+/// phrase that says which calls to ignore, and in no other way; no other
+/// file, the integration's other guides included, may hold it.
+#[test]
+fn only_the_derive_client_guide_names_hotjar_as_noise_to_ignore() {
+    let banned = source_banned();
+    let guide = Path::new(DERIVE_CLIENT_GUIDE);
+    assert!(named(DERIVE_CLIENT_IGNORES, &banned, &passed_over(guide)).is_empty(), "the phrase that says what to ignore");
+    for (still, vendor) in [
+        ("Ignore hotjar.", "hotjar"),
+        ("third-party domains (google-analytics, segment, sentry, datadog, intercom, hotjar)", "hotjar"),
+        ("<script src=\"https://static.hotjar.com/c/hotjar-1.js\"></script>", "hotjar"),
+        ("import posthog from \"posthog-js\";", "posthog-js"),
+        ("mixpanel.track(\"signup\")", "mixpanel.track("),
+        ("fetch(\"https://o1.ingest.sentry.io/api/1/envelope/\")", "sentry.io"),
+    ] {
+        // Alone, and right after the phrase itself.
+        for text in [still.to_owned(), format!("{DERIVE_CLIENT_IGNORES}{still}")] {
+            let hits = named(&text, &banned, &passed_over(guide));
+            assert!(hits.iter().any(|hit| hit == vendor), "found even in the derive-client guide: {text}: {hits:?}");
+        }
+    }
+    // The phrase worded any other way is not that phrase.
+    let reworded = DERIVE_CLIENT_IGNORES.replace("ignore", "allow");
+    assert_eq!(named(&reworded, &banned, &passed_over(guide)), ["hotjar"], "{reworded}");
+    for elsewhere in [
+        "crates/node/src/integrations/agent_browser_skills/skill-data/core/SKILL.md",
+        "crates/node/src/integrations/agent_browser_skills/derive-client/SKILL.md",
+        "derive-client/SKILL.md",
+        "crates/node/src/integrations.rs",
+        NODE_ACTION_LABELS,
+        VAULT_MARKS,
+        V1_0_1_MANIFEST,
+        CODEX_HARNESS,
+    ] {
+        assert_eq!(named(DERIVE_CLIENT_IGNORES, &banned, &passed_over(Path::new(elsewhere))), ["hotjar"], "found outside the derive-client guide: {elsewhere}");
+    }
+    // The real guide holds the phrase once, and nothing else of the vendor.
+    let text = std::fs::read_to_string(pill().join(DERIVE_CLIENT_GUIDE)).unwrap();
+    assert_eq!(text.to_ascii_lowercase().matches(DERIVE_CLIENT_IGNORES).count(), 1, "upstream reworded it: copy the phrase to DERIVE_CLIENT_IGNORES, or drop this once it no longer names Hotjar");
+    assert!(named(&text, &banned, &passed_over(guide)).is_empty());
 }
 
 fn harness(name: &str) -> serde_json::Value {

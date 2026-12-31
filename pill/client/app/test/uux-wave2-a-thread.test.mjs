@@ -561,7 +561,7 @@ test("T4: both of the pane's thread rows read the title and the role from their 
 
 test("T4: the group starts folded, the job sheet is built on the shipped output, and the pane draws both", () => {
   const tray = source("thread/Tray.tsx");
-  assert.match(tray, /const \[open, setOpen\] = createSignal\(false/);
+  assert.match(tray, /const open = \(\) => !sheet\(\) && props\.room\.drawn\("tray"\);/, "drawn as the foot has room (footRoom.ts, which starts with none open)");
   assert.match(tray, /trayHeaderWords\(props\.items\.length, !!props\.waiting\)/);
   assert.match(tray, /props\.onGone\(\)/, "the group gone with the focus in it gives the composer the focus");
   const sheet = source("thread/JobSheet.tsx");

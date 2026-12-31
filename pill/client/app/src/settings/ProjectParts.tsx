@@ -41,7 +41,7 @@ import { StopsList } from "../shell/Stops";
 import { useReaching } from "./Reach";
 import { keepAsking, overlayOpen } from "./nameFocus";
 import { useTargets } from "./PlaceTargetPicker";
-import { machineLabel } from "./placesWords";
+import { machineHealth, machineLabel } from "./placesWords";
 import { offeredChain } from "../thread/failover";
 import { FailoverBadge, FailoverOrder } from "../thread/FailoverBadge";
 import { LRow, LRows, LSection } from "./DetailParts";
@@ -53,7 +53,7 @@ import { connHealth, connMeta } from "./connections";
 import { newIntegration } from "./briefs";
 import { openSystem } from "./state";
 import { go, settingsAt } from "../route";
-import { lastOn, moved, placesList, unplacedNodes } from "./projectPlaces";
+import { lastOn, machineLineState, moved, placesList, targetLineState, unplacedNodes } from "./projectPlaces";
 import { integrationRows, useCatalog, useMachines } from "./integrations/api";
 import { ActiveLinks, PUBLIC_LINKS_HINT, PUBLIC_LINKS_NAME } from "../chat/SharedLinks";
 import { cardsOnHub } from "../chat/cardsData";
@@ -95,10 +95,10 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
   const machines = createMemo(() => m.places().filter((p) => str(p.kind) === "node" && covered(p)).map((p) => str(p.id)));
   // Machines run a project's tasks and its jobs alike: one order, kept as both lists.
   const order = createMemo(() => placesList(keptOf(s().task_places ?? s().thread_places), machines()));
-  const upOf = (place: string) => {
-    const h = ((health()?.places as Row[] | undefined) ?? []).find((x) => str(x.id) === place);
-    return h ? h.up !== false : true;
-  };
+  // Health's rows are the machines' (`nod_…`), never the places' (`plc_…`): a place is read by the machine it runs on.
+  const healthOf = (node: string, name = "") => (node ? machineHealth(health(), { id: node, name }) : undefined);
+  /** The machine a target runs on (`node:…`, `vm:…`): none for a sandbox provider's. */
+  const targetHealth = (target: string) => healthOf(/^(?:node|vm):(.+)$/.exec(target)?.[1] ?? "");
   const target = () => str(props.project.target) || null;
   /** The hub's own machine: its place is Local, every other machine's is a Machine. */
   const localNode = () => str(m.workspace()?.local_node);
@@ -107,13 +107,13 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
   // A paired machine with no place of its own yet: shown all the same, chosen as a target.
   const unplaced = createMemo(() => unplacedNodes(every(), m.places().map((p) => str(p.node))));
   const lines = createMemo((): PlaceLine[] => [
-    ...isolated().map((t) => ({ key: t.target, name: t.label, chain: offeredChain(every(), t.target), badge: (t.kind === "vm" ? "Isolated VM" : "Cloud sandbox") as Badge, on: target() === t.target, up: t.available, ordered: false })),
-    ...unplaced().map((t) => ({ key: t.target, name: t.label, badge: (t.target === `node:${localNode()}` ? "Local" : "Machine") as Badge, on: target() === t.target, up: t.available, ordered: false })),
+    ...isolated().map((t) => ({ key: t.target, name: t.label, chain: offeredChain(every(), t.target), badge: (t.kind === "vm" ? "Isolated VM" : "Cloud sandbox") as Badge, on: target() === t.target, state: targetLineState(t.available, targetHealth(t.target)), ordered: false })),
+    ...unplaced().map((t) => ({ key: t.target, name: t.label, badge: (t.target === `node:${localNode()}` ? "Local" : "Machine") as Badge, on: target() === t.target, state: targetLineState(t.available, targetHealth(t.target)), ordered: false })),
     ...order().map((x) => {
       const row = m.places().find((p) => str(p.id) === x.place);
       const badge: Badge = row && str(row.node) && str(row.node) === localNode() ? "Local" : "Machine";
       // The hub's own machine named by its container reads "Pill hub", as Places says it (#36979).
-      return { key: x.place, name: machineLabel(str(row?.name), badge === "Local") || t("settings.projectParts.place"), badge, on: x.on, up: upOf(x.place), ordered: true };
+      return { key: x.place, name: machineLabel(str(row?.name), badge === "Local") || t("settings.projectParts.place"), badge, on: x.on, state: machineLineState(healthOf(str(row?.node), str(row?.name))), ordered: true };
     }),
   ]);
   const act = useAct(() => t("settingsInline.settings.notSaved"));
@@ -149,7 +149,7 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
             {(l) => (
               <li class={l().on ? "ppr" : "ppr off"} data-a21="">
                 {/* A21: the name takes a second line when it must (never cut); what it is and its state under it, the
-                    fault colour on the state word only; the controls at the row's end. Providers tried in order: the
+                    fault colour on the state word only, while its place is on; the controls at the row's end. Providers tried in order: the
                     first with how many stand behind it, and which they are under its state, as the composer's list. */}
                 <span class="ppn">
                   <Show when={l().chain} fallback={<b>{l().name}</b>}>
@@ -163,7 +163,7 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
                   <span class="ppst">
                     <span class="ppb">{badgeWord(l().badge)}</span>
                     {factComma()}
-                    <span class={l().up ? undefined : "ppst bad"}>{l().up ? t("settings.projectParts.up") : l().ordered ? t("settings.deviceConnections.offline") : t("settings.projectParts.notReady")}</span>
+                    <span class={l().state.bad && l().on ? "ppst bad" : undefined}>{l().state.word}</span>
                   </span>
                   <Show when={l().chain}>{(c) => <FailoverOrder class="ppst" failovers={c().failovers} />}</Show>
                 </span>

@@ -649,6 +649,67 @@ fn a_thread_names_only_a_machine_its_work_may_run_on() {
     assert!(outside.contains("no machine"), "{outside}");
 }
 
+/// A machine at no place is everyone's outside a sealed wall, as the hub
+/// drives it (`targets::node_reach`): a thread names it, as the hub's
+/// refusals tell it to; a sealed project's thread does not.
+#[test]
+fn a_machine_at_no_place_is_named_as_the_hub_reaches_it() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let studio = pair(&mut w, "Studio", 2);
+    let supplies = w.project("Supplies");
+    w.hive(&supplies);
+    let t = thread_on(&mut w, &mac, Some(&supplies), "Orders the parts");
+    let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&studio)).expect("the studio's place").id;
+    w.ok(w.member(), Command::PlaceRemove(OnPlace { place }));
+    assert!(!w.store.all::<Place>().unwrap().iter().any(|p| p.node.as_ref() == Some(&studio)), "the studio is at no place");
+    let ask = raised(&mut w, &t, vec![cua_part("cu", Some(&studio), &[])]);
+    assert!(matches!(the_spec(&w, &ask, "cu"), PartSpec::ComputerUse { node: Some(n), .. } if n == studio));
+
+    let vault = w.project("Vault");
+    let compartment = made::<CompartmentId>(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault's".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(compartment) }));
+    w.hive(&vault);
+    let sealed = w.thread(Some(&vault), "Keeps the books");
+    let refused = w.refused(World::agent(&sealed), Command::AskRaise(raise(&sealed, vec![cua_part("cu", Some(&studio), &[])]))).to_string();
+    assert!(refused.contains("no machine"), "{refused}");
+}
+
+/// An Agent-Managed server is at no place too, and the hub drives none: a
+/// thread that names one, its own project's included, reads what one not
+/// there reads, so nothing tells it which servers another project has.
+#[test]
+fn a_server_at_no_place_is_no_machine_to_name() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let supplies = w.project("Supplies");
+    w.hive(&supplies);
+    let t = thread_on(&mut w, &mac, Some(&supplies), "Orders the parts");
+    let shop = w.project("Shop");
+    w.hive(&shop);
+    let ops = w.thread(Some(&shop), "Ops");
+
+    let cmd = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap() };
+    let digest = |n: u8| format!("sha256:{}", format!("{n:02x}").repeat(32));
+    w.ok(w.member(), cmd("integration.connect", serde_json::json!({ "integration_id": "hetzner-cloud", "tier": "open_source_cli" })));
+    w.ok(w.member(), cmd("integration.profile_add", serde_json::json!({ "integration_id": "hetzner-cloud", "name": "Work", "account_label": "ops", "capability_tier": "admin" })));
+    let attach = serde_json::json!({
+        "integration_id": "hetzner-cloud", "profile": "work", "label": "Staging web", "purpose": "Serve the staging site", "transport": "outbound_join",
+        "thread": ops, "integration_name": "Hetzner Cloud", "digest": digest(9),
+    });
+    w.ok(w.member(), cmd("agent_node.attach", attach));
+    let server: NodeId = made(&w.hub(Command::HubNodeJoined(NodeJoined { digest: digest(9), id: None, name: "ubuntu-1".into(), os: "Ubuntu 24.04".into(), public_key: digest(10) })).unwrap());
+    assert!(node(&w, &server).agent_managed.is_some(), "the premise: the Shop's server");
+    assert!(!w.store.all::<Place>().unwrap().iter().any(|p| p.node.as_ref() == Some(&server)), "the premise: at no place");
+
+    let nowhere: NodeId = "nod_01JD00000000000000000000ZZ".parse().unwrap();
+    for thread in [&t, &ops] {
+        let missing = w.refused(World::agent(thread), Command::AskRaise(raise(thread, vec![cua_part("cu", Some(&nowhere), &[])]))).to_string();
+        let named = w.refused(World::agent(thread), Command::AskRaise(raise(thread, vec![cua_part("cu", Some(&server), &[])]))).to_string();
+        assert_eq!(named.replace(server.as_str(), "?"), missing.replace(nowhere.as_str(), "?"), "the same words");
+    }
+}
+
 /// P2-5: the owner's assistant thread answers for him: a no or words, never
 /// the yes only the machine or the member gives.
 #[test]

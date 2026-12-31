@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
-import { FEATURES_STUB, load } from "./ts.mjs";
+import { FEATURES_STUB, load, loadMany } from "./ts.mjs";
 import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -31,9 +31,9 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
-/** Imports `src/<rel>.tsx` with no page: its JSX draws nothing, every import is `stub` but those named in `real`. */
-async function loadTsx(rel, real = {}) {
-  const js = ts.transpileModule(source(`${rel}.tsx`), {
+/** Imports `src/<rel>.tsx` with no page: its JSX draws nothing, every import is `stub` but those named in `real`. `read`: its text, in English unless said. */
+async function loadTsx(rel, real = {}, read = source) {
+  const js = ts.transpileModule(read(`${rel}.tsx`), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__ipd_${Math.random().toString(36).slice(2)}`;
@@ -58,7 +58,7 @@ const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const byId = (id) => CAT.find((e) => e.id === id);
 
 const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": { plainWords: (r, f) => r || f } });
-const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
+const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "../../i18n/join": await load("i18n/join") });
 const W = await loadTsx("settings/integrations/PluginRuns");
 const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D, "./PluginRuns": W });
 const M = await load("settings/integrations/pluginMachine", { "./api": "const hostBlocked = () => 'unknown', hostConnected = () => undefined, nodeCapabilities = () => undefined, sandboxesIntegrations = () => false;" });
@@ -282,6 +282,73 @@ test("P2-4: a request from elsewhere, independent of the owner's switch; the swi
   assert.ok(card.includes("if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED()) || SEND_FAILED());"));
   assert.ok(card.includes('const SEND_FAILED = () => "Pill couldn\'t send your answer. Try again.";'));
   assert.match(source("settings/integrations/AccessRequestCard.tsx"), /import \{ plainWords \} from "\.\.\/\.\.\/shell\/refusals";/);
+});
+
+test("a machine that cannot sandbox: triggers that run outside it still run for other machines, so it is never 'only threads on' it while the switch is on", () => {
+  // As the hub runs them (hub/tests/integration_subscriptions.rs,
+  // `a_machine_that_cannot_sandbox_refuses_a_call_from_elsewhere_and_still_runs_an_unconfined_trigger_for_it`).
+  const no = "Mac Studio cannot hold calls from other machines in its own sandbox yet.";
+  const only = "Only threads on Mac Studio can use it.";
+  // Named: after "Mac Studio cannot…", "its triggers" would be the machine's.
+  const still = (name) => `Threads elsewhere can use only ${name}'s triggers, which are not sandboxed.`;
+  const at = (why, name = "Mac Studio") => ({ name, why });
+  const said = (id, on, blocked = [at("cannot")], names = ["Mac Studio"]) => D.othersCannot(byId(id), blocked, names, on && D.triggersOutside(byId(id)) ? byId(id).name : "");
+
+  // A built-in's page (Detail.tsx): the switch on, then off, which is what keeps it to its machine.
+  for (const id of ["tailscale", "comfyui", "uber"]) {
+    assert.equal(said(id, true), `${no} ${still(byId(id).name)}`, id);
+    assert.equal(said(id, false), `${no} ${only}`, `${id}: turned off`);
+  }
+  // No trigger, or triggers held in the sandbox: as before, on or off.
+  assert.ok(byId("github").raw.triggers.length && !byId("docker").raw.triggers?.length);
+  for (const id of ["docker", "github"]) for (const on of [true, false]) assert.equal(said(id, on), `${no} ${only}`, `${id} ${on}`);
+  assert.equal(D.triggersOutside(byId("dia")), false, "an MCP server waits on no sandbox");
+  assert.equal(D.triggersOutside({}), false, "a hub that says nothing of it");
+  // Said only of a machine that cannot: one that is offline, not heard from or gone keeps its own words.
+  for (const why of ["offline", "unknown", "gone"]) assert.equal(said("tailscale", true, [at(why)]), said("tailscale", false, [at(why)]), why);
+  // Several: next to the machine it is true of, and "only threads on" is said of none.
+  assert.equal(said("tailscale", true, [at("offline", "Build box"), at("cannot")], ["Build box", "Mac Studio"]), `${no} ${still("Tailscale")} Build box is offline, so Pill cannot confirm whether it can hold calls from other machines yet.`);
+  assert.match(detail, /othersCannot\(e\(\), blocked\(\), listed\(\), on\(\) && triggersOutside\(e\(\)\) \? e\(\)\.name : ""\)/);
+
+  // A plugin's page (PluginDetail.tsx): the same words, by what its details say is not sandboxed.
+  const polls = [{ id: "a", name: "A", kind: "poll", args: [] }];
+  assert.equal(W.outsideSandbox(runs("cli", { unconfined: true, triggers: polls })), "triggers");
+  for (const r of [runs("cli", { triggers: polls }), runs("cli", { unconfined: true }), runs("cli")]) assert.notEqual(W.outsideSandbox(r), "triggers");
+  assert.match(plugin, /othersCannot\(PLUGIN_AUTH, blocked\(\), listed\(\), proxyOn\(\) && outsideSandbox\(p\(\)\.runs\) === "triggers" \? p\(\)\.name : ""\)/);
+
+  // The sheet that connects it (SetupSheet.tsx) says the same of it before it is connected: a new connection is open to
+  // other machines (`saveOthers` writes nothing unless flipped), so the hub runs its triggers for them from then on.
+  const sheet = code("settings/integrations/SetupSheet.tsx");
+  assert.ok(sheet.includes('const triggersOnly = () => proxyOn() && !letsIn() && hostShut() === "cannot" && triggersOutside(e);'));
+  assert.ok(sheet.includes("{triggersOnly()\n                ? `${cap(shutName())} cannot hold calls from other machines in a sandbox of its own, so threads elsewhere can use only ${e.name}'s triggers, which are not sandboxed.`"), "in the switch's place");
+  assert.ok(sheet.includes(`return triggersOnly() ? \`${still("${e.name}")}\` : "Only threads on that machine can use it.";`), "under Runs on, where the sheet offers no switch");
+  assert.ok(sheet.includes("const shutSaid = () => offerProxy() && !gone() && !letsIn();") && sheet.includes("if (e.local && !proxyMeant() && !shutSaid())"), "who may use it is said once");
+
+  // An access request (AccessRequestCard.tsx) says it only where the owner's switch is off, and then it is true.
+  const host = [{ id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false }];
+  assert.equal(R.enableCannot(byId("tailscale"), ["m"], host, true, () => false, () => "cannot"), `${no} ${only}`);
+  const card = code("settings/integrations/AccessRequestCard.tsx");
+  assert.ok(card.includes('if (!remote() || !k || k.proxy_allowed !== false) return "";'), "`onlyOn`: the switch is off");
+  assert.ok(card.includes('if (!onlyOn() || !e || !k) return "";'), "`cannot`: said only then");
+});
+
+test("in Chinese, why a machine shuts others out and who may use it stand one straight after the other, with no space", async () => {
+  const [Current, T, Join, Words, , Simplified, Traditional] = await loadMany(
+    ["i18n/current", "i18n/t", "i18n/join", "settings/integrations/catalog", "i18n/catalogs/en/settingsInline", "i18n/catalogs/zh-CN/index", "i18n/catalogs/zh-TW/index"],
+    { "./catalogs": "const wordsOf = (locale, namespace) => globalThis.__othersWords[locale]?.[namespace];" },
+  );
+  globalThis.__othersWords = { "zh-CN": Simplified.words, "zh-TW": Traditional.words };
+  const Z = await loadTsx("settings/integrations/Detail", { "./catalog": Words, "../../ui": { str }, "../../i18n/t": T, "../../i18n/join": Join }, (rel) => readFileSync(resolve(SRC, rel), "utf8"));
+  const cannot = [{ name: "Mac Studio", why: "cannot" }];
+  const said = (locale) => {
+    Current.localeReadBy(() => locale);
+    const both = ["Tailscale", ""].map((triggersOf) => Z.othersCannot({ auth: "none" }, cannot, ["Mac Studio"], triggersOf));
+    Current.localeReadBy(() => "en");
+    return both;
+  };
+  assert.deepEqual(said("zh-CN"), ["Mac Studio 目前无法在自己的沙箱中处理来自其他机器的调用。别处的会话只能使用 Tailscale 的触发器，而触发器不在沙箱中运行。", "Mac Studio 目前无法在自己的沙箱中处理来自其他机器的调用。只有 Mac Studio 上的会话可以使用它。"]);
+  assert.deepEqual(said("zh-TW"), ["Mac Studio 目前無法在自己的沙箱中處理來自其他機器的呼叫。別處的對話串只能使用 Tailscale 的觸發器，而觸發器不在沙箱中執行。", "Mac Studio 目前無法在自己的沙箱中處理來自其他機器的呼叫。只有 Mac Studio 上的對話串可以使用它。"]);
+  assert.deepEqual(said("en"), ["Mac Studio cannot hold calls from other machines in its own sandbox yet. Threads elsewhere can use only Tailscale's triggers, which are not sandboxed.", "Mac Studio cannot hold calls from other machines in its own sandbox yet. Only threads on Mac Studio can use it."]);
 });
 
 test("Remote cap: the most a call from elsewhere gets, read from the manifest (GitLab: Read-only)", () => {

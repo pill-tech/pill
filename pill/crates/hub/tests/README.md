@@ -47,7 +47,7 @@ what a group's tests change must be harmless to one another:
 | `deliverables` | Deliverables and the office documents they hold |
 | `duplicate_work` | Work done twice: collisions told, duplicates folded, calls admitted once, claims handed on whole |
 | `files` | Files: read, written, attached, and walled |
-| `fleet` | Releases rolled out over the fleet |
+| `fleet` | Releases rolled out over the fleet, and what a hub says it is as it looks for them |
 | `hive` | The Hive and its projects: jobs, check-ins, the board and the ledger |
 | `integrations` | Integrations: called, suggested and watched |
 | `limits` | Limits met, waited out and lifted, and the leases and claims kept meanwhile |

@@ -38,8 +38,19 @@ test("controls and chips are capsules, sides are logical, and a title keeps its 
   assert.match(css, /unicode-bidi:plaintext/);
 });
 
+test("on a narrow pane a cell with nothing in it takes its dot with it; a record's state has room for its longest word", () => {
+  const gone = rules.find((r) => /\[data-none\]/.test(r.on));
+  assert.match(gone.on, /^\.th:not\(\[data-pw~="ge600"\]\) /, "a wide pane keeps its columns");
+  assert.equal(gone.says, "display:none");
+  const table = readFileSync(join(DIR, "kit/sections.tsx"), "utf8");
+  assert.match(table, /data-none=\{at\(\) > 0 && !c\.flag && !row\[at\(\)\] \? "" : undefined\}/, "never what names the row, nor a yes or no, which says its own");
+  assert.match(css, /\.na-rec\{grid-template-columns:var\(--na-cols,20px 40px minmax\(0,1fr\) 60px 60px 44px\);/, "Cancelled, whole");
+  assert.match(table, /wide\(rows\.map\(\(r\) => r\.state\), 60\)/, "and wider where one of its words is, as a language says it");
+});
+
 test("under a finger every control has 44px of press", () => {
   const coarse = css.slice(css.indexOf("@media (pointer:coarse)"));
   assert.match(css, /@media \(pointer:coarse\)/);
   for (const cls of [".na-btn::after", ".na-link::after", ".na-path::after", ".na-more::after", ".na-href::after", "tr[data-go]"]) assert.ok(coarse.includes(cls), cls);
+  for (const cls of [".na-link", ".na-path", ".na-href"]) assert.match(rules.find((r) => r.on === `.th ${cls}`).says, /display:inline-block/, `${cls}: pressed by its whole line, not its letters alone`);
 });

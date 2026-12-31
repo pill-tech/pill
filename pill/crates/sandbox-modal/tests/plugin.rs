@@ -59,6 +59,9 @@ struct State {
     router_stalls: bool,
     /// The list ignores its tag filter.
     list_ignores_tags: bool,
+    /// A sandbox is made already ended; terminating one is refused.
+    made_ended: bool,
+    terminate_refused: bool,
 }
 
 struct Modal {
@@ -96,10 +99,10 @@ fn answer(state: &Mutex<State>, req: &Seen) -> Reply {
         "SandboxCreate" => {
             let r: proto::SandboxCreateRequest = sent(req);
             st.made += 1;
-            let made = st.made;
+            let (made, ended) = (st.made, st.made_ended);
             let id = format!("sb-{made}");
             let tags = r.tags.iter().map(|t| (t.tag_name.clone(), t.tag_value.clone())).collect();
-            st.sandboxes.insert(id.clone(), Sbx { tags, created_at: 1_000.0 + f64::from(made), ..Default::default() });
+            st.sandboxes.insert(id.clone(), Sbx { tags, created_at: 1_000.0 + f64::from(made), ended, ..Default::default() });
             ok(&proto::SandboxCreateResponse { sandbox_id: id })
         }
         "SandboxGetTaskId" => {
@@ -117,6 +120,7 @@ fn answer(state: &Mutex<State>, req: &Seen) -> Reply {
             let Some(s) = st.sandboxes.get(&r.sandbox_id) else { return not_found() };
             ok(&proto::SandboxWaitResponse { result: s.ended.then(|| proto::GenericResult { status: 3, ..Default::default() }) })
         }
+        "SandboxTerminate" if st.terminate_refused => Reply::error(403, "e", "not now"),
         "SandboxTerminate" => {
             let r: proto::SandboxTerminateRequest = sent(req);
             let Some(s) = st.sandboxes.get_mut(&r.sandbox_id) else { return not_found() };
@@ -507,4 +511,25 @@ fn describe_needs_no_key_and_no_network() {
     assert_eq!((out.code, out.json["name"].as_str()), (0, Some("Modal")));
     assert_eq!(out.json["resources"]["gpus"].as_array().map(Vec::len), Some(10));
     assert!(out.took < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn a_failed_sandbox_that_cannot_be_terminated_is_starting() {
+    let m = Modal::start();
+    let plugin = m.plugin();
+    let create = ["create", "--image", "default", "--thread", "t"];
+    // It did not start, or could not make its work folder.
+    for (n, ended) in [(1, true), (3, false)] {
+        {
+            let mut st = m.state.lock().unwrap();
+            (st.made_ended, st.terminate_refused) = (ended, true);
+            st.exit = Some(proto::ExitStatus::Code(1));
+        }
+        let out = plugin.run(&create);
+        assert_eq!((out.code, &out.json), (0, &json!({ "id": format!("sb-{n}"), "state": "starting", "image": "ubuntu:24.04" })), "{}", out.stdout);
+        assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+        m.state.lock().unwrap().terminate_refused = false;
+        let out = plugin.run(&create);
+        assert_eq!((out.code, out.error_code()), (1, Some("create_failed")), "{}", out.stdout);
+    }
 }

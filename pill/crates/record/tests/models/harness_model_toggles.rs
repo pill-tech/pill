@@ -861,6 +861,44 @@ fn muse_code_toggles_its_own_models_on_its_nodes_sign_in_and_the_hubs() {
     assert!(runs(&mut w, "muse-wonder-1.0", "muse"));
 }
 
+/// Muse Code's own sign-in is Meta's alone, a model its catalog lists with
+/// no row of its own as much as one with: what an API provider may give
+/// Muse Code never reaches it there.
+#[test]
+fn muse_code_on_its_own_sign_in_refuses_another_makers_model_with_no_row() {
+    let mut w = World::new();
+    w.harness("muse");
+    w.ok(
+        w.member(),
+        Command::AccountAdd(AccountAdd {
+            name: "Muse".into(),
+            provider: "muse".into(),
+            kind: AccountKind::SignIn,
+            plan: String::new(),
+            format: "responses".into(),
+            address: "https://api.meta.ai".into(),
+            credential: String::new(),
+            key_in: None,
+            models: ["muse-spark-1.3", "gpt-6-sol", "claude-opus-5-5"].iter().map(|m| ((*m).to_owned(), String::new())).collect(),
+            billed_by_use: false,
+            serves: Serves::Any,
+            key: None,
+        }),
+    );
+    // Each turned off there, then its row removed: the catalog lists it still.
+    for model in ["muse-spark-1.3", "gpt-6-sol", "claude-opus-5-5"] {
+        w.ok(w.member(), account_set("Muse", model, false));
+        w.ok(w.member(), Command::ModelRemove(OnModel { model: model.into() }));
+        assert!(w.store.find::<Model>(model).unwrap().is_none(), "{model}: no row");
+        assert!(account(&w, "Muse").catalog.models.contains_key(model), "{model}: listed");
+    }
+    for model in ["gpt-6-sol", "claude-opus-5-5"] {
+        assert!(invalid(w.refused(w.member(), set_model("muse", Some("account"), model, true))).contains("cannot run"), "{model}");
+    }
+    w.ok(w.member(), set_model("muse", Some("account"), "muse-spark-1.3", false));
+    w.ok(w.member(), set_model("muse", Some("account"), "muse-spark-1.3", true));
+}
+
 fn responses(id: &str, enabled: bool) -> PillRouterModel {
     PillRouterModel { wires: vec![PillRouterWire::OpenaiResponses], ..routed(id, enabled) }
 }
@@ -947,6 +985,34 @@ fn muse_code_toggles_models_on_metas_api_and_on_pill_router() {
     w.ok(w.member(), Command::PillRouterDisconnect(PillRouterDisconnect {}));
     let kept = &workspace(&w).routing.harness_models["muse"];
     assert!(!kept.contains_key("pill_router") && kept.contains_key("api:Meta") && kept.contains_key("account"));
+}
+
+/// Muse Code on an API provider runs whatever maker's models the provider
+/// serves, though its node lists Meta's alone, each on or off for it by its
+/// own switch, and the gateway withholds none of them; Codex there is held
+/// to its own family.
+#[test]
+fn muse_code_on_an_api_provider_runs_any_makers_model_it_serves() {
+    let mut w = World::new();
+    for harness in ["muse", "codex"] {
+        w.harness(harness);
+    }
+    w.hub(muse_listed(&["muse-spark-1.3"], &["low"])).unwrap();
+    w.ok(w.member(), provider("Router", &["muse", "codex"], &["gpt-6-sol", "claude-opus-5-5", "glm-5.3"]));
+    for harness in ["muse", "codex"] {
+        w.ok(w.member(), on_api(harness, "Router"));
+    }
+    for model in ["gpt-6-sol", "claude-opus-5-5", "glm-5.3"] {
+        assert!(runs(&mut w, model, "muse"), "{model}");
+    }
+    assert!(!runs(&mut w, "muse-spark-1.3", "muse"), "its own, which the provider does not serve");
+    assert!(runs(&mut w, "gpt-6-sol", "codex") && !runs(&mut w, "claude-opus-5-5", "codex"));
+    assert_eq!(withheld(&w, "Router"), BTreeMap::from([("codex".to_owned(), vec!["claude-opus-5-5".to_owned()])]));
+    w.ok(w.member(), set_model("muse", None, "claude-opus-5-5", false));
+    assert!(!runs(&mut w, "claude-opus-5-5", "muse"));
+    w.ok(w.member(), set_model("muse", None, "claude-opus-5-5", true));
+    assert!(runs(&mut w, "claude-opus-5-5", "muse"));
+    assert!(invalid(w.refused(w.member(), set_model("codex", None, "claude-opus-5-5", true))).contains("cannot run"));
 }
 
 /// A catalog model's efforts (as its provider lists them) and its

@@ -914,8 +914,6 @@ test("a sealed project's View is refused in plain words, the draft kept; a pinne
     await clear(app);
 
     step("a pinned Wiki doc is dragged as the doc");
-    // The sidebar draws its first five: the pin put first, to be one of them.
-    cmd(app.hub, "sidebar_page.update_meta", { page: pin.id, before: (await app.run(ORDER))[0] });
     await app.until(`!!document.querySelector(${J(ROW(pin.id))})`, 10_000).catch(seen(app, ORDER));
     const to = await at(app, "form.comp #msg", 0.5, 0.5);
     await app.run(`__dnd(${J(ROW(pin.id))}, ${to.x}, ${to.y})`);

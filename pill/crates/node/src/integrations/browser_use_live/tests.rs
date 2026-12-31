@@ -131,8 +131,7 @@ fn world(work: &str, asked: &str, secrets: &str) -> World {
     let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     std::fs::create_dir_all(runner.bin()).unwrap();
     let program = runner.bin().join("agent-browser");
-    std::fs::write(&program, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n*'get cdp-url') {asked} ;;\n*) {work} ;;\nesac\n", dir.join("runs").display())).unwrap();
-    mode(&program, 0o755);
+    crate::test_files::write_executable(&program, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n*'get cdp-url') {asked} ;;\n*) {work} ;;\nesac\n", dir.join("runs").display()));
     let kept = runner.secrets_file("agent-browser", "default").unwrap();
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
     std::fs::write(&kept, secrets).unwrap();

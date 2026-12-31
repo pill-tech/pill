@@ -7,7 +7,8 @@
 # them. Checks the batches and shards it plans (the unit tests as
 # `--lib --bins`), that each batch's test binaries are there when nextest
 # runs and deleted after (the bin itself kept), that a failing or unbuildable
-# batch fails the run without stopping the next, that each batch's JUnit is
+# batch fails the run without stopping the next, that the end of the output
+# names what failed in every batch, that each batch's JUnit is
 # kept, --keep, the args after `--`, that no cargo can eat the plan from
 # stdin, --help (exit 0, also called by a relative path) and usage errors
 # (exit 2), the memory warning, and that its sampler holds no output open.
@@ -50,9 +51,11 @@ done
 # for each --test, for --lib (pill_hub-0123…) and for --bins (the bin's unit
 # tests, pill_hub-1111…), and the pill-hub bin itself (pill_hub-fedc…, not a
 # test), and says so as cargo's JSON does; fails (after building the rest)
-# when FAKE_BUILD_FAIL names one of its tests. `nextest run`: logs its args
-# and which of its test binaries are there, writes junit.xml and fails when
-# FAKE_FAIL names one of its tests. With FAKE_DRAIN set, both read all of
+# when FAKE_BUILD_FAIL names one of its tests, as rustc words it. `nextest
+# run`: logs its args and which of its test binaries are there, writes
+# junit.xml and fails when FAKE_FAIL (names, spaces between) has one of its
+# tests: FAKE_FAILURES of them in the JUnit (default 1; 0: it names none),
+# beside a pass and a flake. With FAKE_DRAIN set, both read all of
 # their stdin first, as a cargo that ate the runner's plan would.
 cat > "$tmp/bin/cargo" <<'EOF'
 #!/bin/sh
@@ -71,7 +74,13 @@ done
 if [ "$1 $2" = "test --no-run" ]; then
   rc=0
   for e in $exes; do
-    if [ "${e%-*}" = "${FAKE_BUILD_FAIL:-}" ]; then rc=101; continue; fi
+    if [ "${e%-*}" = "${FAKE_BUILD_FAIL:-}" ]; then
+      rc=101
+      printf 'error[E0425]: cannot find value `x` in this scope\n   --> crates/hub/tests/%s.rs:3:5\n' "${e%-*}" >&2
+      for i in $(seq 80); do echo "warning: unused variable $i" >&2; done
+      echo "error: could not compile \`pill-hub\` (test \"${e%-*}\") due to 1 previous error" >&2
+      continue
+    fi
     : > "$t/$e"
     echo "{\"reason\":\"compiler-artifact\",\"profile\":{\"opt_level\":\"0\",\"debuginfo\":0,\"test\":true},\"executable\":\"$t/$e\",\"fresh\":false}"
   done
@@ -83,8 +92,27 @@ if [ "$1 $2" = "nextest run" ]; then
   shift 2
   echo "nextest $*" >> "$FAKE_LOG"
   for e in $exes; do [ -f "$t/$e" ] && echo "there $e" >> "$FAKE_LOG"; done
-  mkdir -p "$CARGO_TARGET_DIR/nextest/boat" && echo "<testsuites/>" > "$CARGO_TARGET_DIR/nextest/boat/junit.xml"
-  for e in $exes; do [ "${e%-*}" = "${FAKE_FAIL:-}" ] && exit 100; done
+  red=
+  for e in $exes; do case " ${FAKE_FAIL:-} " in *" ${e%-*} "*) red=${e%-*} ;; esac; done
+  mkdir -p "$CARGO_TARGET_DIR/nextest/boat"
+  {
+    echo '<testsuites name="nextest-run">'
+    echo '  <testsuite name="pill-hub">'
+    echo '    <testcase name="passes" classname="pill-hub::any" time="0.1">'
+    echo '    </testcase>'
+    echo '    <testcase name="flaky" classname="pill-hub::any"><flakyFailure type="test failure">x</flakyFailure></testcase>'
+    i=0
+    while [ -n "$red" ] && [ "$i" -lt "${FAKE_FAILURES:-1}" ]; do
+      i=$((i + 1))
+      echo "    <testcase name=\"group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_$i\" classname=\"pill-hub::$red\" time=\"1.0\">"
+      echo '      <failure message="thread &apos;x&apos; panicked" type="test failure">assertion &lt;failure&gt; failed</failure>'
+      echo '    </testcase>'
+    done
+    echo '  </testsuite>'
+    echo '</testsuites>'
+  } > "$CARGO_TARGET_DIR/nextest/boat/junit.xml"
+  for i in $(seq 100); do echo "        PASS [   0.1s] pill-hub::any test_$i" >&2; done
+  [ -z "$red" ] || { echo "error: test run failed in $red" >&2; exit 100; }
   exit 0
 fi
 echo "fake cargo: $*" >&2
@@ -92,7 +120,9 @@ exit 3
 EOF
 chmod +x "$tmp/bin/cargo"
 
-run() { # <shell> <case> [env...] -- [args...]: exit status in $tmp/<case>.rc
+# Its output as green-main-watch joins it (stdout, then stderr) is in
+# $tmp/<case>.out, its exit status in $tmp/<case>.rc.
+run() { # <shell> <case> [env...] -- [args...]
   local shell="$1" name="$2"; shift 2
   local envs=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
@@ -101,9 +131,13 @@ run() { # <shell> <case> [env...] -- [args...]: exit status in $tmp/<case>.rc
   : > "$tmp/$name.log"
   env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" CARGO_TARGET_DIR="$tmp/target" FAKE_LOG="$tmp/$name.log" \
     PILL_BOAT_MEMINFO=/nonexistent PILL_BOAT_CGROUP_MEM_MAX=/nonexistent PILL_HUB_TEST_DF_EVERY=1 "${envs[@]}" \
-    "$shell" "$pill/scripts/boat-hub-tests.sh" "$@" > "$tmp/$name.out" 2>&1
+    "$shell" "$pill/scripts/boat-hub-tests.sh" "$@" > "$tmp/$name.out" 2> "$tmp/$name.err"
   echo $? > "$tmp/$name.rc"
+  cat "$tmp/$name.err" >> "$tmp/$name.out"
 }
+# What a green-main-watch incident quotes of a case: the last 60 lines, and of
+# those the last 6000 characters.
+quoted() { tail -n 60 "$tmp/$1.out" | tail -c 6000 > "$tmp/$1.quoted"; }
 deps() { ls "$tmp/target/debug/deps" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }
 
 shells=(sh bash)
@@ -162,6 +196,8 @@ nextest --locked --profile boat --no-tests=pass -p pill-hub --test gamma -E test
   says "$sh: says the disk before" "$tmp/pass.out" "boat-hub-tests: disk before:"
   says "$sh: says the disk after each batch" "$tmp/pass.out" "boat-hub-tests: disk after batch 3:"
   says "$sh: no test debug info" "$tmp/pass.out" "CARGO_PROFILE_TEST_DEBUG=0"
+  same "$sh: a passing run names no failure" "$(grep -c 'FAILED\|failed batches' "$tmp/pass.out")" 0
+  says "$sh: cargo's own stderr is passed on" "$tmp/pass.err" "PASS [   0.1s] pill-hub::any test_100"
 
   # A failing batch fails the run, and the next batch still runs.
   run "$sh" fail FAKE_FAIL=alpha -- --batch 2
@@ -169,11 +205,36 @@ nextest --locked --profile boat --no-tests=pass -p pill-hub --test gamma -E test
   says "$sh: names the failed batch" "$tmp/fail.out" "failed batches: 2"
   same "$sh: the batch after a failure runs" "$(grep -c '^nextest' "$tmp/fail.log")" 3
   same "$sh: a failed batch's binaries are deleted too" "$(deps)" "pill_hub-fedcba9876543210 "
+  # The batch after it passed, and prints more than an incident quotes.
+  same "$sh: the end of the output is the failed test, by its binary and name" "$(tail -n 3 "$tmp/fail.out")" \
+    "batch 2 FAILED (exit 100):
+  pill-hub::alpha group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_1
+boat-hub-tests: failed batches: 2"
+
+  # More failures than fit, in two batches, and the last batch green: each is
+  # in what an incident quotes, with how many were left out.
+  run "$sh" many FAKE_FAIL="pill_hub beta" FAKE_FAILURES=70 -- --batch 2
+  quoted many
+  same "$sh: many failures fail the run" "$(cat "$tmp/many.rc")" 1
+  for want in "batch 1 FAILED (exit 100):" "  pill-hub::pill_hub group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_1" \
+    "batch 2 FAILED (exit 100):" "  pill-hub::beta group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_1" "failed batches: 1 2"; do
+    says "$sh: many failures: '$want' is quoted" "$tmp/many.quoted" "$want"
+  done
+  same "$sh: each batch says how many more" "$(grep -c '^  \.\.\. and [0-9]* more$' "$tmp/many.quoted")" 2
+  # Red with no failing test in its JUnit: what nextest said last.
+  run "$sh" unnamed FAKE_FAIL=alpha FAKE_FAILURES=0 -- --batch 2
+  says "$sh: with no failing test named, nextest's last lines are" "$tmp/unnamed.out" "  error: test run failed in alpha"
 
   # One that does not build: not run, what it built deleted, the rest run.
   run "$sh" nobuild FAKE_BUILD_FAIL=beta -- --batch 2
   same "$sh: an unbuildable batch fails the run" "$(cat "$tmp/nobuild.rc")" 1
   says "$sh: says it failed to build" "$tmp/nobuild.out" "batch 2/3 FAILED to build (exit 101)"
+  same "$sh: the end of the output is the build error and where, no warnings" "$(tail -n 5 "$tmp/nobuild.out")" \
+    "batch 2 FAILED to build (exit 101):
+  error[E0425]: cannot find value \`x\` in this scope
+     --> crates/hub/tests/beta.rs:3:5
+  error: could not compile \`pill-hub\` (test \"beta\") due to 1 previous error
+boat-hub-tests: failed batches: 2"
   same "$sh: the unbuildable batch is not run, the rest are" "$(grep -c '^nextest' "$tmp/nobuild.log")" 2
   same "$sh: what it did build is deleted" "$(deps)" "pill_hub-fedcba9876543210 "
 

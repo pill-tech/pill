@@ -624,42 +624,42 @@ test("phone (390x844): a Settled fold of sixty and more scrolled to its end: Bac
   }
 });
 
-// #23868: a pinned View past the cap, opened, is drawn in the cap's last place rather than as a row of its own, so
-// leaving it for a discussion further down the column drops no row above the pointer (the windowed lists set
-// `overflow-anchor: none`, and WebKit anchors nothing).
+// Every pinned View is drawn, however many (no cap, on any screen), and which one is open changes no row: so opening one
+// and leaving it for a discussion further down the column moves nothing above the pointer (#23868: the windowed lists
+// set `overflow-anchor: none`, and WebKit anchors nothing).
 const VIEW_ROWS = ".col li.vw-li:not(.vw-all) > button.vw-row[data-view]";
+const VIEW_IDS = `[...document.querySelectorAll(${JSON.stringify(VIEW_ROWS)})].map((b) => b.dataset.view)`;
+/** A sidebar's pinned rows as the hub ranks them. */
+const pinnedOn = (app, project) => rows(app.hub, "sidebar_page").filter((v) => (v.project ?? null) === project && v.status === "pinned").sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map((v) => v.id);
+/** `n` Views pinned on a project's sidebar, or on Home's (null). */
+const pinViews = (app, project, n, name) => {
+  for (let i = 1; i <= n; i++) cmd(app.hub, "sidebar_page.upsert", { ...(project ? { project } : { home: true }), slug: `scroll-view-${i}`, title: `${name} ${i}`, icon: "layout-dashboard", html: viewHtml(`${name} ${i}`, [["Row", String(i)]]) });
+};
 
-test("desktop (1280x800): a pinned View past the cap opened from All views, then a discussion picked: the slot keeps its height, the row pressed stays under the pointer", { timeout: 240_000 }, async (t) => {
+test("desktop (1280x800): twelve pinned Views all drawn; the last opened, then a discussion picked: no row comes or goes, the row pressed stays under the pointer", { timeout: 240_000 }, async (t) => {
   const app = await openApp({ quiet: true, threads: 130, width: 1280, height: 800, signal: t.signal });
   try {
     await app.run(HELPERS);
     await demoAtRest(app);
     const project = app.world.projects[0];
-    for (let i = 1; i <= 7; i++) cmd(app.hub, "sidebar_page.upsert", { project, slug: `scroll-view-${i}`, title: `Scroll view ${i}`, icon: "layout-dashboard", html: viewHtml(`Scroll view ${i}`, [["Row", String(i)]]) });
-    const pinned = rows(app.hub, "sidebar_page").filter((v) => v.project === project && v.status === "pinned").length;
-    assert.ok(pinned >= 7, `${pinned} pinned Views in the project`);
+    pinViews(app, project, 12, "Scroll view");
+    const pinned = pinnedOn(app, project);
+    assert.ok(pinned.length >= 12, `${pinned.length} pinned Views in the project`);
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
-    await app.until(`document.querySelectorAll(${J(VIEW_ROWS)}).length === 5 && !!document.querySelector('.col li.vw-all')`, 30_000);
-    const capped = await app.run(`[...document.querySelectorAll(${J(VIEW_ROWS)})].map((b) => b.dataset.view)`);
+    await app.until(`document.querySelectorAll(${J(VIEW_ROWS)}).length === ${pinned.length}`, 30_000);
+    assert.deepEqual(await app.run(VIEW_IDS), pinned, "every one, in the sidebar's order");
     // Discussions opened out to all of them, for a column long enough to scroll well past the slot.
     await app.until(`__s.rows(${J(DISCUSSION_ROWS)}).length >= 6`, 30_000);
     assert.ok((await openAll(app, "Discussions")) > 60, "the discussions opened out");
-    // All views, and the first View there that the sidebar leaves out (the sixth): open it.
-    await app.run(`document.querySelector('.col li.vw-all > button').click()`);
-    await app.until(`document.querySelectorAll('.vw-index .vw-irow button.vw-open').length >= 7`, 20_000);
-    // By the title each row draws (`.vw-ln`), exact: no pattern inside this page script's template.
-    const past = await app.run(`(() => {
-      const shown = new Set([...document.querySelectorAll(${J(VIEW_ROWS)})].map((b) => b.querySelector('.one').textContent.trim()));
-      const b = [...document.querySelectorAll('.vw-index .vw-irow button.vw-open')].find((x) => { const t = x.querySelector('.vw-ln')?.textContent.trim() ?? ''; return t.startsWith('Scroll view ') && !shown.has(t); });
-      if (!b) return null;
-      b.click();
-      return b.querySelector('.vw-ln').textContent.trim();
-    })()`);
-    assert.ok(past, "a View past the cap in All views");
-    await app.until(`location.hash.includes('/view/') && !!document.querySelector(${J(VIEW_ROWS + "[aria-current=page]")})`, 20_000);
-    const open = await app.run(`[...document.querySelectorAll(${J(VIEW_ROWS)})].map((b) => ({ id: b.dataset.view, title: b.querySelector('.one').textContent.trim(), open: b.getAttribute('aria-current') === 'page' }))`);
-    const slotHeight = `(() => { const r = [...document.querySelectorAll('.col li.vw-li')]; return r.length ? r.at(-1).getBoundingClientRect().bottom - r[0].getBoundingClientRect().top : 0; })()`;
-    const heightOpen = await app.run(slotHeight);
+    const slotHeight = `(() => { const r = [...document.querySelectorAll('.col li.vw-li')]; return r.at(-1).getBoundingClientRect().bottom - r[0].getBoundingClientRect().top; })()`;
+    const heightShut = await app.run(slotHeight);
+    const last = pinned.at(-1);
+    const openLast = async () => {
+      await app.run(`document.querySelector(${J(`${VIEW_ROWS}[data-view="${last}"]`)}).click()`);
+      await app.until(`location.hash.includes('/view/') && document.querySelector(${J(VIEW_ROWS + "[aria-current=page]")})?.dataset.view === ${J(last)}`, 20_000);
+    };
+    await openLast();
+    assert.deepEqual(await app.run(VIEW_IDS), pinned, "the last one open: the same rows in the same places");
     // Down to the discussions, well past the slot, and one picked: every row in view stays where it was, frame by frame.
     const max = await app.run(`__s.col().scrollHeight - __s.col().clientHeight`);
     for (const [frac, nth] of [[0.4, 2], [0.7, 4]]) {
@@ -675,25 +675,189 @@ test("desktop (1280x800): a pinned View past the cap opened from All views, then
         tick();
         return true;
       })()`);
-      const at = await pickKeeps(app, DISCUSSION_ROWS, nth, `a discussion at ${frac} with a View past the cap open`, DISCUSSIONS_SEL);
+      const at = await pickKeeps(app, DISCUSSION_ROWS, nth, `a discussion at ${frac} with the last View open`, DISCUSSIONS_SEL);
       const tops = await app.run(`(window.__rowTops.stop = true, window.__rowTops.tops[${J(at.id)}] ?? [])`);
       assert.ok(at.id && tops.length >= FRAMES, `the pressed row sampled: ${J({ id: at.id, frames: tops.length })}`);
       const off = tops.filter((t) => Math.abs(t - tops[0]) > 1);
       assert.deepEqual(off, [], `the pressed row moved from ${tops[0]}: ${J(tops)}`);
-      const now = await app.run(`[...document.querySelectorAll(${J(VIEW_ROWS)})].map((b) => b.dataset.view)`);
-      assert.deepEqual(now, capped, "the View closed: the slot back to its first five");
-      assert.ok(Math.abs((await app.run(slotHeight)) - heightOpen) <= 1, "the slot the same height open and closed");
-      // The same View open again from All views, past the cap, for the next pick.
-      await app.run(`document.querySelector('.col li.vw-all > button').click()`);
-      await app.until(`document.querySelectorAll('.vw-index .vw-irow button.vw-open').length >= 7`, 20_000);
-      await app.run(`[...document.querySelectorAll('.vw-index .vw-irow button.vw-open')].find((x) => x.querySelector('.vw-ln')?.textContent.trim() === ${J(past)}).click()`);
-      await app.until(`!!document.querySelector(${J(VIEW_ROWS + "[aria-current=page]")})`, 20_000);
+      assert.deepEqual(await app.run(VIEW_IDS), pinned, "the View closed: the same rows");
+      assert.ok(Math.abs((await app.run(slotHeight)) - heightShut) <= 1, "the slot the same height open and closed");
+      await openLast();
+      assert.ok(Math.abs((await app.run(slotHeight)) - heightShut) <= 1, "and open again");
     }
-    // The slot as drawn with the View open, judged after the picks so a slot that grows fails on the pointer first.
-    assert.equal(open.length, 5, `the slot keeps five rows with ${past} open: ${J(open)}`);
-    assert.equal(open.at(-1).title, past, `${past} open, in the cap's last place: ${J(open)}`);
-    assert.ok(open.at(-1).open, "and marked as the open one");
-    assert.deepEqual(open.slice(0, 4).map((r) => r.id), capped.slice(0, 4), "the first four as they were");
+  } finally {
+    await app.close();
+  }
+});
+
+/**
+ * The slot as drawn: its rows in order, and each row brought into view in turn, pressed at its middle with nothing over
+ * it, inside the column's box, no row over the next. And whether anything goes sideways, and the last thing in the
+ * column (past every View) is reached by scrolling.
+ */
+const SLOT = `(() => {
+  const col = __s.col(), box = () => col.getBoundingClientRect();
+  const bs = [...document.querySelectorAll(${JSON.stringify(VIEW_ROWS)})];
+  const bad = [];
+  for (const [i, b] of bs.entries()) {
+    b.scrollIntoView({ block: "nearest" });
+    const r = b.getBoundingClientRect(), c = box(), name = b.querySelector('.one').getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!hit || !b.contains(hit)) bad.push([i, 'covered', hit?.className ?? null]);
+    if (r.top < c.top - 1 || r.bottom > c.bottom + 1 || r.left < c.left - 1 || r.right > c.right + 1) bad.push([i, 'outside the column', r.toJSON(), c.toJSON()]);
+    if (name.left < r.left || name.right > r.right + 1 || name.height > r.height + 1) bad.push([i, 'its name outside it']);
+    const next = bs[i + 1]?.getBoundingClientRect();
+    if (next && next.top < r.bottom - 1) bad.push([i, 'over the next']);
+  }
+  const heights = [...new Set(bs.map((b) => Math.round(b.getBoundingClientRect().height)))];
+  col.scrollTop = col.scrollHeight;
+  const foot = Math.abs(col.scrollTop - (col.scrollHeight - col.clientHeight)) <= 1;
+  const scrolls = col.scrollHeight - col.clientHeight;
+  col.scrollTop = 0;
+  return { ids: bs.map((b) => b.dataset.view), all: document.querySelector('.col li.vw-all .one')?.textContent ?? null, heights, bad, foot, scrolls, overflowY: getComputedStyle(col).overflowY, sideways: [col.scrollWidth - col.clientWidth, document.documentElement.scrollWidth - innerWidth] };
+})()`;
+
+for (const [name, width, height, finger] of [
+  ["desktop", 1440, 900, false],
+  ["iPad", 834, 1194, true],
+  ["phone", 390, 844, true],
+]) {
+  test(`${name} (${width}x${height}${finger ? " touch" : ""}): every pinned View is in the sidebar, twelve in a project and nine at Home, reached by scrolling, and any of them is put in order there`, { timeout: 240_000 }, async (t) => {
+    const app = await openApp({ quiet: true, width, height, signal: t.signal });
+    try {
+      if (finger) {
+        await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        // Reloaded with touch on, as a touch screen is from the start (sidebar-views-s4-screen's P2-3 says why).
+        await app.send("Page.reload", {});
+        await sleep(500);
+        await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
+      }
+      await app.run(HELPERS);
+      await demoAtRest(app);
+      const project = app.world.projects[0];
+      pinViews(app, project, 12, "Project view");
+      pinViews(app, null, 9, "Home view");
+      for (const [scope, least] of [[project, 12], [null, 9]]) {
+        const where = scope ? "a project" : "Home";
+        await app.run(`__pill.go({ project: ${J(scope)}, screen: { kind: "none" } })`);
+        const pinned = pinnedOn(app, scope);
+        assert.ok(pinned.length >= least, `${where}: ${pinned.length} pinned`);
+        await app.until(`${VIEW_IDS}.join() === ${J(pinned.join())} && __s.col().clientHeight > 0`, 30_000);
+        await sleep(300);
+        const slot = await app.run(SLOT);
+        assert.deepEqual(slot.ids, pinned, `${where}: every pinned row, in order`);
+        assert.deepEqual(slot.bad, [], `${where}: ${J(slot.bad)}`);
+        assert.equal(slot.heights.length, 1, `${where}: one height: ${slot.heights}`);
+        if (finger) assert.ok(slot.heights[0] >= 44 || width > 600, `${where}: a finger's row: ${slot.heights}`);
+        assert.ok(slot.foot && /auto|scroll/.test(slot.overflowY), `${where}: the column scrolls to its foot: ${J(slot)}`);
+        assert.ok(slot.sideways.every((x) => x <= 0), `${where}: nothing goes sideways: ${slot.sideways}`);
+        // All views (N) for a hidden or suggested row alone, and always at Home off a phone.
+        const total = rows(app.hub, "sidebar_page").filter((v) => (v.project ?? null) === scope).length;
+        assert.equal(slot.all, total > pinned.length || (!scope && width > 600) ? `All views (${total})` : null, `${where}: All views`);
+      }
+
+      // Home's eighth, past every old cap: up by Alt+Arrow, its focus kept.
+      const [seventh, eighth] = pinnedOn(app, null).slice(6, 8);
+      await app.run(`document.querySelector(${J(`${VIEW_ROWS}[data-view="${eighth}"]`)}).focus()`);
+      for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+      await app.until(`(() => { const now = ${VIEW_IDS}; return now[6] === ${J(eighth)} && now[7] === ${J(seventh)} && document.activeElement?.dataset.view === ${J(eighth)}; })()`, 15_000);
+      assert.deepEqual(pinnedOn(app, null).slice(6, 8), [eighth, seventh], "the hub has it so too");
+      // The last one dragged above the sixth: by a finger held on it, or by the mouse's own drag.
+      const before = pinnedOn(app, null);
+      const [moving, over] = [before.at(-1), before[5]];
+      const at = await app.run(`(() => { const e = (id) => document.querySelector('.col li.vw-li > [data-view="' + id + '"]'); e(${J(moving)}).scrollIntoView({ block: 'nearest' }); const m = e(${J(moving)}).getBoundingClientRect(), o = e(${J(over)}).getBoundingClientRect(); return { x: Math.round(m.left + m.width / 2), y: Math.round(m.top + m.height / 2), to: Math.round(o.top + o.height * 0.25) }; })()`);
+      if (finger) {
+        const touch = (type, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at.x, y, id: 1 }] });
+        await touch("touchStart", at.y);
+        await sleep(500);
+        for (let y = at.y - 6; y > at.to; y -= 6) {
+          await touch("touchMove", y);
+          await sleep(16);
+        }
+        await touch("touchMove", at.to);
+        await sleep(50);
+        await touch("touchEnd", at.to);
+      } else {
+        await app.run(`(async () => {
+          const li = document.querySelector('.col li.vw-li:has(> [data-view="${moving}"])'), dt = new DataTransfer();
+          const fire = (el, type, y) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: ${at.x}, clientY: y, dataTransfer: dt }));
+          const tick = () => new Promise((r) => setTimeout(r, 0));
+          fire(li, 'dragstart', ${at.y});
+          await tick();
+          const on = document.elementFromPoint(${at.x}, ${at.to});
+          fire(on, 'dragenter', ${at.to});
+          fire(on, 'dragover', ${at.to});
+          await tick();
+          fire(on, 'drop', ${at.to});
+          fire(li, 'dragend', ${at.to});
+          return true;
+        })()`);
+      }
+      const want = before.filter((id) => id !== moving).toSpliced(5, 0, moving);
+      await app.until(`${VIEW_IDS}.join() === ${J(want.join())}`, 15_000).catch(async () => assert.fail(`the last row was not put sixth: ${J({ before, now: await app.run(VIEW_IDS), want })}`));
+      assert.deepEqual(pinnedOn(app, null), want, "the hub has it so too");
+      assert.ok(!(await app.run("location.hash")).includes("/view/"), "the drag opened no View");
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+// More pinned Views than a short window's column shows: one put in order by Alt+Arrow keeps the focus and stays in sight,
+// past the column's foot and back past its top. The column alone scrolls, by no more than it takes to show the row, and
+// not at all for a step that stays in sight (#23868).
+test("desktop (1280x480): a View moved by Alt+Arrow past the column's foot, then past its top, stays in the column with the focus", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
+  try {
+    await app.run(HELPERS);
+    await demoAtRest(app);
+    const project = app.world.projects[0];
+    pinViews(app, project, 18, "Keyboard view");
+    const pinned = pinnedOn(app, project);
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+    await app.until(`${VIEW_IDS}.join() === ${J(pinned.join())} && __s.col().clientHeight > 0`, 30_000);
+    const id = pinned[0];
+    const ROW = `document.querySelector(${J(`${VIEW_ROWS}[data-view="${id}"]`)})`;
+    const over = await app.run(`(() => { const all = [...document.querySelectorAll(${J(VIEW_ROWS)})]; return all.at(-1).getBoundingClientRect().bottom - all[0].getBoundingClientRect().top - __s.col().clientHeight; })()`);
+    assert.ok(over > 0, `the pinned rows are taller than the column: ${over}`);
+    await app.run(`(__s.scroll(0), ${ROW}.focus({ preventScroll: true }), true)`);
+    // Where the row is against the column's own edges, how far the column is scrolled, and whatever else moved.
+    const look = () => app.run(`(() => {
+      const c = __s.col(), b = c.getBoundingClientRect(), r = ${ROW}.getBoundingClientRect(), top = b.top + c.clientTop;
+      const outer = [document.scrollingElement.scrollTop];
+      for (let p = c.parentElement; p; p = p.parentElement) outer.push(p.scrollTop);
+      return { focused: document.activeElement === ${ROW}, above: top - r.top, below: r.bottom - (top + c.clientHeight), height: r.height, scroll: c.scrollTop, outer: Math.max(...outer) };
+    })()`);
+    const step = async (key, code, at) => {
+      for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, modifiers: 1 });
+      await app.until(`${VIEW_IDS}[${at}] === ${J(id)} && document.activeElement === ${ROW}`, 15_000);
+      await app.run("__s.frame()");
+    };
+    for (const [key, code, places] of [
+      ["ArrowDown", 40, pinned.map((_, i) => i).slice(1)],
+      ["ArrowUp", 38, pinned.map((_, i) => i).slice(0, -1).reverse()],
+    ]) {
+      let was = await look();
+      let [scrolled, still] = [0, 0];
+      for (const at of places) {
+        await step(key, code, at);
+        const now = await look();
+        const what = `${key} to ${at + 1}: ${J({ was, now })}`;
+        assert.ok(now.focused, `the focus kept, ${what}`);
+        assert.ok(now.above <= 1 && now.below <= 1, `the row inside the column, ${what}`);
+        assert.equal(now.outer, 0, `nothing round the column scrolled, ${what}`);
+        const moved = now.scroll - was.scroll;
+        if (Math.abs(moved) <= 1) still++;
+        else {
+          scrolled++;
+          assert.equal(moved > 0, key === "ArrowDown", `scrolled the way it went, ${what}`);
+          assert.ok(Math.abs(key === "ArrowDown" ? now.below : now.above) <= 1, `just far enough, at the nearest edge, ${what}`);
+        }
+        was = now;
+      }
+      assert.ok(scrolled > 0 && still > 0, `${key}: some steps went past the edge and some did not: ${J({ scrolled, still })}`);
+    }
+    assert.deepEqual(pinnedOn(app, project), pinned, "down to the last place and back to the first");
   } finally {
     await app.close();
   }

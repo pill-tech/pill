@@ -689,11 +689,14 @@ async fn a_node_is_sent_each_harnesses_settings_from_the_record() {
         } }),
     );
 
+    // The hub has taken the harness in before the node dials. A node that
+    // dials in the moment one is added may be sent the settings from before
+    // it, or the same ones twice, and each frame below is to be a change's.
+    client.get("settle", json!({}));
+
     // Welcomed: the settings as the record has them, with the hub's address.
-    // A node that dials in the moment a harness is added may be sent the
-    // settings from before it first, and is then sent them again.
     let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
-    let first = node.until("the settings", |frame| settings_of(frame).filter(|settings| !settings.harnesses.is_empty())).await;
+    let first = node.until("the settings", settings_of).await;
     node.applied(&first.id).await;
     assert_eq!(first.address.as_deref(), Some("http://models.example:9"));
     assert_eq!(first.helper_wait_ms, Some(45_000));
@@ -756,6 +759,9 @@ async fn a_harness_a_node_knows_and_has_not_installed_is_ordered_installed() {
     let (id, key) = hub.pair("the machine");
     client.done("harness.add", json!({ "name": "a-harness", "version": "1" }));
     client.done("harness.add", json!({ "name": "here-already", "version": "1" }));
+    // The hub has taken both in before the node dials: each harness added
+    // has it order again what a connected node has not installed yet.
+    client.get("settle", json!({}));
     let state = |name: &str, installed: bool| HarnessState { name: name.into(), installed, version: None };
     let carries = |harnesses: Vec<HarnessState>| NodeFrame::Carries(Carries { harnesses, ..Carries::default() });
 
@@ -1531,12 +1537,9 @@ async fn an_accounts_key_is_tried_before_its_row_is_written_and_kept_only_if_it_
     assert_eq!(client.get("secrets", json!({})), json!([]), "no key kept");
 
     // An address nobody answers at: refused, and trying later may work. Its
-    // port held (bound, never listening) until the add is refused, so no
-    // other test can take it meanwhile.
-    let held = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
-    held.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
-    let closed = held.local_addr().unwrap().as_socket().unwrap();
-    let away = add_with(&mut client, account("an-account", format!("http://{closed}")), "the-right-key").expect_err("an address nobody answers at");
+    // port is held until the add is refused.
+    let held = HeldPort::new();
+    let away = add_with(&mut client, account("an-account", format!("http://{}", held.addr())), "the-right-key").expect_err("an address nobody answers at");
     drop(held);
     let away = away.to_string();
     assert!(away.contains(r#""field":"address""#) && away.contains(r#""retry_later":true"#), "{away}");

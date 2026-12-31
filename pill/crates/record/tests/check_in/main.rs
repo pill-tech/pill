@@ -16,4 +16,5 @@ mod check_in_efficiency;
 mod check_in_proactive;
 mod check_in_retention;
 mod check_in_routine_skips;
+mod concurrent_project_check_ins;
 mod hive_check_in;

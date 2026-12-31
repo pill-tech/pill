@@ -126,6 +126,6 @@ test("the guard's words are the catalogs', and it picks a language as the app do
 
 test("the app waits for the words before it draws, and says the loader's own through the same catalog", () => {
   assert.match(MAIN, /startAppearance\(\);\n[^\n]*\nstartLocale\(\);/);
-  for (const drawn of [/lateSheets\(\), localeSettled\(\)\]\);\n\s*render\(\(\) => <SecretForm/, /lateSheets\(\), localeSettled\(\)\]\);\n\s*render\(\(\) => <Choosing/, /signInPage\(\), localeSettled\(\)\]\)/, /joinLocale\(\);\n\s*flush\(\);\n\s*await Promise\.all\(\[first, localeSettled\(\)\]\);/]) assert.match(MAIN, drawn);
+  for (const drawn of [/lateSheets\(\), localeSettled\(\)\]\);\n\s*const phone = narrowWindow\(\);\n\s*render\(\(\) => <SecretForm/, /lateSheets\(\), localeSettled\(\)\]\);\n\s*render\(\(\) => <Choosing/, /signInPage\(\), localeSettled\(\)\]\)/, /joinLocale\(\);\n\s*flush\(\);\n\s*await Promise\.all\(\[first, localeSettled\(\)\]\);/]) assert.match(MAIN, drawn);
   assert.doesNotMatch(MAIN.replace(/^\s*(?:\/\/|\*).*$/gm, ""), /"Connecting…"|"Reload"|"Pill couldn't start"/);
 });

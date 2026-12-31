@@ -1,6 +1,10 @@
 //! The owner's setup: signing in, pairing, installs, plugins of one's own, and each machine's wipes.
 
+use super::super::custom_plugins::{open_privacy_pane_by, setup_command_by, SetupPin, NOT_HUB_KEYED_NOW, OFF_ITS_MACHINE_NOW};
+use super::super::extension_pair::{client_extension_pair_by, pair_command_by, weigh_for_thread, PinnedPair};
+use super::super::owner_setup::{client_secrets_status_by, on_hub_key, secrets_status_weighed};
 use super::*;
+use crate::remote_mcp_key::PROFILE_REMOVED;
 
 #[test]
 fn an_extensions_steps_are_read_from_its_manifest_as_written() {
@@ -363,8 +367,8 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
     // beside it name the folder; uv's list
     // is still held to the version.
     let telegram = entry("telegram");
-    assert_eq!(folder(&telegram), ("dev.pill.telegram".to_owned(), Some("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
-    assert_eq!(expected(&telegram), "3.5.33");
+    assert_eq!(folder(&telegram), ("dev.pill.telegram".to_owned(), Some("3.5.93+5d1c740ce810.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
+    assert_eq!(expected(&telegram), "3.5.93");
     // An upstream fix pinned before its version is bumped: a new folder,
     // so a machine with the old commit installs the new one.
     let hotfix = |rev: &str| {
@@ -374,8 +378,8 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
         Entry { id: telegram.id.clone(), manifest, raw: raw.into(), package_dir: None }
     };
     let fixed = hotfix("0123456789abcdef0123456789abcdef01234567");
-    assert_eq!(folder(&fixed), ("dev.pill.telegram".to_owned(), Some("3.5.33+0123456789ab.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
-    assert_eq!(expected(&fixed), "3.5.33");
+    assert_eq!(folder(&fixed), ("dev.pill.telegram".to_owned(), Some("3.5.93+0123456789ab.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
+    assert_eq!(expected(&fixed), "3.5.93");
     let InstallStep::Command { argv, .. } = &plan_install_in(&fixed, &catalog).unwrap().step else { panic!() };
     assert!(argv.last().is_some_and(|word| word.ends_with("@0123456789abcdef0123456789abcdef01234567")), "{argv:?}");
 
@@ -419,17 +423,36 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
     let posing = Entry { id: talk.id.clone(), manifest, raw: raw.into(), package_dir: None };
     assert_eq!(folder(&posing).0, "dev.pill.nextcloud-talk");
 
-    // Every other built-in: its own manifest id, and its version alone
-    // unless it pins a commit, constraints, extras, packages beside it
-    // or scripts, or is a uv install (its Python).
+    // Every built-in (`#24868` Minor 3): each plans, none skipped; one
+    // sharing its program and `install` with other built-ins (as
+    // `install_folder` reads it: never `custom`, never one with no
+    // program) goes in the least of their manifest ids, any other in its
+    // own; and its version alone names the folder unless it pins a commit,
+    // constraints, extras, packages beside it or scripts, or is a uv
+    // install (its Python).
+    use pill_plugin::installer::INSTALL_KEY_REV_LEN;
+    use pill_plugin::integration::IntegrationTier;
+    let mut shared_groups = std::collections::BTreeSet::new();
     for entry in catalog.iter() {
-        let Ok(order) = plan_install_in(entry, &catalog) else { continue };
-        let spec = entry.manifest.install.as_ref();
-        let sharing = catalog.iter().filter(|other| other.manifest.install.is_some() && other.manifest.install.as_ref() == spec && install_program(&other.manifest) == install_program(&entry.manifest)).count() > 1;
-        if !sharing {
-            assert_eq!(order.plugin_id, entry.manifest.id, "{}", entry.id);
+        let order = plan_install_in(entry, &catalog).unwrap_or_else(|why| panic!("{} plans no install: {why}", entry.id));
+        let manifest = &entry.manifest;
+        let spec = manifest.install.as_ref();
+        let group: Vec<&str> = match (spec, install_program(manifest)) {
+            (Some(spec), Some(program)) if manifest.tier != IntegrationTier::Custom => catalog
+                .iter()
+                .filter(|other| other.manifest.tier != IntegrationTier::Custom && other.manifest.install.as_ref() == Some(spec) && install_program(&other.manifest).as_deref() == Some(program.as_str()))
+                .map(|other| other.manifest.id.as_str())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if group.len() > 1 {
+            let least = group.iter().copied().min().unwrap();
+            assert_eq!(order.plugin_id, least, "{} shares {group:?}'s folder", entry.id);
+            shared_groups.insert(least.to_owned());
+        } else {
+            assert_eq!(order.plugin_id, manifest.id, "{}", entry.id);
         }
-        let rev = spec.and_then(|spec| spec.git_rev.as_deref()).map(|rev| rev[..12].to_owned());
+        let rev = spec.and_then(|spec| spec.git_rev.as_deref()).map(|rev| rev[..INSTALL_KEY_REV_LEN].to_owned());
         let bounds = spec.filter(|spec| !spec.constraints.is_empty()).map(|spec| format!("c-{}", pill_plugin::installer::constraints_digest(&spec.constraints)));
         let extras = spec
             .filter(|spec| spec.strategy == pill_plugin::installer::InstallStrategy::Uv)
@@ -446,6 +469,7 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
         let version = spec.and_then(|spec| spec.version.clone());
         assert_eq!(order.version, version.map(|version| if suffix.is_empty() { version } else { format!("{version}+{suffix}") }), "{}", entry.id);
     }
+    assert!(shared_groups.contains("dev.pill.nextcloud-files"), "the sweep sees Nextcloud's shared folder: {shared_groups:?}");
 }
 
 /// `itm_01M9VEWMWDR2VVCFWJ937P7CWW` (N4): a uv install's `constraints`
@@ -474,9 +498,9 @@ fn an_installs_folder_is_keyed_by_its_constraints_too() {
     // Telegram: commit, constraints and the package beside it.
     let telegram = entry("telegram");
     assert_eq!(pill_plugin::installer::constraints_digest(&telegram.manifest.install.as_ref().unwrap().constraints), "0fc4c169fb4d");
-    assert_eq!(planned(&telegram), ("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned(), "3.5.33".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n".to_owned())));
+    assert_eq!(planned(&telegram), ("3.5.93+5d1c740ce810.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned(), "3.5.93".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n".to_owned())));
     let tightened = reinstalled(&telegram, json!({ "constraints": ["telethon>=1.45,<2", "mcp>=1.30,<2", "python-dotenv>=1.2.2,<2", "cryptography>=51"] }));
-    assert_eq!(planned(&tightened), ("3.5.33+36a598f5abd1.c-f91cc80fa035.w-c6260076c4b5.py312".to_owned(), "3.5.33".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=51\n".to_owned())));
+    assert_eq!(planned(&tightened), ("3.5.93+5d1c740ce810.c-f91cc80fa035.w-c6260076c4b5.py312".to_owned(), "3.5.93".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=51\n".to_owned())));
 
     // InBody: a PyPI pin with constraints.
     let inbody = entry("inbody");
@@ -2243,7 +2267,10 @@ async fn what_a_failed_wipe_held_up_was_never_sent() {
     machine.wipes(Wiping::Refuses);
     let refused = runs_planned(&hub, &node, &own).await.unwrap_err();
     assert!(refused.not_sent() && !refused.is_transport(), "{refused:?}");
-    assert!(refused.into_message().contains("a file of it is in use"));
+    // Named as no profile's: it was planned for none.
+    let said = refused.into_message();
+    assert!(said.starts_with("an earlier sign-in that was removed is still on ") && said.ends_with(", under the same name, and could not be cleared yet: a file of it is in use"), "{said}");
+    assert!(!said.contains("profile"), "{said}");
     assert_eq!(writes().await, Err(ExecFailure::NotRun), "its wipe refused");
 
     assert!(hub.way.outbox.take(&node, 1));
@@ -2258,6 +2285,38 @@ async fn what_a_failed_wipe_held_up_was_never_sent() {
     send_wiped(&hub, &actor, "disconnect", serde_json::to_value(disconnecting(&hub).await).unwrap()).await;
     assert_eq!(writes().await, Err(ExecFailure::NotRun), "disconnected");
     assert_eq!(machine.seen().iter().filter(|seen| seen.starts_with("run ")).count(), 2, "{:?}", machine.seen());
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A View's write to a machine that is away, or may not be sent it, did not
+/// run. One sent to a machine that then went away may have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_views_write_is_in_doubt_only_once_it_was_sent() {
+    use crate::view_contracts::adapter::{AdapterCall, AdapterExecutor as _, ExecFailure, LiveExecutor};
+    use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+    let (dir, hub, _, node) = connected_hub("write-unsent").await;
+    let files = hub.way.files().unwrap().clone();
+    let connection = connection_of(&hub).await;
+    let writes = || {
+        let run = IntegrationRunSpec { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), program: "gh".into(), ..IntegrationRunSpec::default() };
+        LiveExecutor { files: Some(files.clone()), mcp: None }.run(AdapterCall::Cli { integration: "github".into(), profile: None, connection_id: connection.clone(), host: node.clone(), run: Box::new(run), writes: true, conflict: None })
+    };
+    hub.way.outbox.take(&node, 1);
+    assert_eq!(writes().await, Err(ExecFailure::NotRun), "its machine away");
+
+    let (line, mut sent) = hub.way.outbox.line();
+    files.note_agent_managed(&node, None);
+    files.note_features(&node, &[], false);
+    hub.way.outbox.put(&node, 2, line);
+    assert_eq!(writes().await, Err(ExecFailure::NotRun), "its machine from before");
+    assert!(sent.try_recv().is_err(), "neither was queued");
+
+    files.note_features(&node, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE].map(str::to_owned), false);
+    let write = tokio::spawn(writes());
+    tokio::time::timeout(Duration::from_secs(10), sent.recv()).await.expect("sent").unwrap();
+    files.node_restarted(&node, 3);
+    assert_eq!(write.await.unwrap(), Err(ExecFailure::Ambiguous), "it may have run");
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -2340,6 +2399,7 @@ async fn a_session_is_stopped_as_what_it_began_under() {
     use pill_proto::{IntegrationSessionKind, IntegrationSessionRow, IntegrationSessionState};
     let (dir, hub, actor, node) = connected_hub("stop-planned").await;
     let machine = Machine::connect(&hub, &node, 1);
+    let files = hub.way.files().unwrap().clone();
     let teardown = HubTeardown { way: std::sync::Arc::downgrade(&hub.way) };
     let session = |integration: &str, kind: IntegrationSessionKind, profile_id: Option<pill_proto::IntegrationProfileId>| IntegrationSessionRow {
         id: "ise_01JD0000000000000000000001".parse().unwrap(),
@@ -2400,6 +2460,18 @@ async fn a_session_is_stopped_as_what_it_began_under() {
         add(id("add-again"), "Second").await;
         assert!(teardown.stop(&of_first).await.is_err_and(|why| why.contains("that profile was removed")), "{integration}: nor as another's");
         assert_eq!(machine.seen().len(), before, "{integration}: neither was sent");
+
+        // Nor does it wait on, or try, a wipe owed under `default`.
+        let key = (node.clone(), integration.to_owned(), DEFAULT_PROFILE.to_owned());
+        drop({
+            let turn = files.wipe_turn(&key).await;
+            files.mark_unwiped(&key);
+            turn
+        });
+        machine.wipes(Wiping::Refuses);
+        assert!(teardown.stop(&of_first).await.is_err_and(|why| why.contains("that profile was removed")), "{integration}: not for another's wipe");
+        assert_eq!(machine.seen().len(), before, "{integration}: nor was that wipe tried");
+        machine.wipes(Wiping::Does);
 
         send_wiped(&hub, &actor, &id("disconnect"), json!({ "name": "integration.disconnect", "args": { "connection": connection } })).await;
         assert_eq!(teardown.stop(&own).await, Ok(Teardown::Stopped), "{integration}: disconnected");
@@ -3037,6 +3109,1002 @@ async fn a_sign_in_that_names_no_profile_is_the_default_ones() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The machine connected, one that runs a live sign-in too, and what it is
+/// sent.
+fn signing_machine(hub: &crate::Hub, node: &NodeId) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+    use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+    let sent = wiped_machine(hub, node);
+    hub.way.files().unwrap().note_features(node, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE].map(str::to_owned), false);
+    sent
+}
+
+/// A thread of the member's on `node`.
+async fn thread_on(hub: &crate::Hub, actor: &Actor, node: &NodeId) -> ThreadId {
+    match send_wiped(hub, actor, "thread", json!({ "name": "thread.create", "args": { "title": "Sets up", "target": format!("node:{node}") } })).await {
+        pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A thread's test and owner's steps of GitHub, as it names them, each with
+/// the step [`setup_tool`] reads.
+fn setup_calls(profile: Option<&str>) -> Vec<(&'static str, &'static str, Value)> {
+    let mut calls = vec![(OWNER_STEP_TOOL, "login", json!({ "integration_id": "github", "step": "login" })), (OWNER_STEP_TOOL, "probe", json!({ "integration_id": "github", "step": "probe" })), (OWNER_STEP_START_TOOL, "login", json!({ "integration_id": "github", "step": "login" }))];
+    if let Some(profile) = profile {
+        calls.push((PROFILE_TEST_TOOL, "poll", json!({ "integration_id": "github" })));
+        for (_, _, args) in &mut calls {
+            args["profile_id"] = json!(profile);
+        }
+    }
+    calls
+}
+
+/// What [`setup_tool`] sends on once a call's machine was weighed.
+async fn sent_on(hub: &crate::Hub, actor: &Actor, thread: &ThreadId, tool: &str, args: &Value) -> Result<pill_proto::Applied, Rejected> {
+    let name = tool.replacen('_', ".", 1);
+    match tool {
+        OWNER_STEP_START_TOOL => owner_step::command_by(&hub.way, actor, Some(thread), &name, args).await,
+        _ => setup_command_by(&hub.way, actor, Some(thread), &name, args).await,
+    }
+}
+
+/// `itm_01MACXZV4F15F2N33M6BQDN9C6`: a thread's test or owner's step is
+/// sent on with the machine weighed for it named. Its profile moved before
+/// the command looked it up again, it is refused: never run on the machine
+/// it moved to, which the thread was never weighed for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_step_never_follows_its_profile_to_a_machine_not_weighed() {
+    let (dir, hub, actor, node, row) = wiped_hub("weighed-moved").await;
+    let attic = another_machine(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (signing_machine(&hub, &node), signing_machine(&hub, &attic));
+
+    // Not moved: each goes to its machine, whole, through the tool itself.
+    for (tool, _, args) in setup_calls(Some("work")) {
+        let (way, by, asked) = (hub.way.clone(), thread.clone(), args.clone());
+        let called = tokio::spawn(async move { setup_tool(&way, &by, tool, &asked).await });
+        let order = wiped_order(&mut studio, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{tool} {args}: its machine is asked"));
+        wiped_answer(&hub, &node, order.id, IntegrationResult::Refused { reason: "asked of the studio".into() });
+        let said = format!("{:?}", called.await.unwrap());
+        assert!(said.contains("asked of the studio"), "{tool} {args}: {said}");
+    }
+
+    let mut weighed = Vec::new();
+    for (tool, step, args) in setup_calls(Some("work")) {
+        let args = super::on_weighed_machine(&hub.way, &thread, tool, step, args).await.unwrap_or_else(|why| panic!("{tool}: {why}"));
+        assert_eq!(args["node_id"], json!(node), "{tool} {step}");
+        weighed.push((tool, args));
+    }
+    send_wiped(&hub, &actor, "move", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": attic } })).await;
+    for (tool, args) in weighed {
+        let refused = sent_on(&hub, &actor, &thread, tool, &args).await.unwrap_err().to_string();
+        assert!(refused.contains("that profile is kept on another machine"), "{tool} {args}: {refused}");
+    }
+    for (machine, sent) in [("the attic", &mut there), ("the studio", &mut studio)] {
+        assert!(wiped_order(sent, Duration::from_millis(300)).await.is_none(), "{machine} is asked nothing");
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The same with no profile named and none kept as `default`: one kept on
+/// another machine before the command looked again does not take the step
+/// there. It stays a setup of its own, on the machine weighed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_step_naming_no_profile_stays_on_the_machine_weighed() {
+    let (dir, hub, actor, node) = connected_hub("weighed-default").await;
+    let attic = another_machine(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (signing_machine(&hub, &node), signing_machine(&hub, &attic));
+    let mut weighed = Vec::new();
+    for (tool, step, args) in setup_calls(None) {
+        let args = super::on_weighed_machine(&hub.way, &thread, tool, step, args).await.unwrap_or_else(|why| panic!("{tool}: {why}"));
+        assert_eq!((&args["node_id"], args.get("profile_id")), (&json!(node), None), "{tool} {step}");
+        weighed.push((tool, args));
+    }
+    send_wiped(&hub, &actor, "add", json!({ "name": "integration.profile_add", "args": { "integration_id": "github", "name": "Default", "slug": DEFAULT_PROFILE, "node": attic, "capability_tier": "standard" } })).await;
+    for (tool, args) in weighed {
+        let (order, said) = tokio::join!(
+            async {
+                let order = wiped_order(&mut studio, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{tool} {args}: the machine weighed is asked"));
+                wiped_answer(&hub, &node, order.id.clone(), IntegrationResult::Refused { reason: "asked of the studio".into() });
+                order
+            },
+            sent_on(&hub, &actor, &thread, tool, &args)
+        );
+        assert!(format!("{said:?}").contains("asked of the studio"), "{tool} {args}: {said:?}");
+        let (IntegrationOp::OwnerStep { run, .. } | IntegrationOp::Probe { run, .. } | IntegrationOp::OwnerStepStart { run, .. }) = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!(run.profile, DEFAULT_PROFILE, "{tool} {args}");
+    }
+    assert!(wiped_order(&mut there, Duration::from_millis(300)).await.is_none(), "the machine never weighed is asked nothing");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `integration` connected on `node`.
+async fn connected(hub: &crate::Hub, actor: &Actor, integration: &str, node: &NodeId) {
+    send_wiped(hub, actor, &format!("connect-{integration}"), json!({ "name": "integration.connect", "args": { "integration_id": integration, "default_node": node } })).await;
+}
+
+/// A profile of `integration`'s under `slug`, on `node` or on its
+/// connection's machine.
+async fn kept_profile(hub: &crate::Hub, actor: &Actor, integration: &str, slug: &str, node: Option<&NodeId>) -> IntegrationProfileRow {
+    let args = json!({ "integration_id": integration, "name": format!("The {slug} one"), "slug": slug, "node": node, "capability_tier": "standard" });
+    let id = hub.way.command_id("add", slug);
+    let pill_proto::Output::Created { row } = send_wiped(hub, actor, &id, json!({ "name": "integration.profile_add", "args": args })).await else { panic!("no profile {slug}") };
+    hub.record.read(move |store| store.find::<IntegrationProfileRow>(&row.id)).await.unwrap().unwrap()
+}
+
+async fn updated(hub: &crate::Hub, actor: &Actor, row: &IntegrationProfileRow, change: Value) {
+    let mut args = json!({ "profile": row.id });
+    args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    send_wiped(hub, actor, &hub.way.command_id("update", row.id.as_str()), json!({ "name": "integration.profile_update", "args": args })).await;
+}
+
+/// A project behind a sealed wall, and its compartment.
+async fn sealed_project(hub: &crate::Hub, actor: &Actor) -> (String, String) {
+    let made = |output: pill_proto::Output| match output {
+        pill_proto::Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let project = made(send_wiped(hub, actor, "sealed-project", json!({ "name": "project.create", "args": { "name": "Client A" } })).await);
+    let compartment = made(send_wiped(hub, actor, "sealed-compartment", json!({ "name": "compartment.create", "args": { "name": "Clients", "sealed": true } })).await);
+    send_wiped(hub, actor, "sealed-in", json!({ "name": "project.set_compartment", "args": { "project": project, "compartment": compartment } })).await;
+    (project, compartment)
+}
+
+/// `node`'s place kept for `compartment` alone: no thread outside it may set
+/// an integration up there.
+async fn seal_machine(hub: &crate::Hub, actor: &Actor, node: &NodeId, compartment: &str) {
+    let on = node.clone();
+    let place = hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap().into_iter().find(|place| place.node.as_ref() == Some(&on)).expect("the machine's place");
+    let reach = json!({ "projects": { "kind": "compartments", "compartments": [compartment] }, "threads": { "kind": "none" } });
+    send_wiped(hub, actor, "place-sealed", json!({ "name": "reach.set", "args": { "target": { "kind": "place", "place": place.id }, "reach": reach } })).await;
+}
+
+/// `row` held to the reach of a Git account that `sealed` alone had
+/// (`git_config.legacy_reach`): no thread outside that project sees it.
+fn hidden_in(hub: &crate::Hub, row: &IntegrationProfileRow, sealed: &str) {
+    let reach = pill_proto::Reach { projects: pill_proto::ProjectReach::Only { projects: vec![pill_proto::ProjectId::parse(sealed).unwrap()] }, ..pill_proto::Reach::nowhere() };
+    let git = json!({ "forge": "github", "legacy_reach": reach });
+    crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_integration_profile SET body = json_set(body, '$.git_config', json('{git}')) WHERE id = '{}'", row.id));
+}
+
+/// `thread` on a turn that goes back to the hub's local key, as its row says.
+fn on_the_local_key(hub: &crate::Hub, thread: &ThreadId) {
+    crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_thread SET body = json_set(body, '$.local_key', json('true')) WHERE id = '{thread}'"));
+}
+
+/// Nothing is asked of any of `machines`.
+async fn nothing_asked(case: &str, machines: [&mut tokio::sync::mpsc::Receiver<crate::outbox::Out>; 2]) {
+    for sent in machines {
+        let order = wiped_order(sent, Duration::from_millis(300)).await;
+        assert!(order.is_none(), "{case}: {order:?}");
+    }
+}
+
+/// A call refused without a machine to answer it: one that waits on a
+/// machine was sent to one.
+async fn refused_at_once<T: std::fmt::Debug>(case: &str, call: impl std::future::Future<Output = Result<T, String>>) -> String {
+    match tokio::time::timeout(Duration::from_secs(5), call).await {
+        Ok(refused) => refused.expect_err(case),
+        Err(_) => panic!("{case}: a machine was asked"),
+    }
+}
+
+/// A thread's steps of Your Browser's setup that reach a machine.
+fn pair_steps(profile: Option<&str>) -> [Value; 2] {
+    ["poll", "test"].map(|step| json!({ "integration": "your-browser", "step": step, "profile": profile }))
+}
+
+/// A step of [`pair_steps`] as [`setup_tool`] runs it, once weighed.
+async fn pair_run(hub: &crate::Hub, actor: &Actor, pinned: &PinnedPair, args: &Value) -> Result<Value, String> {
+    match args["step"].as_str() {
+        Some("poll") => client_extension_pair_by(&hub.way, actor, Some(pinned), args).await,
+        _ => pair_command_by(&hub.way, actor, Some(pinned), args).await.map(|applied| crate::tools::command_answer(&applied)).map_err(|why| why.to_string()),
+    }
+}
+
+/// `itm_01MB56HTZMDMS4BSAQ6QNQG0GT` (F1): a thread's step of an extension's
+/// setup that names no profile is the only profile's there is, and so is the
+/// machine weighed for it: never one it may not set an integration up on,
+/// behind the connection's own it may; and one it does not see is no profile
+/// to it, named or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_step_naming_no_profile_is_weighed_as_the_only_ones() {
+    let (dir, hub, actor, node) = connected_hub("pair-only").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, "your-browser", &node).await;
+    let row = kept_profile(&hub, &actor, "your-browser", "chrome", Some(&attic)).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let call = |args: &Value| {
+        let (way, by, args) = (hub.way.clone(), thread.clone(), args.clone());
+        async move { setup_tool(&way, &by, EXTENSION_PAIR_TOOL, &args).await }
+    };
+
+    // On a machine the thread may use: run there, named or not.
+    for args in pair_steps(None).into_iter().chain(pair_steps(Some("chrome"))) {
+        let called = tokio::spawn(call(&args));
+        let order = wiped_order(&mut there, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{args}: its profile's machine is asked"));
+        wiped_answer(&hub, &attic, order.id, IntegrationResult::Refused { reason: "asked of the attic".into() });
+        let said = format!("{:?}", called.await.unwrap());
+        assert!(said.contains("asked of the attic"), "{args}: {said}");
+    }
+
+    // Its place kept for a sealed compartment the thread is outside.
+    let (sealed, compartment) = sealed_project(&hub, &actor).await;
+    seal_machine(&hub, &actor, &attic, &compartment).await;
+    for args in pair_steps(None).into_iter().chain(pair_steps(Some("chrome"))) {
+        let refused = refused_at_once(&args.to_string(), call(&args)).await;
+        assert!(refused.contains("is no machine this thread may set an integration up on"), "{args}: {refused}");
+    }
+    nothing_asked("a sealed machine", [&mut studio, &mut there]).await;
+
+    // On the connection's own machine, but one the thread does not see.
+    updated(&hub, &actor, &row, json!({ "node": node })).await;
+    hidden_in(&hub, &row, &sealed);
+    for args in pair_steps(None) {
+        let refused = refused_at_once(&args.to_string(), call(&args)).await;
+        assert!(refused.contains("name the profile of your-browser to set up"), "{args}: {refused}");
+        assert!(!refused.contains("chrome") && !refused.contains(node.as_str()), "{args}: {refused}");
+    }
+    // By its slug, its name in any case, or its id: as one not there.
+    for named in ["chrome", "CHROME", "the chrome one", row.id.as_str()] {
+        for args in pair_steps(Some(named)) {
+            let refused = refused_at_once(&args.to_string(), call(&args)).await;
+            assert!(refused.contains(&format!("your-browser has no profile {named:?}")), "{args}: {refused}");
+        }
+    }
+    nothing_asked("a profile not seen", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The same, the setup changed between the machine weighed and the step run:
+/// refused, with nothing asked of any machine, whether its profile moved or
+/// was hidden, one was added where there was none, or the connection's own
+/// machine changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_step_is_refused_once_what_was_weighed_changed() {
+    for (case, named) in [("moved", Some("chrome")), ("moved", None), ("hidden", Some("chrome")), ("removed", Some("chrome")), ("added elsewhere", None), ("added unseen", None), ("reconnected elsewhere", None)] {
+        let (dir, hub, actor, node) = connected_hub(&format!("pair-changed-{}-{}", case.replace(' ', "-"), named.is_some())).await;
+        let attic = another_machine(&hub, &actor).await;
+        connected(&hub, &actor, "your-browser", &node).await;
+        let (sealed, _) = sealed_project(&hub, &actor).await;
+        let row = match case {
+            "moved" | "hidden" | "removed" => Some(kept_profile(&hub, &actor, "your-browser", "chrome", None).await),
+            _ => None,
+        };
+        let thread = thread_on(&hub, &actor, &node).await;
+        let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+        let pinned = weigh_for_thread(&hub.way, &thread, "your-browser", named).await.unwrap();
+        match (case, &row) {
+            ("moved", Some(row)) => updated(&hub, &actor, row, json!({ "node": attic })).await,
+            ("hidden", Some(row)) => hidden_in(&hub, row, &sealed),
+            ("removed", Some(row)) => {
+                send_wiped(&hub, &actor, "remove", json!({ "name": "integration.profile_remove", "args": { "profile": row.id } })).await;
+                // Another by its slug is not it.
+                kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+            }
+            ("added elsewhere", _) => {
+                kept_profile(&hub, &actor, "your-browser", "chrome", Some(&attic)).await;
+            }
+            ("added unseen", _) => {
+                let row = kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+                hidden_in(&hub, &row, &sealed);
+            }
+            ("reconnected elsewhere", _) => {
+                let connection = hub.record.read(|store| store.integration_connection_of("your-browser")).await.unwrap().unwrap().id;
+                send_wiped(&hub, &actor, "elsewhere", json!({ "name": "integration.update", "args": { "connection": connection, "default_node": attic } })).await;
+            }
+            other => panic!("{other:?}"),
+        }
+        for args in pair_steps(named) {
+            let refused = refused_at_once(&format!("{case} {args}"), pair_run(&hub, &actor, &pinned, &args)).await;
+            assert!(refused.contains("changed since this step was checked"), "{case} {args}: {refused}");
+            assert!(!refused.contains(attic.as_str()) && !refused.contains("Attic") && !refused.contains("chrome"), "{case} {args}: {refused}");
+        }
+        nothing_asked(case, [&mut studio, &mut there]).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A profile weighed is that very one whatever its slug is by then, never
+/// another given it since; and one the thread sees, added on the machine
+/// weighed for a new browser's setup, holds nothing up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_step_is_the_profile_weighed_whoever_has_its_slug() {
+    let (dir, hub, actor, node) = connected_hub("pair-swapped").await;
+    connected(&hub, &actor, "your-browser", &node).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let mut studio = wiped_machine(&hub, &node);
+    let new = weigh_for_thread(&hub.way, &thread, "your-browser", None).await.unwrap();
+    let row = kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+    let named = weigh_for_thread(&hub.way, &thread, "your-browser", Some("chrome")).await.unwrap();
+    for (case, pinned, profile, slug) in [("new", new, None, "chrome"), ("swapped", named, Some("chrome"), "first")] {
+        if case == "swapped" {
+            updated(&hub, &actor, &row, json!({ "slug": "first" })).await;
+            hidden_in(&hub, &kept_profile(&hub, &actor, "your-browser", "chrome", None).await, &sealed);
+        }
+        for args in pair_steps(profile) {
+            let answers = async {
+                let order = wiped_order(&mut studio, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{case} {args}: its machine is asked"));
+                wiped_answer(&hub, &node, order.id, IntegrationResult::Refused { reason: "asked of the studio".into() });
+                order.op
+            };
+            let (op, said) = tokio::join!(answers, pair_run(&hub, &actor, &pinned, &args));
+            assert!(format!("{said:?}").contains("asked of the studio"), "{case} {args}: {said:?}");
+            assert_eq!(op.profile_scope(), Some(("your-browser", slug)), "{case} {args}");
+        }
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a thread's live test says of its profile is read with the browsers
+/// paired on the machine weighed: a profile moved while its test ran has
+/// nothing asked of the machine it moved to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_test_reads_no_pairing_where_its_profile_moved_to() {
+    use pill_proto::integrations_exec::ExtensionPairStatus;
+    let (dir, hub, actor, node) = connected_hub("pair-tested").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, "your-browser", &node).await;
+    let row = kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    for moves in [false, true] {
+        let pinned = weigh_for_thread(&hub.way, &thread, "your-browser", Some("chrome")).await.unwrap();
+        let [_, args] = pair_steps(Some("chrome"));
+        let answers = async {
+            let order = wiped_order(&mut studio, KEEPS_WAIT).await.expect("tested where it was weighed");
+            assert!(matches!(order.op, IntegrationOp::ExtensionPairTest { .. }), "{:?}", order.op);
+            if moves {
+                updated(&hub, &actor, &row, json!({ "node": attic })).await;
+            }
+            wiped_answer(&hub, &node, order.id, IntegrationResult::PairTested { ok: true, reason: None });
+            if !moves {
+                let order = wiped_order(&mut studio, KEEPS_WAIT).await.expect("its pairings read there");
+                assert!(matches!(order.op, IntegrationOp::ExtensionPairPoll { .. }), "{:?}", order.op);
+                wiped_answer(&hub, &node, order.id, IntegrationResult::PairStatus(ExtensionPairStatus { paired: true, ..ExtensionPairStatus::default() }));
+            }
+        };
+        let ran = tokio::time::timeout(KEEPS_WAIT, async { tokio::join!(answers, pair_run(&hub, &actor, &pinned, &args)) }).await;
+        let ((), said) = ran.unwrap_or_else(|_| panic!("moved {moves}: a machine never weighed was asked"));
+        assert!(said.is_ok(), "moved {moves}: {said:?}");
+        nothing_asked("after its test", [&mut studio, &mut there]).await;
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The machine weighed is held to as well: sealed off from the thread,
+/// removed from the workspace, or the thread back on the hub's local key
+/// since, the step is refused with nothing asked of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_step_is_refused_once_its_machine_is_not_one_for_it() {
+    for case in ["sealed", "revoked", "local key"] {
+        let (dir, hub, actor, node) = connected_hub(&format!("pair-machine-{}", case.replace(' ', "-"))).await;
+        let attic = another_machine(&hub, &actor).await;
+        connected(&hub, &actor, "your-browser", &attic).await;
+        kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+        let (_, compartment) = sealed_project(&hub, &actor).await;
+        let thread = thread_on(&hub, &actor, &node).await;
+        let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+        let pinned = weigh_for_thread(&hub.way, &thread, "your-browser", Some("chrome")).await.unwrap();
+        match case {
+            "sealed" => seal_machine(&hub, &actor, &attic, &compartment).await,
+            "revoked" => {
+                send_wiped(&hub, &actor, "revoke", json!({ "name": "node.revoke", "args": { "node": attic } })).await;
+            }
+            _ => on_the_local_key(&hub, &thread),
+        }
+        for args in pair_steps(Some("chrome")) {
+            let refused = refused_at_once(&format!("{case} {args}"), pair_run(&hub, &actor, &pinned, &args)).await;
+            assert!(refused.contains("changed since this step was checked"), "{case} {args}: {refused}");
+            assert!(!refused.contains(attic.as_str()) && !refused.contains("Attic"), "{case} {args}: {refused}");
+        }
+        nothing_asked(case, [&mut studio, &mut there]).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The same while a live test runs, called as the tool calls it: the pairings
+/// are not read after it on a machine that is no longer one for the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_test_reads_no_pairing_once_its_machine_is_not_one_for_it() {
+    for case in ["sealed", "local key"] {
+        let (dir, hub, actor, node) = connected_hub(&format!("pair-tested-{}", case.replace(' ', "-"))).await;
+        let attic = another_machine(&hub, &actor).await;
+        connected(&hub, &actor, "your-browser", &attic).await;
+        kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+        let (_, compartment) = sealed_project(&hub, &actor).await;
+        let thread = thread_on(&hub, &actor, &node).await;
+        let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+        let [_, args] = pair_steps(Some("chrome"));
+        let answers = async {
+            let order = wiped_order(&mut there, KEEPS_WAIT).await.expect("tested where it was weighed");
+            assert!(matches!(order.op, IntegrationOp::ExtensionPairTest { .. }), "{:?}", order.op);
+            match case {
+                "sealed" => seal_machine(&hub, &actor, &attic, &compartment).await,
+                _ => on_the_local_key(&hub, &thread),
+            }
+            wiped_answer(&hub, &attic, order.id, IntegrationResult::PairTested { ok: true, reason: None });
+        };
+        let ran = tokio::time::timeout(KEEPS_WAIT, async { tokio::join!(answers, setup_tool(&hub.way, &thread, EXTENSION_PAIR_TOOL, &args)) }).await;
+        let ((), said) = ran.unwrap_or_else(|_| panic!("{case}: its pairings were read"));
+        assert!(said.is_ok(), "{case}: {said:?}");
+        nothing_asked(case, [&mut studio, &mut there]).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// (M2) A thread's test, step or read of what is kept is sent on for the very
+/// profile weighed, by its id: another it does not see, given that slug on
+/// the same machine before the command looked again, is never run as it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_step_is_the_profile_weighed_whoever_has_its_slug() {
+    let (dir, hub, actor, node, row) = wiped_hub("weighed-swapped").await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let mut studio = signing_machine(&hub, &node);
+    let mut weighed = Vec::new();
+    for (tool, step, args) in setup_calls(Some("work")) {
+        let args = super::on_weighed_machine(&hub.way, &thread, tool, step, args).await.unwrap_or_else(|why| panic!("{tool}: {why}"));
+        assert_eq!((&args["node_id"], &args["profile_id"]), (&json!(node), &json!(row.id)), "{tool} {step}");
+        weighed.push((tool, args));
+    }
+    let named = json!({ "integration_id": "github", "profile_id": "work" });
+    let status = secrets_status_weighed(&hub.way, &thread, &named).await.unwrap();
+    assert_eq!((&status["node_id"], &status["profile_id"]), (&json!(node), &json!(row.id)));
+    weighed.push((SECRETS_STATUS_READ, status));
+
+    updated(&hub, &actor, &row, json!({ "slug": "first" })).await;
+    hidden_in(&hub, &kept_profile(&hub, &actor, "github", "work", None).await, &sealed);
+    for (tool, args) in weighed {
+        let answers = async {
+            let order = wiped_order(&mut studio, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{tool} {args}: its machine is asked"));
+            wiped_answer(&hub, &node, order.id, IntegrationResult::Refused { reason: "asked of the studio".into() });
+            order.op
+        };
+        let runs = async {
+            match tool {
+                SECRETS_STATUS_READ => format!("{:?}", client_secrets_status_by(&hub.way, &actor, Some(&thread), &args).await),
+                _ => format!("{:?}", sent_on(&hub, &actor, &thread, tool, &args).await),
+            }
+        };
+        let (op, said) = tokio::join!(answers, runs);
+        assert!(said.contains("asked of the studio"), "{tool} {args}: {said}");
+        assert_eq!(op.profile_scope(), Some(("github", "first")), "{tool} {args}");
+    }
+    // Named by its slug still, the one there now is none to the thread.
+    let refused = refused_at_once("by its slug", client_secrets_status_by(&hub.way, &actor, Some(&thread), &named)).await;
+    assert!(refused.contains("has no profile \"work\""), "{refused}");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a profile keeps, read for a thread: on the machine weighed, and
+/// refused once it moved, with the one it moved to asked nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_secrets_status_never_follows_its_profile_to_a_machine_not_weighed() {
+    let (dir, hub, actor, node, row) = wiped_hub("status-moved").await;
+    let attic = another_machine(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let named = json!({ "integration_id": "github", "profile_id": "work" });
+    let answers = async {
+        let order = wiped_order(&mut studio, KEEPS_WAIT).await.expect("its machine is asked");
+        wiped_answer(&hub, &node, order.id, IntegrationResult::SecretsStatus { present: Vec::new() });
+    };
+    let ((), said) = tokio::join!(answers, secrets_status_for_thread(&hub.way, &thread, &named));
+    assert!(said.unwrap()["keys"].is_object());
+
+    let args = secrets_status_weighed(&hub.way, &thread, &named).await.unwrap();
+    updated(&hub, &actor, &row, json!({ "node": attic })).await;
+    let refused = refused_at_once("moved", client_secrets_status_by(&hub.way, &actor, Some(&thread), &args)).await;
+    assert!(refused.contains("that profile is kept on another machine"), "{refused}");
+    nothing_asked("moved", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A hosted server's API-key profile is the hub's own to test and to tell
+/// of: no machine is needed, and it is held to that very profile too, never
+/// the one given its slug since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_hosted_key_profile_is_the_one_weighed_and_needs_no_machine() {
+    const HOSTED: &str = "browser-use-cloud";
+    let (dir, hub, actor, node) = connected_hub("hosted-weighed").await;
+    send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": HOSTED } })).await;
+    let row = kept_profile(&hub, &actor, HOSTED, "work", None).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let named = json!({ "integration_id": HOSTED, "profile_id": "work" });
+    let name = PROFILE_TEST_TOOL.replacen('_', ".", 1);
+    assert_eq!(secrets_status_for_thread(&hub.way, &thread, &named).await.unwrap(), json!({ "keys": { "api_key": false } }));
+    let said = setup_tool(&hub.way, &thread, PROFILE_TEST_TOOL, &named).await.unwrap().to_string();
+    assert!(said.contains("No API key is kept"), "{said}");
+
+    let args = on_hub_key(&hub.way, &thread, &named).await.unwrap().expect("the hub's own");
+    assert_eq!(args["profile_id"], json!(row.id));
+    assert_eq!(secrets_status_weighed(&hub.way, &thread, &named).await.unwrap(), args);
+    // Another has its slug now, and a key: one the thread does not see.
+    updated(&hub, &actor, &row, json!({ "slug": "first" })).await;
+    let other = kept_profile(&hub, &actor, HOSTED, "work", None).await;
+    hidden_in(&hub, &other, &sealed);
+    let key = crate::remote_mcp_key::kept_key("bu_of_another", "https://api.browser-use.com/v3/mcp").unwrap();
+    crate::remote_mcp::RemoteMcpTokenStore::new(hub.way.keys.clone()).save(&crate::remote_mcp::token_key(HOSTED, Some(other.id.as_str())), &key, 1).unwrap();
+    assert_eq!(client_secrets_status(&hub.way, &actor, &named).await.unwrap(), json!({ "keys": { "api_key": true } }), "the premise");
+    assert_eq!(client_secrets_status_by(&hub.way, &actor, Some(&thread), &args).await.unwrap(), json!({ "keys": { "api_key": false } }));
+    let said = format!("{:?}", setup_command_by(&hub.way, &actor, Some(&thread), &name, &args).await.unwrap().output);
+    assert!(said.contains("No API key is kept"), "{said}");
+    for refused in [secrets_status_for_thread(&hub.way, &thread, &named).await, setup_tool(&hub.way, &thread, PROFILE_TEST_TOOL, &named).await] {
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("has no profile \"work\""), "{refused}");
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// One hidden from the thread since it was weighed is no profile to it as its
+/// key is told of or tested either: nothing is said of the key kept, and its
+/// server is never called with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_hosted_key_profile_hidden_since_it_was_weighed_is_none_to_it() {
+    const HOSTED: &str = "browser-use-cloud";
+    let (dir, hub, actor, node) = connected_hub("hosted-hidden").await;
+    send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": HOSTED } })).await;
+    let row = kept_profile(&hub, &actor, HOSTED, "work", None).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    // Kept for another address, so a test of it says so and calls no server.
+    let key = crate::remote_mcp_key::kept_key("bu_of_work", "https://elsewhere.example/mcp").unwrap();
+    crate::remote_mcp::RemoteMcpTokenStore::new(hub.way.keys.clone()).save(&crate::remote_mcp::token_key(HOSTED, Some(row.id.as_str())), &key, 1).unwrap();
+    let named = json!({ "integration_id": HOSTED, "profile_id": "work" });
+    let tested = on_hub_key(&hub.way, &thread, &named).await.unwrap().expect("the hub's own");
+    let status = secrets_status_weighed(&hub.way, &thread, &named).await.unwrap();
+    assert_eq!(client_secrets_status_by(&hub.way, &actor, Some(&thread), &status).await.unwrap(), json!({ "keys": { "api_key": true } }), "seen still");
+
+    hidden_in(&hub, &row, &sealed);
+    let none = format!("has no profile {:?}", row.id.as_str());
+    let refused = client_secrets_status_by(&hub.way, &actor, Some(&thread), &status).await.unwrap_err();
+    assert!(refused.contains(&none), "{refused}");
+    let refused = setup_command_by(&hub.way, &actor, Some(&thread), TEST_COMMAND, &tested).await.unwrap_err().to_string();
+    assert!(refused.contains(&none), "{refused}");
+    // The owner's own screen has it still, as it was.
+    assert_eq!(client_secrets_status(&hub.way, &actor, &named).await.unwrap(), json!({ "keys": { "api_key": true } }));
+    let said = format!("{:?}", setup_command_by(&hub.way, &actor, None, TEST_COMMAND, &tested).await.unwrap().output);
+    assert!(said.contains(crate::remote_mcp_key::KEPT_ELSEWHERE), "{said}");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A program's integration with one secret (`api_key`), kept on a machine.
+const ON_A_MACHINE: &str = "perplexity";
+/// A hosted server's, whose one secret (`api_key`) the hub keeps.
+const AT_THE_HUB: &str = "browser-use-cloud";
+/// The name a secret is kept under for a step to send on.
+const KEPT_AS: &str = "ASKDESK_KEPT";
+const KEPT_VALUE: &str = "pplx-0123456789abcdef";
+
+fn sets_secret(integration: &str, profile: &str) -> Command {
+    Command::IntegrationProfileSecretSet(pill_proto::IntegrationProfileSecretSet { integration_id: integration.into(), profile_id: profile.into(), field: "api_key".into(), secret_ref: String::new(), node_id: None, hub_keyed: false })
+}
+
+fn clears_secrets(integration: &str, profile: &str) -> Command {
+    Command::IntegrationProfileSecretClear(pill_proto::IntegrationProfileSecretClear { integration_id: integration.into(), profile_id: profile.into(), keys: vec!["api_key".into()], node_id: None, hub_keyed: false })
+}
+
+fn installs(integration: &str, profile: &str, node: &NodeId) -> Command {
+    Command::IntegrationInstall(pill_proto::IntegrationInstall { integration_id: integration.into(), node_id: node.clone(), profile_id: Some(profile.into()) })
+}
+
+/// What a step's ask is pinned to: its profile, its machine, and whether
+/// its key is the hub's.
+fn pins_of(command: &Command) -> (String, Option<NodeId>, bool) {
+    match command {
+        Command::IntegrationProfileSecretSet(a) => (a.profile_id.clone(), a.node_id.clone(), a.hub_keyed),
+        Command::IntegrationProfileSecretClear(a) => (a.profile_id.clone(), a.node_id.clone(), a.hub_keyed),
+        Command::IntegrationInstall(a) => (a.profile_id.clone().unwrap(), Some(a.node_id.clone()), false),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `command` with where its profile was kept put as given.
+fn pinned_as(mut command: Command, node: Option<&NodeId>, keyed: bool) -> Command {
+    match &mut command {
+        Command::IntegrationProfileSecretSet(a) => (a.node_id, a.hub_keyed) = (node.cloned(), keyed),
+        Command::IntegrationProfileSecretClear(a) => (a.node_id, a.hub_keyed) = (node.cloned(), keyed),
+        other => panic!("{other:?}"),
+    }
+    command
+}
+
+/// `command` as `thread`'s ask keeps it, and as the owner's yes sends it: a
+/// secret he was asked for named (`with_kept_secret`).
+async fn weighed_step(hub: &crate::Hub, thread: &ThreadId, mut command: Command) -> Command {
+    let name = command.name();
+    check_thread_setup_step(&hub.way, thread, &mut command).await.unwrap_or_else(|why| panic!("{name}: {why}"));
+    if let Command::IntegrationProfileSecretSet(set) = &mut command {
+        hub.way.keys.put_secret(KEPT_AS, KEPT_VALUE, 1).unwrap();
+        set.secret_ref = KEPT_AS.into();
+    }
+    command
+}
+
+/// The owner's yes to `command`, refused with no machine asked.
+async fn yes_refused(hub: &crate::Hub, actor: &Actor, command: &Command) -> String {
+    refused_at_once(command.name(), async { run_setup_step(&hub.way, actor, command).await.map_err(|why| why.to_string()) }).await
+}
+
+/// The owner's yes to `command`, the one order it sends `node` answered as
+/// done: that order, and what the yes came to.
+async fn yes_answered(hub: &crate::Hub, actor: &Actor, node: &NodeId, sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, command: &Command) -> (IntegrationOp, pill_proto::Output) {
+    let answers = async {
+        let order = wiped_order(sent, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{}: its machine is asked", command.name()));
+        let done = match &order.op {
+            IntegrationOp::ProfileSecretSet { secrets, .. } => IntegrationResult::SecretsSaved { saved: secrets.0.keys().cloned().collect() },
+            IntegrationOp::ProfileSecretClear { keys, .. } => IntegrationResult::SecretsCleared { cleared: keys.clone() },
+            IntegrationOp::Install { .. } => IntegrationResult::Installed { installed: true, version: None, reason: None },
+            other => panic!("{other:?}"),
+        };
+        wiped_answer(hub, node, order.id, done);
+        order.op
+    };
+    let (op, done) = tokio::join!(answers, run_setup_step(&hub.way, actor, command));
+    (op, done.unwrap_or_else(|why| panic!("{}: {why}", command.name())).output)
+}
+
+/// Whether the hub keeps an API key for `row`.
+fn hub_keeps_key(hub: &crate::Hub, row: &IntegrationProfileRow) -> bool {
+    crate::remote_mcp::RemoteMcpTokenStore::new(hub.way.keys.clone()).holds(&crate::remote_mcp::token_key(&row.integration_id, Some(row.id.as_str())))
+}
+
+/// `itm_01MB5DMP6QKEBAWEADZ7Q3FWJ0`: a thread's install and secrets steps are
+/// asked of the owner for the very profile weighed, by its id, and its
+/// secrets for the machine weighed or for the hub, whatever the caller said
+/// of either. Unchanged since, his yes does each there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_setup_ask_is_pinned_to_what_was_weighed_and_done_there() {
+    let (dir, hub, actor, node) = connected_hub("ask-pinned").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, ON_A_MACHINE, &node).await;
+    send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": AT_THE_HUB } })).await;
+    let (kept, keyed) = (kept_profile(&hub, &actor, ON_A_MACHINE, "work", None).await, kept_profile(&hub, &actor, AT_THE_HUB, "hosted", None).await);
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+
+    for makes in [sets_secret, clears_secrets] {
+        // Whatever the caller says of where it is kept, or a profile named
+        // by its id already.
+        for named in ["work", kept.id.as_str()] {
+            for forged in [pinned_as(makes(ON_A_MACHINE, named), Some(&attic), true), pinned_as(makes(ON_A_MACHINE, named), Some(&attic), false), makes(ON_A_MACHINE, named)] {
+                let step = weighed_step(&hub, &thread, forged).await;
+                assert_eq!(pins_of(&step), (kept.id.to_string(), Some(node.clone()), false), "{step:?}");
+            }
+        }
+        for named in ["hosted", keyed.id.as_str()] {
+            for forged in [pinned_as(makes(AT_THE_HUB, named), Some(&attic), false), makes(AT_THE_HUB, named)] {
+                let step = weighed_step(&hub, &thread, forged).await;
+                assert_eq!(pins_of(&step), (keyed.id.to_string(), None, true), "{step:?}");
+            }
+        }
+    }
+    let install = weighed_step(&hub, &thread, installs(ON_A_MACHINE, "work", &node)).await;
+    assert_eq!(pins_of(&install), (kept.id.to_string(), Some(node.clone()), false));
+    let mut unnamed = Command::IntegrationInstall(pill_proto::IntegrationInstall { integration_id: ON_A_MACHINE.into(), node_id: node.clone(), profile_id: None });
+    check_thread_setup_step(&hub.way, &thread, &mut unnamed).await.unwrap();
+    assert!(matches!(&unnamed, Command::IntegrationInstall(a) if a.profile_id.is_none()), "none named, none pinned: {unnamed:?}");
+
+    // On its machine, and nowhere else.
+    let (op, done) = yes_answered(&hub, &actor, &node, &mut studio, &install).await;
+    assert!(matches!((&op, &done), (IntegrationOp::Install { .. }, pill_proto::Output::IntegrationInstalled { ok: true, .. })), "{op:?} {done:?}");
+    let set = weighed_step(&hub, &thread, sets_secret(ON_A_MACHINE, "work")).await;
+    let (op, done) = yes_answered(&hub, &actor, &node, &mut studio, &set).await;
+    assert!(matches!(&op, IntegrationOp::ProfileSecretSet { profile, secrets, .. } if profile == "work" && secrets.0.values().eq([KEPT_VALUE])), "{op:?}");
+    assert!(matches!(&done, pill_proto::Output::IntegrationSecretsSaved { ok: true, saved_keys } if saved_keys == &["api_key"]), "{done:?}");
+    let clear = weighed_step(&hub, &thread, clears_secrets(ON_A_MACHINE, "work")).await;
+    let (op, done) = yes_answered(&hub, &actor, &node, &mut studio, &clear).await;
+    assert_eq!(op.profile_scope(), Some((ON_A_MACHINE, "work")));
+    assert!(matches!(&done, pill_proto::Output::IntegrationSecretsCleared { ok: true, cleared_keys } if cleared_keys == &["api_key"]), "{done:?}");
+
+    // At the hub, with no machine asked.
+    let set = weighed_step(&hub, &thread, sets_secret(AT_THE_HUB, "hosted")).await;
+    let done = run_setup_step(&hub.way, &actor, &set).await.unwrap().output;
+    assert!(matches!(&done, pill_proto::Output::IntegrationSecretsSaved { ok: true, .. }) && hub_keeps_key(&hub, &keyed), "{done:?}");
+    let clear = weighed_step(&hub, &thread, clears_secrets(AT_THE_HUB, "hosted")).await;
+    let done = run_setup_step(&hub.way, &actor, &clear).await.unwrap().output;
+    assert!(matches!(&done, pill_proto::Output::IntegrationSecretsCleared { ok: true, cleared_keys } if cleared_keys == &["api_key"]) && !hub_keeps_key(&hub, &keyed), "{done:?}");
+
+    // Pinned both ways, which the hub never does, it is neither's.
+    for makes in [sets_secret, clears_secrets] {
+        let both = pinned_as(weighed_step(&hub, &thread, makes(ON_A_MACHINE, "work")).await, Some(&node), true);
+        let refused = yes_refused(&hub, &actor, &both).await;
+        assert!(refused.contains("never both"), "{refused}");
+    }
+    nothing_asked("done there alone", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a clear lets go of is read alike from the profile's id its ask is
+/// pinned to as from its slug, so its data goes with it all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_clear_lets_go_of_what_an_unpinned_one_does() {
+    const GWS: &str = "google-workspace";
+    let (dir, hub, actor, node) = connected_hub("ask-pinned-lets-go").await;
+    connected(&hub, &actor, GWS, &node).await;
+    let row = kept_profile(&hub, &actor, GWS, "work", None).await;
+    let scope = async |args: Value| crate::retention::bound_scope(&hub.way, crate::retention::setup_letting_go(SECRET_CLEAR_COMMAND, &args).unwrap()).await.unwrap().map(|bound| bound.0);
+    let slugged = scope(json!({ "integration_id": GWS, "profile_id": "work" })).await;
+    assert!(slugged.as_ref().is_some_and(|scope| scope.profile.is_some()), "the premise: it bounds what is kept: {slugged:?}");
+    assert_eq!(scope(json!({ "integration_id": GWS, "profile_id": row.id, "node_id": node, "keys": [] })).await, slugged);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The slug a thread named given to another profile while its ask waits:
+/// the owner's yes is for the profile weighed, or for none once it is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_never_follows_a_slug_to_another_profile() {
+    let (dir, hub, actor, node) = connected_hub("ask-reslugged").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, ON_A_MACHINE, &node).await;
+    send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": AT_THE_HUB } })).await;
+    let (row, keyed) = (kept_profile(&hub, &actor, ON_A_MACHINE, "work", None).await, kept_profile(&hub, &actor, AT_THE_HUB, "hosted", None).await);
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let mut steps = Vec::new();
+    for step in [sets_secret(ON_A_MACHINE, "work"), clears_secrets(ON_A_MACHINE, "work"), installs(ON_A_MACHINE, "work", &node)] {
+        steps.push(weighed_step(&hub, &thread, step).await);
+    }
+    let hosted = [weighed_step(&hub, &thread, sets_secret(AT_THE_HUB, "hosted")).await, weighed_step(&hub, &thread, clears_secrets(AT_THE_HUB, "hosted")).await];
+
+    // The slug is another's, on another machine: each is the first's still.
+    updated(&hub, &actor, &row, json!({ "slug": "first" })).await;
+    updated(&hub, &actor, &keyed, json!({ "slug": "hosted-first" })).await;
+    let other = kept_profile(&hub, &actor, ON_A_MACHINE, "work", Some(&attic)).await;
+    let other_keyed = kept_profile(&hub, &actor, AT_THE_HUB, "hosted", None).await;
+    for step in &steps {
+        let (op, _) = yes_answered(&hub, &actor, &node, &mut studio, step).await;
+        if !matches!(op, IntegrationOp::Install { .. }) {
+            assert_eq!(op.profile_scope(), Some((ON_A_MACHINE, "first")), "{step:?}");
+        }
+    }
+    let [set, clear] = &hosted;
+    run_setup_step(&hub.way, &actor, set).await.unwrap();
+    assert_eq!((hub_keeps_key(&hub, &keyed), hub_keeps_key(&hub, &other_keyed)), (true, false), "the first's key");
+    let key = crate::remote_mcp_key::kept_key("bu_of_another", "https://api.browser-use.com/v3/mcp").unwrap();
+    crate::remote_mcp::RemoteMcpTokenStore::new(hub.way.keys.clone()).save(&crate::remote_mcp::token_key(AT_THE_HUB, Some(other_keyed.id.as_str())), &key, 1).unwrap();
+    run_setup_step(&hub.way, &actor, clear).await.unwrap();
+    assert_eq!((hub_keeps_key(&hub, &keyed), hub_keeps_key(&hub, &other_keyed)), (false, true), "the first's key alone");
+
+    // Gone, with its slug another's on the very machine weighed: none's.
+    updated(&hub, &actor, &other, json!({ "node": node })).await;
+    for gone in [&row, &keyed] {
+        send_wiped(&hub, &actor, &format!("remove-{}", gone.id), json!({ "name": "integration.profile_remove", "args": { "profile": gone.id } })).await;
+    }
+    for (step, gone) in steps.iter().map(|step| (step, &row)).chain(hosted.iter().map(|step| (step, &keyed))) {
+        assert_eq!(pins_of(step).0, gone.id.to_string());
+        let refused = yes_refused(&hub, &actor, step).await;
+        assert!(refused.contains(PROFILE_REMOVED) && !refused.contains(gone.id.as_str()), "{step:?}: {refused}");
+        // As his ask says it, in plain words.
+        let why = run_setup_step(&hub.way, &actor, step).await.unwrap_err();
+        assert_eq!(crate::way_in::plain_reason(&why), PROFILE_REMOVED, "{step:?}");
+    }
+    // By a slug that is nobody's, he is told that name still.
+    for step in [clears_secrets(ON_A_MACHINE, "nobody"), clears_secrets(AT_THE_HUB, "nobody"), installs(ON_A_MACHINE, "nobody", &node)] {
+        let refused = yes_refused(&hub, &actor, &step).await;
+        assert!(refused.contains("has no profile \"nobody\""), "{step:?}: {refused}");
+    }
+    assert!(hub_keeps_key(&hub, &other_keyed), "the other's key as it was");
+    nothing_asked("its slug another's", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A profile moved while a thread's ask waits, by its own machine or its
+/// connection's, or kept on none any more: the owner's yes reaches neither
+/// the machine it left nor the one it is on, which was never weighed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_never_follows_a_profile_off_the_machine_weighed() {
+    let (dir, hub, actor, node) = connected_hub("ask-moved").await;
+    let attic = another_machine(&hub, &actor).await;
+    send_wiped(&hub, &actor, "connect-unplaced", json!({ "name": "integration.connect", "args": { "integration_id": ON_A_MACHINE } })).await;
+    let row = kept_profile(&hub, &actor, ON_A_MACHINE, "work", Some(&node)).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let secrets = [weighed_step(&hub, &thread, sets_secret(ON_A_MACHINE, "work")).await, weighed_step(&hub, &thread, clears_secrets(ON_A_MACHINE, "work")).await];
+    let install = weighed_step(&hub, &thread, installs(ON_A_MACHINE, "work", &node)).await;
+
+    let connection = hub.record.read(|store| store.integration_connection_of(ON_A_MACHINE)).await.unwrap().unwrap().id;
+    updated(&hub, &actor, &row, json!({ "node": attic })).await;
+    for step in secrets.iter().chain([&install]) {
+        let refused = yes_refused(&hub, &actor, step).await;
+        assert!(refused.contains("that profile is kept on another machine"), "{step:?}: {refused}");
+    }
+    // The premise: not pinned, it follows the profile there.
+    for step in &secrets {
+        yes_answered(&hub, &actor, &attic, &mut there, &pinned_as(step.clone(), None, false)).await;
+    }
+
+    // On none: the machine named is no proof it is there still.
+    updated(&hub, &actor, &row, json!({ "clear": ["node"] })).await;
+    for step in &secrets {
+        let refused = yes_refused(&hub, &actor, step).await;
+        assert!(refused.contains(OFF_ITS_MACHINE_NOW), "{step:?}: {refused}");
+    }
+
+    // By its connection's machine.
+    send_wiped(&hub, &actor, "connection-moved", json!({ "name": "integration.update", "args": { "connection": connection, "default_node": attic } })).await;
+    for step in secrets.iter().chain([&install]) {
+        let refused = yes_refused(&hub, &actor, step).await;
+        assert!(refused.contains("that profile is kept on another machine"), "{step:?}: {refused}");
+    }
+    // Back where it was weighed, it is done there.
+    send_wiped(&hub, &actor, "connection-back", json!({ "name": "integration.update", "args": { "connection": connection, "default_node": node } })).await;
+    for step in &secrets {
+        yes_answered(&hub, &actor, &node, &mut studio, step).await;
+    }
+    nothing_asked("moved", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The owner's own plugin `com.example.askdesk`, approved: a hosted server
+/// whose key the hub keeps, or a program on a machine, each with the one
+/// secret `api_key`.
+fn askdesk(hosted: bool) -> crate::custom_plugins::StoredCustomPlugin {
+    let from = if hosted { AT_THE_HUB } else { ON_A_MACHINE };
+    let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(from).join("pill-plugin.json");
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+    for (key, value) in [("id", ASKDESK), ("name", "Askdesk"), ("publisher", "Example"), ("tier", "custom")] {
+        manifest[key] = json!(value);
+    }
+    manifest.as_object_mut().unwrap().remove("built_in");
+    if !hosted {
+        manifest["binary_name"] = json!("askdesk-mcp");
+        manifest["runtime"]["command"] = json!("askdesk-mcp");
+    }
+    let text = manifest.to_string();
+    crate::custom_plugins::StoredCustomPlugin {
+        id: ASKDESK.into(),
+        node: "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(),
+        file: "/home/sam/askdesk/pill-plugin.json".into(),
+        state: crate::custom_plugins::CustomPluginState::Ok,
+        from: "file".into(),
+        written_by: None,
+        manifest_sha256: crate::custom_plugins::sha256_of(&text),
+        manifest_json: text,
+        icon_svg: None,
+        added_at: 1,
+        approved_at: Some(1),
+    }
+}
+
+const ASKDESK: &str = "com.example.askdesk";
+
+/// A profile's way in changed while a thread's ask waits, from a key the hub
+/// keeps to a program's on a machine: the owner's yes never falls through to
+/// that machine, which was never weighed for the thread. And from a
+/// machine's to the hub's: it is not kept or let go of at the hub either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_never_crosses_between_the_hub_and_a_machine() {
+    let (dir, hub, actor, node) = connected_hub("ask-crossed").await;
+    let attic = another_machine(&hub, &actor).await;
+    let plugins = &hub.way.custom_plugins;
+    plugins.add(askdesk(true)).unwrap();
+    connected(&hub, &actor, ASKDESK, &attic).await;
+    let row = kept_profile(&hub, &actor, ASKDESK, "work", None).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let become_hosted = |hosted: bool| assert!(plugins.update(ASKDESK, |kept| *kept = askdesk(hosted)).unwrap().is_some());
+
+    let at_the_hub = [weighed_step(&hub, &thread, sets_secret(ASKDESK, "work")).await, weighed_step(&hub, &thread, clears_secrets(ASKDESK, "work")).await];
+    become_hosted(false);
+    for step in &at_the_hub {
+        assert_eq!(pins_of(step), (row.id.to_string(), None, true));
+        let refused = yes_refused(&hub, &actor, step).await;
+        assert!(refused.contains(NOT_HUB_KEYED_NOW), "{step:?}: {refused}");
+    }
+    nothing_asked("the hub's, a machine's now", [&mut studio, &mut there]).await;
+    // The premise: not pinned, it reaches the machine never weighed.
+    for step in &at_the_hub {
+        yes_answered(&hub, &actor, &attic, &mut there, &pinned_as(step.clone(), None, false)).await;
+    }
+
+    let on_a_machine = [weighed_step(&hub, &thread, sets_secret(ASKDESK, "work")).await, weighed_step(&hub, &thread, clears_secrets(ASKDESK, "work")).await];
+    become_hosted(true);
+    let [set, clear] = &on_a_machine;
+    for step in [set, clear] {
+        assert_eq!(pins_of(step), (row.id.to_string(), Some(attic.clone()), false));
+    }
+    let refused = yes_refused(&hub, &actor, set).await;
+    assert!(refused.contains(OFF_ITS_MACHINE_NOW) && !hub_keeps_key(&hub, &row), "never kept at the hub: {refused}");
+    // The premise: not pinned, the hub keeps it.
+    run_setup_step(&hub.way, &actor, &pinned_as(set.clone(), None, false)).await.unwrap();
+    assert!(hub_keeps_key(&hub, &row));
+    let refused = yes_refused(&hub, &actor, clear).await;
+    assert!(refused.contains(OFF_ITS_MACHINE_NOW) && hub_keeps_key(&hub, &row), "never let go of at the hub: {refused}");
+    nothing_asked("a machine's, the hub's now", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A pane of a Mac's settings is opened for a thread with the profile it
+/// named looked up as it sees it: one hidden since it was weighed is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_privacy_pane_is_never_opened_for_a_profile_hidden_since() {
+    let (dir, hub, actor, node) = connected_hub("pane-hidden").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, "apple-calendar", &node).await;
+    let row = kept_profile(&hub, &actor, "apple-calendar", "work", None).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let args = json!({ "integration_id": "apple-calendar", "profile_id": "work", "step": "open_privacy_pane", "pane": "calendars" });
+    let args = super::on_weighed_machine(&hub.way, &thread, OWNER_STEP_TOOL, "open_privacy_pane", args).await.unwrap();
+    assert_eq!((&args["node_id"], &args["profile_id"]), (&json!(node), &json!(row.id)));
+    hidden_in(&hub, &row, &sealed);
+    let refused = refused_at_once("hidden", async { open_privacy_pane_by(&hub.way, &actor, Some(&thread), &args).await.map_err(|why| why.to_string()) }).await;
+    assert!(refused.contains(&format!("has no profile {:?}", row.id.as_str())), "{refused}");
+    nothing_asked("a pane", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// (F2) A thread's step naming no profile, none kept as `default` as its
+/// machine was weighed: one it does not see, kept there since, is no profile
+/// to it as the step is run either, never probed nor signed in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_step_never_takes_up_a_default_profile_it_does_not_see() {
+    let (dir, hub, actor, node) = connected_hub("weighed-default-unseen").await;
+    let attic = another_machine(&hub, &actor).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (signing_machine(&hub, &node), signing_machine(&hub, &attic));
+    let mut weighed = Vec::new();
+    for (tool, step, args) in setup_calls(None) {
+        weighed.push((tool, super::on_weighed_machine(&hub.way, &thread, tool, step, args).await.unwrap_or_else(|why| panic!("{tool}: {why}"))));
+    }
+    hidden_in(&hub, &kept_profile(&hub, &actor, "github", DEFAULT_PROFILE, None).await, &sealed);
+    for (tool, args) in weighed {
+        let refused = refused_at_once(&format!("{tool} {args}"), async { sent_on(&hub, &actor, &thread, tool, &args).await.map_err(|why| why.to_string()) }).await;
+        assert!(refused.contains("has no profile \"default\""), "{tool} {args}: {refused}");
+    }
+    nothing_asked("a default unseen", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A sign-in finished with a code its page shows the owner is his own, said
+/// again as the step is run: a `default` profile that signs in so may be kept
+/// after a thread's call was weighed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_sign_in_is_never_one_that_takes_the_owners_code() {
+    let (dir, hub, actor, node) = connected_hub("weighed-pasted").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, "gcp", &node).await;
+    kept_profile(&hub, &actor, "gcp", DEFAULT_PROFILE, None).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (signing_machine(&hub, &node), signing_machine(&hub, &attic));
+    // As one weighed before that profile was kept is sent on.
+    let args = json!({ "integration_id": "gcp", "node_id": node, "step": "login" });
+    for tool in [OWNER_STEP_START_TOOL, OWNER_STEP_TOOL] {
+        let refused = refused_at_once(tool, async { sent_on(&hub, &actor, &thread, tool, &args).await.map_err(|why| why.to_string()) }).await;
+        assert!(refused.contains(PASTED_CODE_IS_THE_OWNERS), "{tool}: {refused}");
+    }
+    nothing_asked("a pasted code", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A machine that will not wipe the removed one, or is away: the new one
 /// is refused there, never run as the old one, however long that is. The
 /// first it does once the machine will has the old one's wiped first, and
@@ -3424,7 +4492,7 @@ async fn a_clear_a_sign_out_and_a_plugins_removal_are_read_past_another_integrat
     let spoil = |table: &str, integration: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = '~' || body WHERE integration_id = '{integration}'"));
     let mend = |table: &str, integration: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = substr(body, 2) WHERE integration_id = '{integration}'"));
     let (named, unnamed) = (json!({ "integration_id": "github", "profile_id": DEFAULT_PROFILE }), json!({ "integration_id": "github" }));
-    let clear = || setup_command(way, &actor, SECRET_CLEAR_COMMAND, &named);
+    let clear = || setup_command(way, &actor, &SetupPin::None, SECRET_CLEAR_COMMAND, &named);
     // The profile a sign-out that names none is of, as its step finds it.
     let signs_out = async || {
         let target = target_of(way, &unnamed, false).await?;
@@ -3500,7 +4568,7 @@ async fn a_step_whose_scope_does_not_read_is_refused_to_its_owner_and_never_told
     for (name, args, tables) in &steps {
         for table in *tables {
             spoil(table, GWS);
-            let step = unrecorded_step(way, &owner, name, args).await;
+            let step = unrecorded_step(way, &owner, &SetupPin::None, name, args).await;
             let (told, by_thread, by_stranger) = (unrecorded(way, &owner, name, args).await, unrecorded(way, &thread, name, args).await, unrecorded(way, &stranger, name, args).await);
             mend(table, GWS);
             assert!(matches!(step, Some(Err(Rejected::Invalid { .. }))), "{name}, {table}: the premise: {step:?}");
@@ -3545,13 +4613,13 @@ async fn a_sign_out_reaches_its_machine_past_another_integrations_rows() {
             machine.keep(GCP, DEFAULT_PROFILE, "secret-P");
             let before = machine.seen().len();
             spoil(table, GCP);
-            let refused = setup_command(way, &actor, OWNER_STEP_COMMAND, args).await;
+            let refused = setup_command(way, &actor, &SetupPin::None, OWNER_STEP_COMMAND, args).await;
             mend(table, GCP);
             assert!(matches!(refused, Err(pill_proto::Rejected::Failed { .. })), "its own {table}: {refused:?}");
             assert_eq!((machine.kept(GCP, DEFAULT_PROFILE).as_deref(), machine.seen().len()), (Some("secret-P"), before), "its own {table}: as it was");
 
             spoil(table, "better-stack");
-            let done = setup_command(way, &actor, OWNER_STEP_COMMAND, args).await;
+            let done = setup_command(way, &actor, &SetupPin::None, OWNER_STEP_COMMAND, args).await;
             mend(table, "better-stack");
             let done = done.unwrap_or_else(|why| panic!("another's {table}: {why:?}")).output;
             assert!(matches!(done, pill_proto::Output::IntegrationOwnerStep { ok: true, .. }), "another's {table}: {done:?}");

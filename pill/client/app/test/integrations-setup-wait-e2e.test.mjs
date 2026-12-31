@@ -150,7 +150,7 @@ test("Stop waiting and Cancel leave nothing behind, and an install left behind s
 test("under a form taller than its sheet, the wait is brought into view as it comes, and a member who scrolls away is left there", { skip: why || false, timeout: 120_000 }, async (t) => {
   const { app, studio } = await world(t);
   try {
-    // Contabo: a guide, two fields and two secrets over it, in a low window and on a phone.
+    // Contabo: two fields and two secrets over it, in a low window and on a phone.
     const k = { id: "contabo", press: /^Test and connect$/, name: "Contabo" };
     for (const [width, height] of [[1440, 600], [390, 844]])
       await t.test(`${width}x${height}`, async () => {

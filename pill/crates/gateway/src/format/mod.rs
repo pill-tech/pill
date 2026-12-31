@@ -237,6 +237,15 @@ pub trait Format: Send + Sync + 'static {
         }
     }
 
+    /// Whether a framing event is the provider's sign that it is working on
+    /// the answer, as it does about once a second while a model thinks with
+    /// its thinking withheld. One says nothing; a run of them means the
+    /// work, and its cost, has begun ([`PeekEvent`]). `data` is the whole
+    /// event: a longer one is never a pulse.
+    fn pulse(&self, _name: &str, _data: &[u8]) -> bool {
+        false
+    }
+
     /// The sizes in a `usage` object of this format.
     fn sizes(&self, usage: &Value) -> Sizes;
 

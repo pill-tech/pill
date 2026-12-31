@@ -544,7 +544,7 @@ export type ToPage =
   | { op: "integration_live_url"; frame: IntegrationSessionLiveUrlEvent }
   /** A notification for this member (`notifications_v1`): handed on, never kept. */
   | { op: "notify"; frame: Omit<NotifyFrame, "t"> }
-  /** Notifications with this collapse id leave the screen (`notifications_v1`). */
+  /** Notifications with this collapse id leave the screen; an empty one names none, and only the badge is set (`notifications_v1`). */
   | { op: "notify_dismiss"; frame: Omit<NotifyDismissFrame, "t"> }
   /** Messages that changed on the board on screen, in its scope. */
   | { op: "board_frame"; project: string; rev: number; from: number; to: number; msgs: Row[] }

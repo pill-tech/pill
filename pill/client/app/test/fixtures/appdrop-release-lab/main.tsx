@@ -8,7 +8,8 @@
 //             app's link, Build #1) | bad (a share link that is a manage link: no card)
 //   &mode=    ink | paper;  &tailscale= on | off;  &device= ios | android (the app's shell, set in index.html)
 //   &ua=      iphone | android (a browser's own system, set in index.html)
-//   &menu=    empty (a host that gives the surface no Copy link, so More would have nothing in it)
+//   &menu=    empty (a host that gives the surface no Copy link, so More would have nothing in it) | files (one that opens
+//             it in Files too, so More has two groups)
 //
 // `window.__rlLab` says what it drew once the card (or its refusal) is on the page.
 
@@ -124,6 +125,7 @@ function Surface(p: { placement: "inline" | "panel" | "fullpage" | "mobile" | "c
       onDownload={() => {}}
       onUploadRevision={async () => {}}
       onCopyLink={q.get("menu") === "empty" ? undefined : () => {}}
+      onOpenInFiles={q.get("menu") === "files" ? () => {} : undefined}
       onPlacementChange={() => {}}
       onClose={() => {}}
       authorName={(a: { kind: string }) => (a.kind === "member" ? "You" : "Agent")}

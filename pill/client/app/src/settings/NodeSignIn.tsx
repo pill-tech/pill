@@ -3,18 +3,19 @@
 // it is approved), its usage, and signing out. The hub asks each machine (`harness_sign_in`); the account lives in
 // the harness's home inside that machine's node folder, never the person's own.
 
-import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { HarnessSignInAction, NodeHarnessSignIn } from "@pill/sync";
 import { copyText } from "../clipboard";
 import { plainWords } from "../shell/refusals";
-import { link, the } from "../sync";
+import { link, the, useHealth } from "../sync";
 import { now } from "../ui";
 import { Why, uid } from "./Form";
 import { Confirm } from "./Overlay";
 import { Fact, until } from "./Auth";
 import { Btn } from "../kit/Button";
 import { harnessId } from "./harnessAuth";
+import { awaySaid, awayWord, backUp, machineHealth } from "./placesWords";
 import {
   COPIED_MS,
   POLL_MS,
@@ -226,6 +227,11 @@ export function NodeSignInPanel(props: { harness: string; label: string; title?:
     () => void ensureNodeSignIn(props.harness),
   );
 
+  // A machine read while it was away and up since (its update over) is asked again: its row never stays "Offline".
+  const health = useHealth();
+  const back = createMemo(() => backUp(health(), (rows() ?? []).filter((r) => r.state === "offline").map((r) => ({ id: r.node, name: r.name }))));
+  createEffect(back, (some) => void (some && refreshNodeSignIn(props.harness).catch(() => {})));
+
   // A sign-in that waits is read again while this page (or the list) shows it.
   createEffect(
     () => harnessId(props.harness),
@@ -284,7 +290,7 @@ export function NodeSignInPanel(props: { harness: string; label: string; title?:
           >
             <ul class="u-list acx-rows">
               <For each={all()} keyed={(row) => row.node}>
-                {(row) => <NodeRow row={row()} harness={props.harness} label={props.label} busy={busy()} hubHolds={!!props.hubHolds} onAct={act} onSignOut={(leave) => setLeaving(leave)} />}
+                {(row) => <NodeRow row={row()} away={awaySaid(awayWord(machineHealth(health(), { id: row().node, name: row().name })))} harness={props.harness} label={props.label} busy={busy()} hubHolds={!!props.hubHolds} onAct={act} onSignOut={(leave) => setLeaving(leave)} />}
               </For>
             </ul>
           </Show>
@@ -314,7 +320,7 @@ export function NodeSignInPanel(props: { harness: string; label: string; title?:
 }
 
 /** One machine: its name and how the account stands there, then what it offers. */
-function NodeRow(props: { row: NodeHarnessSignIn; harness: string; label: string; busy: string | null; hubHolds: boolean; onAct: (row: NodeHarnessSignIn, action: HarnessSignInAction) => Promise<unknown>; onSignOut: (row: NodeHarnessSignIn) => void }): JSX.Element {
+function NodeRow(props: { row: NodeHarnessSignIn; away: string; harness: string; label: string; busy: string | null; hubHolds: boolean; onAct: (row: NodeHarnessSignIn, action: HarnessSignInAction) => Promise<unknown>; onSignOut: (row: NodeHarnessSignIn) => void }): JSX.Element {
   const r = () => props.row;
   const busy = () => props.busy !== null;
   const codeId = uid("hxc");
@@ -344,7 +350,7 @@ function NodeRow(props: { row: NodeHarnessSignIn; harness: string; label: string
         trail={
           <span class="u-set-acts">
             <span class={r().state === "error" ? "u-set-v fault" : "u-set-v"} role="status">
-              {stateWords(r())}
+              {stateWords(r(), props.away)}
             </span>
             <Show when={canSignIn(r()) && !props.hubHolds}>
               <Btn kind="pri" disabled={busy()} onClick={() => void props.onAct(r(), "start")}>

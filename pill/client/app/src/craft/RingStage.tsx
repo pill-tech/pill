@@ -3,6 +3,7 @@
 import { createEffect, createMemo, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CapsuleId } from "./capsules";
+import { cancelFieldScroll } from "../shell/scrollWithin";
 import { canDraw, reprint } from "./engine";
 import { Stage } from "./stage";
 import { BIG, Ring } from "./ring";
@@ -32,6 +33,14 @@ export interface RingProps {
   /** Told each one that comes to the front; `byHand`, whether the member brought it there. */
   onPick?: (f: Finish, byHand: boolean) => void;
 }
+/** `pane` back at its top, unless the field being typed in would not show there. */
+function wholeOver(pane: HTMLElement): void {
+  const field = document.activeElement;
+  const under = field && field !== pane && pane.contains(field) ? field.getBoundingClientRect().bottom - pane.getBoundingClientRect().top + pane.scrollTop : 0;
+  if (under > pane.clientHeight) return;
+  cancelFieldScroll();
+  pane.scrollTop = 0;
+}
 export function RingStage(props: RingProps): JSX.Element {
   let cv: HTMLCanvasElement | undefined;
   let stage: Stage | null = null;
@@ -47,17 +56,21 @@ export function RingStage(props: RingProps): JSX.Element {
     };
     stage = new Stage(cv, cv.clientWidth, cv.clientHeight, (dt) => ring.play(dt), { surface: () => props.surface ?? "--u-panel", rest: () => ring.rest() });
     void document.fonts?.ready.then(() => (reprint(), stage?.wake()));
+    const pane = props.shortens ? cv.closest<HTMLElement>(".u-sheet-b") : null;
+    const keys = () => document.documentElement.hasAttribute("data-u-kb");
     let tall = cv.clientHeight;
+    let up = keys();
     const ro = new ResizeObserver(() => {
       if (!cv) return;
       stage?.size(cv.clientWidth, cv.clientHeight);
-      // made shorter for the keyboard: whole over the field it came up for, wherever the browser scrolled to show that
-      if (cv.clientHeight < tall && props.shortens) {
-        const pane = cv.closest(".u-sheet-b");
-        if (pane) pane.scrollTop = 0;
-      }
+      // the keyboard come up, or taken more: whole over the field it came up for, wherever the browser scrolled to show
+      // that. Not told by the ring's own height, which a short phone may have had lower still without the keys
+      const now = keys();
+      if (pane && now && (!up || cv.clientHeight < tall)) wholeOver(pane);
+      up = now;
       tall = cv.clientHeight;
     });
+    if (pane) ro.observe(pane);
     ro.observe(cv);
     props.ref?.({
       finish: () => ring.finish,

@@ -60,6 +60,53 @@ pub fn free_port() -> u16 {
     ports::free_in(ports, u64::from(std::process::id()).wrapping_mul(2_654_435_761) % span, &GIVEN)
 }
 
+/// A loopback port nobody answers at, for as long as this is held: a
+/// connection to it is refused at once, and no other test can take it.
+///
+/// It is the port a live connection was made from. Not one only bound:
+/// Linux refuses a connection there, but macOS says nothing, and it times
+/// out. Nor a listener's just closed: another test may take it, or a
+/// process just started hold a copy of it a moment longer. Bound by hand
+/// before it connects: the system may give a port it picks by itself to
+/// another connection too, and on Linux one from the port to itself is
+/// answered.
+pub struct HeldPort {
+    client: socket2::Socket,
+    /// Where the connection goes. Closed, the connection would end.
+    _peer: std::net::TcpListener,
+}
+
+impl HeldPort {
+    pub fn new() -> HeldPort {
+        let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Self::socket();
+        client.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+        client.connect(&peer.local_addr().unwrap().into()).unwrap();
+        HeldPort { client, _peer: peer }
+    }
+
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.client.local_addr().unwrap().as_socket().unwrap()
+    }
+
+    /// Listens on the port from now. The connection holds it until then, so
+    /// no other test can take it in between.
+    pub fn listen(self) -> std::net::TcpListener {
+        let listener = Self::socket();
+        listener.bind(&self.addr().into()).unwrap();
+        listener.listen(128).unwrap();
+        listener.into()
+    }
+
+    /// Its address may be bound again beside it, as [`Self::listen`] does.
+    /// The system still never picks it for another.
+    fn socket() -> socket2::Socket {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
+        socket.set_reuse_address(true).unwrap();
+        socket
+    }
+}
+
 /// A loopback port for a [`HubProcess`] to listen on, this test process's
 /// until it exits: also while its hub is stopped, to be started again on it.
 ///
@@ -431,6 +478,9 @@ impl HubProcess {
             .env("PILL_HUB_NODES", "127.0.0.1:0")
             .env("PILL_HUB_GATEWAY", "off")
             .env("PILL_HUB_HARNESSES", "off")
+            // No node of the hub's own, unless the test names its program (see
+            // `start_again`).
+            .env("PILL_HUB_LOCAL_NODE", "off")
             // Never asks releases.pill.dev, unless the test says otherwise.
             .env("PILL_HUB_RELEASE_CHECK_MS", "0")
             // Nor models.dev, unless the test names a stand-in: nothing answers here.
@@ -466,9 +516,14 @@ impl HubProcess {
         // for chat audio never fetches one from the internet here.
         let no_ffmpeg = self.log.with_file_name("ffmpeg-none.json");
         std::fs::write(&no_ffmpeg, b"[]").expect("an empty ffmpeg catalog");
+        // A run again after a passing provider fault waits half a minute and
+        // more by default: here only the least wait the test set (a second
+        // when it set none), unless it names this wait too.
+        let least = self.env.iter().rev().find(|(name, _)| name == "PILL_HUB_RETRY_LEAST_MS").map_or("1000", |(_, ms)| ms.as_str());
         let started = Instant::now();
         let child = own_group(&mut Self::program())
             .arg("run")
+            .env("PILL_HUB_TRANSIENT_RESUME_MS", least)
             .env("PILL_HUB_FFMPEG_CATALOG", &no_ffmpeg)
             .env("PILL_HUB_DATA", &self.data)
             .env("PILL_HUB_NODES", format!("127.0.0.1:{}", self.port))
@@ -480,6 +535,11 @@ impl HubProcess {
             // Sandbox plugins from the PATH alone: a `pill-sandbox-boat` the
             // workspace built beside `pill-hub` is not this test's.
             .env("PILL_HUB_SANDBOX_BESIDE", "off")
+            // No node of the hub's own, unless the test names its program: left
+            // unset, the hub starts a `pill-node` the workspace built beside
+            // `pill-hub`, which takes work meant for a test's stand-in. `off`,
+            // not `0`: any other value is a program's path.
+            .env("PILL_HUB_LOCAL_NODE", "off")
             // Never asks releases.pill.dev for a release, unless the test
             // names a check (and, with it, a mirror of its own).
             .env("PILL_HUB_RELEASE_CHECK_MS", "0")

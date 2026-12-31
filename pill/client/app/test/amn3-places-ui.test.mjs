@@ -222,7 +222,7 @@ test("D3: groups read from places.list, one per integration with a server, none 
   const twice = A.managedGroupsOf({ agent_managed_sandboxes: [listAnswer.agent_managed_sandboxes[0], { integration_id: "hetzner-cloud", integration_name: "Hetzner", nodes: [{ id: "nod_01JD000000000000000000000Z", label: "db-1" }, listAnswer.agent_managed_sandboxes[0].nodes[0]] }] });
   assert.deepEqual(twice.map((x) => [x.integrationId, x.integrationName, x.active]), [["hetzner-cloud", "Hetzner Cloud", 3]]);
   assert.equal(A.catalogSlug("dev.pill.hetzner-cloud"), "hetzner-cloud");
-  assert.equal(A.activeWords(2), "2 active");
+  assert.deepEqual([1, 2].map(A.serversWords), ["1 server", "2 servers"]);
 });
 
 test("D3: a server's facts are words and tokens, never an id, a mid-dot or prose", () => {
@@ -230,6 +230,19 @@ test("D3: a server's facts are words and tokens, never an id, a mid-dot or prose
   assert.equal(A.serverStateWord(a), "Running");
   assert.equal(A.serverStateWord(b), "Paused");
   assert.equal(A.serverStateWord({ ...a, up: false }), "Offline");
+  // Its row in Health says why it is away, and that it is back before the list is read again.
+  const away = { kind: "node", id: a.id, up: false };
+  assert.equal(A.serverStateWord({ ...a, up: false }, { ...away, updating: true }), "Updating");
+  assert.equal(A.serverStateWord({ ...a, up: false }, { ...away, reconnecting: true }), "Reconnecting");
+  assert.equal(A.serverStateWord({ ...a, up: false }, away), "Offline");
+  assert.equal(A.serverStateWord({ ...a, up: false }, { ...away, up: true }), "Running");
+  assert.equal(A.serverStateWord(b, { ...away, up: true }), "Paused");
+  // The one "up" its word, Last seen and Terminal all go by: Health's over the list's, which is a few seconds old.
+  assert.deepEqual([A.serverUp({ up: true }), A.serverUp({ up: false }), A.serverUp({ up: true }, away), A.serverUp({ up: false }, { ...away, up: true })], [true, false, false, true]);
+  const page = source("settings/AgentManagedSandboxes.tsx");
+  assert.match(page, /<Show when=\{!online\(\) && s\(\)\.lastSeen\}>/);
+  assert.match(page, /<Show when=\{online\(\) && terminalOffered\(\)\}>/);
+  assert.doesNotMatch(page, /\bs\(\)\.up\b/);
   assert.equal(A.lifecycleWord(a), "Persistent");
   assert.equal(A.lifecycleWord(b), "Ephemeral");
   assert.equal(A.TRANSPORT_WORDS[a.transport], "SSH tunnel");

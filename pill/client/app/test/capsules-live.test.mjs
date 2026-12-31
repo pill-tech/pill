@@ -22,6 +22,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { APP_UP, openApp } from "./browser.mjs";
+import { TEAM } from "./np-team.mjs";
 import { J, askOf, cmd, madeId, rows, sleep, waitFor } from "./asks-interactive-world.mjs";
 
 // Software WebGL is WebGL here, the page's contexts are kept so a test can take them away, and nothing measures them.
@@ -172,19 +173,23 @@ test("New project is made with the capsule picked from the icons", { timeout: 12
   }
 });
 
-test("on a phone, its keyboard up, the capsule stands whole over the name typed onto it", { timeout: 120_000 }, async (t) => {
-  const app = await opened(t, { width: 390, height: 844 });
+// The screen, what its keys leave of it, and whether the sheet with its team open is longer than it: only the shortest phone's
+// is. There the capsules are at their lowest already: the keys leave them taller (407), or as they were (379).
+for (const [width, height, seen, longer] of [[390, 844, 443, false], [375, 667, 407, false], [360, 640, 407, true], [360, 640, 379, true]]) test(`on a phone, its keyboard up, the capsule stands whole over the name typed onto it (${width}×${height}, ${seen} left)`, { timeout: 120_000 }, async (t) => {
+  const app = await opened(t, { width, height });
   try {
     await app.run(`__pillNewProject.open()`);
     await app.until(`!!document.querySelector(".np-sh .cft-ring")`, 20_000);
     await sleep(1_500);
-    // The name takes the focus, the sheet left where Safari leaves it then: scrolled to the name.
+    // Its team opened, the sheet is as long as it gets.
+    await app.until(`${TEAM} && document.querySelectorAll(".np-sh .np-role .nst").length === 2`, 15_000);
+    // The name takes the focus, the sheet left where Safari leaves it then: scrolled to the name, where it has somewhere to scroll.
     const left = await app.run(`(() => { const name = document.querySelector(".np-sh .np-name"), body = document.querySelector(".np-sh .u-sheet-b"); name.focus(); body.scrollTop = 120; return { named: document.activeElement === name, top: body.scrollTop }; })()`);
-    assert.ok(left.named && left.top > 0, `the name has the focus, the sheet scrolled to it: ${J(left)}`);
+    assert.ok(left.named && left.top > 0 === longer, `the name has the focus, the sheet ${longer ? "scrolled to it" : "whole, nowhere to scroll"}: ${J(left)}`);
     // The keys, as iOS brings them. What they leave is the app's own to read (shell/viewport.ts), never written here: it
     // takes a keyboard it cannot see off the root the next time it measures.
-    await app.run(keyboardUp(443));
-    await app.until(`(() => { const r = document.documentElement; return r.hasAttribute("data-u-kb") && r.style.getPropertyValue("--app-h") === "443px" && r.style.getPropertyValue("--kb") === "401px"; })()`, 10_000);
+    await app.run(keyboardUp(seen));
+    await app.until(`(() => { const r = document.documentElement; return r.hasAttribute("data-u-kb") && r.style.getPropertyValue("--app-h") === "${seen}px" && r.style.getPropertyValue("--kb") === "${height - seen}px"; })()`, 10_000);
     await app.until(`document.querySelector(".np-sh .cft-ring").getBoundingClientRect().height < 170 && document.querySelector(".np-sh .u-sheet-b").scrollTop === 0`, 10_000);
     // Read on its way up as well as at rest: the keys' slide moves the sheet whole, and these are places within it.
     const at = await app.run(`(() => { const R = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.top, r.bottom]; }; return { body: R(".np-sh .u-sheet-b"), ring: R(".np-sh .cft-ring"), name: R(".np-name"), create: R(".np-create"), agent: R(".np-agent") }; })()`);

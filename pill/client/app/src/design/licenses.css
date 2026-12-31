@@ -38,6 +38,7 @@ html[data-u-at] :is(.lic-list, .lic-page) .us-sec-note {
 .lic-text > p {
   margin: 0;
 }
+/* `:is(p)` outweighs the kit page's `p { margin: 0 }` (unified.css), whichever sheet is linked last. */
 .lic-text > p:is(p):where(:not(:first-child)) {
   margin-top: 16px;
 }

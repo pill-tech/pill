@@ -1,0 +1,161 @@
+{
+ "version": "1.0.32",
+ "linux-x86_64": [
+  {
+   "url": "https://registry.npmjs.org/@bufbuild/protobuf/-/protobuf-1.10.0.tgz",
+   "sha256": "2219bc26e399a6e8ee56a3daf8a3bf47f4e935f425c22b812d991316dd665266",
+   "take": {
+    "package/": "node_modules/@bufbuild/protobuf/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@connectrpc/connect/-/connect-1.7.0.tgz",
+   "sha256": "cdcd4386d3f4d750bcfe5b56d1247eb6c2ed0b2ddd3e496517033f925cfe5206",
+   "take": {
+    "package/": "node_modules/@connectrpc/connect/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@connectrpc/connect-node/-/connect-node-1.7.0.tgz",
+   "sha256": "58ef3e84643a7a150f3d06d7bbc0089e93397ad2d99e025876270a1de3d27beb",
+   "take": {
+    "package/": "node_modules/@connectrpc/connect-node/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@connectrpc/connect-web/-/connect-web-1.7.0.tgz",
+   "sha256": "8c3fe6386c920e95cec20f483d228c2ba91e084fc99f9002a4445cd9707e700c",
+   "take": {
+    "package/": "node_modules/@connectrpc/connect-web/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@cursor/sdk/-/sdk-1.0.32.tgz",
+   "sha256": "7d5e53d6dfaaaf0950b80e1275a7f7219478f55583797a8ea08623500501f7b5",
+   "take": {
+    "package/": "node_modules/@cursor/sdk/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@cursor/sdk-linux-x64/-/sdk-linux-x64-1.0.32.tgz",
+   "sha256": "93901b6a5044a63f554dfc2eac05a242d62de7d8b68d73edbc7e862d542577b0",
+   "take": {
+    "package/": "node_modules/@cursor/sdk-linux-x64/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@fastify/busboy/-/busboy-2.1.1.tgz",
+   "sha256": "8635a72d72f35a3078a496d9be4dfbe0a6edf50e4a107a758703b8df312e2def",
+   "take": {
+    "package/": "node_modules/@fastify/busboy/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@statsig/client-core/-/client-core-3.31.0.tgz",
+   "sha256": "7b598abbc7b16ab5f519da5b2747fa503e888b83c2d04a4eb2ae3efae7adba76",
+   "take": {
+    "package/": "node_modules/@statsig/client-core/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@statsig/js-client/-/js-client-3.31.0.tgz",
+   "sha256": "21d69db8b144ea65fd283aaac108398046a32885e10b65358e66aac290e42ec7",
+   "take": {
+    "package/": "node_modules/@statsig/js-client/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/undici/-/undici-5.29.0.tgz",
+   "sha256": "5bc0a1a5e6cb9371000bef6c3639c275619501d1d0d547c5f5f86fe51bbb1722",
+   "take": {
+    "package/": "node_modules/undici/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/zod/-/zod-3.25.76.tgz",
+   "sha256": "9e1f1a05f0dd0c1dab64ee91ceb9bf55cd44d35368c70edda80a2fdc70a88377",
+   "take": {
+    "package/": "node_modules/zod/"
+   }
+  }
+ ],
+ "linux-aarch64": [
+  {
+   "url": "https://registry.npmjs.org/@bufbuild/protobuf/-/protobuf-1.10.0.tgz",
+   "sha256": "2219bc26e399a6e8ee56a3daf8a3bf47f4e935f425c22b812d991316dd665266",
+   "take": {
+    "package/": "node_modules/@bufbuild/protobuf/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@connectrpc/connect/-/connect-1.7.0.tgz",
+   "sha256": "cdcd4386d3f4d750bcfe5b56d1247eb6c2ed0b2ddd3e496517033f925cfe5206",
+   "take": {
+    "package/": "node_modules/@connectrpc/connect/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@connectrpc/connect-node/-/connect-node-1.7.0.tgz",
+   "sha256": "58ef3e84643a7a150f3d06d7bbc0089e93397ad2d99e025876270a1de3d27beb",
+   "take": {
+    "package/": "node_modules/@connectrpc/connect-node/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@connectrpc/connect-web/-/connect-web-1.7.0.tgz",
+   "sha256": "8c3fe6386c920e95cec20f483d228c2ba91e084fc99f9002a4445cd9707e700c",
+   "take": {
+    "package/": "node_modules/@connectrpc/connect-web/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@cursor/sdk/-/sdk-1.0.32.tgz",
+   "sha256": "7d5e53d6dfaaaf0950b80e1275a7f7219478f55583797a8ea08623500501f7b5",
+   "take": {
+    "package/": "node_modules/@cursor/sdk/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@cursor/sdk-linux-arm64/-/sdk-linux-arm64-1.0.32.tgz",
+   "sha256": "e85f93d7647fa9f621f3ca229a459c0e84faaab13a6d3a598c87c4818d48eb8a",
+   "take": {
+    "package/": "node_modules/@cursor/sdk-linux-arm64/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@fastify/busboy/-/busboy-2.1.1.tgz",
+   "sha256": "8635a72d72f35a3078a496d9be4dfbe0a6edf50e4a107a758703b8df312e2def",
+   "take": {
+    "package/": "node_modules/@fastify/busboy/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@statsig/client-core/-/client-core-3.31.0.tgz",
+   "sha256": "7b598abbc7b16ab5f519da5b2747fa503e888b83c2d04a4eb2ae3efae7adba76",
+   "take": {
+    "package/": "node_modules/@statsig/client-core/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/@statsig/js-client/-/js-client-3.31.0.tgz",
+   "sha256": "21d69db8b144ea65fd283aaac108398046a32885e10b65358e66aac290e42ec7",
+   "take": {
+    "package/": "node_modules/@statsig/js-client/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/undici/-/undici-5.29.0.tgz",
+   "sha256": "5bc0a1a5e6cb9371000bef6c3639c275619501d1d0d547c5f5f86fe51bbb1722",
+   "take": {
+    "package/": "node_modules/undici/"
+   }
+  },
+  {
+   "url": "https://registry.npmjs.org/zod/-/zod-3.25.76.tgz",
+   "sha256": "9e1f1a05f0dd0c1dab64ee91ceb9bf55cd44d35368c70edda80a2fdc70a88377",
+   "take": {
+    "package/": "node_modules/zod/"
+   }
+  }
+ ]
+}

@@ -2,6 +2,7 @@
 // project-setup-no-model.test.mjs and its pictures (project-setup-no-model-shots.mjs).
 
 import { J, cmd, rows } from "./asks-interactive-world.mjs";
+import { TEAM } from "./np-team.mjs";
 
 export const STRIP = `document.querySelector('.cmp-model')`;
 /** The setup discussion's opening, as its row in the thread; and the word in the thread's head. */
@@ -46,7 +47,7 @@ export async function openPastGuide(app, query = "") {
 /** New project, a name typed, Create: its setup discussion's id, once it is on screen. */
 export async function createProject(app, name, before = async () => {}) {
   await app.run(`(window.__pillNewProject.open(), true)`);
-  await app.until(`${SHEET}?.querySelectorAll('.np-role').length === 2`, 20_000);
+  await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 20_000);
   await app.run(`(() => { const i = ${SHEET}.querySelector('.np-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${J(name)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await app.until(`!${SHEET}.querySelector('.np-create').disabled`, 10_000);
   await before();

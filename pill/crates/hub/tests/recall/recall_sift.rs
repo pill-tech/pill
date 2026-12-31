@@ -10,12 +10,14 @@
 use crate::common;
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
 use pill_hub::past::Past;
-use pill_hub::record::{CallTimes, CallTiming, CALL_TIMING};
+use pill_hub::record::{bulk_reads_for, search_reads_for, CallTimes, CallTiming, CALL_TIMING};
 use pill_hub::registry::{read as registry_read, ReadWith};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::wire::{SessionRow, SessionsFrame};
@@ -92,6 +94,57 @@ async fn a_small_limit_passes_over_another_projects_sessions_in_a_few_reads() {
     assert!(times.reads <= 40, "a thousand of another project's passed over in {} reads of the record", times.reads);
     let (many, _, _) = search(&hub, &past, &asker, args(100)).await;
     assert_eq!(session_ids(&many), session_ids(&few), "whatever the limit: {many}");
+    hub.stop().await;
+}
+
+/// Status reads made at once by many threads hold every bulk place, with
+/// more of them queued: a search made meanwhile is answered, not left to
+/// wait them out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_is_answered_while_status_reads_hold_every_bulk_place() {
+    let Started { scratch, hub, mut member } = start("recall-behind-bulk").await;
+    let books = member.created("project.create", json!({ "name": "Books" }));
+    let asker = member.created("thread.create", json!({ "title": "Asks", "project": books }));
+    let past = past_sessions(&scratch.dir.join("past.db"), &mut member, &books, 20);
+    // Where few files may be open there is no place to keep for searches.
+    if search_reads_for(hub.record.readers()) == 0 {
+        hub.stop().await;
+        return;
+    }
+    let most = bulk_reads_for(hub.record.readers());
+    let running = Arc::new(AtomicUsize::new(0));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Arc::new(Mutex::new(held));
+    let status: Vec<_> = (0..most + 12)
+        .map(|_| {
+            let (record, running, held) = (hub.record.clone(), running.clone(), held.clone());
+            tokio::spawn(async move {
+                record
+                    .read_bulk("test.status", move |_| {
+                        running.fetch_add(1, Ordering::SeqCst);
+                        // Held until the test lets it go, or its sender is gone.
+                        while matches!(held.lock().unwrap().recv_timeout(Duration::from_millis(5)), Err(RecvTimeoutError::Timeout)) {}
+                        Ok(())
+                    })
+                    .await
+            })
+        })
+        .collect();
+    let began = Instant::now();
+    while running.load(Ordering::SeqCst) < most {
+        assert!(began.elapsed() < Duration::from_secs(10), "the status reads begin");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let args = json!({ "query": "zebra audit attestation", "before": T0, "limit": 3, "project": "Books" });
+    let found = tokio::time::timeout(Duration::from_secs(10), search(&hub, &past, &asker, args)).await;
+    let still = running.load(Ordering::SeqCst);
+    drop(release);
+    for read in status {
+        read.await.unwrap().unwrap();
+    }
+    let (found, _, _) = found.expect("a search waits for no status read");
+    assert_eq!(session_ids(&found), ["books-0", "books-1", "books-2"], "{found}");
+    assert_eq!(still, most, "answered with every bulk place still held");
     hub.stop().await;
 }
 

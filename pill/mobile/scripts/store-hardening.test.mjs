@@ -1889,21 +1889,73 @@ test("the check script says why apt gave no JDK, and takes only the exact Corret
   assert.match(other.output, /no JDK 21 to fetch for riscv64/);
 });
 
-test("F-Droid's texts are where it reads them, within its limits, under the plain name Pill", () => {
+/** The store texts and pictures, a folder for each language, from pill/mobile. */
+const STORE_TEXTS = "../../fastlane/metadata/android";
+
+/** Every language's folder in `dir`, as `locales` in repo.py finds them: no file (a Mac's .DS_Store), nothing hidden. */
+const storeLocales = (dir) => readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort();
+
+/** A store text as it is in its file. Bytes that are not UTF-8 throw. */
+const storeText = (file) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+
+/**
+ * A store text without its last line break, refused if it is over `limit`: in characters as Python counts them, and
+ * without that line break, as fdroidserver cuts what is past the limit and so keeps a text of just that many whole.
+ */
+const storeTextWithin = (file, limit) => {
+  const all = storeText(file);
+  const length = [...all.replace(/\n$/, "")].length;
+  assert.ok(all.trim() && length <= limit, `${file}: ${length} characters, of ${limit}`);
+  assert.doesNotMatch(all, /^\s|[^\S\n]$|\n\n$|\uFEFF|\uFFFD/, `${file}: a space around it, or a character lost`);
+  return all.trim();
+};
+
+test("F-Droid's texts are where it reads them, in every language, within its limits, under the plain name Pill", () => {
   // `fdroid update` looks under fastlane/ at the repository's root, never in pill/mobile.
-  const dir = "../../fastlane/metadata/android/en-US";
-  const text = (name) => read(`${dir}/${name}`);
-  assert.equal(text("title.txt"), "Pill\n");
-  const short = text("short_description.txt").trim();
-  assert.ok(short.length > 0 && short.length <= 80, `${short.length} characters`);
-  assert.doesNotMatch(short, /[.!?]$|open source|free software|android/i, "what `fdroid lint` refuses");
-  const full = text("full_description.txt").trim();
-  assert.ok(full.length <= 4000);
-  for (const word of [/self-hosted/i, /pill-hub/, /\bMIT\b/, /no in-app telemetry/i, /no push/i]) assert.match(full, word);
-  for (const f of readdirSync(join(MOBILE, dir, "changelogs"))) {
-    assert.match(f, /^[1-9]\d*\.txt$/, "named by version code");
-    assert.ok(text(`changelogs/${f}`).trim().length <= 500, f);
+  const locales = storeLocales(join(MOBILE, STORE_TEXTS));
+  for (const locale of ["en-US", "zh-CN", "zh-TW"]) assert.ok(locales.includes(locale), locale);
+  for (const locale of locales) {
+    assert.match(locale, /^[a-z]{2,3}(-([A-Z][A-Za-z]+|\d+|[a-z]+))*$/, "named as `fdroid lint` knows a language");
+    const within = (name, limit) => storeTextWithin(join(MOBILE, STORE_TEXTS, locale, name), limit);
+    assert.equal(storeText(join(MOBILE, STORE_TEXTS, locale, "title.txt")), "Pill\n", locale);
+    const short = within("short_description.txt", 80);
+    assert.doesNotMatch(short, /\n|[.!?]$|[a-z0-9][.!?] |open source|free software|android/i, `${locale}: what \`fdroid lint\` refuses`);
+    const full = within("full_description.txt", 4000);
+    for (const word of [/pill-hub/, /\bMIT\b/, ...(locale === "en-US" ? [/self-hosted/i, /no in-app telemetry/i, /no push/i] : [])]) assert.match(full, word, locale);
+    const changelogs = join(MOBILE, STORE_TEXTS, locale, "changelogs");
+    assert.ok(locale !== "en-US" || existsSync(changelogs), "the changelogs every language falls back on");
+    for (const f of existsSync(changelogs) ? readdirSync(changelogs) : []) {
+      assert.match(f, /^[1-9]\d*\.txt$/, `${locale}: named by version code`);
+      within(`changelogs/${f}`, 500);
+    }
   }
+});
+
+test("a store text may have as many characters as its limit, and only folders are taken for languages", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pill-store-texts-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "text.txt");
+  const within = (text, limit) => {
+    writeFileSync(file, text);
+    return storeTextWithin(file, limit);
+  };
+  for (const limit of [80, 500, 4000]) {
+    // One character each, of one, three and four bytes.
+    for (const c of ["a", "智", "🤖"]) {
+      const full = c.repeat(limit);
+      assert.equal(within(`${full}\n`, limit), full);
+      assert.equal(within(full, limit), full);
+      assert.throws(() => within(`${full}${c}\n`, limit), new RegExp(`${limit + 1} characters, of ${limit}`));
+      assert.throws(() => within(`${full}${c}`, limit), new RegExp(`${limit + 1} characters, of ${limit}`));
+    }
+    // The last line break alone is left out of the count.
+    assert.throws(() => within(`${"a".repeat(limit)}\n\n`, limit), new RegExp(`${limit + 1} characters, of ${limit}`));
+  }
+  assert.throws(() => within("\n", 80), /0 characters, of 80/);
+
+  for (const dir of ["zh-CN", "en-US", ".cache"]) mkdirSync(join(root, "store", dir), { recursive: true });
+  for (const name of [".DS_Store", "README.md"]) writeFileSync(join(root, "store", name), "");
+  assert.deepEqual(storeLocales(join(root, "store")), ["en-US", "zh-CN"]);
 });
 
 test("the draft F-Droid recipe builds the foss flavor, at the version its tag stands for", () => {
@@ -2052,6 +2104,10 @@ write("repo/dev.pill.app/en-US/featureGraphic_" + "x" * 43 + "=.png", "art")
 yml = open("metadata/dev.pill.app.yml").read()
 metadata = {k[0].lower() + k[1:]: json.loads(v) if v[0] == '"' else v for k, v in re.findall(r"^(\\w+): (.+)$", yml, re.M)}
 metadata["categories"] = re.findall(r"^  - (?!versionName)(.+)$", yml, re.M)
+for field, file, limit in (("name", "title.txt", 50), ("summary", "short_description.txt", 80), ("description", "full_description.txt", 4000)):
+    metadata[field] = {l: open(f"metadata/dev.pill.app/{l}/{file}", encoding="utf-8").read()[:limit] for l in os.listdir("metadata/dev.pill.app")}
+if breaks == "drops a language": del metadata["summary"]["zh-CN"]
+if breaks == "garbles a language": metadata["description"]["zh-TW"] = metadata["description"]["zh-TW"].encode().decode("ascii", "replace")
 write("repo/dev.pill.app/en-US/icon_" + "x" * 43 + "=.png", open("metadata/dev.pill.app/en-US/images/icon.png", "rb").read().hex())
 if breaks != "no icon": metadata["icon"] = {"en-US": {"name": "/dev.pill.app/en-US/icon_" + "x" * 43 + "=.png", "sha256": sha("repo/dev.pill.app/en-US/icon_" + "x" * 43 + "=.png")}}
 if breaks == "no author's email": del metadata["authorEmail"]
@@ -2162,6 +2218,11 @@ test("the F-Droid repository is built whole by a dry run, which uploads nothing"
   const metadata = JSON.parse(readFileSync(join(b.out, "repo/index-v2.json"), "utf8")).packages["dev.pill.app"].metadata;
   assert.match(metadata.icon["en-US"].name, /^\/dev\.pill\.app\/en-US\/icon_/, "the app is listed with its icon");
   delete metadata.icon;
+  const locales = storeLocales(join(MOBILE, STORE_TEXTS));
+  for (const [field, file] of [["name", "title.txt"], ["summary", "short_description.txt"], ["description", "full_description.txt"]]) {
+    assert.deepEqual(metadata[field], Object.fromEntries(locales.map((l) => [l, read(`${STORE_TEXTS}/${l}/${file}`)])), `the ${field} in every language`);
+    delete metadata[field];
+  }
   assert.deepEqual(metadata, {
     // What Pill Legal approved for the listing (F-04, F-05).
     authorName: "Pill Technologies OÜ",
@@ -2227,6 +2288,8 @@ test("the F-Droid repository is refused when the index is not the one asked for,
     ["drops an APK", /the index has 0 versions, not the 1 given/],
     ["no author's email", /the index has authorEmail None, not 'support@pill\.dev'/],
     ["no icon", /the index has no icon for the app/],
+    ["drops a language", /the index does not have the zh-CN summary as it is in short_description\.txt/],
+    ["garbles a language", /the index does not have the zh-TW description as it is in full_description\.txt/],
     ["another index", /entry\.jar does not name this index-v2\.json/],
     ["another size", /entry\.jar does not name this index-v2\.json/],
     ["entry.jar: and more", /entry\.jar holds entry\.json, more\.json, not entry\.json alone/],
@@ -2244,6 +2307,77 @@ test("the F-Droid repository is refused when the index is not the one asked for,
     assert.ok(!b.output.includes(REPO_PASS), breaks);
     assert.deepEqual(b.log, [], `${breaks}: nothing reaches the bucket`);
   }
+});
+
+test("every language's store texts are laid out for F-Droid, with the icon and the changelogs in en-US", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pill-fdroid-locales-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const texts = (l) => ({ [`${l}/title.txt`]: "Pill\n", [`${l}/short_description.txt`]: `short ${l} 智能体\n`, [`${l}/full_description.txt`]: `full ${l}\n` });
+  const store = { ...texts("en-US"), ...texts("zh-CN"), ...texts("zh-TW"), "en-US/changelogs/2.txt": "First\n", "en-US/changelogs/10001900.txt": "New\n" };
+  writeFileSync(join(root, "app.apk"), "apk");
+  writeFileSync(join(root, "web.png"), png);
+  writeFileSync(join(root, "apks.tsv"), `${join(root, "app.apk")}\t10001900\t1.0.1\t${sha256("apk")}\t${APK_KEY}\n`);
+  let runs = 0;
+  /** `repo.py prepare` on a folder of these files (null: left out): what it said, and each file it laid out for the app. */
+  const prepare = (files, under = "") => {
+    const dir = join(root, String(++runs));
+    for (const [rel, bytes] of Object.entries({ ...store, ...files })) {
+      if (bytes === null) continue;
+      mkdirSync(join(dir, "store", rel, ".."), { recursive: true });
+      writeFileSync(join(dir, "store", rel), bytes);
+    }
+    writeFileSync(join(dir, "options.json"), JSON.stringify({ url: "https://fdroid.pill.dev/repo", keystore: "k", alias: "a", icon: join(root, "web.png"), fastlane: join(dir, "store", under), existing: "", recipe: join(MOBILE, "docs/dev.pill.app.yml") }));
+    const r = spawnSync("python3", ["-I", join(MOBILE, "fdroid/repo.py"), "prepare", join(dir, "work"), join(root, "apks.tsv"), join(dir, "options.json")], { encoding: "utf8" });
+    const app = join(dir, "work/metadata/dev.pill.app");
+    const laid = r.status === 0 ? readdirSync(app, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(app.length + 1)) : [];
+    return { status: r.status, said: r.stdout + r.stderr, app, laid: laid.sort() };
+  };
+
+  const plain = prepare({ "README.md": "no language", ".DS_Store": "", ".cache/x": "" });
+  assert.deepEqual([plain.status, plain.said], [0, ""]);
+  // The others get no icon or changelog of their own: F-Droid falls back on en-US.
+  assert.deepEqual(plain.laid, [...Object.keys(store), "en-US/images/icon.png"].sort());
+  for (const [rel, bytes] of Object.entries(store)) assert.equal(readFileSync(join(plain.app, rel), "utf8"), bytes, rel);
+  assert.deepEqual(readFileSync(join(plain.app, "en-US/images/icon.png")), png);
+
+  // What a language does have is its own. A language may be named by a script or a number.
+  const own = { ...texts("es-419"), ...texts("zh-Hant-HK"), "en-US/images/icon.png": "its icon", "zh-CN/changelogs/10001900.txt": "新\n", "zh-CN/images/phoneScreenshots/1.png": "zh" };
+  const more = prepare({ ...own, "zh-TW/images/phoneScreenshots/1.PNG": "tw", "zh-CN/images/notes.txt": "x", "zh-CN/changelogs/default.txt": "x" });
+  assert.equal(more.status, 0, more.said);
+  assert.deepEqual(more.laid, [...Object.keys({ ...store, ...own }), "zh-TW/images/phoneScreenshots/1.png"].sort());
+  assert.equal(readFileSync(join(more.app, "en-US/images/icon.png"), "utf8"), "its icon");
+
+  // Only en-US's changelog is asked for, and a translated one does not stand in for it.
+  const quiet = prepare({ "en-US/changelogs/10001900.txt": null, "zh-CN/changelogs/10001900.txt": "新\n" });
+  assert.equal(quiet.status, 0);
+  assert.match(quiet.said, /^warning: no en-US\/changelogs\/10001900\.txt/);
+
+  for (const [what, files, why, under] of [
+    ["one language's own folder", {}, /must be the folder that holds en-US and the other languages: .*en-US$/m, "en-US"],
+    ["no en-US", { "en-US/title.txt": null, "en-US/short_description.txt": null, "en-US/full_description.txt": null, "en-US/changelogs/2.txt": null, "en-US/changelogs/10001900.txt": null }, /must be the folder that holds en-US/],
+    ["a language by another name", texts("zh_CN"), /not named as a language is, as en-US: .*zh_CN$/m],
+    ["a text missing", { "zh-TW/full_description.txt": null }, /no full_description\.txt in .*zh-TW$/m],
+    ["an empty text", { "zh-CN/short_description.txt": "\n" }, /nothing in .*zh-CN\/short_description\.txt$/m],
+    ["another encoding", { "zh-CN/title.txt": Buffer.from([0xd6, 0xd0]) }, /not UTF-8: .*zh-CN\/title\.txt$/m],
+    ["a changelog in another encoding", { "zh-CN/changelogs/10001900.txt": Buffer.from([0xd6, 0xd0]) }, /not UTF-8: .*zh-CN\/changelogs\/10001900\.txt$/m],
+  ]) {
+    const r = prepare(files, under);
+    assert.equal(r.status, 1, `${what}\n${r.said}`);
+    assert.match(r.said, why, what);
+    assert.doesNotMatch(r.said, /Traceback/, what);
+  }
+});
+
+test("the F-Droid repository's icon is the en-US one of --fastlane-dir, else the web client's", { skip: noPublisher }, (t) => {
+  const web = fdroidRepo(t);
+  assert.equal(web.status, 0, web.output);
+  assert.deepEqual(readFileSync(join(web.out, "icon.png")), readFileSync(join(MOBILE, "../client/app/public/icon-512.png")));
+  const icon = Buffer.from("89504e470d0a1a0a00", "hex");
+  const texts = Object.fromEntries(["en-US", "zh-CN"].flatMap((l) => ["title", "short_description", "full_description"].map((n) => [`store/${l}/${n}.txt`, "Pill\n"])));
+  const own = fdroidRepo(t, { args: { "--fastlane-dir": "store" }, files: { ...texts, "store/en-US/images/icon.png": icon, "store/zh-CN/images/icon.png": "not this one" } });
+  assert.equal(own.status, 0, own.output);
+  assert.deepEqual(readFileSync(join(own.out, "icon.png")), icon);
 });
 
 test("a leaked secret is named by the first file that holds it, in the same order on every machine", (t) => {
@@ -2393,6 +2527,8 @@ test("fdroidserver runs in a pinned container with no network, and only the rele
   assert.match(script, /--cap-drop ALL --security-opt no-new-privileges /);
   // A password is passed by the variable's name, never its value, which a process list would show.
   assert.match(script, /-e PILL_FDROID_REPO_KEYSTORE_PASS -e PILL_FDROID_REPO_KEY_PASS /);
+  // A stalled download fails the run rather than hanging it.
+  assert.match(script, /^ *curl .*--connect-timeout 30 --max-time 300 .*"\$FDROIDSERVER_URL"/m);
   const b = fdroidRepo(t, { breaks: "another fdroidserver" });
   assert.equal(b.status, 1);
   assert.match(b.output, /fdroidserver 2\.4\.6 is not the file expected \(SHA-256\)/);

@@ -29,6 +29,7 @@ import type { Wrote } from "./Form";
 import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "./DetailParts";
 import { Confirm } from "./Overlay";
 import { plainWords } from "../shell/refusals";
+import { awaySaid, awayWord, machineHealth } from "./placesWords";
 import { shared } from "./areaPage";
 import type { AreaDef, AreaProps } from "./areaPage";
 import { notFound } from "./shared";
@@ -328,10 +329,14 @@ export function useAccessRows() {
   const health = useHealth();
   const machines = createMemo(() => nodes().filter(isMachine));
   const sealed = (p: Row) => !!str(p.compartment) && compartments().some((c) => c.id === p.compartment && c.sealed === true);
-  const online = (n: Row) => ((health()?.places as Row[] | undefined) ?? []).some((x) => x.kind === "node" && (x.id && n.id ? x.id === n.id : x.name === n.name) && x.up === true);
+  /** Why a machine is away, as its State on Places says it; "" while it is up. */
+  const away = (n: Row) => {
+    const h = machineHealth(health(), n);
+    return h?.up === true ? "" : awaySaid(awayWord(h));
+  };
   const project = (id: string) => str(projects().find((p) => p.id === id)?.name) || t("settingsInline.sandboxes.project");
   const node = (id: string) => str(nodes().find((n) => n.id === id)?.name) || t("settingsInline.skills.machine");
-  return { projects, machines, sealed, online, project, node, anySealed: () => projects().some(sealed) };
+  return { projects, machines, sealed, away, project, node, anySealed: () => projects().some(sealed) };
 }
 
 // ------------------------------------------------------------------ objects that stay the same across reads
@@ -402,7 +407,7 @@ export function ToolAccess(props: { access: unknown; on: boolean; save: (access:
           get hint() {
             const row = n();
             if (!row) return undefined;
-            const state = row.state === "off" ? t("settingsInline.advancedWords.off") : row.state === "paused" ? t("settingsInline.projectPage.paused") : r.online(row) ? "" : t("settings.deviceConnections.offline");
+            const state = row.state === "off" ? t("settingsInline.advancedWords.off") : row.state === "paused" ? t("settingsInline.projectPage.paused") : r.away(row);
             const host = props.hostNode && id === props.hostNode ? t("settings.skills.runsServer") : "";
             return [host, state].filter(Boolean).join(factComma()) || undefined;
           },

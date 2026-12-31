@@ -300,8 +300,11 @@ cleanup() {
   rm -rf "$scratch" 2>/dev/null || true
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
+# The ) on a line of its own is for bash 5.2: see interrupts in pill/scripts/install.sh.
+trap 'exit 130
+)' INT
+trap 'exit 143
+)' TERM HUP
 
 # ---------------------------------------------------------------- programs built already
 # stage DIR INTO [flags]: DIR's programs, checked, where the tiers look; what was staged goes in gate.json.

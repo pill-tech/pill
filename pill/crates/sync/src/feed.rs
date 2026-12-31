@@ -2322,7 +2322,8 @@ fn ws_delta(mirror: &Mirror, member: &MemberId, working: &WorkingSet, n: usize, 
                 !mirror.notice_made_after(notice, since) || (mirror.notice_listed(notice) && (!many_notices || working.notices.contains(notice)))
             }
             // An item made while away that the working set does not hold
-            // (another project's, unclaimed), and its links: never held.
+            // (another project's, neither claimed, stuck nor on a member), and
+            // its links: never held.
             Some(Fact::Item(item) | Fact::ItemThing(item)) => !mirror.item_made_after(item, since) || working.items.contains(item),
             // One under way then that has ended since is sent; one that came
             // and went, or that had ended by then, in a thread not held never.

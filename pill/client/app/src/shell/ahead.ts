@@ -46,7 +46,7 @@ export interface Ahead {
   allIn: Promise<void>;
 }
 
-export function ahead(o: { soon: readonly Part[]; later: () => readonly Part[]; test: boolean; settled: () => boolean; painted: () => Promise<void> }): Ahead {
+export function ahead(o: { soon: () => readonly Part[]; later: () => readonly Part[]; test: boolean; settled: () => boolean; painted: () => Promise<void> }): Ahead {
   let last = -Infinity;
   let rushed = false;
   let rush = () => {};
@@ -80,7 +80,7 @@ export function ahead(o: { soon: readonly Part[]; later: () => readonly Part[]; 
       while (!rushed && !o.settled() && Date.now() - from < SETTLE_MOST) await wait(sleep(100));
       await wait(idle(2000, 0));
     }
-    await each(o.soon);
+    await each(o.soon());
     soonDone();
     if (!o.test) await idle(4000, 1500);
     await each(o.later());

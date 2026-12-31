@@ -36,6 +36,7 @@ const { frameScript } = await load("sidebar-pages/frame");
 const { Bridge } = await load("sidebar-pages/bridge");
 const { CALLS, FEEDS } = await load("sidebar-pages/types");
 const { RULE_IDS, KIT_API, KIT_TOKENS, KIT3_CLASSES, KIT3_HELPERS, KIT3_TOKENS, MOST_PER_RULE, MOST_FINDINGS } = await load("sidebar-pages/lint");
+const C = await load("sidebar-pages/customize");
 const { ICON_NAMES, KIT_ICON_NAMES } = await load("sidebar-pages/icons");
 const M = await load("views/model");
 
@@ -250,13 +251,20 @@ test("parity: the hub's lint rules are the app's, one for one and in order, each
     assert.ok(fixes.includes(`"${r}" =>`), `fix_of says how to fix ${r}`);
     assert.ok(guide.includes(r), `the guide names ${r}`);
   }
-  // Kit 2's six, last and in order; the caps the same on both sides: 5 of a rule, 30 in all.
-  assert.deepEqual(rust.slice(19), ["kit-api", "undeclared-port", "port-escape", "unlabelled-control", "status-dot", "drag-only"]);
-  assert.equal(rust.length, 25);
+  // Kit 2's six in order, then a View's settings; the caps the same on both sides: 5 of a rule, 30 in all.
+  assert.deepEqual(rust.slice(19), ["kit-api", "undeclared-port", "port-escape", "unlabelled-control", "status-dot", "drag-only", "customize"]);
+  assert.equal(rust.length, 26);
   assert.equal(MOST_PER_RULE, 5);
   assert.equal(MOST_FINDINGS, 30);
   assert.match(LINT_RS, /\nconst PER_RULE_MOST: usize = 5;\n/);
   assert.match(LINT_RS, /\nconst TOLD_MOST: usize = 30;\n/);
+});
+
+test("parity: a settings block is held to the same tag and the same limits on both sides", () => {
+  const rust = read(resolve(HUB, "sidebar_page_customize.rs"));
+  const said = Object.fromEntries([...rust.matchAll(/^pub const (\w+): (?:&str|usize) = (.+);$/gm)].map((m) => [m[1], m[2].startsWith('"') ? JSON.parse(m[2]) : m[2].split(" * ").reduce((n, x) => n * Number(x), 1)]));
+  assert.deepEqual(said, { BLOCK_ID: C.BLOCK_ID, BLOCK_OPEN: C.BLOCK_OPEN, BLOCK_CLOSE: C.BLOCK_CLOSE, BLOCK_MOST: C.BLOCK_MOST, CONTROLS_MOST: C.CONTROLS_MOST, LABEL_MOST: C.LABEL_MOST, OPTIONS_MOST: C.OPTIONS_MOST, OPTION_MOST: C.OPTION_MOST, FROM_MOST: C.FROM_MOST });
+  assert.deepEqual([C.CONTROLS_MOST, C.BLOCK_MOST, C.LABEL_MOST, C.OPTIONS_MOST], [12, 16384, 40, 24], "the settings contract's");
 });
 
 test("parity: kit-api holds a page to exactly the frame's window.pill, the hub's KIT_API and the app's one", () => {

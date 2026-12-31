@@ -8,7 +8,7 @@ import type { JSX } from "@solidjs/web";
 import { isImeComposing } from "../kit/ime";
 import { Btn, Chip } from "../kit/Button";
 import { Field } from "../kit/Field";
-import { chipOf } from "./oauthCapture";
+import { chipOf, isRemoteWebOrigin } from "./oauthCapture";
 import type { CaptureView } from "./oauthCapture";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
@@ -36,13 +36,15 @@ export function CaptureStatus(props: { view: CaptureView }): JSX.Element {
 
 /**
  * The way on where a sign-in takes too long. Its place is kept from the start (`shown` only lets it be seen, pressed and
- * read), so nothing moves as it comes. `dialog`: it opens one, rather than turn the sheet it stands in.
+ * read), so nothing moves as it comes. `dialog`: it opens one, rather than turn the sheet it stands in. That one is an
+ * account's, which always says how to paste the link, so on a page from another machine, where it stands from the start,
+ * it is called by that. An integration's sheet may turn to opening the page again instead, and keeps its name.
  */
 export function NotWorking(props: { shown: boolean; dialog?: boolean; onClick: () => void }): JSX.Element {
   return (
     <span class="oac-late" data-on={props.shown ? "" : undefined}>
       <Btn aria-haspopup={props.dialog ? "dialog" : undefined} onClick={() => props.onClick()}>
-        {t("settingsInline.captureStatus.notWorking")}
+        {props.dialog && isRemoteWebOrigin() ? t("settingsInline.captureStatus.pasteLinkInstead") : t("settingsInline.captureStatus.notWorking")}
       </Btn>
     </span>
   );
@@ -64,6 +66,8 @@ export function PasteHelp(props: {
   error?: string;
   busy?: boolean;
   onOpen: () => void;
+  /** What the button that opens the page says; left out, "Open the page again". */
+  openLabel?: string;
   onFinish: () => void;
   field?: (el: HTMLElement) => void;
 }): JSX.Element {
@@ -74,13 +78,14 @@ export function PasteHelp(props: {
           <div>
             <span>{t("settingsInline.captureStatus.approveSignBrowser")}</span>
             <Btn icon="i-open" onClick={() => props.onOpen()}>
-              {t("settingsInline.captureStatus.openPageAgain")}
+              {props.openLabel ?? t("settingsInline.captureStatus.openPageAgain")}
             </Btn>
           </div>
         </li>
         <li>
           <div>
             <span>{t("settingsInline.captureStatus.copyLinkAddressBarPage")}</span>
+            <span class="oac-calm">{t("settingsInline.captureStatus.unreachableFine")}</span>
           </div>
         </li>
         <li>

@@ -31,6 +31,7 @@ struct World {
     reader: ThreadId,
     other: ThreadId,
     sent: u64,
+    clock: Arc<ManualClock>,
 }
 
 impl World {
@@ -146,7 +147,7 @@ async fn world_as(name: &str, told: impl FnOnce(&mut Config)) -> World {
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let member = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let mut w = World { _scratch: scratch, hub, member: member.clone(), studio: String::new(), writer: IdGen::new().id(2), reader: IdGen::new().id(3), other: IdGen::new().id(4), sent: 0 };
+    let mut w = World { _scratch: scratch, hub, member: member.clone(), studio: String::new(), writer: IdGen::new().id(2), reader: IdGen::new().id(3), other: IdGen::new().id(4), sent: 0, clock };
     w.done(&member, "harness.add", json!({ "name": "a-harness", "version": "1" })).await;
     w.studio = w.created("project.create", json!({ "name": "Studio" })).await;
     let elsewhere = w.created("project.create", json!({ "name": "Elsewhere" })).await;
@@ -376,6 +377,61 @@ async fn media_render_cli_output_on_another_machine_is_refused_before_it_runs() 
     // Over the threshold and approved by the thread itself: said so.
     let agent = w.call(&writer, "media_render_start", json!({ "provider": "runway", "operation": "image_to_video", "model": "gen4_turbo", "duration_s": 10, "batch_count": 3, "label": "Teaser", "approved": true })).await.unwrap();
     assert_eq!((agent["render"]["state"].as_str(), agent["render"]["approved_by"].as_str()), (Some("queued"), Some("agent")), "{agent}");
+}
+
+/// `approved: true` passes on the owner's yes only in a thread the owner
+/// started: in one the hub, another thread or an import did, a render over
+/// the threshold waits for the Approve on its card, nothing run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_approved_counts_only_in_a_thread_the_owner_started() {
+    let mut w = world("niw7-origins").await;
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    pill_hub::integrations::media_render::set_exec_for_tests(&w.hub.way, fake(false, runs.clone(), || Box::pin(async { Ok(json!({ "exit_code": 0, "duration_ms": 1 })) })));
+    let member = w.member.clone();
+    let over = json!({ "provider": "runway", "operation": "image_to_video", "model": "gen4_turbo", "duration_s": 10, "batch_count": 3, "label": "Teaser", "approved": true });
+    let command = json!({ "provider": "replicate", "operation": "predict", "batch_count": 3, "label": "Stills", "command": ["run", "a/b"], "approved": true });
+    let origins = [pill_proto::ThreadOrigin::Hub { why: "a role's work".into(), hidden: false, scope: None }, pill_proto::ThreadOrigin::Thread { thread: w.writer.clone() }, pill_proto::ThreadOrigin::Import { from: "elsewhere".into() }];
+    for (n, origin) in origins.into_iter().enumerate() {
+        let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Cut clips", "project": w.studio, "harness": "a-harness" })).unwrap();
+        create.origin = Some(origin.clone());
+        let made = w.hub.record.apply(pill_proto::Envelope::new(format!("niw7-origin-{n}"), Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.unwrap();
+        let Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let thread = ThreadId::parse(&row.id).unwrap();
+        for start in [&over, &command] {
+            let started = w.call(&thread, "media_render_start", start.clone()).await.unwrap();
+            let (id, state) = render_of(&started);
+            assert_eq!((state.as_str(), &started["render"]["approved_by"]), ("awaiting_approval", &Value::Null), "{origin:?}: {started}");
+            assert!(started["next"].as_str().unwrap().contains("only in a thread the owner started"), "{started}");
+            if start == &over {
+                w.done(&member, "media_render.approve", json!({ "render": id })).await;
+                let read = render_read(&w, &id).await;
+                assert_eq!((read["state"].as_str(), read["approved_by"].as_str()), (Some("queued"), Some("member")), "{origin:?}");
+            }
+        }
+        // Under the threshold there is no yes to pass on.
+        let under = w.call(&thread, "media_render_start", json!({ "provider": "runway", "operation": "image_to_video", "duration_s": 5, "label": "Pier", "approved": true })).await.unwrap();
+        assert_eq!((render_of(&under).1.as_str(), &under["render"]["approved_by"]), ("queued", &Value::Null), "{origin:?}");
+    }
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "no command ran");
+}
+
+/// What no price is known for waits for the owner's Approve; its provider's
+/// own quote alone prices it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_with_no_known_price_waits_and_a_quote_alone_prices_it() {
+    let mut w = world("niw7-unlisted").await;
+    let writer = w.writer.clone();
+    for (provider, operation) in [("elevenlabs", "creative_execute_sandbox"), ("elevenlabs", "creative_run_app"), ("runway", "create_ad"), ("runway", "analyze_image")] {
+        // A character is no price for any of them.
+        let bare = w.call(&writer, "media_render_estimate", json!({ "provider": provider, "operation": operation, "character_count": 1 })).await.unwrap();
+        assert_eq!((&bare["estimate"]["confirmation_reasons"], &bare["estimate"]["credits_est"]), (&json!(["unlisted_rate"]), &Value::Null), "{operation}: {bare}");
+        let started = w.call(&writer, "media_render_start", json!({ "provider": provider, "operation": operation, "label": "Unpriced" })).await.unwrap();
+        assert_eq!(render_of(&started).1, "awaiting_approval", "{operation}: {started}");
+        let quoted = w.call(&writer, "media_render_start", json!({ "provider": provider, "operation": operation, "label": "Quoted", "live_quote": { "credits": 20 } })).await.unwrap();
+        assert_eq!((render_of(&quoted).1.as_str(), quoted["render"]["cost_estimate"]["quote_source"].as_str()), ("queued", Some("provider_live")), "{operation}: {quoted}");
+    }
+    let none = w.call(&writer, "media_render_estimate", json!({ "provider": "elevenlabs", "operation": "run_app" })).await.unwrap_err();
+    assert!(none.contains("live_quote"), "{none}");
 }
 
 /// Runway and ElevenLabs are hosted: a `command` is refused with the way to
@@ -754,6 +810,25 @@ async fn a_direct_metered_render_runs_only_while_its_own_render_is_under_way() {
     assert_eq!(*ran.lock().unwrap(), [frame, frame], "while queued and while running, no more");
 }
 
+/// A render the agent drives and says nothing of for half an hour opens its
+/// direct runs no more, until it is reported on again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_render_never_reported_on_opens_no_direct_run_after_half_an_hour() {
+    let mut w = world("niw7-stale").await;
+    let (thread, ran) = on_a_studio(&mut w).await;
+    let frame = "blender --session s1 render.frame";
+    let started = w.call(&thread, "media_render_start", json!({ "provider": "blender", "operation": "render", "frame_count": 1, "label": "Still" })).await.unwrap();
+    let (id, state) = render_of(&started);
+    assert_eq!(state, "queued", "the premise");
+    w.clock.advance(pill_hub::integrations::media_render::AGENT_RENDER_GATE_TTL_MS + 1);
+    let stale = w.call(&thread, "integration_exec", exec_of(frame)).await.unwrap_err();
+    assert!(stale.contains("not reported on for 30 minutes"), "{stale}");
+    assert!(ran.lock().unwrap().is_empty());
+    w.call(&thread, "media_render_update", json!({ "render": id, "progress": { "stage": "rendering" } })).await.unwrap();
+    w.call(&thread, "integration_exec", exec_of(frame)).await.unwrap_or_else(|why| panic!("reported on: {why}"));
+    assert_eq!(*ran.lock().unwrap(), [frame]);
+}
+
 /// A render the hub runs (`command`) lets the agent run no second one of its
 /// own beside it, with no card; one the agent drives itself still does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -910,27 +985,36 @@ fn piece_of(order: &ReadFile, size: Option<u64>) -> NodeFrame {
 /// (each a path and its size, [`rendered`]), a piece at a time as a node
 /// does, and has no other.
 async fn on_a_machine_with(w: &mut World, files: &'static [(&'static str, u64)]) -> ThreadId {
-    on_a_machine(w, |mut suite| async move {
-        while let Ok(frame) = suite.next(Duration::from_secs(600)).await {
-            let HubFrame::ReadFile(order) = frame else { continue };
-            let size = files.iter().find(|(path, _)| *path == order.path).map(|(_, size)| *size);
-            suite.send(&piece_of(&order, size)).await;
-        }
-    })
-    .await
+    on_a_machine(w, |suite| reads_out(suite, files)).await
+}
+
+/// Answers for `suite` as a node that has `files` does.
+async fn reads_out(mut suite: StandIn, files: &'static [(&'static str, u64)]) {
+    while let Ok(frame) = suite.next(Duration::from_secs(600)).await {
+        let HubFrame::ReadFile(order) = frame else { continue };
+        let size = files.iter().find(|(path, _)| *path == order.path).map(|(_, size)| *size);
+        suite.send(&piece_of(&order, size)).await;
+    }
+}
+
+const SUITE_KEY: &str = "the-key-of-the-suite";
+
+/// The machine `id`, paired before, connected; `serve` answers for it.
+async fn connects<F: std::future::Future<Output = ()> + Send + 'static>(w: &World, id: &pill_proto::NodeId, serve: impl FnOnce(StandIn) -> F) {
+    let suite = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), id.as_str(), SUITE_KEY, None, false, &["durable_steer"]).await {
+        Greeted::Welcomed(stand, _) => stand,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    said_connected(&w.hub, id).await;
+    tokio::spawn(serve(suite));
 }
 
 /// A thread that works in `/w` on a machine which `serve` answers for.
 async fn on_a_machine<F: std::future::Future<Output = ()> + Send + 'static>(w: &mut World, serve: impl FnOnce(StandIn) -> F) -> ThreadId {
     let member = w.member.clone();
-    let (id, key): (pill_proto::NodeId, _) = (IdGen::new().id(9), "the-key-of-the-suite");
-    w.done(&member, "node.pair", json!({ "id": id, "name": "the suite", "public_key": pill_hub::keys::digest(key) })).await;
-    let suite = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), id.as_str(), key, None, false, &["durable_steer"]).await {
-        Greeted::Welcomed(stand, _) => stand,
-        Greeted::Refused(why) => panic!("not welcomed: {why}"),
-    };
-    said_connected(&w.hub, &id).await;
-    tokio::spawn(serve(suite));
+    let id: pill_proto::NodeId = IdGen::new().id(9);
+    w.done(&member, "node.pair", json!({ "id": id, "name": "the suite", "public_key": pill_hub::keys::digest(SUITE_KEY) })).await;
+    connects(w, &id, serve).await;
     let places: Vec<pill_proto::Place> = w.hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
     let place = places.into_iter().find(|place| place.node.as_ref() == Some(&id)).expect("the suite's place").id;
     let project = w.studio.clone();
@@ -1031,6 +1115,51 @@ async fn media_render_an_output_registered_on_a_later_try_clears_why_it_was_not(
     let card = render_read(&w, &id).await;
     for render in [&done["render"], &card] {
         assert!(render["deliverable_id"].is_string() && render["error"] == "clip 3 failed", "{render}");
+    }
+}
+
+/// A hub that stops while a render it ran waits for its output to be
+/// registered tells its thread so once it is up again, once however often it
+/// restarts; the thread then registers that file, and the render says no more
+/// that it was not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_an_output_a_restart_left_unregistered_is_told_and_registered_by_its_thread() {
+    use pill_hub::integrations::media_render::{MediaRenderRegistry, RunPlan};
+    use pill_proto::media_render::MediaRenderState;
+    const FILES: &[(&str, u64)] = &[("/w/clips.zip", MIB + 7)];
+    let mut w = world("niw7-output-restart").await;
+    let thread = on_a_machine_with(&mut w, FILES).await;
+    let id = batch_of_clips(&mut w, &thread).await;
+    let suite = w.hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap().into_iter().find(|node| node.name == "the suite").expect("the suite").id;
+
+    let error = "Output not registered · hub restarted before output was registered";
+    let said = format!("[Render succeeded] Four clips ({id}) runway · {error} · register it with `media_render_update` (`state: \"succeeded\"`, `output_file_path`)");
+    let mut cards = Vec::new();
+    for restart in 0..2 {
+        let config = (*w.hub.config).clone();
+        w.hub.stop().await;
+        if restart == 0 {
+            // Left as the hub keeps one of its own whose program has ended
+            // and whose file still waits for room.
+            let renders = MediaRenderRegistry::open(&config.data, 1_900_000_000_000);
+            let mut job = renders.get(&id).unwrap().expect("the render").0;
+            (job.state, job.finished_at) = (MediaRenderState::Succeeded, Some(1_900_000_000_000));
+            let plan = RunPlan { argv: vec!["run".into()], timeout_s: 300, output_file_path: Some("/w/clips.zip".into()), ..RunPlan::default() };
+            renders.put(&job, Some(&plan)).unwrap();
+        }
+        w.hub = Hub::start(config, w.clock.clone()).await.unwrap();
+        assert_eq!(w.told(&thread, "[Render succeeded]").await, [said.as_str()]);
+        cards.push(render_read(&w, &id).await);
+    }
+    assert_eq!((cards[0]["state"].as_str(), cards[0]["finished_at"].as_i64()), (Some("succeeded"), Some(1_900_000_000_000)), "{}", cards[0]);
+    assert_eq!(cards[0]["error"], error, "its card says why, and names no tool");
+    assert_eq!(cards[0], cards[1], "the next restart changes nothing");
+
+    connects(&w, &suite, |suite| reads_out(suite, FILES)).await;
+    let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/clips.zip" })).await.unwrap();
+    let card = render_read(&w, &id).await;
+    for render in [&done["render"], &card] {
+        assert!(render["deliverable_id"].is_string() && render.get("error").is_none(), "{render}");
     }
 }
 

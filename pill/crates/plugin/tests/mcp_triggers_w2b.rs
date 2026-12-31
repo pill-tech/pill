@@ -6,7 +6,7 @@
 //! Run with `cargo test -p pill-plugin --test mcp_triggers_w2b`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{writes_by_name, IntegrationManifest, RuntimeMode, TriggerKind, TriggerOrder, TriggerParamKind, TriggerSpec};
 use pill_proto::integrations_exec::{check_polled_tool, fill_tool_args, ToolTextFormat};
@@ -92,8 +92,29 @@ fn answer(folder: &str, tool: &str) -> Value {
     }
 }
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "confluence" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/confluence/pill-plugin.json"),
+        "datadog" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/datadog/pill-plugin.json"),
+        "inbody" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/inbody/pill-plugin.json"),
+        "jira" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/jira/pill-plugin.json"),
+        "linear" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/linear/pill-plugin.json"),
+        "nextcloud-talk" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/nextcloud-talk/pill-plugin.json"),
+        "run-cloud" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/run-cloud/pill-plugin.json"),
+        "sentry" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/sentry/pill-plugin.json"),
+        "slack" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/slack/pill-plugin.json"),
+        "stripe" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/stripe/pill-plugin.json"),
+        "todoist" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/todoist/pill-plugin.json"),
+        "whoop" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/whoop/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn raw(folder: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))).unwrap()
 }
 
@@ -311,13 +332,17 @@ fn a_poll_never_keeps_a_simulator_running() {
 /// failures, which come back as ordinary answers, are never read as a page.
 #[test]
 fn health_readings_are_polled_rarely_and_inbodys_failures_are_failures() {
-    for (folder, least) in [("whoop", 900), ("inbody", 21_600)] {
+    // Each audit named whole, as `manifest_of` names a manifest.
+    for (folder, least, audit) in [
+        ("whoop", 900, concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/integrations/whoop/AUDIT.md")),
+        ("inbody", 21_600, concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/integrations/inbody/AUDIT.md")),
+    ] {
         let manifest = manifest(folder);
         for trigger in &manifest.triggers {
             assert!(trigger.description.as_deref().unwrap_or_default().contains("Health data"), "{folder} {}", trigger.id);
             assert!(manifest.routine_trigger(&trigger.id, Some(least - 1), false).is_err(), "{folder} {}: never faster", trigger.id);
         }
-        let audit = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("AUDIT.md")).unwrap();
+        let audit = std::fs::read_to_string(audit).unwrap();
         assert!(audit.contains("**Health data.**"), "{folder}: its audit says who may be told");
     }
     let inbody = manifest("inbody");

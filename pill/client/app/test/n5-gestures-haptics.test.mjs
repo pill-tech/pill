@@ -1119,7 +1119,7 @@ test("outcomes felt: Ask answers and row sends, settles, snoozes and pins; ticks
   const picker = source("kit/ModelPicker.tsx");
   assert.match(picker, /const emit = \(nv: PickValue\) => \{\s*\/\/[^\n]*\n\s*hapticTick\(\);/);
   assert.match(picker, /if \(id !== untrack\(view\)\) hapticTick\(\);/);
-  assert.match(picker, /ev\.stopPropagation\(\);\s*hapticTick\(\);\s*props\.favs\.toggle\(star\);/);
+  assert.match(picker, /ev\.stopPropagation\(\);\s*hapticTick\(\);\s*touch\(\);\s*props\.favs\.toggle\(star\);/);
 });
 
 // ------------------------------------------------------------------------------------------- answers felt on the tap
@@ -1170,7 +1170,7 @@ async function loadAskCard() {
       release: "(a, p) => void globalThis.__held.delete(a + '/' + p)",
       refusedAsRewritten: "(a, p, why) => void globalThis.__held.set(a + '/' + p, { why })",
     },
-    "./noteWords": { NOTE_UPLOADING: '() => "Uploading…"', noteCarried: "() => ({})", noteGoing: "(h) => !!(h && h.going)" },
+    "./noteWords": { NOTE_UPLOADING: '() => "Uploading…"', noteCarried: "() => ({})", noteGoing: "(h) => !!(h && h.going)", noteSaid: '(words) => words ?? ""' },
     "./askEditSend": { confirms: "(v) => !!v && (v.kind === 'yes' || v.kind === 'always')", flushEdits: "(...a) => globalThis.__flush(...a)", markGoing: "() => {}" },
     "./refusalWords": { refusalWords: "(r) => String(r || 'refused')", isRewrittenRefusal: "(r) => /rewritten/.test(String(r))" },
     "./askNotes": { askNotesFor: "() => []", askNotesText: "() => ''", clearAskNotes: "() => {}" },
@@ -1389,7 +1389,7 @@ test("a draft's Send is felt as its yes goes out, before the hub answers; a warn
     "./askRow": "const answering = (_ids, p) => p;",
     "../ui": "const Ic = null, str = (v) => (v == null ? '' : String(v));",
     "./held": "const heldNow = () => ({}), heldOf = () => ({}), hold = () => {}, refusedAsRewritten = () => {};",
-    "./noteWords": 'const NOTE_UPLOADING = () => "Uploading…", noteCarried = () => ({}), noteGoing = () => false;',
+    "./noteWords": 'const NOTE_UPLOADING = () => "Uploading…", noteCarried = () => ({}), noteGoing = () => false, noteSaid = (words) => words ?? "";',
     "./noteAttach": "const clearNoteCarried = () => {};",
     "./refusalWords": "const REWRITTEN = 'rewritten', isRewrittenRefusal = (r) => /rewritten/.test(String(r));",
     "./lead": "const noteWith = () => undefined;",
@@ -1490,7 +1490,7 @@ test("a part that answers by itself (pre-flight, outward draft, secret lease, No
   assert.match(view, /const why = await notesLanded\(pages\);\s*setBusy\(false\);\s*if \(why\) \{[^}]*hapticNotify\("warning"\);\s*return void setRefused\(why\);/);
   // What changes? opened instead is no refusal: nothing is felt (waves/active #57968 Minor 2; mounted, in Chrome:
   // deliverables-un1-browser.test.mjs).
-  assert.match(view, /const stoppedCarry = \([^)]*\) => \{\s*if \(end !== "prompted"\) hapticNotify\("warning"\);\s*setBusy\(false\);\s*\};/);
+  assert.match(view, /const stoppedCarry = \([^)]*\) => \{\s*if \(end !== "prompted"\) hapticNotify\("warning"\);\s*dropPlace\(\);\s*setBusy\(false\);\s*\};/);
   assert.equal((view.match(/const end = await carried\([^\n]*\);\s*if \(end !== true\) return void stoppedCarry\(end\);/g) ?? []).length, 2, "both carries felt when refused");
   // Before a part with its own controls (`ensureActive`): refused, felt and said by that part; What changes? opened, neither
   // that part's answer nor any other goes.

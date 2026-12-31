@@ -87,6 +87,16 @@ html[data-ground="paper"] .onb .onb-logo .wmk>svg:last-child{display:block}
 .onb .onb-try{margin-top:28px}
 .onb .onb-try+.onb-try{margin-top:20px}
 .onb .onb-try .onb-note{margin-top:12px}
+/* Where what is typed goes, two facts on the lede's edge, always one line (flow/Connect.tsx): a long computer's name ends
+   in an ellipsis. The dot stands before each, and the first one's is cut off at the line's start. */
+.onb .onb-priv{overflow:hidden;margin-top:12px}
+.onb .onb-priv>ul{display:flex;margin-inline-start:-16px;color:var(--text-2);font:500 13px/20px var(--onb-sans)}
+.onb .onb-priv li{position:relative;flex:none;padding-inline-start:16px;white-space:nowrap}
+.onb .onb-priv li:first-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.onb .onb-priv li::before{content:"·";position:absolute;inset-inline-start:0;width:16px;text-align:center}
+/* An API key's own way in, under the harnesses it saves choosing between. */
+.onb .onb-key{height:40px;margin-top:12px;padding:0 16px}
+.onb .onb-key+.ofl-list{margin-top:12px}
 .onb .onb-try+.onb-note{margin-top:16px}
 .onb .onb-try.g{display:grid;gap:16px;justify-items:start}
 .onb .onb-acts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:32px}

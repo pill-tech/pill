@@ -2281,7 +2281,11 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
         return any;
     }
     let mut taken = Taken::default();
-    if let Some(EntryBody::Action { inner_tools, inner_calls, .. }) = &piece.entry {
+    if let Some(EntryBody::Action { inner_tools, inner_calls, tool_id, subagent, .. }) = &piece.entry {
+        // A call of the tool itself, told by its name alone: the piece that
+        // ends one says nothing of what it was given.
+        let called = [tool_id.as_deref(), piece.detail.as_ref().map(|detail| detail.tool.as_str())];
+        taken.kept = subagent.is_none() && called.into_iter().flatten().any(is_tool);
         taken.scripted = inner_tools.iter().any(|tool| is_tool(tool)) || inner_calls.iter().any(|step| is_tool(&step.tool_id));
     }
     // What an older node shows of a subagent: every piece of it says its task,
@@ -2874,8 +2878,47 @@ mod tests {
             assert_eq!(row_hint.as_ref().unwrap().count, Some(3), "how many is no value");
             assert_eq!(inner_calls[1].row_hint.as_ref().unwrap().target.as_deref(), Some("staging"));
         }
+        // As a piece is sealed: a subagent kept the value, and a short one is
+        // looked for in the hints alone, whose other words stay.
+        for value in [KEY, "4182", "k9!"] {
+            let item: SubagentTraceItem = serde_json::from_value(json!({ "at": 1, "kind": SubagentTraceKind::ToolCall, "tool": "mcp__pill__secret_store", "input": { "name": "acme", "kind": "api_key", "value": value } })).unwrap();
+            let mut piece = action("Agent", ActionDetail { tool: "Task".into(), subagent_trace: vec![item], ..Default::default() });
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { unreachable!() };
+            *row_hint = Some(ActionRowHint { target: Some(format!("desk {value}")), count: Some(3), unit: Some("zone".into()), ..Default::default() });
+            *inner_calls = [value, "staging"].map(|target| CodeModeStepSummary { tool_id: "integration_exec".into(), row_hint: Some(ActionRowHint { target: Some(target.into()), ..Default::default() }), ..Default::default() }).into();
+            assert!(seal_piece(&mut piece), "{value}");
+            let said = serde_json::to_string(&piece).unwrap();
+            assert!(!said.contains(value), "{said}");
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &piece.entry else { unreachable!() };
+            assert_eq!(row_hint.as_ref().and_then(|hint| hint.count), Some(3), "{value}: how many is no value");
+            assert_eq!(inner_calls[1].row_hint.as_ref().and_then(|hint| hint.target.as_deref()), Some("staging"), "{value}: a name with none of it stays");
+        }
         let mut hint = Some(ActionRowHint { target: Some("4182".into()), ..Default::default() });
         assert!(unsaid(&mut hint, |text| text.contains("4182")) && hint.is_none(), "nothing left of it");
+    }
+
+    /// A call of the tool says no hint where its piece holds nothing it was
+    /// given, or no detail at all; another tool's, and a subagent's whose task
+    /// names it, keep theirs.
+    #[test]
+    fn a_call_that_keeps_one_says_no_hint_by_its_name_alone() {
+        let hint = Some(ActionRowHint { target: Some("staging".into()), ..Default::default() });
+        for (tool_id, tool, subagent, kept) in [
+            (Some("secret_store"), None, false, false),
+            (Some("mcp__pill__secret_store"), Some("mcp"), false, false),
+            (None, Some("mcp__pill__secret_store"), false, false),
+            (Some("integration_exec"), Some("mcp"), false, true),
+            (Some("secret_store"), None, true, true),
+        ] {
+            let mut piece = action("Kept a credential", ActionDetail::default());
+            piece.detail = tool.map(|tool| ActionDetail { tool: tool.into(), ..Default::default() });
+            let Some(EntryBody::Action { row_hint, tool_id: id, subagent: run, .. }) = &mut piece.entry else { unreachable!() };
+            (*row_hint, *id) = (hint.clone(), tool_id.map(str::to_owned));
+            *run = subagent.then(SubagentRun::default);
+            seal_piece(&mut piece);
+            let Some(EntryBody::Action { row_hint, .. }) = &piece.entry else { unreachable!() };
+            assert_eq!(row_hint.is_some(), kept, "{tool_id:?} {tool:?} {subagent}");
+        }
     }
 
     /// A script that names the tool is sealed whole, with what it gave back

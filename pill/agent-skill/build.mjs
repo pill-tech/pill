@@ -1,6 +1,6 @@
 // Builds `pill-agent.mjs`: `src/` and the parts of `pill/client/sync` it is built on, as one ES module for Node 20
 // with no imports but Node's own. The built file is committed, since the hub and pill.link serve it as it is;
-// `--check` fails when it is not what the sources build.
+// `--check` fails when it is not what the sources build; `--inputs` only prints the files it is built from, as JSON.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -38,7 +38,9 @@ const foreign = Object.keys(metafile.inputs).filter((path) => path.includes("nod
 if (foreign.length) throw new Error(`pill-agent.mjs has no dependencies, but this build took in ${foreign.join(", ")}`);
 
 const built = outputFiles[0].text;
-if (process.argv.includes("--check")) {
+if (process.argv.includes("--inputs")) {
+  console.log(JSON.stringify(Object.keys(metafile.inputs)));
+} else if (process.argv.includes("--check")) {
   let kept = "";
   try {
     kept = readFileSync(out, "utf8");

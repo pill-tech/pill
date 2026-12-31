@@ -41,7 +41,7 @@ test("a synced row read as a pinned Wiki doc: a pin, never a View, with its own 
   assert.equal(M.kindWord({ deliverable: null }), "View");
 });
 
-test("a pinned Wiki doc sits after Roles with the Views and Deliverables, by rank, under the same cap", () => {
+test("a pinned Wiki doc sits after Roles with the Views and Deliverables, by rank, every one of them", () => {
   const rows = M.viewsOf([
     row("spg_v", { project: "prj_1", rank: "000030" }),
     row("spg_d", { project: "prj_1", rank: "000010", deliverable: "del_1" }),
@@ -51,9 +51,7 @@ test("a pinned Wiki doc sits after Roles with the Views and Deliverables, by ran
   assert.deepEqual(ids(M.pinnedIn(rows, "prj_1")), ["spg_d", "spg_w", "spg_v"]);
   assert.equal(M.wikiPinOf(rows, "wk_1", "prj_1").id, "spg_w");
   assert.equal(M.wikiPinOf(rows, "wk_1", "prj_2"), null, "only on its own project's sidebar");
-  // Open past the fold: kept in the cap's last place, the slot the same height.
-  const slot = M.slotOf(rows, "prj_1", 2, "spg_v");
-  assert.deepEqual(ids(slot.rows), ["spg_d", "spg_v"]);
+  assert.deepEqual(M.slotOf(rows, "prj_1", false, true), { rows: M.pinnedIn(rows, "prj_1"), all: null });
 });
 
 test("Pin to sidebar in a doc's More: shown for a live doc (Rules too), hidden on an archived one unless it is pinned", () => {
