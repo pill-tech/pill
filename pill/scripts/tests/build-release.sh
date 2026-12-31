@@ -313,7 +313,7 @@ RUSTC
 chmod +x "$w"/bin/* "$w/llvm/llvm-readobj" "$w/pinned/rustc"
 win() { # rustc's exit code before the setup (127: none there) [VAR=value...]: the copy, for windows
   local code="$1"; shift
-  rm -rf "$w/home" "$w/log"; mkdir -p "$w/home"
+  rm -rf "${w:?}/home" "$w/log"; mkdir -p "$w/home"
   printf '#!/bin/sh\necho "own $*" >>"$WIN_LOG"\n[ %s = 0 ] || exit %s\ncase "$*" in -vV) echo "commit-hash: 0ld" ;; *) echo /own ;; esac\n' "$code" "$code" >"$w/own/rustc"
   chmod +x "$w/own/rustc"
   env -u PILL_RELEASE_MODE -u PILL_MACOS_ARCHES -u PILL_MACOS_PART -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR -u PILL_EXTRA_RUSTFLAGS \
