@@ -1484,7 +1484,7 @@
     ],
     "safety_notes": [
       "`hf jobs`, `hf endpoints` and `hf sandbox` run paid compute on the member's account: confirm cost first.",
-      "To give a job, Space, endpoint or new sandbox the token, pass `-s HF_TOKEN` (on an existing Space, `hf spaces secrets add`), never `-e` or `--env-file`: those keep it in clear and are refused.",
+      "To give a job, Space, endpoint or new sandbox the token, pass `-s HF_TOKEN` (on an existing Space, `hf spaces secrets add`; for a sandbox with `--pool`, `--forward-hf-token`), never `-e` or `--env-file`: those keep it in clear and are refused.",
       "Deleting repos, files or branches, and making a repo public, cannot be undone: confirm first.",
       "Downloads land in this profile's own HF_HOME cache and can be very large."
     ]

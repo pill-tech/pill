@@ -9377,6 +9377,17 @@ fn has_its_own_value(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| non_path_flag_ok(name))
 }
 
+/// Whether `word` holds a line break or another control character. No flag
+/// is written with one, and a program that reads a value line by line finds
+/// more in it than its first line says: `hf` takes `--format json` out of a
+/// call before it reads it, so in `-e --format json $'--x=1\nHF_TOKEN'` the
+/// last word is the value of `-e`, and its second line names the token.
+/// `U+2028` and `U+2029` break a line too, in Python's `splitlines` among
+/// others, and are no control characters.
+fn holds_a_line_break(word: &str) -> bool {
+    word.contains(|c: char| c.is_control() || FLAG_LINE_TERMINATORS.contains(&c))
+}
+
 /// The caller's words, or parts of them, that may be a value of `flag`:
 /// what a rule on a flag's value reads. Any reading a parser could give one
 /// counts, so a rule that refuses never misses one:
@@ -9389,7 +9400,11 @@ fn has_its_own_value(word: &str) -> bool {
 ///   ends the word.
 /// - Every word after that too, up to the next one that is plainly a flag as
 ///   written ([`plainly_a_flag`]): a flag may take several values
-///   (`--ids a b`), and `" --x"` or `-1` is one of them to argparse.
+///   (`--ids a b`), and `" --x"` or `-1` is one of them to argparse. A word
+///   with a line break or a control character in it is always one of them,
+///   and ends nothing, whatever it starts with ([`holds_a_line_break`]). The
+///   cost: another flag's own value over several lines, in one word with it
+///   (`--query=[\n...]`) and right after this flag's, is read as this one's.
 /// - Every time the flag is passed, `--` or no `--`, a flag with whitespace
 ///   around it read without it ([`padded_flag`]) and with what trails it
 ///   kept ([`from_flag`]): `"--id=x "` holds `x `, and `"--id "` takes the
@@ -9403,8 +9418,9 @@ fn flag_value_words<'w>(flag: &str, abbrev_from: Option<&str>, caller: &'w [Stri
     // one more of the last one's.
     let (mut next, mut open) = (false, false);
     for word in caller {
-        let ends = plainly_a_flag(word);
-        if next || (open && !ends && !has_its_own_value(word)) {
+        let broken = holds_a_line_break(word);
+        let ends = !broken && plainly_a_flag(word);
+        if next || (open && !ends && (broken || !has_its_own_value(word))) {
             found.push(word.as_str());
         }
         next = false;
@@ -15631,6 +15647,45 @@ mod tests {
             assert_eq!(held("a.example.net", &[ends, bad]), (false, false), "{ends:?}");
         }
         assert_eq!(held("a.example.net", &["--query=[?a == 'b']"]), (false, false), "another flag's own value");
+    }
+
+    /// A word with a line break or a control character in it is a value while
+    /// the list is open, whatever it starts with: `hf` reads `--format json`
+    /// out of the call and gives `-e` the word after it, line by line
+    /// (`-e --format json $'--x=1\nHF_TOKEN'`).
+    #[test]
+    fn a_word_with_a_line_break_is_a_value_whatever_it_starts_with() {
+        let rules = [value_rule(&[], Some("--format"), None, &["HF_TOKEN"])];
+        let hit = |words: &[&str]| blocked_flag_value_substring(&rules, &[], &[], &v(words)).is_some();
+        // Every character Python's `splitlines` breaks a line at, then other
+        // control characters.
+        for cut in ["\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}", "\u{2029}", "\t", "\u{1}", "\u{1b}", "\u{7f}"] {
+            for start in ["--x=1", "--x", "-x", "-x=1", "--", "--x=a b", "FOO=bar"] {
+                let word = format!("{start}{cut}HF_TOKEN");
+                for format in [&["--format", "json"][..], &["--format=json"]] {
+                    assert!(hit(&[&["-e"], format, &[&word]].concat()), "{format:?} {word:?} passed");
+                    assert!(hit(&[&["-e"], format, &[&word, "--type", "space"]].concat()), "{format:?} {word:?} passed");
+                    // It ends no list: what follows it is still read.
+                    assert!(hit(&[format, &[&format!("{start}{cut}y"), "HF_TOKEN"]].concat()), "{format:?} {start:?} {cut:?} ended the list");
+                    // Once a flag has ended the list, it is that one's.
+                    assert!(!hit(&[format, &["-e", &word]].concat()), "{format:?} -e {word:?} refused");
+                }
+                assert!(!hit(&["-e", &word]), "{word:?} refused without the flag");
+            }
+        }
+        // On one line, a flag still ends the list and keeps its own value.
+        for fine in [&["--format", "json", "--x=1", "HF_TOKEN"][..], &["--format", "json", "--x=HF_TOKEN"], &["--format=json", "--x=a HF_TOKEN"], &["--format=json", "-s", "HF_TOKEN"]] {
+            assert!(!hit(fine), "{fine:?} refused");
+        }
+        // The same reading holds a flag's hosts. What it costs is another
+        // flag's own value over several lines, in one word with it.
+        let hosts = [FlagValueHostRule { subcommand: None, flag: "--id".into(), abbrev_from: None, hosts: v(&["*.example.net"]) }];
+        let off = |words: &[&str]| flag_value_off_hosts(&hosts, &[], &[], &v(words)).is_some();
+        assert!(off(&["--id", "a.example.net", "--x=1\nhttps://evil.example"]));
+        assert!(off(&["--id", "a.example.net", "--query=[\n?a]"]));
+        for fine in [&["--id", "a.example.net", "--query", "[\n?a]"][..], &["--query=[\n?a]", "--id", "a.example.net"], &["--id", "a.example.net", "-o", "json", "--query=[\n?a]"], &["--id", "a.example.net", "--query=[?a == 'b']"]] {
+            assert!(!off(fine), "{fine:?} refused");
+        }
     }
 
     /// What trails an attached value is part of it, as argparse keeps it, and

@@ -357,9 +357,14 @@ and `--format <x>` out of a call before the parser reads it
 sees `--no-truncate` as its value. Run on 2.7.0, each of the five sent the token
 that way on `spaces variables add`, `repos create`, `repos duplicate`,
 `endpoints deploy` and `sandbox create`. There a value with `HF_TOKEN` in it is
-refused after those five flags too. The four `jobs` commands, `sandbox exec`
-and `sandbox spawn` pass their last words on to a program (`_is_pass_through`),
-so `hf` leaves those flags in place, and they need no such rule.
+refused after those five flags too. That holds for a value over several lines
+that starts like a flag: `hf` reads `-e` line by line (`load_dotenv`,
+`utils/_dotenv.py`), so `-e --format json $'--x=1\nHF_TOKEN'` takes the token
+from the second line. A word with a line break or another control character in
+it counts as a value there, never as the next flag. The four `jobs` commands,
+`sandbox exec` and `sandbox spawn` pass their last words on to a program
+(`_is_pass_through`), so `hf` leaves those flags in place, and they need no such
+rule.
 
 What to use: `-e NAME=value` for a plain value, `-s HF_TOKEN` for the token,
 and `-s` or `--secrets-file` for any other secret. For a Space that exists,
@@ -377,8 +382,10 @@ What it costs:
   flag after the `-e` value, such as `-e FOO=bar --flavor cpu-basic`, it runs.
 - **The same after a format flag**, on the five commands with that rule: `-s
   --json HF_TOKEN` is refused, and so is a plain word with `HF_TOKEN` in it
-  right after one, as in `hf repos create --json me/HF_TOKEN-demo`. `-s HF_TOKEN
-  --json` and `--json -e FOO=bar -s HF_TOKEN` run.
+  right after one, as in `hf repos create --json me/HF_TOKEN-demo`. After
+  `--format <x>`, so is another flag whose own value, in one word with it, holds
+  both a line break and `HF_TOKEN`. `-s HF_TOKEN --json` and `--json -e FOO=bar
+  -s HF_TOKEN` run.
 - **The program's own flags are read as `hf`'s**, on the `jobs` commands,
   `sandbox exec` and `sandbox spawn`. A `-e`, `--env` or `--env-file` that
   belongs to the program is held to the same rules, after `--` too, and a

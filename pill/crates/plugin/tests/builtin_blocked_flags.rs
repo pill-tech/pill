@@ -3081,6 +3081,44 @@ fn hugging_face_holds_a_token_behind_a_format_flag() {
     }
 }
 
+/// `itm_01MB70ZEN3W2X76TG9C72J8QW6`: `hf` reads the value of `-e` line by line,
+/// so a word that starts like a flag and names the token on a later line takes
+/// it once `--format <x>` is out of the call. Every character its
+/// `splitlines` breaks at is tried, on the five that take the flag out.
+#[test]
+fn hugging_face_holds_a_token_on_a_later_line_behind_a_format_flag() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let formats: [&[&str]; 6] = [&["--format", "json"], &["--format=json"], &["--json"], &["--no-truncate"], &["--quiet"], &["-q"]];
+    for (command, rest, _) in HUGGING_FACE_ENV_COMMANDS.into_iter().filter(|(_, _, strips)| *strips) {
+        for tier in [ReadOnly, Standard, Admin] {
+            let rules = hf.runtime.flag_value_substrings_blocked_at(Some(tier));
+            for cut in ["\n", "\r", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}", "\u{2029}"] {
+                for value in ["--x=1", "--x", "-x=1", "-x"].map(|start| format!("{start}{cut}HF_TOKEN")) {
+                    for passed in ["-e", "--env"].into_iter().flat_map(|env| formats.map(|format| [&[env], format, &[value.as_str()]].concat())) {
+                        for argv in [[command, &passed[..], rest].concat(), [command, rest, &passed[..]].concat()] {
+                            let argv = strings(&argv);
+                            match check_blocked_flag_value_substrings(&hf, Some(tier), &argv) {
+                                Err(RunnerError::BlockedFlagValueSubstring { rule, substring }) => assert_eq!((rule.subcommand.as_ref(), substring.as_str()), (Some(&strings(command)), "HF_TOKEN"), "{argv:?} at {tier:?}"),
+                                other => panic!("{argv:?} at {tier:?}: {other:?}"),
+                            }
+                            assert!(pill_proto::integrations_exec::blocked_flag_value_substring(&rules, &[], &hf.runtime.args, &argv).is_some(), "{argv:?} at {tier:?}, on the node");
+                            assert!(why_refused_at(&hf, tier, &argv).is_some(), "{argv:?} at {tier:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // A value over several lines without the token runs.
+        for tier in [Standard, Admin] {
+            for format in formats {
+                let argv = strings(&[command, &["-e", "A=1\nB=2"], format, rest].concat());
+                assert!(hugging_face_runs(&hf, tier, &argv), "{argv:?} runs at {tier:?}");
+            }
+        }
+    }
+}
+
 /// The seven keep their everyday calls at Standard and Admin, and what the
 /// rules cost is what `AUDIT.md` says.
 #[test]
