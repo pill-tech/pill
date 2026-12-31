@@ -4115,11 +4115,11 @@ pub(crate) fn thread_sees_integration_profile(store: &SqliteStore, thread: &Thre
 /// `entities.resolve` count it over the whole record. The member's rows
 /// keep the record's count.
 ///
-/// For a thread, the routines an ask or a wake names are left out too
-/// (its `from_routine`, and any routine's id wherever it sits), never
-/// decided: a partial sight decides no routine, and [`About::named`] reads
-/// none, so a routine seen or not is told alike, by none (`record.rows`
-/// tells a thread the routines it sees, [`Seer::hide_unseen_routine_ids`]).
+/// For a thread, the routines an ask, an item or a wake names are left out
+/// too (its `from_routine`, and any routine's id wherever it sits), never
+/// decided: a partial sight decides no routine, so a routine seen or not is
+/// told alike, by none (`record.rows` tells a thread the routines it sees,
+/// [`Seer::hide_unseen_routine_ids`]).
 pub(crate) fn seen_among(store: &SqliteStore, sight: &Sight, collection: RowCollection, rows: Vec<Value>) -> Result<Vec<Value>, StoreError> {
     debug_assert!(collection != RowCollection::Threads, "seen_among never reads threads: their last lines are held by memory");
     if rows.is_empty() {
@@ -4138,7 +4138,7 @@ pub(crate) fn seen_among(store: &SqliteStore, sight: &Sight, collection: RowColl
     about.load_swept(swept_by(store, sight), collection, &rows)?;
     let seer = Seer::new(sight, &about);
     let uncounted = sight.thread.is_some() && matches!(collection, RowCollection::Asks | RowCollection::Items);
-    let unrouted = sight.thread.is_some() && matches!(collection, RowCollection::Asks | RowCollection::Wakes);
+    let unrouted = sight.thread.is_some() && matches!(collection, RowCollection::Asks | RowCollection::Items | RowCollection::Wakes);
     Ok(rows
         .into_iter()
         .filter_map(|row| seer.see(collection, row))
@@ -4644,10 +4644,18 @@ impl AboutNeeds {
                 // the lines of its reach that reach the caller
                 // ([`Seer::scrub_reach`]).
                 C::Resources => (needs.jobs, needs.channels) = (true, true),
-                // By every item it holds ([`Seer::sees_hold`]).
-                C::Holds => (needs.held, needs.items, needs.threads) = (true, true, true),
+                // By every item it holds ([`Seer::sees_hold`]), told the
+                // routine whose report released it only where it sees it, as
+                // for an ask.
+                C::Holds => {
+                    (needs.held, needs.items, needs.threads) = (true, true, true);
+                    (needs.routines, needs.item_rows, needs.outcomes) = (true, true, true);
+                }
                 // By its item, and told only the waiters it sees behind it
-                // ([`Seer::behind_of`]).
+                // ([`Seer::behind_of`]). The routines its rows name are read
+                // beside them, each by its id ([`About::load_item_sources`]):
+                // most items a check-in files name one, and reading every
+                // routine and every item's body for them would cost each list.
                 C::Items => (needs.items, needs.threads, needs.held, needs.behind) = (true, true, true, true),
                 // As an item, and told the routine whose run it was raised
                 // for only where it sees it ([`Seer::hide_unseen_routine_ids`]),
@@ -4710,15 +4718,15 @@ impl AboutNeeds {
         needs
     }
 
-    /// `self`, for these rows of `collection`: asks or wakes none of which
-    /// names a routine anywhere ([`names_routine`]: its `from_routine`, a
-    /// routine that raised, withdrew or updated it, an older row's with no
-    /// `from_routine`) decide none, so the routines and what they are seen
+    /// `self`, for these rows of `collection`: asks, holds or wakes none of
+    /// which names a routine anywhere ([`names_routine`]: its `from_routine`,
+    /// a routine that raised, withdrew, updated or released it, an older
+    /// row's with no `from_routine`) decide none, so the routines and what they are seen
     /// by are not read for them. Every row is decided as with `self` whole
     /// ([`Seer::hide_unseen_routine_ids`] reads them only for a row that
     /// names one).
     fn for_rows<'v>(mut self, collection: RowCollection, rows: impl IntoIterator<Item = &'v Value>) -> AboutNeeds {
-        if matches!(collection, RowCollection::Asks | RowCollection::Wakes) && !rows.into_iter().any(names_routine) {
+        if matches!(collection, RowCollection::Asks | RowCollection::Holds | RowCollection::Wakes) && !rows.into_iter().any(names_routine) {
             (self.routines, self.item_rows, self.outcomes) = (false, false, false);
         }
         self
@@ -5184,10 +5192,9 @@ impl About {
         // decided by them (a project's tracked asks are, read by
         // [`About::load_project_asks`]; an outcome's playbook is told by
         // the playbooks read above). Outcomes, lines and routines are read
-        // only for what item rows' `sources` name
-        // ([`About::load_item_sources`], below): a run's routine with its
-        // task and outcome, a note's page, and every line where a message
-        // reported one. No decision is read through it (asks, items,
+        // only for what item rows name ([`About::load_item_sources`],
+        // below): a routine, or a run's, with its task and outcome, a note's
+        // page, and every line where a message reported one. No decision is read through it (asks, items,
         // outcomes and rules alone), so no project's memory is.
         let mut about = About {
             items,
@@ -5282,13 +5289,14 @@ impl About {
         Ok(Some(about))
     }
 
-    /// What the `sources` of these item rows name, read beside them for
-    /// [`Seer::scrub_sources`] alike on every read of items (`record.rows`
-    /// whole or lazily through [`About::named`], and `items.closed`), each
-    /// found by its id and kept beside what is read already: an item (and
-    /// the thread that owes it); a run's routine, with what that routine is
-    /// decided by ([`Seer::sees_routine`]: the task its runs go to, the
-    /// outcome they are filed under and the task its last run filed); a
+    /// What the `sources` of these item rows name, and every routine the
+    /// rows name anywhere ([`names_routine`]), read beside them for
+    /// [`Seer::scrub_sources`] and [`Seer::hide_unseen_routine_ids`] alike on
+    /// every read of items (`record.rows` whole or lazily through
+    /// [`About::named`], and `items.closed`), each found by its id and kept
+    /// beside what is read already: an item (and the thread that owes it); a
+    /// routine, named or a run's, with what it is decided by
+    /// ([`About::load_routine`]); a
     /// note's page (and the thread it is on); and, where any names a
     /// channel's message, every channel's reach. One not there is not read,
     /// and so is held (fails closed). A thread is decided by the sight
@@ -5300,6 +5308,11 @@ impl About {
         let mut items: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut threads: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut messages = false;
+        let mut routines = std::collections::BTreeSet::new();
+        rows.iter().for_each(|row| routines_named(row, &mut routines));
+        for routine in routines {
+            self.load_routine(store, routine, &mut items)?;
+        }
         for from in rows.iter().filter_map(|row| row["sources"].as_array()).flatten().map(|source| &source["from"]) {
             match from["kind"].as_str() {
                 Some("item") => items.extend(text(&from["item"])),
@@ -5311,26 +5324,7 @@ impl About {
                     let Some(row) = store.find::<pill_proto::Run>(&run)? else { continue };
                     let routine = row.routine.to_string();
                     self.runs.insert(run, routine.clone());
-                    if !self.routines.contains_key(&routine) {
-                        if let Some(found) = store.find::<pill_proto::Routine>(&routine)? {
-                            self.routines.insert(routine.clone(), found);
-                        }
-                    }
-                    let Some(found) = self.routines.get(&routine) else { continue };
-                    match found.does.target() {
-                        Some(pill_proto::RoutineTarget::Task { item }) => {
-                            items.insert(item.to_string());
-                        }
-                        Some(pill_proto::RoutineTarget::NewTask { outcome: Some(outcome) } | pill_proto::RoutineTarget::SameTask { outcome: Some(outcome) })
-                            if !self.outcomes.contains_key(outcome.as_str()) =>
-                        {
-                            if let Some(row) = store.find::<pill_proto::Outcome>(outcome.as_str())? {
-                                self.outcomes.insert(outcome.to_string(), row.project.to_string());
-                            }
-                        }
-                        _ => {}
-                    }
-                    items.extend(found.last_item.as_ref().map(|item| item.to_string()));
+                    self.load_routine(store, &routine, &mut items)?;
                 }
                 Some("note") => {
                     let Some(note) = text(&from["note"]) else { continue };
@@ -5369,6 +5363,34 @@ impl About {
                 self.channels.entry(channel.name).or_insert(channel.reach);
             }
         }
+        Ok(())
+    }
+
+    /// A routine, found by its id, and the outcome its runs are filed under;
+    /// the task they go to and the task its last run filed are added to
+    /// `items`, for the caller to read: all [`Seer::sees_routine`] decides it
+    /// by. One not there is not read, and so is held.
+    fn load_routine(&mut self, store: &SqliteStore, routine: &str, items: &mut std::collections::BTreeSet<String>) -> Result<(), StoreError> {
+        if !self.routines.contains_key(routine) {
+            if let Some(found) = store.find::<pill_proto::Routine>(routine)? {
+                self.routines.insert(routine.to_owned(), found);
+            }
+        }
+        let Some(found) = self.routines.get(routine) else { return Ok(()) };
+        match found.does.target() {
+            Some(pill_proto::RoutineTarget::Task { item }) => {
+                items.insert(item.to_string());
+            }
+            Some(pill_proto::RoutineTarget::NewTask { outcome: Some(outcome) } | pill_proto::RoutineTarget::SameTask { outcome: Some(outcome) })
+                if !self.outcomes.contains_key(outcome.as_str()) =>
+            {
+                if let Some(row) = store.find::<pill_proto::Outcome>(outcome.as_str())? {
+                    self.outcomes.insert(outcome.to_string(), row.project.to_string());
+                }
+            }
+            _ => {}
+        }
+        items.extend(found.last_item.as_ref().map(|item| item.to_string()));
         Ok(())
     }
 }
@@ -6156,11 +6178,17 @@ impl<'a> Seer<'a> {
             // and releasing it have it): a hold parking work on both sides of
             // a wall would tell each side of the other (its state, reason,
             // and the id of the item that releases it). One released by an
-            // item that is gone is seen by no thread.
+            // item that is gone is seen by no thread. A routine whose report
+            // closed that item released it: named only where the caller sees
+            // it ([`Seer::hide_unseen_routine_ids`]).
             C::Holds => {
                 let id = row["id"].as_str().unwrap_or_default();
                 let releasing = if row["releases"]["kind"] == "item" { row["releases"]["item"].as_str() } else { None };
-                self.sees_hold(id, releasing)
+                let seen = self.sees_hold(id, releasing);
+                if seen {
+                    self.hide_unseen_routine_ids(&mut row);
+                }
+                seen
             }
             // A wake by what it wakes, told the routine whose run it was
             // set for only where the caller sees it
@@ -6178,8 +6206,9 @@ impl<'a> Seer<'a> {
             }
             // An item, told only how many of the items it sees wait
             // behind it ([`Seer::behind_of`]), the revision of its own
-            // last write ([`own_rev_told`]), and of the threads it names
-            // only those the caller sees ([`scrub_item_threads`]).
+            // last write ([`own_rev_told`]), and of the threads and the
+            // routines it names only those the caller sees
+            // ([`scrub_item_threads`], [`Seer::hide_unseen_routine_ids`]).
             C::Items => {
                 let seen = row["id"].as_str().is_some_and(|i| self.item(i));
                 if seen {
@@ -6188,6 +6217,7 @@ impl<'a> Seer<'a> {
                     self.scrub_sources(&mut row);
                     self.scrub_fenced(&mut row);
                     scrub_item_threads(&mut row, |thread| self.thread(thread));
+                    self.hide_unseen_routine_ids(&mut row);
                 }
                 if seen && behind_raw(&row) > 0 {
                     let id = row["id"].as_str().unwrap_or_default().to_owned();
@@ -6956,12 +6986,13 @@ impl<'a> Seer<'a> {
         drop_ids(row, &unseen);
     }
 
-    /// An ask or a wake told only the routines it names that the caller
-    /// sees ([`Seer::routine_seen`], as `record.rows` decides a routine's
+    /// An ask, a hold, an item or a wake told only the routines it names
+    /// that the caller sees ([`Seer::routine_seen`], as `record.rows` decides a routine's
     /// own row and a thread row's are, [`Seer::hide_unseen_routines`]): a
     /// value that is exactly the id of one held from it, or not there, is
     /// dropped wherever it sits (`from_routine`, the routine that `raised`,
-    /// `withdrew` or `updated` an ask as `by`, and any field to come), so
+    /// `withdrew` or `updated` an ask, or whose report is an item's `proof`
+    /// or `released` a hold, as `by`, and any field to come), so
     /// `by` still says a routine did it, never which. A partial sight
     /// ([`sight_among`]) decides no routine, so it is told none. A
     /// `from_routine` that is not an id goes too.
@@ -7420,6 +7451,18 @@ fn names_routine(value: &Value) -> bool {
         Value::Object(map) => map.values().any(names_routine),
         Value::Array(items) => items.iter().any(names_routine),
         _ => false,
+    }
+}
+
+/// Every routine's id in a value, found as [`names_routine`] finds one.
+fn routines_named<'v>(value: &'v Value, into: &mut std::collections::BTreeSet<&'v str>) {
+    match value {
+        Value::String(id) if is_routine_id(id) => {
+            into.insert(id);
+        }
+        Value::Object(map) => map.values().for_each(|v| routines_named(v, into)),
+        Value::Array(items) => items.iter().for_each(|v| routines_named(v, into)),
+        _ => {}
     }
 }
 
@@ -8304,16 +8347,19 @@ enum RowFound {
 /// threads that decide it ([`sight_among_bounded`]): those owing the items
 /// read beside it, a page's a note names, those its `sources` name, and
 /// those it names itself ([`item_thread_ids`]), told only where seen. An
-/// item a routine's run reported is left to its whole sight (a partial one
-/// decides no routine).
+/// item it sees that a routine's run reported, or that names a routine
+/// anywhere ([`names_routine`]), is left to its whole sight (a partial one
+/// decides no routine); one it does not see is no row here too, never told
+/// apart by the slower read.
 fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
     let Some(mut read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(RowFound::NotByKey) };
-    if !read.about.runs.is_empty() {
-        return Ok(RowFound::BySight);
-    }
+    let by_sight = !read.about.runs.is_empty() || read.rows.iter().any(names_routine);
     let sources = read.rows.iter().filter_map(|row| row["sources"].as_array()).flatten().filter_map(|source| source["from"]["thread"].as_str());
     let named: HashSet<ThreadId> = read.about.threads.keys().map(String::as_str).chain(sources).chain(read.rows.iter().flat_map(item_thread_ids)).filter_map(|id| ThreadId::parse(id).ok()).collect();
     let sight = sight_among_bounded(store, caller, named)?;
+    if by_sight && Seer::new(&sight, &read.about).item(id) {
+        return Ok(RowFound::BySight);
+    }
     read.about.load_swept(swept_by(store, &sight), RowCollection::Items, &read.rows)?;
     Ok(RowFound::Told(Box::new(sight), Box::new(read)))
 }
@@ -8439,7 +8485,9 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 if agent && collection == RowCollection::Projects {
                     about.load_project_asks(store, asker.as_ref(), &rows)?;
                 }
-                // What items' sources name, for a thread ([`Seer::scrub_sources`]).
+                // What items' sources name, and the routines items name, for
+                // a thread ([`Seer::scrub_sources`],
+                // [`Seer::hide_unseen_routine_ids`]).
                 if !needs_member && collection == RowCollection::Items {
                     about.load_item_sources(store, &rows)?;
                 }
@@ -9421,7 +9469,8 @@ async fn items_closed(record: &Record, sight: &Sight, asked: ItemsClosedArgs) ->
     let of = project.clone();
     let looking = sight.clone();
     let wanted = asked.id.as_deref().map(str::trim).map(str::to_owned);
-    let (rev, items) = record
+    let (paging, from) = (asked.clone(), cursor.clone());
+    let (rev, items, routines) = record
         .read(move |store| {
             // From a revision a rollback of the record left dead, or one the
             // record is not at: every one, as the feed answers it
@@ -9479,17 +9528,21 @@ async fn items_closed(record: &Record, sight: &Sight, asked: ItemsClosedArgs) ->
             }
             overlaps_told(store, &looking, &mut items)?;
             sources_told(store, &looking, &mut items)?;
+            let mut routines = HashSet::new();
             if looking.thread.is_some() {
                 items.retain(|item| item.rev > since);
+                // Of only the page it is told, never of every closed item.
+                let (_, on_page) = closed_on_page(&mut items, &paging, true, &from);
+                routines = routines_told(store, &looking, &items[on_page])?;
             }
-            Ok((store.revision(), items))
+            Ok((store.revision(), items, routines))
         })
         .await
         .map_err(store_err)?;
     if !paged {
         return Ok(json!({ "rev": rev, "project": project, "items": items }));
     }
-    closed_page(rev, &project, items, &asked, sight, cursor)
+    closed_page(rev, &project, items, &asked, sight, &routines, cursor)
 }
 
 /// Items read whole for a thread, each told only the overlaps naming an
@@ -9549,15 +9602,29 @@ fn sources_told(store: &SqliteStore, sight: &Sight, items: &mut [pill_proto::Ite
     Ok(())
 }
 
-/// One page of closed items, as [`items_closed`] pages them for a thread
-/// (told only the threads it sees, [`scrub_item_threads`]) or a member who
-/// named how.
-fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::Item>, asked: &ItemsClosedArgs, sight: &Sight, cursor: crate::projection::RowsCursor) -> Result<Value, String> {
-    use crate::projection::{self, EntryKeys, NOTE_RESERVE};
-    use pill_proto::reads::ReadView;
-    let agent = sight.thread.is_some();
-    let fields = projection::has_fields(&asked.fields);
-    let list = asked.id.is_none();
+/// The routines these items name anywhere (who filed one, whose report is
+/// its proof) that a thread sees, by the one rule `record.rows` tells them
+/// by ([`Seer::routine_seen`], over what [`About::load_item_sources`] reads
+/// of them): any other is left out of the page ([`closed_page`]). None read
+/// where none is named.
+fn routines_told(store: &SqliteStore, sight: &Sight, items: &[pill_proto::Item]) -> Result<HashSet<String>, StoreError> {
+    let rows: Vec<Value> = items.iter().map(|item| serde_json::to_value(item).unwrap_or(Value::Null)).filter(names_routine).collect();
+    if rows.is_empty() || sight.partial {
+        return Ok(HashSet::new());
+    }
+    let mut about = About::read_for(store, AboutNeeds::default())?;
+    about.load_item_sources(store, &rows)?;
+    let seer = Seer::new(sight, &about);
+    let mut named = std::collections::BTreeSet::new();
+    rows.iter().for_each(|row| routines_named(row, &mut named));
+    Ok(named.into_iter().filter(|routine| seer.routine_seen(routine)).map(str::to_owned).collect())
+}
+
+/// Puts closed items in the order a page is told in, only the one `asked`
+/// names by its id where it does, and says how many there are and which are
+/// on the page.
+fn closed_on_page(items: &mut Vec<pill_proto::Item>, asked: &ItemsClosedArgs, agent: bool, cursor: &crate::projection::RowsCursor) -> (usize, std::ops::Range<usize>) {
+    use crate::projection::RowsCursor;
     if let Some(id) = asked.id.as_deref().map(str::trim) {
         items.retain(|item| item.id.as_str() == id);
     }
@@ -9565,13 +9632,28 @@ fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::It
     // id, so a keyset cursor reads on exactly.
     items.sort_by(|a, b| b.rev.0.cmp(&a.rev.0).then_with(|| a.id.as_str().cmp(b.id.as_str())));
     let total = items.len();
-    let start = match &cursor {
-        projection::RowsCursor::Offset(offset) => (*offset).min(total),
-        projection::RowsCursor::After { rev, id } => items.iter().position(|item| item.rev.0 < *rev || (item.rev.0 == *rev && item.id.as_str() > id.as_str())).unwrap_or(total),
+    let start = match cursor {
+        RowsCursor::Offset(offset) => (*offset).min(total),
+        RowsCursor::After { rev, id } => items.iter().position(|item| item.rev.0 < *rev || (item.rev.0 == *rev && item.id.as_str() > id.as_str())).unwrap_or(total),
     };
-    let default = if agent && list { ROWS_AGENT_DEFAULT } else { CLOSED_MOST };
+    let default = if agent && asked.id.is_none() { ROWS_AGENT_DEFAULT } else { CLOSED_MOST };
     let limit = asked.limit.unwrap_or(default).clamp(1, CLOSED_MOST) as usize;
-    let taken: Vec<pill_proto::Item> = items.into_iter().skip(start).take(limit).collect();
+    (total, start..total.min(start.saturating_add(limit)))
+}
+
+/// One page of closed items, as [`items_closed`] pages them for a thread
+/// (told only the threads it sees, [`scrub_item_threads`], and of the
+/// routines they name only `routines`, [`routines_told`]) or a member who
+/// named how.
+fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::Item>, asked: &ItemsClosedArgs, sight: &Sight, routines: &HashSet<String>, cursor: crate::projection::RowsCursor) -> Result<Value, String> {
+    use crate::projection::{self, EntryKeys, NOTE_RESERVE};
+    use pill_proto::reads::ReadView;
+    let agent = sight.thread.is_some();
+    let fields = projection::has_fields(&asked.fields);
+    let list = asked.id.is_none();
+    let (total, on_page) = closed_on_page(&mut items, asked, agent, &cursor);
+    let start = on_page.start;
+    let taken: Vec<pill_proto::Item> = items.drain(on_page).collect();
     let keys: Vec<(u64, String)> = taken.iter().map(|item| (item.rev.0, item.id.to_string())).collect();
     let mut page: Vec<Value> = taken.into_iter().map(|item| serde_json::to_value(item).unwrap_or(Value::Null)).collect();
     if agent {
@@ -9579,6 +9661,7 @@ fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::It
         for row in &mut page {
             strip_nulls(row);
             scrub_item_threads(row, seen);
+            drop_ids(row, &|id: &str| is_routine_id(id) && !routines.contains(id));
         }
     }
     let view = projection::effective_view(asked.view, agent, fields, !list);
@@ -12049,16 +12132,19 @@ mod tests {
     fn every_key_of_an_item_is_classified_by_the_threads_it_names() {
         let scrubbed: Vec<&str> = ITEM_THREADS_AT.iter().map(|(at, key)| at.split('/').nth(1).unwrap_or(key)).chain(["past_claims"]).collect();
         const BY_SOURCE: &[&str] = &["sources"];
+        // Names a routine, told only where that is seen, as any routine's id
+        // on the row is ([`Seer::hide_unseen_routine_ids`]).
+        const BY_ROUTINE: &[&str] = &["from_routine"];
         // Of these, what may hold a thread's id is words: what someone wrote
         // or handed on, or an event's name.
         const NAMES_NONE: &[&str] = &[
             "id", "project", "outcome", "title", "body", "rank", "holder", "closes_on", "waits_on", "state", "wake_due", "round", "max_runs", "helper_runs", "limit_ask", "loops", "gate", "lifted", "repo", "overlaps", "drop_note",
-            "behind", "place", "paths", "lanes", "touches", "target", "auto_dispatch", "auto_dispatches", "held_note", "from_routine", "local_key", "handoff", "past_count", "retention_sources", "rev", "created_rev",
+            "behind", "place", "paths", "lanes", "touches", "target", "auto_dispatch", "auto_dispatches", "held_note", "local_key", "handoff", "past_count", "retention_sources", "rev", "created_rev",
         ];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::Item>();
         assert!(!open, "an item holds no key beyond its type's");
         let keys: std::collections::BTreeSet<&str> = keys.iter().map(String::as_str).collect();
-        classified_alone("Item", &keys, &[("scrubbed", &scrubbed), ("weighed by its source", BY_SOURCE), ("names no thread", NAMES_NONE)]);
+        classified_alone("Item", &keys, &[("scrubbed", &scrubbed), ("weighed by its source", BY_SOURCE), ("told a routine it sees", BY_ROUTINE), ("names no thread", NAMES_NONE)]);
     }
 
     /// Each of `keys` in exactly one of `lists`, and no list naming a key
@@ -13743,9 +13829,37 @@ mod thread_refs {
         })
     }
 
-    /// The fields of an ask or a wake row that may name a routine.
+    const TASK: &str = "itm_01JD0000000000000000000001";
+
+    /// An item a routine's run filed (`from_routine`), said stuck and closed
+    /// by it too (`by`).
+    fn filed_by(routine: &str) -> Value {
+        json!({
+            "id": TASK, "title": "Order paper", "state": "closed", "from_routine": routine, "rev": 1, "created_rev": 1,
+            "proof": { "what": { "kind": "event", "name": "ci.passed" }, "by": { "kind": "routine", "routine": routine }, "at": 1 },
+            "stuck": { "reason": "No paper", "by": { "kind": "routine", "routine": routine }, "at": 2 },
+            "some_later_field": { "deep": [{ "routine": routine }] },
+        })
+    }
+
+    /// A hold set and released by a routine (`by`).
+    fn released_by(routine: &str) -> Value {
+        json!({
+            "id": "hld_01JD0000000000000000000001", "reason": "No keys yet", "releases": { "kind": "item", "item": TASK }, "state": "released", "rev": 1, "created_rev": 1,
+            "set": { "by": { "kind": "routine", "routine": routine }, "at": 1 },
+            "released": { "by": { "kind": "routine", "routine": routine }, "at": 2 },
+            "some_later_field": { "deep": [{ "routine": routine }] },
+        })
+    }
+
+    /// Where a row says who did something, as `by`.
+    const DONE_BY: [&str; 6] = ["raised", "withdrawn", "proof", "stuck", "set", "released"];
+
+    /// The fields of an ask, a hold, an item or a wake row that may name a
+    /// routine.
     fn routine_fields(row: &Value) -> Value {
-        json!([row.get("from_routine"), row.get("raised"), row.get("withdrawn"), row.get("updates"), row.get("some_later_field")])
+        let done: Vec<Option<&Value>> = DONE_BY.iter().map(|key| row.get(*key)).collect();
+        json!([row.get("from_routine"), done, row.get("updates"), row.get("some_later_field")])
     }
 
     /// Those fields with no routine named: each `by` still says a routine
@@ -13753,7 +13867,7 @@ mod thread_refs {
     fn unnamed(row: &Value) -> Value {
         let mut row = row.clone();
         row.as_object_mut().unwrap().remove("from_routine");
-        for by in ["raised", "withdrawn"] {
+        for by in DONE_BY {
             if row.get(by).is_some() {
                 row[by]["by"] = json!({ "kind": "routine" });
             }
@@ -13765,19 +13879,20 @@ mod thread_refs {
         routine_fields(&row)
     }
 
-    /// The routines an ask or a wake names are told only where the caller
-    /// sees them, as `record.rows` decides a routine's own row, wherever
-    /// they sit (`from_routine`, `raised`, `withdrawn` and `updates` `by`,
-    /// a field to come): an assistant routine held from it, or one not
+    /// The routines an ask, a hold, an item or a wake names are told only
+    /// where the caller sees them, as `record.rows` decides a routine's own
+    /// row, wherever they sit (`from_routine`, [`DONE_BY`] and `updates`
+    /// `by`, a field to come): an assistant routine held from it, or one not
     /// there, goes, and the row is seen all the same. The member, a caller
     /// that sees the routine, and the assistant's own threads read it
     /// whole; a partial sight decides none, so it is told none.
     #[test]
-    fn an_unseen_routine_is_never_named_on_a_seen_ask_or_wake() {
+    fn an_unseen_routine_is_never_named_on_a_seen_ask_hold_item_or_wake() {
         let mut sight = sight(&[ME, PEER]);
         sight.reads_assistant = false;
         let mut about = about();
         about.threads.insert(PEER.into(), None);
+        about.items.insert(TASK.into(), ItemAbout { project: None, thread: Some(PEER.into()), owed: true });
         // Its parts taken as weighed: this reads the row's routines alone
         // (an ask no one weighed is held: `an_unweighed_ask_is_held_from_a_thread`).
         about.asks_checked.insert(asked_by(SEEN_RTN)["id"].as_str().unwrap().to_owned());
@@ -13787,7 +13902,7 @@ mod thread_refs {
         let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
         let mut his = self::sight(&[ME, PEER]);
         his.channels = ["imessage".to_owned()].into_iter().collect();
-        for (collection, row) in [(RowCollection::Asks, asked_by as fn(&str) -> Value), (RowCollection::Wakes, woken_by)] {
+        for (collection, row) in [(RowCollection::Asks, asked_by as fn(&str) -> Value), (RowCollection::Holds, released_by), (RowCollection::Items, filed_by), (RowCollection::Wakes, woken_by)] {
             for unseen in [HELD_RTN, GONE_RTN] {
                 let told = seer.see(collection, row(unseen)).unwrap_or_else(|| panic!("{collection:?}: the row is seen"));
                 assert!(!told.to_string().contains(unseen), "{collection:?} {unseen}: {told}");
@@ -15215,6 +15330,33 @@ mod sight_among_parity {
             let n = routined(thread.as_str());
             r.change::<pill_proto::Wake>(wake.id.as_str(), |w| w.from_routine = Some(rtn(n)));
         }
+        // Every item names one too, read by its id beside it
+        // ([`About::load_item_sources`]): planning sees the open item, filed
+        // by the sealed task's routine's run and stuck by the open task's.
+        for item in r.store.all::<pill_proto::Item>().unwrap() {
+            let (filed, stuck) = if item.id.as_str() == open_item.as_str() { (1, 2) } else { let n = routined(item.id.as_str()); (n, n % 11 + 1) };
+            r.change::<pill_proto::Item>(item.id.as_str(), |i| {
+                i.from_routine = Some(rtn(filed));
+                i.stuck = Some(serde_json::from_value(json!({ "reason": "No paper", "by": { "kind": "routine", "routine": rtn(stuck) }, "at": 1 })).unwrap());
+            });
+        }
+        {
+            let sight = sight_of(&r.store, r.thread(&planning)).unwrap();
+            let rows = rows_of(&r.store, RowCollection::Items).unwrap();
+            // By every routine and item of the record, as by those read
+            // beside the rows alone.
+            let whole = About::read(&r.store).unwrap();
+            let mut beside = About::read_for(&r.store, AboutNeeds::of(RowCollection::Items, false, false)).unwrap();
+            assert!(beside.routines.is_empty(), "the premise: none read but beside the rows");
+            beside.load_item_sources(&r.store, &rows).unwrap();
+            for (about, how) in [(&whole, "the whole record"), (&beside, "read beside them")] {
+                let told = rows.iter().find(|row| row["id"] == open_item.as_str()).cloned().and_then(|row| Seer::new(&sight, about).see(RowCollection::Items, row)).expect("the open item is seen");
+                assert!(told.get("from_routine").is_none(), "{how}: the routine of the sealed task is not named: {told}");
+                assert_eq!(told["stuck"]["by"], json!({ "kind": "routine", "routine": rtn(2) }), "{how}: the routine of its open task is named");
+            }
+            let among = seen_among(&r.store, &sight, RowCollection::Items, rows).unwrap();
+            assert!(!among.is_empty() && !serde_json::to_string(&among).unwrap().contains("rtn_"), "read beside a call, none is told at all: {among:?}");
+        }
         // The premise that parity bites: planning reading asks and wakes,
         // as `record.rows` does, is told the open task's routine and never
         // the sealed task's; the member, both.
@@ -15404,6 +15546,9 @@ mod sight_among_parity {
                     }
                     if sight.thread.is_some() && collection == C::Asks {
                         lazy.load_kept_asks(&r.store, sight.thread.as_ref(), &rows).unwrap();
+                    }
+                    if sight.thread.is_some() && collection == C::Items {
+                        lazy.load_item_sources(&r.store, &rows).unwrap();
                     }
                     let (whole, part) = (Seer::new(sight, &all), Seer::new(sight, &lazy));
                     let seen = |seer: &Seer| rows.iter().cloned().filter_map(|row| seer.see(collection, row)).collect::<Vec<_>>();
@@ -15719,6 +15864,123 @@ mod sight_among_parity {
         assert_eq!(one["rows"][0]["from_routine"], json!(seen), "{one}");
         let one = read(planning_sight(), json!({ "collection": "wakes", "id": "wak_01M9A5T4XQ0S44Q5BAK8E00001", "view": "full" })).await;
         assert!(one["rows"][0]["id"].is_string() && one["rows"][0].get("from_routine").is_none(), "{one}");
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `record.rows` reading items and holds, and `items.closed`, for a
+    /// project thread: a routine it sees is named wherever a row names it,
+    /// one held from it (his assistant's) nowhere, in a list (brief, full, or
+    /// by `fields`), a page and by id. Each routine's own report closed the
+    /// items (`proof.by`) and so released the holds (`released.by`), and its
+    /// run filed the open ones (`from_routine`). The member reads every row
+    /// whole.
+    #[tokio::test]
+    async fn items_and_holds_name_only_the_routines_a_thread_sees() {
+        let dir = std::env::temp_dir().join(format!("pill-item-routines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner.clone() }, sent: 0, path: path.clone() };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let mut of = Vec::new();
+        for name in ["Daily digest", "Weekly summary"] {
+            let routine = r.member("routine.create", json!({ "scope": { "kind": "project", "project": open }, "name": name, "when": { "kind": "manual" }, "does": { "kind": "check", "name": "Sweep" } }));
+            let event = format!("swept.{}", of.len());
+            let thing = r.member("thing.upsert", json!({ "key": format!("https://example.com/{}", of.len()), "kind": "page", "source": "web", "title": name }));
+            let closes = r.member("item.file", json!({ "project": open, "title": format!("Close {name}"), "auto_dispatch": false, "closes_on": { "kind": "event", "pattern": event } }));
+            r.member("thing.link", json!({ "item": closes, "thing": thing }));
+            let parked = r.member("item.file", json!({ "project": open, "title": format!("Parked by {name}"), "auto_dispatch": false }));
+            r.member("hold.set", json!({ "reason": "Not swept yet", "releases": { "kind": "item", "item": closes }, "items": [parked] }));
+            // Its run under way: it reports, and files work of its own.
+            r.change::<pill_proto::Routine>(&routine, |row| row.running = Some(serde_json::from_value(json!({ "run": "run_01JD0000000000000000000001", "started": NOW })).unwrap()));
+            let by = Actor::Routine { routine: pill_proto::RoutineId::parse(&routine).unwrap() };
+            r.apply(by, "thing.report", json!({ "thing": thing, "event": event }));
+            let filed = r.member("item.file", json!({ "project": open, "title": format!("Filed for {name}"), "auto_dispatch": false }));
+            r.change::<pill_proto::Item>(&filed, |item| item.from_routine = Some(pill_proto::RoutineId::parse(&routine).unwrap()));
+            r.change::<pill_proto::Routine>(&routine, |row| row.running = None);
+            of.push((routine, closes, filed));
+        }
+        let [(seen, seen_closed, seen_filed), (held, held_closed, held_filed)] = <[_; 2]>::try_from(of).unwrap();
+        r.change::<pill_proto::Routine>(&held, |row| row.assistant = Some(pill_proto::assistant::RoutineOwner { contact: None, line: Some("imessage".into()) }));
+        let by = |id: &str| json!({ "kind": "routine", "routine": id });
+        for (routine, closed) in [(&seen, &seen_closed), (&held, &held_closed)] {
+            let item = r.store.find::<pill_proto::Item>(closed).unwrap().unwrap();
+            assert_eq!(serde_json::to_value(item.proof.expect("closed by the report").by).unwrap(), by(routine), "the premise: its report is the proof");
+            let hold = r.store.all::<pill_proto::Hold>().unwrap().into_iter().find(|hold| matches!(&hold.releases, pill_proto::Releases::Item { item } if item.as_str() == closed)).unwrap();
+            assert_eq!(serde_json::to_value(hold.released.expect("released by the close").by).unwrap(), by(routine), "the premise: its report released it");
+        }
+
+        let clock = std::sync::Arc::new(crate::clock::ManualClock::at(NOW + 1_000));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let sight = sight_of(&r.store, r.thread(&planning)).unwrap();
+        let routine_row = |id: &str| r.store.find::<pill_proto::Routine>(id).unwrap().unwrap();
+        assert!(sees_routine_in(&r.store, &sight, &routine_row(&seen)).unwrap() && !sees_routine_in(&r.store, &sight, &routine_row(&held)).unwrap(), "the premise");
+        let member = Sight::member(owner);
+        let rows = |sight: &Sight, args: Value| {
+            let (record, sight) = (&record, sight.clone());
+            async move { record_rows(record, sight, serde_json::from_value(args).unwrap(), NOW + 1_000, None, Keyed::Untried, HeldLive::Nothing).await.unwrap() }
+        };
+        let closed = |sight: &Sight, args: Value| {
+            let (record, sight) = (&record, sight.clone());
+            async move { items_closed(record, &sight, serde_json::from_value(args).unwrap()).await.unwrap() }
+        };
+
+        // Listed: each row is seen, naming the one routine alone.
+        for args in [
+            json!({ "collection": "items", "view": "full" }),
+            json!({ "collection": "items", "fields": ["id", "from_routine"] }),
+            json!({ "collection": "items" }),
+            json!({ "collection": "holds", "view": "full" }),
+            json!({ "collection": "holds" }),
+        ] {
+            let told = rows(&sight, args.clone()).await;
+            assert_eq!(told["rows"].as_array().unwrap().len(), if args["collection"] == "items" { 4 } else { 2 }, "{args}: every row is seen: {told}");
+            assert!(!told.to_string().contains(held.as_str()), "{args}: {told}");
+            if args.get("view").is_some() || args.get("fields").is_some() {
+                assert!(told.to_string().contains(seen.as_str()), "{args}: the routine it sees is named: {told}");
+                let whole = rows(&member, args.clone()).await.to_string();
+                assert!(whole.contains(held.as_str()) && whole.contains(seen.as_str()), "{args}: the member's rows are whole: {whole}");
+            }
+        }
+        for args in [json!({ "project": open, "view": "full" }), json!({ "project": open, "fields": ["id", "proof"] }), json!({ "project": open })] {
+            let told = closed(&sight, args.clone()).await;
+            assert_eq!(told["items"].as_array().unwrap().len(), 2, "{args}: {told}");
+            assert!(!told.to_string().contains(held.as_str()), "{args}: {told}");
+            if args.get("view").is_some() || args.get("fields").is_some() {
+                assert!(told.to_string().contains(seen.as_str()), "{args}: {told}");
+            }
+            let whole = closed(&member, args.clone()).await.to_string();
+            assert!(whole.contains(held.as_str()) && whole.contains(seen.as_str()), "{args}: the member's are whole: {whole}");
+        }
+        // Page by page, the one on each page is weighed.
+        let mut named = Vec::new();
+        for at in ["offset:0", "offset:1"] {
+            let page = closed(&sight, json!({ "project": open, "limit": 1, "cursor": at, "fields": ["id", "proof"] })).await;
+            named.push((page["items"][0]["id"].clone(), page["items"][0]["proof"]["by"].clone()));
+        }
+        named.sort_by_key(|(id, _)| id.to_string());
+        let mut want = vec![(json!(seen_closed), by(&seen)), (json!(held_closed), json!({ "kind": "routine" }))];
+        want.sort_by_key(|(id, _)| id.to_string());
+        assert_eq!(named, want);
+
+        // By id: a routine did it, never which where it is held.
+        for (item, routine) in [(&seen_filed, Some(&seen)), (&held_filed, None)] {
+            let one = rows(&sight, json!({ "collection": "items", "id": item })).await;
+            assert_eq!((&one["rows"][0]["id"], one["rows"][0].get("from_routine")), (&json!(item), routine.map(|id| json!(id)).as_ref()), "{one}");
+            let found = item_for_thread(&r.store, &r.thread(&planning), item).unwrap();
+            assert!(matches!(found, RowFound::BySight), "{item}: only its whole sight decides a routine");
+        }
+        for (item, who) in [(&seen_closed, by(&seen)), (&held_closed, json!({ "kind": "routine" }))] {
+            let one = closed(&sight, json!({ "project": open, "id": item })).await;
+            assert_eq!((&one["items"][0]["id"], &one["items"][0]["proof"]["by"]), (&json!(item), &who), "{one}");
+        }
         drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -16262,7 +16524,7 @@ mod closed_items_paging {
     fn page(items: Vec<pill_proto::Item>, asked: Value, agent: bool) -> Value {
         let asked = args(asked);
         let cursor = parse_rows_cursor(asked.cursor.as_deref()).unwrap();
-        closed_page(Revision(99), &project(), items, &asked, &looking(agent), cursor).unwrap()
+        closed_page(Revision(99), &project(), items, &asked, &looking(agent), &HashSet::new(), cursor).unwrap()
     }
 
     fn ids(answer: &Value) -> Vec<String> {
@@ -16438,7 +16700,7 @@ mod closed_items_paging {
         let brief = page(many(5), json!({ "fields": ["id", "closed_at"], "view": "brief" }), true);
         assert_eq!(brief["items"][0], json!({ "id": id(5), "closed_at": 1_005 }));
         let asked = args(json!({ "fields": ["nothing_here"] }));
-        assert!(closed_page(Revision(1), &project(), many(2), &asked, &looking(true), parse_rows_cursor(None).unwrap()).is_err());
+        assert!(closed_page(Revision(1), &project(), many(2), &asked, &looking(true), &HashSet::new(), parse_rows_cursor(None).unwrap()).is_err());
     }
 
     /// `fields` picks from whole items: a body past 2,000 characters a
@@ -17453,6 +17715,17 @@ mod tp2_record_rows_walls {
         }
         let ran = file(&mut w, "Fix the broken link", json!({ "project": launch })).await;
         w.write_item(&ran, "sources", &json!([from(json!({ "kind": "run", "run": run }))]));
+        // Filed on a routine's run's behalf: one of its project's, one of the
+        // sealed project's and one that is gone; and one behind the wall.
+        let walls = w.member("routine.create", json!({ "name": "Vault checks", "scope": { "kind": "project", "project": secret }, "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look" } })).await;
+        let gone_routine = "rtn_01JD0000000000000000000099";
+        let mut filed_for = Vec::new();
+        for (title, project, by) in [("Sweep the hall", &launch, routine.as_str()), ("Count the coats", &launch, walls.as_str()), ("Dust the lamps", &launch, gone_routine), ("Shred the drafts", &secret, routine.as_str())] {
+            let item = file(&mut w, title, json!({ "project": project })).await;
+            w.write_item(&item, "from_routine", &json!(by));
+            w.write_item(&item, "stuck", &json!({ "reason": "No broom", "by": { "kind": "routine", "routine": by }, "at": at }));
+            filed_for.push(item);
+        }
         // Owed by the assistant's conversation, held from every thread of
         // work: in the open project, and in none. One in no project whose
         // thread is the open project's, one whose thread is gone, and one
@@ -17500,7 +17773,7 @@ mod tp2_record_rows_walls {
         w.write_item(&reported, "placed_by", &json!({ "kind": "thread", "thread": sealed }));
 
         let missing = "itm_01JD0000000000000000000098".to_owned();
-        let every = [&plain, &owed, &walled, &loosely, &nobodys, &closed, &root, &first, &hidden, &past, &releasing, &parked[0], &crowded, &told, &ran, &his_errand, &his_own, &by_thread, &orphan, &lost, &later, &reported, &missing];
+        let every = [&plain, &owed, &walled, &loosely, &nobodys, &closed, &root, &first, &hidden, &past, &releasing, &parked[0], &crowded, &told, &ran, &his_errand, &his_own, &by_thread, &orphan, &lost, &later, &reported, &missing, &filed_for[0], &filed_for[1], &filed_for[2], &filed_for[3]];
         let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         // The revision aside: the record's own tick may move it between two.
         let compared = |answer: Result<Value, String>| {
@@ -17550,7 +17823,7 @@ mod tp2_record_rows_walls {
                 json!({ "limit": 1000, "view": "full" }),
                 json!({ "limit": 1000, "view": "brief" }),
                 json!({ "limit": 1000, "cursor": newest }),
-                json!({ "limit": 1000, "fields": ["id", "rev", "state", "behind", "overlaps", "sources"], "cursor": newest }),
+                json!({ "limit": 1000, "fields": ["id", "rev", "state", "behind", "overlaps", "sources", "from_routine", "stuck"], "cursor": newest }),
                 json!({ "limit": 1000, "fields": ["title", "placed_by"] }),
                 json!({ "fields": ["no_such_field"] }),
                 json!({ "state": "open", "limit": 1000, "fields": ["id"] }),
@@ -17632,13 +17905,24 @@ mod tp2_record_rows_walls {
             assert!(row.get("placed_by").is_none(), "{reader:?}: {row}");
         }
 
-        // Which are told on the fast readers alone.
+        // A routine is named only where it is seen, by its key as listed;
+        // that one did it is said all the same. The member reads each.
+        for (id, by, named) in [(&filed_for[0], routine.as_str(), true), (&filed_for[1], walls.as_str(), false), (&filed_for[2], gone_routine, false)] {
+            let (_, row) = one(w.rows(&ours_reads, json!({ "collection": "items", "id": id, "view": "full" })).await);
+            let who = if named { json!({ "kind": "routine", "routine": by }) } else { json!({ "kind": "routine" }) };
+            assert_eq!((row.get("from_routine"), &row["stuck"]["by"]), (named.then(|| json!(by)).as_ref(), &who), "{row}");
+            let (_, row) = one(w.rows(&w.me, json!({ "collection": "items", "id": id, "view": "full" })).await);
+            assert_eq!((&row["from_routine"], &row["stuck"]["by"]["routine"]), (&json!(by), &json!(by)), "the member: {row}");
+        }
+
+        // Which are told on the fast readers alone: one naming a routine is
+        // not where it is seen, and is no row there where it is not.
         for id in every {
             let (of, me) = (id.clone(), ours.clone());
             let found = w.record.read(move |store| item_for_thread(store, &store.find::<Thread>(&me)?.unwrap(), &of)).await.unwrap();
             let as_said = match found {
-                RowFound::Told(..) => ![&ran, &releasing, &crowded].contains(&id),
-                RowFound::BySight => id == &ran,
+                RowFound::Told(..) => ![&ran, &releasing, &crowded, &filed_for[0], &filed_for[1], &filed_for[2]].contains(&id),
+                RowFound::BySight => [&ran, &filed_for[0], &filed_for[1], &filed_for[2]].contains(&id),
                 RowFound::NotByKey => [&releasing, &crowded].contains(&id),
             };
             assert!(as_said, "{id}");
