@@ -140,7 +140,7 @@ async fn remote_steer_batch_reaches_real_muse_with_every_message() {
             id: format!("remote-{i}"),
             payload: SessionCommandPayload::Steer {prompt: format!("Remember {token}. Reply with the immediately previous user token and this token. Do not use tools."), prompt_prefix: None, message_id: Some(format!("message-{i}")), only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new()},
             issued_by: "remote-viewer".into(), issued_at: now + i as i64,
-            based_on: None, expires_at: None, status: zeron_doc::SessionCommandStatus::Pending, resolution: None,
+            based_on: None, expires_at: None, status: zeron_doc::SessionCommandStatus::Pending, resolution: None, by_agent: false,
         }).unwrap();
     }
     core.doc_host.drain_commands(&handle).await;

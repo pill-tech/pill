@@ -435,6 +435,7 @@ fn entry(id: &str, payload: SessionCommandPayload, issued_at: i64) -> SessionCom
         expires_at: None,
         status: SessionCommandStatus::Pending,
         resolution: None,
+        by_agent: false,
     }
 }
 
@@ -916,13 +917,17 @@ async fn a_send_after_a_held_one_does_not_overtake_it() {
     send_text(&core, "m2", "and also this").await;
     assert!(commands(&core).is_empty());
     assert_eq!(held(&core).len(), 2);
+    let agents = SessionCommandPayload::Run { request: text_request("an agent's"), message_id: "m3".into() };
+    core.doc_host.queue_agent_command(CHAT, agents).unwrap();
     let row = core
         .doc_host
         .queue_message(CHAT, "and a queued one", Vec::new())
         .unwrap();
-    assert_eq!(held(&core).len(), 3);
+    assert_eq!(held(&core).len(), 4);
 
-    wait_for(|| commands(&core).len() == 2, "both messages to go out").await;
+    wait_for(|| commands(&core).len() == 3, "the messages to go out").await;
+    let by_agent: Vec<bool> = commands(&core).iter().map(|c| c.by_agent).collect();
+    assert_eq!(by_agent, [false, false, true], "still an agent's once out");
     let order: Vec<String> = commands(&core)
         .iter()
         .map(|c| match &c.payload {
@@ -930,7 +935,7 @@ async fn a_send_after_a_held_one_does_not_overtake_it() {
             other => panic!("unexpected {other:?}"),
         })
         .collect();
-    assert_eq!(order, ["m1", "m2"]);
+    assert_eq!(order, ["m1", "m2", "m3"]);
     let handle = core.doc_host.open(CHAT).unwrap();
     wait_for(
         || {
@@ -1564,6 +1569,7 @@ async fn sends_weeks_old_are_kept_and_still_tried() {
     let payload = |message: &str, upload: &str| zeron_sync::attachment_store::HeldPayload {
         body: zeron_sync::attachment_store::HeldBody::Command {
             payload: run_payload(message, upload),
+            by_agent: false,
         },
         uploads: vec![zeron_sync::attachment_store::HeldUpload {
             upload_id: upload.into(),

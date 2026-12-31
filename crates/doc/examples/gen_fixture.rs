@@ -89,6 +89,7 @@ fn main() {
         expires_at: None,
         status: SessionCommandStatus::Pending,
         resolution: None,
+        by_agent: false,
     })
     .expect("queue command");
     doc.set_command_status("cmd-1", SessionCommandStatus::Applied, None)

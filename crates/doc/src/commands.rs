@@ -93,7 +93,22 @@ pub enum SessionCommandPayload {
     RespondInput {
         request_id: String,
         answers: Vec<UserInputAnswer>,
+        /// The chat whose agent answers, as the engine it asked knows it
+        /// (its gate's to say, never the agent's): named in the turn the
+        /// answer begins where the asking run is gone. Absent on the wire
+        /// for the person's own answer, so older readers and writers agree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_by: Option<AnsweredBy>,
     },
+}
+
+/// The chat an agent's answer comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredBy {
+    pub chat_id: String,
+    /// `Title (short-id)`, as a message's header names it.
+    pub label: String,
 }
 
 impl SessionCommandPayload {
@@ -143,6 +158,12 @@ pub struct SessionCommandEntry {
     pub status: SessionCommandStatus,
     #[serde(default)]
     pub resolution: Option<String>,
+    /// Sent by an agent, as the engine it asked says (its gate's to say,
+    /// never the agent's), so its host can tell it from the person's. Absent
+    /// (false) on the wire for anyone else's, so older readers and writers
+    /// agree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
 }
 
 impl SessionCommandEntry {
@@ -240,6 +261,7 @@ mod tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         }
     }
 

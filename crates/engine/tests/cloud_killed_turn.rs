@@ -191,6 +191,7 @@ impl Disk {
                 expires_at: None,
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                by_agent: false,
             })
             .unwrap();
         if status != SessionCommandStatus::Pending {

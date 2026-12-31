@@ -200,6 +200,7 @@ fn queue_run_with(
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         })
         .expect("queue command");
 }
