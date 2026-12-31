@@ -2011,6 +2011,19 @@ impl WayIn {
         if matches!(envelope.actor, Actor::Thread { .. }) && matches!(envelope.command, Command::NodeSpotlightConfigure(_) | Command::NodeSpotlightRefresh(_)) && !self.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE) {
             return Err(Rejected::not_allowed(crate::tools::SPOTLIGHT_NOT_OFFERED));
         }
+        // Read aloud as the hub serves it, the same: the member would be
+        // asked about what neither the hub nor any page does yet.
+        if matches!(envelope.actor, Actor::Thread { .. })
+            && matches!(envelope.command, Command::TtsSetConfig(_) | Command::TtsLocalModelDownload(_) | Command::TtsLocalModelRemove(_))
+            && !self.offers_feature(pill_proto::tts::HUB_TTS_FEATURE)
+        {
+            return Err(Rejected::not_allowed(crate::tools::TTS_NOT_OFFERED));
+        }
+        // The hub keeps no key for read aloud yet (TTS-2): one pasted is
+        // refused, whoever sends it, never dropped with the rest applied.
+        if matches!(&envelope.command, Command::TtsSetConfig(set) if set.key.is_some()) {
+            return Err(Rejected::not_allowed(TTS_KEY_NOT_KEPT));
+        }
         // An MCP server tried on its host node by the hub, and what it
         // found kept: a caller's own finding is refused.
         if matches!(envelope.command, Command::McpServerTest(_)) {
@@ -10476,6 +10489,10 @@ fn answered_asks(command: &Command) -> Option<Vec<pill_proto::AskId>> {
         _ => None,
     }
 }
+
+/// What a `tts.set_config` with a pasted key is told, until the hub keeps
+/// read aloud's keys (TTS-2).
+const TTS_KEY_NOT_KEPT: &str = "this hub keeps no key for read aloud yet, so nothing was changed: leave `key` out";
 
 /// Whether a command still carries a secret's value pasted in Settings: a
 /// channel's secrets, a Git token or a sandbox provider's key. (An

@@ -28,6 +28,7 @@ pub(crate) mod channel;
 pub(crate) mod in_app;
 pub(crate) mod check_ins;
 mod dictation;
+mod tts;
 mod fleet;
 pub(crate) mod folder_access;
 mod git;
@@ -216,6 +217,9 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::DictationVocabImportCsv(a) => dictation::vocab_import_csv(ctx, a),
         C::DictationLocalModelDownload(a) => dictation::local_model_download(ctx, a),
         C::DictationLocalModelRemove(a) => dictation::local_model_remove(ctx, a),
+        C::TtsSetConfig(a) => tts::set_config(ctx, a),
+        C::TtsLocalModelDownload(a) => tts::local_model_download(ctx, a),
+        C::TtsLocalModelRemove(a) => tts::local_model_remove(ctx, a),
         C::HubChannelReceived(a) => channel::received(ctx, a),
         C::AssistantContactApprove(a) => assistant::approve(ctx, a),
         C::AssistantContactSetTier(a) => assistant::set_tier(ctx, a),

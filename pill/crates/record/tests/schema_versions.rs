@@ -268,7 +268,7 @@ fn has_any(conn: &Connection, like: &str) -> bool {
         .unwrap()
 }
 
-/// A record made new at version 22, one written at version 1 (before the
+/// A record made new at version 23, one written at version 1 (before the
 /// wiki), one at version 2 (before the Assistant), one at version 3
 /// (before the wiki's pictures), one at version 4 (before Memory's curated
 /// tier), one at version 5 (before outward actions), one at version 6
@@ -281,9 +281,9 @@ fn has_any(conn: &Connection, like: &str) -> bool {
 /// notes), one at version 18 (before the composer's snippets and drafts),
 /// one at version 19 (before a job's thread and state stood beside its
 /// body), one at version 20 (before a View's approvals said what they
-/// were given for) and one at version 21 (before a sandbox's RAM could be
-/// a fraction of a GiB), each brought up, end in one shape. The new one is made
-/// whole by `schema::create` and runs
+/// were given for), one at version 21 (before a sandbox's RAM could be a
+/// fraction of a GiB) and one at version 22 (before read aloud's row), each
+/// brought up, end in one shape. The new one is made whole by `schema::create` and runs
 /// no step; each old one runs the steps it lacks. Each keeps every row it
 /// had and takes new rows after, and the curated tier is filled from the
 /// rows it had.
@@ -291,7 +291,7 @@ fn has_any(conn: &Connection, like: &str) -> bool {
 fn a_record_made_new_and_one_brought_up_have_one_shape() {
     let dir = folder("parity");
 
-    // New at this build's version (22; 23 under `next-schema`).
+    // New at this build's version (23; 24 under `next-schema`).
     let fresh_path = dir.join("fresh.db");
     drop(SqliteStore::open(&fresh_path).unwrap());
     let fresh = raw(&fresh_path);
@@ -309,10 +309,11 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
     // version 15, before shared assistant notes, at version 18, before the
     // composer's snippets and drafts, at version 19, before a job's thread
     // and state stood beside its body, at version 20, before a View's
-    // approvals said what they were given for, and at version 21, before a
-    // sandbox's RAM could be a fraction of a GiB: each with a row.
+    // approvals said what they were given for, at version 21, before a
+    // sandbox's RAM could be a fraction of a GiB, and at version 22, before
+    // read aloud's row: each with a row.
     let mut olds = Vec::new();
-    for at in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 18, 19, 20, 21] {
+    for at in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 18, 19, 20, 21, 22] {
         let path = dir.join(format!("v{at}.db"));
         let mut old = raw(&path);
         assert_eq!(migrate_to(&mut old, at, MIGRATIONS).unwrap(), at);
@@ -342,6 +343,7 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
         assert_eq!(has_any(&old, "r_assistant_note"), at >= 16, "v{at}: shared assistant notes are schema 16's");
         assert_eq!(has_any(&old, "snippet") && has_any(&old, "composer_draft"), at >= 19, "v{at}: the composer's snippets and drafts are schema 19's");
         assert_eq!([has_column(&old, "r_job", "thread"), has_column(&old, "r_job", "state"), has_any(&old, "r_job_keys")], [at >= 20; 3], "v{at}: a job's own columns are schema 20's");
+        assert_eq!(has_any(&old, "r_tts"), at >= 23, "v{at}: read aloud's row is schema 23's");
         old.execute(
             "INSERT INTO r_thing (id, rev, created_rev, gone, body, key) VALUES ('kept', 1, 1, 0, '{}', 'kept')",
             [],
@@ -463,6 +465,8 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
         "index r_composer_draft_rev on r_composer_draft",
         "index idx_composer_draft_thread on r_composer_draft",
         "index r_job_keys on r_job",
+        "table r_tts on r_tts",
+        "index r_tts_rev on r_tts",
     ] {
         assert!(fresh_shape.iter().any(|have| have.starts_with(line)), "{line}");
     }
@@ -926,7 +930,7 @@ fn a_schema_6_record_with_nodes_own_skills_and_mcp_servers_opens_at_7_and_after(
 }
 
 /// A record of schema 13, full of a project and its board, is brought to
-/// schema 22 in place (or one step ahead): every row kept, retention
+/// schema 23 in place (or one step ahead): every row kept, retention
 /// provenance made empty, and a message then tagged, found by its
 /// provenance and purged as a new record's is.
 #[test]
@@ -969,7 +973,7 @@ fn a_schema_13_record_takes_retention_provenance_once_brought_up() {
 }
 
 /// A record of schema 12, full of a project, its Discussion and curated
-/// rows, is brought to schema 22 in place (or one step ahead): every row
+/// rows, is brought to schema 23 in place (or one step ahead): every row
 /// kept, the decision ledger made empty, and a decision then recorded,
 /// superseded and indexed by Memory's curated tier as a new record's is.
 #[test]
@@ -1255,7 +1259,7 @@ fn a_record_from_before_gains_the_lat_c2_indexes_over_its_rows() {
 }
 
 /// A record of schema 18, full of a project and its thread, is brought to
-/// schema 22 in place (or one step ahead): every row kept, the composer's
+/// schema 23 in place (or one step ahead): every row kept, the composer's
 /// tables made empty, and a snippet and a draft then kept as a new
 /// record's are. A partial index that lost its `WHERE`, or the slugs' index
 /// its place, is drift: refused on open, never left to let two through.
@@ -1328,7 +1332,7 @@ fn a_record_with_a_fraction_of_a_gib_is_refused_untouched_by_the_schema_21_build
     assert_eq!(provider(&w).resources, resources, "read back as it was said");
     drop(w);
 
-    // Back at 22 under `next-schema`, whose own step is one past it.
+    // Back at 22: the steps after it are this build's own.
     let conn = raw(&path);
     conn.pragma_update(None, "user_version", 22).unwrap();
     let body: String = conn.query_row("SELECT body FROM r_workspace", [], |row| row.get(0)).unwrap();
@@ -1344,6 +1348,51 @@ fn a_record_with_a_fraction_of_a_gib_is_refused_untouched_by_the_schema_21_build
         assert!(matches!(err, MigrateError::Newer { found: 22, supported: 21 }), "{err}");
     }
     assert_eq!(user_version(&before).unwrap(), 22);
+    drop(before);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------- read aloud's row
+
+/// A record of schema 22, with a row of its own, is brought to schema 23 in
+/// place (or one step ahead): every row kept, `r_tts` made empty by the step
+/// alone, and read aloud then set as a new record's is. The schema 22 build
+/// refuses it then, untouched: an open ask may hold a `tts.*` command it
+/// cannot read.
+#[test]
+fn a_schema_22_record_takes_read_aloud_once_brought_up() {
+    let dir = folder("read-aloud-from-22");
+    let path = dir.join("record.db");
+    let mut old = raw(&path);
+    assert_eq!(migrate_to(&mut old, 22, MIGRATIONS).unwrap(), 22);
+    assert!(!has_any(&old, "r_tts"));
+    let had = shape(&old);
+    old.execute("INSERT INTO r_thing (id, rev, created_rev, gone, body, key) VALUES ('kept', 1, 1, 0, '{}', 'kept')", []).unwrap();
+    assert_eq!(migrate_to(&mut old, 23, MIGRATIONS).unwrap(), 23);
+    let added: Vec<String> = shape(&old).into_iter().filter(|line| !had.contains(line)).collect();
+    assert!(!added.is_empty() && added.iter().all(|line| line.contains(" on r_tts")), "the step adds r_tts alone: {added:?}");
+    let rows: i64 = old.query_row("SELECT COUNT(*) FROM r_tts", [], |row| row.get(0)).unwrap();
+    assert_eq!(rows, 0, "nothing backfilled");
+    drop(old);
+
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    assert_eq!(w.store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let set: Command = serde_json::from_value(serde_json::json!({ "name": "tts.set_config", "args": { "mode": "local", "local_model": "kokoro-82m" } })).unwrap();
+    w.ok(w.member(), set);
+    assert_eq!(w.store.find::<Tts>(TTS_KEY).unwrap().unwrap().config.local_model, "kokoro-82m");
+    drop(w);
+    let conn = raw(&path);
+    verify_schema(&conn).unwrap();
+    let kept: i64 = conn.query_row("SELECT COUNT(*) FROM r_thing WHERE id = 'kept'", [], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 1);
+    drop(conn);
+
+    let bytes = std::fs::read(&path).unwrap();
+    let mut before = raw(&path);
+    for err in [migrate_to(&mut before, 22, &MIGRATIONS[..22]).unwrap_err(), migrate_with(&mut before, 22, None, &MIGRATIONS[..22]).unwrap_err()] {
+        assert!(matches!(err, MigrateError::Newer { supported: 22, .. }), "{err}");
+    }
     drop(before);
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
     let _ = std::fs::remove_dir_all(&dir);

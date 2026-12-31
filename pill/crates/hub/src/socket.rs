@@ -249,6 +249,7 @@ fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, St
     let of_a_forge = |row: &IntegrationProfileRow| row.git_config.is_some() || git_forge_of(&row.integration_id).is_some();
     Ok(match command {
         Command::DictationSetTranscription(a) => some(&a.key_ref),
+        Command::TtsSetConfig(a) => some(&a.key_ref),
         // One the channel keeps already is read where none is given.
         Command::ChannelCheck(a) => a.channel.is_some() || a.secrets.iter().any(|secret| named(&secret.secret_ref)),
         // A forge profile's token goes to the profile's own forge, kept on
@@ -379,6 +380,7 @@ pub(crate) const WEIGHED: &[&str] = &[
     "routine.create",
     "routine.update",
     "sandbox_provider.update",
+    "tts.set_config",
 ];
 
 /// Commands held by their name, whatever their arguments, before any of

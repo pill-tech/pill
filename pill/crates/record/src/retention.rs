@@ -74,6 +74,8 @@ pub const HISTORY_KEPT: &[EventKind] = &[
     EventKind::AccountResetSpent,
     EventKind::DictationModelRequested,
     EventKind::DictationModelRemoved,
+    EventKind::TtsModelRequested,
+    EventKind::TtsModelRemoved,
     EventKind::ThreadCreated,
     // The In-app chat is read back from its thread's history whole
     // (`channel.in_app_feed`): the member's messages, what went out to him

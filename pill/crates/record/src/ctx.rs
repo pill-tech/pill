@@ -490,6 +490,7 @@ stored!(
 );
 stored!(BoardSchema, BoardSchema, |r| r.name.clone());
 stored!(Dictation, Dictation, |_r| DICTATION_KEY.to_owned());
+stored!(Tts, Tts, |_r| TTS_KEY.to_owned());
 stored!(
     WikiPage,
     WikiPage,

@@ -1636,7 +1636,7 @@ these from a caller that shows the local key alone, and takes them only from a s
 - handing a secret you keep to something else, where its value could be read. That is naming a kept one in any of
   these, or sending one that is already in use to another address or program (a model provider, an account, a Git
   account and an integration's profile are held whatever they say, above):
-  - what writes down your dictation (`dictation.set_transcription`);
+  - what writes down your dictation (`dictation.set_transcription`), or reads replies aloud (`tts.set_config`);
   - a channel's check (`channel.check`), for a kept secret or a channel that has its own;
   - checking a Git account's kept token (`git.verify`). A machine keeps a forge
     profile's token under the profile's slug, so whatever frees the slug is held as well: removing the profile

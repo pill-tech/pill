@@ -1003,6 +1003,16 @@ event_kinds! {
     DictationModelRequested => "dictation.model_requested",
     /// A local model was removed: `{model_id}`.
     DictationModelRemoved => "dictation.model_removed",
+    /// How replies are read aloud changed: `{mode, local_model,
+    /// local_voice, provider, base_url, wire_format, api_model, api_voice,
+    /// key_ref}`. Never a key, never text.
+    TtsConfigSet => "tts.config_set",
+    /// A local speech model was asked to be downloaded: `{model_id,
+    /// activate?}`.
+    TtsModelRequested => "tts.model_requested",
+    /// A local speech model was removed, or only its runner's install
+    /// stopped: `{model_id, runner_only?}`.
+    TtsModelRemoved => "tts.model_removed",
 }
 
 /// The caller-chosen id of a command, so a retry is harmless.

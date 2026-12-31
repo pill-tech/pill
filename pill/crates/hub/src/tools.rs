@@ -1627,6 +1627,9 @@ const CURATED: &[(&str, &str)] = &[
     ("dictation_vocab_add", "Add a dictation term"),
     ("dictation_local_model_download", "Download a transcription model"),
     ("dictation_local_model_remove", "Remove a transcription model"),
+    ("tts_set_config", "Change how replies are read aloud"),
+    ("tts_local_model_download", "Download a voice model"),
+    ("tts_local_model_remove", "Remove a voice model"),
     ("files_list_on_node", "List a folder on a machine"),
     ("files_read_from_node", "Read a file on a machine"),
     ("files_grep", "Search files on a machine"),
@@ -3743,6 +3746,15 @@ pub const SPOTLIGHT_TOOLS: &[&str] = &["node_spotlight_configure", "node_spotlig
 
 /// Why a thread is refused them on a hub that does not offer them.
 pub const SPOTLIGHT_NOT_OFFERED: &str = "this hub does not offer a Mac's Spotlight exclusions";
+
+/// The tools of read aloud as the hub serves it, a thread's only on a hub
+/// that offers it (`pill_proto::tts::HUB_TTS_FEATURE`): on any other they
+/// are in no list ([`Catalog::without_hub_tts`]), and refused with
+/// [`TTS_NOT_OFFERED`] however a thread sends them (`WayIn::apply`).
+pub const TTS_TOOLS: &[&str] = &["tts_set_config", "tts_local_model_download", "tts_local_model_remove"];
+
+/// Why a thread is refused them on a hub that does not offer them.
+pub const TTS_NOT_OFFERED: &str = "this hub does not offer hub-served Read aloud";
 
 /// Why a thread that only reads is refused a snippet saved or removed.
 pub const SNIPPETS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it reads snippets (`record_rows` with `collection: snippets`), never saves or removes one"}"#;
@@ -7576,6 +7588,17 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer read aloud of its own lists
+    /// them: without [`TTS_TOOLS`]. What a call's arguments are read against
+    /// is as it was, so a call of one is told why it is refused.
+    pub fn without_hub_tts(mut self) -> Catalog {
+        for list in [&mut self.list, &mut self.sandbox_list] {
+            list.retain(|tool| !TTS_TOOLS.contains(&tool.name.as_str()));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools as a hub that does not offer bundles across projects
     /// (`command::CROSS_PROJECT_SETTINGS_FEATURE`) lists them:
     /// `settings_propose` says one project a bundle and at most
@@ -9255,6 +9278,10 @@ impl Tools {
         if SPOTLIGHT_TOOLS.contains(&frame.tool.as_str()) && !self.way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE) {
             return (String::new(), Some(SPOTLIGHT_NOT_OFFERED.to_owned()), ArgsWrong::None);
         }
+        // Nor read aloud where the hub serves none: the same.
+        if TTS_TOOLS.contains(&frame.tool.as_str()) && !self.way.offers_feature(pill_proto::tts::HUB_TTS_FEATURE) {
+            return (String::new(), Some(TTS_NOT_OFFERED.to_owned()), ArgsWrong::None);
+        }
         // An object or list a harness sent as a JSON string, where the
         // tool's schema takes one and no string, is read as that value
         // before anything acts on the arguments (B104).
@@ -10617,6 +10644,22 @@ pub(crate) mod tests {
         let rest: Vec<&ToolSpec> = on.list.iter().filter(|tool| !SPOTLIGHT_TOOLS.contains(&tool.name.as_str())).collect();
         assert_eq!(rest, off.list.iter().collect::<Vec<_>>());
         assert!(!off.sandbox_list.iter().any(|tool| SPOTLIGHT_TOOLS.contains(&tool.name.as_str())));
+    }
+
+    /// A hub that does not offer read aloud of its own lists no tool of it;
+    /// no other tool differs, and what a call is read against never does.
+    #[test]
+    fn the_read_aloud_tools_are_in_no_list_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_hub_tts());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert!(TTS_TOOLS.iter().all(|name| on.list.iter().any(|tool| tool.name == *name)));
+        // Every tool of a `tts.*` command, so one added later is gated too.
+        let named: Vec<&str> = on.list.iter().map(|tool| tool.name.as_str()).filter(|name| name.starts_with("tts_")).collect();
+        assert!(named.iter().all(|name| TTS_TOOLS.contains(name)), "{named:?}");
+        let rest: Vec<&ToolSpec> = on.list.iter().filter(|tool| !TTS_TOOLS.contains(&tool.name.as_str())).collect();
+        assert_eq!(rest, off.list.iter().collect::<Vec<_>>());
+        assert!(!off.sandbox_list.iter().any(|tool| TTS_TOOLS.contains(&tool.name.as_str())));
     }
 
     /// C12: a hub that does not offer snippets lists neither tool of theirs

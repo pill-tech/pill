@@ -351,6 +351,7 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     // Settling a place's idle threads: the member's, never a View's.
     "threads.settle_idle",
     "token",
+    "tts",
     "usage",
     // Password-manager sync for the vault (VS-1): its sources, syncs and
     // conflicts are the owner's alone, never a View's.

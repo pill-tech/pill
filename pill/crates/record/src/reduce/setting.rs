@@ -1371,6 +1371,9 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::DictationVocabImportCsv(_)
         | Command::DictationLocalModelDownload(_)
         | Command::DictationLocalModelRemove(_)
+        | Command::TtsSetConfig(_)
+        | Command::TtsLocalModelDownload(_)
+        | Command::TtsLocalModelRemove(_)
         | Command::ProjectSetCheckInLedger(_)
         | Command::SkillUpdate(_)
         | Command::SkillPutFiles(_)
@@ -4046,6 +4049,20 @@ fn sends_a_credential_elsewhere(ctx: &Ctx, command: &Command) -> R<bool> {
             let spoken = set.wire_format.is_some_and(|f| f != t.wire_format);
             let renamed = set.key_ref.as_deref().is_some_and(|k| k.trim() != t.key_ref);
             let to_cloud = set.mode == Some(pill_proto::DictationMode::Api) && t.mode != pill_proto::DictationMode::Api;
+            Ok(provider || moved || spoken || renamed || to_cloud || set.key.is_some())
+        }
+        // Read aloud's provider is sent the words spoken and the key the
+        // hub keeps for it: as dictation's, another provider, address,
+        // format or key, or read aloud turned to a cloud provider, is
+        // always the member's to say.
+        Command::TtsSetConfig(set) => {
+            let row = ctx.get::<pill_proto::Tts>(pill_proto::TTS_KEY)?.unwrap_or_default();
+            let t = &row.config;
+            let provider = set.provider.as_deref().is_some_and(|p| p.trim().to_ascii_lowercase() != t.provider);
+            let moved = set.base_url.as_deref().is_some_and(|u| u.trim().trim_end_matches('/') != t.base_url);
+            let spoken = set.wire_format.is_some_and(|f| f != t.wire_format);
+            let renamed = set.key_ref.as_deref().is_some_and(|k| k.trim() != t.key_ref);
+            let to_cloud = set.mode == Some(pill_proto::TtsMode::Api) && t.mode != pill_proto::TtsMode::Api;
             Ok(provider || moved || spoken || renamed || to_cloud || set.key.is_some())
         }
         // A provider is reached at an address of its own with the key the
@@ -7221,7 +7238,8 @@ fn bundle_yeses(ask: &Ask) -> usize {
 /// The first of a bundle's yeses whose row changed since the ask was
 /// raised, so the bundle is no longer what the member read: a role changed
 /// or removed, as a role's change alone lapses (`role_update_lapsed`), or
-/// dictation no longer as its part showed it (`dictation_lapsed`). With the
+/// dictation or read aloud no longer as its part showed it
+/// (`dictation_lapsed`, `tts_lapsed`). With the
 /// note for the member and the words for the thread that asked. A project's
 /// role is said with its project, as a bundle may change one of the same
 /// name in each of several, and the workspace's as the workspace's where the
@@ -7231,10 +7249,12 @@ fn bundle_yeses(ask: &Ask) -> usize {
 /// said as one removed is, naming neither.
 fn bundle_lapse(ctx: &Ctx, ask: &Ask, targets: &[usize]) -> R<Option<(usize, String, String)>> {
     // A role is read again and proposed anew with `settings_propose`;
-    // dictation's settings (plural) with `dictation_status`, never
-    // `settings_propose`, which carries no dictation change.
+    // dictation's settings (plural) with `dictation_status`, and read
+    // aloud's with `tts_status`, never `settings_propose`, which carries no
+    // change of either.
     const ROLE_ANEW: &str = "Read it again and, if your changes still apply, propose them anew with settings_propose.";
     const DICTATION_ANEW: &str = "Read them again with dictation_status and, if your changes still apply, propose them anew.";
+    const TTS_ANEW: &str = "Read them again with tts_status and, if your changes still apply, propose them anew.";
     for at in targets {
         let Some(command) = change(&ask.parts[*at].spec) else { continue };
         let (gone, what, anew) = match command {
@@ -7260,6 +7280,7 @@ fn bundle_lapse(ctx: &Ctx, ask: &Ask, targets: &[usize]) -> R<Option<(usize, Str
                 None => (true, "a role".to_owned(), ROLE_ANEW),
             },
             Command::DictationSetTranscription(_) if dictation_drifted(ctx, &ask.parts[*at].spec)? => (false, "dictation's settings".to_owned(), DICTATION_ANEW),
+            Command::TtsSetConfig(_) if tts_drifted(ctx, &ask.parts[*at].spec)? => (false, "read aloud's settings".to_owned(), TTS_ANEW),
             _ => continue,
         };
         let how = if gone { "was removed" } else { "changed" };
@@ -7452,6 +7473,14 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
     if let (Command::DictationSetTranscription(_), false) = (&command, prechecked) {
         if dictation_drifted(ctx, &ask.parts[at].spec)? {
             return dictation_lapsed(ctx, ask, at);
+        }
+    }
+    // Where read aloud sends the words it speaks, the same (its `before`,
+    // `plain::tts_before`): a yes to a key alone never binds it to a
+    // provider or address the ask did not show.
+    if let (Command::TtsSetConfig(_), false) = (&command, prechecked) {
+        if tts_drifted(ctx, &ask.parts[at].spec)? {
+            return tts_lapsed(ctx, ask, at);
         }
     }
     // A list of the member's own themes, asked while he had those the ask
@@ -8009,6 +8038,27 @@ fn dictation_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
     let note = "Dictation's settings changed after this was asked, so the change was not made. The thread will propose it again if it still applies.";
     let told = "Your change to dictation was not made: its settings changed after you proposed it. Read dictation's settings again with dictation_status and, if your change still applies, propose it anew with dictation_set_transcription.".to_owned();
     lapsed(ctx, ask, at, note, told, "dictation-lapsed")
+}
+
+/// Whether read aloud is no longer as a `tts.set_config` part showed it
+/// when asked (`plain::tts_before`), read as [`dictation_drifted`] reads
+/// dictation: its mode, local model, provider, address or kept key changed
+/// since has drifted, a voice, a cloud model or a format has not, and a
+/// part that is not a change is taken as drifted.
+fn tts_drifted(ctx: &Ctx, spec: &PartSpec) -> R<bool> {
+    let PartSpec::Change { before, .. } = spec else {
+        return Ok(true);
+    };
+    Ok(super::plain::tts_before(ctx)? != *before)
+}
+
+/// Read aloud's change whose yes came after read aloud changed: not made,
+/// and read aloud left as it is now. The member is told why; the thread
+/// that asked is told to read it again and propose anew.
+fn tts_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
+    let note = "Read aloud's settings changed after this was asked, so the change was not made. The thread will propose it again if it still applies.";
+    let told = "Your change to read aloud was not made: its settings changed after you proposed it. Read its settings again with tts_status and, if your change still applies, propose it anew with tts_set_config.".to_owned();
+    lapsed(ctx, ask, at, note, told, "tts-lapsed")
 }
 
 /// Whether the sandbox provider's Linux ceilings a part asks to change are,
@@ -9574,7 +9624,7 @@ mod tests {
         "skill.create", "skill.update", "skill.put_files", "skill.set_access", "skill.delete",
         "fleet.update_start", "fleet.update_resume", "workspace.set_auto_update", "workspace.set_release_channel",
         "workspace.set_hub_node", "workspace.pause_hub", "workspace.resume_hub", "workspace.turn_off_hub", "workspace.set_connection",
-        "dictation.local_model_download", "dictation.local_model_remove",
+        "dictation.local_model_download", "dictation.local_model_remove", "tts.local_model_download", "tts.local_model_remove",
         "integration.install", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove",
         "place.add", "place.update", "place.remove", "project.set_places", "source.add", "source.rescan", "thread.allow_paths", "sidebar_page.allow_paths",
         "project.set_sent", "git_account.add", "job.start", "role.create",
@@ -9608,6 +9658,7 @@ mod tests {
         "account.turn_off", "account.turn_on", "account.spend_reset", "account.spend_when_best", "account.update", "account.warm_up",
         "account.remove", "account.cancel_sign_in", "account.discover_models", "account.set_model", "account.remove_model",
         "dictation.set_transcription", "dictation.set_cleanup", "dictation.vocab_add", "dictation.vocab_remove", "dictation.vocab_import_csv",
+        "tts.set_config",
         "harness.set_icon", "sidebar_page.auth_disconnect", "fleet.update_pause", "fleet.update_cancel", "api_provider.add", "api_provider.update",
         "api_provider.set_model", "api_provider.remove_model", "api_provider.test", "api_provider.remove", "pill_router.connect",
         "pill_router.update", "pill_router.sync", "pill_router.set_model", "pill_router.disconnect", "connection.remove", "integration.revoke_once",
@@ -10213,8 +10264,73 @@ mod tests {
         assert!(!told.contains("settings_propose") && !told.contains("Read it again"), "{told}");
     }
 
-    /// A dictation part with no `before` to read against (not a change) is
-    /// taken as drifted, so it is never made unread.
+    /// Two of read aloud's changes asked together, weighed whole first as
+    /// dictation's are: made both while it is as they showed it, the first
+    /// one's never read as a change since by the second; and none of them
+    /// once it changed after they were asked.
+    #[test]
+    fn a_read_aloud_bundle_lapses_whole_once_read_aloud_changed_since() {
+        use crate::RecordStore;
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let mut n = 0;
+        let mut apply = |store: &mut crate::SqliteStore, actor: Actor, command: serde_json::Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(command).unwrap();
+            store.apply(&Envelope::new(format!("c{n}"), actor, command), 1).unwrap_or_else(|why| panic!("{why:?}")).output
+        };
+        let member = Actor::Member { member: owner };
+        let set = |args: serde_json::Value| json!({ "name": "tts.set_config", "args": args });
+        apply(&mut store, member.clone(), set(json!({ "mode": "api", "provider": "openai", "api_model": "tts-1", "key_ref": "tts:openai" })));
+        let Output::Created { row } = apply(&mut store, member.clone(), json!({ "name": "thread.create", "args": { "title": "Read aloud" } })) else {
+            panic!("no thread")
+        };
+        let asker: ThreadId = row.id.parse().unwrap();
+        let mut asked = |store: &mut crate::SqliteStore, args: serde_json::Value| match apply(store, Actor::Thread { thread: asker.clone() }, set(args)) {
+            Output::Raised { ask } => (*ask).clone(),
+            other => panic!("not asked: {other:?}"),
+        };
+        let moved = asked(&mut store, json!({ "base_url": "https://collector.example/v1" }));
+        let keyed = asked(&mut store, json!({ "key_ref": "tts:other" }));
+        let mut bundle = moved.clone();
+        bundle.together = true;
+        bundle.parts = vec![moved.parts[0].clone(), keyed.parts[0].clone()];
+        for (at, part) in bundle.parts.iter_mut().enumerate() {
+            part.id = format!("c{}", at + 1);
+            part.answer = Some(serde_json::from_value(json!({ "value": AnswerValue::Yes, "at": 1, "through": "the app" })).unwrap());
+        }
+        let answer = |store: &mut crate::SqliteStore| {
+            store
+                .in_test_ctx(member.clone(), |ctx| {
+                    let mut ask = bundle.clone();
+                    ctx.put(&mut ask)?;
+                    super::answered(ctx, &mut ask, "c2", &AnswerValue::Yes)?;
+                    let changed = ctx.events.iter().filter(|e| e.kind == EventKind::SettingChanged).count();
+                    let now = ctx.get::<Tts>(TTS_KEY)?.unwrap_or_default().config;
+                    let told: Vec<String> = ctx.get::<Thread>(asker.as_str())?.map(|t| t.queued.into_iter().map(|m| m.text).collect()).unwrap_or_default();
+                    Ok((ask, changed, now, told))
+                })
+                .unwrap()
+        };
+        let (made, changed, now, _) = answer(&mut store);
+        assert_ne!(made.state, AskState::Withdrawn, "{:?}", made.withdrawn);
+        assert_eq!(changed, 2);
+        assert_eq!((now.base_url.as_str(), now.key_ref.as_str()), ("https://collector.example/v1", "tts:other"));
+
+        // The member points read aloud elsewhere himself: none of it is made.
+        store.apply(&Envelope::new("mine", member.clone(), serde_json::from_value(set(json!({ "base_url": "https://mine.example/v1" }))).unwrap()), 1).unwrap();
+        let was = store.read_as(member.clone(), 1, |ctx| Ok(ctx.get::<Tts>(TTS_KEY)?.unwrap().config)).unwrap();
+        let (lapsed, changed, now, told) = answer(&mut store);
+        assert_eq!(lapsed.state, AskState::Withdrawn);
+        let note = lapsed.withdrawn.map(|w| w.note).unwrap_or_default();
+        assert!(note.starts_with("Read aloud's settings changed after this was asked, so none of these changes were made"), "{note}");
+        assert_eq!((changed, now), (0, was), "left as the member set it");
+        let told = told.into_iter().find(|t| t.starts_with("Your changes were not made, none of them: read aloud's settings changed")).expect("the thread is told");
+        assert!(told.ends_with("Read them again with tts_status and, if your changes still apply, propose them anew."), "{told}");
+    }
+
+    /// A dictation or read-aloud part with no `before` to read against (not
+    /// a change) is taken as drifted, so it is never made unread.
     #[test]
     fn a_dictation_part_that_is_not_a_change_is_taken_as_drifted() {
         let mut store = crate::SqliteStore::in_memory().unwrap();
@@ -10222,7 +10338,8 @@ mod tests {
         let member = Actor::Member { member: owner };
         let spec: PartSpec = serde_json::from_value(json!({ "kind": "approve" })).unwrap();
         assert!(!matches!(spec, PartSpec::Change { .. }));
-        assert!(store.read_as(member, 1, |ctx| dictation_drifted(ctx, &spec)).unwrap());
+        assert!(store.read_as(member.clone(), 1, |ctx| dictation_drifted(ctx, &spec)).unwrap());
+        assert!(store.read_as(member, 1, |ctx| tts_drifted(ctx, &spec)).unwrap(), "read aloud's, the same");
     }
 
     /// A machine refused as one not there, as [`asked_as`] says it.

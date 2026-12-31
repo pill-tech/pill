@@ -91,6 +91,9 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("dictation.vocab_import_csv", "Import words for dictation to know", ""),
     ("dictation.local_model_download", "Download a dictation model to this hub, with what runs it", ""),
     ("dictation.local_model_remove", "Remove a dictation model from this hub, or stop its download", ""),
+    ("tts.set_config", "Change how replies are read aloud", ""),
+    ("tts.local_model_download", "Download a voice model to this hub, with what runs it", ""),
+    ("tts.local_model_remove", "Remove a voice model from this hub, or stop its download", ""),
     ("harness.add", "Add the harness {}", "a new harness"),
     ("harness.set", "Change the settings of the harness {}", "a harness"),
     ("harness.set_icon", "Change the picture of the harness {}", "a harness"),
@@ -509,6 +512,19 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
                     continue;
                 }
             }
+            // Read aloud's, the same (`tts_words`): "On this hub", never the
+            // record's `local`.
+            if name == "tts.set_config" {
+                let words = match (key.as_str(), value.as_str()) {
+                    ("mode", Some(mode)) => tts_mode_asked(mode),
+                    ("local_model", Some(id)) if !id.trim().is_empty() => Some(tts_model_words(id.trim())),
+                    _ => None,
+                };
+                if let Some(words) = words {
+                    said.push((label_in(name, key), words));
+                    continue;
+                }
+            }
             // A sandbox provider's ceilings on one heavy job, cleared said as
             // its default, never left out.
             if name == "sandbox_provider.update" {
@@ -697,6 +713,8 @@ fn label_in(name: &str, key: &str) -> String {
         ("sandbox_provider.update", "max_ram_gb") => Some("Max RAM"),
         ("sandbox_provider.update", "default_image") => Some("Default template"),
         ("sandbox_provider.update", "routing") => Some("Routing"),
+        ("tts.set_config", "api_model") => Some("Cloud model"),
+        ("tts.set_config", "api_voice") => Some("Cloud voice"),
         // Never "Auto-reset": the app reads no label with a hyphen back
         // ([`label`]).
         ("sandbox_provider.update", "pinned_for_s") => Some("Auto reset"),
@@ -1276,6 +1294,8 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
         // Where dictation sends speech now, and with which key: a change of
         // its key alone still shows the provider and address it would go to.
         C::DictationSetTranscription(_) => dictation_before(ctx)?,
+        // Where read aloud sends the words it speaks now, the same.
+        C::TtsSetConfig(_) => tts_before(ctx)?,
         // Where an account is reached now, and with which key: a change of
         // its key alone still shows the address it would be sent to. Said
         // only to a thread the account's reach covers (or the member): one
@@ -1476,6 +1496,16 @@ pub(crate) fn dictation_before(ctx: &Ctx) -> R<String> {
     Ok(transcription_words(&ctx.get::<Dictation>(DICTATION_KEY)?.unwrap_or_default().transcription))
 }
 
+/// Read aloud as it is now, in words (`tts_words`), read as its reducer
+/// reads it: with none kept, its default ("Device"). What a
+/// `tts.set_config` ask shows as it is when raised ([`before`]), and what
+/// it is read against when answered (`setting::apply_answered`,
+/// `setting::bundle_lapse`), as [`dictation_before`] is: one source, so a
+/// key is never bound to a provider or address the member did not read.
+pub(crate) fn tts_before(ctx: &Ctx) -> R<String> {
+    Ok(tts_words(&ctx.get::<Tts>(TTS_KEY)?.unwrap_or_default().config))
+}
+
 /// An account's format, address and key, in words, each where set: the
 /// user part of its address (a name, token or password) cut.
 fn account_words(row: &Account) -> String {
@@ -1500,8 +1530,25 @@ fn transcription_words(t: &DictationTranscription) -> String {
         DictationMode::Local => "Local".to_owned(),
         DictationMode::Api => "Cloud".to_owned(),
     };
+    destination_words(mode, &t.provider, &t.base_url, &t.key_ref)
+}
+
+/// Read aloud as it is, in words: where replies are spoken (a local model
+/// named), then its provider, address and kept key where set.
+fn tts_words(t: &TtsConfig) -> String {
+    let mode = tts_mode_words(t.mode);
+    let mode = match t.local_model.trim() {
+        model if t.mode == TtsMode::Local && !model.is_empty() => format!("{mode} ({})", tts_model_words(model)),
+        _ => mode.to_owned(),
+    };
+    destination_words(mode, &t.provider, &t.base_url, &t.key_ref)
+}
+
+/// A mode, then the provider, address and kept key it goes to, each where
+/// set.
+fn destination_words(mode: String, provider: &str, address: &str, key: &str) -> String {
     let mut words = vec![mode];
-    for (label, value) in [("provider", &t.provider), ("address", &t.base_url), ("kept key", &t.key_ref)] {
+    for (label, value) in [("provider", provider), ("address", address), ("kept key", key)] {
         let value = value.trim();
         if !value.is_empty() {
             words.push(format!("{label} {value}"));
@@ -1530,6 +1577,28 @@ fn mode_words(mode: &str) -> Option<String> {
 /// a model against), as Voice names it; its id where the catalog has none.
 fn local_model_words(id: &str) -> String {
     pill_proto::dictation::local_catalog().into_iter().find(|m| m.id == id).map_or_else(|| id.to_owned(), |m| m.label)
+}
+
+/// Where replies are spoken, in the words Read aloud's page uses.
+fn tts_mode_words(mode: TtsMode) -> &'static str {
+    match mode {
+        TtsMode::Device => "Device",
+        TtsMode::Local => "On this hub",
+        TtsMode::Api => "Cloud",
+    }
+}
+
+/// Read aloud's mode as asked (`tts.set_config`'s `mode`), in words; None
+/// for one it does not know, said as it is.
+fn tts_mode_asked(mode: &str) -> Option<String> {
+    let mode: TtsMode = serde_json::from_value(Value::String(mode.trim().to_owned())).ok()?;
+    Some(tts_mode_words(mode).to_owned())
+}
+
+/// A local voice model by the name the verified catalog gives it; its id
+/// where the catalog has none.
+fn tts_model_words(id: &str) -> String {
+    pill_proto::tts::tts_model(id).map_or_else(|| id.to_owned(), |m| m.label)
 }
 
 /// A setting's fields as its ask says them, kept apart (`fields_with`): what
@@ -4539,5 +4608,19 @@ mod tests {
         assert_eq!(mode_words("local").as_deref(), Some("Local"));
         assert_eq!(mode_words("off").as_deref(), Some("Off"));
         assert_eq!(mode_words("satellite"), None);
+    }
+
+    /// Read aloud's modes and local models in its page's words; a mode not
+    /// known, none, and a model the catalog does not hold, its id.
+    #[test]
+    fn read_alouds_modes_and_models_are_said_in_words() {
+        assert_eq!(tts_mode_asked("device").as_deref(), Some("Device"));
+        assert_eq!(tts_mode_asked("local").as_deref(), Some("On this hub"));
+        assert_eq!(tts_mode_asked(" api ").as_deref(), Some("Cloud"));
+        assert_eq!(tts_mode_asked("satellite"), None);
+        for model in pill_proto::tts::tts_local_catalog() {
+            assert_eq!(tts_model_words(&model.id), model.label);
+        }
+        assert_eq!(tts_model_words("no-such-model-v9"), "no-such-model-v9");
     }
 }

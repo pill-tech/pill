@@ -10862,6 +10862,7 @@ row_kinds! {
     BoardGrant => "board_grant": BoardGrant,
     BoardSchema => "board_schema": BoardSchema,
     Dictation => "dictation": crate::dictation::Dictation,
+    Tts => "tts": crate::tts::Tts,
     WikiPage => "wiki_page": WikiPage,
     WikiRevision => "wiki_revision": WikiRevision,
     WikiReviewSchedule => "wiki_review_schedule": WikiReviewSchedule,
@@ -10976,6 +10977,7 @@ impl AnyRow {
             AnyRow::BoardGrant(r) => r.id.to_string(),
             AnyRow::BoardSchema(r) => r.name.clone(),
             AnyRow::Dictation(_) => crate::dictation::DICTATION_KEY.to_owned(),
+            AnyRow::Tts(_) => crate::tts::TTS_KEY.to_owned(),
             AnyRow::WikiPage(r) => r.id.to_string(),
             AnyRow::WikiRevision(r) => wiki_revision_key(&r.page, r.version),
             AnyRow::WikiReviewSchedule(r) => r.project.to_string(),
@@ -11117,6 +11119,7 @@ impl SyncCollection {
                 RowKind::Health,
                 RowKind::Compartment,
                 RowKind::Dictation,
+                RowKind::Tts,
                 RowKind::WikiPage,
                 RowKind::WikiReviewSchedule,
                 RowKind::OutwardAction,
@@ -11589,7 +11592,7 @@ mod tests {
         for kind in RowKind::ALL {
             assert_eq!(RowKind::parse(kind.as_str()), Some(*kind));
         }
-        assert_eq!(RowKind::ALL.len(), 81);
+        assert_eq!(RowKind::ALL.len(), 82);
     }
 
     #[test]

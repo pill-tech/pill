@@ -2371,6 +2371,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
         ("pill_router.update", json!({ "clear_key": true })),
         ("provider.add", json!({ "kind": "decisions", "name": "Judge", "base_url": there, "key_ref": "DEPLOY_KEY" })),
         ("dictation.set_transcription", json!({ "base_url": there, "key_ref": "dictation:custom" })),
+        ("tts.set_config", json!({ "provider": "custom", "base_url": there, "key_ref": "tts:custom" })),
         ("channel.check", json!({ "plugin": "none", "secrets": [{ "name": "api_key", "secret_ref": "DEPLOY_KEY" }] })),
         ("channel.check", json!({ "plugin": "none", "channel": "Line" })),
         ("git_account.add", json!({ "forge": "gitlab", "base_url": "https://git.example.com", "login": "me", "sign_in": { "kind": "app", "secret_ref": "git:by-hand" } })),
@@ -2412,6 +2413,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
             rows("account", &["name", "address", "credential"]),
             rows("provider", &["name", "base_url", "key_ref"]),
             rows("dictation", &["transcription"]),
+            rows("tts", &["provider", "base_url", "key_ref"]),
             rows("git_account", &["id", "sign_in"]),
             rows("integration_profile", &["id", "host", "fields", "git_config"]),
             rows("connection", &["id", "reader", "credential"]),
@@ -2436,6 +2438,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
 
     // Naming none, or giving a key of its own, the local key goes on.
     client.done("dictation.set_transcription", json!({ "language": "en" }));
+    client.done("tts.set_config", json!({ "api_voice": "nova" }));
     client.done("connection.update", json!({ "connection": reader, "summary": "The mail" }));
     client.done("routine.update", json!({ "routine": given, "name": "Given one still", "note": "Every week" }));
     client.done("routine.update", json!({ "routine": plain, "does": does("date", false) }));

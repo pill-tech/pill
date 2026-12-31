@@ -105,6 +105,7 @@ const RENDER_APP: &str = "the app's own read of a metered render, for its card a
 const CLIPBOARD: &str = "the text on a machine's clipboard, read because the owner pressed their own control and sent to the line that asked alone: it may be a password, so no thread reads it";
 const TERMINAL: &str = "the owner's own live terminal, its keystrokes and output streamed to the screen that watches it: a thread runs commands with `job_start`, held to its own walls";
 const DICTATION_PCM: &str = "the member's live microphone audio, streamed from his client while he speaks: no agent holds his microphone";
+const READ_ALOUD: &str = "a reply spoken on the member's own screen, its audio streamed to the connection that asked alone: no agent speaks through it";
 
 /// The audited physical and security kernel: the only ways into the hub
 /// that are no agent's tool. As small as it can be: an entry added here is
@@ -230,6 +231,11 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::Wanted, "dictation_chunk", ClientTransport, DICTATION_PCM, &[]),
     entry(Surface::Wanted, "dictation_end", ClientTransport, DICTATION_PCM, &[]),
     entry(Surface::Wanted, "dictation_abort", ClientTransport, DICTATION_PCM, &[]),
+    // Until the hub speaks (Wave TTS-2) it answers this to nobody; then it is
+    // a read, an agent's `tts_status` as `dictation_status` is.
+    entry(Surface::Wanted, "tts_status", ClientTransport, "how read aloud stands, for the member's own Settings: no hub answers it yet, and an agent changes read aloud with its settings", &["tts_set_config"]),
+    entry(Surface::Wanted, "tts_speak", ClientTransport, READ_ALOUD, &[]),
+    entry(Surface::Wanted, "tts_cancel", ClientTransport, READ_ALOUD, &[]),
     entry(Surface::Wanted, "integration_session_frames", ClientTransport, "a metered session's last live frames, held in the hub's memory for the member's screen alone: a thread looks at its session through the integration itself", &["integration_exec"]),
     entry(Surface::Wanted, "terminal_open", ClientTransport, TERMINAL, &["job_start"]),
     entry(Surface::Wanted, "terminal_list", ClientTransport, TERMINAL, &["job_start"]),
@@ -377,6 +383,9 @@ impl Wanted {
             Wanted::DictationChunk { .. } => "dictation_chunk",
             Wanted::DictationEnd { .. } => "dictation_end",
             Wanted::DictationAbort { .. } => "dictation_abort",
+            Wanted::TtsStatus => "tts_status",
+            Wanted::TtsSpeak { .. } => "tts_speak",
+            Wanted::TtsCancel { .. } => "tts_cancel",
             Wanted::HarnessSignIn { .. } => "harness_sign_in",
             Wanted::HarnessUpdates { .. } => "harness_updates",
             Wanted::SidebarPageAuth { .. } => "sidebar_page_auth",
@@ -486,6 +495,9 @@ pub const WANTED_REACH: &[(&str, Reach)] = &[
     ("dictation_chunk", Reach::Kernel),
     ("dictation_end", Reach::Kernel),
     ("dictation_abort", Reach::Kernel),
+    ("tts_status", Reach::Kernel),
+    ("tts_speak", Reach::Kernel),
+    ("tts_cancel", Reach::Kernel),
     ("harness_sign_in", Reach::Tool("harness_sign_in")),
     ("harness_updates", Reach::Tool("harness_updates")),
     ("sidebar_page_auth", Reach::Tool("sidebar_page_auth")),
@@ -562,6 +574,7 @@ pub const ROW_KIND_REACH: &[(RowKind, Reach)] = &[
     (RowKind::BoardGrant, Reach::Tool("board_grants_explain")),
     (RowKind::BoardSchema, Reach::Tool("board_schema_register")),
     (RowKind::Dictation, Reach::Tools(&["dictation_status", "dictation_vocab"])),
+    (RowKind::Tts, Reach::Tool("tts_set_config")),
     (RowKind::WikiPage, Reach::Tools(&["wiki_read", "wiki_index"])),
     (RowKind::WikiRevision, Reach::Tool("wiki_history")),
     (RowKind::WikiReviewSchedule, Reach::Tool("wiki_review_schedule_set")),
@@ -676,12 +689,12 @@ mod tests {
     /// of §2's classes, and a covered alias names the tools that cover it.
     #[test]
     fn the_kernel_is_counted_and_every_entry_says_why() {
-        // 136 exactly: 48 record commands (`HUMAN_ONLY_COMMANDS`), 17
-        // unrecorded commands, 36 app reads, 18 `Wanted` frames, 15 client
+        // 139 exactly: 48 record commands (`HUMAN_ONLY_COMMANDS`), 17
+        // unrecorded commands, 36 app reads, 21 `Wanted` frames, 15 client
         // frames that are a screen's own transport or its own sign-in and 2
         // kinds of row. An entry added or dropped changes this, reviewed
         // against §2.
-        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 136, "an entry added to the kernel is reviewed against §2");
+        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 139, "an entry added to the kernel is reviewed against §2");
         let mut seen = HashSet::new();
         for entry in PHYSICAL_OR_SECURITY_ONLY {
             assert!(seen.insert((entry.surface, entry.name)), "{:?} `{}` twice", entry.surface, entry.name);
@@ -792,7 +805,7 @@ mod tests {
             assert_eq!(wanted_reach(entry.name), Some(Reach::Kernel), "`{}`", entry.name);
         }
         // The tag is serde's own, for the variants with no fields to fill.
-        for wanted in [Wanted::Settings, Wanted::Providers, Wanted::DictationStatus] {
+        for wanted in [Wanted::Settings, Wanted::Providers, Wanted::DictationStatus, Wanted::TtsStatus] {
             assert_eq!(serde_json::to_value(&wanted).unwrap()["what"], wanted.tag());
         }
         let read: Wanted = serde_json::from_value(serde_json::json!({ "what": "since_seen", "project": "prj_01M97EWDP5QCEZDEZM20FGYDE0" })).unwrap();

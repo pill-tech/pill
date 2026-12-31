@@ -9199,6 +9199,9 @@ commands! {
     "dictation.vocab_import_csv" => DictationVocabImportCsv(crate::dictation::VocabImportCsv), Member, None, "Import dictation vocabulary from CSV text: `term` or `term,aliases,note` a line (aliases split by `;`), an optional header, quoted fields. `merge` keeps the terms there and changes those named again; `replace` makes the import the vocabulary. Says how many were added, updated and skipped.";
     "dictation.local_model_download" => DictationLocalModelDownload(crate::dictation::LocalModelArgs), Member, None, "Download a verified local transcription model onto the hub (`dictation.status` lists the catalog): each file is checked against its pinned SHA-256 before it is kept, and so is the runner the hub installs for it where it has none. With `activate`, the model is used once both are in place. `dictation.status` shows how it goes.";
     "dictation.local_model_remove" => DictationLocalModelRemove(crate::dictation::LocalModelArgs), Member, None, "Remove a downloaded local transcription model from the hub, or stop its download. Refused while it is the one in use: choose another first. With `runner_only`, only the install of the runner it waits on stops, and the model is kept.";
+    "tts.set_config" => TtsSetConfig(crate::tts::SetTtsConfig), Member, None, "Set how replies and asks are read aloud; only the fields given change. `mode`: `device` (nothing sent to the hub), `local` (a downloaded `local_model` and its `local_voice`) or `api` (`provider` `openai`, `elevenlabs` or `custom`, `base_url`, `wire_format`, `api_model`, `api_voice`, `key_ref`: a `tts:` secret's name). Device voice and pace: `workspace.set_read_aloud`.";
+    "tts.local_model_download" => TtsLocalModelDownload(crate::tts::TtsLocalModelArgs), Member, None, "Download a verified local speech model onto the hub (`tts_status` lists the catalog): each file is checked against its pinned SHA-256 before it is kept, and so is the runner the hub installs for it where it has none. With `activate`, the model is used once both are in place.";
+    "tts.local_model_remove" => TtsLocalModelRemove(crate::tts::TtsLocalModelArgs), Member, None, "Remove a downloaded local speech model from the hub, or stop its download. Refused while it is the one in use: choose another first. With `runner_only`, only the install of the runner it waits on stops, and the model is kept.";
 }
 
 /// What a caller saw: a row and its revision. Zero means the row did not
@@ -10902,6 +10905,7 @@ mod tests {
                     "local_model_remove",
                 ],
             ),
+            ("tts", vec!["set_config", "local_model_download", "local_model_remove"]),
         ]
     }
 
@@ -11033,7 +11037,9 @@ mod tests {
         // `fleet.desktop_restart`, `fleet.desktop_update` and
         // `fleet.desktop_cancel_restart` (+3, the desktop app's update taken,
         // restarted into and held back from another device).
-        assert_eq!(wanted.len(), 493);
+        // `tts.set_config`, `tts.local_model_download` and
+        // `tts.local_model_remove` (+3, Hub-Served TTS Wave TTS-1).
+        assert_eq!(wanted.len(), 496);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

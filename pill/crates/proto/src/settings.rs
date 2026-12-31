@@ -866,7 +866,7 @@ pub fn settings() -> Vec<Setting> {
         system("Commands run in threads", None, &["job.start"]),
         // The voice replies and asks are read aloud in: voice settings sit
         // with dictation.
-        system("Read aloud", Some("Dictation"), &["workspace.set_read_aloud"]),
+        system("Read aloud", Some("Dictation"), &["workspace.set_read_aloud", "tts.set_config", "tts.local_model_download", "tts.local_model_remove"]),
         project("Board access", Some("Project"), &["board.grant_set"]),
         // What a task may read on other nodes: a thread's call to read past
         // its paths asks the member, never drawn on a tab.
@@ -1483,8 +1483,11 @@ pub fn mints_once(command: &crate::Command) -> bool {
 /// jobs, limits, overflow or minutes, a Git account, a channel and a
 /// connection still follow his direct word. So is a standing approval
 /// added, or a rule made or changed as one ([`sets_standing_rule`]): it
-/// would answer for him from then on. Each is always asked of the
-/// member, in the record (`setting::by_thread`) and at the hub's door
+/// would answer for him from then on. So is a read-aloud setting that names
+/// where spoken words or a kept key go ([`tts_moves_where_words_or_a_key_go`]):
+/// which provider and address hear the member's words, and which key they
+/// get, is his yes alone, as a provider's key setup is. Each is always asked
+/// of the member, in the record (`setting::by_thread`) and at the hub's door
 /// (`way_in`). So is opening the hub to the outside, or moving where it is
 /// reached ([`opens_or_moves_hub`]). A server an integration profile lets attach unasked still
 /// does (`places::agent_node_unasked`): that is the profile's word, not a
@@ -1504,6 +1507,9 @@ pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
         C::RuleAdd(_) | C::RuleEdit(_) => return sets_standing_rule(command),
         C::WorkspaceSetConnection(_) => return opens_or_moves_hub(command),
         _ => {}
+    }
+    if let C::TtsSetConfig(set) = command {
+        return tts_moves_where_words_or_a_key_go(set);
     }
     matches!(
         command,
@@ -1584,6 +1590,17 @@ pub fn changes_skills_or_mcp(command: &crate::Command) -> bool {
     )
 }
 
+/// Whether a read-aloud change names where spoken words or a kept key go:
+/// a `provider`, a `base_url` or a `key_ref`, any not blank, or a pasted
+/// key; or turns to the cloud (`mode: api`), which sends the words to the
+/// provider kept from before though it names none. Always asked
+/// of the member ([`hard_floor_always_asked`]) and his own to answer
+/// ([`members_own_change`]), never his assistant's.
+pub fn tts_moves_where_words_or_a_key_go(set: &crate::tts::SetTtsConfig) -> bool {
+    let named = |field: &Option<String>| field.as_deref().is_some_and(|value| !value.trim().is_empty());
+    named(&set.key_ref) || named(&set.base_url) || named(&set.provider) || set.key.is_some() || set.mode == Some(crate::tts::TtsMode::Api)
+}
+
 /// A thread's change the member answers himself (TP-3): a provider's or
 /// pill-router's key set up (a kept secret pointed at an address, or a key
 /// he pastes with the change), an account added or its address, format or
@@ -1591,7 +1608,8 @@ pub fn changes_skills_or_mcp(command: &crate::Command) -> bool {
 /// key, provider or address, a custom sandbox plugin added or a sandbox
 /// provider's key bound, moved or cleared, or its Linux max job size, vCPUs
 /// or RAM set or cleared (each as
-/// [`hard_floor_always_asked`] holds it), a View deleted for good, who may
+/// [`hard_floor_always_asked`] holds it), where read aloud sends his words or
+/// a key ([`tts_moves_where_words_or_a_key_go`]), a View deleted for good, who may
 /// share public pill.link cards (a project, his Assistant, one contact), which
 /// folders threads read and write on the machines (the workspace's, a
 /// machine's, a project's), and what may interrupt him (his notification
@@ -1605,6 +1623,9 @@ pub fn members_own_change(command: &crate::Command) -> bool {
         C::SandboxProviderAdd(_) | C::SandboxProviderUpdate(_) | C::PluginAttach(_) => return sandbox_plugin_or_credential(command),
         C::ContactUpdate(update) => return update.cards_public_links.is_some(),
         _ => {}
+    }
+    if let C::TtsSetConfig(set) = command {
+        return tts_moves_where_words_or_a_key_go(set);
     }
     matches!(
         command,
@@ -3280,6 +3301,63 @@ mod tests {
         ] {
             assert!(human_only(name) && !offered_to_threads(name, crate::Caller::Member), "{name} is the member's alone");
         }
+    }
+
+    /// Read aloud is one setting: the device's voice as before
+    /// (`workspace.set_read_aloud`) and the hub's own (`tts.*`), each a
+    /// thread's tool that takes no secret, and every `tts.` command is in it.
+    #[test]
+    fn read_aloud_holds_every_tts_command_and_takes_no_secret() {
+        let read_aloud = settings().into_iter().find(|s| s.name == "Read aloud").expect("a Read aloud setting");
+        assert_eq!(read_aloud.scope, SettingScope::System);
+        assert_eq!(read_aloud.tab, Some("Dictation"));
+        assert_eq!(read_aloud.commands, ["workspace.set_read_aloud", "tts.set_config", "tts.local_model_download", "tts.local_model_remove"]);
+        let specs = registry();
+        for name in read_aloud.commands {
+            let spec = specs.iter().find(|spec| spec.name == *name).unwrap_or_else(|| panic!("{name} is a command"));
+            assert_eq!(spec.caller, crate::Caller::Member, "{name}");
+            assert!(offered_to_threads(name, spec.caller), "{name} is offered to threads");
+            let mut names = Vec::new();
+            fields(&spec.args, &mut names);
+            for field in &names {
+                assert!(!SECRET_FIELDS.contains(&field.as_str()) && field != "key", "{name} takes `{field}`");
+            }
+        }
+        let all: Vec<&str> = specs.iter().map(|spec| spec.name).filter(|name| name.starts_with("tts.")).collect();
+        assert_eq!(all.as_slice(), &read_aloud.commands[1..]);
+        // Where spoken words or a kept key go (a provider, an address, a
+        // key) is asked even on the member's direct word and is his own to
+        // answer, never his assistant's; the rest of read aloud, blanks and
+        // a download are neither.
+        let set = |args: serde_json::Value| -> crate::Command { serde_json::from_value(json!({ "name": "tts.set_config", "args": args })).unwrap() };
+        for args in [
+            json!({ "key_ref": "tts:openai" }),
+            json!({ "base_url": "https://speech.example/v1" }),
+            json!({ "provider": "elevenlabs" }),
+            json!({ "provider": "custom", "base_url": "https://speech.example/v1", "key_ref": "tts:openai" }),
+            json!({ "mode": "api", "api_voice": "nova", "provider": "openai" }),
+            // To the cloud, with the provider kept from before.
+            json!({ "mode": "api" }),
+        ] {
+            let command = set(args.clone());
+            assert!(hard_floor_always_asked(&command) && members_own_change(&command) && member_answers_alone(&command), "{args}");
+        }
+        // A pasted key, though it names nothing else.
+        let pasted = crate::Command::TtsSetConfig(crate::tts::SetTtsConfig { key: Some(crate::dictation::PastedKey("sk-pasted".into())), ..Default::default() });
+        assert!(hard_floor_always_asked(&pasted) && members_own_change(&pasted) && member_answers_alone(&pasted));
+        for args in [
+            json!({ "api_voice": "nova" }),
+            json!({ "api_model": "tts-1-hd", "wire_format": "elevenlabs" }),
+            json!({ "mode": "local", "local_model": "kokoro-82m", "local_voice": "af_heart" }),
+            json!({ "mode": "device" }),
+            json!({ "key_ref": "" }),
+            json!({ "key_ref": "  ", "base_url": " ", "provider": "" }),
+        ] {
+            let command = set(args.clone());
+            assert!(!hard_floor_always_asked(&command) && !members_own_change(&command), "{args}");
+        }
+        let download: crate::Command = serde_json::from_value(json!({ "name": "tts.local_model_download", "args": { "model_id": "kokoro-82m" } })).unwrap();
+        assert!(!hard_floor_always_asked(&download) && !members_own_change(&download));
     }
 
     #[test]

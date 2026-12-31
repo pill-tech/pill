@@ -1686,8 +1686,9 @@ mod ceilings {
     // owner 619. Measured beside `node_diagnostics` (the same job): 560_182 /
     // 553_111 / 628_377 B, each ceiling to the next 500 B:
     // 559_000 -> 560_500, 552_000 -> 553_500, 627_000 -> 628_500.
-    pub const HIVE_TOOLS: usize = 541;
-    pub const HIVE_BYTES: usize = 560_500;
+    // Hub-Served TTS-1 (+3, see home's note): Hive 544.
+    pub const HIVE_TOOLS: usize = 544;
+    pub const HIVE_BYTES: usize = 564_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1878,10 +1879,15 @@ mod ceilings {
     // `item_update` (+1, see the worker's note): home 536, owner 617.
     // `node_diagnostics` (+1, see the Hive's note): home 537, owner 618.
     // `sidebar_page_patch` (+1, see the Hive's note): home 538, owner 619.
-    pub const HOME_TOOLS: usize = 538;
-    pub const HOME_BYTES: usize = 553_500;
-    pub const OWNER_TOOLS: usize = 619;
-    pub const OWNER_BYTES: usize = 628_500;
+    // Hub-Served TTS-1 (`tts_set_config`, `tts_local_model_download`,
+    // `tts_local_model_remove`, +3 Member commands): home 541, owner 622.
+    // Measured with them over main `00fe6e3b` (`job_01MB6QDHQ8YPHFVE7RP4MPH42A`):
+    // Hive 563,753 B, home 556,682 B, owner 631,948 B, so each ceiling is the
+    // next 500 B.
+    pub const HOME_TOOLS: usize = 541;
+    pub const HOME_BYTES: usize = 557_000;
+    pub const OWNER_TOOLS: usize = 622;
+    pub const OWNER_BYTES: usize = 632_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its
