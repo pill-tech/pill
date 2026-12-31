@@ -85,7 +85,7 @@ async function printed(fn) {
 
 // -------------------------------------------------------- the core suite, pinned
 
-test("WayBench v1.1.0 holds still: its version, the pinned extractor hash, and the default suite's 393 scenarios", async () => {
+test("WayBench v1.1.0 holds still: its version, the pinned extractor hash, and the default suite's 394 scenarios", async () => {
   assert.equal(BENCH_VERSION, "1.1.0");
   // Pinned so that no grading edit passes unseen: a change here makes earlier reports incomparable. Not the published
   // v1.0.1 baselines' hash (e32d524436d8a4a7): they predate readDeliverableBody reading a hub-kept file's
@@ -93,8 +93,9 @@ test("WayBench v1.1.0 holds still: its version, the pinned extractor hash, and t
   // upstream outages told apart from replies. d3440175692c3e06 until v1.1 graded the Ask itself (graders/ask-quality.mjs).
   assert.equal(EXTRACTOR_HASH, "ca884940be28c3f3");
   // 393 until 0e7e9aea removed A1.integration.routing and A1.seat.reader-route (the errata at BENCH_VERSION, kit/report.mjs),
-  // and PB-4 Wave 2 took out git-origin, plugins and sandboxes and split ask-combine from ask-split: 389 until v1.1 added P22 and P23.
-  assert.equal(core.all().length, 393);
+  // and PB-4 Wave 2 took out git-origin, plugins and sandboxes and split ask-combine from ask-split: 389 until v1.1 added P22 and P23,
+  // back to 393 until item_update brought A1.item.rewrite-spec.
+  assert.equal(core.all().length, 394);
   assert.equal(core.byTrack("B").length, 52);
   assert.equal(core.byTrack("C").length, 13);
   assert.ok(!core.all().some((s) => f5.get(s.id)), "no F5 scenario by default");
@@ -991,8 +992,8 @@ test("--suite on the command line: the default, the list, a bad value", async ()
   assert.equal(f5List.code, 0);
   assert.match(f5List.out, /^24 scenarios, /m);
   assert.match(f5List.out, /quick scale picks 13 \(A1: 0, A2: 0, A3: 0, B: 9, C: 4\)/);
-  assert.match((await printed(() => main(["--list"]))).out, /^393 scenarios, /m);
-  assert.match((await printed(() => main(["--list", "--suite", "all"]))).out, /^417 scenarios, /m);
+  assert.match((await printed(() => main(["--list"]))).out, /^394 scenarios, /m);
+  assert.match((await printed(() => main(["--list", "--suite", "all"]))).out, /^418 scenarios, /m);
   const bad = await printed(() => main(["--list", "--suite", "nope"]));
   assert.equal(bad.code, 2);
   assert.match(bad.err, /--suite is core, f5, all: nope/);
