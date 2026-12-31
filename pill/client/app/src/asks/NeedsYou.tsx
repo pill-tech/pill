@@ -960,6 +960,8 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   };
   /** The one open beside the list whose row was last brought into sight. */
   let inSight: string | null = null;
+  /** The one open beside the list that no group held a row of as it opened: its address can be up before the rows load. */
+  let awaited: string | null = null;
   // Its row unfolded into sight only while the list stands beside it: narrower, the open one takes the list's place
   // and its groups keep their folds (an ask opened by Undo or the command bar never unfolds one for good). Read a
   // frame on, once the frame has said whether the list stands beside it (`App.tsx`, `setInboxBeside`).
@@ -973,6 +975,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       // A notice's row the same: one stepped to with J may be folded away under "Show more".
       const ids = untrack(notices).map((n) => str(n.id));
       const i = ids.indexOf(at);
+      awaited = g || i >= 0 ? null : at;
       if (i >= 0) setFold(where, "notices", false);
       if (i >= foldOf(ids.length, untrack(() => shownWhole(where, "notices")), SHOWN, LEAST).shown) showWhole(where, "notices");
       // A frame further: a fold just opened has its rows by then, and the list its narrower width.
@@ -982,7 +985,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     const screen = untrack(place).screen;
     if (screen.kind !== "needs") return;
     if (!at) {
-      inSight = null;
+      inSight = awaited = null;
       if (was && stoodThen) backToNotice(was, stoodThen);
       else if (was) backToRow(untrack(saysClear));
       return;
@@ -990,13 +993,21 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     stoodThen = screen.notice ? [...document.querySelectorAll<HTMLElement>(".main.akn li.akno")].map((l) => l.dataset.noticeId!) : null;
     showOpen(at);
   });
+  // Its row listed late, its group is unfolded then: once, so a group the member folds after that stays folded.
+  const openListed = createMemo(() => {
+    const at = openBeside();
+    return at && (order().includes(at) || isNotice(at)) ? at : null;
+  });
+  createEffect(openListed, (at) => {
+    if (at && at === awaited) showOpen(at);
+  });
   // Back in sight (the window wide again) with another open than the one it was left on, stepped to meanwhile: that one's
   // row. The same one still open, the list stays where it was scrolled.
   createEffect(
     () => !!props.away,
     (away) => {
       const at = untrack(openBeside);
-      if (!away && at && at !== inSight) showOpen(at);
+      if (!away && at && (at !== inSight || at === awaited)) showOpen(at);
     },
     { defer: true },
   );

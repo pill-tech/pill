@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { hubPid } from "./hub-pid.mjs";
+import { createLatencyProxy } from "./latency-proxy.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const live = !!process.env.CHROME && existsSync(HUB);
@@ -247,6 +248,53 @@ test("stepped on while the window is narrow, the ask open has its row in sight o
     await app.until(`(() => { const r = ${ROW(at)}.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`, 5_000);
     await shot(app, "split-stepped-narrow");
   } finally {
+    await app.close();
+  }
+});
+
+test("an ask opened by its address before the list has its row: its group unfolds once the row comes, then stays as the member folds it", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  let proxy = null;
+  try {
+    const project = madeId(cmd(app.hub, "project.create", { name: "Late rows" }), "prj");
+    const raise = (title, blocking) => {
+      const thread = madeId(cmd(app.hub, "thread.create", { project, title: `${title}, planned` }), "thr");
+      return madeId(cmd(app.hub, "ask.raise", { title, blocking, context: "It has to be settled before the van is booked.", parts: [{ kind: "approve", action: title, does: "Runs it.", where: "Town", undo: "Turn back." }] }, thread), "ask");
+    };
+    const held = raise("Hold the van", true);
+    raise("Order the boxes", false);
+    proxy = await createLatencyProxy(app.port);
+    const caughtUp = `location.port === ${J(String(proxy.port))} && typeof __pill !== 'undefined' && __pill.the().status.caughtUp && !document.querySelector('.scr.app.isync')`;
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${proxy.port}/#/p/${project}/inbox` });
+    await app.until(`${caughtUp} && !!${ROW(held)}`, 60_000);
+    const OPEN = `document.querySelector('.main.akn .gp[data-group="open"] h2 .fw')`;
+    assert.equal(await app.run(`${OPEN}?.getAttribute('aria-expanded')`), "false", "Non-blocking starts folded beside Blocking");
+
+    // Raised while the hub's rows are kept from the page: opened, it stands beside a list that does not hold it yet.
+    proxy.holdRows();
+    const late = raise("Book the hall", false);
+    await app.run(`(location.hash = ${J(`#/p/${project}/inbox/${late}`)}, true)`);
+    await app.until(`document.querySelector('.app.r27')?.classList.contains('ib-on') && location.hash.includes(${J(late)})`, 15_000);
+    // Well past the frame its row was looked for in.
+    await drawn(app, 10);
+    assert.deepEqual(await app.run(`({ row: !!${ROW(late)}, open: ${OPEN}?.getAttribute('aria-expanded') })`), { row: false, open: "false" }, "not listed yet, nothing unfolded for it");
+
+    proxy.releaseRows();
+    await app.until(`!!${ROW(late)}?.classList.contains('akr-op') && ${OPEN}?.getAttribute('aria-expanded') === 'true'`, 10_000);
+    await app.until(`(() => { const r = ${ROW(late)}.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`, 5_000);
+    await shot(app, "split-late-row");
+
+    // Folded by the member with it still open: another ask listed never unfolds it again.
+    await app.run(`${OPEN}.click()`);
+    await app.until(`${OPEN}?.getAttribute('aria-expanded') === 'false'`, 5_000);
+    const count = `Number(${OPEN}?.querySelector('.num')?.textContent)`;
+    const before = await app.run(count);
+    raise("Return the keys", false);
+    await app.until(`${count} === ${before + 1}`, 10_000);
+    await drawn(app, 10);
+    assert.equal(await app.run(`${OPEN}.getAttribute('aria-expanded')`), "false", "stays folded");
+  } finally {
+    await proxy?.close().catch(() => {});
     await app.close();
   }
 });
