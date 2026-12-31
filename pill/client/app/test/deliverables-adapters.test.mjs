@@ -1595,10 +1595,13 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       // small pieces with the page let in between), which says it is past its bound with `../library/bounds`' error; no hub.
       const inflating = f === "safety.ts" && /^\.\.\/library\/(inflate|bounds)$/.test(m[1]);
       // `../office/officeFormats`: pure extension/MIME helpers (no side effects), for `deliverableExt`.
+      // waves/active #65402: `../../files/textEncoding`, pure (bytes in, an encoding's name out): one byte-order mark rule for a text read
+      // whole and one read a window at a time (`../../files/stream`); only by `textEdit.ts`, which the rest read it from.
+      const encoding = f === "textEdit.ts" && m[1] === "../../files/textEncoding";
       const ok = f === "longText.ts"
         ? /^\.\.\/\.\.\/files\/stream$|^\.\.\/localBytes$/
         : /^\.\.\/\.\.\/(md\/(pierre|Words|imageRef)|wiki\/Mermaid)$|^\.\.\/(localBytes|hostContext|office\/officeFormats)$/;
-      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || written || inflating || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
+      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || written || inflating || encoding || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
     }
   }
   const c = code("CodeAndDocsAdapter.tsx");
