@@ -349,8 +349,8 @@ const INPUT_PIECE_WAIT: Duration = Duration::from_secs(30);
 /// [`EXEC_INPUT_FILES_MOST`] files need, and an end to a tree of empty ones.
 const INPUT_FOLDERS_MOST: usize = 1_024;
 /// How long a machine that went away part way through one has to come back
-/// before the output is given up on.
-const PIECE_RECONNECT_WAIT: Duration = Duration::from_secs(15);
+/// before the output is given up on: as long as one there has to answer.
+const PIECE_RECONNECT_WAIT: Duration = PIECE_WAIT;
 /// How long it has to let go of one given up on, which it does by itself in
 /// a few minutes.
 const RELEASE_WAIT: Duration = Duration::from_secs(5);

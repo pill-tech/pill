@@ -1598,6 +1598,11 @@ impl StandIn {
     }
 
     pub async fn close(mut self) {
+        self.hang_up().await;
+    }
+
+    /// Closes its connection, its place kept for the one it dials next.
+    pub async fn hang_up(&mut self) {
         let _ = self.socket.close(None).await;
     }
 

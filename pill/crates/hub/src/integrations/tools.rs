@@ -1021,23 +1021,31 @@ impl KeptOutput<'_> {
     /// its machine went away or did not answer it is asked for once more, the
     /// machine back within [`PIECE_RECONNECT_WAIT`]: a dropped connection
     /// costs no paid output. The last, let go of as it is given, is asked
-    /// for once alone.
+    /// for once alone, but only once its machine is back where it went away
+    /// before that: nothing is let go of until it is sent.
     async fn piece(&self, offset: u64, length: u64, last: bool) -> Result<IntegrationResult, String> {
         let op = IntegrationOp::ReadOutputPiece { token: self.spool.token.clone(), offset, length, release: last };
         if last {
+            self.back(&op).await;
             return self.files.integration(self.host, op, PIECE_WAIT).await.map_err(piece_unread);
         }
         match self.files.integration_read(self.host, op.clone(), PIECE_WAIT).await {
             Err(err) if err.is_transport() => {}
             answered => return answered.map_err(|err| piece_unread(err.into_message())),
         }
+        self.back(&op).await;
+        self.files.integration_read(self.host, op, PIECE_WAIT).await.map_err(|err| piece_unread(err.into_message()))
+    }
+
+    /// Waits until its machine is there to be sent `op`: not at all where it
+    /// is, [`PIECE_RECONNECT_WAIT`] at most.
+    async fn back(&self, op: &IntegrationOp) {
         let back = async {
-            while self.files.integration_ready(self.host, &op).is_err() {
+            while self.files.integration_ready(self.host, op).is_err() {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         };
         let _ = tokio::time::timeout(PIECE_RECONNECT_WAIT, back).await;
-        self.files.integration_read(self.host, op, PIECE_WAIT).await.map_err(|err| piece_unread(err.into_message()))
     }
 
     /// Has the machine let go of it now, best effort: it does by itself in a

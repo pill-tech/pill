@@ -99,7 +99,7 @@ use pill_proto::integrations_exec::{
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
     PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING, INSTALL_COMPONENT_MAX_LEN,
-    cut_outside_patterns, partial_secret_tail_bytes, scrub_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
+    cut_outside_patterns, partial_secret_tail_bytes, scrub_owned_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, refused_after_start, started_then, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
     render_secret_config, config_flag_override, config_flag_override_normalized, config_flag_override_argparse, config_flag_words, SecretConfigValue,
     SecretString, GIT_TOKEN_SECRETS, owner_step_code_check, owner_step_code_slot,
@@ -4124,6 +4124,17 @@ impl Runner {
         if let Err(why) = remote_browser::check_input(run, stdin).and_then(|()| vault_lease::ephemeral_check(run, leased)) {
             return refused(&why);
         }
+        // An output this machine has no room to keep is lost once its run is
+        // paid for: said before it starts. Never of a run whose output its
+        // answer holds.
+        let raw_most = max_output_bytes.clamp(1, EXEC_OUTPUT_FILE_MOST);
+        if raw_stdout && raw_most > EXEC_OUTPUT_FILE_INLINE_MOST {
+            let data = self.data.clone();
+            // A look cut short stops nothing: `keep` looks again.
+            if let Ok(Err(why)) = tokio::task::spawn_blocking(move || output_spool::room_for(&data, raw_most as u64)).await {
+                return refused(&why);
+            }
+        }
         let under_way = match self.let_on(run, wipes) {
             Ok(under_way) => under_way,
             Err(why) => return refused(why),
@@ -4157,12 +4168,15 @@ impl Runner {
             }
             prepared.umask = Some(0o077);
         }
-        let (cap, raw) = if raw_stdout { (EXEC_OUTPUT_DEFAULT, Raw::Bytes(max_output_bytes.clamp(1, EXEC_OUTPUT_FILE_MOST))) } else { (max_output_bytes.clamp(1, EXEC_OUTPUT_MOST), Raw::Text) };
+        let (cap, raw) = if raw_stdout { (EXEC_OUTPUT_DEFAULT, Raw::Bytes(raw_most)) } else { (max_output_bytes.clamp(1, EXEC_OUTPUT_MOST), Raw::Text) };
         let ended = bounded_fed(&prepared, wait, cap, false, stdin, raw).await;
+        // One that never started wrote nothing there: why it did not start
+        // is what is said, below.
         if let Some(path) = &private
+            && ended.as_ref().err().is_none_or(|why| refused_after_start(why))
             && let Err(why) = make_private(path)
         {
-            return refused(&why);
+            return refused(&started_then(&why));
         }
         match ended {
             Ok(ended) if ended.timed_out => refused(&format!("{} timed out after {}s", run.program, wait.as_secs())),
@@ -7333,7 +7347,8 @@ type Captured = Arc<std::sync::Mutex<(Vec<u8>, usize, bool)>>;
 
 /// Reads at most `most` bytes into `into`, then drains the rest; marks the
 /// end read only on a clean end of file, never on a read error or a reader
-/// given up on (`#23538` M2).
+/// given up on (`#23538` M2). What it keeps them in grows by doubling, but
+/// never past `most`: 64 MiB of output takes 64, not 128.
 async fn read_capped<R: AsyncRead + Unpin>(mut from: R, most: usize, into: Captured) {
     let mut buffer = [0u8; 8 * 1024];
     loop {
@@ -7347,7 +7362,12 @@ async fn read_capped<R: AsyncRead + Unpin>(mut from: R, most: usize, into: Captu
                 let mut held = into.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 held.1 = held.1.saturating_add(n);
                 let room = most.saturating_sub(held.0.len());
-                held.0.extend_from_slice(&buffer[..n.min(room)]);
+                let kept = n.min(room);
+                if held.0.capacity() - held.0.len() < kept {
+                    let more = held.0.len().max(kept).min(room);
+                    held.0.reserve_exact(more);
+                }
+                held.0.extend_from_slice(&buffer[..kept]);
             }
         }
     }
@@ -7435,24 +7455,28 @@ fn finished(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[String],
 /// one ([`cut_outside_patterns`]), as in [`finished`]. A run whose output
 /// is redacted (`link`, `redact`) is so only as text: valid UTF-8 is
 /// redacted as [`finished`] redacts it, and bytes that are no UTF-8 fail
-/// closed, never written unredacted.
-fn finished_raw(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[String], link: Option<&regex::Regex>, redact: Option<&Redact>) -> Result<(Vec<u8>, bool), String> {
+/// closed, never written unredacted. `bytes` are given up for it, and each
+/// step's go as the next has its own: two copies at most are held at once,
+/// one where nothing in them is to be scrubbed.
+fn finished_raw(mut bytes: Vec<u8>, total: usize, eof: bool, cap: usize, forms: &[String], link: Option<&regex::Regex>, redact: Option<&Redact>) -> Result<(Vec<u8>, bool), String> {
     let read_short = !eof || total > bytes.len();
     let as_text = link.is_some() || redact.is_some();
     // A character cut in two matters only to output redacted as text.
-    let mut end = bytes.len() - if read_short && as_text { cut_utf8_tail(bytes) } else { 0 };
+    let read_len = bytes.len();
+    let mut end = read_len - if read_short && as_text { cut_utf8_tail(&bytes) } else { 0 };
     if read_short {
         let read = &bytes[..end];
         let cut = read.len() - partial_secret_tail_bytes(read, forms);
         end = cut_outside_patterns(read, cut, forms);
     }
-    let mut trimmed = end < bytes.len();
-    let scrubbed = scrub_bytes_with_forms(&bytes[..end], forms);
+    let mut trimmed = end < read_len;
+    bytes.truncate(end);
+    let scrubbed = scrub_owned_bytes_with_forms(bytes, forms);
     let mut out = if as_text {
-        let Ok(text) = std::str::from_utf8(&scrubbed) else {
+        let Ok(text) = String::from_utf8(scrubbed) else {
             return Err(RAN_NOT_TEXT.into());
         };
-        let text = scrub_links(text, link);
+        let text = if link.is_some_and(|link| link.is_match(&text)) { scrub_links(&text, link) } else { text };
         match redact {
             Some(redact) => {
                 trimmed |= read_short && trim_cut_edges(&text, false, true).len() < text.len();
@@ -7463,7 +7487,7 @@ fn finished_raw(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[Stri
     } else {
         scrubbed
     };
-    let cut = total > bytes.len() || trimmed || out.len() > cap;
+    let cut = total > read_len || trimmed || out.len() > cap;
     out.truncate(cap);
     Ok((out, cut))
 }
@@ -7474,11 +7498,11 @@ fn finished_raw(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[Stri
 /// forms copied for it are zeroed as it ends.
 async fn finished_raw_of(bytes: Vec<u8>, total: usize, eof: bool, cap: usize, prepared: &Prepared) -> Result<(Vec<u8>, bool), String> {
     if bytes.len() <= EXEC_OUTPUT_FILE_INLINE_MOST {
-        return finished_raw(&bytes, total, eof, cap, &prepared.secret_forms, prepared.link.as_ref(), prepared.redact.as_ref());
+        return finished_raw(bytes, total, eof, cap, &prepared.secret_forms, prepared.link.as_ref(), prepared.redact.as_ref());
     }
     let forms = zeroize::Zeroizing::new(prepared.secret_forms.clone());
     let (link, redact) = (prepared.link.clone(), prepared.redact.clone());
-    tokio::task::spawn_blocking(move || finished_raw(&bytes, total, eof, cap, &forms, link.as_ref(), redact.as_ref()))
+    tokio::task::spawn_blocking(move || finished_raw(bytes, total, eof, cap, &forms, link.as_ref(), redact.as_ref()))
         .await
         .unwrap_or_else(|_| Err(format!("{RAN_UNSCRUBBED}: none of it is given back")))
 }
@@ -7661,12 +7685,18 @@ fn standard_out(command: &mut tokio::process::Command, prepared: &Prepared) -> R
     Ok(None)
 }
 
+/// Why a started program is ended for want of one of its pipes (`which`: its
+/// standard `input`, `output` or `error`), in words that say it had started.
+fn unopened(which: &str) -> String {
+    started_then(&format!("its standard {which} could not be opened"))
+}
+
 /// A started step's standard output: its terminal's near end
 /// ([`standard_out`]), else its pipe.
 fn stdout_of(child: &mut tokio::process::Child, terminal: Option<StdoutReader>) -> Result<StdoutReader, String> {
     match terminal {
         Some(near) => Ok(near),
-        None => child.stdout.take().map(|out| Box::new(out) as StdoutReader).ok_or_else(|| "no stdout".to_owned()),
+        None => child.stdout.take().map(|out| Box::new(out) as StdoutReader).ok_or_else(|| unopened("output")),
     }
 }
 
@@ -7724,7 +7754,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
     // every way out from here, an early `?` included: the writer never runs
     // on, detached, past the run it feeds (Step 3 M4).
     let fed = match stdin {
-        Some(bytes) => Some(AbortOnDrop::new(feed_stdin(child.stdin.take().ok_or("no stdin")?, bytes.to_vec()))),
+        Some(bytes) => Some(AbortOnDrop::new(feed_stdin(child.stdin.take().ok_or_else(|| unopened("input"))?, bytes.to_vec()))),
         None => None,
     };
     // Its proxy, once it runs: a proxy that cannot start ends it.
@@ -7744,7 +7774,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
     // Its readers, ended on every way out from here (an early `?`
     // included) but the one that lets a service run on.
     let out = AbortOnDrop::new(tokio::spawn(read_capped(stdout_of(&mut child, terminal)?, keep(out_cap), out_read.clone())));
-    let err = AbortOnDrop::new(tokio::spawn(read_capped(child.stderr.take().ok_or("no stderr")?, keep(cap), err_read.clone())));
+    let err = AbortOnDrop::new(tokio::spawn(read_capped(child.stderr.take().ok_or_else(|| unopened("error"))?, keep(cap), err_read.clone())));
     let mut called_off = false;
     let ended = tokio::select! {
         biased;
@@ -7870,7 +7900,7 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
         (Some(bytes), Some(pipe)) => Some(AbortOnDrop::new(feed_stdin(tokio::fs::File::from_std(pipe), bytes.to_vec()))),
         (Some(_), None) => {
             run.end().await;
-            return Err("no stdin".into());
+            return Err(unopened("input"));
         }
         _ => None,
     };
@@ -9324,7 +9354,20 @@ mod tests {
         std::os::unix::fs::symlink(folder.join("elsewhere.json"), &link).unwrap();
         let mut linked = spec("link-cli", &["spend-request", "retrieve", "lsrq_1", "--include", "card", "--output-file", link.to_str().unwrap()]);
         linked.integration_id = "stripe-link".into();
-        assert!(refusal(&runner, linked).await.contains("link"));
+        let why = refusal(&runner, linked.clone()).await;
+        assert!(why.contains("link") && !refused_after_start(&why), "found before it ran: {why}");
+        // Put there by the program itself: refused all the same, in words
+        // that say it ran.
+        std::fs::remove_file(&link).unwrap();
+        crate::test_files::write_executable(&runner.bin().join("link-cli"), format!("#!/bin/sh\nln -s elsewhere.json '{}'\n", link.display()));
+        let why = refusal(&runner, linked.clone()).await;
+        assert!(why.contains("names a link") && refused_after_start(&why), "{why}");
+        // One that never started is said not to have, whatever is there.
+        std::fs::remove_file(&link).unwrap();
+        crate::test_files::write_executable(&runner.bin().join("link-cli"), "#!/no/such/interpreter\n");
+        let why = refusal(&runner, linked).await;
+        assert!(!refused_after_start(&why), "{why}");
+        crate::test_files::write_executable(&runner.bin().join("link-cli"), script);
         let other = folder.join("other.json");
         let plain = spec("link-cli", &["x", "--output-file", other.to_str().unwrap()]);
         ran(&runner, plain).await;
@@ -10034,7 +10077,7 @@ mod tests {
         let mut read = vec![0x00, 0xff, 0xfe, 0x80, b'\n'];
         read.extend_from_slice(token.as_bytes());
         read.extend_from_slice(&[0xc3, 0x28, 0x00, 0x9f]);
-        let (out, cut) = finished_raw(&read, read.len(), true, 1024, &forms, None, None).unwrap();
+        let (out, cut) = finished_raw(read.to_vec(), read.len(), true, 1024, &forms, None, None).unwrap();
         let mut want = vec![0x00, 0xff, 0xfe, 0x80, b'\n'];
         want.extend_from_slice(REDACTED.as_bytes());
         want.extend_from_slice(&[0xc3, 0x28, 0x00, 0x9f]);
@@ -10042,34 +10085,39 @@ mod tests {
         assert!(!cut);
         // No secret: every byte as it was.
         let all: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
-        let (out, cut) = finished_raw(&all, all.len(), true, 8192, &forms, None, None).unwrap();
+        let (out, cut) = finished_raw(all.to_vec(), all.len(), true, 8192, &forms, None, None).unwrap();
         assert!(out == all && !cut);
+        // Nor copied: megabytes are held once.
+        let held = all.clone();
+        let at = held.as_ptr();
+        let (out, _) = finished_raw(held, all.len(), true, 1000, &forms, None, None).unwrap();
+        assert_eq!(out.as_ptr(), at);
         // A short reading's cut-off start of a form goes; binary before it stays.
         let mut short = vec![0xff, 0x00, 0x01];
         short.extend_from_slice(&token.as_bytes()[..12]);
-        let (out, cut) = finished_raw(&short, short.len() + 100, false, 1024, &forms, None, None).unwrap();
+        let (out, cut) = finished_raw(short.to_vec(), short.len() + 100, false, 1024, &forms, None, None).unwrap();
         assert!(out == [0xff, 0x00, 0x01] && cut, "{out:?}");
         // Read to its end, a prefix of a form is no secret: kept, not cut.
-        let (out, cut) = finished_raw(&short, short.len(), true, 1024, &forms, None, None).unwrap();
+        let (out, cut) = finished_raw(short.to_vec(), short.len(), true, 1024, &forms, None, None).unwrap();
         assert!(out == short && !cut);
         // A whole form at a short reading's end is never split: it goes
         // whole (it is the start of a longer form, as text drops it too:
         // `#22128` P1-1) or comes back scrubbed, never a piece of it.
         let mut whole = vec![0x00];
         whole.extend_from_slice(token.as_bytes());
-        let (out, _) = finished_raw(&whole, whole.len(), false, 1024, &forms, None, None).unwrap();
+        let (out, _) = finished_raw(whole.to_vec(), whole.len(), false, 1024, &forms, None, None).unwrap();
         let (text, _) = finished(&whole, whole.len(), false, 1024, &forms, None, None);
         assert_eq!(out, text.as_bytes(), "as text is");
         assert!(out == [0x00] || out == [&[0x00][..], REDACTED.as_bytes()].concat(), "{out:?}");
         // Read to its end, it is scrubbed.
-        let (out, _) = finished_raw(&whole, whole.len(), true, 1024, &forms, None, None).unwrap();
+        let (out, _) = finished_raw(whole.to_vec(), whole.len(), true, 1024, &forms, None, None).unwrap();
         assert_eq!(out, [&[0x00][..], REDACTED.as_bytes()].concat());
         // Held to its cap, byte for byte, and said cut.
-        let (out, cut) = finished_raw(&all, all.len(), true, 1000, &forms, None, None).unwrap();
+        let (out, cut) = finished_raw(all.to_vec(), all.len(), true, 1000, &forms, None, None).unwrap();
         assert!(out.len() == 1000 && out[..] == all[..1000] && cut);
         // A character a short reading cut in two is kept: bytes, not text.
         let split = "ok █".as_bytes();
-        let (out, _) = finished_raw(&split[..split.len() - 1], split.len() - 1, false, 1024, &forms, None, None).unwrap();
+        let (out, _) = finished_raw(split[..split.len() - 1].to_vec(), split.len() - 1, false, 1024, &forms, None, None).unwrap();
         assert_eq!(out, &split[..split.len() - 1]);
     }
 
@@ -10082,22 +10130,22 @@ mod tests {
         let forms = scrub_forms(&["sekrit-value-1".to_owned()]);
         let redact = Redact::of(Some(&OutputRedactionRule { presets: vec![RedactionPreset::PaymentCard], patterns: vec![] })).unwrap().unwrap();
         let card = b"card 4242424242424242 ok\n";
-        let (out, cut) = finished_raw(card, card.len(), true, 1024, &forms, None, Some(&redact)).unwrap();
+        let (out, cut) = finished_raw(card.to_vec(), card.len(), true, 1024, &forms, None, Some(&redact)).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains("4242424242424242") && text.contains(CARD_REDACTED) && !cut, "{text:?}");
         let binary = [b'o', b'k', 0xff, 0xfe];
-        let why = finished_raw(&binary, binary.len(), true, 1024, &forms, None, Some(&redact)).unwrap_err();
+        let why = finished_raw(binary.to_vec(), binary.len(), true, 1024, &forms, None, Some(&redact)).unwrap_err();
         assert!(why.contains("non-UTF-8"), "{why}");
         let link = regex::Regex::new(r"https://pair\.example/[a-z0-9]+").unwrap();
         let said = b"open https://pair.example/abc123 now";
-        let (out, _) = finished_raw(said, said.len(), true, 1024, &forms, Some(&link), None).unwrap();
+        let (out, _) = finished_raw(said.to_vec(), said.len(), true, 1024, &forms, Some(&link), None).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("open {REDACTED} now"));
-        let why = finished_raw(&binary, binary.len(), true, 1024, &forms, Some(&link), None).unwrap_err();
+        let why = finished_raw(binary.to_vec(), binary.len(), true, 1024, &forms, Some(&link), None).unwrap_err();
         assert!(why.contains("non-UTF-8"), "{why}");
         // A character a short reading cut in two is dropped before the
         // UTF-8 check, as text drops it: no false refusal.
         let split = "ok █".as_bytes();
-        let (out, cut) = finished_raw(&split[..split.len() - 1], split.len() - 1, false, 1024, &forms, Some(&link), None).unwrap();
+        let (out, cut) = finished_raw(split[..split.len() - 1].to_vec(), split.len() - 1, false, 1024, &forms, Some(&link), None).unwrap();
         assert!(out == b"ok " && cut, "{out:?}");
     }
 
@@ -10221,7 +10269,7 @@ mod tests {
         assert_eq!(out.stderr, format!("warn {REDACTED}\n"));
         let spool = out.stdout_spool.expect("kept for the hub");
         // Five runs of the secret, the two touching one of them.
-        let want = scrub_bytes_with_forms(&payload, &scrub_forms(&[secret.to_owned()]));
+        let want = pill_proto::integrations_exec::scrub_bytes_with_forms(&payload, &scrub_forms(&[secret.to_owned()]));
         assert_eq!(want.len(), payload.len() - 6 * secret.len() + 5 * REDACTED.len());
         assert_eq!(spool.bytes, want.len() as u64);
         assert!(pill_proto::integrations_exec::output_spool_token_check(&spool.token));
@@ -10274,10 +10322,12 @@ mod tests {
     #[tokio::test]
     async fn a_run_whose_large_output_is_not_kept_still_says_how_it_ended() {
         let dir = scratch("spoollost");
-        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nhead -c \"$1\" /dev/zero\nprintf 'sent\\n' >&2\nexit 4\n");
-        for _ in 0..output_spool::OUTPUT_SPOOLS_MOST {
-            output_spool::keep(&runner.data, b"x").unwrap();
-        }
+        // The room goes while it runs: other runs' outputs, kept meanwhile.
+        let outputs = dir.join("data").join(DIR).join(OUTPUTS);
+        let script = format!("#!/bin/sh\nn=0\nwhile [ -d '{0}' ] && [ $n -lt {1} ]; do : > '{0}'/$n; n=$((n+1)); done\nhead -c \"$1\" /dev/zero\nprintf 'sent\\n' >&2\nexit 4\n", outputs.display(), output_spool::OUTPUT_SPOOLS_MOST);
+        let runner = runner(&dir, "ex-tool", &script);
+        let first = output_spool::keep(&runner.data, b"x").unwrap();
+        output_piece(&runner, &first.token, 0, 0, true).await.unwrap();
         let over = (EXEC_OUTPUT_FILE_INLINE_MOST + 1).to_string();
         let exec = || IntegrationOp::Exec { run: spec("ex-tool", &[&over]), timeout_ms: 60_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         let lost = async || match runner.answer(exec()).await {
@@ -10292,12 +10342,47 @@ mod tests {
         assert!(why.contains("already keeps 16 large outputs"), "{why}");
         assert_eq!(kept_outputs(&runner).len(), output_spool::OUTPUT_SPOOLS_MOST, "nothing of it left behind");
         // A folder that cannot be used says which on this machine.
-        let outputs = runner.data.join(DIR).join(OUTPUTS);
         std::fs::remove_dir_all(&outputs).unwrap();
         std::fs::write(&outputs, "not a folder").unwrap();
         let why = lost().await;
         assert!(why.contains(&*outputs.to_string_lossy()), "{why}");
-        assert!(!runner.redact(&why).contains(&*runner.data.to_string_lossy()), "taken out for a caller elsewhere");
+        // Never to a caller elsewhere. (The shell's own words alone: a
+        // confined run may start no other program.)
+        if confinable() {
+            crate::test_files::write_executable(&runner.bin().join("ex-tool"), "#!/bin/sh\ns=x\nn=0\nwhile [ $n -lt 23 ]; do s=$s$s; n=$((n+1)); done\nprintf '%sy' \"$s\"\nexit 4\n");
+            let run = IntegrationRunSpec { proxied: true, ..spec("ex-tool", &[]) };
+            let op = IntegrationOp::Exec { run, timeout_ms: 60_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+            let why = match runner.answer(op).await {
+                IntegrationResult::Ran(out) => {
+                    assert_eq!((out.exit_code, &out.stdout_base64, &out.stdout_spool), (Some(4), &None, &None), "{}", out.stderr);
+                    out.stdout_spool_error.expect("why it is lost")
+                }
+                other => panic!("{other:?}"),
+            };
+            assert!(why.contains("<pill data>") && why.contains("is not a folder") && !why.contains(&*dir.to_string_lossy()), "{why}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run that may write more than there is room to keep is refused before
+    /// it starts, and said not to have run; one that asks for no more than an
+    /// answer holds needs no room, and runs.
+    #[tokio::test]
+    async fn a_run_whose_large_output_has_no_room_is_refused_before_it_starts() {
+        let dir = scratch("spoolroomfirst");
+        let marker = dir.join("ran");
+        let runner = runner(&dir, "ex-tool", &format!("#!/bin/sh\n: > '{}'\nprintf ok\n", marker.display()));
+        for _ in 0..output_spool::OUTPUT_SPOOLS_MOST {
+            output_spool::keep(&runner.data, b"x").unwrap();
+        }
+        let exec = async |max_output_bytes: usize| runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[]), timeout_ms: 60_000, max_output_bytes, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await;
+        match exec(EXEC_OUTPUT_FILE_INLINE_MOST + 1).await {
+            IntegrationResult::Refused { reason } => assert!(reason.contains("nothing was run") && reason.contains("keeps 16 large outputs") && !refused_after_start(&reason), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!marker.exists(), "it never started");
+        assert!(matches!(exec(EXEC_OUTPUT_FILE_INLINE_MOST).await, IntegrationResult::Ran(out) if out.stdout_base64.is_some()));
+        assert!(marker.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -10321,6 +10406,9 @@ mod tests {
         assert!(binary == RAN_NOT_TEXT && refused_after_start(&binary), "{binary}");
         let never = refused(spec("no-such-tool", &[]), 10_000, false).await;
         assert!(!refused_after_start(&never), "{never}");
+        for which in ["input", "output", "error"] {
+            assert!(refused_after_start(&unopened(which)), "{which}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -10367,6 +10455,14 @@ mod tests {
         std::fs::File::options().write(true).open(outputs.join(&spool.token)).unwrap().set_modified(old).unwrap();
         assert!(output_piece(&runner, &spool.token, 0, 4, false).await.unwrap_err().contains("no longer kept"));
         assert!(kept_outputs(&runner).is_empty());
+        // Its time up between the look for such ones and its own opening:
+        // the same; and one gone by then is only gone.
+        let spool = output_spool::keep(&runner.data, b"late").unwrap();
+        let path = outputs.join(&spool.token);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        assert!(output_spool::piece_at(&path, 0, 4, false).unwrap_err().contains("no longer kept"));
+        assert!(kept_outputs(&runner).is_empty(), "removed as it is found, not left for the next look");
+        assert!(output_spool::piece_at(&path, 0, 4, false).unwrap_err().contains("no longer kept"));
         // The folder itself a link: nothing in it is read.
         std::fs::remove_dir(&outputs).unwrap();
         let away = dir.join("away");
@@ -11196,6 +11292,12 @@ mod tests {
         let read = Captured::default();
         read_capped(&b"hello"[..], 3, read.clone()).await;
         assert_eq!(taken(&read), (b"hel".to_vec(), 5, true), "a clean end");
+        // What it is kept in never grows past the most kept.
+        let most = 100_001;
+        let read = Captured::default();
+        read_capped(tokio::io::repeat(b'x').take(300_000), most, read.clone()).await;
+        let (kept, total, eof) = std::mem::take(&mut *read.lock().unwrap());
+        assert_eq!((kept.len(), kept.capacity(), total, eof), (most, most, 300_000, true));
         let read = Captured::default();
         read_capped((&b"he"[..]).chain(Failing), 3, read.clone()).await;
         assert_eq!(taken(&read), (b"he".to_vec(), 2, false), "a read error");

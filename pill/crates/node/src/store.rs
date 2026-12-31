@@ -5008,7 +5008,7 @@ const WAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 /// The bytes free to the node's user on the disk holding `dir`.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
-fn free_bytes(dir: &Path) -> std::io::Result<u128> {
+pub(crate) fn free_bytes(dir: &Path) -> std::io::Result<u128> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -5021,7 +5021,7 @@ fn free_bytes(dir: &Path) -> std::io::Result<u128> {
 
 /// Elsewhere the room is not read: as good as enough.
 #[cfg(not(unix))]
-fn free_bytes(_dir: &Path) -> std::io::Result<u128> {
+pub(crate) fn free_bytes(_dir: &Path) -> std::io::Result<u128> {
     Ok(u128::MAX)
 }
 
