@@ -1892,6 +1892,19 @@ mod tests {
         prop::collection::vec((word, mark), 0..12).prop_map(|pieces| pieces.into_iter().flat_map(|(word, mark)| [word, mark]).collect())
     }
 
+    /// The HTML tags a value ends before.
+    const CLOSING_TAGS: &[&str] = &[
+        "</td>", "</th>", "</tr>", "</li>", "</p>", "</b>", "</i>", "</em>", "</strong>", "</code>", "</pre>", "</span>", "</div>", "</a>", "</u>", "</s>", "</del>", "</mark>", "</label>", "</dt>", "<br>", "<br/>",
+    ];
+
+    /// The password before a closing tag goes, and only the tag stays.
+    #[test]
+    fn a_password_before_a_closing_tag_goes_whole() {
+        for tag in CLOSING_TAGS {
+            assert_eq!(secrets(&format!("user: root@pam - pass: a00aA!Aa!A0!{tag} - set up a VM")), format!("user: root@pam - pass: {VALUE}{tag} - set up a VM"));
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 4096, ..ProptestConfig::default() })]
 
@@ -1951,6 +1964,8 @@ mod tests {
             ][way];
             let out = secrets(&format!("{before}{password}{after}")).into_owned();
             let left = out.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).unwrap_or(&out).replacen(VALUE, "", 1);
+            // A closing tag at its end is the page's, and stays (`…!</a>`).
+            let left = CLOSING_TAGS.iter().find(|tag| left.contains(**tag)).map_or(left.clone(), |tag| left.replacen(tag, "", 1));
             prop_assert!(!left.contains(char::is_alphanumeric), "{} -> {}", password, out);
         }
 
