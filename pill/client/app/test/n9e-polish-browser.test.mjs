@@ -282,6 +282,8 @@ test("a real press while a file is carried ends the move and is what was pressed
           assert.equal(await app.run(`[...document.querySelectorAll('*')].filter((e) => e.style?.viewTransitionName).length`), 0, "nothing left named");
         };
         const panel = async () => {
+          // Back from Expanded draws the thread again: the file beside it, or the card to open it from, is there in a moment.
+          await app.until(`${placed("panel")} || ${POSTER}?.querySelector('img')?.naturalWidth > 0`, 20_000);
           if (!(await app.run(placed("panel")))) await app.run(`${POSTER}.querySelector('img').click()`);
           await app.until(placed("panel"), 20_000);
           await over();

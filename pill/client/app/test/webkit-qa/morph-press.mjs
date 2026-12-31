@@ -100,6 +100,8 @@ try {
       await run(SLOW);
       await sleep(900);
       const opened = async () => {
+        // Back from Expanded draws the thread again: the file beside it, or the card to open it from, is there in a moment.
+        await must(`${placed(first)} || ${POSTER}?.querySelector('img')?.naturalWidth > 0`);
         if (!(await run(placed(first)))) await run(`(${POSTER}.querySelector('img').click(), true)`);
         await must(`${placed(first)} && !document.documentElement.hasAttribute('data-morph')`);
         await sleep(700);
