@@ -7903,3 +7903,145 @@ fn what_pill_may_keep_is_said_past_an_integration_whose_rows_do_not_read() {
         assert_eq!(said_to(row).unwrap(), line(&BOUND), "{who}: read again");
     }
 }
+
+/// CUA Slice 6C follow-up: a thread whose harness is given no `pill_cua`
+/// (computer use turned off on its machine, and no other it reaches takes
+/// calls from it) is pointed at the `computer_use` ask that sets one up:
+/// its own machine first, else the one other, else each of several, by
+/// name. Given `pill_cua`, with no machine an ask would set up (none with
+/// its driver), for a thread that may drive no desktop, or for one no
+/// such machine is reached by: nothing. Read from the record alone.
+#[test]
+fn a_thread_given_no_pill_cua_is_pointed_at_the_ask_that_sets_one_up() {
+    use pill_proto::command::*;
+    use pill_proto::cua::ComputerUseStatus;
+    use pill_record::RecordStore;
+    use prompt::CuaSetup;
+    let mut store = SqliteStore::in_memory().unwrap();
+    let now: Millis = 1_800_000_000_000;
+    let member = store.init("A workspace", "The owner", now).unwrap();
+    let me = Actor::Member { member };
+    let n = std::cell::Cell::new(0u32);
+    let send = |store: &mut SqliteStore, actor: Actor, command: Command| {
+        n.set(n.get() + 1);
+        store.apply(&pill_proto::Envelope::new(format!("c{}", n.get()), actor, command), now).unwrap()
+    };
+    let made = |output: &Output| match output {
+        Output::Created { row } => row.id.clone(),
+        other => panic!("{other:?}"),
+    };
+    let pair = |store: &mut SqliteStore, name: &str, n: u8| -> NodeId {
+        let key = format!("sha256:{}", format!("{n:02x}").repeat(32));
+        made(&send(store, me.clone(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: key })).output).parse().unwrap()
+    };
+    let new_thread = |store: &mut SqliteStore, project: Option<pill_proto::ProjectId>, title: &str| -> ThreadId {
+        let mut create: ThreadCreate = serde_json::from_value(serde_json::json!({ "title": title })).unwrap();
+        create.project = project;
+        made(&send(store, me.clone(), Command::ThreadCreate(create)).output).parse().unwrap()
+    };
+    let mac = pair(&mut store, "Mac", 1);
+    let studio = pair(&mut store, "Studio", 2);
+    let thread = new_thread(&mut store, None, "Orders the parts");
+    let report = |store: &mut SqliteStore, node: &NodeId, available: bool| {
+        send(store, Actor::Hub, Command::HubNodeCuaReported(NodeCuaReported { node: node.clone(), report: ComputerUseStatus { available, generation: 1, ..Default::default() } }));
+    };
+    let configure = |store: &mut SqliteStore, node: &NodeId, enabled: Option<bool>, remote: Option<bool>| {
+        send(
+            store,
+            me.clone(),
+            Command::NodeCuaConfigure(NodeCuaConfigure { node: node.clone(), enabled, pip_enabled: None, pip_fps: None, cursor_highlight: None, auto_minimize_pip_on_idle: None, remote_enabled: remote }),
+        );
+    };
+    let setup_of = |store: &SqliteStore, thread: &ThreadId, on: &NodeId| computer_use_setup_of(store, thread, on).unwrap();
+    let setup = |store: &SqliteStore, on: &NodeId| setup_of(store, &thread, on);
+    // A machine with no desktop of the person's (a node at no known row: a
+    // sandbox's, say).
+    let away: NodeId = "nod_01JD00000000000000000000ZZ".parse().unwrap();
+
+    // Nothing said of computer use anywhere, or only by machines with no
+    // driver (a dev build, a bench): no ask would set one up, nothing is
+    // said, turned off or not.
+    configure(&mut store, &mac, Some(false), None);
+    configure(&mut store, &studio, Some(false), None);
+    assert_eq!((setup(&store, &mac), setup(&store, &away)), (None, None), "nothing reported");
+    report(&mut store, &mac, false);
+    report(&mut store, &studio, false);
+    assert_eq!((setup(&store, &mac), setup(&store, &studio), setup(&store, &away)), (None, None, None), "no driver: no ask would set it up");
+
+    // Its own machine with its driver, turned off: its own.
+    report(&mut store, &mac, true);
+    assert_eq!(setup(&store, &mac), Some(CuaSetup::Own));
+    // On there: `pill_cua` is given, nothing is said.
+    configure(&mut store, &mac, Some(true), None);
+    assert_eq!(setup(&store, &mac), None);
+    configure(&mut store, &mac, Some(false), None);
+    // The studio with its driver and on, taking calls from it: `pill_cua`
+    // is given (through the hub).
+    report(&mut store, &studio, true);
+    configure(&mut store, &studio, Some(true), None);
+    assert_eq!((setup(&store, &mac), setup(&store, &away)), (None, None));
+    // The studio turned off too: its own machine first.
+    configure(&mut store, &studio, Some(false), None);
+    assert_eq!(setup(&store, &mac), Some(CuaSetup::Own));
+    // From a machine with no desktop: each of the others, by name, in one
+    // order.
+    let mut both = vec![("Mac".to_owned(), mac.clone()), ("Studio".to_owned(), studio.clone())];
+    both.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
+    assert_eq!(setup(&store, &away), Some(CuaSetup::Machines(both.clone())));
+    // The studio with no driver: the one other.
+    report(&mut store, &studio, false);
+    assert_eq!(setup(&store, &away), Some(CuaSetup::Machine(mac.clone())));
+    report(&mut store, &studio, true);
+    // One that takes no calls from other places: no ask would let it drive
+    // that machine, so it is not named.
+    configure(&mut store, &mac, None, Some(false));
+    assert_eq!(setup(&store, &away), Some(CuaSetup::Machine(studio.clone())));
+    configure(&mut store, &mac, None, Some(true));
+
+    // Read from the record alone, never from who is connected now: a
+    // machine that wakes and says its status again as it was changes
+    // nothing, and the same rows give the same words every turn.
+    let before = (setup(&store, &mac), setup(&store, &away));
+    report(&mut store, &mac, true);
+    report(&mut store, &studio, true);
+    assert_eq!((setup(&store, &mac), setup(&store, &away)), before);
+    assert_eq!(before, (Some(CuaSetup::Own), Some(CuaSetup::Machines(both))));
+
+    // A thread that may drive no desktop (archived): nothing.
+    let archived = new_thread(&mut store, None, "Old orders");
+    assert_eq!(setup_of(&store, &archived, &mac), Some(CuaSetup::Own));
+    send(&mut store, me.clone(), Command::ThreadArchive(OnThread { thread: archived.clone() }));
+    assert_eq!((setup_of(&store, &archived, &mac), setup_of(&store, &archived, &away)), (None, None));
+    // Of a sealed compartment's project, from a machine that reaches no
+    // machine it may drive: none is named.
+    let vault: pill_proto::ProjectId = made(&send(&mut store, me.clone(), Command::ProjectCreate(ProjectCreate { id: None, name: "Vault".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None })).output).parse().unwrap();
+    let wall: pill_proto::CompartmentId = made(&send(&mut store, me.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault's".into(), sealed: true })).output).parse().unwrap();
+    send(&mut store, me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(wall) }));
+    let sealed = new_thread(&mut store, Some(vault), "Keeps the books");
+    assert_eq!(setup_of(&store, &sealed, &mac), Some(CuaSetup::Own), "it may drive the desktop it runs on");
+    assert_eq!(setup_of(&store, &sealed, &away), None, "no machine it reaches");
+    assert_eq!(setup_of(&store, &thread, &away).map(|_| ()), Some(()), "one outside the wall is pointed at them");
+
+    // On an Agent-Managed server, which the hub tells of no machine to
+    // drive: nothing, as no ask would give it one. Nor is such a server
+    // ever a machine an ask is pointed at, whatever it says of its driver.
+    let cmd = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap() };
+    let shop: pill_proto::ProjectId = made(&send(&mut store, me.clone(), Command::ProjectCreate(ProjectCreate { id: None, name: "Shop".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None })).output).parse().unwrap();
+    let ops = new_thread(&mut store, Some(shop), "Ops");
+    let digest = |n: u8| format!("sha256:{}", format!("{n:02x}").repeat(32));
+    send(&mut store, me.clone(), cmd("integration.connect", serde_json::json!({ "integration_id": "hetzner-cloud", "tier": "open_source_cli" })));
+    send(&mut store, me.clone(), cmd("integration.profile_add", serde_json::json!({ "integration_id": "hetzner-cloud", "name": "Work", "account_label": "ops", "capability_tier": "admin" })));
+    let attach = serde_json::json!({
+        "integration_id": "hetzner-cloud", "profile": "work", "label": "Staging web", "purpose": "Serve the staging site", "transport": "outbound_join",
+        "thread": ops, "integration_name": "Hetzner Cloud", "digest": digest(9),
+    });
+    send(&mut store, me.clone(), cmd("agent_node.attach", attach));
+    let joined = NodeJoined { digest: digest(9), id: None, name: "ubuntu-1".into(), os: "Ubuntu 24.04".into(), public_key: digest(10) };
+    let server: NodeId = made(&send(&mut store, Actor::Hub, Command::HubNodeJoined(joined)).output).parse().unwrap();
+    assert!(store.find::<pill_proto::Node>(server.as_str()).unwrap().unwrap().agent_managed.is_some(), "the premise");
+    assert_eq!(setup_of(&store, &ops, &away), before.1, "the premise: elsewhere it is pointed at them");
+    assert_eq!(setup_of(&store, &ops, &server), None, "an ask would give it no `pill_cua` there");
+    report(&mut store, &server, true);
+    configure(&mut store, &server, Some(false), Some(true));
+    assert_eq!((setup_of(&store, &ops, &server), setup_of(&store, &ops, &away)), (None, before.1), "never the server itself");
+}

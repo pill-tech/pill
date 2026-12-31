@@ -614,9 +614,9 @@ impl Machine {
     }
 
     /// Its node id, for an ask's `node`: none for the caller's own.
-    fn node(&self) -> Option<String> {
+    fn node(&self) -> Option<&pill_proto::NodeId> {
         match self {
-            Machine::Away(Some(this)) => Some(this.node.as_str().to_owned()),
+            Machine::Away(Some(this)) => Some(&this.node),
             _ => None,
         }
     }
@@ -631,22 +631,10 @@ fn sentence(text: &str) -> String {
 /// raise a `computer_use` ask (the one-click card in Inbox and in the
 /// thread), never stop at telling the person what to press, and try again
 /// once it is answered. `permissions` are the canonical names it lacks
-/// ([`pill_proto::cua::permission`]). Follows a whole sentence.
+/// ([`pill_proto::cua::permission`]). Follows a whole sentence. The hub's
+/// own refusals say the same words ([`pill_proto::cua::ask_guidance`]).
 pub(crate) fn ask_guidance(permissions: &[String], machine: &Machine) -> String {
-    let mut part = serde_json::Map::new();
-    part.insert("kind".into(), json!("computer_use"));
-    part.insert("what".into(), json!("<what you mean to do on the desktop>"));
-    if !permissions.is_empty() {
-        part.insert("permissions".into(), json!(permissions));
-    }
-    if let Some(node) = machine.node() {
-        part.insert("node".into(), json!(node));
-    }
-    let unnamed = if matches!(machine, Machine::Away(None)) { " Add `node`: that machine's node id." } else { "" };
-    format!(
-        "Don't give up or tell the person how to fix it: call ask_raise with a part {} so they get a one-click setup card in Inbox and in this thread.{unnamed} The ask is answered by itself once the machine is ready: wait for that, then try again.",
-        Value::Object(part)
-    )
+    pill_proto::cua::ask_guidance(permissions, machine.node(), matches!(machine, Machine::Away(None)))
 }
 
 /// A permission this machine reports that it can't use now, and that an
@@ -661,9 +649,8 @@ fn not_usable(item: &pill_proto::cua::CuaPermission) -> bool {
 /// name, each only when the machine reports it not usable (a name in an
 /// error, "…in the accessibility tree", is no grant missing).
 pub(crate) fn lacking_permissions(permissions: &pill_proto::cua::CuaPermissions, said: &str) -> Vec<String> {
-    use pill_proto::cua::{CuaPermissionState, permission};
-    let mut lacking: Vec<String> =
-        permissions.items.iter().filter(|item| item.required && not_usable(item) && item.state != CuaPermissionState::Unknown).map(|item| item.name.clone()).collect();
+    use pill_proto::cua::permission;
+    let mut lacking = permissions.lacking();
     let said = said.to_ascii_lowercase();
     for name in permission::ALL {
         let named = said.contains(name)
@@ -1042,6 +1029,17 @@ impl CuaRuntime {
     async fn serve_remote(self: &Arc<Self>, req: pill_proto::remote_cua::CuaRpcReq) -> pill_proto::remote_cua::CuaRpcReply {
         use pill_proto::remote_cua::{CuaRpcOp, CuaRpcReply};
         let settings = self.settings();
+        if !settings.enabled && !settings.remote_enabled {
+            // An ask would turn it on, never on for other places too: the
+            // member's two switches, as the hub says it (`target_refusal`).
+            return CuaRpcReply::failed(
+                req.req_id,
+                format!(
+                    "Computer use is off on {}, and it doesn't take computer use from other places: turn on computer use and \u{201c}Allow from other places\u{201d} in Places \u{2192} Computer use.",
+                    self.machine_for(true).words()
+                ),
+            );
+        }
         if !settings.enabled || !self.hub_speaks.load(Ordering::Acquire) {
             let away = self.machine_for(true);
             return CuaRpcReply::failed(req.req_id, format!("Computer use is turned off on {}. {}", away.words(), ask_guidance(&[], &away)));
@@ -1184,7 +1182,12 @@ impl CuaRuntime {
         if old.enabled != settings.enabled {
             tracing::info!(enabled = settings.enabled, "computer use was turned {}", if settings.enabled { "on" } else { "off" });
             let _ = self.changed.send(());
-            if !settings.enabled {
+            if settings.enabled {
+                // Turned on: a call refused once it is off again is a new
+                // step, said at the bottom of its thread's list, never the
+                // old one said again in its place.
+                locked(&self.refused_steps).clear();
+            } else {
                 self.let_everyone_go().await;
             }
         }

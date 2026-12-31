@@ -228,6 +228,7 @@ pub struct Refusal {
 /// module, so it reads the links as they stand.
 #[path = "remote_cua.rs"]
 mod remote_cua;
+pub(crate) use remote_cua::thread_refusal as cua_thread_refusal;
 
 /// When each machine was last seen ([`node_seen`]): a child of this module,
 /// so it reads the nodes as they stand.
