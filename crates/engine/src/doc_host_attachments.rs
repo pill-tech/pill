@@ -29,7 +29,7 @@ use zeron_sync::attachment_store::{
 
 use super::{
     ChatDocHandle, DocHost, EngineError, TRANSFER_BACKOFF_BASE, TRANSFER_BACKOFF_CAP,
-    TransferProgressGuard, lock, new_id, now_ms,
+    Said, TransferProgressGuard, lock, new_id, now_ms,
 };
 use crate::uploads::AttachmentTransfer;
 
@@ -393,13 +393,14 @@ impl DocHost {
         let (Some(id), Some(words)) = (payload.message_id(), payload.message_text()) else {
             return Ok(false);
         };
-        // A row's message has the row's id, and so the outbox's.
+        // An agent's own, sent again, goes ([`Said::clashes`]). A row here is
+        // someone's own, as only the host leaves an agent's in the queue.
+        let mine = Said { by_agent: true, words: Some(words.into_owned()) };
         Ok(self.inner.store.held_sends_for(chat_id)?.iter().any(|send| {
-            let said = send.payload.prompt();
-            // An agent's own, sent again, goes ([`id_taken`]).
-            let agents = matches!(send.payload.body, HeldBody::Command { by_agent: true, .. })
-                || zeron_proto::agent_messages::agent_message_sender(&said).is_some();
-            send.payload.message_id().unwrap_or(&send.id) == id && (said != words || !agents)
+            let by_agent = matches!(send.payload.body, HeldBody::Command { by_agent: true, .. });
+            send.payload.message_id().unwrap_or(&send.id) == id
+                && (matches!(send.payload.body, HeldBody::Row { .. })
+                    || Said::new(by_agent, send.payload.prompt().into()).clashes(&mine))
         }))
     }
 

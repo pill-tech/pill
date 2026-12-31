@@ -9745,6 +9745,7 @@ impl SubagentSink {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         if let Err(err) = self.doc.push_message(&entry) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent steer write failed");
@@ -15139,6 +15140,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
         let current = format!("Current {skill}\nKeep **Markdown**");
@@ -15180,6 +15182,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                by_agent: false,
             })
             .unwrap();
         }
@@ -16759,6 +16762,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let assistant = |parts: Vec<MessagePart>| entry(MessageRole::Assistant, parts);
         const ERRORS: &[&str] = &[
@@ -16900,6 +16904,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let assistant = |parts: Vec<MessagePart>| entry(MessageRole::Assistant, parts);
         const ERRORS: &[&str] = &[
@@ -17037,6 +17042,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let error = "Request contains an invalid argument.";
         // Multibyte prose ends its part; the line comes after a thought.
@@ -17113,6 +17119,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         // One text part, the whole reply one line: cut at the sign.
         let reply = assistant(vec![text("t0", &format!("Done.{ROTATED}"))]);
@@ -17195,6 +17202,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                by_agent: false,
             })
             .collect();
         replay_messages(&entries, edit_entry, prompt)
@@ -17388,6 +17396,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let assistant = |parts: Vec<MessagePart>| entry(MessageRole::Assistant, parts);
         const LIVE: &str = "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal";
@@ -17473,6 +17482,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let entries = vec![
             entry("u1", MessageRole::User, "first"),
@@ -25627,6 +25637,7 @@ mod fresh_fork_owner_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         }
     }
 

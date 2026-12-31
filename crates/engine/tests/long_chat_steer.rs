@@ -231,6 +231,7 @@ async fn a_send_on_an_unwatched_long_chat_reads_no_entry_whole() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
     }

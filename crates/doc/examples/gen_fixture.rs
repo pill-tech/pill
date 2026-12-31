@@ -27,6 +27,7 @@ fn main() {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        by_agent: false,
     })
     .expect("push user message");
 

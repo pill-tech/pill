@@ -65,6 +65,12 @@ pub struct SessionMessageEntry {
     /// the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    /// An agent's message, as the host that wrote it knows from the command
+    /// or the queue row that brought it ([`crate::SessionCommandEntry::by_agent`],
+    /// [`crate::QueuedMessage::by_agent`]). Absent (false) for anyone else's,
+    /// and where an older engine wrote the entry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
 }
 
 /// The doc-resident flat part map (`DocMessagePart` in TS). Distinct from the app-layer
@@ -2482,6 +2488,9 @@ fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Resu
     if let Some(duration_ms) = entry.duration_ms {
         map.insert("durationMs", duration_ms)?;
     }
+    if entry.by_agent {
+        map.insert("byAgent", true)?;
+    }
     Ok(())
 }
 
@@ -2631,6 +2640,8 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         continuation_of: Option<String>,
         #[serde(default)]
         duration_ms: Option<i64>,
+        #[serde(default)]
+        by_agent: bool,
     }
     // Deserialize by reference: the valid-entry path (all but a sliver of
     // reads) must not deep-clone the whole `Value` tree just to keep the
@@ -2645,6 +2656,7 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
             status: raw.status,
             continuation_of: raw.continuation_of,
             duration_ms: raw.duration_ms,
+            by_agent: raw.by_agent,
         }),
         // 2026-08-10 incident rule: a missing field must cost AT MOST what
         // the field carried — never the entry, never the transcript. Rooms
@@ -2710,6 +2722,7 @@ fn salvage_entry(
             .and_then(|s| <MessageStatus as Deserialize>::deserialize(s).ok()),
         continuation_of: str_field("continuationOf"),
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
+        by_agent: obj.get("byAgent").and_then(|x| x.as_bool()).unwrap_or(false),
     })
 }
 
@@ -2910,6 +2923,7 @@ impl<'a> SegmentWriter<'a> {
             status: Some(MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let map = insert_whole(&messages, messages.len(), |map| write_entry(map, &entry))?;
         doc.commit();
@@ -3288,6 +3302,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         for i in 0..200 {
             doc.push_message(&entry(&format!("row-{i}"))).unwrap();
@@ -3360,6 +3375,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let b = Arc::new(SessionDoc::init("b").unwrap());
         for i in 0..5 {
@@ -3415,6 +3431,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let shared: Arc<OnceLock<Arc<SessionDoc>>> = Arc::default();
         let update: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
@@ -3495,6 +3512,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         };
         let a = SessionDoc::init("moves").unwrap();
         for i in 0..20 {
@@ -3512,6 +3530,7 @@ mod tests {
             issued_at: 1,
             edited_at: None,
             delivery_gate: None,
+            by_agent: false,
         };
         a.push_queued(&row("q1")).unwrap();
         a.set_queued_text("q1", "later, edited", 2).unwrap();
@@ -3627,6 +3646,7 @@ mod tests {
             status: None,
             continuation_of: continuation_of.map(Into::into),
             duration_ms: None,
+            by_agent: false,
         };
         for i in 0..50 {
             doc.push_message(&entry(&format!("row-{i}"), None)).unwrap();
@@ -3714,6 +3734,7 @@ mod tests {
             device_id: "dev".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            by_agent: false,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();
@@ -3759,6 +3780,7 @@ mod tests {
             device_id: "dev".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            by_agent: false,
         })
         .unwrap();
         doc.mark_provider_switched().unwrap();
@@ -3785,6 +3807,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: (segment > 0).then(|| "segment-0".into()),
                 duration_ms: None,
+                by_agent: false,
             })
             .unwrap();
         }
@@ -4011,6 +4034,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         }
     }
 
@@ -4279,6 +4303,7 @@ mod tests {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
         let picked = vec![zeron_proto::UserInputAnswer {
@@ -4322,6 +4347,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
         assert_eq!(doc.read_entries().unwrap()[0].parts[0], answered);
@@ -4900,6 +4926,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();
@@ -5039,6 +5066,23 @@ mod tests {
         assert_eq!(entry.id, "m1");
     }
 
+    /// An entry says an agent sent it where one did, read strictly or
+    /// salvaged; one that doesn't say (an older engine's) is not an agent's,
+    /// and nor is anything written for one that isn't.
+    #[test]
+    fn an_entry_keeps_that_an_agent_sent_it() {
+        let doc = SessionDoc::init("c").unwrap();
+        let theirs = user_entry("m1", "theirs");
+        let agents = SessionMessageEntry { by_agent: true, ..user_entry("m2", "agents") };
+        doc.push_message(&theirs).unwrap();
+        doc.push_message(&agents).unwrap();
+        assert_eq!(doc.read_entries().unwrap(), [theirs.clone(), agents.clone()]);
+        assert_eq!(doc.read_entry("m2").unwrap().unwrap(), agents);
+        assert_eq!(serde_json::to_value(&theirs).unwrap().get("byAgent"), None);
+        let salvaged = entry_from_json(serde_json::json!({ "id": "m3", "role": "user", "byAgent": true, "parts": [] }));
+        assert!(salvaged.unwrap().by_agent);
+    }
+
     /// Wave L2b: `entry_from_json` deserializes by reference instead of
     /// cloning the `Value`. The by-reference strict path must decode exactly
     /// what the old owned `from_value` path decoded, and a strict failure
@@ -5081,6 +5125,7 @@ mod tests {
                 status: raw.status,
                 continuation_of: raw.continuation_of,
                 duration_ms: raw.duration_ms,
+                by_agent: false,
             }
         };
         assert_eq!(
@@ -5120,6 +5165,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         })
         .unwrap();
         let huge = "é".repeat(ERROR_MESSAGE_MAX_BYTES);
@@ -5200,6 +5246,7 @@ mod change_guard_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         }
     }
 
@@ -5409,6 +5456,7 @@ mod change_guard_tests {
             issued_at: 1,
             edited_at: None,
             delivery_gate: None,
+            by_agent: false,
         };
         fail_point::fail_nth_fill(1);
         assert!(doc.push_queued(&row).is_err());
@@ -5480,6 +5528,7 @@ mod last_entry_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: continuation_of.map(Into::into),
             duration_ms: None,
+            by_agent: false,
         }
     }
 
@@ -5742,6 +5791,7 @@ mod entry_index_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         }
     }
 
@@ -6624,6 +6674,7 @@ mod fresh_fork_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            by_agent: false,
         }
     }
 
