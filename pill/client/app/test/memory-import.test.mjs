@@ -339,7 +339,8 @@ test("On your machines: each harness's own folder where the hub offers no more; 
       await openSettings(app, "memory");
       const list = () => app.run(`[...document.querySelectorAll('.mmy .mmdt li .us-row')].map((r) => [r.querySelector('.us-row-n').textContent.trim(), r.querySelector('.us-row-s')?.textContent.trim() ?? '', (r.querySelector('.us-row-v') ?? r.querySelector('button'))?.textContent.trim() ?? ''])`);
       const shows = async (want) => {
-        await app.until(`document.querySelectorAll('.mmy .mmdt li .us-row').length === ${want.length}`, 15_000).catch(() => {});
+        // The words themselves waited for: the rows are drawn before the harnesses' list is in, and named by it once it is.
+        for (const until = Date.now() + 15_000; Date.now() < until && J((await list()).map(([n, l]) => [n, l])) !== J(want); ) await new Promise((r) => setTimeout(r, 50));
         assert.deepEqual((await list()).map(([n, l]) => [n, l]), want);
       };
       const devin = ["Devin", "Studio, 3 sessions"];
