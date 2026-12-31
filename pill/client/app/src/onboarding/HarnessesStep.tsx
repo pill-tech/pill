@@ -418,10 +418,10 @@ export interface RowItem {
   id: string;
   label: string;
   account?: string;
-  /** A connected machine has it installed, and it runs there as it is. */
+  /** A connected machine has it installed. */
   here: boolean;
   signedInHere: boolean;
-  /** Here, in a version its first use replaces. */
+  /** Here, but only in a version Pill rules out: its first use installs it anew. */
   outdated?: boolean;
 }
 
