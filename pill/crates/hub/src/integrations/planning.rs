@@ -671,13 +671,16 @@ pub(super) fn manifest_cidrs(manifest: &IntegrationManifest) -> Vec<String> {
 /// elsewhere ([`crate::files::Files::lets_tool_in`]). A program run once per
 /// call that names no host ([`manifest_hosts`]) and no address range
 /// ([`manifest_cidrs`]), whose profiles add none ([`profiles_add_no_host`]),
-/// and is not a browser's: that one talks to its extension on the machine's
+/// that talks to no local socket (`permissions.unix_sockets`: what answers
+/// there has a network of its own, and Windows' sandbox names none), and is
+/// not a browser's: that one talks to its extension on the machine's
 /// own loopback, which no sandboxed run reaches.
 pub(crate) fn runs_offline(manifest: &IntegrationManifest) -> bool {
     manifest.runtime.mode == RuntimeMode::Cli
         && manifest_hosts(manifest).is_empty()
         && manifest_cidrs(manifest).is_empty()
         && profiles_add_no_host(manifest)
+        && manifest.permissions.unix_sockets.is_empty()
         && manifest.auth.ways().iter().all(|way| way.extension_pair.is_none())
 }
 

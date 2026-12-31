@@ -2263,42 +2263,106 @@ pub(crate) fn socket_is_its_own(socket: &Path) -> bool {
 /// ([`socket_is_its_own`]): a socket's link is never followed.
 pub(crate) fn unix_socket_literals(socket: &Path) -> Vec<PathBuf> {
     use std::path::Component;
-    let plain = |path: &Path| path.to_str().is_some_and(|text| !text.contains(['\0', '\r', '\n']));
     let steps_only_down = socket.components().all(|part| !matches!(part, Component::ParentDir | Component::CurDir));
     let (Some(folder), Some(Component::Normal(name))) = (socket.parent(), socket.components().next_back()) else { return Vec::new() };
     // `components` passes over a last `/`, which `lstat` would follow a link by.
     let ends_in_its_name = folder.join(name).as_os_str() == socket.as_os_str();
-    if !socket.is_absolute() || !steps_only_down || !ends_in_its_name || !plain(socket) {
+    if !socket.is_absolute() || !steps_only_down || !ends_in_its_name || !plain_path(socket) {
         return Vec::new();
     }
-    let named: Vec<PathBuf> = named_both_ways([folder.to_path_buf()]).into_iter().map(|folder| folder.join(name)).collect();
+    // Its folder may not be there yet (`/var/run/app`, its daemon down): named
+    // as the system will name it, by the deepest folder above that is.
+    let mut named: Vec<PathBuf> = Vec::new();
+    for folder in as_far_as_real(folder).into_iter().chain([folder.to_path_buf()]) {
+        let path = folder.join(name);
+        if !named.contains(&path) {
+            named.push(path);
+        }
+    }
     if !named.iter().all(|path| socket_is_its_own(path)) {
         return Vec::new();
     }
-    named.into_iter().filter(|path| plain(path)).collect()
+    named.into_iter().filter(|path| plain_path(path)).collect()
+}
+
+/// Whether a rule can name `path` as it is: UTF-8, with no NUL or line break.
+pub(crate) fn plain_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| !text.contains(['\0', '\r', '\n']))
+}
+
+/// `path` as the system names it as far as it is there, links followed, and
+/// what is not there yet after that as given (`/var/run/gone/x` is
+/// `/private/var/run/gone/x` on macOS).
+pub(crate) fn as_far_as_real(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find_map(|above| {
+        let real = std::fs::canonicalize(above).ok()?;
+        let rest = path.strip_prefix(above).ok()?;
+        Some(if rest.as_os_str().is_empty() { real } else { real.join(rest) })
+    })
+}
+
+/// The local sockets a proxied run may connect to, found and checked once,
+/// as the run is made ready: what its Seatbelt profile says of them is
+/// written from here as it stands, and no link is followed again. One moved
+/// since leads the run nowhere: Seatbelt holds a connection to the path it
+/// really ends at.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LocalSockets {
+    /// The exact paths it is let out to.
+    pub(crate) named: Vec<PathBuf>,
+    /// Those, every link on the way to their folders, and each folder above
+    /// any of them: looked up alone, never read or listed.
+    pub(crate) looked_up: Vec<PathBuf>,
+}
+
+impl LocalSockets {
+    /// Let out to `named`, each a path already checked, reached by the links
+    /// `hops`.
+    pub(crate) fn add(&mut self, named: Vec<PathBuf>, hops: &[PathBuf]) {
+        for path in named.iter().chain(hops).flat_map(|path| path.ancestors()) {
+            if !self.looked_up.iter().any(|known| known == path) {
+                self.looked_up.push(path.to_path_buf());
+            }
+        }
+        for path in named {
+            if !self.named.contains(&path) {
+                self.named.push(path);
+            }
+        }
+    }
+
+    /// `sockets` as they are now, each that [`unix_socket_literals`] names,
+    /// whoever's data they are in.
+    #[cfg(test)]
+    pub(crate) fn found(sockets: &[PathBuf]) -> LocalSockets {
+        let mut out = LocalSockets::default();
+        for socket in sockets {
+            let named = unix_socket_literals(socket);
+            if !named.is_empty() {
+                out.add(named, &socket.parent().map(crate::integrations::symlink_hops).unwrap_or_default());
+            }
+        }
+        out
+    }
 }
 
 /// The Seatbelt rules for a proxied run's network and programs, after its
 /// files' ([`crate::integrations`]'s `seatbelt_profile`): no connection in
 /// or out and nothing bound, save its proxy's port on `localhost` when it
-/// has one and a connection out to each of `unix_sockets`, by its exact path
-/// ([`unix_socket_literals`]), and then no hard link made, so no other socket
-/// is given that path; no lookup of the Keychain's or the resolver's
+/// has one and a connection out to each of `unix_sockets`, the exact paths
+/// already checked ([`LocalSockets::named`]) as they are given, and then no
+/// hard link made, so no other socket is given such a path; no lookup of the Keychain's or the resolver's
 /// services; no program run but `exec`'s (the last matching rule wins).
 pub(crate) fn seatbelt_rules(proxy_port: Option<u16>, unix_sockets: &[PathBuf], exec: &ExecAllow) -> String {
     let mut rules = String::from("(deny network-outbound)\n(deny network-inbound)\n(deny network-bind)\n");
     if let Some(port) = proxy_port {
         rules.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"));
     }
-    let mut sockets: Vec<PathBuf> = Vec::new();
-    for path in unix_sockets.iter().flat_map(|socket| unix_socket_literals(socket)) {
-        if !sockets.contains(&path) {
-            rules.push_str(&format!("(allow network-outbound (literal {}))\n", quoted(&path)));
-            sockets.push(path);
-        }
+    for path in unix_sockets {
+        rules.push_str(&format!("(allow network-outbound (literal {}))\n", quoted(path)));
     }
     // Neither `file-write*` nor `network-outbound` covers it.
-    if !sockets.is_empty() {
+    if !unix_sockets.is_empty() {
         rules.push_str("(deny file-link)\n");
     }
     let names = |services: &[&str]| services.iter().map(|name| format!("(global-name \"{name}\")")).collect::<Vec<_>>().join(" ");

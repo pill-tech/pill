@@ -7634,12 +7634,12 @@
               "type": "array",
               "maxItems": 8,
               "uniqueItems": true,
-              "description": "For `mode: cli` alone: local Unix sockets of the hosting node's own a call from elsewhere may connect to (a daemon the tool talks to), each by its exact path: `/` absolute and in a folder (`/var/run/app.sock`), or `~/` in the person's own home (`~/.daemon/app.sock`). Never a pattern, a variable, a quote, `..`, `//` or a `/` at its end. On macOS alone, where the OS sandbox can name one socket: Linux and Windows nodes refuse such a call. The socket must be one of its own (no link of either kind) and never in Pill's own data. A run on the node itself is not held, and needs none of it. Never with `runtime.remote_browser`, nor `~/` with `profiles.isolate_home`.",
+              "description": "For `mode: cli` alone: local Unix sockets of the hosting node's own a call from elsewhere may connect to (a daemon the tool talks to), each by its exact path: `/` absolute and in a folder (`/var/run/app.sock`), or `~/` in the person's own home (`~/.daemon/app.sock`). Never a pattern, a variable, a quote, a control character, `..`, `//` or a `/` at its end, and at most 256 bytes in UTF-8 (the length here counts characters: the validator counts bytes). On macOS alone, where the OS sandbox can name one socket: Linux and Windows nodes refuse such a call. The socket must be one of its own (no link of either kind) and never in Pill's own data. A run on the node itself is not held, and needs none of it. Never with `runtime.remote_browser`, nor `~/` with `profiles.isolate_home`.",
               "items": {
                 "type": "string",
                 "minLength": 3,
                 "maxLength": 256,
-                "pattern": "^(~|/[^/\\u0000-\\u001f\\u007f*?\\[\\]\"'\\\\$`;|&(){}]+)(/[^/\\u0000-\\u001f\\u007f*?\\[\\]\"'\\\\$`;|&(){}]+)+$",
+                "pattern": "^(~|/[^/\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029*?\\[\\]\"'\\\\$`;|&(){}]+)(/[^/\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029*?\\[\\]\"'\\\\$`;|&(){}]+)+$",
                 "not": {
                   "anyOf": [
                     {

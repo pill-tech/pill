@@ -2763,6 +2763,9 @@ fn a_tool_runs_offline_only_where_no_call_of_it_could_reach_the_network() {
     let mut ranged = pandoc.clone();
     ranged.permissions.network_cidrs = v(&["149.154.160.0/20"]);
     assert!(!runs_offline(&ranged), "it dials addresses");
+    let mut talks = pandoc.clone();
+    talks.permissions.unix_sockets = v(&["/var/run/app.sock"]);
+    assert!(!runs_offline(&talks), "a daemon answers it");
     let mut served = pandoc;
     served.runtime.mode = RuntimeMode::StdioMcp;
     assert!(!runs_offline(&served));

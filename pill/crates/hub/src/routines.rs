@@ -471,8 +471,8 @@ fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec,
     }
     // It would find its daemon gone there. Only a Mac's sandbox can name one
     // socket: any other is never told to update.
-    if run.needs_unix_sockets_feature() && !(says(pill_proto::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE) && says(pill_proto::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE)) {
-        return Some(if says(pill_proto::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE) {
+    if run.needs_unix_sockets_feature() && !crate::files::lets_out_to_unix_sockets(&says) {
+        return Some(if crate::files::held_tier(&says) == Some("seatbelt") {
             "the machine that keeps its integration runs a pill.dev from before integrations' local Unix sockets: update it"
         } else {
             "the machine that keeps its integration cannot let a trigger held in its sandbox reach a local Unix socket: keep the integration on a Mac"
@@ -3978,17 +3978,19 @@ mod tests {
     /// for nothing.
     #[test]
     fn a_held_trigger_waits_for_a_mac_that_reaches_its_local_sockets() {
-        use pill_proto::integrations_exec::{IntegrationRunSpec, INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_EGRESS_USER_NETNS_FEATURE as NETNS, INTEGRATION_UNIX_SOCKETS_FEATURE as SOCKETS};
+        use pill_proto::integrations_exec::{IntegrationRunSpec, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_EGRESS_USER_NETNS_FEATURE as NETNS, INTEGRATION_UNIX_SOCKETS_FEATURE as SOCKETS};
         let on = |proxied: bool, path: &str| IntegrationRunSpec { proxied, allowed_unix_sockets: vec![path.into()], ..IntegrationRunSpec::default() };
         let wait = |run: &IntegrationRunSpec, features: &[&str]| trigger_update_wait(run, "macOS 26", |feature| features.contains(&feature));
         let held = on(true, "~/.daemon/app.sock");
-        assert_eq!(wait(&held, &[SEATBELT, SOCKETS]), None);
-        assert!(wait(&held, &[SEATBELT]).unwrap().ends_with("local Unix sockets: update it"));
-        for other in [&[][..], &[NETNS], &[NETNS, SOCKETS]] {
+        assert_eq!(wait(&held, &[EGRESS, SEATBELT, SOCKETS]), None);
+        assert!(wait(&held, &[EGRESS, SEATBELT]).unwrap().ends_with("local Unix sockets: update it"));
+        // As a call is held to ([`crate::files::Files::note_features`]): never
+        // on two tiers' word, nor without egress confinement.
+        for other in [&[][..], &[EGRESS, NETNS], &[EGRESS, NETNS, SOCKETS], &[EGRESS, SEATBELT, NETNS, SOCKETS], &[SEATBELT, SOCKETS]] {
             let why = wait(&held, other).unwrap();
             assert!(why.contains("keep the integration on a Mac") && !why.contains("update"), "{why}");
         }
-        for says in [&[][..], &[SEATBELT, SOCKETS]] {
+        for says in [&[][..], &[EGRESS, SEATBELT, SOCKETS]] {
             let why = wait(&on(true, "/run/../a.sock"), says).expect("never sent");
             assert!(why.contains("`/run/../a.sock`") && !why.contains("update"), "{why}");
             assert_eq!(wait(&on(false, "/run/../a.sock"), says), None, "the machine's own run is not held");

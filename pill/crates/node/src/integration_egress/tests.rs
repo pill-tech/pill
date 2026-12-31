@@ -996,6 +996,12 @@ fn the_seatbelt_rules_deny_every_connection_program_keychain_and_resolver_but_th
     assert!(profile.contains("(subpath \"/Library/Keychains\")") && !profile.contains("HOME"), "{profile}");
 }
 
+/// [`seatbelt_rules`] for `sockets` as they are now.
+#[cfg(unix)]
+fn found_rules(port: Option<u16>, sockets: &[PathBuf], exec: &ExecAllow) -> String {
+    seatbelt_rules(port, &LocalSockets::found(sockets).named, exec)
+}
+
 /// One local socket is let out to by its exact path, after every denial,
 /// and nothing else of the rules moves; with none, they are as they were.
 #[cfg(unix)]
@@ -1008,14 +1014,14 @@ fn the_seatbelt_rules_let_out_to_a_listed_socket_by_its_exact_path_alone() {
     let socket = store.join(".send.sock");
     let rule = format!("(allow network-outbound (literal \"{}\"))\n", socket.display());
     for port in [None, Some(41234)] {
-        let without = seatbelt_rules(port, &[], &exec);
+        let without = found_rules(port, &[], &exec);
         assert!(!without.contains(".send.sock") && without.matches("(allow network").count() == usize::from(port.is_some()), "{without}");
         // Not there yet, then there; listed twice, said once.
         for there in [false, true] {
             if there {
                 std::fs::write(&socket, "").unwrap();
             }
-            let with = seatbelt_rules(port, &[socket.clone(), socket.clone()], &exec);
+            let with = found_rules(port, &[socket.clone(), socket.clone()], &exec);
             assert_eq!(with.matches(&rule).count(), 1, "{with}");
             // With it, no hard link is made; without, that is not said.
             assert!(with.contains(&format!("{rule}(deny file-link)\n")) && !without.contains("file-link"), "{with}");
@@ -1030,14 +1036,14 @@ fn the_seatbelt_rules_let_out_to_a_listed_socket_by_its_exact_path_alone() {
     // name after each.
     let linked = dir.join("linked");
     std::os::unix::fs::symlink(&store, &linked).unwrap();
-    let both = seatbelt_rules(None, &[linked.join(".send.sock")], &exec);
+    let both = found_rules(None, &[linked.join(".send.sock")], &exec);
     assert!(both.contains(&rule) && both.contains(&format!("(literal \"{}\")", linked.join(".send.sock").display())), "{both}");
     assert_eq!(both.matches("(allow network").count(), 2, "{both}");
     // The whole profile says it too, and only for a run that has one.
-    let confine = crate::integrations::Confine { write: vec![store.clone()], unix_sockets: vec![socket.clone()], ..Default::default() };
+    let confine = crate::integrations::Confine { write: vec![store.clone()], unix_sockets: LocalSockets::found(std::slice::from_ref(&socket)), ..Default::default() };
     let profile = crate::integrations::seatbelt_profile(&confine);
     assert!(profile.contains(&rule) && profile.contains("(deny file-link)\n"), "{profile}");
-    let without = crate::integrations::seatbelt_profile(&crate::integrations::Confine { unix_sockets: Vec::new(), ..confine });
+    let without = crate::integrations::seatbelt_profile(&crate::integrations::Confine { unix_sockets: LocalSockets::default(), ..confine });
     assert!(!without.contains("(allow network") && !without.contains("file-link"), "{without}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1055,12 +1061,12 @@ fn the_seatbelt_rules_never_follow_a_sockets_link_nor_take_an_odd_path() {
     }
     std::fs::write(outside.join("host.sock"), "").unwrap();
     let exec = ExecAllow::default();
-    let none = seatbelt_rules(None, &[], &exec);
+    let none = found_rules(None, &[], &exec);
     let socket = store.join(".send.sock");
     // To a socket there is, and to none.
     for target in [outside.join("host.sock"), outside.join("gone.sock")] {
         std::os::unix::fs::symlink(&target, &socket).unwrap();
-        assert_eq!(seatbelt_rules(None, std::slice::from_ref(&socket), &exec), none, "{}", target.display());
+        assert_eq!(found_rules(None, std::slice::from_ref(&socket), &exec), none, "{}", target.display());
         std::fs::remove_file(&socket).unwrap();
     }
     // A second name for a socket elsewhere, till that is its only one; and
@@ -1068,14 +1074,14 @@ fn the_seatbelt_rules_never_follow_a_sockets_link_nor_take_an_odd_path() {
     std::fs::hard_link(outside.join("host.sock"), &socket).unwrap();
     std::os::unix::fs::symlink(&store, dir.join("linked")).unwrap();
     for named in [socket.clone(), dir.join("linked/.send.sock")] {
-        assert_eq!(seatbelt_rules(None, std::slice::from_ref(&named), &exec), none, "a hard link: {}", named.display());
+        assert_eq!(found_rules(None, std::slice::from_ref(&named), &exec), none, "a hard link: {}", named.display());
     }
     std::fs::remove_file(&socket).unwrap();
-    assert_ne!(seatbelt_rules(None, std::slice::from_ref(&socket), &exec), none, "gone: its name alone");
+    assert_ne!(found_rules(None, std::slice::from_ref(&socket), &exec), none, "gone: its name alone");
     // One that cannot be looked at: a folder that is a file, links in a ring.
     std::os::unix::fs::symlink(dir.join("ring"), dir.join("ring")).unwrap();
     for unseen in [outside.join("host.sock/.send.sock"), dir.join("ring/.send.sock")] {
-        assert_eq!(seatbelt_rules(None, std::slice::from_ref(&unseen), &exec), none, "{}", unseen.display());
+        assert_eq!(found_rules(None, std::slice::from_ref(&unseen), &exec), none, "{}", unseen.display());
     }
     // A last `/`: past a link to a folder too, which `lstat` then follows.
     std::os::unix::fs::symlink(&outside, store.join("to-folder")).unwrap();
@@ -1096,18 +1102,18 @@ fn the_seatbelt_rules_never_follow_a_sockets_link_nor_take_an_odd_path() {
         PathBuf::from(format!("{}/to-folder/", store.display())),
         not_utf8,
     ] {
-        assert_eq!(seatbelt_rules(None, std::slice::from_ref(&odd), &exec), none, "{odd:?}");
+        assert_eq!(found_rules(None, std::slice::from_ref(&odd), &exec), none, "{odd:?}");
     }
     // A folder whose real name breaks the line, reached by a plain one: the
     // plain one alone is named.
     let broken = dir.join("bro\nken");
     std::fs::create_dir_all(&broken).unwrap();
     std::os::unix::fs::symlink(&broken, dir.join("plain")).unwrap();
-    let rules = seatbelt_rules(None, &[dir.join("plain/.send.sock")], &exec);
+    let rules = found_rules(None, &[dir.join("plain/.send.sock")], &exec);
     assert_eq!(rules.matches("(allow network").count(), 1, "{rules}");
     assert_eq!(rules.lines().count(), none.lines().count() + 2, "it and no hard link: {rules}");
     // A quote is escaped, never the end of the rule's string.
-    let quote = seatbelt_rules(None, &[dir.join("q\"/.send.sock")], &exec);
+    let quote = found_rules(None, &[dir.join("q\"/.send.sock")], &exec);
     assert!(quote.contains("/q\\\"/.send.sock\"))\n"), "{quote}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1146,8 +1152,9 @@ async fn live_under_seatbelt_allows_only_listed_unix_socket() {
     let path = OsString::from("/usr/bin:/bin");
     let write = vec![store.clone()];
     let exec = exec_allow(&exe, &[], &path, &dir.0, None, &write);
-    let confine = crate::integrations::Confine { write, private: vec![private.clone()], exec_files: exec.files, exec_dirs: exec.dirs, unix_sockets: vec![socket.clone()], ..Default::default() };
-    let made = || crate::integrations::seatbelt_profile(&confine);
+    let confine = crate::integrations::Confine { write, private: vec![private.clone()], exec_files: exec.files, exec_dirs: exec.dirs, unix_sockets: LocalSockets::found(std::slice::from_ref(&socket)), ..Default::default() };
+    // As a run made ready now has it.
+    let made = || crate::integrations::seatbelt_profile(&crate::integrations::Confine { unix_sockets: LocalSockets::found(std::slice::from_ref(&socket)), ..confine.clone() });
     let probe = |profile: String, actions: Vec<String>| {
         let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
         command.arg("-p").arg(profile).arg(&exe).args(["--exact", "integration_egress::tests::probe_child", "--nocapture", "--test-threads=1"]);
@@ -1183,7 +1190,7 @@ async fn live_under_seatbelt_allows_only_listed_unix_socket() {
         ran(&said, &look(seen));
     }
     // Unlisted, the same socket is refused.
-    let unlisted = crate::integrations::seatbelt_profile(&crate::integrations::Confine { unix_sockets: Vec::new(), ..confine.clone() });
+    let unlisted = crate::integrations::seatbelt_profile(&crate::integrations::Confine { unix_sockets: LocalSockets::default(), ..confine.clone() });
     refused(&probe(unlisted, vec![listed.clone()]).await, &listed);
 
     drop(sync);
@@ -1234,7 +1241,7 @@ fn a_listed_socket_in_a_denied_folder_is_looked_up_alone() {
     std::fs::write(daemon.join("secret.txt"), "").unwrap();
     std::os::unix::fs::symlink(&elsewhere, home.join(".linked")).unwrap();
     let (socket, linked) = (daemon.join("app.sock"), home.join(".linked/app.sock"));
-    let confine = crate::integrations::Confine { write: vec![run.clone()], private: vec![home.clone()], unix_sockets: vec![socket.clone(), linked.clone()], ..Default::default() };
+    let confine = crate::integrations::Confine { write: vec![run.clone()], private: vec![home.clone()], unix_sockets: LocalSockets::found(&[socket.clone(), linked.clone()]), ..Default::default() };
     let profile = crate::integrations::seatbelt_profile(&confine);
     let line = |start: &str| profile.lines().find(|line| line.starts_with(start)).unwrap_or_else(|| panic!("{start}: {profile}")).to_owned();
     let literal = |path: &Path| format!("(literal \"{}\")", path.display());
@@ -1256,7 +1263,7 @@ fn a_listed_socket_in_a_denied_folder_is_looked_up_alone() {
     assert_eq!(profile.matches("(allow network").count(), 3, "{profile}");
     assert!(profile.contains("(deny file-link)\n"));
     // Without one, the home is not even looked up.
-    let without = crate::integrations::seatbelt_profile(&crate::integrations::Confine { unix_sockets: Vec::new(), ..confine });
+    let without = crate::integrations::seatbelt_profile(&crate::integrations::Confine { unix_sockets: LocalSockets::default(), ..confine });
     assert!(!without.contains(".daemon") && !without.contains(".linked") && !without.contains(&literal(&home)), "{without}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1293,7 +1300,7 @@ async fn live_under_seatbelt_a_listed_socket_in_a_denied_home_is_reached_alone()
     let path = OsString::from("/usr/bin:/bin");
     let write = vec![run.clone()];
     let exec = exec_allow(&exe, &[], &path, &dir, None, &write);
-    let confine = crate::integrations::Confine { write, private: vec![dir.join("home")], exec_files: exec.files, exec_dirs: exec.dirs, unix_sockets: vec![socket.clone()], ..Default::default() };
+    let confine = crate::integrations::Confine { write, private: vec![dir.join("home")], exec_files: exec.files, exec_dirs: exec.dirs, unix_sockets: LocalSockets::found(std::slice::from_ref(&socket)), ..Default::default() };
     let at = |kind: &str, path: &Path| format!("{kind}:{}", path.display());
     let (reached, seen) = (at("unix_echo", &socket), at("lstat", &socket));
     let onto = format!("hard_link:{}>{}", other.display(), socket.display());
@@ -1315,6 +1322,68 @@ async fn live_under_seatbelt_a_listed_socket_in_a_denied_home_is_reached_alone()
     }
     assert_ne!(said[&onto], "ok", "{said:?}");
     assert!(socket.exists() && !run.join("mine.sock").exists() && unlisted.accept().is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Live: a listed socket whose folder is a link is reached by the path the
+/// manifest writes. With the link moved to another folder once the profile
+/// is made, the socket there is not reached by that path nor by its own, and
+/// the one that was checked still is by its own.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_under_seatbelt_a_listed_socket_through_a_linked_folder_is_held_to_where_it_led() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    // Short paths: a socket's is at most 104 bytes on macOS.
+    let dir = PathBuf::from(format!("/private/tmp/pl-{}", &id[..8]));
+    let (run, home) = (dir.join("run"), dir.join("home"));
+    let (daemon, kept, linked) = (home.join(".daemon"), home.join(".kept"), home.join(".linked"));
+    for folder in [&run, &daemon, &kept] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&daemon, &linked).unwrap();
+    let echo = UnixListener::bind(daemon.join("app.sock")).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in echo.incoming().flatten() {
+            let mut said = [0u8; 4];
+            if stream.read_exact(&mut said).is_ok() {
+                let _ = stream.write_all(&said);
+            }
+        }
+    });
+    let other = UnixListener::bind(kept.join("app.sock")).unwrap();
+    other.set_nonblocking(true).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let path = OsString::from("/usr/bin:/bin");
+    let write = vec![run.clone()];
+    let exec = exec_allow(&exe, &[], &path, &dir, None, &write);
+    let unix_sockets = crate::integrations::resolve_declared_unix_sockets(&["~/.linked/app.sock".into()], Some(&home), std::slice::from_ref(&kept)).unwrap();
+    let confine = crate::integrations::Confine { write, private: vec![home.clone()], exec_files: exec.files, exec_dirs: exec.dirs, unix_sockets, ..Default::default() };
+    let profile = crate::integrations::seatbelt_profile(&confine);
+    let at = |kind: &str, folder: &Path| format!("{kind}:{}", folder.join("app.sock").display());
+    let probe = |actions: Vec<String>| {
+        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
+        command.arg("-p").arg(&profile).arg(&exe).args(["--exact", "integration_egress::tests::probe_child", "--nocapture", "--test-threads=1"]);
+        command.env_clear().env("PILL_EGRESS_PROBE", actions.join(";")).env("PATH", &path).current_dir(&run).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        async move {
+            let out = tokio::time::timeout(Duration::from_secs(60), command.output()).await.expect("the probe ends").unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            eprintln!("a socket through a link: {} {stdout}{}", out.status, String::from_utf8_lossy(&out.stderr));
+            probe_said(&stdout)
+        }
+    };
+    let (by_link, by_name, moved) = (at("unix_echo", &linked), at("unix_echo", &daemon), at("unix", &kept));
+    let said = probe(vec![by_link.clone(), by_name.clone(), moved.clone()]).await;
+    assert_eq!((said[&by_link].as_str(), said[&by_name].as_str()), ("ok", "ok"), "{said:?}");
+    assert!(said[&moved].contains("Operation not permitted"), "{said:?}");
+
+    std::fs::remove_file(&linked).unwrap();
+    std::os::unix::fs::symlink(&kept, &linked).unwrap();
+    let said = probe(vec![by_link.clone(), by_name.clone(), moved.clone()]).await;
+    assert!(said[&by_link].starts_with("denied:") && said[&moved].contains("Operation not permitted"), "{said:?}");
+    assert_eq!(said[&by_name], "ok", "{said:?}");
+    assert!(other.accept().is_err(), "the one it was moved to was reached");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

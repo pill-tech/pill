@@ -1192,11 +1192,15 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   alone, look them up and the folders above them, and make no hard link (`file-link`); the socket's
   folder is never read or listed, and nothing beside it is reached. The call is refused, never run
   with a socket left out, where a path is a link, has a second name (a hard link), is a file or a
-  folder, or is in Pill's own data (the machine's or the hub's, `hub.sock` with it) by any name or
-  through any link. Linux's and Windows' sandboxes cannot name one socket, so such a call is never
+  folder, goes through more links than are followed, or is in Pill's own data (the machine's or the
+  hub's, `hub.sock` with it, there yet or not) by any name or through any link. Each path is found
+  and checked once, and the sandbox is given what was checked: a link moved since leads nowhere.
+  Linux's and Windows' sandboxes cannot name one socket, so such a call is never
   sent there, and is refused there if it is; nor is it sent to a Mac whose Pill is from before this,
   which the hub says to update. A call made on the machine itself is not held in a sandbox and is
-  unchanged.
+  unchanged, but for one given files (`input_files`) and a trigger's run that is held in one: those
+  are held on their own machine as a call from elsewhere is, to the same sockets, and refused where
+  its sandbox cannot name one.
 - **Its programs.** It runs only its own program and what that program needs to start: the
   interpreter its `#!` line names (and the program `/usr/bin/env` runs), on Linux their dynamic
   loader, and the folder its package was installed in (pill's own install, a Homebrew keg, a

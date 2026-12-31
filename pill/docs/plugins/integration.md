@@ -895,7 +895,9 @@ not running. Name the socket and the call may connect to it:
   `~/` one. A path with nothing there yet is let by, and the tool says its
   daemon is down as it would on its machine.
 - The machine's own runs are not held in the sandbox: they need no entry and
-  read none.
+  read none. Two are held there as a call from elsewhere is, and need it: a
+  call given `input_files`, and a trigger's run held in the sandbox. On Linux
+  and Windows such a run is refused, so make the call without `input_files`.
 - The daemon answers outside the sandbox. Name one only where every call the
   integration's levels allow is one an agent elsewhere may ask of it; an
   agent's ask to add the plugin names each under **Local sockets**, and an

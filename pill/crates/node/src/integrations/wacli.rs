@@ -233,7 +233,7 @@ fn delegate_socket_for(runner: &Runner, run: &IntegrationRunSpec, argv: &[String
     if !store.starts_with(std::fs::canonicalize(profile_dir).ok()?) {
         return None;
     }
-    Some(store.join(SEND_SOCK)).filter(|socket| crate::integration_egress::socket_is_its_own(socket))
+    Some(store.join(SEND_SOCK)).filter(|socket| crate::integration_egress::plain_path(socket) && crate::integration_egress::socket_is_its_own(socket))
 }
 
 /// What a call needs of the sync, as wacli v0.31.0 takes its store's lock:

@@ -1373,7 +1373,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         // Asked only where turning it back on would open something: a tool
         // from elsewhere runs held in its host's own sandbox (m2), an
         // offline one on Windows without its setup too.
-        Err(_) if owner_proxy == Some(false) && hosting_node(&entry, true, &access, Some(&runtime)).is_ok_and(|host| way.files.get().is_some_and(|files| files.lets_tool_in(&host, runs_offline(&entry.manifest)))) => {
+        Err(_) if owner_proxy == Some(false) && hosting_node(&entry, true, &access, Some(&runtime)).is_ok_and(|host| way.files.get().is_some_and(|files| files.lets_manifest_in(&host, &entry.manifest))) => {
             return ask_to_reach(way, thread, &entry, &connection_id).await;
         }
         Err(why) => return Err(why),
@@ -1568,14 +1568,14 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         if secret_lease.is_some() {
             return Err(format!("{} `{}` takes no secret lease: it signs in as its profile alone", need.integration, need.op));
         }
-        integration_gates_or_away(|| way.outbox.connected(&host), || files.integration_gates(&host, &op), || format!("{} is away: nothing was run and no approval was used. Retry once it is back.", files.name_of(&host)))?;
+        integration_gates_or_away(|| way.outbox.connected(&host), || files.integration_gates(&host, &op).map_err(confined_said), || format!("{} is away: nothing was run and no approval was used. Retry once it is back.", files.name_of(&host)))?;
     }
     // Never a vault's own run: a vault is read for a lease by the hub alone.
     if secret_lease.is_some() {
         if pill_proto::integrations_exec::VaultKind::of_integration(&integration).is_some() {
             return Err(vault_lease::vault_takes_none(entry.name()));
         }
-        integration_gates_or_away(|| way.outbox.connected(&host), || files.integration_gates(&host, &op), || format!("{} is away: the secret lease is kept for when it is back", files.name_of(&host)))?;
+        integration_gates_or_away(|| way.outbox.connected(&host), || files.integration_gates(&host, &op).map_err(confined_said), || format!("{} is away: the secret lease is kept for when it is back", files.name_of(&host)))?;
     }
     // The run's files, read and ready before anything good once is spent (an
     // approved draft's yes; a call with a lease or a pre-flight's is given
@@ -3193,8 +3193,7 @@ pub(super) async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value)
             let entry = kept.ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?;
             // A tool runs held in its host's own sandbox from elsewhere: a
             // host that cannot hold it is told, never asked for (m2).
-            let offline = runs_offline(&entry.manifest);
-            let lets_in = |host: &NodeId| way.files.get().is_some_and(|files| files.lets_tool_in(host, offline));
+            let lets_in = |host: &NodeId| way.files.get().is_some_and(|files| files.lets_manifest_in(host, &entry.manifest));
             if entry.manifest.runtime.mode == RuntimeMode::Cli && !hosts.iter().all(lets_in) {
                 return Err(why);
             }

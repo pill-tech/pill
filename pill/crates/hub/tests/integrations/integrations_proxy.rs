@@ -1501,7 +1501,7 @@ async fn a_call_naming_local_sockets_goes_only_to_a_mac_that_reaches_them() {
     for (name, more, why) in [
         ("integrations-proxy-sockets", &[INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE][..], None),
         ("integrations-proxy-sockets-old", &[INTEGRATION_EGRESS_SEATBELT_FEATURE], Some("from before integrations' local Unix sockets: update this machine's pill.dev, then retry")),
-        ("integrations-proxy-sockets-linux", &[INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE], Some("sandbox cannot allowlist local Unix sockets for calls from another machine")),
+        ("integrations-proxy-sockets-linux", &[INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE], Some("sandbox cannot allowlist local Unix sockets for a call held in it")),
     ] {
         let features: Vec<&str> = base.iter().chain(more).copied().collect();
         let mut w = World::open_with(name, &features, Runs::Laptop, |hub, plugins, _| {
@@ -1515,7 +1515,8 @@ async fn a_call_naming_local_sockets_goes_only_to_a_mac_that_reaches_them() {
         })
         .await;
         let studio = w.studio_id.clone();
-        w.connect("helped", &studio, None, "standard");
+        let row = w.client.created("integration.connect", json!({ "integration_id": "helped", "default_node": studio }));
+        w.grant("helped", "standard");
         let catalog = {
             let mut client = w.hub.client();
             tokio::task::spawn_blocking(move || client.try_get("read", json!({ "name": "integration.catalog", "args": {} }))).await.unwrap().unwrap()
@@ -1526,6 +1527,10 @@ async fn a_call_naming_local_sockets_goes_only_to_a_mac_that_reaches_them() {
             let refused = w.refused(EXEC_TOOL, args).await;
             assert!(refused.contains(why), "{refused}");
             assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
+            // Nor is its owner asked to turn a switch on that opens nothing.
+            w.client.done("integration.update", json!({ "connection": row, "proxy_allowed": false }));
+            assert!(w.refused(EXEC_TOOL, json!({ "integration": "helped", "args": ["api", "tools"] })).await.contains("only on the machine that keeps it"), "{name}");
+            assert!(w.refused("integration_request_access", json!({ "integration": "helped", "reason": "api" })).await.contains("turned off Other machines and sandboxes"), "{name}");
             continue;
         }
         let call = w.call(EXEC_TOOL, args).await;

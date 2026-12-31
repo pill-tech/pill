@@ -4105,13 +4105,16 @@ impl Runner {
             // Its manifest's local sockets (`permissions.unix_sockets`), and
             // `wacli`'s own.
             let mut unix_sockets = if run.allowed_unix_sockets.is_empty() {
-                Vec::new()
+                crate::integration_egress::LocalSockets::default()
             } else {
                 let mut kept = crate::files::pill_places(&self.data, None, home.as_deref().unwrap_or(Path::new("")));
                 kept.push(self.data.clone());
                 resolve_declared_unix_sockets(&run.allowed_unix_sockets, home.as_deref(), &kept)?
             };
-            unix_sockets.extend(wacli::delegate_socket(self, run, argv, &dir).filter(|own| !unix_sockets.contains(own)));
+            // Its real path already, in the profile's own folder.
+            if let Some(own) = wacli::delegate_socket(self, run, argv, &dir) {
+                unix_sockets.add(vec![own], &[]);
+            }
             let mut confine = Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), unix_sockets, install: self.data.clone(), browser: None };
             if let Some((room, browser)) = &browser {
                 // Never the profile's own folder, which this machine's own
@@ -8850,10 +8853,10 @@ pub(crate) struct Confine {
     /// outbound (`network-outbound` literal only, never bind/inbound, never
     /// arbitrary host sockets): those its manifest declares
     /// ([`resolve_declared_unix_sockets`]) and `wacli`'s own
-    /// `<store>/.send.sock` ([`wacli::delegate_socket`]). Empty for every
-    /// other run.
+    /// `<store>/.send.sock` ([`wacli::delegate_socket`]), found and checked
+    /// once, as the run is made ready. Empty for every other run.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) unix_sockets: Vec<PathBuf>,
+    pub(crate) unix_sockets: crate::integration_egress::LocalSockets,
     /// The node's data folder (Windows: its runs' AppContainer profiles
     /// are named under it, [`crate::integration_egress::w0`]).
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -8932,13 +8935,11 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
     // Each local socket it may connect to is looked up (`stat`), with the
     // folders above it and any link on the way to its folder: one a denied
     // folder holds (`~/.daemon/app.sock`) is reached, and nothing beside it
-    // is read or listed. The socket itself is never a link.
-    for socket in confine.unix_sockets.iter().flat_map(|socket| crate::integration_egress::unix_socket_literals(socket)) {
-        let hops = socket.parent().map(symlink_hops).unwrap_or_default();
-        for dir in socket.ancestors().chain(hops.iter().flat_map(|hop| hop.ancestors())) {
-            if !above.iter().any(|known| known == dir) {
-                above.push(dir.to_path_buf());
-            }
+    // is read or listed. The socket itself is never a link. As they were
+    // checked, never looked for again here.
+    for path in &confine.unix_sockets.looked_up {
+        if !above.contains(path) {
+            above.push(path.clone());
         }
     }
     let literals = above.iter().map(|p| format!("(literal {})", q(p))).collect::<Vec<_>>().join(" ");
@@ -8955,7 +8956,7 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
         write = subpaths(&confine.write),
         private = subpaths(&confine.private),
         own = subpaths(&own),
-        egress = crate::integration_egress::seatbelt_rules(confine.proxy_port, &confine.unix_sockets, &crate::integration_egress::ExecAllow { files: confine.exec_files.clone(), dirs: confine.exec_dirs.clone(), ..Default::default() }),
+        egress = crate::integration_egress::seatbelt_rules(confine.proxy_port, &confine.unix_sockets.named, &crate::integration_egress::ExecAllow { files: confine.exec_files.clone(), dirs: confine.exec_dirs.clone(), ..Default::default() }),
     )
 }
 
@@ -8972,8 +8973,11 @@ fn declared_unix_sockets_check(run: &IntegrationRunSpec, supported: bool) -> Res
     if run.remote_browser {
         return Err("a call that drives a held browser names no local Unix socket: it is never run".into());
     }
+    if run.isolate_home && let Some(path) = run.allowed_unix_sockets.iter().find(|path| path.starts_with("~/")) {
+        return Err(format!("the local socket `{path}` is in the person's own home, and this call has another (`profiles.isolate_home`): it is never run"));
+    }
     if !supported {
-        return Err("this machine's sandbox cannot allowlist local Unix sockets for calls from another machine: use this integration from a thread on the machine itself".into());
+        return Err("this machine's sandbox cannot allowlist local Unix sockets for a call held in it: use this integration from a thread on the machine itself, without `input_files`".into());
     }
     Ok(())
 }
@@ -8984,24 +8988,29 @@ fn declared_unix_sockets_check(run: &IntegrationRunSpec, supported: bool) -> Res
 /// hub's and this node's), however it is named ([`leads_into`]); and each is a
 /// socket of its own, or not there yet: never a link of either kind, a file
 /// or a folder. Said by its path as the manifest writes it, never the
-/// machine's own.
-fn resolve_declared_unix_sockets(declared: &[String], home: Option<&Path>, kept: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    let mut out: Vec<PathBuf> = Vec::new();
+/// machine's own. What is found is what the run's profile says, link by link:
+/// nothing here is looked for a second time.
+pub(crate) fn resolve_declared_unix_sockets(declared: &[String], home: Option<&Path>, kept: &[PathBuf]) -> Result<crate::integration_egress::LocalSockets, String> {
+    let mut out = crate::integration_egress::LocalSockets::default();
     for path in declared {
         let socket = match path.strip_prefix("~/") {
             Some(rest) => home.ok_or_else(|| format!("the local socket `{path}` is in a home folder, and this machine's node has none"))?.join(rest),
             None => PathBuf::from(path),
         };
+        if !symlink_walk(&socket).1 {
+            return Err(format!("the way to the local socket `{path}` goes through more than {SYMLINK_HOPS} links, or one that cannot be read: the call is not run"));
+        }
+        // Each path that is written down is asked of itself, not only the
+        // declared one: a link moved between two looks is caught.
         let literals = crate::integration_egress::unix_socket_literals(&socket);
-        if std::iter::once(&socket).chain(&literals).any(|one| leads_into(one, kept)) {
+        let hops = socket.parent().map(symlink_hops).unwrap_or_default();
+        if std::iter::once(&socket).chain(&literals).chain(&hops).any(|one| leads_into(one, kept)) {
             return Err(format!("the local socket `{path}` is in Pill's own data: no integration's call reaches one there"));
         }
         if literals.is_empty() || !literals.iter().all(|one| is_socket_or_absent(one)) {
             return Err(format!("`{path}` is not a local socket of its own on this machine (it is a link, a file or a folder, or cannot be looked at): the call is not run"));
         }
-        if !out.contains(&socket) {
-            out.push(socket);
-        }
+        out.add(literals, &hops);
     }
     Ok(out)
 }
@@ -9018,31 +9027,61 @@ fn is_socket_or_absent(path: &Path) -> bool {
     }
 }
 
-/// Whether `path` is one of `kept` or in one: as named, through any link on
-/// its way (one that leads nowhere yet too), or by another name for the same
-/// folder. Names are compared in one case, for a disk that is blind to it
-/// (macOS), and folders by what they are too (`/System/Volumes/Data/Users/…`
-/// is `/Users/…`, with no link between them).
+/// Whether `path` is one of `kept` or in one, there yet or not: as named,
+/// through any link on its way (one that leads nowhere yet too), or by
+/// another name for the same folder. Names are compared in one case, for a
+/// disk that is blind to it (macOS), and without the prefix macOS's Data
+/// volume is also reached by ([`one_name`]); folders by what they are too, so
+/// a name for one that is not known here is still that folder. One whose
+/// links cannot all be followed is taken as one that is.
 fn leads_into(path: &Path, kept: &[PathBuf]) -> bool {
-    let caseless = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
-    let kept = both_names(kept);
-    let names: Vec<PathBuf> = kept.iter().map(|one| caseless(one)).collect();
-    // Its deepest folder there is, where links lead, and the rest after it.
-    let real = path.ancestors().find_map(|above| Some(std::fs::canonicalize(above).ok()?.join(path.strip_prefix(above).ok()?)));
-    if std::iter::once(path.to_path_buf()).chain(real).chain(symlink_hops(path)).any(|one| names.iter().any(|name| caseless(&one).starts_with(name))) {
+    let (hops, whole) = symlink_walk(path);
+    if !whole {
+        return true;
+    }
+    let both = |path: &Path| std::iter::once(path.to_path_buf()).chain(crate::integration_egress::as_far_as_real(path));
+    let kept: Vec<PathBuf> = kept.iter().flat_map(|one| both(one)).collect();
+    let names: Vec<PathBuf> = kept.iter().map(|one| one_name(one)).collect();
+    let ways: Vec<PathBuf> = both(path).chain(hops).collect();
+    if ways.iter().any(|way| names.iter().any(|name| one_name(way).starts_with(name))) {
         return true;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let itself = |path: &Path| std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
-        let kept: Vec<_> = kept.iter().filter_map(|one| itself(one)).collect();
-        // Its real folders too: a link's parent is not its target's.
-        let real = std::fs::canonicalize(path.parent().unwrap_or(path)).unwrap_or_default();
-        path.ancestors().chain(real.ancestors()).filter_map(itself).any(|one| kept.contains(&one))
+        // Each folder above a path that is there, by what it is, and the
+        // rest of the path under it.
+        let above = |path: &Path| -> Vec<((u64, u64), PathBuf)> {
+            path.ancestors()
+                .filter_map(|above| {
+                    let meta = std::fs::metadata(above).ok()?;
+                    Some(((meta.dev(), meta.ino()), one_case(path.strip_prefix(above).ok()?)))
+                })
+                .collect()
+        };
+        // The deepest there is of a kept one: itself, with nothing under it,
+        // unless it is not there yet.
+        let kept: Vec<_> = kept.iter().filter_map(|one| above(one).into_iter().next()).collect();
+        ways.iter().flat_map(|way| above(way)).any(|(is, rest)| kept.iter().any(|(held, under)| *held == is && rest.starts_with(under)))
     }
     #[cfg(not(unix))]
     false
+}
+
+/// `path` in one case.
+fn one_case(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+/// `path` in one case, by its usual name where it is given through macOS's
+/// Data volume: `/System/Volumes/Data/Users/…` is `/Users/…`, with no link
+/// between them. No other system has a folder of that name.
+fn one_name(path: &Path) -> PathBuf {
+    let path = one_case(path);
+    match path.strip_prefix("/system/volumes/data") {
+        Ok(rest) => Path::new("/").join(rest),
+        Err(_) => path,
+    }
 }
 
 /// Every link met resolving `path`, as the kernel walks it: each link as
@@ -9055,23 +9094,41 @@ fn leads_into(path: &Path, kept: &[PathBuf]) -> bool {
 /// link (`~/.local/bin/node` → `../../.denied/…`) so names the folder it
 /// really enters, never `bin/../../.denied`.
 pub(crate) fn symlink_hops(path: &Path) -> Vec<PathBuf> {
+    symlink_walk(path).0
+}
+
+/// [`symlink_hops`], and whether that is every link there is: false where
+/// there are more than [`SYMLINK_HOPS`] (a ring of them too), or one of them,
+/// or what may be one, cannot be read.
+fn symlink_walk(path: &Path) -> (Vec<PathBuf>, bool) {
+    use std::io::ErrorKind;
     let mut out: Vec<PathBuf> = Vec::new();
     let mut pending = path.to_path_buf();
-    for _ in 0..SYMLINK_HOPS {
+    let mut followed = 0;
+    loop {
         let parts: Vec<std::path::Component> = pending.components().collect();
         let mut prefix = PathBuf::new();
         let mut found = None;
+        let mut seen = true;
         for (at, part) in parts.iter().enumerate() {
             if !step_lexically(&mut prefix, *part) {
                 continue;
             }
-            if std::fs::symlink_metadata(&prefix).is_ok_and(|meta| meta.file_type().is_symlink()) {
-                found = Some((prefix.clone(), parts[at + 1..].iter().collect::<PathBuf>()));
-                break;
+            match std::fs::symlink_metadata(&prefix) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    found = Some((prefix.clone(), parts[at + 1..].iter().collect::<PathBuf>()));
+                    break;
+                }
+                Ok(_) => {}
+                Err(err) => seen &= matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
             }
         }
-        let Some((link, rest)) = found else { break };
-        let Ok(target) = std::fs::read_link(&link) else { break };
+        let Some((link, rest)) = found else { return (out, seen) };
+        if followed == SYMLINK_HOPS {
+            return (out, false);
+        }
+        followed += 1;
+        let Ok(target) = std::fs::read_link(&link) else { return (out, false) };
         let base = if target.is_absolute() { target } else { link.parent().map_or_else(|| target.clone(), |parent| parent.join(&target)) };
         // Walked again as is (sound, above); named without its `.` and `..`.
         pending = if rest.as_os_str().is_empty() { base } else { base.join(rest) };
@@ -9082,7 +9139,6 @@ pub(crate) fn symlink_hops(path: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    out
 }
 
 /// Add `part` to `prefix` as a path walk does: `.` is nothing, `..` steps
@@ -9116,8 +9172,9 @@ fn lexically_normal(path: &Path) -> PathBuf {
     out
 }
 
-/// The most links [`symlink_hops`] follows.
-const SYMLINK_HOPS: usize = 16;
+/// The most links [`symlink_hops`] follows: as many as Linux does, and more
+/// than macOS (32).
+const SYMLINK_HOPS: usize = 40;
 
 /// The `HOME` a run whose own folders are in `profile` starts with: its own
 /// ([`ISOLATED_HOME`]) where the system gives every run one (`system`:
@@ -14968,7 +15025,7 @@ esac
             }
             let prepared = runner.prepare(&run, &run.argv, false, true).unwrap();
             let store = std::fs::canonicalize(runner.profile_dir(program, "work").unwrap()).unwrap();
-            (prepared.confine.as_ref().expect("held in the OS's sandbox").unix_sockets.clone(), store.join(".send.sock"))
+            (prepared.confine.as_ref().expect("held in the OS's sandbox").unix_sockets.named.clone(), store.join(".send.sock"))
         };
         let send = ["--json", "--lock-wait", "5s", "send", "text", "--to", "1", "--message", "hi"];
         for (argv, read_only) in [(&send[..], false), (&["sync", "health"], false), (&["sync", "health"], true), (&["media", "download", "--id", "1"], false), (&["chats", "mark-read", "--jid", "x"], false)] {
@@ -15000,7 +15057,8 @@ esac
         if crate::integration_egress::supports_unix_socket_allowlist() {
             let home = PathBuf::from(std::env::var_os("HOME").unwrap());
             let prepared = runner.prepare(&run, &run.argv, false, true).unwrap();
-            assert_eq!(prepared.confine.as_ref().unwrap().unix_sockets, [home.join(".pill-test-daemon/app.sock"), PathBuf::from("/var/run/pill-test/app.sock")]);
+            // Neither there yet: the system's own link is followed all the same.
+            assert_eq!(prepared.confine.as_ref().unwrap().unix_sockets.named, [home.join(".pill-test-daemon/app.sock"), PathBuf::from("/private/var/run/pill-test/app.sock"), PathBuf::from("/var/run/pill-test/app.sock")]);
         } else {
             assert_eq!(runner.prepare(&run, &run.argv, false, true).err().as_deref(), Some(why.as_str()));
         }
@@ -15014,6 +15072,13 @@ esac
             assert!(declared_unix_sockets_check(&many, supported).unwrap_err().contains("at most 8"));
             let browser = IntegrationRunSpec { remote_browser: true, ..run.clone() };
             assert!(declared_unix_sockets_check(&browser, supported).unwrap_err().contains("held browser"));
+            // `~/` means nothing beside a home of the profile's own; an
+            // absolute path means what it did.
+            let isolated = IntegrationRunSpec { isolate_home: true, ..run.clone() };
+            let why = declared_unix_sockets_check(&isolated, supported).unwrap_err();
+            assert!(why.contains("profiles.isolate_home") && why.contains("`~/.pill-test-daemon/app.sock`"), "{why}");
+            let absolute = IntegrationRunSpec { allowed_unix_sockets: vec!["/var/run/pill-test/app.sock".into()], ..isolated };
+            assert_eq!(declared_unix_sockets_check(&absolute, supported).is_ok(), supported);
             assert_eq!(declared_unix_sockets_check(&IntegrationRunSpec { allowed_unix_sockets: Vec::new(), ..run.clone() }, supported), Ok(()));
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -15030,13 +15095,14 @@ esac
         let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pds-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
         let (home, daemon) = (dir.join("home"), dir.join("home/.d"));
         std::fs::create_dir_all(&daemon).unwrap();
-        let resolve = |path: &str| resolve_declared_unix_sockets(&[path.to_owned()], Some(&home), &[]);
+        let found = |paths: &[String], home: Option<&Path>| resolve_declared_unix_sockets(paths, home, &[]).map(|sockets| sockets.named);
+        let resolve = |path: &str| found(&[path.to_owned()], Some(&home));
         assert_eq!(resolve("~/.d/app.sock"), Ok(vec![daemon.join("app.sock")]), "not there yet");
         assert_eq!(resolve("~/.gone/app.sock"), Ok(vec![home.join(".gone/app.sock")]), "nor its folder");
         let _app = UnixListener::bind(daemon.join("app.sock")).unwrap();
         let absolute = daemon.join("app.sock").to_str().unwrap().to_owned();
-        assert_eq!(resolve_declared_unix_sockets(&["~/.d/app.sock".into(), absolute.clone()], Some(&home), &[]), Ok(vec![daemon.join("app.sock")]), "one named two ways, once");
-        assert_eq!(resolve_declared_unix_sockets(std::slice::from_ref(&absolute), None, &[]), Ok(vec![daemon.join("app.sock")]), "an absolute one needs no home");
+        assert_eq!(found(&["~/.d/app.sock".into(), absolute.clone()], Some(&home)), Ok(vec![daemon.join("app.sock")]), "one named two ways, once");
+        assert_eq!(found(std::slice::from_ref(&absolute), None), Ok(vec![daemon.join("app.sock")]), "an absolute one needs no home");
         assert!(resolve_declared_unix_sockets(&["~/.d/app.sock".into()], None, &[]).unwrap_err().contains("has none"));
 
         let _other = UnixListener::bind(daemon.join("other.sock")).unwrap();
@@ -15051,9 +15117,22 @@ esac
             assert!(why.contains(&format!("`{path}`")) && !why.contains(home.to_str().unwrap()), "its path as written alone: {why}");
             assert!(resolve_declared_unix_sockets(&["~/.d/app.sock".into(), path], Some(&home), &[]).is_err(), "never run with one left out: {bad}");
         }
-        // A folder reached through a link is fine: the socket is its own.
+        // A folder reached through a link is fine: the socket is its own, and
+        // is named as the system names it too, there yet or not.
         std::os::unix::fs::symlink(&daemon, home.join(".linked")).unwrap();
-        assert_eq!(resolve("~/.linked/app.sock"), Ok(vec![home.join(".linked/app.sock")]));
+        assert_eq!(resolve("~/.linked/app.sock"), Ok(vec![daemon.join("app.sock"), home.join(".linked/app.sock")]));
+        assert_eq!(resolve("~/.linked/not/yet/app.sock"), Ok(vec![daemon.join("not/yet/app.sock"), home.join(".linked/not/yet/app.sock")]));
+        // A ring of links, and more of them than are followed, are said as
+        // that; as many as macOS follows are followed.
+        std::os::unix::fs::symlink(home.join(".ring"), home.join(".ring")).unwrap();
+        std::os::unix::fs::symlink(&daemon, home.join(".l0")).unwrap();
+        for n in 1..=SYMLINK_HOPS {
+            std::os::unix::fs::symlink(home.join(format!(".l{}", n - 1)), home.join(format!(".l{n}"))).unwrap();
+        }
+        assert!(resolve("~/.l31/app.sock").is_ok(), "32 links");
+        for bad in ["~/.ring/app.sock", &format!("~/.l{SYMLINK_HOPS}/app.sock")] {
+            assert!(resolve(bad).unwrap_err().contains("links"), "{bad}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -15094,6 +15173,89 @@ esac
             assert!(resolve(bad, &places).unwrap_err().contains("in Pill's own data"), "{bad}");
         }
         assert!(resolve("~/.daemon/n.sock", &places).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder of Pill's that is not there yet is Pill's all the same: by
+    /// macOS's Data volume, through a link into it that leads nowhere yet,
+    /// however many links come before, or where it is itself named by a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_leads_into_pills_data_before_that_is_there() {
+        use std::os::unix::fs::symlink;
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pdl-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let (home, hub) = (dir.join("home"), dir.join("home/.pill/hub"));
+        std::fs::create_dir_all(&home).unwrap();
+        let by_volume = |path: &Path| PathBuf::from(format!("/System/Volumes/Data{}", path.display()));
+        let under = hub.join("run/n.sock");
+        // Neither the volume's name nor the folder is there on Linux: the
+        // names alone tell, either side, in any case.
+        for there in [false, true] {
+            if there {
+                std::fs::create_dir_all(&hub).unwrap();
+            }
+            for (path, kept) in [(&under, &hub), (&by_volume(&under), &hub), (&under, &by_volume(&hub)), (&by_volume(&under), &by_volume(&hub)), (&PathBuf::from(by_volume(&under).to_str().unwrap().to_uppercase()), &hub)] {
+                assert!(leads_into(path, std::slice::from_ref(kept)), "{} in {}, there: {there}", path.display(), kept.display());
+            }
+            for beside in [by_volume(&home.join(".pill/hubs/n.sock")), by_volume(&home.join(".daemon/n.sock")), PathBuf::from("/System/Volumes/Database/n.sock")] {
+                assert!(!leads_into(&beside, std::slice::from_ref(&hub)), "{}", beside.display());
+            }
+        }
+        // A link by the volume's name into a folder of it that is not there.
+        symlink(by_volume(&hub.join("run")), home.join(".evil")).unwrap();
+        assert!(leads_into(&home.join(".evil/n.sock"), std::slice::from_ref(&hub)));
+        // A kept folder by a link above it, neither there yet nor named so.
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        symlink(dir.join("real"), dir.join("var")).unwrap();
+        assert!(leads_into(&dir.join("real/pill-501/s/n.sock"), &[dir.join("var/pill-501")]));
+        assert!(leads_into(&dir.join("var/pill-501/s/n.sock"), &[dir.join("real/pill-501")]));
+        assert!(!leads_into(&dir.join("var/other/n.sock"), &[dir.join("real/pill-501")]));
+        // Links into it, up to what is followed; past that, and in a ring, no
+        // path is taken to be outside it.
+        symlink(hub.join("later"), home.join(".l0")).unwrap();
+        symlink(dir.join("real"), home.join(".o0")).unwrap();
+        for n in 1..=SYMLINK_HOPS {
+            for chain in ["l", "o"] {
+                symlink(home.join(format!(".{chain}{}", n - 1)), home.join(format!(".{chain}{n}"))).unwrap();
+            }
+        }
+        symlink(home.join(".ring"), home.join(".ring")).unwrap();
+        for n in [0, 15, 16, 31, SYMLINK_HOPS - 1, SYMLINK_HOPS] {
+            assert!(leads_into(&home.join(format!(".l{n}/n.sock")), std::slice::from_ref(&hub)), "{n}");
+        }
+        assert!(!leads_into(&home.join(format!(".o{}/n.sock", SYMLINK_HOPS - 1)), std::slice::from_ref(&hub)));
+        assert!(leads_into(&home.join(format!(".o{SYMLINK_HOPS}/n.sock")), std::slice::from_ref(&hub)), "too many to tell");
+        assert!(leads_into(&home.join(".ring/n.sock"), std::slice::from_ref(&hub)));
+        assert_eq!(symlink_walk(&home.join(".gone/n.sock")), (Vec::new(), true), "what is not there is no link");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A link moved into Pill's data once its socket was checked changes
+    /// nothing: the profile says what was checked, by the paths it was
+    /// checked at, and a call made ready after is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moved_after_a_socket_is_checked_is_never_followed_again() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pdf-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let (home, data) = (dir.join("home"), dir.join("home/.pill/node"));
+        let (daemon, linked) = (home.join(".daemon"), home.join(".linked"));
+        for folder in [&daemon, &data.join("shims")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let _shim = std::os::unix::net::UnixListener::bind(data.join("shims/app.sock")).unwrap();
+        std::os::unix::fs::symlink(&daemon, &linked).unwrap();
+        let resolve = || resolve_declared_unix_sockets(&["~/.linked/app.sock".into()], Some(&home), std::slice::from_ref(&data));
+        let confine = Confine { private: vec![home.clone()], unix_sockets: resolve().unwrap(), ..Default::default() };
+        let before = seatbelt_profile(&confine);
+        std::fs::remove_file(&linked).unwrap();
+        std::os::unix::fs::symlink(data.join("shims"), &linked).unwrap();
+        let after = seatbelt_profile(&confine);
+        assert_eq!(before, after);
+        for named in [daemon.join("app.sock"), linked.join("app.sock")] {
+            assert!(after.contains(&format!("(allow network-outbound (literal \"{}\"))\n", named.display())), "{after}");
+        }
+        assert!(after.contains("(deny file-link)\n") && after.matches("(allow network").count() == 2 && !after.contains(".pill/node"), "{after}");
+        assert!(resolve().unwrap_err().contains("in Pill's own data"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

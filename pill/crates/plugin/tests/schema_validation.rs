@@ -3832,7 +3832,8 @@ fn text_shown_as_written_refuses_the_validators_own_format_characters() {
 
 /// `permissions.unix_sockets` reads alike in the schema and the validator: a
 /// `cli`'s alone, each one exact path, never beside a held browser, and none
-/// in `~/` beside a `HOME` of the profile's own.
+/// in `~/` beside a `HOME` of the profile's own. But for its length: JSON
+/// Schema counts characters, the validator the bytes a socket's path takes.
 #[test]
 fn unix_sockets_read_alike_in_the_schema_and_the_validator() {
     use pill_proto::integrations_exec::unix_socket_path_check;
@@ -3863,13 +3864,18 @@ fn unix_sockets_read_alike_in_the_schema_and_the_validator() {
     assert_eq!(whole(&with(template(), json!(["/run/a.sock"]), &|m| m["runtime"]["remote_browser"] = json!(true))), (false, false), "a held browser");
 
     let item = schema.pointer("/$defs/integration/properties/permissions/properties/unix_sockets/items").expect("an item schema");
-    let too_long = format!("/run/{}", "a".repeat(252));
+    let (longest, too_long) = (format!("/run/{}", "a".repeat(251)), format!("/run/{}", "a".repeat(252)));
     for path in [
         "/var/run/app.sock", "~/.app.sock", "~/Library/Application Support/App/a.sock", "/run/a..b/...", "", "/", "~", "~/", "~root/a.sock", "a.sock", "./a.sock", "/a.sock", "/run//a.sock", "/run/a.sock/", "/run/./a.sock", "/run/../a.sock", "~/..", "~/.", " /run/a.sock", "/run/a.sock ",
-        "/run/a\nb", "/run/a.sock\n", "/run/a\u{7f}", "/run/*.sock", "/run/a?", "/run/[a]", "/run/a\"", "/run/a'", "/run/a\\b", "/run/$A/b", "/run/`a`", "/run/a;b", "/run/a|b", "/run/a&b", "/run/(a)", "/run/{a}", too_long.as_str(),
+        "/run/a\nb", "/run/a.sock\n", "/run/a\u{7f}", "/run/*.sock", "/run/a?", "/run/[a]", "/run/a\"", "/run/a'", "/run/a\\b", "/run/$A/b", "/run/`a`", "/run/a;b", "/run/a|b", "/run/a&b", "/run/(a)", "/run/{a}", "/run/a\u{80}b", "/run/a\u{85}b", "/run/a\u{9f}b", "/run/a\u{a0}b", "/run/a\u{2028}b", "/run/a\u{2029}b", "/r\u{85}n/a.sock", "/run/caf\u{e9}.sock", too_long.as_str(), longest.as_str(),
     ] {
         assert_eq!(validator.passes(item, &json!(path), "/permissions/unix_sockets/0"), unix_socket_path_check(path).is_ok(), "{path:?}");
     }
+    // 131 characters, 257 bytes: the validator's to refuse.
+    let wide = format!("/run/{}", "\u{e9}".repeat(126));
+    assert_eq!((wide.chars().count(), wide.len()), (131, 257));
+    assert!(validator.passes(item, &json!(wide), "/permissions/unix_sockets/0") && unix_socket_path_check(&wide).is_err());
+    assert_eq!(whole(&with(template(), json!([wide]), &nothing)), (true, false), "bytes, not characters");
 }
 
 /// `#21275` Minor 4: the schema's `runtime.exec_helpers` item refuses

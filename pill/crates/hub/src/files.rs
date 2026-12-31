@@ -1274,10 +1274,11 @@ impl Files {
         // tunnels nowhere.
         let ports = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE);
         self.integration_egress_ports.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), ports);
-        let tier = confines.then(|| confinement_tier(features)).flatten();
+        let said = |feature: &str| features.iter().any(|f| f == feature);
+        let tier = held_tier(said);
         // Said beside egress confinement in macOS's Seatbelt alone: no other
         // tier can name one socket, whatever a node says.
-        let unix_sockets = held.egress && tier == Some("seatbelt") && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE);
+        let unix_sockets = lets_out_to_unix_sockets(said);
         self.integration_unix_sockets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), unix_sockets);
         let mut tiers = self.integration_confinement_tier.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match tier {
@@ -4504,6 +4505,15 @@ impl Files {
         held.sandbox || (offline && held.refuses(false, true).is_none())
     }
 
+    /// Whether `node` would run a call from elsewhere of the tool `manifest`
+    /// describes: it lets it in ([`Self::lets_tool_in`]), and to the local
+    /// sockets it declares, if any
+    /// ([`Self::reaches_integration_unix_sockets`]). Where not, turning Other
+    /// machines and sandboxes on would open nothing.
+    pub(crate) fn lets_manifest_in(&self, node: &NodeId, manifest: &pill_plugin::integration::IntegrationManifest) -> bool {
+        self.lets_tool_in(node, crate::integrations::runs_offline(manifest)) && (manifest.permissions.unix_sockets.is_empty() || self.reaches_integration_unix_sockets(node))
+    }
+
     /// Whether `node` said, at its last welcome, that it holds a call from
     /// elsewhere to its manifest's network alone
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]):
@@ -7501,12 +7511,27 @@ pub(crate) fn thread_folders(store: &SqliteStore, thread: &ThreadId, node: Optio
 /// The one confinement tier among `features`
 /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES`]):
 /// none when a node says none, or more than one (never taken on trust).
-fn confinement_tier(features: &[String]) -> Option<&'static str> {
-    let said: Vec<&'static str> = pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.iter().filter(|(feature, _)| features.iter().any(|f| f == feature)).map(|(_, tier)| *tier).collect();
+fn confinement_tier(says: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let said: Vec<&'static str> = pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.iter().filter(|(feature, _)| says(feature)).map(|(_, tier)| *tier).collect();
     match said.as_slice() {
         [one] => Some(one),
         _ => None,
     }
+}
+
+/// The tier a node that `says` its features holds a call from elsewhere in
+/// ([`confinement_tier`]): taken beside egress confinement, or in a Windows
+/// container, alone.
+pub(crate) fn held_tier(says: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let held = pill_proto::integrations_exec::CallsHeld::said(&says);
+    if held.egress || held.container { confinement_tier(says) } else { None }
+}
+
+/// Whether a node that `says` its features lets a call from elsewhere out to
+/// the local sockets its manifest declares: said beside egress confinement in
+/// macOS's Seatbelt alone. The one rule for a call and for a trigger.
+pub(crate) fn lets_out_to_unix_sockets(says: impl Fn(&str) -> bool) -> bool {
+    pill_proto::integrations_exec::CallsHeld::said(&says).egress && held_tier(&says) == Some("seatbelt") && says(pill_proto::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE)
 }
 
 /// A profile where it is kept: the node, its integration and its slug.
@@ -7702,7 +7727,8 @@ fn egress_ports_gate(op: &pill_proto::integrations_exec::IntegrationOp, egress_p
 /// [`integration_gate`] lets it have the call: none, and there is nothing to
 /// ask. A Mac from before (`tier`: Seatbelt) is told to update; any other
 /// system's sandbox cannot name one socket, so it is told that, never to
-/// update.
+/// update. A call given files is held in its own machine's sandbox too, so
+/// the way out it is told is one given none.
 pub fn unix_sockets_gate(op: &pill_proto::integrations_exec::IntegrationOp, unix_sockets: bool, tier: Option<&str>, machine: &str) -> Result<(), String> {
     let Some(run) = op.run().filter(|run| run.needs_unix_sockets_feature()) else { return Ok(()) };
     pill_proto::integrations_exec::unix_sockets_check(&run.allowed_unix_sockets).map_err(|why| format!("{}: {why}", run.integration_id))?;
@@ -7712,7 +7738,7 @@ pub fn unix_sockets_gate(op: &pill_proto::integrations_exec::IntegrationOp, unix
     if tier == Some("seatbelt") {
         return Err(format!("{machine} runs a pill.dev from before integrations' local Unix sockets: update this machine's pill.dev, then retry"));
     }
-    Err(format!("{machine}'s sandbox cannot allowlist local Unix sockets for calls from another machine: use this integration from a thread on {machine} itself"))
+    Err(format!("{machine}'s sandbox cannot allowlist local Unix sockets for a call held in it: use this integration from a thread on {machine} itself, without `input_files`"))
 }
 
 #[cfg(test)]
@@ -8750,6 +8776,17 @@ mod waiting_tests {
         }
         says(&[EXEC, PROFILES, SANDBOX, SEATBELT, SOCKETS]);
         assert!(!files.reaches_integration_unix_sockets(&node), "nor without egress confinement");
+        says(&[&base[..], &[SEATBELT, NETNS, SOCKETS]].concat());
+        assert!(!files.reaches_integration_unix_sockets(&node), "nor beside a second tier");
+        // Its owner is asked to let a tool that names one in from elsewhere
+        // only where that would open something.
+        let plain: pill_plugin::integration::IntegrationManifest = serde_json::from_str(include_str!("../../../plugins/integrations/pandoc/pill-plugin.json")).unwrap();
+        let mut talks = plain.clone();
+        talks.permissions.unix_sockets = vec!["/run/app.sock".into()];
+        for (features, lets) in [(&[&base[..], &[SEATBELT, SOCKETS]].concat(), true), (&[&base[..], &[SEATBELT]].concat(), false), (&[&base[..], &[NETNS, SOCKETS]].concat(), false), (&vec![EXEC, PROFILES, CONTAINER], false)] {
+            says(features);
+            assert_eq!((files.lets_manifest_in(&node, &talks), files.lets_manifest_in(&node, &plain)), (lets, true), "{features:?}");
+        }
         says(&[&base[..], &[SEATBELT, SOCKETS]].concat());
         files.forget_node(&node);
         assert!(!files.reaches_integration_unix_sockets(&node) && !files.holds(&node));
@@ -10690,7 +10727,7 @@ mod integration_gate_tests {
         assert_eq!(unix_sockets_gate(&named(true, &socket), true, Some("seatbelt"), "Studio"), Ok(()));
         assert_eq!(unix_sockets_gate(&named(true, &socket), false, Some("seatbelt"), "Studio").unwrap_err(), "Studio runs a pill.dev from before integrations' local Unix sockets: update this machine's pill.dev, then retry");
         for tier in [Some("user_netns"), Some("landlock_tcp"), Some("appcontainer"), None] {
-            assert_eq!(unix_sockets_gate(&named(true, &socket), false, tier, "Rig").unwrap_err(), "Rig's sandbox cannot allowlist local Unix sockets for calls from another machine: use this integration from a thread on Rig itself", "{tier:?}");
+            assert_eq!(unix_sockets_gate(&named(true, &socket), false, tier, "Rig").unwrap_err(), "Rig's sandbox cannot allowlist local Unix sockets for a call held in it: use this integration from a thread on Rig itself, without `input_files`", "{tier:?}");
         }
         for (says, tier) in [(true, Some("seatbelt")), (false, Some("seatbelt")), (false, Some("user_netns")), (false, None)] {
             assert_eq!(unix_sockets_gate(&named(true, &[]), says, tier, "Studio"), Ok(()), "a run naming none needs nothing new");
@@ -10705,7 +10742,7 @@ mod integration_gate_tests {
     #[test]
     fn a_nodes_confinement_tier_is_the_one_it_says() {
         use pill_proto::integrations_exec::{INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE};
-        let said = |features: &[&str]| super::confinement_tier(&features.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>());
+        let said = |features: &[&str]| super::confinement_tier(|feature| features.contains(&feature));
         assert_eq!(said(&[INTEGRATION_EGRESS_USER_NETNS_FEATURE]), Some("user_netns"));
         assert_eq!(said(&[INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE]), Some("landlock_tcp"));
         assert_eq!(said(&[INTEGRATION_EGRESS_SEATBELT_FEATURE]), Some("seatbelt"));
