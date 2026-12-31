@@ -81,7 +81,8 @@ test("a short landscape window by touch: a thread's More keeps 44px rows, inside
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
     await byTouch(app);
-    assert.equal(await app.run(`document.querySelector('.app.r27')?.classList.contains('phn')`), true, "a phone on its side: the phone's frame");
+    // A phone on its side: the phone's frame, drawn a moment after the window's new size (100-270 ms), so waited for.
+    await app.until(`!!document.querySelector('.app.r27.phn')`, 15_000);
     const id = app.world.threads[0];
     await app.run(`(__pill.go({ project: __pill.the().row('thread', ${J(id)})?.project ?? null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
     await app.until(`!!document.querySelector('#th-title') && !!document.querySelector('.app.r27>.th>.thh [aria-label=More]')`, 15_000);
