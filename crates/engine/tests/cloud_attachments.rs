@@ -1019,6 +1019,44 @@ async fn a_refused_upload_tells_the_user_and_a_retry_sends_it() {
     core.shutdown().await;
 }
 
+/// An agent picks its message's id: never that of one still in the outbox,
+/// uploading, failed or a queued row, which would go out after it and run
+/// unseen, the agent's words shown for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_words_never_go_under_the_id_of_a_held_send() {
+    let tmp = tempfile::tempdir().unwrap();
+    let edge = FakeEdge::start().await;
+    edge.fail_puts(&[413]);
+    let core = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
+    let agents = |id: &str, words: &str| {
+        let payload = SessionCommandPayload::Run { request: text_request(words), message_id: id.into() };
+        core.doc_host.queue_agent_command(CHAT, payload)
+    };
+    let refused = |id: &str| {
+        let why = agents(id, "unseen").expect_err(id).to_string();
+        assert!(why.contains("already has another message"), "{id}: {why}");
+    };
+    stage(&core, "up-1").await;
+    send(&core, "m1", "up-1").await;
+    wait_for(|| held(&core).first().is_some_and(|s| s.failure.is_some()), "the failure").await;
+    refused("m1");
+
+    // Those still on their way, behind one whose file won't go yet.
+    edge.fail_puts(&[503; 50]);
+    stage(&core, "up-2").await;
+    send(&core, "m2", "up-2").await;
+    let row = core.doc_host.queue_message(CHAT, "a queued one", Vec::new()).unwrap();
+    agents("m3", "mine").unwrap();
+    assert_eq!(held(&core).len(), 4, "the premise");
+    for id in ["m2", row.as_str(), "m3"] {
+        refused(id);
+    }
+    // Its own, again, is the one shown.
+    agents("m3", "mine").unwrap();
+    assert!(commands(&core).is_empty());
+    core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_gone_from_this_device_says_so() {
     let tmp = tempfile::tempdir().unwrap();

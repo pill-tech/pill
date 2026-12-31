@@ -5513,7 +5513,8 @@ impl DocHost {
 
     /// [`Self::queue_command`] for an agent, which picks its message's id:
     /// refused where this chat has other words under it ([`id_taken`]), as
-    /// far as its transcript is here. The host looks again as it runs it
+    /// far as its transcript is here, or this device still holds them to send
+    /// ([`Self::held_under_id`]). The host looks again as it runs it
     /// ([`Self::execute`]). One at a time, so that of two sent at once under
     /// one id the second finds the first.
     pub fn queue_agent_command(
@@ -5523,7 +5524,8 @@ impl DocHost {
     ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
         let _one = lock(&handle.agent_sends);
-        if id_taken(&handle, None, &payload)? {
+        // The outbox first: what leaves it is in the chat before it is gone.
+        if self.held_under_id(chat_id, &payload)? || id_taken(&handle, None, &payload)? {
             return Err(EngineError::Other(ID_TAKEN.into()));
         }
         self.queue_command_from(chat_id, payload, Vec::new(), true)
@@ -7910,8 +7912,10 @@ impl DocHost {
                 };
                 // Nor does an agent say where a chat runs: the engine it asked
                 // goes by its own row of the chat, which may be behind, or be
-                // one the agent made there. This host's own says.
-                if entry.by_agent
+                // one the agent made there. This host's own says. (No agent's
+                // send names a worktree: words that only look like one's do.)
+                if by_agent
+                    && worktree_spec.is_none()
                     && let Some(ws) = self.workspace()
                     && let Some(chat) = ws.chat(chat_id)?
                     && chat.device_id == self.inner.config.device_id
@@ -11718,8 +11722,12 @@ mod sent_message_tests {
         let (set, other) = (folder("set"), folder("other"));
         let device = rig.host().device_id().to_owned();
         rig.core.workspace.create_chat(CHAT, None, Some(&device), None, Some(set.clone())).unwrap();
-        for (id, by_agent, runs_in) in [("agents", true, &set), ("persons", false, &other)] {
-            let mut run = SessionCommandEntry { by_agent, ..Rig::run(id, id, id) };
+        // An engine from before the mark says it is an agent's by its first line alone.
+        let headed = zeron_proto::agent_messages::agent_message("Asker (asker)", "asker", "older");
+        for (id, words, by_agent, runs_in) in
+            [("agents", "agents", true, &set), ("persons", "persons", false, &other), ("older", &headed, false, &set)]
+        {
+            let mut run = SessionCommandEntry { by_agent, ..Rig::run(id, id, words) };
             if let SessionCommandPayload::Run { request, .. } = &mut run.payload {
                 request.cwd = other.clone();
             }

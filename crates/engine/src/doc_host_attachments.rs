@@ -385,6 +385,19 @@ impl DocHost {
             .collect()
     }
 
+    /// Whether this chat's outbox has other words than `payload`'s under the
+    /// message id it is sent under. One that failed counts: its person's retry
+    /// sends it still, and it would run with the other's words shown for it.
+    pub(super) fn held_under_id(&self, chat_id: &str, payload: &SessionCommandPayload) -> Result<bool, EngineError> {
+        let (Some(id), Some(words)) = (payload.message_id(), payload.message_text()) else {
+            return Ok(false);
+        };
+        // A row's message has the row's id, and so the outbox's.
+        Ok(self.inner.store.held_sends_for(chat_id)?.iter().any(|send| {
+            send.payload.message_id().unwrap_or(&send.id) == id && send.payload.prompt() != words
+        }))
+    }
+
     /// A retried command whose host never got the bytes goes through the store
     /// again, when this device still has them. (`false`: they were sent from
     /// elsewhere, or this chat doesn't use the store; carry on as before.)
