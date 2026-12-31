@@ -54,6 +54,10 @@ pub(super) struct Script<'a> {
     /// Every other object it writes that names an integration: what a run
     /// left unread may be given.
     pub objects: Vec<Run<'a>>,
+    /// [`Self::rest`] with the integration each of [`Self::objects`] names
+    /// blanked: what is left to tell by its words (an object in a string).
+    /// Empty where no run is left unread.
+    pub untold: String,
     /// The strings [`Self::rest`] keeps, trimmed.
     pub texts: Vec<&'a str>,
 }
@@ -220,19 +224,27 @@ impl<'a> Words<'a> {
             blank.extend(words.said_by(open, &fields, end));
             runs.push(run);
         }
-        let mut objects = Vec::new();
+        let (mut objects, mut told) = (Vec::new(), Vec::new());
         if unread {
-            let others = (0..words.tokens.len()).filter(|at| words.mark(*at, b'{') && !taken.contains(at));
-            objects.extend(others.filter_map(|at| words.run(&words.object(at)?.0)));
+            for at in (0..words.tokens.len()).filter(|at| words.mark(*at, b'{') && !taken.contains(at)) {
+                let Some((fields, _)) = words.object(at) else { continue };
+                let Some(run) = words.run(&fields) else { continue };
+                objects.push(run);
+                told.extend(fields.iter().filter(|field| words.text(field.key) == "integration").map(|field| words.span(field.key..field.value.end)));
+            }
         }
         let mut rest = code.as_bytes().to_vec();
         for gone in &blank {
             rest[gone.clone()].fill(b' ');
         }
-        let rest = String::from_utf8(rest).ok()?;
+        let mut untold = if unread { rest.clone() } else { Vec::new() };
+        for gone in told {
+            untold[gone].fill(b' ');
+        }
+        let (rest, untold) = (String::from_utf8(rest).ok()?, String::from_utf8(untold).ok()?);
         let kept = |at: &Range<usize>| rest[at.clone()] == code[at.clone()];
         let texts = words.tokens.iter().filter(|token| token.kind == Kind::Text { plain: true } && kept(&token.at)).map(|token| code[token.at.clone()].trim()).collect();
-        Some((Script { rest, runs, unread, objects, texts }, relayed))
+        Some((Script { rest, runs, unread, objects, untold, texts }, relayed))
     }
 
     /// What the object at `open..end`, a run's, says in full: all of it, or
