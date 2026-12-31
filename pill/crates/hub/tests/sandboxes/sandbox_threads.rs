@@ -8218,6 +8218,63 @@ async fn a_hub_started_again_stops_a_sandbox_it_left_running_asleep() {
     assert_eq!(m.hub.sandbox_links.binding(&thread).unwrap().state, BindingState::Sleeping, "asleep still: its next turn wakes it");
 }
 
+/// A hub that ended as a thread's sandbox was being woken, with no turn
+/// waiting for it, has it asleep as it starts again, taking no room, and
+/// stops it where its provider had woken it by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_started_again_has_a_sandbox_it_was_waking_asleep_and_stopped() {
+    use pill_hub::clock::Clock as _;
+    let mut m = setup_many("sandbox-restart-woken", &[("Mock Cloud", CLOUD)]).await;
+    let (here, provider) = (m.provs[0].here.clone(), m.provs[0].provider.clone());
+    std::fs::write(here.join("lists-boxes"), "").unwrap();
+    a_box(&here, "sb-woken", "running");
+    let thread = thread_at(&mut m, "Woken as the hub stopped", &format!("sandbox:{}", provider.id));
+    let b = binding_of(&thread, &provider, "sb-woken", BindingState::Waking, m.clock.now());
+    m.hub.sandbox_links.put_binding_for_tests(&b).unwrap();
+    assert_eq!(live_at(&m.hub, &provider), 1, "being woken takes room");
+    let m = m.restart().await;
+    assert_eq!(live_at(&m.hub, &provider), 0, "asleep, it takes none");
+    wait_for("the sandbox woken as the hub stopped to be stopped", || lines(&here.join("stops")) == vec!["sb-woken".to_owned()]).await;
+    let b = m.hub.sandbox_links.binding(&thread).unwrap();
+    assert_eq!((b.state, b.sandbox_id.as_str()), (BindingState::Sleeping, "sb-woken"), "its files kept: its next turn wakes it");
+}
+
+/// Threads' sandboxes taking room at `provider` now.
+fn live_at(hub: &Hub, provider: &SandboxProvider) -> usize {
+    hub.sandbox_links.thread_vm_counts().expect("counted").get(&provider.id).map_or(0, |c| c.live)
+}
+
+/// A sandbox made but never reached as the hub ended, with no turn waiting
+/// for it, is let go as the hub starts again: destroyed, its secret gone,
+/// and its room free, so another thread's is made under a limit of one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_started_again_lets_go_a_sandbox_made_and_never_reached() {
+    use pill_hub::sandbox_links::Binding;
+    let mut m = setup_many("sandbox-restart-unreached", &[("Mock Cloud", CLOUD)]).await;
+    let provider = m.provs[0].provider.clone();
+    let at = format!("sandbox:{}", provider.id);
+    m.member.done("sandbox_provider.update", json!({ "provider": provider.id, "max_threads": 1 }));
+    let first = thread_at(&mut m, "Made as the hub stopped", &at);
+    let (_, conn) = ensure_at(&mut m, &first, &[0], EnsureOpts::default(), 0).await;
+    let first_box = conn.sandbox.clone();
+    drop(conn);
+    let links = m.hub.sandbox_links.clone();
+    wait_for("the dropped link to be seen", || links.live(&first).is_none()).await;
+    // As one whose `create` answered and that was not dialled yet is kept.
+    links.put_binding_for_tests(&Binding { state: BindingState::Creating, ..links.binding(&first).unwrap() }).unwrap();
+    drop(links);
+    let mut m = m.restart().await;
+    let links = m.hub.sandbox_links.clone();
+    wait_for("the unreached sandbox to be destroyed", || lines(&m.provs[0].here.join("destroyed")) == vec![first_box.clone()]).await;
+    wait_for("its binding to go", || links.binding(&first).is_none()).await;
+    wait_for("its room to be free", || live_at(&m.hub, &provider) == 0).await;
+    let secret = format!("sandbox_thread:{first}");
+    assert!(!m.hub.keys.secret_names().iter().any(|(name, _)| name == &secret), "no secret left behind");
+    let second = thread_at(&mut m, "New after the restart", &at);
+    let (_, _conn) = ensure_at(&mut m, &second, &[0], EnsureOpts::default(), 0).await;
+    assert_eq!(links.binding(&second).unwrap().state, BindingState::Running);
+}
+
 /// A thread's sandbox gone at its provider, `stop` saying `not_found`
 /// (a purged VM): the reaper lets it go for good, once, with no `destroy`
 /// asked; it is no longer counted live, never stopped again, and the

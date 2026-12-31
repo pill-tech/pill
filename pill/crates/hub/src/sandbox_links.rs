@@ -2126,6 +2126,15 @@ impl SandboxLinks {
                 let _ = keys.drop_secret(&b.secret_key);
                 continue;
             }
+            // The hub stopped mid-wake: no wake outlives it, so it is asleep
+            // again and takes no room, its files kept, until its next turn
+            // wakes it. One its provider did wake all the same is stopped as
+            // any sleeping one still running is
+            // ([`SandboxLinks::reconcile_sleeping_now`]).
+            if b.state == BindingState::Waking {
+                eprintln!("pill-hub: thread {}'s sandbox {} at {} was being woken when the hub stopped; it sleeps until its next turn", b.thread, b.sandbox_id, b.provider);
+                store.set_state(&b.thread, BindingState::Sleeping);
+            }
             outbox.register_sandbox(&b.link, b.provider.clone(), b.sandbox_id.clone(), b.thread.clone());
             // A thread that moved to a machine since it last ran here is
             // that machine's: its sandbox is kept (it may come back to it),
@@ -7017,6 +7026,8 @@ impl SandboxLinks {
                 };
                 let mark = Recovering::mark(self, &b.thread);
                 found.push(ToRecover::HeldWork(b, mark, start));
+            } else if b.state == BindingState::Creating {
+                found.push(ToRecover::NeverReached(b));
             }
         }
         self.note_start(|order, now| order.marked = Some(now));
@@ -7044,6 +7055,8 @@ impl SandboxLinks {
     /// a terminal's shell was open in ([`SandboxLinks::shell_lately`]), work
     /// held in it too or not, its server never restarted for it either, and
     /// tried again as a dropped link is ([`SandboxLinks::redial_dropped`]).
+    /// One made and never reached, with no turn, is let go
+    /// ([`SandboxLinks::let_go_never_reached`]).
     pub fn start_recovering(self: &Arc<Self>, prepared: PreparedRecovery) -> tokio::task::JoinHandle<()> {
         self.note_start(|order, now| order.reaching = Some(now));
         for found in prepared.found {
@@ -7059,6 +7072,11 @@ impl SandboxLinks {
                     // passes over it for a link that is up, and a later
                     // `NodeUp` ends the wait.
                     let _ = self.runner.send(Msg::NodeDown { node: b.link, at: self.clock.now() });
+                }
+                // Never waited for: its provider's `destroy` may take long,
+                // and holds up no turn to be reached.
+                ToRecover::NeverReached(b) => {
+                    tokio::spawn(async move { me.let_go_never_reached(&b).await });
                 }
                 ToRecover::HeldWork(b, mark, start) => {
                     let what = if start == Start::Attach { "a terminal open" } else { "work held" };
@@ -7104,12 +7122,42 @@ impl SandboxLinks {
         })
     }
 
+    /// Lets go the sandbox `b` was bound to as the hub started, made and
+    /// never once reached, with no turn waiting for it: nothing of its
+    /// thread's is in it, and the reaper looks only at `running` ones, so it
+    /// would run, billed and taking room, until the thread's next turn (which
+    /// makes a fresh one). Looked at again once its thread's lock is had: one
+    /// reached since, or that a turn or a transfer came for, is theirs. Never
+    /// on a copy the hub left when it moved, nor where that cannot be read:
+    /// the sandboxes are the hub's that moved.
+    async fn let_go_never_reached(&self, b: &Binding) {
+        let _held = self.hold(&b.thread).await;
+        let Some(b) = self.binding(&b.thread).filter(|now| now.state == BindingState::Creating && now.sandbox_id == b.sandbox_id) else { return };
+        if self.has_active_transfer(&b.thread) || self.link_has_active_turn(&b).await {
+            return;
+        }
+        if self.left_by_a_move().await {
+            return;
+        }
+        eprintln!("pill-hub: thread {}'s sandbox {} at {} was made but not reached when the hub stopped, with no turn waiting for it: let go", b.thread, b.sandbox_id, b.provider);
+        self.expire(&b, None).await;
+    }
+
+    /// Whether this is a copy the hub left when it moved, whose sandboxes
+    /// are the hub's that moved; taken for one too where that cannot be
+    /// read, so none of that hub's is ever stopped or destroyed for it.
+    async fn left_by_a_move(&self) -> bool {
+        let Ok(workspace) = self.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await else { return true };
+        workspace.is_some_and(|w| w.moved_to.is_some())
+    }
+
     /// Stops each sandbox the hub put to sleep that its provider still runs
     /// (#11486 M2): a sleep and a member's stop note the binding `sleeping`
     /// before the provider is told to stop it, so a hub that ended between
     /// the two left it running, unseen by the reaper (which looks only at
-    /// `running` ones). Looked at once as the hub starts
-    /// ([`Self::start_recovering`]).
+    /// `running` ones). So did one that ended as its provider woke it, noted
+    /// `sleeping` as the hub starts ([`SandboxLinks::new`]). Looked at once
+    /// then ([`Self::start_recovering`]).
     ///
     /// Per provider that can wake one again: its own list, once, where it
     /// gives one, and a sandbox not on it whole is not asked of; else, and
@@ -7118,7 +7166,14 @@ impl SandboxLinks {
     /// for), still sleeping on that very sandbox, with no link to it. Its
     /// binding stays `sleeping` whatever comes of it: its next turn wakes
     /// it. How many it stopped.
+    ///
+    /// None is asked of or stopped on a copy the hub left when it moved
+    /// ([`Self::left_by_a_move`]), looked at again before each stop: the hub
+    /// may move while its providers are asked.
     pub async fn reconcile_sleeping_now(&self) -> usize {
+        if self.left_by_a_move().await {
+            return 0;
+        }
         let mut by_provider: HashMap<SandboxProviderId, Vec<Binding>> = HashMap::new();
         for b in self.store.all() {
             if b.state == BindingState::Sleeping && !b.sandbox_id.is_empty() {
@@ -7156,6 +7211,9 @@ impl SandboxLinks {
                 let still = self.binding(&b.thread).is_some_and(|cur| cur.state == BindingState::Sleeping && cur.sandbox_id == b.sandbox_id && !self.outbox.connected(&cur.link));
                 if !still {
                     continue;
+                }
+                if self.left_by_a_move().await {
+                    return stopped;
                 }
                 match self.sandboxes().stop(&provider, &b.sandbox_id, false).await {
                     Ok(StopOutcome::Stopped(_)) => {
@@ -8151,6 +8209,9 @@ enum ToRecover {
     HeldWork(Binding, Recovering, Start),
     /// Asleep with a turn still open: its link said away.
     Away(Binding),
+    /// Made, never reached, and no turn waits for it: let go
+    /// ([`SandboxLinks::let_go_never_reached`]).
+    NeverReached(Binding),
 }
 
 /// When, by the hub's clock, each step of its start over these links was
@@ -10847,6 +10908,27 @@ esac
                 self.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == name).expect("the provider")
             }
 
+            /// A thread bound to `sandbox`, in `state`, over a link never
+            /// dialled, at a provider of its own that runs it.
+            async fn left_as(&mut self, sandbox: &str, state: BindingState) -> (Listing, ThreadId) {
+                let first = self.listing("First Cloud").await;
+                let (kept, _) = self.made("Kept").await;
+                let like = self.links().binding(&kept).unwrap();
+                let thread = self.thread("Left").await;
+                first.holds(sandbox, &thread);
+                let secret_key = format!("sandbox_thread:{thread}");
+                self.links().put_binding_for_tests(&Binding { thread: thread.clone(), link: IdGen::new().id(7), provider: first.provider.id.clone(), sandbox_id: sandbox.to_owned(), state, secret_key, ..like }).unwrap();
+                (first, thread)
+            }
+
+            /// The hub's record says it `moved` elsewhere, or did not.
+            fn moves(&self, moved: bool) {
+                let db = rusqlite::Connection::open(self.hub.config.record_path()).unwrap();
+                db.busy_timeout(Duration::from_secs(10)).unwrap();
+                let body = if moved { "json_set(body, '$.moved_to', 'https://elsewhere.example')" } else { "json_remove(body, '$.moved_to')" };
+                assert_eq!(db.execute(&format!("UPDATE r_workspace SET body = {body}"), []).unwrap(), 1);
+            }
+
             /// Threads' sandboxes asked for and not answered, as the disk
             /// has them: each one's provider and thread.
             fn left_creating(&self) -> Vec<(String, String)> {
@@ -12888,6 +12970,102 @@ esac
             drop(prepared);
             assert!(!w.links().is_recovering(&held) && !w.links().is_recovering(&parent), "let go");
             assert_eq!(w.links().reap_now().await, 2, "idle as any is");
+        }
+
+        /// Sandboxes made and never reached, with no turn, as the hub starts:
+        /// letting one go, its thread's lock held elsewhere, holds up neither
+        /// the rest of the start nor another's. One reached since it was
+        /// found, or that a transfer came for, is kept.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_never_reached_is_let_go_off_the_hubs_start_unless_it_is_used_since() {
+            let mut w = World::start("recovering-never-reached").await;
+            let (stuck, _) = w.made("Stuck").await;
+            let (gone, _) = w.made("Gone").await;
+            let (reached, _) = w.made("Reached").await;
+            let (pulled, _) = w.made("Pulled").await;
+            let all = [&stuck, &gone, &reached, &pulled];
+            all.iter().for_each(|thread| w.links().store.set_state(thread, BindingState::Creating));
+            let sandbox = w.links().binding(&gone).unwrap().sandbox_id;
+
+            let prepared = w.links().prepare_recovering().await;
+            assert!(all.iter().all(|thread| w.state(thread) == BindingState::Creating), "found, nothing changed yet");
+            w.links().store.set_state(&reached, BindingState::Running);
+            let lock = w.links().hold_for_tests(&stuck).await;
+            let _pin = w.links().begin_transfer(&pulled);
+            tokio::time::timeout(Duration::from_secs(10), w.links().start_recovering(prepared)).await.expect("held up by none").unwrap();
+            let until = tokio::time::Instant::now() + Duration::from_secs(10);
+            while w.links().binding(&gone).is_some() || lines(&w.here.join("destroyed")).is_empty() {
+                assert!(tokio::time::Instant::now() < until, "let go though another's lock is held");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(lines(&w.here.join("destroyed")), vec![sandbox]);
+            assert_eq!(w.state(&stuck), BindingState::Creating, "its lock is held");
+            drop(lock);
+            while w.links().binding(&stuck).is_some() {
+                assert!(tokio::time::Instant::now() < until, "let go once its lock is free");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!((w.state(&reached), w.state(&pulled)), (BindingState::Running, BindingState::Creating));
+        }
+
+        /// On a copy the hub left when it moved, a sandbox never reached is
+        /// not let go: it is the hub's that moved.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_copy_the_hub_left_lets_go_of_no_sandbox_never_reached() {
+            let mut w = World::start("recovering-moved").await;
+            let (thread, _) = w.made("Build").await;
+            w.links().store.set_state(&thread, BindingState::Creating);
+            let db = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(db.execute("UPDATE r_workspace SET body = json_set(body, '$.moved_to', 'https://elsewhere.example')", []).unwrap(), 1);
+            w.links().let_go_never_reached(&w.links().binding(&thread).unwrap()).await;
+            assert_eq!(w.state(&thread), BindingState::Creating);
+            assert!(lines(&w.here.join("destroyed")).is_empty());
+        }
+
+        /// A copy the hub left when it moved, started again, asks nothing of
+        /// a sandbox it was waking then and does not stop it: it is the
+        /// hub's that moved, which may be using it. One that did not move
+        /// does stop it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_copy_the_hub_left_stops_no_sandbox_it_was_waking() {
+            let mut w = World::start("sleeping-moved").await;
+            let (first, thread) = w.left_as("sb-woken", BindingState::Waking).await;
+            let asked = || (first.listed(), lines(&first.at.join("statuses")), lines(&first.at.join("stops")));
+
+            w.moves(true);
+            let (again, _told) = w.links_again(w.links().config.clone());
+            assert_eq!(again.binding(&thread).unwrap().state, BindingState::Sleeping, "the premise: asleep as it starts");
+            assert_eq!(again.reconcile_sleeping_now().await, 0);
+            assert_eq!(asked(), (0, vec![], vec![]), "its provider is asked nothing");
+
+            w.moves(false);
+            assert_eq!(again.reconcile_sleeping_now().await, 1);
+            assert_eq!(asked().2, ["sb-woken"], "stopped, but for the move");
+        }
+
+        /// The hub moves while its sleeping sandboxes are looked at: one
+        /// found running is not stopped.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_hub_that_moves_as_its_sleeping_sandboxes_are_looked_at_stops_none() {
+            let mut w = World::start("sleeping-moves").await;
+            let (first, thread) = w.left_as("sb-woken", BindingState::Sleeping).await;
+            first.set("list-held");
+            let links = w.links().clone();
+            let looking = tokio::spawn(async move { links.reconcile_sleeping_now().await });
+            for _ in 0..1_000 {
+                if first.listed() > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(first.listed(), 1, "the premise: begun before the move");
+            w.moves(true);
+            first.unset("list-held");
+            assert_eq!(looking.await.unwrap(), 0);
+            assert_eq!(lines(&first.at.join("statuses")), ["sb-woken"], "the premise: found running");
+            assert!(lines(&first.at.join("stops")).is_empty());
+            assert_eq!(w.state(&thread), BindingState::Sleeping);
         }
 
         /// A sleeping sandbox with a turn still open as the hub starts, woken
