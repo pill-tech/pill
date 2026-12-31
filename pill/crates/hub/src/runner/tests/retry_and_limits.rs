@@ -3017,6 +3017,66 @@ fn runs_again_after_the_first_wait_a_spread_moment() {
     assert!(resume_wait(3, Duration::from_secs(60), Duration::from_secs(5), "thr_a") <= Duration::from_secs(5), "never past the most");
 }
 
+/// The outage of 2026-12-24: for nearly three minutes every Antigravity
+/// session's call to Google's Cloud Code API was cut, and each thread spent
+/// its runs again within a minute. Both errors it left are a passing fault of
+/// the provider, and an outage once the runs again are spent; and at the
+/// hub's defaults those now span more than three minutes.
+#[test]
+fn a_provider_outage_of_three_minutes_does_not_spend_the_runs_again() {
+    for error in [
+        r#"harness protocol error: session/new: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#,
+        r#"harness protocol error: Antigravity could not restore session 5f0c2d1e-7a34-4c55-9b0e-2f6f7f3f9a10; the next message tries again: harness protocol error: session/resume: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#,
+    ] {
+        assert!(transient_resume(error), "{error}");
+        assert_eq!(ResumeKind::of(error), ResumeKind::Provider, "{error}");
+        assert!(!session_lost_in_process(error), "the provider's, not its process's: {error}");
+        assert!(outage_stop(error), "{error}");
+    }
+
+    let config = crate::Config::at("/nowhere");
+    let wait = |attempt: u8, thread: &str| resume_wait_of(ResumeKind::Provider, false, attempt, &config, thread);
+    for thread in (0..20).map(|n| format!("thr_{n}")) {
+        let waits: Vec<Duration> = (1..=MAX_TRANSIENT_RESUMES).map(|attempt| wait(attempt, &thread)).collect();
+        assert_eq!(waits[0], Duration::ZERO, "a single blip goes at once");
+        assert!(waits.windows(2).all(|two| two[0] < two[1]), "longer each time: {waits:?}");
+        assert!(waits[1] <= Duration::from_secs(33), "a short hiccup is soon over: {waits:?}");
+        let all: Duration = waits.iter().sum();
+        assert!(all >= Duration::from_secs(180) && all <= Duration::from_secs(240), "{all:?}: {waits:?}");
+    }
+    for attempt in 2..=MAX_TRANSIENT_RESUMES {
+        let apart: std::collections::HashSet<Duration> = (0..20).map(|n| wait(attempt, &format!("thr_{n}"))).collect();
+        assert!(apart.len() > 1, "threads hit at once come back apart");
+    }
+    // Never past the hub's most, however long the wait is set.
+    let mut short = crate::Config::at("/nowhere");
+    (short.transient_resume_ms, short.retry_most_ms) = (60_000, 5_000);
+    assert!((1..=MAX_TRANSIENT_RESUMES).all(|n| resume_wait_of(ResumeKind::Provider, false, n, &short, "thr_a") <= Duration::from_secs(5)));
+}
+
+/// Only a provider's fault waits as long as an outage: what comes back in
+/// seconds waits the hub's least wait as it did, and what no wait changes
+/// goes at once.
+#[test]
+fn a_fault_that_is_no_providers_waits_as_it_did() {
+    let config = crate::Config::at("/nowhere");
+    let (least, most) = (Duration::from_millis(config.retry_least_ms), Duration::from_millis(config.retry_most_ms));
+    assert_eq!(least, Duration::from_secs(1), "the floor of a named wait stands");
+    for attempt in 1..=MAX_TRANSIENT_RESUMES {
+        let wait = |kind| resume_wait_of(kind, false, attempt, &config, "thr_a");
+        for kind in [ResumeKind::GatewayRelay, ResumeKind::Silence, ResumeKind::LeaseExpired, ResumeKind::McpInit] {
+            assert_eq!(wait(kind), resume_wait(attempt, least, most, "thr_a"), "{kind:?}");
+            assert!(wait(kind) < Duration::from_secs(5), "{kind:?}");
+        }
+        assert_eq!(resume_wait_of(ResumeKind::Provider, true, attempt, &config, "thr_a"), resume_wait(attempt, least, most, "thr_a"), "its agent's process lost");
+        assert_eq!(wait(ResumeKind::GatewayAuth), gateway_auth_resume_wait(attempt, least, most, "thr_a"));
+        assert!(wait(ResumeKind::GatewayAuth) > Duration::ZERO && wait(ResumeKind::GatewayAuth) < Duration::from_secs(10));
+        for kind in [ResumeKind::PoisonedHistory, ResumeKind::FileDecode, ResumeKind::ContentBlocked, ResumeKind::LeaseRotated] {
+            assert_eq!(wait(kind), Duration::ZERO, "{kind:?}");
+        }
+    }
+}
+
 /// B69 Review 1, M5: what a reconcile runs again as a passing fault
 /// the hub never handled: only a failed end of the turn running now,
 /// not told to the record already, not run again from already.
@@ -3944,7 +4004,7 @@ fn a_run_once_more_that_made_progress_runs_once_more_again_up_to_the_most() {
 /// a count with the end it was last taken up from.
 #[test]
 fn transient_resumes_are_bounded() {
-    assert!((2..=3).contains(&MAX_TRANSIENT_RESUMES), "{MAX_TRANSIENT_RESUMES}");
+    assert!((2..=4).contains(&MAX_TRANSIENT_RESUMES), "{MAX_TRANSIENT_RESUMES}");
     let kept: KeptResume = serde_json::from_str(r#"{"count":2,"seq":9}"#).unwrap();
     assert_eq!(kept, KeptResume { count: 2, seq: 9, ..Default::default() });
     assert!(serde_json::from_str::<KeptResume>("").is_err(), "an empty column reads as none kept");

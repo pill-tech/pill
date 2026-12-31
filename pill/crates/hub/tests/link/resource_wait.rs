@@ -204,7 +204,7 @@ async fn what_is_queued_behind_a_fenced_run_again_runs_though_its_wait_for_a_res
     faults(&mut node, &worker_id, 4).await;
     wait("its second run again, waiting", QUICK, || {
         let events = client.events();
-        events_of(&events, "thread.turn_ended", &worker).iter().any(|end| end.to_string().contains("2 of 3")).then_some(())
+        events_of(&events, "thread.turn_ended", &worker).iter().any(|end| end.to_string().contains(&format!("2 of {}", pill_hub::runner::MAX_TRANSIENT_RESUMES))).then_some(())
     });
     let took = client.done("resource.take", json!({ "resource": printer, "by": { "kind": "thread", "thread": worker } }));
     assert_eq!(took["output"]["kind"], "queued", "{took}");

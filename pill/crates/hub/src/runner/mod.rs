@@ -185,6 +185,8 @@ pub(crate) use context::{
 };
 #[cfg(test)]
 pub(crate) use context::{with_attachments, with_attachments_spent};
+#[cfg(test)]
+pub(crate) use retry::{gateway_auth_resume_wait, resume_wait};
 pub(crate) use dispatch::kept_through_pause;
 pub(crate) use lifecycle::{harness_output_read, how_of, turn_has_harness_output};
 pub(crate) use retry::{
@@ -197,8 +199,7 @@ pub(crate) use retry::{
     uses_gateway_auth,
     gateway_transient_auth_refusal,
     ResumeKind,
-    gateway_auth_resume_wait,
-    resume_wait,
+    resume_wait_of,
     transient_resume,
     transient_resume_kind,
     stream_chunk_headline,
@@ -1251,7 +1252,7 @@ pub(crate) struct Runner {
     pub cut_from: HashMap<ThreadId, u64>,
     /// Threads run again after a passing provider fault that wait a
     /// moment before their turn is handed to their node, and until when
-    /// (B69): the 2nd and 3rd runs again in a row. Cut already, the
+    /// (B69): those after the first in a row. Cut already, the
     /// record's turn keeps the thread's room meanwhile. In memory only: a
     /// hub restarted meanwhile hands it over at once. On the monotonic
     /// clock the wait is slept on, never the hub's: a wall clock stepped

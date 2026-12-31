@@ -17,7 +17,7 @@ use serde_json::json;
 
 const QUICK: Duration = Duration::from_secs(10);
 const MOST: usize = pill_hub::runner::MAX_TRANSIENT_RESUMES as usize;
-/// The hub's least wait, short here: the 2nd and 3rd runs again in a row
+/// The hub's least wait, short here: the runs again after the first in a row
 /// wait it, doubled, before they are handed over.
 const LEAST: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "100")];
 const KEY: &str = "dead-coordinator:";
@@ -97,7 +97,7 @@ async fn fails_through_its_budget(client: &mut Client, node: &mut StandIn, threa
 }
 
 /// A Hive thread failing on the same 502 through B69's budget: B69 runs it
-/// again three times and then fails it, as it would, and exactly one
+/// again [`MOST`] times and then fails it, as it would, and exactly one
 /// notice names it. Failing alike again after that tells nobody again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hive_thread_failing_alike_through_its_runs_again_is_told_of_once() {
@@ -127,6 +127,10 @@ async fn a_hive_thread_failing_alike_through_its_runs_again_is_told_of_once() {
         (!told.is_empty()).then_some(told)
     });
     assert_eq!(told, vec![format!("{KEY}{tid}:3")], "one notice, keyed by the thread and the run's first end");
+    let said = client.events().iter().find(|e| e["kind"] == "notice.posted" && e["detail"]["key"] == told[0].as_str()).cloned().expect("the notice");
+    let id = said["row"]["id"].as_str().expect("the notice's id").to_owned();
+    let text = client.get("rows", json!({ "kind": "notice" })).as_array().unwrap().iter().find(|row| row["row"]["id"] == id.as_str()).map(|row| row["row"]["text"].to_string()).expect("the notice's row");
+    assert!(text.contains("its retries are used up"), "told as its runs again spent: {text}");
 
     // A new message failing alike again: B69 runs it again as before, the
     // run goes on, and nobody is told again.

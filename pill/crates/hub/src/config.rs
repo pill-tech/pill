@@ -242,6 +242,15 @@ pub struct Config {
     /// is told when it runs again, on a fresh process
     /// (`PILL_HUB_TRANSIENT_AGAIN`, B69).
     pub transient_again: String,
+    /// How long the second run again in a row after a passing fault of its
+    /// provider waits, the first going at once
+    /// (`PILL_HUB_TRANSIENT_RESUME_MS`): doubled for each one after it, never
+    /// past `retry_most_ms`. At 30 s a turn's runs again span three and a
+    /// half minutes ([`crate::runner::MAX_TRANSIENT_RESUMES`]), so an outage
+    /// of a few minutes does not spend them all while it lasts. Apart from
+    /// `retry_least_ms`, which floors a wait an error names, and which the
+    /// faults of Pill's own (its gateway or relay away) wait.
+    pub transient_resume_ms: u64,
     /// How long a turn that stopped at a usage or rate limit, or another
     /// error its provider says to try again after, waits before it is run
     /// again, when the error does not say how long. It holds its room
@@ -737,6 +746,7 @@ impl Config {
             max_signin_runs: 8,
             signin_again: "Your last turn failed before it finished: its harness was refused a sign-in, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.".into(),
             transient_again: "Your last turn failed before it finished: its model's provider hit a passing error, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.".into(),
+            transient_resume_ms: 30_000,
             retry_ms: 60_000,
             retry_most_ms: 15 * 60_000,
             retry_least_ms: 1_000,
@@ -977,6 +987,9 @@ impl Config {
         }
         if let Some(text) = var("PILL_HUB_TRANSIENT_AGAIN") {
             config.transient_again = text;
+        }
+        if let Some(ms) = number("PILL_HUB_TRANSIENT_RESUME_MS")? {
+            config.transient_resume_ms = ms.max(1);
         }
         if let Some(ms) = number("PILL_HUB_RETRY_MS")? {
             config.retry_ms = ms.max(1);

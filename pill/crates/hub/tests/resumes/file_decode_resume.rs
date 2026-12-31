@@ -115,7 +115,7 @@ async fn an_antigravity_turn_refused_a_file_runs_again_at_once_and_ends_well() {
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
     assert!(
-        ends.iter().any(|end| end.to_string().contains("could not decode a file or image it opened") && end.to_string().contains("1 of 3")),
+        ends.iter().any(|end| end.to_string().contains("could not decode a file or image it opened") && end.to_string().contains(&format!("1 of {MOST}"))),
         "why is said: {ends:?}"
     );
 
@@ -167,7 +167,7 @@ async fn a_restart_before_the_run_again_began_is_told_of_the_file_again_and_ends
     drop(client);
 }
 
-/// Refused every time, it runs again at most three times in a row, each at
+/// Refused every time, it runs again at most [`MOST`] times in a row, each at
 /// once, then fails with the provider's words.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn past_its_budget_a_turn_refused_a_file_every_time_fails_with_why() {

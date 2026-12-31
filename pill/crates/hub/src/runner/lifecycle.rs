@@ -3065,7 +3065,7 @@ impl Runner {
     /// A sign-in refused through Pill's gateway while it was away
     /// ([`ResumeKind::GatewayAuth`]) shares the same count, and is said as
     /// that: the gateway is asked again about the thread's token, and even
-    /// the first run again waits a moment ([`gateway_auth_resume_wait`]), so
+    /// the first run again waits a moment ([`resume_wait_of`]), so
     /// its runs span the gateway's coming back rather than spend themselves
     /// at once.
     pub(super) async fn resume_transient(&mut self, thread: &ThreadId, seq: u64, error: &str, unanswered: Option<&QueuedMessage>, kind: ResumeKind) -> bool {
@@ -3155,33 +3155,16 @@ impl Runner {
         };
         if again {
             // The first run again goes at once: a single blip. Those after
-            // it wait a moment, longer each time and a little different
-            // from thread to thread, so one provider incident does not use
-            // the whole budget in seconds, nor bring every thread it hit
-            // back at the same moment. The record's turn keeps the
+            // it wait, longer each time and a little different from thread
+            // to thread, so one provider incident does not use the whole
+            // budget in seconds, nor bring every thread it hit back at the
+            // same moment ([`resume_wait_of`]). The record's turn keeps the
             // thread's room meanwhile.
-            let (least, most) = (Duration::from_millis(self.config.retry_least_ms), Duration::from_millis(self.config.retry_most_ms));
-            let wait = match kind {
-                // The gateway it found away is asked again about the
-                // thread's token when it is next used, and is given a
-                // moment to come back first, the first time too.
-                ResumeKind::GatewayAuth => {
-                    self.ask_again(thread);
-                    gateway_auth_resume_wait(attempt, least, most, thread.as_str())
-                }
-                // A refused history is the same after any wait: what gets
-                // past it is the engine's fresh session after two, so each
-                // run again goes at once, still bounded by the count.
-                // A file its provider could not decode is the same after
-                // any wait too: the engine's fresh session, started on the
-                // first refusal, is what gets past it.
-                // A blocked reply is another sampling's to get past, not a
-                // wait's.
-                // A rotated-out lease too: the node holds the new one
-                // already, and a fresh process reads it.
-                ResumeKind::PoisonedHistory | ResumeKind::FileDecode | ResumeKind::ContentBlocked | ResumeKind::LeaseRotated => Duration::ZERO,
-                ResumeKind::Provider | ResumeKind::GatewayRelay | ResumeKind::Silence | ResumeKind::LeaseExpired | ResumeKind::McpInit => resume_wait(attempt, least, most, thread.as_str()),
-            };
+            if kind == ResumeKind::GatewayAuth {
+                // Asked again about the thread's token when it is next used.
+                self.ask_again(thread);
+            }
+            let wait = resume_wait_of(kind, lost_process, attempt, &self.config, thread.as_str());
             if !wait.is_zero() {
                 // Bound to this end and the claims the thread holds now:
                 // checked again when it is due ([`Runner::on_resume_due`]).
