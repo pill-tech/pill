@@ -81,6 +81,14 @@ interface Asks {
   takes: boolean;
   /** Set in columns. */
   columned: boolean;
+  /** The furthest row and column a grid's words in it name, or make; whether it is placed by the grid's own end, or a name. */
+  rows: number;
+  cols: number;
+  ends: boolean;
+  /** Each thing in it is put in the first place there is room (`dense`): all of it is looked through again for each. */
+  dense: boolean;
+  /** Its parts are parts of the grid it is in itself: it has no box, or takes that one's lines. */
+  through: boolean;
 }
 /** What an element comes to, all that is drawn for it with it. */
 interface Cost {
@@ -106,8 +114,12 @@ interface Weight {
   graded: boolean;
   /** The largest number in it that is no length (a line of a grid, how often one is repeated). */
   most: number;
+  /** No less than what it comes to where it is part of a sum (`calc`). */
+  worth: number;
+  /** How many tracks of a grid it is, each `repeat` once. */
+  tracks: number;
 }
-const NO_WEIGHT: Weight = { size: 0, layers: 1, drawn: 0, graded: false, most: 0 };
+const NO_WEIGHT: Weight = { size: 0, layers: 1, drawn: 0, graded: false, most: 0, worth: 1, tracks: 0 };
 
 const ONCE = /^(?:clip-path|(?:-webkit-)?mask(?:-image)?|(?:-webkit-)?filter|(?:-webkit-)?backdrop-filter)$/;
 const EACH = /^(?:fill|stroke)$/;
@@ -136,6 +148,8 @@ const [ORDER_MOST, OCTAVES_MOST] = [5, 4];
 const COLUMNS_MOST = 4;
 /** The most a grid's lines are numbered to, and its tracks repeated (a day in minutes); and so many take as long as an element. */
 const [GRID_MOST, TRACKS] = [1_500, 50];
+/** The most cells a grid comes to, its rows by its columns; and so many that one thing lies over take as long as an element. */
+const [CELLS_MOST, CELLS] = [250_000, 1_250];
 
 // What is made of a whole layer rather than drawn, in elements that take as long (measured over the whole window, near
 // the slowest of three browsers): one that looks round each point (a blur), one that does not (a colour, a shift), a
@@ -187,29 +201,56 @@ const UNIT: Record<string, number> = { "%": 8, em: 16, rem: 16, ex: 8, ch: 8, vw
 const inPoints = (said: string): number => [...said.matchAll(/([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(%|[a-z]+)?/gi)].reduce((n, [, v, unit]) => n + Math.abs(Number(v)) * (UNIT[unit?.toLowerCase() ?? ""] ?? 1), 0);
 /** The numbers in it that stand alone: no length, no part of a name. */
 const alone = (said: string): number[] => (said.match(/(?<![\w.#-])[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?(?![\w.%-])/gi) ?? []).map(Number);
-/** Each `calc` in it, whole, however deep its brackets go; one never closed goes to the end. */
-const calcs = (said: string): string[] => {
+/** Each sum in it (`calc`, and what works one out as `calc` does), whole, however deep its brackets go; one never closed goes to the end. */
+const sums = (said: string): string[] => {
   const got: string[] = [];
-  for (const { index } of said.matchAll(/calc\(/gi)) {
-    let [deep, i] = [0, index + 4];
-    do deep += said[i] === "(" ? 1 : said[i] === ")" ? -1 : 0;
-    while (deep && ++i < said.length);
-    got.push(said.slice(index + 5, i));
+  for (const { 0: { length }, index } of said.matchAll(/(?<!min)(?:calc|min|max|clamp)\(/gi)) {
+    const from = index + length;
+    let [deep, i] = [1, from];
+    for (; i < said.length; i++) if ((deep += said[i] === "(" ? 1 : said[i] === ")" ? -1 : 0) === 0) break;
+    got.push(said.slice(from, i));
   }
   return got;
 };
+/** A variable asked for, by its name. */
+const ASKED = /\bvar\(\s*(--[^\s,)]*)/gi;
 /**
- * What a `calc` comes to as a number, at the most: all in it multiplied, and by as much again as what it is divided by is
- * under one. Divided by what is not written there (a variable, a sum in brackets), it can't be told. A sum of lengths is none.
+ * No less than what a sum comes to as a number, whatever its brackets and whatever its variables stand for, `worth` of
+ * each: all in it multiplied, twice over for each time two are added, and by as much again as what it is divided by is
+ * under one. Divided by anything but a number written there, it can't be told: only so does a length ever make a number.
  */
-const worked = (of: string): number => {
-  if (/\/\s*[^\s\d.+-]/.test(of)) return Infinity;
-  const over = [...of.matchAll(/\/\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)/gi)].map(([, v]) => Math.max(1, 1 / Math.abs(Number(v))));
-  // A length over a length is a number: where one is divided, all of them may be.
-  return (over.length ? numbers(of) : alone(of)).reduce((n, v) => n * Math.max(1, Math.abs(v)), 1) * over.reduce((n, v) => n * v, 1);
+const worked = (of: string, worth: (name: string) => number): number => {
+  const bare = of.replace(/--[-\w]+/g, " ");
+  if (/\binfinity\b/i.test(bare)) return Infinity;
+  const over = [...bare.matchAll(/\/\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(?![\w.%-])/gi)].map(([, v]) => Math.abs(Number(v)));
+  if (over.length < bare.split("/").length - 1) return Infinity;
+  const added = bare.match(/\+(?![\d.])|-(?![\w.-])/g)?.length ?? 0;
+  const named = bare.match(/\b(?:pi|e)\b/gi)?.length ?? 0;
+  let n = 2 ** added * 4 ** named;
+  for (const v of alone(bare)) n *= Math.max(1, Math.abs(v));
+  for (const v of over) n *= Math.max(1, 1 / v);
+  for (const [, name] of of.matchAll(ASKED)) n *= worth(name!);
+  return n;
 };
-/** The largest of the numbers in it that stand alone, or of what they are worked out to. One too long to read is none a grid has. */
-const counts = (said: string): number => (said.length > SPELT_MOST / 8 ? Infinity : largest([...alone(said), ...calcs(said).map(worked)]));
+/** Whether a sum that can be told is one of lengths, and so no number. Not where a variable is in it: one it falls back on may never be used. */
+const ofLengths = (of: string): boolean => !/\bvar\(/i.test(of) && /(?<![\w.#-])[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?(?:%|(?!e[-+]?\d)[a-z])/i.test(of);
+/** A value's parts between the slashes it is written with, but for those in its brackets. */
+const slashed = (said: string): string[] => {
+  const got = [""];
+  let deep = 0;
+  for (const c of said) {
+    deep += c === "(" ? 1 : c === ")" ? -1 : 0;
+    if (c === "/" && !deep) got.push("");
+    else got[got.length - 1] += c;
+  }
+  return got;
+};
+/** How many tracks are written in it, or a few more: a function's as one but for what a variable falls back on, and a `repeat`'s once; or, of a drawing of the grid in strings, its rows. */
+const tracksIn = (said: string): number => {
+  let bare = said.replace(/"(?:[^"\\]+|\\[^])*"/g, " s ").replace(/repeat\([^,]*,/gi, " ").replace(/\[[^\]]*\]/g, " ");
+  for (let i = 0; i < 3; i++) bare = bare.replace(/(?<![\w-])(?!var\()[\w-]+\([^()]*\)/gi, "f");
+  return bare.match(/[^\s(),]+/g)?.length ?? 0;
+};
 /** A drawing's box as every browser reads one: four numbers, and nothing else. */
 const BOX = /^ ?(?:[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?(?: ?, ?(?!$)| (?!$)| ?$)){4}$/i;
 const isBox = (said: string): boolean => {
@@ -331,8 +372,8 @@ function drawnCount(root: Element, inside: (address: string) => number = () => 0
   const says = (what: RegExp): boolean => all.some((el) => (el.localName === "style" ? what.test(el.textContent ?? "") : [...el.attributes].some((a) => what.test(a.name) || (a.name === "style" && what.test(a.value)))));
   const dashed = says(/dasharray/i);
 
-  const nothing = (): Asks => ({ parts: [], price: 0, broad: 0, looks: false, group: 0, graded: false, dash: 0, reach: 0, box: 0, scale: 1, boxes: false, mutual: false, lends: 0, takes: false, columned: false });
-  const some = (a: Asks): boolean => a.parts.length > 0 || a.looks || a.graded || a.boxes || a.mutual || a.takes || a.columned || a.price + a.group + a.dash + a.reach + a.box > 0 || a.scale > 1;
+  const nothing = (): Asks => ({ parts: [], price: 0, broad: 0, looks: false, group: 0, graded: false, dash: 0, reach: 0, box: 0, scale: 1, boxes: false, mutual: false, lends: 0, takes: false, columned: false, rows: 0, cols: 0, ends: false, dense: false, through: false });
+  const some = (a: Asks): boolean => a.parts.length > 0 || a.looks || a.graded || a.boxes || a.mutual || a.takes || a.columned || a.dense || a.through || a.rows + a.cols > 0 || a.price + a.group + a.dash + a.reach + a.box > 0 || a.scale > 1;
   /** Two that both hold; `either`: one or the other does. */
   const joined = (a: Asks, b: Asks, either = false): Asks => {
     const both = either ? Math.max : (x: number, y: number) => x + y;
@@ -353,16 +394,22 @@ function drawnCount(root: Element, inside: (address: string) => number = () => 0
       lends: both(a.lends, b.lends),
       takes: a.takes || b.takes,
       columned: a.columned || b.columned,
+      rows: Math.max(a.rows, b.rows),
+      cols: Math.max(a.cols, b.cols),
+      ends: a.ends || b.ends,
+      dense: a.dense || b.dense,
+      through: a.through || b.through,
     };
   };
 
   const weights = new Map<string, Weight>();
   /** What `value` comes to with its variables put in, each as the most it is ever given. */
   const weigh = (value: string): Weight => {
-    // Neither what is in a string nor a variable's name is a number in it.
-    const bare = value.replace(/"(?:[^"\\]+|\\[^])*"|--[-\w]+/g, " ");
-    const got: Weight = { size: value.length > LONG ? value.replace(/data:[^"]*/gi, "").length : value.length, layers: 1, drawn: 0, graded: /gradient\(|url\(/i.test(value), most: counts(bare) };
-    const times = bare.includes("*");
+    // Neither what is in a string nor a variable's name is a number in it. One too long to read is none a grid has.
+    const told = value.replace(/"(?:[^"\\]+|\\[^])*"/g, " ");
+    const bare = told.replace(/--[-\w]+/g, " ");
+    const whole = value.length <= SPELT_MOST / 8;
+    const got: Weight = { size: value.length > LONG ? value.replace(/data:[^"]*/gi, "").length : value.length, layers: 1, drawn: 0, graded: /gradient\(|url\(/i.test(value), most: whole ? largest(alone(bare)) : Infinity, worth: whole ? 1 : Infinity, tracks: whole ? tracksIn(value) : Infinity };
     for (const [, u] of value.matchAll(ADDRESS)) if (/^data:/i.test(u!)) got.drawn += Math.ceil(inside(plainly(u!)) / LAID);
     let deep = 0;
     for (const [c, name] of value.matchAll(/"(?:[^"\\]+|\\[^])*"|\bvar\(\s*(--[^\s,)]*)|[(),]/gi)) {
@@ -371,21 +418,30 @@ function drawnCount(root: Element, inside: (address: string) => number = () => 0
       else if (c === "(") deep++;
       if (!name) continue;
       // Spelt another way, it may be, than where it is given: which one it is can't be told.
-      let its = name.includes("\\") ? { ...NO_WEIGHT, size: Infinity } : weights.get(name);
+      let its = name.includes("\\") ? { ...NO_WEIGHT, size: Infinity, most: Infinity, worth: Infinity } : weights.get(name);
       if (!its) {
         // One that asks for itself stands for nothing.
         its = NO_WEIGHT;
         weights.set(name, its);
         for (const v of variables.get(name) ?? []) {
           const w = weigh(v);
-          its = { size: Math.max(its.size, w.size), layers: Math.max(its.layers, w.layers), drawn: Math.max(its.drawn, w.drawn), graded: its.graded || w.graded, most: Math.max(its.most, w.most) };
+          its = { worth: Math.max(its.worth, w.worth), tracks: Math.max(its.tracks, w.tracks), size: Math.max(its.size, w.size), layers: Math.max(its.layers, w.layers), drawn: Math.max(its.drawn, w.drawn), graded: its.graded || w.graded, most: Math.max(its.most, w.most) };
         }
         weights.set(name, its);
       }
       (got.size += its.size), (got.drawn += its.drawn), (got.graded ||= its.graded);
-      got.most = times ? Math.max(1, got.most) * Math.max(1, its.most) : Math.max(got.most, its.most);
+      (got.most = Math.max(got.most, its.most)), (got.tracks += its.tracks);
       if (!deep++) got.layers += its.layers - 1;
     }
+    if (!whole) return got;
+    // By now each variable in it has been weighed: one that has not stands for nothing.
+    const worth = (name: string) => (name.includes("\\") ? Infinity : (weights.get(name)?.worth ?? 1));
+    for (const of of sums(told)) {
+      const n = worked(of, worth);
+      if (n === Infinity || !ofLengths(of)) got.most = Math.max(got.most, n);
+    }
+    // Asked for in a sum, it is as if it stood there.
+    got.worth = worked(told, worth);
     return got;
   };
 
@@ -434,6 +490,7 @@ function drawnCount(root: Element, inside: (address: string) => number = () => 0
         if (!(most <= GRID_MOST)) throw new Untold();
         // How many tracks it comes to: no more than are written, each time they are.
         asks.price += Math.floor((most * size) / LONG + most / TRACKS);
+        reaches(asks, name, value, words);
       }
       if (LAYER.test(name)) {
         for (const [, fn] of words.matchAll(/([\w-]+)\(/g)) {
@@ -463,10 +520,39 @@ function drawnCount(root: Element, inside: (address: string) => number = () => 0
         if (dashed || reach > 4 * SITE_W) asks.reach = Math.max(asks.reach, dashed && /[^-+\d.epx\s]/.test(words) && !/^auto$/.test(words) ? Infinity : reach);
       } else if (name === "transform") asks.scale *= Math.max(1, scaleOf(words));
       else if (name === "scale" || name === "zoom") asks.scale *= Math.max(1, largest(numbers(words)) / (words.includes("%") ? 100 : 1));
-      else if (name === "display") asks.boxes ||= /flex|grid|var\(/.test(words);
+      else if (name === "display") (asks.boxes ||= /flex|grid|var\(/.test(words)), (asks.through ||= /contents|var\(/.test(words));
       else if (/^(?:-webkit-)?animation(?:-name)?$/.test(name)) for (const [frames, its] of moving) if (value.includes(frames) || /var\(|\\/.test(value)) asks = joined(asks, its);
     }
     return asks;
+  };
+
+  /** Takes note of how far down and across a grid goes by what `value` says of it: of its tracks, or of where in them something lies. */
+  const reaches = (asks: Asks, name: string, value: string, words: string): void => {
+    const [, of = ""] = /^grid(?:-(.*))?$/.exec(name) ?? [];
+    if (of === "auto-flow" || !of) asks.dense ||= /dense|var\(/.test(words);
+    if (/gap|flow/.test(of)) return;
+    const placed = /^(?:area|(?:row|column)(?:-start|-end)?)$/.test(of);
+    const parts = slashed(value);
+    const down = /^(?:row|(?:template|auto)-rows)/.test(of);
+    const across = /^(?:column|(?:template|auto)-columns)/.test(of);
+    // Rows and columns by turns, but where a variable may hold a slash of its own.
+    const turns = !down && !across && !words.includes("var(");
+    // Where a name or the grid's own end says, it is one at the least: how far that is, the grid says.
+    const ends = placed && /[-a-z_(\\\u0080-\uffff]/.test(words.replace(/\b(?:span|auto)\b/g, ""));
+    asks.ends ||= ends;
+    const far = (its: string[]): number =>
+      its.reduce((n, one) => {
+        const { most, tracks } = weigh(one);
+        return Math.max(n, most, placed ? 0 : Math.max(1, most) * tracks);
+      }, ends ? 1 : 0);
+    if (!across) asks.rows = Math.max(asks.rows, far(turns ? parts.filter((_, i) => i % 2 === 0) : parts));
+    if (!down) asks.cols = Math.max(asks.cols, far(turns ? parts.filter((_, i) => i % 2 === 1) : parts));
+    if (placed) return;
+    asks.through ||= words.includes("subgrid");
+    if (down || across) return;
+    // Drawn in strings: as many columns as there are words in one, and in a variable they may be anything.
+    for (const [said] of value.matchAll(/"(?:[^"\\]+|\\[^])*"/g)) asks.cols = Math.max(asks.cols, said.trim().split(/\s+/).length);
+    if (!turns) asks.cols = Math.max(asks.cols, weigh(value).size / 2);
   };
 
   /** How many dashes a line has for each unit of its length. */
@@ -634,6 +720,35 @@ function drawnCount(root: Element, inside: (address: string) => number = () => 0
   /** How many columns it is in, one in the other; what it may take of shadows and grounds. */
   const columnsIn = inward((its, up) => up + (its.columned ? 1 : 0));
   const lentTo = inward((its, up) => Math.max(up, its.lends));
+  /** How many rows and columns a grid comes to, by the element that makes it: by what it says of it, and what each thing in it does. */
+  const grids = new Map<Element, [rows: number, cols: number]>();
+  /** The element, what it is in, and on out for as long as that has no grid of its own to put it in. */
+  const holders = function* (el: Element): Generator<Element> {
+    yield el;
+    for (let up = el.parentElement; up; up = asksBy(up).through ? up.parentElement : null) yield up;
+  };
+  const measured = (): void => {
+    for (const el of all) {
+      const { rows, cols } = asksBy(el);
+      if (rows || cols)
+        for (const at of holders(el)) {
+          const [r, c] = grids.get(at) ?? [1, 1];
+          grids.set(at, [Math.max(r, rows), Math.max(c, cols)]);
+        }
+    }
+    // Every row has a place for every column.
+    for (const [r, c] of grids.values()) if (!(r * c <= CELLS_MOST)) throw new Untold();
+  };
+  /** How many cells of its grid an element lies over, or is tried in: as many as it says, or all there are where only the grid says how far it goes. */
+  const cellsOf = (el: Element, { rows, cols, ends }: Asks): number => {
+    let [r, c, dense] = [rows, cols, false];
+    for (const at of holders(el)) {
+      const [down, across] = grids.get(at) ?? [1, 1];
+      if (at !== el && asksBy(at).dense) dense = true;
+      if (ends || dense) (r = r || dense ? Math.max(r, down) : 0), (c = c || dense ? Math.max(c, across) : 0);
+    }
+    return r * c;
+  };
   /** The window an element is drawn in, by its own drawing's box. */
   const windowOf = (el: Element): number => {
     const svg = el.localName === "svg" ? el : el.closest("svg");
@@ -715,6 +830,8 @@ function drawnCount(root: Element, inside: (address: string) => number = () => 0
     add({ drawn: asks.price + asks.broad + (el.children.length ? asks.group : Math.ceil(asks.group / ALONE)), broad: asks.broad });
     if (asks.columned && columnsIn(el) > COLUMNS_MOST) throw new Untold();
     add({ drawn: asks.takes ? lentTo(el) : 0 });
+    // It is written down in each cell it lies over.
+    add({ drawn: Math.floor(cellsOf(el, asks) / CELLS) });
     // Each box in another is laid out twice for each time that one is: a browser that keeps no count of it stops at thirty.
     if (asks.boxes && asks.mutual) add({ drawn: 2 ** nestedIn(el) / 4 });
     if (LINE.test(el.localName) || SHAPE.test(el.localName)) {
@@ -791,6 +908,7 @@ function drawnCount(root: Element, inside: (address: string) => number = () => 0
     for (const { cssRules } of sheets) every(cssRules, (r) => (r.constructor.name === "CSSPropertyRule" ? noted(`${(r as CSSPropertyRule).name}:${(r as CSSPropertyRule).initialValue}`) : noted((r as CSSStyleRule).style?.cssText ?? "")));
     for (const { cssRules } of sheets) every(cssRules, frames);
     for (const { cssRules } of sheets) place(cssRules);
+    measured();
     const { drawn, broad, far, spared } = count(root);
     // Past the window a filter costs as if it were seen, to four windows each way; a little over its edge is nothing.
     const whole = Math.ceil(drawn + broad * (far > 1.5 ? Math.min(far, 4) ** 2 - 1 : 0));
@@ -928,7 +1046,7 @@ export function makeInert(doc: Document, held: Held, where: Where = "here"): voi
         if (kept === null) el.removeAttributeNode(a);
         else a.value = kept;
         // A `style`, and in SVG any attribute, is CSS: `fill="url(…)"`.
-      } else if (a.name === "style" || (!html && /[(\\]/.test(a.value))) a.value = css(a.value);
+      } else if (a.name === "style" || (!html && (!OWN.test(a.name) || /[(\\]/.test(a.value)))) a.value = css(a.value);
     }
     if (el.localName === "style") el.textContent = css(el.textContent ?? "");
     if (el.localName === "img" && !el.getAttribute("src")) el.removeAttribute("alt");

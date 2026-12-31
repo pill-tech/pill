@@ -127,8 +127,11 @@ const paintFrom =
   (stage: Stage): Paint =>
   async (ctx, x, y, w, h) => {
     const points = await stage.paint(ctx.canvas.width, ctx.canvas.height, x, y, w, h);
-    ctx.drawImage(points, 0, 0);
-    points.close();
+    try {
+      ctx.drawImage(points, 0, 0);
+    } finally {
+      points.close();
+    }
   };
 
 function canvasOf(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {

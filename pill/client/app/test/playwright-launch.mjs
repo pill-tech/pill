@@ -56,11 +56,14 @@ export function chromeExecutable(chrome = process.env.CHROME) {
   throw new Error(`CHROME=${chrome}: on PATH a moment ago, gone now`);
 }
 
-/** Launches `BROWSER` headless, Chromium with these `flags` too; the caller closes it. */
-export async function launchBrowser({ flags = [] } = {}) {
+/**
+ * Launches `BROWSER` headless, Chromium with these `flags` too; the caller closes it. `whole`: from `PLAYWRIGHT_DIR`, all
+ * of Chromium and not its headless shell (`npx playwright install chromium` fetches both), for what the shell leaves out.
+ */
+export async function launchBrowser({ flags = [], whole = false } = {}) {
   const dir = process.env.PLAYWRIGHT_DIR;
   const chromium = BROWSER === "chromium" ? { args: ["--no-sandbox", ...flags] } : {};
-  if (dir) return createRequire(join(resolve(dir), "package.json"))("playwright")[BROWSER].launch(chromium);
+  if (dir) return createRequire(join(resolve(dir), "package.json"))("playwright")[BROWSER].launch(whole && BROWSER === "chromium" ? { ...chromium, channel: "chromium" } : chromium);
   if (process.env.CHROME) {
     const executablePath = chromeExecutable(process.env.CHROME);
     const { chromium: pw } = await import("playwright-core");

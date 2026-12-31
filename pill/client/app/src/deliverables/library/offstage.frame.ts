@@ -9,6 +9,9 @@ import { svgUrl } from "../../md/imageRef";
 import { drawingStill, siteStill, sizedTo } from "./still";
 import type { Asked, Told } from "./offstage";
 
+/** What it answers with, so that the app knows it: given to it by the page it is put in (`offstage.ts`, `pageOf`). */
+declare const offstageToken: string;
+
 /** What is open: drawn once it is first painted, so that what a page calls itself is said however long that takes. */
 let drawing: (() => Promise<HTMLImageElement>) | null = null;
 
@@ -39,7 +42,9 @@ async function paint({ across, down, x, y, w, h }: Extract<Asked, { t: "paint" }
   if (!drawing) throw new Error("Nothing to draw");
   const img = await drawing();
   const c = new OffscreenCanvas(across, down);
-  const ctx = c.getContext("2d");
+  // Drawn by this frame's own thread, never on the graphics card: that is one for all the browser, goes on with what it
+  // was given when the frame has gone, and holds up the app meanwhile.
+  const ctx = c.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("No canvas");
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, x, y, w, h);
@@ -64,4 +69,4 @@ port.onmessage = async ({ data }: MessageEvent<Asked>) => {
     tell({ n, t: "failed" });
   }
 };
-parent.postMessage({ type: "pill-offstage", token: document.documentElement.dataset.token }, "*", [port2]);
+parent.postMessage({ type: "pill-offstage", token: offstageToken }, "*", [port2]);

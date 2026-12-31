@@ -41,11 +41,51 @@ const HARM = {
   "words that each break the line": `<style>p{width:1px;word-break:break-all}</style><p>${"a ".repeat(1_000_000)}</p>`,
   "as many tracks as there is room for, both ways": `<style>p{display:grid;width:3000px;height:3000px;grid-template:repeat(auto-fill,1px)/repeat(auto-fill,1px)}</style>${"<p>x</p>".repeat(2_900)}`,
 };
+/** What once held up one engine or another where the app draws it: a thing over a great many cells, and a drawing's words by its attributes alone. */
+const SPREAD_OUT = {
+  html: `<style>p{display:grid}b{grid-area:1/1/1500/1500}</style><p>${"<b></b>".repeat(105)}</p>`,
+  svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 500">${times(1_500, (i) => `<text y="${i % 500}" font-size="20" letter-spacing="90000" text-decoration="underline wavy">${"x".repeat(20)}</text>`)}</svg>`,
+};
+const lined = (at, more = "") => `<style>${more}p{display:grid}b{${at}}</style>${"<p><b></b></p>".repeat(900)}`;
+const over = (at, grid = "", n = 105) => `<style>p{display:grid;${grid}}b{${at}}</style><p>${"<b></b>".repeat(n)}</p>`;
+/** Grids of a million lines, or of as many cells for each thing in them, by every way there is to say so: never drawn on the app's own thread. */
+const VAST = {
+  "max of a product": lined("grid-row:max(1000 * 1000)"),
+  "min of a product": lined("grid-row:min(1000 * 1000)"),
+  "clamp of a product": lined("grid-row:clamp(1,1000 * 1000,1000 * 1000)"),
+  "max of a division": lined("grid-row:max(1 / 0.000001)"),
+  "a product by a power of ten": lined("grid-row:max(1000 * 1e3,1e3 * 1000)"),
+  "a length over a length": lined("grid-row:max(1000px / 0.001px)"),
+  "tracks by a max": `<style>p{display:grid;grid-template-rows:repeat(max(1000 * 1000),1px)}</style>${"<p>x</p>".repeat(900)}`,
+  infinity: lined("grid-row:calc(infinity)"),
+  "pi, four times": lined("grid-row:calc(1000 * pi * pi * pi * pi)"),
+  "e, five times": lined("grid-row:calc(1000 * e * e * e * e * e)"),
+  "ones, added and multiplied": lined(`grid-row:calc(${Array(20).fill("(1 + 1)").join(" * ")})`),
+  "a product in a variable": lined("grid-row:calc(var(--n))", ":root{--n:1000 * 1000}"),
+  "a division in a variable": lined("grid-row:calc(var(--n))", ":root{--n:1 / .000001}"),
+  "a division in two variables": lined("grid-row:calc(var(--a) var(--b))", ":root{--a:1 /;--b:.000001}"),
+  "a product in a variable of a variable": lined("grid-row:max(var(--m),1)", ":root{--n:1000 * 1000;--m:var(--n)}"),
+  "what a variable falls back on": lined("grid-row:calc(var(--none,1000 * 1000))"),
+  "a length never used beside it": lined("grid-row:calc(var(--n,5px) * 1000 * 1000)", ":root{--n:1}"),
+  "cells, by lines": over("grid-area:1/1/1500/1500"),
+  "cells, by spans": over("grid-row:span 1400;grid-column:span 1400"),
+  "cells, in two rules": over("grid-row:1/1400}b{grid-column:1/1400"),
+  "cells, by a variable with slashes in it": over("--a:1/1/1400/1400;grid-area:var(--a)"),
+  "cells, to the grid's end": over("grid-area:1/1/-1/-1", "grid-template:repeat(500,1px)/repeat(500,1px)", 200),
+  "cells, by a name": over("grid-area:a", "grid-template:[a-start] repeat(500,1px) [a-end]/[a-start] repeat(499,1px) [a-end]", 200),
+  "cells, all looked through for each": over("order:1", "grid-auto-flow:dense;grid-template:repeat(1450,1px)/repeat(160,1px)", 1_000).replace("<p>", '<p><i style="grid-area:1/1/1400/161"></i>'),
+  "cells, in what has no box": `<style>p{display:grid;grid-template:repeat(500,1px)/repeat(500,1px)}i{display:contents}b{grid-area:1/1/-1/-1}</style><p>${"<i><b></b></i>".repeat(200)}</p>`,
+};
 /** What was refused with them before, or is like it, and draws in no time. */
 const ORDINARY = {
   "sixty rules that ask what is in an element": `<style>${times(60, (i) => `.c${i}:has(> svg){padding:4px}`)}.c1{background:#def}</style>${'<div class="c1"><b>One</b><i>Two</i></div>'.repeat(300)}`,
   "a day in minutes": `<style>.d{display:grid;grid-template-rows:repeat(1440, 1px)}.d b{background:#38c}</style><div class="d">${times(12, (i) => `<b style="grid-row:${i * 30 + 1}/span 25">Call ${i}</b>`)}</div>`,
   "a side that goes all the way down": `<style>main{display:grid;grid-template-columns:200px 1fr}nav{grid-row:1 / span 999;background:#123;color:#fff}</style><main><nav>Menu</nav>${"<p>Some words on it</p>".repeat(40)}</main>`,
+  "a side across as many columns": `<style>main{display:grid;grid-template-rows:auto 1fr}header{grid-column:1 / span 999;background:#123;color:#fff}</style><main><header>Menu</header>${"<p>Some words on it</p>".repeat(40)}</main>`,
+  "a week in minutes": `<style>.d{display:grid;grid-template:repeat(1440,1px)/4rem repeat(7,minmax(0,1fr))}.d b{background:#38c}</style><div class="d">${times(60, (i) => `<b style="grid-area:${i * 20 + 1}/${(i % 7) + 2}/span 25/auto">Call ${i}</b>`)}</div>`,
+  "a picture of points": `<style>.p{display:grid;grid-template:repeat(64,6px)/repeat(64,6px)}.p i{background:#38c}</style><div class="p">${times(4_096, (i) => `<i style="grid-area:${(i >> 6) + 1}/${(i & 63) + 1}"></i>`)}</div>`,
+  "pictures put wherever there is room": `<style>.g{display:grid;grid-auto-flow:dense;grid-template-columns:repeat(12,1fr);grid-auto-rows:40px}.g b{background:#38c;grid-column:span 3}.g b:nth-child(5n){grid-area:span 4 / span 6}</style><div class="g">${"<b>Picture</b>".repeat(400)}</div>`,
+  "a page laid out by its variables": `<style>:root{--side:240px;--gap:16px;--cols:12}main{display:grid;gap:var(--gap);grid-template-columns:var(--side) calc(100vw - var(--side) - 2 * var(--gap))}section{display:grid;grid-template-columns:[full-start] minmax(var(--gap),1fr) [main-start] minmax(0,calc(1200px - 2 * var(--gap))) [main-end] minmax(var(--gap),1fr) [full-end]}ul{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr))}li{grid-column:span calc(var(--cols) / 4)}.o{grid-area:1/1/-1/-1}</style><main><nav>Menu</nav><section><ul>${"<li>Card</li>".repeat(40)}</ul><div class="o">Over</div></section></main>`,
   "a dashed line down four thousand points": `<style>.t{height:4000px;border-left:3px dashed #38c;padding:9px}</style><div class="t">${"<p>Some words on it</p>".repeat(20)}</div>`,
   "cards in as many columns as there is room for": `<style>.g{display:grid;gap:9px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}.g b{background:#38c;height:90px}</style><div class="g">${"<b>Card</b>".repeat(30)}</div>`,
 };
@@ -88,10 +128,20 @@ window.draw = async (kind, name, text, { abortAfter } = {}) => {
   const got = await (kind === "svg" ? b.sitPicture(s) : b.sitSite(s)).catch((e) => ({ k: e.constructor.name === "DOMException" ? e.name : "refused", why: String(e) }));
   const took = Math.round(performance.now() - from);
   await new Promise((r) => setTimeout(r, 60));
-  return { k: got.k, title: got.title ?? "", src: got.src ?? "", late, took, held: window.heldSince(from) };
+  return { k: got.k, title: got.title ?? "", src: got.src ?? "", why: got.why ?? "", late, took, held: window.heldSince(from) };
 };
 /** Whether this browser draws a file apart from the app. */
 window.apart = async () => (await b.offstage(new AbortController().signal, async () => true)) === true;
+/** The app kept busy for \`ms\`, in tasks of \`each\`, no longer than a moment between them. */
+window.busy = (ms, each) => new Promise((ok) => {
+  const from = performance.now();
+  const task = () => {
+    const at = performance.now();
+    while (performance.now() - at < each);
+    performance.now() - from < ms ? setTimeout(task, 0) : ok();
+  };
+  task();
+});
 /** A View's frame: how long it takes to answer. */
 window.view = () => new Promise((ok) => {
   const f = document.createElement("iframe");
@@ -116,32 +166,42 @@ const hosts = [];
 /** Pages of the app on a host with the drawing frame's page, and on one from before it. */
 let now;
 let old;
+/** A page of the app in `b`, on a host where the drawing frame's page and script are as `draws` says: `page` may be a status for that request, `script` how long it is kept waiting. */
+let serve;
+/** The app's page at an address, in `b`. */
+const open = async (url, b = browser) => {
+  const p = await b.newPage();
+  p.on("pageerror", (e) => console.error(`page: ${e.message}`));
+  await p.goto(url);
+  await p.waitForFunction("window.up === true", undefined, { timeout: 30_000 });
+  return p;
+};
 before(async () => {
   const files = await built();
   assert.ok(scriptOf(files), `the frame's script, among ${[...files.keys()].filter((f) => f.endsWith(".js"))}`);
   assert.doesNotMatch(scriptOf(files), /(?:^|[;}\n])\s*(?:import|export)\s*[{"'*\w]|\bimport\(/);
-  const serve = async (draws) => {
+  serve = async (draws, b = browser) => {
     const server = createServer((req, res) => {
       const path = new URL(req.url, "http://x").pathname;
       const html = (body, more) => res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...more }).end(body);
       if (path === "/") return html('<!doctype html><title>App</title><body><script type="module" src="/host.js"></script></body>', { "content-security-policy": APP_CSP });
       if (path === "/sandbox/frame.html") return html(page("frame"), { "content-security-policy": FRAME_CSP });
+      const status = path === "/sandbox/draw.html" && draws?.page?.();
+      if (status) return res.writeHead(status).end();
       if (path === "/sandbox/draw.html" && draws) return html(page("draw"), { "content-security-policy": FRAME_CSP, [ISOLATION]: ISOLATED });
       const body = path === "/host.js" ? HOST_JS : files.get(path);
       if (body === undefined) return res.writeHead(404).end();
+      const wait = /offstage\.frame/.test(path) ? (draws?.script?.() ?? 0) : 0;
+      if (wait) return void setTimeout(() => res.writeHead(200, { "content-type": "text/javascript" }).end(body), wait);
       res.writeHead(200, { "content-type": /\.m?js$/.test(path) ? "text/javascript" : path.endsWith(".wasm") ? "application/wasm" : "application/octet-stream" }).end(body);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     hosts.push(server);
-    const p = await browser.newPage();
-    p.on("pageerror", (e) => console.error(`page: ${e.message}`));
-    await p.goto(`http://127.0.0.1:${server.address().port}/`);
-    await p.waitForFunction("window.up === true", undefined, { timeout: 30_000 });
-    return p;
+    return open(`http://127.0.0.1:${server.address().port}/`, b);
   };
   // As every other browser test of the app's runs Chrome, and as Chrome itself runs on a computer.
   browser = await launchBrowser({ flags: ["--site-per-process"] });
-  [now, old] = [await serve(true), await serve(false)];
+  [now, old] = [await serve({}), await serve(null)];
 });
 after(async () => {
   await browser?.close();
@@ -159,14 +219,18 @@ test("the drawing frame's page is the sandbox host page, word for word, but for 
   assert.ok(desktop.includes(`("${ISOLATION}", "${ISOLATED}")`), "and the desktop app serves it as the hub does");
 });
 
-test("a frame is taken to run apart only where the app ran while it was busy", async () => {
-  const { apartFrom } = await load("deliverables/library/offstage", { "./offstage.frame.ts?worker&url": 'const scriptUrl = "";' });
-  assert.equal(apartFrom([100, 110, 118, 131], 100, 130), true);
+test("whose thread a frame is on is told by whether the app ran while it was busy, and by nothing else that kept it", async () => {
+  const { threadOf } = await load("deliverables/library/offstage", { "./offstage.frame.ts?worker&url": 'const scriptUrl = "";' });
+  assert.equal(threadOf([99, 100, 110, 118, 131], 100, 130), "apart");
   // On one thread nothing of the app's runs in between, however soon before or after.
-  assert.equal(apartFrom([98, 99, 100, 130, 131, 132], 100, 130), false);
-  assert.equal(apartFrom([101, 102, 128, 129], 100, 130), false, "a clock a little off between two processes");
-  assert.equal(apartFrom([115], 100, 130), false);
-  assert.equal(apartFrom([], 100, 130), false);
+  assert.equal(threadOf([98, 99, 100, 130, 131, 132], 100, 130), "together");
+  assert.equal(threadOf([101, 102, 128, 129], 100, 130), "together", "a clock a little off between two processes");
+  // The app stood still for longer than the frame was busy: it was busy itself.
+  assert.equal(threadOf([60, 180], 100, 130), null);
+  assert.equal(threadOf([99, 190], 100, 130), null);
+  assert.equal(threadOf([99, 115, 131], 100, 130), null, "once in between is too little to go by");
+  assert.equal(threadOf([], 100, 130), null);
+  assert.equal(threadOf(Array.from({ length: 500_000 }, (_, i) => i / 1_000), 100, 130), "apart", "however often it ran");
 });
 
 test("which way a file is drawn: apart in Chrome, here in the others and on a host from before the frame", async () => {
@@ -194,6 +258,28 @@ test("no file made to take for ever holds up the app, in a page or in a drawing,
     assert.ok(next.src && next.took < 2_000, `${host}: the next is drawn, in ${next.took} ms`);
   }
   if (apart) assert.ok(stopped >= 4, `${stopped}: these are files that take for ever where nothing is taken out of them`);
+});
+
+test("one thing over a great many cells, and words set wide by a drawing's own attributes, hold up no engine", async () => {
+  const most = (await now.evaluate(() => window.apart())) ? APART_MOST : HERE_MOST;
+  for (const [p, host, limit] of [[now, "now", most], [old, "before", HERE_MOST]])
+    for (const [kind, text] of [["html", htmlOf(SPREAD_OUT.html)], ["svg", SPREAD_OUT.svg]]) {
+      const got = await draw(p, kind, "Spread out", text);
+      console.log(`${BROWSER} ${host} ${kind} spread out: held ${got.held} ms, ${got.took} ms in all, ${got.late ? "stopped" : got.src ? "drawn" : got.k}`);
+      assert.ok(got.held < limit && got.took < 8_000, `${host}, ${kind}: ${JSON.stringify({ ...got, src: !!got.src })}`);
+      if (kind === "svg" && host === "before") assert.ok(got.src, "a drawing of words is drawn all the same");
+    }
+});
+
+test("a grid of a million lines, or cells, is never drawn on the app's thread, however it is worked out", async () => {
+  // One that is no number to this browser is passed over by it: nothing is worked out, and the page is drawn.
+  const divides = await old.evaluate(() => CSS.supports("grid-row", "max(1000px / 0.001px)"));
+  for (const [name, inside] of Object.entries(VAST)) {
+    if (name === "a length over a length" && !divides) continue;
+    const got = await draw(old, "html", name, htmlOf(inside));
+    assert.deepEqual([got.k, got.src, got.title], ["site", "", "Made to harm"], `${name}: said in its words`);
+    assert.ok(got.held < 500, `${name}: ${got.held} ms`);
+  }
 });
 
 test("one that comes to billions of parts is refused at once, wherever it is drawn", async () => {
@@ -233,4 +319,115 @@ test("a file whose tile has gone is stopped where it is, and a View on the scree
   }, slow);
   assert.equal(got.late, true);
   assert.ok(Math.max(...answers) < 250, `a View beside it answers in ${answers} ms`);
+});
+
+const PLAIN = svgOf("<p>Some words on it</p>");
+/** `wait`, or a failure that says what was waited for: a page that is held up answers nothing. */
+const soon = (what, ms, wait) => {
+  let timer;
+  return Promise.race([wait, new Promise((_, no) => (timer = setTimeout(() => no(new Error(`${what}: no answer in ${ms} ms`)), ms)))]).finally(() => clearTimeout(timer));
+};
+const apartOnly = { skip: BROWSER !== "chromium" && "no frame runs apart here" };
+
+test("with the graphics card drawing for the app, what is drawn apart still never holds it up", { ...apartOnly, timeout: 120_000 }, async (t) => {
+  // The card, or what stands for one here, is one process for all the browser: a frame's work there outlives the frame.
+  const flags = ["--site-per-process", "--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"];
+  const b = await launchBrowser({ whole: true, flags });
+  t.after(() => soon("closing", 5_000, b.close()).catch(() => undefined));
+  const p = await serve({}, b);
+  await soon("the first", 10_000, draw(p, "svg", "Warm", PLAIN));
+  const { gpu } = await (await b.newBrowserCDPSession()).send("SystemInfo.getInfo");
+  assert.deepEqual([gpu.featureStatus["2d_canvas"], gpu.featureStatus.rasterization].map((s) => /^enabled/.test(s)), [true, true], `the card draws: ${JSON.stringify(gpu.featureStatus)}`);
+  const svg = (inside) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 500">${inside}</svg>`;
+  const rects = (n) => '<rect width="760" height="500" filter="url(#f)"/>'.repeat(n);
+  const files = {
+    "a blur on every box": ["html", htmlOf(`<style>b{position:absolute;inset:0;background:#38c1;filter:blur(40px)}</style>${"<b></b>".repeat(3_000)}`)],
+    "dots round boxes tall by where they end": ["html", htmlOf(HARM["dots round boxes tall by where they end"])],
+    "shapes spread by two hundred": ["svg", svg(`<filter id="f"><feMorphology operator="dilate" radius="200"/></filter>${rects(200)}`)],
+    "noise on noise": ["svg", svg(`<filter id="f"><feTurbulence baseFrequency=".9" numOctaves="200"/></filter>${rects(300)}`)],
+  };
+  for (const [name, [kind, text]] of Object.entries(files)) {
+    const got = await soon(name, 12_000, draw(p, kind, name, text));
+    console.log(`card ${kind} ${name}: held ${got.held} ms, ${got.took} ms in all, ${got.late ? "stopped" : got.src ? "drawn" : got.k}`);
+    assert.ok(got.held < APART_MOST && got.took < 8_000, `${name}: ${JSON.stringify({ ...got, src: !!got.src })}`);
+    // The app's own canvas is the card's: this one waits for whatever is left there.
+    const next = await soon(`after ${name}`, 5_000, draw(p, "svg", "After", PLAIN));
+    assert.ok(next.src && next.took < 2_000 && next.held < APART_MOST, `after ${name}: ${next.took} ms, held ${next.held} ms`);
+  }
+});
+
+test("a frame that dies before it is known where it runs holds up nothing that waits behind it", apartOnly, async () => {
+  const p = await open(now.url());
+  const died = [];
+  await p.exposeFunction("kill", async () => {
+    const frame = p.frames().find((f) => f.url().includes("/sandbox/draw"));
+    const its = await p.context().newCDPSession(frame);
+    // It never answers: its process is gone.
+    its.send("Page.crash").catch(() => undefined);
+    died.push(1);
+  });
+  await p.evaluate(() => {
+    addEventListener("message", function on(e) {
+      if (e.data?.type !== "pill-offstage") return;
+      removeEventListener("message", on);
+      window.kill();
+      // Held here so that it is dead before it is asked anything.
+      const from = performance.now();
+      while (performance.now() - from < 1_500);
+    });
+  });
+  const got = await soon("the first", 12_000, draw(p, "svg", "First", PLAIN));
+  assert.equal(died.length, 1);
+  assert.match(got.why ?? "", /did not answer/, JSON.stringify(got));
+  assert.equal(got.late, false, "nothing is known of the file");
+  const next = await soon("the next", 8_000, draw(p, "svg", "Next", PLAIN));
+  assert.ok(next.src && next.took < 3_000, JSON.stringify({ ...next, src: !!next.src }));
+  assert.equal(await p.evaluate(() => document.querySelectorAll(".dlv-offstage").length), 1, "the dead one was taken down");
+  assert.equal(await p.evaluate(() => window.apart()), true);
+  await p.close();
+});
+
+test("an app too busy to tell where a frame runs is asked again, and is never taken for one that has no thread to spare", apartOnly, async () => {
+  const p = await open(now.url());
+  const inBusy = (each) => p.evaluate(async ([each, text]) => (await Promise.all([window.busy(2_500, each), window.draw("svg", "Busy", text)]))[1], [each, PLAIN]);
+  for (const each of [80, 120, 200]) {
+    const got = await soon(`first, in tasks of ${each} ms`, 10_000, inBusy(each));
+    assert.ok(got.src || /can't be told/.test(got.why), `drawn, or left for later: ${JSON.stringify({ ...got, src: !!got.src })}`);
+  }
+  assert.equal(await p.evaluate(() => window.apart()), true, "once the app is at rest");
+  // Known now. The frame is let go of when it has been idle, and the next is asked for in an app as busy.
+  for (const each of [120, 200]) {
+    await p.waitForFunction(() => !document.querySelector(".dlv-offstage"), undefined, { timeout: 12_000 });
+    const got = await soon(`again, in tasks of ${each} ms`, 10_000, inBusy(each));
+    assert.ok(got.src || /can't be told/.test(got.why), JSON.stringify({ ...got, src: !!got.src }));
+    assert.equal(await p.evaluate(() => window.apart()), true);
+  }
+  await p.close();
+});
+
+test("a host that is just starting, or slow, is asked again: only one with no page for the frame has none", apartOnly, async () => {
+  let down = true;
+  let waits = 2_000;
+  const p = await serve({ page: () => down && 503, script: () => waits });
+  const gone = await draw(p, "svg", "Gone", PLAIN, { abortAfter: 300 });
+  assert.deepEqual([gone.k, gone.took < 900], ["AbortError", true], "its tile went while the script was on its way");
+  waits = 0;
+  const early = await soon("while it starts", 12_000, draw(p, "svg", "Early", PLAIN));
+  assert.match(early.why ?? "", /did not start/, JSON.stringify({ ...early, src: !!early.src }));
+  down = false;
+  assert.equal(await p.evaluate(() => window.apart()), true);
+  assert.ok((await draw(p, "svg", "After", PLAIN)).src);
+  await p.close();
+});
+
+test("a tab put away settles nothing of where its frames run", async () => {
+  const p = await open(now.url());
+  const away = (yes) => p.evaluate((yes) => void Object.defineProperty(document, "hidden", { configurable: true, get: () => yes }), yes);
+  const told = () => p.evaluate(() => window.apart().catch((e) => String(e)));
+  await away(true);
+  const first = await told();
+  BROWSER === "chromium" ? assert.equal(first, true) : assert.match(String(first), /can't be told/);
+  await away(false);
+  assert.equal(await told(), BROWSER === "chromium");
+  await p.close();
 });

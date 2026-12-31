@@ -11,6 +11,10 @@
 // app's own site on the app's thread. Which this is is never guessed from its name: each frame is made to keep its thread
 // busy for a moment (`apartFrom`), and is given a file only if the app went on meanwhile. Where it did not, no file is ever
 // drawn in one, and `offstage` says so: the file is drawn here, by the rules for that (`still.ts`, `Where`).
+//
+// That is settled for as long as the page is open, so only by what can't be the moment's: a host with no such page, or a
+// frame that held the app up each time it was busy, by no more than it was. An app busy with something else, a hub just
+// starting, a frame that died: the file waits (`Unread`), and is asked for again.
 
 import { FRAME_PATH, docMessage, readyOn } from "../../shell/sandboxFrame";
 import { frameToken, inlineScript, FRAME_STYLE } from "../../wiki/diagramFrame";
@@ -34,12 +38,22 @@ export const DRAW_PATH = FRAME_PATH.replace("frame.html", "draw.html");
 /** How long a file may take, read and drawn, before it is stopped; and how long a frame may take to start. */
 export const FILE_MOST_MS = 5_000;
 const START_MOST_MS = 8_000;
+/** How long a frame may take to show whose thread it runs on: past the longest the app is ever busy as it opens. */
+const SHOWN_MOST_MS = 5_000;
 /** How long after its address has loaded the host page may take to say it is there: one that does not is another page. */
 const READY_MOST_MS = 1_500;
 /** How long a frame is kept past its last file. */
 const IDLE_MS = 8_000;
-/** How long a frame keeps its thread busy to show whose it is, and how often it is asked before it is taken for the app's. */
-const [SPIN_MS, SPINS] = [30, 3];
+/**
+ * How long a frame keeps its thread busy to show whose it is, each time it is asked. Where frames are known to run apart
+ * it holds nobody up, so there it is busy for longer than the app is likely to be.
+ */
+const SPINS = [30, 60, 90, 30, 60, 90];
+const SPINS_APART = [30, 60, 90, 300, 600];
+/** So many times the app stood still with it, it is the app's own thread. */
+const TOGETHER = 3;
+/** How much longer than the frame was busy the app may have stood still, for that to be why. */
+const SLACK_MS = 25;
 
 /** A file open in the frame. */
 export interface Stage {
@@ -56,19 +70,57 @@ interface Frame {
   close(why: Error): void;
 }
 
-/** Whether a frame that was busy `from` one moment `to` another left the app free: something of the app's ran in between, clear of both ends. */
-export const apartFrom = (ran: readonly number[], from: number, to: number): boolean => ran.filter((at) => at > from + 3 && at < to - 3).length >= 2;
+/**
+ * Whose thread a frame is on that was busy `from` one moment `to` another, by when something of the app's `ran`: `apart`
+ * where the app went on in between, clear of both ends; `together` where it stood still for as long and hardly longer.
+ * Null where that says nothing: the app was busy itself, before or after.
+ */
+export function threadOf(ran: readonly number[], from: number, to: number): "apart" | "together" | null {
+  let [before, between, after] = [-Infinity, 0, Infinity];
+  for (const at of ran) {
+    if (at <= from + 3) before = Math.max(before, at);
+    else if (at >= to - 3) after = Math.min(after, at);
+    else between++;
+  }
+  if (between >= 2) return "apart";
+  return !between && after - before <= to - from + SLACK_MS ? "together" : null;
+}
+
+/** The host has no page for the frame, and will have none for as long as this one is open: it is from before it. */
+class Missing extends Error {}
+const gone = () => new DOMException("Aborted", "AbortError");
+
+/** `wait`, for `ms` at the most and only while its tile is there; past either, `drop` lets go of what it waits on, and is told why. */
+async function bounded<T>(signal: AbortSignal, ms: number, late: string, wait: Promise<T>, drop: (why: Error) => void = () => undefined): Promise<T> {
+  let end: (why: Error) => void = () => undefined;
+  const cut = new Promise<never>((_, no) => (end = (why) => (no(why), drop(why))));
+  const stop = () => end(gone());
+  const timer = setTimeout(() => end(new Unread(late)), ms);
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  try {
+    return await Promise.race([cut, wait]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
 
 let script: Promise<string> | undefined;
 /** The frame's script as text: its page may load nothing. A module that imports and exports nothing, so it runs as any script does. */
 const scriptText = (): Promise<string> =>
-  (script ??= fetch(scriptUrl)
-    .then((r) => (r.ok ? r.text() : Promise.reject(new Error("The drawing frame's script did not come"))))
+  (script ??= fetch(scriptUrl, { signal: AbortSignal.timeout(START_MOST_MS) })
+    .then((r) => (r.ok ? r.text() : Promise.reject(new Error("Not there"))))
     .then(inlineScript)
-    .catch((e: unknown) => ((script = undefined), Promise.reject(e))));
+    .catch(() => ((script = undefined), Promise.reject(new Unread("The drawing frame's script did not come")))));
 
-async function start(): Promise<Frame> {
-  const code = await scriptText().catch(() => Promise.reject(new Unread("The drawing frame's script did not come")));
+/** The frame's page: its script alone runs in it, by the nonce, and is told the token it answers with, which is nowhere in the page once it runs. */
+const pageOf = (code: string, token: string, nonce: string): string =>
+  `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:"></head><body><script nonce="${nonce}">((offstageToken) => {document.currentScript.remove();${code}
+})("${token}");</script></body></html>`;
+
+/** A frame being started on `code`, and `up` once it has answered: the caller says for how long it may take. */
+function raise(code: string): { made: Frame; up: Promise<void> } {
   const [channel, token] = [frameToken(), frameToken()];
   const el = document.createElement("iframe");
   el.setAttribute("sandbox", "allow-scripts");
@@ -81,8 +133,10 @@ async function start(): Promise<Frame> {
   let asked = 0;
   let there = false;
   let shut: Error | undefined;
+  let started: () => void = () => undefined;
   let failed: (e: Error) => void = () => undefined;
-  const frame: Frame = {
+  const up = new Promise<void>((ok, no) => ((started = ok), (failed = no)));
+  const made: Frame = {
     ask: (q, want) =>
       new Promise((ok, no) => {
         if (shut) return no(shut);
@@ -103,12 +157,12 @@ async function start(): Promise<Frame> {
   };
   const hear = (e: MessageEvent) => {
     if (e.source === null || e.source !== el.contentWindow) return;
-    if (readyOn(e.data, channel)) {
+    if (!there && readyOn(e.data, channel)) {
       there = true;
-      const page = `<!doctype html><html data-token="${token}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:"></head><body><script>(() => {${code}
-})();</script></body></html>`;
-      el.contentWindow!.postMessage(docMessage(channel, page), "*");
-    } else if ((e.data as { type?: unknown } | null)?.type === "pill-offstage" && (e.data as { token?: unknown }).token === token && !port && e.ports[0]) {
+      el.contentWindow!.postMessage(docMessage(channel, pageOf(code, token, frameToken())), "*");
+    } else if (there && (e.data as { type?: unknown } | null)?.type === "pill-offstage" && (e.data as { token?: unknown }).token === token && e.ports[0]) {
+      // All else it says, it says over its own port.
+      removeEventListener("message", hear);
       port = e.ports[0];
       port.onmessage = ({ data }: MessageEvent<Told>) => {
         const w = waiting.get(data?.n);
@@ -118,45 +172,57 @@ async function start(): Promise<Frame> {
       started();
     }
   };
-  let started: () => void = () => undefined;
-  const up = new Promise<void>((ok, no) => ((started = ok), (failed = no)));
-  const late = () => frame.close(new Unread("The drawing frame did not start"));
-  const timer = setTimeout(late, START_MOST_MS);
-  el.addEventListener("load", () => setTimeout(() => there || late(), READY_MOST_MS), { once: true });
-  // Asked for by itself too: Firefox says nothing of a frame whose page is not there.
-  if (!proven) void fetch(DRAW_PATH, { method: "HEAD" }).then((r) => r.ok || late(), () => undefined);
+  /** What the host said of the frame's page, asked for by itself: a frame does not tell a page that is not there from a hub just starting. */
+  let said: Promise<number> | undefined;
+  if (!proven) {
+    said = fetch(DRAW_PATH, { method: "HEAD" }).then((r) => r.status, () => 0);
+    void said.then((status) => (status === 404 || status === 410) && made.close(new Missing()));
+  }
+  // Loaded, and not a word of it: it is another page, or none.
+  const silent = async () => {
+    if (there) return;
+    const status = await said;
+    const passing = !status || status >= 500 || status === 408 || status === 429;
+    if (!there) made.close(passing ? new Unread("The drawing frame did not start") : new Missing());
+  };
+  el.addEventListener("load", () => setTimeout(() => void silent(), READY_MOST_MS), { once: true });
   addEventListener("message", hear);
   el.src = `${DRAW_PATH}#${channel}`;
   document.body.append(el);
-  try {
-    await up;
-    return frame;
-  } finally {
-    clearTimeout(timer);
-  }
+  return { made, up };
 }
 
-/** Whether `frame` runs apart from the app: asked of the frame itself, as it is the one that will be given the file. */
-async function runsApart(frame: Frame): Promise<boolean> {
-  for (let i = 0; i < SPINS; i++) {
+/** Whether `frame` runs apart from the app: asked of the frame itself, as it is the one that will be given the file. Null where that can't be told now. */
+async function runsApart(frame: Frame): Promise<boolean | null> {
+  let together = 0;
+  for (const ms of proven ? SPINS_APART : SPINS) {
     const ran: number[] = [];
     let on = true;
     // Messages, not timers: a page put away has its timers held back, never these.
     const { port1, port2 } = new MessageChannel();
+    let next: () => void = () => undefined;
+    const again = () => new Promise<void>((ok) => (next = ok));
     port1.onmessage = () => {
       ran.push(Date.now());
+      next();
       if (on) port2.postMessage(0);
     };
     port2.postMessage(0);
     try {
-      const { from, to } = await frame.ask({ t: "spin", ms: SPIN_MS * (i + 1) }, "spun");
-      if (apartFrom(ran, from, to)) return true;
+      // The app is seen to run before it is asked, and once more after.
+      await again();
+      const { from, to } = await frame.ask({ t: "spin", ms }, "spun");
+      await again();
+      const whose = threadOf(ran, from, to);
+      if (whose === "apart") return true;
+      if (whose === "together" && ++together >= TOGETHER) return false;
     } finally {
       on = false;
       port1.close();
+      port2.close();
     }
   }
-  return false;
+  return null;
 }
 
 let frame: Frame | null = null;
@@ -171,22 +237,26 @@ const letGo = (why: Error): void => {
   frame = null;
 };
 
-/** A frame that runs apart; null where this browser has none. */
-async function apart(): Promise<Frame | null> {
-  if (here) return null;
+/** A frame that runs apart; null where this browser has none. Throws where that is not known yet, or its tile has gone. */
+async function apart(signal: AbortSignal): Promise<Frame | null> {
+  // The development server hands the script over in parts, which a frame that may ask for nothing can't put together.
+  if (here || import.meta.env.DEV) return null;
   if (frame) return frame;
-  let made: Frame;
-  let once = false;
+  const code = await bounded(signal, START_MOST_MS, "The drawing frame's script did not come", scriptText());
+  // Put away, the app is given time as the browser sees fit: that it stood still says nothing.
+  let away = document.hidden;
+  const { made, up } = raise(code);
   try {
-    made = await start();
-    once = true;
-    if (await runsApart(made)) return (proven = true), (frame = made);
-    made.close(new Error("Not apart"));
+    await bounded(signal, START_MOST_MS, "The drawing frame did not start", up, made.close);
+    const is = await bounded(signal, SHOWN_MOST_MS, "The drawing frame did not answer", runsApart(made), made.close);
+    if (is) return (proven = true), (frame = made);
+    away ||= document.hidden;
+    if (is === null || away || proven) throw new Unread("Where the drawing frame runs can't be told");
   } catch (e) {
-    // One has run here before, or this one had begun to: it is the moment's (the line down, a process still ending), and
-    // the file waits. Else the page is not there to be had (a host from before it): files are drawn here.
-    if (proven || once || (e instanceof Unread && /script/.test(e.message))) throw e instanceof Unread ? e : new Unread("The drawing frame stopped");
+    made.close(e as Error);
+    if (!(e instanceof Missing) || proven) throw e instanceof Unread || signal.aborted ? e : new Unread("The drawing frame stopped");
   }
+  made.close(new Error("Not apart"));
   here = true;
   return null;
 }
@@ -198,17 +268,19 @@ async function apart(): Promise<Frame | null> {
  */
 export function offstage<T>(signal: AbortSignal, use: (stage: Stage) => Promise<T>): Promise<T | null> {
   const run = line.then(async (): Promise<T | null> => {
-    const gone = () => new DOMException("Aborted", "AbortError");
     if (signal.aborted) throw gone();
     clearTimeout(idle);
-    const f = await apart();
+    const f = await apart(signal);
     if (!f) return null;
+    if (signal.aborted) {
+      letGo(gone());
+      throw gone();
+    }
     const stop = () => letGo(gone());
     const from = Date.now();
     // Asleep, or put away, the app was not timing it: nothing is known of the file.
     const timer = setTimeout(() => letGo(document.hidden || Date.now() - from > FILE_MOST_MS * 2 ? new Unread("Not drawn in time") : new Slow("Too slow to be drawn")), FILE_MOST_MS);
     signal.addEventListener("abort", stop, { once: true });
-    if (signal.aborted) stop();
     try {
       return await use({
         async open(as, text, side = 0) {
@@ -217,7 +289,11 @@ export function offstage<T>(signal: AbortSignal, use: (stage: Stage) => Promise<
         },
         async paint(across, down, x, y, w, h) {
           const { points } = await f.ask({ t: "paint", across, down, x, y, w, h }, "painted");
-          if (!(points instanceof ImageBitmap) || points.width !== across || points.height !== down) throw new TooLarge();
+          if (!(points instanceof ImageBitmap)) throw new TooLarge();
+          if (points.width !== across || points.height !== down) {
+            points.close();
+            throw new TooLarge();
+          }
           return points;
         },
       });
