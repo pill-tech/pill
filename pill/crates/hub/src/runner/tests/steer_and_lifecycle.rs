@@ -5057,6 +5057,7 @@ fn a_refused_turn_is_looked_at_less_and_less_often_and_not_for_ever() {
         }
     }
     assert_eq!(waits, [1, 1, 2, 4, 8, 16, 16, 16]);
+    assert_eq!(HOLD_CLEAR_REFUSED_MAX.as_secs(), waits.iter().sum::<u64>(), "a word that the work is done waits for its end as long");
     assert_eq!(refused.look, None, "none on its way once it is given up on");
     refused.heard();
     assert_eq!(refused.look_in(30), Some(Duration::from_secs(1)), "heard of again");
