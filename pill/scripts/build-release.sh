@@ -135,7 +135,9 @@
 # Isolated VM helpers, the path maps rustc and the C and C++ compilers are
 # given, on Linux the node's musl compilers and rustflags and the programs
 # checked static, the node app, the web app and the libkrun cache) and
-# stops before building anything; it installs nothing.
+# stops before building anything; it installs nothing. The maps name rustc's
+# sysroot and commit, so a plan needs the pinned Rust installed, for windows
+# too (PILL_MACOS_PART=join's alone needs none).
 set -euo pipefail
 export LC_ALL=C
 
@@ -292,10 +294,12 @@ rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
 # again, so a machine with it makes the bytes of one without. rustc takes the
 # last map that matches, so this one goes after rustup's, here and in the
 # wrapper below. Asked in $pill, as cargo is run, for the same toolchain; and
-# not at all to join parts, which needs no Rust. A plan has rustup install none.
+# not at all to join parts, which needs no Rust. A plan has rustup install
+# none. A windows build asks once Windows' tools are set up, below: that can
+# install Rust, or put the pinned one in place of the box's own.
 rust_src="" rust_src_as=""
-if [ "$mac_part" != join ]; then
-  [ "${PILL_RELEASE_PLAN_ONLY:-0}" != 1 ] || export RUSTUP_AUTO_INSTALL=0
+ask_rust_src() {
+  local sysroot rustc_commit
   sysroot="$(cd "$pill" && rustc --print sysroot || true)"
   sysroot="$(trim_slash "$sysroot")"
   rustc_commit="$(cd "$pill" && rustc -vV | sed -n 's/^commit-hash: //p' || true)"
@@ -304,6 +308,12 @@ if [ "$mac_part" != join ]; then
     exit 1
   fi
   rust_src="$sysroot/lib/rustlib/src/rust" rust_src_as="/rustc/$rustc_commit"
+}
+if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
+  export RUSTUP_AUTO_INSTALL=0
+  [ "$mac_part" = join ] || ask_rust_src
+elif [ "$mac_part" != join ] && [ "$os" != windows ]; then
+  ask_rust_src
 fi
 # Cargo hashes a path dependency (its -C metadata, so every symbol name it
 # has) by its path relative to the workspace root when the crate is under
@@ -327,8 +337,11 @@ if [ "$os" = macos ]; then
   export ZERO_AR_DATE=1
   macos_ld_flags="-C link-arg=-Wl,-S -C link-arg=-Wl,-reproducible"
 fi
-RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup${rust_src:+ --remap-path-prefix=$(native "$rust_src")=$rust_src_as} ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
-export RUSTFLAGS
+set_rustflags() { # with rust-src's map once ask_rust_src has it
+  RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup${rust_src:+ --remap-path-prefix=$(native "$rust_src")=$rust_src_as} ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
+  export RUSTFLAGS
+}
+set_rustflags
 
 case "$os" in
   windows) [ "$(uname -s)" = Linux ] || [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ] || { echo "build-release.sh: windows is cross-built on Linux (cargo-xwin), not on $(uname -s)" >&2; exit 2; } ;;
@@ -428,10 +441,11 @@ fi
 # Windows: the C runtime linked in, and no PDB named in what is shipped. In
 # the target's own flags, which cargo-xwin adds its linker's to: RUSTFLAGS
 # would take their place, so it is not set.
-if [ "$os" = windows ]; then
+windows_rustflags() { # takes RUSTFLAGS, as set_rustflags leaves it
   export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/DEBUG:NONE ${RUSTFLAGS% }"
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-fi
+}
+[ "$os" != windows ] || windows_rustflags
 
 # GNU tar, as package.sh finds it (gtar on macOS): a part's.
 gnu_tar() {
@@ -731,15 +745,18 @@ if [ "$mac_part" != join ]; then
 # build-release.sh's RUSTC_WRAPPER: "$1" is rustc. Every run that names a
 # crate (--crate-name: each compile, and cargo's --print query) gets the
 # checkout (and the link cargo runs through), Cargo home, rustup home and
-# rust-src remapped, rust-src last as it is inside rustup's; rustc -vV goes
-# through as it is.
+# rust-src remapped, rust-src last as it is inside rustup's; rustc
+# -vV goes through as it is. While Windows' tools are set up rust-src is not
+# known yet, and has no map: nothing built then is shipped.
 case " $* " in
   *" --crate-name "*)
     set -- "$@" "--remap-path-prefix=$PILL_REMAP_REPO=/build" \
       "--remap-path-prefix=$PILL_REMAP_SRC=/build" \
       "--remap-path-prefix=$PILL_REMAP_CARGO_HOME=/cargo" \
-      "--remap-path-prefix=$PILL_REMAP_RUSTUP_HOME=/rustup" \
-      "--remap-path-prefix=$PILL_REMAP_RUST_SRC=$PILL_REMAP_RUST_SRC_AS"
+      "--remap-path-prefix=$PILL_REMAP_RUSTUP_HOME=/rustup"
+    if [ -n "$PILL_REMAP_RUST_SRC" ]; then
+      set -- "$@" "--remap-path-prefix=$PILL_REMAP_RUST_SRC=$PILL_REMAP_RUST_SRC_AS"
+    fi
     ;;
 esac
 if [ -n "${PILL_REMAP_INNER_WRAPPER:-}" ]; then exec "$PILL_REMAP_INNER_WRAPPER" "$@"; fi
@@ -808,6 +825,11 @@ if [ "$os" = windows ]; then
     command -v "$tool" >/dev/null 2>&1 || { echo "build-release.sh: $tool is not on PATH once Windows' tools are set up" >&2; exit 1; }
   done
   pkg-config --exists ayatana-appindicator3-0.1 || { echo "build-release.sh: pkg-config finds no ayatana-appindicator3-0.1, which the Tauri CLI does not pack without on Linux" >&2; exit 1; }
+  # The Rust that builds is the one on PATH from here on: its maps, now.
+  ask_rust_src
+  set_rustflags
+  windows_rustflags
+  export PILL_REMAP_RUST_SRC="$rust_src" PILL_REMAP_RUST_SRC_AS="$rust_src_as"
 fi
 if [ "$mac_part" != join ]; then
   rustc --version

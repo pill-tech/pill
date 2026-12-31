@@ -336,6 +336,8 @@ release's commit with:
   makes another `vmlinux`;
 - the same `SOURCE_DATE_EPOCH`, the commit's time: it is in the kernel's build time and in every timestamp
   of `rootfs.img`;
+- the same version of `e2fsprogs`, with the `mke2fs.conf` its distribution gives it: together they choose
+  the features `rootfs.img`'s filesystem has;
 - the release's version, as `--version` to
   [`build.sh`](../crates/node/vm/image/build.sh): it is in `manifest.json`.
 
