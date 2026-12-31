@@ -2051,7 +2051,9 @@ fn deliver(
     // Unless something of the same sender's still waits in its queue (a
     // message queued before, a steer folded back): it then waits behind
     // that, in order. What others left waiting never holds it back.
-    let steers = steers_now(&row, &message.by);
+    // Never into a turn that runs where its contact may run no more (one
+    // stopped, and not over yet): it waits, and runs where they run now.
+    let steers = steers_now(&row, &message.by) && !crate::hub::session_exposed(ctx, &row)?;
     // One that comes while the last message waiting is from the same
     // sender on the same line and conversation joins it: the next turn
     // reads them as one message, never one turn each. Never the message the
@@ -2361,6 +2363,11 @@ pub(crate) fn steer_queued_channels(ctx: &mut Ctx, a: &SteerQueuedChannels) -> R
     // turn failed takes nothing in with it.
     if a.message.as_deref().is_some_and(|m| m.starts_with(super::run::FAILED)) {
         return Ok(Output::Skipped { reason: "the turn tries again a message that failed".into() });
+    }
+    // Nor into one that runs where its contact may run no more, as `deliver`
+    // keeps what comes now out of it.
+    if crate::hub::session_exposed(ctx, &row)? {
+        return Ok(Output::Skipped { reason: "the turn runs where its contact may not".into() });
     }
     let steers = steerable_waiting(&row);
     let mut kept = Vec::with_capacity(row.queued.len());

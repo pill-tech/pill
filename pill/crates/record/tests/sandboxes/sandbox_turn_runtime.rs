@@ -15,7 +15,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{resolve_integration_access_for_thread, runtime_of};
+use pill_record::{resolve_integration_access_for_thread, runtime_of, CONTACT_NOT_ISOLATED};
 
 const CAREFUL: &str = "careful";
 const SENDBLUE: &str = "dev.pill.sendblue";
@@ -97,9 +97,13 @@ impl Lab {
     /// The hub says where the running turn is: on `node`, at `place`, or
     /// (neither) in a sandbox of `provider`.
     fn started(&mut self, thread: &ThreadId, node: Option<NodeId>, place: Option<PlaceId>, provider: Option<&SandboxProviderId>) {
+        self.try_started(thread, node, place, provider).unwrap();
+    }
+
+    fn try_started(&mut self, thread: &ThreadId, node: Option<NodeId>, place: Option<PlaceId>, provider: Option<&SandboxProviderId>) -> Result<Applied, Rejected> {
         let turn = self.row(thread).turn.expect("a turn, running");
         let start = TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place, message: None, sandbox_provider: provider.cloned(), sandbox_workspace: None, in_vm: false, node_begun: false };
-        self.w.hub(Command::HubTurnStarted(start)).unwrap();
+        self.w.hub(Command::HubTurnStarted(start))
     }
 
     fn ends(&mut self, thread: &ThreadId) {
@@ -705,9 +709,9 @@ fn at(kind: &str, address: &str) -> ChannelAddress {
     ChannelAddress { kind: kind.into(), address: address.into() }
 }
 
-/// The owner's iMessage line, and a Read-only contact who wrote in on it,
+/// The owner's iMessage line, and a contact of `tier` who wrote in on it,
 /// approved to run in `provider`'s isolated sandboxes: their conversation.
-fn contact_in(lab: &mut Lab, provider: &SandboxProviderId) -> ThreadId {
+fn contact_in(lab: &mut Lab, provider: &SandboxProviderId, tier: Tier) -> ThreadId {
     lab.w
         .hub(Command::HubPluginBuiltIn(PluginInstall {
             id: SENDBLUE.into(),
@@ -732,7 +736,7 @@ fn contact_in(lab: &mut Lab, provider: &SandboxProviderId) -> ThreadId {
         lab.w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request,
-            access: AccessChoice::preset(Tier::ReadOnly),
+            access: AccessChoice::preset(tier),
             runs_at: Some(RunsAt::Sandbox(provider.clone())),
             name: Some("Maya".into()),
             contact: None,
@@ -747,21 +751,34 @@ fn contact_in(lab: &mut Lab, provider: &SandboxProviderId) -> ThreadId {
 
 /// A contact's conversation runs only in the provider it is pinned to,
 /// whatever the owner's targets name: any other provider the hub names
-/// fails closed.
+/// fails closed. A trusted one's turn there is known to run in none; one
+/// whose contact runs only isolated is refused, nothing written.
 #[test]
 fn a_contacts_conversation_keeps_only_the_provider_it_is_pinned_to() {
-    let mut lab = lab(|_, _| Some(ExecTarget::SandboxAuto));
-    let (provider_lab, cloud) = (lab.lab.clone(), lab.cloud.clone());
-    let maya = contact_in(&mut lab, &provider_lab);
-    lab.starts(&maya);
-    lab.started(&maya, None, None, Some(&cloud));
-    let row = lab.row(&maya);
-    assert!(row.turn_in_sandbox, "{row:?}");
-    assert_eq!(row.turn_sandbox_provider, None, "the workspace's `sandbox:auto` names cloud, but Maya is pinned to the lab");
-    lab.ends(&maya);
-    lab.starts(&maya);
-    lab.started(&maya, None, None, Some(&provider_lab));
-    assert_eq!(lab.row(&maya).turn_sandbox_provider, Some(provider_lab.clone()));
+    for tier in [Tier::Trusted, Tier::ReadOnly] {
+        let mut lab = lab(|_, _| Some(ExecTarget::SandboxAuto));
+        let (provider_lab, cloud) = (lab.lab.clone(), lab.cloud.clone());
+        let maya = contact_in(&mut lab, &provider_lab, tier);
+        lab.starts(&maya);
+        if tier == Tier::Trusted {
+            lab.started(&maya, None, None, Some(&cloud));
+            let row = lab.row(&maya);
+            assert!(row.turn_in_sandbox, "{row:?}");
+            assert_eq!(row.turn_sandbox_provider, None, "the workspace's `sandbox:auto` names cloud, but Maya is pinned to the lab");
+            assert!(!row.turn_isolated, "nor is it known to be isolated there");
+            lab.ends(&maya);
+            lab.starts(&maya);
+        } else {
+            let before = lab.row(&maya);
+            let refused = lab.try_started(&maya, None, None, Some(&cloud)).unwrap_err();
+            assert!(refused.to_string().contains(CONTACT_NOT_ISOLATED), "{refused:?}");
+            assert_eq!(lab.row(&maya), before, "nothing written");
+        }
+        lab.started(&maya, None, None, Some(&provider_lab));
+        let row = lab.row(&maya);
+        assert_eq!(row.turn_sandbox_provider, Some(provider_lab.clone()), "{tier:?}");
+        assert!(row.turn_isolated, "{tier:?}");
+    }
 }
 
 // ---------------------------------------------------------- integrations

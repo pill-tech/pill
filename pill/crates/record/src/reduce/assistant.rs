@@ -582,6 +582,122 @@ pub(crate) fn stop_contact_helpers(ctx: &mut Ctx, contact: &ContactId) -> R<()> 
     Ok(())
 }
 
+/// Whether a contact changed from access `was` leaves a machine it ran on
+/// directly because it may run there no more: it ran exposed
+/// ([`target_exposes`]), is moved off that (elsewhere, or to nowhere yet),
+/// and as it reads now runs only isolated.
+fn leaves_the_host(ctx: &Ctx, was: Option<&ContactAccess>, contact: &Contact) -> R<bool> {
+    let ran = was.and_then(|a| a.runs_at.as_ref());
+    let runs = contact.access.as_ref().and_then(|a| a.runs_at.as_ref());
+    Ok(match ran {
+        Some(at) => ran != runs && contact.requires_isolated_runtime() && target_exposes(ctx, at)?,
+        None => false,
+    })
+}
+
+/// After a contact's access changed from `was`: one that may run on no
+/// machine now (restricted, or blocked) has every turn of its threads that
+/// is not known to be isolated stopped, its helpers' and its conversations',
+/// wherever it was set to run: moved to a VM first, a turn begun on the
+/// machine before goes on there. What waits in a conversation is kept, and
+/// runs next where it runs now. Any other has its helpers stopped where it
+/// starts none now ([`contact_access_stops_helpers`]).
+fn stop_what_access_ended(ctx: &mut Ctx, was: Option<&ContactAccess>, contact: &Contact) -> R<()> {
+    let off_host = leaves_the_host(ctx, was, contact)?;
+    let held = contact.requires_isolated_runtime();
+    let exposed = match held || contact.tier() == Tier::Blocked {
+        true => {
+            // A turn let in and not placed yet is judged as the hub places
+            // it (`run::turn_started`): stopped only where it was let in at
+            // a machine.
+            let isolates = |access: Option<&ContactAccess>| match access.and_then(|a| a.runs_at.as_ref()) {
+                Some(at) => target_isolates(ctx, at),
+                None => Ok(false),
+            };
+            let judged_later = held && isolates(was)? && isolates(contact.access.as_ref())?;
+            threads_not_isolated(ctx, &contact.id, judged_later)?
+        }
+        false => Vec::new(),
+    };
+    if off_host || !exposed.is_empty() || contact_access_stops_helpers(was, contact.access.as_ref()) {
+        stop_contact_helpers(ctx, &contact.id)?;
+    }
+    interrupt_all(ctx, exposed)
+}
+
+/// A contact that may run on no machine at all now (gone, say): its helpers
+/// stop, and every turn of its conversations not known to be isolated.
+pub(crate) fn stop_exposed_contact(ctx: &mut Ctx, contact: &ContactId) -> R<()> {
+    let exposed = threads_not_isolated(ctx, contact, false)?;
+    stop_contact_helpers(ctx, contact)?;
+    interrupt_all(ctx, exposed)
+}
+
+/// A sandbox provider keeps its sandboxes isolated no more: nothing that ran
+/// in one is known to be isolated now, and each contact there that runs only
+/// isolated has its helpers and its conversations' turns there stopped.
+pub(crate) fn sandbox_exposed(ctx: &mut Ctx, provider: &SandboxProviderId) -> R<()> {
+    // One on a machine now (moved off the sandbox) runs there, whatever it
+    // is set to.
+    let there = |t: &Thread| {
+        t.node.is_none()
+            && (t.turn_sandbox_provider.as_ref() == Some(provider) || t.sandbox_provider.as_ref() == Some(provider) || matches!(&t.runs_at, Some(RunsAt::Sandbox(at)) if at == provider))
+    };
+    let mut contacts: Vec<ContactId> = Vec::new();
+    for mut thread in ctx.list::<Thread>("1", &[])?.into_iter().filter(there) {
+        if thread.turn_isolated || thread.session_isolated {
+            thread.turn_isolated = false;
+            thread.session_isolated = false;
+            ctx.put(&mut thread)?;
+        }
+        if !crate::hub::contact_isolated_only(ctx, &thread)? {
+            continue;
+        }
+        if let Some(tag) = contact_tag(&thread) {
+            if !contacts.contains(&tag.contact_id) {
+                contacts.push(tag.contact_id.clone());
+            }
+        }
+    }
+    for contact in &contacts {
+        stop_exposed_contact(ctx, contact)?;
+    }
+    Ok(())
+}
+
+/// The conversations of a contact whose turn runs and is not known to be
+/// isolated ([`Thread::turn_isolated`]), or a helper's that is not. With
+/// `placed_only`, not one the hub has yet to say it placed. One queued runs
+/// nothing: it is weighed again where its contact runs now.
+fn threads_not_isolated(ctx: &Ctx, contact: &ContactId, placed_only: bool) -> R<Vec<ThreadId>> {
+    Ok(ctx
+        .list::<Thread>("state = 'running'", &[])?
+        .into_iter()
+        .filter(|t| t.assistant.as_ref().is_some_and(|tag| &tag.contact_id == contact))
+        .filter(|t| match is_contact_helper(t) {
+            // No word of where its harness launched it follows its start.
+            true => !t.session_isolated,
+            false => !t.turn_isolated && !(placed_only && t.turn_unsaid),
+        })
+        .map(|t| t.id)
+        .collect())
+}
+
+/// Each conversation's turn interrupted, by the hub's word. A helper among
+/// them was stopped already ([`stop_contact_helpers`]).
+fn interrupt_all(ctx: &mut Ctx, threads: Vec<ThreadId>) -> R<()> {
+    for thread in threads {
+        if ctx.get::<Thread>(thread.as_str())?.is_none_or(|t| is_contact_helper(&t)) {
+            continue;
+        }
+        let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
+        let stopped = super::run::thread_interrupt(ctx, &OnThread { thread });
+        ctx.actor = by;
+        stopped?;
+    }
+    Ok(())
+}
+
 /// Whether a change of a contact's access, from `was` to `now`, stops its
 /// helpers: downgraded from starting subagents, its tools off, blocked, or
 /// no access left (a contact gone, or one kept before tiers, which starts
@@ -1017,19 +1133,30 @@ pub(crate) fn contain_helper(ctx: &Ctx, parent: &Thread, helper: &mut Thread) ->
     if is_contact_helper(parent) {
         return not_allowed(format!("a helper of {}'s assistant starts no helpers of its own", tag.contact_name));
     }
-    let runs_tools = ctx
-        .get::<Contact>(tag.contact_id.as_str())?
-        .filter(|c| c.tier() != Tier::Blocked)
-        .is_some_and(|c| c.caps().run_tools);
-    if !runs_tools {
+    let Some(contact) = ctx.get::<Contact>(tag.contact_id.as_str())?.filter(|c| c.tier() != Tier::Blocked && c.caps().run_tools) else {
         return not_allowed(format!("{}'s assistant doesn't run tools, so it starts no helpers", tag.contact_name));
-    }
+    };
     helper.assistant = parent.assistant.clone();
     helper.runs_at = parent.runs_at.clone();
+    // The harness runs it beside itself, and no `hub.turn_started` judges
+    // where. For a contact that runs only isolated, as they read now, it is
+    // refused unless they are set to run isolated and the parent's own
+    // session is known to: never by the parent's pin or machine alone.
+    if contact.requires_isolated_runtime() {
+        let runs_at = contact.access.as_ref().and_then(|a| a.runs_at.clone());
+        let isolated = match &runs_at {
+            Some(at) => target_isolates(ctx, at)?,
+            None => false,
+        };
+        if !isolated || crate::hub::session_exposed(ctx, parent)? {
+            return not_allowed(crate::hub::CONTACT_NOT_ISOLATED);
+        }
+        helper.runs_at = runs_at;
+    }
     helper.target = None;
     helper.project = None;
     helper.reply_on = None;
-    let place = match &parent.runs_at {
+    let place = match &helper.runs_at {
         Some(target) => place_of(ctx, target)?,
         None => None,
     };
@@ -1221,7 +1348,7 @@ fn reaches_others(ctx: &Ctx, line: &Channel, why: &str) -> R<()> {
 // -------------------------------------------------------- where it runs
 
 /// Every target Places offers, safest first; the first ready isolated one
-/// is the default for a new contact.
+/// (else the first isolated one) is the default for a new contact.
 pub(crate) fn targets(ctx: &Ctx) -> R<Vec<RunsAtOption>> {
     targets_in(ctx.conn)
 }
@@ -1252,7 +1379,7 @@ pub(crate) fn targets_in(conn: &rusqlite::Connection) -> R<Vec<RunsAtOption>> {
         let vm = pill_proto::vm::MicroVm::of(&node.vm, node.microvm.as_ref());
         if vm.available || node.carries.isolation.iter().any(|i| i == "vm") {
             let target = RunsAt::Vm(node.id.clone());
-            let ready = vm.usable() && place_for(&places, &target, &nodes).is_some();
+            let ready = vm.usable() && node.state.takes_work() && place_for(&places, &target, &nodes).is_some();
             out.push(RunsAtOption { class: "vm".into(), name: format!("{}, Isolated VM", node.name), target, default: false, ready });
         }
     }
@@ -1261,14 +1388,56 @@ pub(crate) fn targets_in(conn: &rusqlite::Connection) -> R<Vec<RunsAtOption>> {
         let ready = place_for(&places, &target, &nodes).is_some();
         out.push(RunsAtOption { class: "node".into(), name: node.name.clone(), target, default: false, ready });
     }
-    if let Some(first) = out.iter_mut().find(|o| o.class != "node") {
-        first.default = true;
+    // Never a sandbox offered only for the place it had before: its
+    // provider does not keep it isolated.
+    let providers = workspace.as_ref().map(|w| w.sandbox_providers.as_slice()).unwrap_or_default();
+    let isolated = |o: &RunsAtOption| isolates(providers, &o.target);
+    if let Some(first) = out.iter().position(|o| o.ready && isolated(o)).or_else(|| out.iter().position(isolated)) {
+        out[first].default = true;
     }
     Ok(out)
 }
 
-/// The safest isolated target Places offers: a sandbox provider, else a
-/// node's isolated VM. Never a node's host directly.
+/// Whether a target keeps what runs there isolated from the machine: an
+/// Isolated VM, or a sandbox of a provider that keeps its sandboxes so.
+fn isolates(providers: &[SandboxProvider], target: &RunsAt) -> bool {
+    match target {
+        RunsAt::Sandbox(id) => providers.iter().any(|p| &p.id == id && p.supports_isolated_threads()),
+        _ => target.is_isolated(),
+    }
+}
+
+fn sandbox_providers(ctx: &Ctx) -> R<Vec<SandboxProvider>> {
+    Ok(ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default())
+}
+
+/// [`isolates`], by the workspace's providers as they are now.
+pub(crate) fn target_isolates(ctx: &Ctx, target: &RunsAt) -> R<bool> {
+    Ok(isolates(&sandbox_providers(ctx)?, target))
+}
+
+/// Whether a kept target would run a contact exposed: on a machine
+/// directly, or in a sandbox its provider does not keep isolated. One whose
+/// provider is gone exposes nothing, as it runs nowhere: it is kept, to
+/// fail loudly, never moved by itself.
+fn target_exposes(ctx: &Ctx, target: &RunsAt) -> R<bool> {
+    Ok(match target {
+        RunsAt::Sandbox(id) => sandbox_providers(ctx)?.iter().any(|p| &p.id == id && !p.supports_isolated_threads()),
+        _ => !target.is_isolated(),
+    })
+}
+
+/// Why a contact that runs only isolated is refused a target.
+const RUNS_ISOLATED: &str = "untrusted or restricted contacts must run in an isolated VM or sandbox, not directly on a machine";
+
+/// Whether access of `tier` with `caps` may run at `target`.
+fn may_run_at(ctx: &Ctx, target: &RunsAt, tier: Tier, caps: &Capabilities) -> R<bool> {
+    Ok(!requires_isolated_runtime(tier, caps) || target_isolates(ctx, target)?)
+}
+
+/// The safest isolated target Places offers: a sandbox provider that keeps
+/// its sandboxes isolated, else a node's isolated VM. Never a node's host
+/// directly.
 pub(crate) fn default_target(ctx: &Ctx) -> R<Option<RunsAt>> {
     Ok(targets(ctx)?.into_iter().find(|o| o.default).map(|o| o.target))
 }
@@ -1401,12 +1570,24 @@ fn check_target(ctx: &Ctx, target: &RunsAt) -> R<()> {
     Ok(())
 }
 
-/// Where a new contact runs: as chosen, else the safest default; refused
-/// when Places offers nothing isolated and nothing was chosen.
-fn chosen_or_default(ctx: &Ctx, chosen: &Option<RunsAt>) -> R<RunsAt> {
+/// [`check_target`], for access of `tier` with `caps`: one that runs only
+/// isolated is refused a machine directly, and a sandbox its provider does
+/// not keep isolated.
+fn check_target_for(ctx: &Ctx, target: &RunsAt, tier: Tier, caps: &Capabilities) -> R<()> {
+    check_target(ctx, target)?;
+    if !may_run_at(ctx, target, tier, caps)? {
+        return invalid(RUNS_ISOLATED);
+    }
+    Ok(())
+}
+
+/// Where a new contact runs: as chosen, if its access may run there
+/// ([`check_target_for`]), else the safest default, always isolated;
+/// refused when Places offers nothing isolated and nothing was chosen.
+fn chosen_or_default_for(ctx: &Ctx, chosen: &Option<RunsAt>, tier: Tier, caps: &Capabilities) -> R<RunsAt> {
     match chosen {
         Some(target) => {
-            check_target(ctx, target)?;
+            check_target_for(ctx, target, tier, caps)?;
             Ok(target.clone())
         }
         None => match default_target(ctx)? {
@@ -1472,6 +1653,20 @@ fn target_words(ctx: &Ctx, target: &RunsAt) -> R<String> {
         _ => (name.as_str(), ""),
     };
     Ok(if is_container_host(machine) { format!("{HUB_LABEL}{suffix}") } else { name })
+}
+
+/// Where a contact taken off a machine was moved, for the audit: nowhere
+/// yet, when Places offers nothing isolated.
+fn moved_words(ctx: &Ctx, to: Option<&RunsAt>) -> R<String> {
+    Ok(match to {
+        Some(at) => {
+            // The only isolated one there is, and it runs nothing now: said,
+            // since nothing they write is answered until it does.
+            let waits = targets(ctx)?.into_iter().any(|o| &o.target == at && !o.ready);
+            format!("moved to {}{}", target_words(ctx, at)?, if waits { " (not ready yet)" } else { "" })
+        }
+        None => "paused until moved to an isolated VM or sandbox".to_owned(),
+    })
 }
 
 // ---------------------------------------------------------------- audit
@@ -1803,6 +1998,41 @@ fn still_one_per_handle(ctx: &Ctx, was: &[(RowRef, Option<Value>)]) -> R<()> {
     Ok(())
 }
 
+/// An undo never gives a contact or a pre-approval back a place its access
+/// may not run at: one kept from before untrusted and restricted contacts
+/// ran only isolated. What it had until the undo, unchanged by it, is left
+/// (`was`: each row as it was before the undo).
+fn still_isolated(ctx: &Ctx, was: &[(RowRef, Option<Value>)]) -> R<()> {
+    let refused = |name: &str| invalid(format!("Can't undo this change: it would put {name} back on a machine directly, and {RUNS_ISOLATED}"));
+    for (row, before) in was {
+        match row.kind {
+            RowKind::Contact => {
+                let Some(contact) = ctx.get::<Contact>(&row.id)? else { continue };
+                let Some(at) = contact.access.as_ref().and_then(|a| a.runs_at.as_ref()) else { continue };
+                if !contact.requires_isolated_runtime() || !target_exposes(ctx, at)? {
+                    continue;
+                }
+                let had = before.as_ref().and_then(|v| serde_json::from_value::<Contact>(v.clone()).ok());
+                if !had.is_some_and(|c| c.requires_isolated_runtime() && c.access.as_ref().and_then(|a| a.runs_at.as_ref()) == Some(at)) {
+                    return refused(&contact.name);
+                }
+            }
+            RowKind::Preapproval => {
+                let Some(pre) = ctx.get::<Preapproval>(&row.id)? else { continue };
+                if !requires_isolated_runtime(pre.tier, &pre.caps) || !target_exposes(ctx, &pre.runs_at)? {
+                    continue;
+                }
+                let had = before.as_ref().and_then(|v| serde_json::from_value::<Preapproval>(v.clone()).ok());
+                if !had.is_some_and(|p| p.state == pre.state && requires_isolated_runtime(p.tier, &p.caps) && p.runs_at == pre.runs_at) {
+                    return refused(&preapproval_name(&pre));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Whether an audited change can be undone: one with something to put
 /// back, not undone already, and not itself an undo. Every listing's
 /// `can_undo` is this; `assistant.audit.undo` checks the same three apart,
@@ -1910,10 +2140,12 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
         }
     }
     still_one_per_handle(ctx, &again)?;
+    still_isolated(ctx, &again)?;
     // Contact threads follow their contact's tier and place, and a contact
     // the undo leaves starting subagents no more (downgraded, its tools
     // off, blocked, or removed) has its helpers stopped, as `set_tier`
-    // does. An undo that keeps what it may start leaves them at work.
+    // does, and one it takes off a machine every turn there. An undo that
+    // keeps what it may start leaves them at work.
     for (row, was) in undo.rows.iter().zip(&contacts_was) {
         if row.row.kind != RowKind::Contact {
             continue;
@@ -1921,13 +2153,11 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
         match ctx.get::<Contact>(&row.row.id)? {
             Some(contact) => {
                 retag_threads(ctx, &contact)?;
-                if contact_access_stops_helpers(was.as_ref().and_then(|c| c.access.as_ref()), contact.access.as_ref()) {
-                    stop_contact_helpers(ctx, &contact.id)?;
-                }
+                stop_what_access_ended(ctx, was.as_ref().and_then(|c| c.access.as_ref()), &contact)?;
             }
             None => {
                 if let Some(was) = was {
-                    stop_contact_helpers(ctx, &was.id)?;
+                    stop_exposed_contact(ctx, &was.id)?;
                 }
             }
         }
@@ -2388,6 +2618,18 @@ fn stamp_ownership(ctx: &Ctx, row: &mut Thread, whose: Whose) -> R<()> {
     Ok(())
 }
 
+/// A thread moved while a turn of it waited for room at a place waits for
+/// that place no more: for wherever it runs now.
+fn no_longer_waits_there(ctx: &mut Ctx, thread: &Thread) -> R<()> {
+    let who = Runner::Thread { thread: thread.id.clone() };
+    let Some(mut entry) = ctx.get::<QueueEntry>(&who.key())? else { return Ok(()) };
+    if matches!(entry.waits_for, Capacity::Place { .. }) {
+        entry.waits_for = Capacity::Reach { needs: ReachNeeds::Place, project: thread.project.clone(), compartment: None };
+        ctx.put(&mut entry)?;
+    }
+    Ok(())
+}
+
 /// Every thread of a contact, tagged and pinned again after a change.
 pub(crate) fn retag_threads(ctx: &mut Ctx, contact: &Contact) -> R<()> {
     let threads: Vec<Thread> = ctx
@@ -2403,6 +2645,16 @@ pub(crate) fn retag_threads(ctx: &mut Ctx, contact: &Contact) -> R<()> {
             if let Some(title) = renamed_title(&thread, contact, &tag.contact_name) {
                 thread.title = title;
             }
+        }
+        // Moved, or let run where they are (unblocked, or trusted): a turn of
+        // theirs that waits is weighed again now, never only once something
+        // else makes room.
+        if thread.state == ThreadState::Queued {
+            ctx.room = true;
+        }
+        if thread.runs_at != before.1 {
+            ctx.room = true;
+            no_longer_waits_there(ctx, &thread)?;
         }
         if (thread.assistant.clone(), thread.runs_at.clone(), thread.place.clone(), thread.target.clone(), thread.title.clone()) != before {
             ctx.put(&mut thread)?;
@@ -2728,7 +2980,17 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
     let id: ContactId = ctx.id();
     // The owner's own name for them as he wrote it, else theirs made safe.
     let name = pre.name_hint.clone().or_else(|| contact_name(name.as_deref())).unwrap_or_else(|| name_from_address(&from.address));
-    let place = place_of(ctx, &pre.runs_at)?;
+    // One kept from before restricted contacts ran only isolated is never
+    // used as it says: they run at the safest isolated target, or nowhere
+    // until the owner moves them.
+    let runs_at = match requires_isolated_runtime(pre.tier, &pre.caps) && target_exposes(ctx, &pre.runs_at)? {
+        true => default_target(ctx)?,
+        false => Some(pre.runs_at.clone()),
+    };
+    let place = match &runs_at {
+        Some(target) => place_of(ctx, target)?,
+        None => None,
+    };
     let mut contact = Contact {
         id,
         name,
@@ -2739,7 +3001,7 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
         access: Some(ContactAccess {
             tier: pre.tier,
             caps: pre.caps,
-            runs_at: Some(pre.runs_at.clone()),
+            runs_at: runs_at.clone(),
             agent: None,
             approved_at: Some(ctx.now),
             preapproval: Some(pre.id.clone()),
@@ -2775,6 +3037,9 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
         released.push((request, thread, parts));
     }
     let mut summary = format!("{} wrote first and was approved as {} (pre-approved)", contact.name, contact.tier().label());
+    if runs_at.as_ref() != Some(&pre.runs_at) {
+        summary = format!("{summary}, {}", moved_words(ctx, runs_at.as_ref())?);
+    }
     if let Some(words) = left_out(not_answered) {
         summary = format!("{summary}, {words}");
     }
@@ -2783,7 +3048,7 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
         ctx.emit(
             EventKind::AssistantRequestReleased,
             ctx::row_ref(&request),
-            json!({ "request": request.id, "contact": contact.id, "thread": thread, "line": line.name, "runs_at": pre.runs_at, "parts": parts }),
+            json!({ "request": request.id, "contact": contact.id, "thread": thread, "line": line.name, "runs_at": runs_at, "parts": parts }),
         );
     }
     ctx.emit(EventKind::AssistantContactChanged, ctx::row_ref(&contact), json!({ "contact": contact.id, "preapproval": pre.id }));
@@ -3166,21 +3431,26 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         }
         (tier, caps, None, None)
     };
-    let target = |ctx: &Ctx| -> R<RunsAt> {
+    // Judged by the access they come to have (`caps`), once what is kept of
+    // theirs is worked in. A pre-approval kept from before restricted
+    // contacts ran only isolated is confirmed only at a place that is, if
+    // one was chosen here.
+    let target = |ctx: &Ctx, caps: &Capabilities| -> R<RunsAt> {
         match &pre_runs_at {
             // Another place chosen as this one is confirmed, for them alone:
             // the pre-approval keeps its own, so undone, it lets no one in
             // where he only meant to say yes once.
-            Some(_) if a.preapproval.is_some() && a.runs_at.is_some() => chosen_or_default(ctx, &a.runs_at),
+            Some(_) if a.preapproval.is_some() && a.runs_at.is_some() => chosen_or_default_for(ctx, &a.runs_at, tier, caps),
             // Never into a place that is gone, where nothing would answer
             // them, nor moved to another by itself.
             Some((runs_at, whose)) if target_gone(ctx.conn, runs_at)? => conflict(format!("where {whose} was to run is no longer available: choose another place for that pre-approval first")),
-            Some((runs_at, _)) => Ok(runs_at.clone()),
-            None => chosen_or_default(ctx, &a.runs_at),
+            Some((runs_at, _)) if may_run_at(ctx, runs_at, tier, caps)? => Ok(runs_at.clone()),
+            Some(_) if a.runs_at.is_none() => invalid(format!("{RUNS_ISOLATED}: change where this pre-approval runs first, or choose an isolated VM or sandbox here")),
+            _ => chosen_or_default_for(ctx, &a.runs_at, tier, caps),
         }
     };
     let now = ctx.now;
-    let access_at = |runs_at: RunsAt| ContactAccess { tier, caps, runs_at: Some(runs_at), agent: None, approved_at: Some(now), preapproval: preapproval.clone(), sms: false };
+    let access_at = |runs_at: RunsAt, caps: Capabilities| ContactAccess { tier, caps, runs_at: Some(runs_at), agent: None, approved_at: Some(now), preapproval: preapproval.clone(), sms: false };
     // One contact per handle on a line: a sender someone else is reached at
     // there already is never approved as a new contact, nor into another.
     // Blocking them, above, is still theirs to do. The contact named to
@@ -3231,30 +3501,30 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
             // never change here.
             if c.tier() != Tier::Owner && (a.change_access || c.access.is_none()) {
                 access_was = Some(c.access.clone());
-                let runs_at = target(ctx)?;
-                c.place = place_of(ctx, &runs_at)?;
+                let mut caps = caps;
                 let kept_wiki = c.wiki_mode();
                 // Its hive mind as it reads now (its tier's preset where none
                 // is kept: a trusted contact from before the hive mind stays
                 // in the circle), and whether it is kept private.
                 let kept_hive_mind = c.hive_mind_mode();
                 let kept_private = c.caps().private_from_contacts;
-                let mut access = ContactAccess {
-                    agent: c.access.as_ref().and_then(|x| x.agent.clone()),
-                    sms: c.access.as_ref().is_some_and(|x| x.sms),
-                    ..access_at(runs_at)
-                };
                 // A Fine-tuned choice with no wiki mode keeps the one kept.
                 if !a.confirm_preapproval && keeps_wiki(&a.access) {
-                    access.caps.wiki = Some(kept_wiki);
+                    caps.wiki = Some(kept_wiki);
                 }
                 // ... and one with no hive-mind mode, the mode kept; privacy
                 // kept where it was on, never a sent `true` dropped.
                 if !a.confirm_preapproval && keeps_hive_mind(&a.access) {
-                    access.caps.hive_mind = Some(kept_hive_mind);
-                    access.caps.private_from_contacts |= kept_private;
+                    caps.hive_mind = Some(kept_hive_mind);
+                    caps.private_from_contacts |= kept_private;
                 }
-                c.access = Some(access);
+                let runs_at = target(ctx, &caps)?;
+                c.place = place_of(ctx, &runs_at)?;
+                c.access = Some(ContactAccess {
+                    agent: c.access.as_ref().and_then(|x| x.agent.clone()),
+                    sms: c.access.as_ref().is_some_and(|x| x.sms),
+                    ..access_at(runs_at, caps)
+                });
             }
             c
         }
@@ -3268,7 +3538,7 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
                 Conversation::Group { name, .. } => asked.or_else(|| contact_name(name.as_deref())).unwrap_or_else(|| GROUP_FALLBACK_NAME.to_owned()),
                 Conversation::Direct => asked.or_else(|| contact_name(request.name.as_deref())).unwrap_or_else(|| name_from_address(&request.from.address)),
             };
-            let runs_at = target(ctx)?;
+            let runs_at = target(ctx, &caps)?;
             let place = place_of(ctx, &runs_at)?;
             Contact {
                 id: ctx.id(),
@@ -3277,7 +3547,7 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
                 place,
                 projects: Vec::new(),
                 channels: Vec::new(),
-                access: Some(access_at(runs_at)),
+                access: Some(access_at(runs_at, caps)),
                 rev: Revision::ZERO,
                 created_rev: Revision::ZERO,
                 cards_public_links: None,
@@ -3307,12 +3577,11 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         changed.push(fresh(&contact));
     } else {
         // Their conversations follow what they have now, and a contact
-        // that starts subagents no more has its helpers stopped.
+        // that starts subagents no more has its helpers stopped, one taken
+        // off a machine every turn there.
         retag_threads(ctx, &contact)?;
         if let Some(was) = &access_was {
-            if contact_access_stops_helpers(was.as_ref(), contact.access.as_ref()) {
-                stop_contact_helpers(ctx, &contact.id)?;
-            }
+            stop_what_access_ended(ctx, was.as_ref(), &contact)?;
         }
     }
     // What they have, which for another line of someone known may be what
@@ -3497,8 +3766,33 @@ pub(crate) fn set_tier(ctx: &mut Ctx, a: &ContactSetTier) -> R<Output> {
         caps.hive_mind = Some(contact.hive_mind_mode());
         caps.private_from_contacts |= contact.caps().private_from_contacts;
     }
+    let before = snap(&contact);
     let mut access = contact.access.clone().unwrap_or_default();
-    if access.tier == tier && access.caps == caps && contact.access.is_some() {
+    // One that runs only isolated now is moved off a machine it ran on
+    // directly: to the safest isolated target, else to nowhere, waiting
+    // until the owner moves it. Less access is never refused for want of
+    // a place.
+    let mut moved = None;
+    if requires_isolated_runtime(tier, &caps) {
+        let exposed = match &access.runs_at {
+            Some(at) => target_exposes(ctx, at)?,
+            None => true,
+        };
+        if exposed {
+            let to = default_target(ctx)?;
+            let place = match &to {
+                Some(at) => place_of(ctx, at)?,
+                None => None,
+            };
+            // A place left over from where they ran is let go of too.
+            if to != access.runs_at || access.tier != tier || access.caps != caps || contact.place != place {
+                moved = Some(moved_words(ctx, to.as_ref())?);
+            }
+            contact.place = place;
+            access.runs_at = to;
+        }
+    }
+    if access.tier == tier && access.caps == caps && contact.access.is_some() && moved.is_none() {
         return Ok(Output::Skipped { reason: "it is that already".into() });
     }
     // A contact the assistant answers runs somewhere: a Blocked contact
@@ -3506,7 +3800,6 @@ pub(crate) fn set_tier(ctx: &mut Ctx, a: &ContactSetTier) -> R<Output> {
     if tier != Tier::Blocked && access.runs_at.is_none() {
         access.runs_at = default_target(ctx)?;
     }
-    let before = snap(&contact);
     let was = access.tier;
     let was_access = contact.access.clone();
     access.tier = tier;
@@ -3515,17 +3808,19 @@ pub(crate) fn set_tier(ctx: &mut Ctx, a: &ContactSetTier) -> R<Output> {
     ctx.put(&mut contact)?;
     retag_threads(ctx, &contact)?;
     // Downgraded from starting subagents, its tools off, or blocked: its
-    // helpers stop now. Any other change (a fine-tuned contact's memory or
-    // wiki, its tools still on) leaves its harness's helpers at work.
-    if contact_access_stops_helpers(was_access.as_ref(), contact.access.as_ref()) {
-        stop_contact_helpers(ctx, &contact.id)?;
-    }
-    let summary = match tier {
+    // helpers stop now, and moved off a machine, every turn there. Any
+    // other change (a fine-tuned contact's memory or wiki, its tools still
+    // on) leaves its harness's helpers at work.
+    stop_what_access_ended(ctx, was_access.as_ref(), &contact)?;
+    let mut summary = match tier {
         Tier::Custom if was == Tier::Custom => format!("Fine-tuned {}: {}", contact.name, caps_words(&caps)),
         Tier::Custom => format!("{} moved to Fine-tuned: {}", contact.name, caps_words(&caps)),
         Tier::Blocked => format!("Blocked {}", contact.name),
         _ => format!("{} moved to {}", contact.name, tier.label()),
     };
+    if let Some(moved) = moved {
+        summary = format!("{summary}, {moved}");
+    }
     let audit_id = audit(ctx, summary, about_contact(&contact), "assistant.contact.set_tier", vec![before])?;
     ctx.emit(EventKind::AssistantContactChanged, ctx::row_ref(&contact), json!({ "contact": contact.id, "tier": tier }));
     Ok(Output::Audited { audit_id, row: None })
@@ -3595,7 +3890,7 @@ pub(crate) fn update(ctx: &mut Ctx, a: &ContactAssistantUpdate) -> R<Output> {
         if contact.tier() == Tier::Owner {
             return invalid("you run everywhere yours do: where it runs is for other people");
         }
-        check_target(ctx, target)?;
+        check_target_for(ctx, target, contact.tier(), &contact.caps())?;
         if access.runs_at.as_ref() != Some(target) {
             said.push(format!("now runs on {}", target_words(ctx, target)?));
             access.runs_at = Some(target.clone());
@@ -3668,11 +3963,18 @@ pub(crate) fn update(ctx: &mut Ctx, a: &ContactAssistantUpdate) -> R<Output> {
     if said.is_empty() {
         return Ok(Output::Skipped { reason: "nothing changed".into() });
     }
+    let was_access = contact.access.clone();
     if contact.access.is_some() || a.runs_at.is_some() || a.agent.is_some() {
         contact.access = Some(access);
     }
     ctx.put(&mut contact)?;
     retag_threads(ctx, &contact)?;
+    // One kept on a machine it may run on no more, moved off it now: its
+    // turns there stop.
+    let ran = |access: Option<&ContactAccess>| access.and_then(|a| a.runs_at.clone());
+    if contact.requires_isolated_runtime() && ran(was_access.as_ref()) != ran(contact.access.as_ref()) {
+        stop_what_access_ended(ctx, was_access.as_ref(), &contact)?;
+    }
     // A request still waiting from a handle of theirs added now is theirs,
     // so it is never left to approve as someone new.
     let settled = settle_waiting(ctx, &contact, &added)?;
@@ -3988,7 +4290,7 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
             // Its message was taken by a turn already: a turn that runs
             // now takes the file at once, steered in, as a message from the
             // line would be.
-            if super::channel::steers_now(&row, &opened.by) {
+            if super::channel::steers_now(&row, &opened.by) && !crate::hub::session_exposed(ctx, &row)? {
                 super::channel::steer_message(ctx, &row, &opened)?;
                 return Ok(Output::Done);
             }
@@ -4107,7 +4409,7 @@ pub(crate) fn preapprove(ctx: &mut Ctx, a: &PreapprovalCreate) -> R<Output> {
     if let Some(handle) = &handle {
         preapproval_free(ctx, &line.name, handle, None)?;
     }
-    let runs_at = chosen_or_default(ctx, &a.runs_at)?;
+    let runs_at = chosen_or_default_for(ctx, &a.runs_at, tier, &caps)?;
     let id = ctx.new_id(RowKind::Preapproval, &a.id)?;
     let mut row = Preapproval {
         id,
@@ -4192,9 +4494,18 @@ pub(crate) fn update_preapproval(ctx: &mut Ctx, a: &PreapprovalUpdate) -> R<Outp
         row.tier = tier;
         row.caps = caps;
     }
+    // Where it runs is judged by the access it comes to have. One restricted
+    // now and left on a machine moves to the safest isolated target, or is
+    // refused where there is none: it is not anyone's yet, so nothing of
+    // theirs waits on it.
     if let Some(target) = &a.runs_at {
-        check_target(ctx, target)?;
+        check_target_for(ctx, target, row.tier, &row.caps)?;
         row.runs_at = target.clone();
+    } else if requires_isolated_runtime(row.tier, &row.caps) && target_exposes(ctx, &row.runs_at)? {
+        row.runs_at = match default_target(ctx)? {
+            Some(target) => target,
+            None => return invalid(format!("{RUNS_ISOLATED}: Places has none to move this pre-approval to, so set one up first")),
+        };
     }
     // Pointed at another handle, or live again after it expired: held to
     // what `preapprove` holds a new one to. One left as it was keeps it.

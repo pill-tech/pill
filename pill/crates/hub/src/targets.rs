@@ -40,6 +40,47 @@ pub struct Placing {
     /// (fail loudly: a gone target is kept, never moved by itself). None:
     /// none says it (the machine the thread lives on keeps it there).
     pub set_at: Option<SetAt>,
+    /// It is a contact's conversation whose contact, as it reads now, runs
+    /// only in an isolated VM or sandbox
+    /// (`Contact::requires_isolated_runtime`; one gone is held so): never
+    /// placed on a machine directly, whatever its pin says.
+    pub contact_requires_isolation: bool,
+}
+
+/// Why a contact's turn that must be isolated is refused where it would run.
+fn not_isolated(p: &Placing) -> Unplaced {
+    Unplaced::lasting(pill_record::CONTACT_NOT_ISOLATED).at(p.set_at)
+}
+
+/// Whether `row` is a contact's conversation held to an isolated VM or
+/// sandbox ([`Placing::contact_requires_isolation`]).
+pub fn requires_isolation(store: &SqliteStore, row: &Thread) -> Result<bool, StoreError> {
+    let Some(tag) = row.assistant.as_ref().filter(|_| row.contact_conversation()) else { return Ok(false) };
+    Ok(store.find::<Contact>(tag.contact_id.as_str())?.is_none_or(|contact| contact.requires_isolated_runtime()))
+}
+
+/// Whether `row`'s harness may be up where its contact may run no more: a
+/// contact's whose session is not known to have been launched isolated
+/// ([`Thread::session_isolated`]), and who runs only isolated, is blocked or
+/// is gone. Whatever they are set to run on now.
+pub fn session_exposed(store: &SqliteStore, row: &Thread) -> Result<bool, StoreError> {
+    let Some(tag) = row.assistant.as_ref().filter(|_| row.contact_conversation() && !row.session_isolated) else { return Ok(false) };
+    Ok(store.find::<Contact>(tag.contact_id.as_str())?.is_none_or(|contact| contact.requires_isolated_runtime() || contact.tier() == Tier::Blocked))
+}
+
+/// Whether the record's gate refusing a turn lasts, tried again only once
+/// where it may run changes: on the machine its thread lives on
+/// (`lives_on`), or anywhere at all for a contact's set to run nowhere they
+/// may, until that or their access changes. Said by no target
+/// ([`placing`] gives none for one set to run nowhere).
+pub fn refusal_lasts(gate: &pill_record::PlacementGate, lives_on: bool) -> bool {
+    lives_on || gate.not_isolated.is_some()
+}
+
+/// Whether a sandbox made by `provider` keeps what runs in it isolated, as
+/// the workspace has that provider now.
+pub fn sandbox_isolates(providers: &[SandboxProvider], provider: Option<&SandboxProviderId>) -> bool {
+    provider.is_some_and(|id| providers.iter().any(|p| &p.id == id && p.supports_isolated_threads()))
 }
 
 /// Where the target a turn is placed by is set ([`Placing::set_at`]).
@@ -145,8 +186,21 @@ pub fn placing(store: &SqliteStore, row: &Thread) -> Result<Option<Placing>, Sto
     let own = pinned(row).is_none() && row.target.is_some();
     let project_target = project.as_ref().and_then(|p| p.target.as_ref());
     let workspace_target = workspace.as_ref().and_then(|w| w.default_target.as_ref());
+    let contact_requires_isolation = requires_isolation(store, row)?;
     // Read once: what it runs at, and where that is set.
     let (target, set_at) = match pinned(row) {
+        // A place pin names no target of its own: the record keeps the turn
+        // to that place. For a contact that must be isolated the place is
+        // the machine it is on, so the turn is refused as one there. A pin
+        // that names no machine either is refused by the record's gate
+        // (`PlacementGate::not_isolated`).
+        Some(None) if contact_requires_isolation => {
+            let on = match &row.runs_at {
+                Some(RunsAt::Place(place)) => store.find::<Place>(place.as_str())?.and_then(|place| place.node),
+                _ => None,
+            };
+            (on.map(|node| ExecTarget::Node { node }), Some(SetAt::Contact))
+        }
         Some(pin) => (pin, Some(SetAt::Contact)),
         None => {
             let role = role_target(store, row)?;
@@ -170,6 +224,7 @@ pub fn placing(store: &SqliteStore, row: &Thread) -> Result<Option<Placing>, Sto
         local: workspace.and_then(|w| w.local_node),
         own,
         set_at,
+        contact_requires_isolation,
     }))
 }
 
@@ -388,13 +443,34 @@ pub fn place(p: &Placing, lives_on: Option<&NodeId>, seen: &Seen) -> Result<Plac
 /// node, whose target is a provider that runs threads, runs in a sandbox of
 /// its own (no node is looked for); a provider for jobs alone takes it only
 /// in a sandbox that runs a node (the provider's pool), as before.
+///
+/// A contact's turn that must be isolated ([`Placing::contact_requires_isolation`])
+/// is placed only in a node's Isolated VM or in a sandbox of its own that
+/// its provider keeps isolated: anything else is refused, lasting, before
+/// anything is looked at and again where it would come to a machine.
 pub fn place_classified(p: &Placing, lives_on: Option<&NodeId>, seen: &Seen) -> Result<Placement, Unplaced> {
+    if p.contact_requires_isolation {
+        let isolated = match &p.target {
+            ExecTarget::Vm { .. } => true,
+            // One whose provider is gone is refused below, saying so.
+            ExecTarget::Sandbox { provider } => p.providers.iter().find(|x| &x.id == provider).is_none_or(|x| x.supports_isolated_threads()),
+            // No contact's pin names several, tried in order.
+            ExecTarget::Node { .. } | ExecTarget::SandboxAuto | ExecTarget::SandboxChain { .. } => false,
+        };
+        if !isolated {
+            return Err(not_isolated(p));
+        }
+    }
     // Set by its own target to run elsewhere than the machine it lives on
     // (another machine, its VM, or a cloud sandbox): placed there as a new
-    // thread is, its conversation carried by the hub.
+    // thread is, its conversation carried by the hub. So is a contact's that
+    // must be isolated: moved off a machine by its access or its owner, it
+    // never stays on that machine for having lived there, nor in a
+    // provider's shared sandbox.
     let lives_on = lives_on.filter(|on| {
         let on_sandbox = p.nodes.iter().find(|n| &n.id == *on).and_then(|n| n.sandbox.as_ref());
-        !(p.own && pill_proto::targets::leaves_node(&p.target, on, on_sandbox))
+        let on_sandbox = on_sandbox.filter(|_| !p.contact_requires_isolation);
+        !((p.own || p.contact_requires_isolation) && pill_proto::targets::leaves_node(&p.target, on, on_sandbox))
     });
     let places = Places { providers: &p.providers, nodes: &p.nodes, places: &p.places, local: p.local.as_ref(), hub_running: true, online: seen.online };
     let name = |id: &NodeId| p.nodes.iter().find(|n| &n.id == id).map(|n| n.name.clone()).unwrap_or_else(|| "its node".into());
@@ -505,6 +581,10 @@ pub fn place_classified(p: &Placing, lives_on: Option<&NodeId>, seen: &Seen) -> 
         }));
     }
     if !p.target.isolated() {
+        // A provider's shared sandbox runs its node directly too.
+        if p.contact_requires_isolation {
+            return Err(not_isolated(p));
+        }
         return Ok(Placement::Node(node, None));
     }
     let vm = MicroVm::of(&row.vm, row.microvm.as_ref());
@@ -959,6 +1039,7 @@ fn stays_on(targets: &mut pill_proto::targets::PlaceTargets, on: &NodeId, nodes:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pill_proto::command::{ContactAdd, NodePair};
     use pill_proto::vm::{VmReport, VmSettings};
     use pill_proto::targets::TargetKind;
 
@@ -1014,6 +1095,7 @@ mod tests {
             local: None,
             own: false,
             set_at: None,
+            contact_requires_isolation: false,
         }
     }
 
@@ -1050,6 +1132,111 @@ mod tests {
         // any thread.
         assert_eq!(pin_of(Some(&tag(Tier::Owner)), Some(&vm)), None);
         assert_eq!(pin_of(None, Some(&vm)), None);
+    }
+
+    /// A contact's turn that must be isolated is placed only in an Isolated
+    /// VM or in a sandbox of its own its provider keeps isolated, wherever it
+    /// lived: never on a machine, in a shared sandbox or in one of several.
+    /// Every refusal lasts. The same turn of a contact that need not be is
+    /// placed as before.
+    #[test]
+    fn a_contact_that_must_be_isolated_is_never_placed_on_a_machine() {
+        let all = |_: &NodeId| true;
+        let (a, b) = (NodeId::parse(A).unwrap(), NodeId::parse(B).unwrap());
+        let boat = provider("sbx_01JD0000000000000000000003", "boat.dev", false);
+        let open = {
+            let mut open = provider("sbx_01JD0000000000000000000004", "Open", false);
+            open.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
+            open
+        };
+        assert!(boat.supports_isolated_threads() && open.supports_threads() && !open.supports_isolated_threads(), "the premises");
+        // B is a node one of boat.dev's shared sandboxes runs.
+        let mut pool = node(B, "bt-1");
+        pool.sandbox = Some(boat.id.clone());
+        let placed = |target: String, lives: Option<&NodeId>, isolated: bool| {
+            let mut p = placing(&target, vec![node(A, "MacBook Pro"), pool.clone()]);
+            p.providers = vec![boat.clone(), open.clone()];
+            p.set_at = Some(SetAt::Contact);
+            p.contact_requires_isolation = isolated;
+            place_classified(&p, lives, &seen(&all, &[]))
+        };
+        for lives in [None, Some(&a), Some(&b)] {
+            for target in [format!("node:{A}"), format!("sandbox:{}", open.id), "sandbox:auto".into(), format!("sandbox:{},{}", boat.id, open.id)] {
+                let why = placed(target.clone(), lives, true).unwrap_err();
+                assert!(why.lasting && why.reason.starts_with(pill_record::CONTACT_NOT_ISOLATED), "{target} from {lives:?}: {why:?}");
+                assert!(why.reason.ends_with("(set as where its contact runs: change it there)"), "{why:?}");
+            }
+            let on = placed(format!("vm:{A}"), lives, true).unwrap();
+            assert!(matches!(&on, Placement::Node(n, Some(_)) if n == &a), "its VM, from {lives:?}: {on:?}");
+            // Moved off the machine it lived on, or a shared sandbox, into
+            // one of its own: never held to where it lived.
+            assert_eq!(placed(format!("sandbox:{}", boat.id), lives, true).unwrap(), Placement::Sandbox { candidates: vec![boat.clone()] }, "from {lives:?}");
+        }
+        // A provider that is gone is refused too, never passed over.
+        assert!(placed("sandbox:sbx_01JD00000000000000000000ZZ".into(), None, true).unwrap_err().lasting);
+        // One that need not be isolated runs where it is set to.
+        assert_eq!(placed(format!("node:{A}"), None, false).unwrap(), Placement::Node(a.clone(), None));
+        assert_eq!(placed(format!("node:{A}"), Some(&a), false).unwrap(), Placement::Node(a.clone(), None));
+    }
+
+    /// Read from the record: a contact's conversation kept pinned to a
+    /// machine from before, by its node or by its place, is refused as one
+    /// there; pinned to nothing it names no target, and the record's gate
+    /// refuses it. So is one whose contact is gone. The owner's own
+    /// conversation and a thread of work are held to nothing.
+    #[test]
+    fn a_kept_pin_to_a_machine_is_refused_for_a_contact_that_must_be_isolated() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("Home", "Sam", 1).unwrap() };
+        let mut sent = 0;
+        let mut make = |store: &mut SqliteStore, command: Command| -> String {
+            sent += 1;
+            match store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), 1).unwrap().output {
+                Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let mac = make(&mut store, Command::NodePair(NodePair { id: None, name: "MacBook Pro".into(), public_key: format!("sha256:{}", "ab".repeat(32)) }));
+        let place = store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref().is_some_and(|n| n.as_str() == mac)).expect("its place").id;
+        let contact = make(&mut store, Command::ContactAdd(ContactAdd { id: None, name: "Noor".into(), addresses: vec![], place: None, projects: vec![] }));
+        let work = make(&mut store, Command::ThreadCreate(serde_json::from_value(json!({ "title": "Noor" })).unwrap()));
+        let work = store.find::<Thread>(&work).unwrap().unwrap();
+        assert!(store.find::<Contact>(&contact).unwrap().unwrap().requires_isolated_runtime(), "the premise: no access kept, so read only");
+        let pinned_to = |tier: Tier, contact: &str, runs_at: Option<&str>| {
+            let mut row = work.clone();
+            row.assistant = Some(AssistantSession { contact_id: contact.parse().unwrap(), ..tag(tier) });
+            row.runs_at = runs_at.map(|at| at.parse().unwrap());
+            row
+        };
+        let all = |_: &NodeId| true;
+        let gone = "ctc_01JD0000000000000000000003";
+        for (who, contact) in [("read only", contact.as_str()), ("gone", gone)] {
+            for at in [format!("node:{mac}"), format!("place:{place}")] {
+                let row = pinned_to(Tier::Trusted, contact, Some(&at));
+                let p = super::placing(&store, &row).unwrap().unwrap_or_else(|| panic!("{who} at {at}: placed by a target"));
+                assert!(p.contact_requires_isolation);
+                let why = place_classified(&p, None, &seen(&all, &[])).unwrap_err();
+                assert!(why.lasting && why.reason.starts_with(pill_record::CONTACT_NOT_ISOLATED), "{who} at {at}: {why:?}");
+                assert_eq!(store.placement_gate(&row, 1).unwrap().refused(false), Some(pill_record::CONTACT_NOT_ISOLATED), "{who} at {at}: the gate too");
+            }
+            for at in [None, Some("place:plc_01JD0000000000000000000009")] {
+                let row = pinned_to(Tier::Trusted, contact, at);
+                assert!(super::placing(&store, &row).unwrap().is_none(), "{who} at {at:?}: no target");
+                let gate = store.placement_gate(&row, 1).unwrap();
+                assert_eq!(gate.refused(false), Some(pill_record::CONTACT_NOT_ISOLATED), "{who} at {at:?}");
+                assert!(super::refusal_lasts(&gate, false), "{who} at {at:?}: no node or account coming back changes it");
+            }
+            let vm = pinned_to(Tier::Trusted, contact, Some(&format!("vm:{mac}")));
+            assert_eq!(super::placing(&store, &vm).unwrap().unwrap().target, ExecTarget::Vm { node: mac.parse().unwrap() });
+            assert_eq!(store.placement_gate(&vm, 1).unwrap().not_isolated, None, "{who}: its VM is where it runs");
+        }
+        // HiveBench's contact thread (no Assistant tag), and the owner's own.
+        assert!(super::placing(&store, &work).unwrap().is_none_or(|p| !p.contact_requires_isolation));
+        let owners = pinned_to(Tier::Owner, gone, None);
+        assert!(super::placing(&store, &owners).unwrap().is_none_or(|p| !p.contact_requires_isolation));
+        let gate = store.placement_gate(&owners, 1).unwrap();
+        assert_eq!(gate.not_isolated, None);
+        assert!(!super::refusal_lasts(&gate, false) && super::refusal_lasts(&gate, true));
     }
 
     #[test]

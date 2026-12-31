@@ -1040,6 +1040,8 @@ fn create_thread_minted(
         turn_vm_marked: false,
         turn_node: None,
         turn_tried: Vec::new(),
+        turn_isolated: false,
+        session_isolated: false,
         turn_routine: spawned_mark.clone(),
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -7120,6 +7122,8 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     row.turn_in_sandbox = false;
     row.turn_sandbox_provider = None;
     row.turn_sandbox_workspace = None;
+    // It goes on in the session it woke in, launched where that was.
+    row.turn_isolated = row.session_isolated;
     row.turn_message = None;
     row.turn_unsaid = false;
     // Its node began it, wherever on it its harness runs: the hub placed
@@ -7327,6 +7331,7 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
     }
     row.quiet = None;
     let mut nowhere = false;
+    let mut barred = None;
     // The message it takes names where it runs: the turn is weighed there,
     // and the thread goes there only if it starts now. One that cannot run
     // there now is refused, the message kept at the head of the queue:
@@ -7417,6 +7422,11 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
             nowhere = true;
             capacity
         }
+        Start::Barred(capacity, why) => {
+            nowhere = true;
+            barred = Some(why);
+            capacity
+        }
     };
     if let Some(held_why) = head_held {
         why = held_why;
@@ -7457,7 +7467,7 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
     }
     ctx.emit(EventKind::ThreadQueued, ctx::row_ref(&row), queued_detail);
     if nowhere {
-        hub::cannot_place(ctx, &row, ctx.now)?;
+        hub::cannot_place(ctx, &row, ctx.now, barred)?;
     }
     Ok(Output::Queued {
         who,
@@ -8368,6 +8378,9 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         turn_vm_marked: matches!(from, AskedFrom::Vm(_)),
         turn_node: None,
         turn_tried: Vec::new(),
+        turn_isolated: false,
+        // Its parent's harness runs it beside itself.
+        session_isolated: parent.runs_isolated() && !matches!(from, AskedFrom::Bare),
         turn_routine: helper_mark.clone(),
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -8467,6 +8480,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
                 ),
             });
         }
+        hub::Start::Barred(_, why) => return not_allowed(why),
         hub::Start::Held(capacity, hold) => {
             return no(match hold {
                 QueueHold::Project { project, state } => Rejected::ProjectHeld { project, state },
@@ -9078,6 +9092,10 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     if !its_own {
         return conflict("that thread is not a helper of the thread that asks");
     }
+    // Its harness runs it beside itself: never where its contact may not run.
+    if hub::session_exposed(ctx, parent)? {
+        return not_allowed(hub::CONTACT_NOT_ISOLATED);
+    }
     // Auto-settled with its parent, and so not settled by anyone: a new task
     // brings it back first.
     // Not in an archived project, though: it stays settled with its project.
@@ -9180,6 +9198,7 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // ([`asked_from`]), whatever the record has of it.
     let from = asked_from(ctx, parent, a.caller_in_vm, a.caller_node.as_ref())?;
     let certain = matches!(from, AskedFrom::Vm(_));
+    let on_the_machine = matches!(from, AskedFrom::Bare);
     let held_there = super::containment::left_off_machines(&helper) || super::containment::left_in_vm(&helper);
     let leaves = held_there && !certain && helper.state != ThreadState::Running && !helper.holds_work && !super::containment::starts_off_machines(ctx, parent)?;
     // What it asked for in the VM and runs yet stays there, as when the hub
@@ -9266,7 +9285,11 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     if marks {
         helper.turn_vm_marked = true;
     }
-    if (parent_in_vm && !runs_in_one) || in_either || marks || stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
+    // Run beside its parent, in what its parent's harness runs in now: never
+    // known to be isolated where the machine that asks says that one is on it.
+    let isolated = parent.runs_isolated() && !on_the_machine;
+    if (parent_in_vm && !runs_in_one) || in_either || marks || stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() || helper.session_isolated != isolated {
+        helper.session_isolated = isolated;
         helper.turn_reply_on = on;
         helper.helper_of_turn = of_turn;
         helper.directed_by = directed;
@@ -10642,6 +10665,21 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     if own_sandbox && a.message.is_some() && a.sandbox_provider.as_ref().is_some_and(|provider| !placed.providers.contains(provider)) {
         return invalid(format!("{TURN_PLACEMENT_REFUSED}: {MOVED_OFF_SANDBOX}"));
     }
+    // Nor is one whose contact runs only isolated ever launched any other
+    // way, though they are set to run isolated by now: moved off a machine
+    // since it was let in, the turn the hub placed there first is refused.
+    // Isolated is a turn in its node's Isolated VM, or in a sandbox of a
+    // provider it may run in, which keeps its sandboxes so as it is now.
+    let isolated = match (&row.node, &placed.provider) {
+        (Some(_), _) => a.in_vm,
+        (None, Some(provider)) => super::assistant::target_isolates(ctx, &RunsAt::Sandbox(provider.clone()))?,
+        (None, None) => false,
+    };
+    if !isolated && crate::hub::contact_isolated_only(ctx, &row)? {
+        return invalid(format!("{TURN_PLACEMENT_REFUSED}: {}", crate::hub::CONTACT_NOT_ISOLATED));
+    }
+    row.turn_isolated = isolated;
+    row.session_isolated = isolated;
     // The machine it runs on (the node named, or the one it lives on)
     // reaches its work, at a place too: that place's reach was weighed when
     // it was let in, not the machine's, which may be another (one it lived
@@ -12936,6 +12974,8 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         turn_vm_marked: false,
         turn_node: None,
         turn_tried: Vec::new(),
+        turn_isolated: false,
+        session_isolated: false,
         // A fork's harness session is its own, begun with its first turn.
         rotation: Default::default(),
         turn_routine: None,

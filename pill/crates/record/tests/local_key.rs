@@ -618,7 +618,7 @@ fn voices() -> Vec<(&'static str, Asks)> {
         }),
         // Who his assistant answers, and what they may do: his to say.
         ("a sender approved, however they wrote", |w| {
-            let runs_at = RunsAt::Place(w.place("Guests", 4));
+            let runs_at = w.isolated_vm();
             let from = ChannelAddress { kind: "phone".into(), address: "+15550144".into() };
             w.hub(Command::HubChannelReceived(ChannelReceived::text("Chat", from.clone(), "Hello", w.now))).unwrap();
             let request = w.store.all::<AssistantRequest>().unwrap().into_iter().find(|request| request.from == from).expect("held").id;
@@ -656,7 +656,7 @@ fn voices() -> Vec<(&'static str, Asks)> {
             command("assistant.contact.update", json!({ "contact": a_trusted_friend(w), "runs_at": runs_at }))
         }),
         ("where a contact with no access runs", |w| {
-            let runs_at = RunsAt::Place(w.place("Elsewhere", 4));
+            let runs_at = w.isolated_vm();
             command("assistant.contact.update", json!({ "contact": contact(w, false).id, "runs_at": runs_at }))
         }),
         ("a contact's address, put back", |w| {

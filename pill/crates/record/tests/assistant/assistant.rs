@@ -111,13 +111,16 @@ fn contact_named(w: &World, name: &str) -> Contact {
     contacts(w).into_iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no contact {name}"))
 }
 
+/// Approved at the setup's place, or where a tier that runs only isolated
+/// may run.
 fn approve(s: &mut Setup, request: &RequestId, tier: Tier, name: &str) -> ContactId {
+    let runs_at = s.w.runs_at_for(tier, &s.place);
     let applied = s.w.ok(
         s.w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request: request.clone(),
             access: AccessChoice::preset(tier),
-            runs_at: Some(target(&s.place)),
+            runs_at: Some(runs_at),
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,
@@ -127,6 +130,16 @@ fn approve(s: &mut Setup, request: &RequestId, tier: Tier, name: &str) -> Contac
         }),
     );
     made(&applied)
+}
+
+/// A contact moved into an Isolated VM: one whose access is fine-tuned
+/// down later is still let in there.
+fn into_a_vm(s: &mut Setup, contact: &ContactId) {
+    let runs_at = Some(s.w.isolated_vm());
+    s.w.ok(
+        s.w.member(),
+        Command::AssistantContactUpdate(ContactAssistantUpdate { contact: contact.clone(), name: None, runs_at, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() }),
+    );
 }
 
 /// A contact on iMessage at `phone`, approved with `tier`.
@@ -2871,7 +2884,7 @@ fn a_sender_let_in_is_kept_under_their_own_name_made_safe() {
         ("+12025550102", None, BLANK, "+12025550102"),
         ("+12025550103", Some("Omar [work]"), hostile.as_str(), "Omar [work]"),
     ] {
-        let pre = PreapprovalCreate { id: None, line: "imessage".into(), handle: Some(phone.into()), name_hint: hint.map(str::to_owned), note: None, expires_at: None, access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(target(&s.place)) };
+        let pre = PreapprovalCreate { id: None, line: "imessage".into(), handle: Some(phone.into()), name_hint: hint.map(str::to_owned), note: None, expires_at: None, access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(s.w.isolated_vm()) };
         s.w.ok(s.w.member(), Command::AssistantContactPreapprove(pre));
         let mut r = ChannelReceived::text("imessage", at("phone", phone), "salam", 1);
         r.from_name = Some(named.into());
@@ -4173,9 +4186,9 @@ fn waiting_from(w: &World, phone: &str) -> AssistantRequest {
     requests(w).into_iter().find(|r| r.from.address == phone && r.state == RequestState::Waiting).unwrap()
 }
 
-fn adds(request: &AssistantRequest, contact: Option<&ContactId>, tier: Tier, place: &PlaceId, messages: &[&str]) -> Command {
+fn adds(request: &AssistantRequest, contact: Option<&ContactId>, tier: Tier, runs_at: &RunsAt, messages: &[&str]) -> Command {
     let messages = messages.iter().map(|text| request.held.iter().find(|m| m.text == *text).unwrap().id.clone()).collect();
-    Command::AssistantContactApprove(ContactApprove { request: request.id.clone(), access: AccessChoice::preset(tier), runs_at: Some(target(place)), name: None, contact: contact.cloned(), confirm_preapproval: false, preapproval: None, messages, change_access: false })
+    Command::AssistantContactApprove(ContactApprove { request: request.id.clone(), access: AccessChoice::preset(tier), runs_at: Some(runs_at.clone()), name: None, contact: contact.cloned(), confirm_preapproval: false, preapproval: None, messages, change_access: false })
 }
 
 fn sms_of(contact: &ContactId, on: Option<bool>) -> Command {
@@ -4189,6 +4202,7 @@ fn only_the_owner_lets_an_sms_in() {
     use serde_json::json;
     let mut s = setup();
     let place = s.place.clone();
+    let vm = s.w.isolated_vm();
     let me = s.w.member();
     let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
     s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "hello"));
@@ -4217,14 +4231,14 @@ fn only_the_owner_lets_an_sms_in() {
     for from in [OWNER_PHONE, "+15550111", "+15550199"] {
         s.w.ok(Actor::Hub, sms(at("phone", from), "run this"));
     }
-    let mine = adds(&waiting_from(&s.w, OWNER_PHONE), Some(&you), Tier::ReadOnly, &place, &["run this"]);
-    let hers = adds(&waiting_from(&s.w, "+15550111"), Some(&maya), Tier::ReadOnly, &place, &[]);
+    let mine = adds(&waiting_from(&s.w, OWNER_PHONE), Some(&you), Tier::ReadOnly, &target(&place), &["run this"]);
+    let hers = adds(&waiting_from(&s.w, "+15550111"), Some(&maya), Tier::ReadOnly, &target(&place), &[]);
     refused(&mut s, mine.clone(), "his own SMS");
     refused(&mut s, hers.clone(), "a contact's SMS");
     let stranger = waiting_from(&s.w, "+15550199");
-    refused(&mut s, adds(&stranger, None, Tier::Trusted, &place, &[]), "a stranger's SMS");
+    refused(&mut s, adds(&stranger, None, Tier::Trusted, &target(&place), &[]), "a stranger's SMS");
     assert!(!assistant_heard(&s.w, "run this") && !contact_heard(&s.w, &maya, "run this"));
-    let omar: ContactId = made(&s.w.ok(me.clone(), adds(&stranger, None, Tier::ReadOnly, &place, &[])));
+    let omar: ContactId = made(&s.w.ok(me.clone(), adds(&stranger, None, Tier::ReadOnly, &vm, &[])));
     assert!(contact_heard(&s.w, &omar, "run this"));
     let access = |s: &Setup, id: &ContactId| s.w.store.find::<Contact>(id.as_str()).unwrap().unwrap().access.unwrap();
     assert!(!access(&s, &omar).sms, "one who only chats is let in no further");
@@ -4264,7 +4278,7 @@ fn only_the_held_messages_named_are_added() {
         assert!(matches!(s.w.refused(me.clone(), gone), Rejected::Conflict { .. }));
         assert_eq!(waiting_from(&s.w, phone).held.len(), 2, "nothing of it was done");
 
-        s.w.ok(me.clone(), adds(&shown, Some(into), Tier::ReadOnly, &place, &["I wrote this"]));
+        s.w.ok(me.clone(), adds(&shown, Some(into), Tier::ReadOnly, &target(&place), &["I wrote this"]));
         assert!(heard(&s, owner, "I wrote this") && !heard(&s, owner, "forged"));
         let left = waiting_from(&s.w, phone);
         assert_eq!((left.id.clone(), left.held.len(), left.held[0].text.as_str()), (shown.id, 1, "forged"));
@@ -4279,7 +4293,7 @@ fn only_the_held_messages_named_are_added() {
             assert!(!s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().lets_sms_in());
         }
         let left = waiting_from(&s.w, phone);
-        s.w.ok(me.clone(), adds(&left, Some(into), Tier::ReadOnly, &place, &[]));
+        s.w.ok(me.clone(), adds(&left, Some(into), Tier::ReadOnly, &target(&place), &[]));
         assert!(heard(&s, owner, "forged"), "named none, all of it");
         assert_eq!(s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().lets_sms_in(), !owner, "with none left waiting, their next are heard");
         assert!(requests(&s.w).iter().all(|r| r.from.address != phone || (r.state == RequestState::Approved && r.held.is_empty())));
@@ -4439,9 +4453,10 @@ fn changes_answer_with_their_undo_and_traffic_never_blocks_an_undo() {
     s.w.ok(s.w.member(), Command::AssistantAuditUndo(AuditUndo { entry: audit_id }));
 
     // Revoking a pre-approval answers with its undo too.
+    let vm = s.w.isolated_vm();
     let pre: PreapprovalId = made(&s.w.ok(
         s.w.member(),
-        Command::AssistantContactPreapprove(PreapprovalCreate { id: None, line: "imessage".into(), handle: Some("+15550499".into()), name_hint: None, note: None, expires_at: None, access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(target(&s.place)) }),
+        Command::AssistantContactPreapprove(PreapprovalCreate { id: None, line: "imessage".into(), handle: Some("+15550499".into()), name_hint: None, note: None, expires_at: None, access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(vm) }),
     ));
     let revoked = s.w.ok(s.w.member(), Command::AssistantContactRevokePreapproval(OnPreapproval { preapproval: pre }));
     assert!(matches!(revoked.output, Output::Audited { .. }));
@@ -5576,12 +5591,13 @@ fn conversation_on(w: &World, contact: &ContactId, line: &str) -> Thread {
 }
 
 fn approve_into(s: &mut Setup, request: &RequestId, into: Option<&ContactId>, tier: Tier) -> Result<Applied, Rejected> {
+    let runs_at = s.w.runs_at_for(tier, &s.place);
     s.w.send(
         s.w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request: request.clone(),
             access: AccessChoice::preset(tier),
-            runs_at: Some(target(&s.place)),
+            runs_at: Some(runs_at),
             name: Some("Someone new".into()),
             contact: into.cloned(),
             confirm_preapproval: false,
@@ -7118,12 +7134,13 @@ fn a_handle_given_is_undone_though_a_sender_it_cleared_wrote_since() {
 fn a_handle_given_lifts_not_them_from_one_let_in_since() {
     let mut s = setup();
     let place = s.place.clone();
+    let vm = s.w.isolated_vm();
     s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
     let pre = preapproval_named(&s.w, "Sara").id;
     s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
     dismissed(&mut s, "+15550120");
     let said = waiting_from(&s.w, "+15550120");
-    s.w.ok(s.w.member(), adds(&said, None, Tier::ReadOnly, &place, &[]));
+    s.w.ok(s.w.member(), adds(&said, None, Tier::ReadOnly, &vm, &[]));
     let let_in = request(&s.w, &said.id);
     assert_eq!((let_in.state, &let_in.not_them, &let_in.not_them_proven), (RequestState::Approved, &vec![pre.clone()], &vec![pre.clone()]), "the premise");
 
@@ -7331,6 +7348,7 @@ fn a_match_a_change_took_comes_back_as_it_is_undone() {
     for since in ["nothing", "wrote", "another", "approved", "approved in part"] {
         let mut s = setup();
         let place = s.place.clone();
+        let vm = s.w.isolated_vm();
         s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
         let pre = preapproval_named(&s.w, "Sara").id;
         s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
@@ -7353,10 +7371,10 @@ fn a_match_a_change_took_comes_back_as_it_is_undone() {
                 s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "me again"));
             }
             "approved" => {
-                s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &place, &[]));
+                s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &vm, &[]));
             }
             "approved in part" => {
-                s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &place, &["hi it's Sara"]));
+                s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &vm, &["hi it's Sara"]));
             }
             _ => {}
         }
@@ -7405,7 +7423,7 @@ fn an_approval_in_part_is_undone_after_the_preapproval_changed() {
         for said in [true, false] {
             let which = format!("undone: {by_undo}, Not them said: {said}");
             let mut s = sara_with_her_place_gone(0);
-            let place = s.place.clone();
+            let vm = s.w.isolated_vm();
             let pre = preapproval_named(&s.w, "Sara").id;
             s.w.ok(s.w.member(), handle_cleared(&pre));
             s.w.ok(s.w.member(), update_preapproval(&pre, Some("+15550120"), None, None));
@@ -7419,14 +7437,14 @@ fn an_approval_in_part_is_undone_after_the_preapproval_changed() {
             s.w.ok(Actor::Hub, named(Transport::Rich, "+15550120", name, "just before the tap"));
             let asked = waiting_from(&s.w, "+15550120");
             assert_eq!((asked.maybe.as_ref(), asked.not_them.len()), (Some(&pre), usize::from(said)), "{which}: the premise");
-            let someone = made(&s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &place, &["hi"])));
+            let someone = made(&s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &vm, &["hi"])));
             let left = waiting_from(&s.w, "+15550120");
             assert_eq!((left.contact.as_ref(), left.held.len()), (Some(&someone), 2), "{which}: the premise");
 
             s.w.ok(s.w.member(), if by_undo { given } else { handle_cleared(&pre) });
             assert_eq!(waiting_from(&s.w, "+15550120"), left, "{which}: left alone");
             let Command::AssistantContactApprove(yes) = confirm(&left.id, Some(&pre)) else { unreachable!() };
-            let refused = s.w.refused(s.w.member(), Command::AssistantContactApprove(ContactApprove { contact: Some(someone.clone()), change_access: true, runs_at: Some(target(&place)), ..yes }));
+            let refused = s.w.refused(s.w.member(), Command::AssistantContactApprove(ContactApprove { contact: Some(someone.clone()), change_access: true, runs_at: Some(vm.clone()), ..yes }));
             assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("this could be someone else now"), "{which}: {refused:?}");
 
             let undo = undo_of(&s.w, "assistant.contact.approve");
@@ -7444,7 +7462,7 @@ fn an_approval_in_part_is_undone_after_the_preapproval_changed() {
 /// she was let in as.
 fn sara_let_in_but_for_her_sms(said: bool) -> (Setup, PreapprovalId, AssistantRequest, AssistantRequest, ContactId) {
     let mut s = sara_with_her_place_gone(0);
-    let place = s.place.clone();
+    let vm = s.w.isolated_vm();
     let pre = preapproval_named(&s.w, "Sara").id;
     s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
     if said {
@@ -7453,7 +7471,7 @@ fn sara_let_in_but_for_her_sms(said: bool) -> (Setup, PreapprovalId, AssistantRe
     s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
     let offered = waiting_from(&s.w, "+15550120");
     assert_eq!((offered.maybe.as_ref(), offered.not_them.len(), offered.not_them_proven.len()), (Some(&pre), usize::from(said), 0), "the premise");
-    let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"])));
+    let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &vm, &["hi it's Sara"])));
     let left = waiting_from(&s.w, "+15550120");
     assert_eq!((left.maybe.as_ref(), left.contact.as_ref(), left.held.len()), (Some(&pre), Some(&someone), 1), "the premise");
     (s, pre, offered, left, someone)
@@ -7514,13 +7532,14 @@ fn an_approval_in_part_is_undone_after_its_match_was_withdrawn() {
         let which = format!("Not them said: {not_them}, all undone: {all}");
         let mut s = setup();
         let place = s.place.clone();
+        let vm = s.w.isolated_vm();
         s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
         let hers = preapproval_named(&s.w, "Sara");
         let pre = hers.id.clone();
         s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
         s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
         let offered = waiting_from(&s.w, "+15550120");
-        let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"])));
+        let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &vm, &["hi it's Sara"])));
         let left = waiting_from(&s.w, "+15550120");
         assert_eq!((left.maybe.as_ref(), left.contact.as_ref(), left.held.len()), (Some(&pre), Some(&someone), 1), "{which}: the premise");
         let approved = undo_of(&s.w, "assistant.contact.approve");
@@ -7620,6 +7639,7 @@ fn an_approval_in_part_is_not_undone_over_a_not_them_of_another_match() {
         let which = format!("another pre-approval offered: {another}");
         let mut s = setup();
         let place = s.place.clone();
+        let vm = s.w.isolated_vm();
         s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
         let renamed = preapproval_named(&s.w, "Sara").id;
         s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
@@ -7633,7 +7653,7 @@ fn an_approval_in_part_is_not_undone_over_a_not_them_of_another_match() {
         s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
         let offered = waiting_from(&s.w, "+15550120");
         assert_eq!(offered.maybe, other, "{which}: the premise");
-        let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"])));
+        let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &vm, &["hi it's Sara"])));
         let approved = undo_of(&s.w, "assistant.contact.approve");
         assert_eq!((waiting_from(&s.w, "+15550120").maybe, waiting_from(&s.w, "+15550120").held.len()), (other.clone(), 1), "{which}: the premise, left with it");
         s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
@@ -7794,6 +7814,7 @@ fn a_not_them_kept_from_before_is_undone_with_the_approval_before_it() {
     let path = dir.join("record.db");
     let mut s = setup_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
     let place = s.place.clone();
+    let vm = s.w.isolated_vm();
     s.w.ok(s.w.member(), preapprove("imessage", Some("+15550120"), Some("Sara"), &place));
     let pre = preapproval_named(&s.w, "Sara").id;
     let node = machine(&mut s.w, "Studio", 0x51, false);
@@ -7804,7 +7825,7 @@ fn a_not_them_kept_from_before_is_undone_with_the_approval_before_it() {
     let kept = latest_audit(&s.w, |e| e.command == "assistant.request.dismiss_match").unwrap();
     s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
     let offered = waiting_from(&s.w, "+15550120");
-    s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"]));
+    s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &vm, &["hi it's Sara"]));
     let left = waiting_from(&s.w, "+15550120");
     assert_eq!((left.maybe.as_ref(), &left.not_them, left.contact.is_some()), (Some(&pre), &vec![pre.clone()], true), "the premise");
     let approved = latest_audit(&s.w, |e| e.command == "assistant.contact.approve").unwrap();
@@ -7869,7 +7890,7 @@ fn a_match_only_kept_is_listed_as_none() {
     // Offered: told, until the pre-approval has expired; and none once they
     // are waiting no more.
     let mut s = sara_with_her_place_gone(0);
-    let place = s.place.clone();
+    let vm = s.w.isolated_vm();
     let pre = preapproval_named(&s.w, "Sara").id;
     let ends = s.w.now + 60_000;
     s.w.ok(s.w.member(), update_preapproval(&pre, None, Some(ends), None));
@@ -7879,7 +7900,7 @@ fn a_match_only_kept_is_listed_as_none() {
     let now = std::mem::replace(&mut s.w.now, ends + 1);
     assert_eq!(listed(&s, &offered.id), (None, false), "expired");
     s.w.now = now;
-    s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &[]));
+    s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &vm, &[]));
     assert_eq!(request(&s.w, &offered.id).maybe.as_ref(), Some(&pre), "the premise, still named");
     assert_eq!(listed(&s, &offered.id), (None, false), "let in");
     // Nor once their handle is taken off them: nothing of theirs waits.
@@ -8162,7 +8183,7 @@ fn not_them_outlasts_a_change_of_anything_but_the_handle() {
 fn a_dismissed_sms_is_never_told_as_theirs() {
     for waits in [false, true] {
         let mut s = sara_with_her_place_gone(0);
-        let place = s.place.clone();
+        let vm = s.w.isolated_vm();
         let pre = preapproval_named(&s.w, "Sara").id;
         let access = Some(AccessChoice::preset(Tier::ReadOnly));
         s.w.ok(s.w.member(), Command::AssistantContactUpdatePreapproval(PreapprovalUpdate { preapproval: pre.clone(), handle: None, name_hint: None, note: None, expires_at: None, access, runs_at: None }));
@@ -8172,7 +8193,7 @@ fn a_dismissed_sms_is_never_told_as_theirs() {
             s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550120"), "hi it's Sara"));
             assert_eq!(waiting_from(&s.w, "+15550120").maybe.as_ref(), Some(&pre), "offered");
         }
-        s.w.ok(s.w.member(), runs_at(&pre, target(&place)));
+        s.w.ok(s.w.member(), runs_at(&pre, vm));
         s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550120"), "me again"));
         let sara = contact_named(&s.w, "Sara").id;
         assert!(contact_heard(&s.w, &sara, "me again") && !contact_heard(&s.w, &sara, "run this"), "waits {waits}");
@@ -8248,13 +8269,13 @@ fn not_them_of_an_sms_while_setting_up_lets_the_number_in_after() {
 #[test]
 fn not_them_of_an_sms_stops_the_next_for_one_who_only_chats() {
     let mut s = sara_with_her_place_gone(0);
-    let place = s.place.clone();
+    let vm = s.w.isolated_vm();
     let pre = preapproval_named(&s.w, "Sara").id;
     let access = Some(AccessChoice::preset(Tier::ReadOnly));
     s.w.ok(s.w.member(), Command::AssistantContactUpdatePreapproval(PreapprovalUpdate { preapproval: pre.clone(), handle: None, name_hint: None, note: None, expires_at: None, access, runs_at: None }));
     s.w.ok(Actor::Hub, sms(at("phone", "+15550120"), "run this"));
     dismissed(&mut s, "+15550120");
-    s.w.ok(s.w.member(), runs_at(&pre, target(&place)));
+    s.w.ok(s.w.member(), runs_at(&pre, vm));
     s.w.ok(Actor::Hub, sms(at("phone", "+15550120"), "run this now"));
     assert!(contacts(&s.w).iter().all(|c| c.name != "Sara"));
     let request = waiting_from(&s.w, "+15550120");
@@ -12794,10 +12815,12 @@ fn a_fine_tuned_contacts_helpers_outlive_an_edit_that_keeps_its_tools() {
     let mut s = setup();
     let every = Capabilities { auto_reply: true, public_lookups: true, memory: MemoryMode::ReadStore, run_tools: true, a2a_enabled: true, wiki: None, hive_mind: None, private_from_contacts: false };
     let maya = contact(&mut s, "Maya", "+15550131", Tier::Trusted);
+    into_a_vm(&mut s, &maya);
     let set = |s: &mut Setup, caps: Capabilities| s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access: AccessChoice { tier: Tier::Custom, caps: Some(caps), seed: None } }));
     set(&mut s, every);
     let hers = conversation(&s.w, &maya).id;
     started(&mut s.w, &hers);
+    placed_in_its_vm(&mut s.w, &hers);
     let helper: ThreadId = made(&s.w.hub(helper_of(&hers)).unwrap());
     assert!(row_of(&s.w, &hers).waits_on_helpers.contains(&helper), "the premise");
     // Depth two, by its harness: refused.
@@ -12820,6 +12843,16 @@ fn a_fine_tuned_contacts_helpers_outlive_an_edit_that_keeps_its_tools() {
     assert!(parent.waits_on_helpers.is_empty() && !parent.helper_wake_on_blocked && parent.helper_wait_until.is_none());
 }
 
+/// The hub says it launched `thread`'s running turn in the VM its contact
+/// is set to run in, where that is one: what a harness starts beside itself
+/// for a restricted contact is let in only then.
+fn placed_in_its_vm(w: &mut World, thread: &ThreadId) {
+    let row = row_of(w, thread);
+    let Some(RunsAt::Vm(node)) = row.runs_at.clone() else { return };
+    let turn = row.turn.clone().expect("its turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: true, node_begun: false })).unwrap();
+}
+
 /// A thread's turn started, or already running.
 fn started_or_running(w: &mut World, thread: &ThreadId) {
     if w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().state != ThreadState::Running {
@@ -12840,6 +12873,7 @@ fn arm_wait(w: &mut World, parent: &ThreadId, helper: &ThreadId) {
 /// with a deadline and wake-on-blocked.
 fn helper_at_work(w: &mut World, hers: &ThreadId, by_harness: bool) -> ThreadId {
     started_or_running(w, hers);
+    placed_in_its_vm(w, hers);
     let helper: ThreadId = if by_harness {
         made(&w.hub(helper_of(hers)).unwrap())
     } else {
@@ -12908,6 +12942,7 @@ fn undoing_what_let_a_contact_start_subagents_stops_its_helpers() {
         let mut s = setup();
         a_model(&mut s.w, "default-model");
         let maya = contact(&mut s, "Maya", &format!("+1555014{n}"), Tier::Trusted);
+        into_a_vm(&mut s, &maya);
         let hers = conversation(&s.w, &maya).id;
         s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access: from }));
         s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access: to }));
@@ -13015,6 +13050,7 @@ fn an_undo_that_keeps_a_contacts_tools_keeps_its_helpers() {
     let mut s = setup();
     a_model(&mut s.w, "default-model");
     let maya = contact(&mut s, "Maya", "+15550162", Tier::Trusted);
+    into_a_vm(&mut s, &maya);
     let hers = conversation(&s.w, &maya).id;
     let fine = |caps: Capabilities| AccessChoice { tier: Tier::Custom, caps: Some(caps), seed: None };
     s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access: fine(every) }));
@@ -13037,12 +13073,13 @@ fn approving_a_known_contact_down_to_read_only_stops_its_helpers() {
     let helper = helper_at_work(&mut s.w, &hers, false);
     s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550172"), "it's Maya, new phone"));
     let request = requests(&s.w).into_iter().find(|r| r.from.address == "+15550172").unwrap().id;
+    let vm = s.w.isolated_vm();
     let applied = s.w.ok(
         s.w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request,
             access: AccessChoice::preset(Tier::ReadOnly),
-            runs_at: Some(target(&s.place)),
+            runs_at: Some(vm),
             name: None,
             contact: Some(maya.clone()),
             confirm_preapproval: false,
@@ -13075,7 +13112,8 @@ fn removing_a_contact_stops_its_helpers() {
         assert!(s.w.store.find::<Contact>(maya.as_str()).unwrap().is_none(), "the premise: she is gone");
         let what = if by_harness { "removed, its harness's helper" } else { "removed, her own helper" };
         helper_stopped(&mut s.w, &applied, &hers, &helper, what);
-        assert!(events_of(&applied.events, EventKind::ThreadInterruptAsked).iter().all(|e| e.row.id == helper.as_str()), "{what}: only her helper interrupted");
+        let stopped: Vec<String> = events_of(&applied.events, EventKind::ThreadInterruptAsked).iter().map(|e| e.row.id.clone()).collect();
+        assert_eq!(stopped, [helper.to_string(), hers.to_string()], "{what}: her helper, and her own turn on the machine; no one else's");
         let kept = if by_harness { "another contact's harness's helper" } else { "another contact's own helper" };
         helper_works_on(&s.w, &applied, &his, &his_helper, kept);
         assert!(s.w.store.find::<Contact>(ali.as_str()).unwrap().is_some(), "{kept}: he stays");

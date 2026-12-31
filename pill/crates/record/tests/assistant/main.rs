@@ -13,3 +13,4 @@ mod assistant_lineage_oracle;
 mod assistant_notes;
 mod assistant_owners_depth;
 mod assistant_place_cap;
+mod contact_isolation;

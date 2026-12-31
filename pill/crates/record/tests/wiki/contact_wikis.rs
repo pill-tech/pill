@@ -49,12 +49,13 @@ fn said(from: &str, key: &str, people: &[&str]) -> Command {
 }
 
 fn approve(w: &mut World, place: &PlaceId, request: &RequestId, tier: Tier, name: Option<&str>) -> ContactId {
+    let runs_at = w.runs_at_for(tier, place);
     let applied = w.ok(
         w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request: request.clone(),
             access: AccessChoice::preset(tier),
-            runs_at: Some(RunsAt::Place(place.clone())),
+            runs_at: Some(runs_at),
             name: name.map(str::to_owned),
             contact: None,
             confirm_preapproval: false,
@@ -1360,12 +1361,13 @@ fn approving_into_a_known_contact_with_no_wiki_mode_keeps_the_one_kept() {
     s.w.ok(Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", ChannelAddress { kind: "email".into(), address: "rory@example.test".into() }, "hi", 1)));
     let request = s.w.store.all::<AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == "rory@example.test").unwrap().id;
     let older = Capabilities { auto_reply: false, wiki: None, ..off };
+    let vm = s.w.isolated_vm();
     s.w.ok(
         s.w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request,
             access: AccessChoice { tier: Tier::Custom, caps: Some(older), seed: None },
-            runs_at: Some(RunsAt::Place(s.place.clone())),
+            runs_at: Some(vm),
             name: None,
             contact: Some(s.rory.clone()),
             confirm_preapproval: false,

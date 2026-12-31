@@ -1512,6 +1512,7 @@ impl Hub {
             openings: HashMap::new(),
             away: HashMap::new(),
             away_behind: HashMap::new(),
+            host_ends_owed: Default::default(),
             computer_use: Default::default(),
             cua_pending: Default::default(),
             sent_on: HashMap::new(),

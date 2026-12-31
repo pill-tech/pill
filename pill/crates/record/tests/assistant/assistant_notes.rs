@@ -45,12 +45,13 @@ struct S {
 }
 
 fn approve(w: &mut World, place: &PlaceId, request: &RequestId, tier: Tier, name: Option<&str>) -> ContactId {
+    let runs_at = w.runs_at_for(tier, place);
     let applied = w.ok(
         w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request: request.clone(),
             access: AccessChoice::preset(tier),
-            runs_at: Some(RunsAt::Place(place.clone())),
+            runs_at: Some(runs_at),
             name: name.map(str::to_owned),
             contact: None,
             confirm_preapproval: false,
@@ -468,9 +469,10 @@ fn a_sent_privacy_is_kept_when_no_hive_mind_is_sent_wherever_access_is_set() {
     // 2. `assistant.contact.approve` into a known contact, its access changed.
     s.w.ok(Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", ChannelAddress { kind: "email".into(), address: "tara@example.test".into() }, "hi", 1)));
     let request = s.w.store.all::<AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == "tara@example.test").unwrap().id;
+    let vm = s.w.isolated_vm();
     s.w.ok(
         me.clone(),
-        Command::AssistantContactApprove(ContactApprove { request, access: private_without_mode(), runs_at: Some(RunsAt::Place(s.place.clone())), name: None, contact: Some(s.tara.clone()), confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: true }),
+        Command::AssistantContactApprove(ContactApprove { request, access: private_without_mode(), runs_at: Some(vm), name: None, contact: Some(s.tara.clone()), confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: true }),
     );
     assert_eq!(caps_of(&s.w, &s.tara), (AssistantHiveMindMode::TrustedCircle, true));
     // 3. `assistant.contact.update_preapproval`.

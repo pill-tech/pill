@@ -309,6 +309,45 @@ impl World {
         made(&applied)
     }
 
+    /// Pairs a machine; the record makes its place.
+    pub fn machine(&mut self, name: &str) -> NodeId {
+        let key = name.bytes().fold(0u64, |sum, b| sum.wrapping_mul(131).wrapping_add(b as u64));
+        made(&self.ok(
+            self.member(),
+            Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{key:064x}") }),
+        ))
+    }
+
+    /// Where a contact that runs only isolated may run
+    /// (`Contact::requires_isolated_runtime`): the Isolated VM of a machine
+    /// of its own, paired the first time it is asked for.
+    pub fn isolated_vm(&mut self) -> RunsAt {
+        const NAME: &str = "VM host";
+        if let Some(node) = self.store.all::<Node>().expect("the store reads").into_iter().find(|n| n.name == NAME) {
+            return RunsAt::Vm(node.id);
+        }
+        let node = self.machine(NAME);
+        let report = pill_proto::vm::VmReport {
+            available: true,
+            reason: None,
+            driver: pill_proto::vm::VmDriverKind::VirtualizationFramework,
+            settings: pill_proto::vm::VmSettings::default(),
+            active: Vec::new(),
+        };
+        self.hub(Command::HubNodeVmReported(NodeVmReported { node: node.clone(), report })).expect("the hub says its VM");
+        RunsAt::Vm(node)
+    }
+
+    /// Where a contact of `tier` runs in a test: at `place`, or for a tier
+    /// that runs only isolated, in [`World::isolated_vm`].
+    pub fn runs_at_for(&mut self, tier: Tier, place: &PlaceId) -> RunsAt {
+        let caps = Capabilities::preset(tier).unwrap_or_default();
+        match requires_isolated_runtime(tier, &caps) {
+            true => self.isolated_vm(),
+            false => RunsAt::Place(place.clone()),
+        }
+    }
+
     /// A resource the member adds, reaching everywhere (every open project
     /// and every thread outside projects, never a sealed compartment).
     pub fn resource(&mut self, name: &str, at_once: u32) -> ResourceId {

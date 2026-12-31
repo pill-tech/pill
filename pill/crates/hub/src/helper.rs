@@ -42,6 +42,8 @@ use pill_proto::command::{HelperWanted, TurnWanted};
 use pill_proto::wire::{HelperFrame, HelperGrant, HelperQueued, HelperRefusal, HubFrame};
 use pill_proto::{Capacity, Command, Millis, NodeId, Output, ParentAs, Rejected, Thread, ThreadId, ThreadState};
 
+use pill_record::{SqliteStore, StoreError};
+
 use crate::record::Record;
 use crate::tokens::Tokens;
 
@@ -192,6 +194,29 @@ impl HelperAnswer {
         }
     }
 }
+
+/// Why the harness of `parent` may start no run beside itself, if it may
+/// not: a contact's that runs only isolated
+/// ([`crate::targets::requires_isolation`]), in a session not known to be
+/// isolated, or anywhere but in a cloud sandbox (`in_sandbox`: it asks over
+/// one's link). An Isolated VM takes one run at a time, so what is started
+/// from one would run on its machine. Whatever thread is to run: a new
+/// helper, one started before, or another the hub made. The record judges a
+/// helper again as it takes it.
+pub fn exposed(store: &SqliteStore, parent: &Thread, in_sandbox: bool) -> Result<Option<String>, StoreError> {
+    if !crate::targets::requires_isolation(store, parent)? {
+        return Ok(None);
+    }
+    Ok(match (parent.runs_isolated(), in_sandbox) {
+        (false, _) => Some(pill_record::CONTACT_NOT_ISOLATED.to_owned()),
+        (true, false) => Some(HELPERS_NOT_ISOLATED.to_owned()),
+        (true, true) => None,
+    })
+}
+
+/// Why a contact that runs only isolated is started no helper from an
+/// Isolated VM.
+pub const HELPERS_NOT_ISOLATED: &str = "this contact runs only in an isolated VM or sandbox, and an Isolated VM takes one run at a time: a helper for them starts only in a sandbox";
 
 /// The record's side of the question.
 pub trait Decides {
@@ -467,6 +492,8 @@ mod tests {
         turn_vm_marked: false,
         turn_node: None,
         turn_tried: Vec::new(),
+        turn_isolated: false,
+        session_isolated: false,
         turn_routine: None,
         turn_routine_run: None,
         routine_runs: Default::default(),

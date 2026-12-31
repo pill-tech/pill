@@ -959,6 +959,10 @@ pub(crate) struct Runner {
     /// The member's stops, releases and restarts of computer use for a
     /// node that was away, given to it when it is back: never dropped.
     pub cua_pending: HashMap<NodeId, Vec<pill_proto::cua::CuaControl>>,
+    /// Threads whose harness was to be ended on a node that was away, with
+    /// that node: it is once that node is back, wherever the thread runs by
+    /// then ([`Runner::settle_host_ends`]).
+    pub host_ends_owed: std::collections::HashSet<(ThreadId, NodeId)>,
     /// The node and connection each steer kept in `kept` last went out on,
     /// by frame id: one sent on a connection that is not its node's
     /// present one (or before the hub started) may come back when it is
@@ -2205,6 +2209,11 @@ impl Runner {
                     } else {
                         self.computer_use.remove(&node);
                     }
+                    // Back, it may still run what a contact may run on no
+                    // machine any more: kept up while it, or this hub, was
+                    // away, or begun before the hub held them to it.
+                    self.settle_host_ends(&node);
+                    self.end_exposed_sessions(Some(&node)).await;
                     // A turn recorded as over while this node was away is
                     // stopped there, if it is still going: before anything
                     // new is sent to it.
@@ -3874,6 +3883,12 @@ impl Runner {
                     let id = resume_stop_id(&thread, turn.as_ref(), event.seq);
                     self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
                     self.end_turn_of(&thread, turn, id, HowEnded::Interrupted, Some(why.into())).await;
+                }
+                // A contact's access, or how a provider keeps its sandboxes,
+                // changed: what they may run nowhere like it now is ended,
+                // behind the stop of its turn.
+                (EventKind::AssistantContactChanged | EventKind::AssistantUndone | EventKind::ContactRemoved | EventKind::SandboxProviderUpdated, _) => {
+                    self.end_exposed_sessions(None).await;
                 }
                 // The same, by a rewind: its queue stays as that left it. Not
                 // one a compaction came to go ahead of, as below.

@@ -2194,6 +2194,7 @@ pub(crate) fn sandbox_described(ctx: &mut Ctx, a: &SandboxDescribed) -> R<Output
         capabilities.closed_inbound = None;
     }
     let mut changed = Vec::new();
+    let isolated = provider.supports_isolated_threads();
     if provider.fields != a.fields {
         provider.fields = a.fields;
         changed.push("fields");
@@ -2254,6 +2255,11 @@ pub(crate) fn sandbox_described(ctx: &mut Ctx, a: &SandboxDescribed) -> R<Output
     }
     let provider = provider.clone();
     ctx.put(&mut row)?;
+    // Its sandboxes are kept isolated no more: the contacts that run only
+    // isolated have what runs there stopped.
+    if isolated && !provider.supports_isolated_threads() {
+        super::assistant::sandbox_exposed(ctx, &provider.id)?;
+    }
     ctx.emit(
         EventKind::SandboxProviderUpdated,
         ctx::row_ref(&row),

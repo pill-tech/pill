@@ -506,10 +506,22 @@ async fn contact(hub: &Hub, owner: &MemberId, place: &pill_proto::PlaceId, name:
     apply(hub, &format!("hi-{phone}"), Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", at("phone", phone), format!("hi it's {name}"), 1))).await;
     let from = phone.to_owned();
     let request = hub.record.read(move |store| Ok(store.all::<AssistantRequest>()?.into_iter().find(|r| r.from.address == from).unwrap().id)).await.unwrap();
+    // A read-only one runs only isolated: in the Isolated VM of a machine.
+    let me = Actor::Member { member: owner.clone() };
+    let runs_at = match tier {
+        Tier::ReadOnly => {
+            let pair = NodePair { id: None, name: format!("{name}'s VM host"), public_key: pill_hub::keys::digest(phone) };
+            let Output::Created { row } = apply(hub, &format!("vm-host-{phone}"), me, Command::NodePair(pair)).await.output else { panic!("paired") };
+            let host: NodeId = row.id.parse().unwrap();
+            apply(hub, &format!("vm-{phone}"), Actor::Hub, has_a_vm(&host)).await;
+            RunsAt::Vm(host)
+        }
+        _ => RunsAt::Place(place.clone()),
+    };
     let approve = ContactApprove {
         request,
         access: AccessChoice::preset(tier),
-        runs_at: Some(RunsAt::Place(place.clone())),
+        runs_at: Some(runs_at),
         name: Some(name.into()),
         contact: None,
         confirm_preapproval: false,

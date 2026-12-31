@@ -351,10 +351,12 @@ stored!(
             row.turn_unsaid = false;
             row.sandbox_status = None;
             row.lease_wait = None;
+            row.turn_isolated = false;
         } else if row.running_since.is_none() {
             row.running_since = Some(now);
             row.sandbox_status = None;
             row.lease_wait = None;
+            row.turn_isolated = false;
             row.turn_message = None;
             row.turn_unsaid = true;
             row.turn_node = None;

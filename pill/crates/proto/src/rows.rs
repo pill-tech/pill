@@ -1323,6 +1323,12 @@ impl Contact {
             None => crate::assistant::Capabilities::preset(crate::assistant::Tier::ReadOnly).unwrap_or_default(),
         }
     }
+    /// Whether their assistant runs only in an isolated VM or sandbox
+    /// ([`crate::assistant::requires_isolated_runtime`]). A contact with no
+    /// access kept reads as read only, so it does.
+    pub fn requires_isolated_runtime(&self) -> bool {
+        crate::assistant::requires_isolated_runtime(self.tier(), &self.caps())
+    }
     /// What their conversation may do with contact wikis: `off` when
     /// blocked, else what their capabilities set, else their tier's preset
     /// (a contact kept before contact wikis).
@@ -6944,6 +6950,20 @@ pub struct Thread {
     /// member alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turn_tried: Vec<crate::targets::ExecTarget>,
+    /// The turn running now was launched isolated from any machine: in its
+    /// node's Isolated VM (`TurnStart::in_vm`), or in a sandbox its provider
+    /// keeps isolated. Where it really runs, whatever the thread's target or
+    /// a contact's pin says since. False until the hub says where it placed
+    /// it, for a turn from before it was kept, and once the thread leaves
+    /// running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_isolated: bool,
+    /// The thread's harness session was last launched isolated: as
+    /// `turn_isolated`, kept past the turn's end. A harness stays up between
+    /// turns, and wakes itself, where it was launched. False: on a machine,
+    /// or not known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_isolated: bool,
     /// The routine whose run the turn it runs now (or ran last) is: the
     /// message that turn took came from it, or a steer of it did
     /// ([`QueuedMessage::from_routine`]).
@@ -7167,6 +7187,15 @@ impl Thread {
     /// with the owner's tier, and is not one.
     pub fn contact_conversation(&self) -> bool {
         self.assistant.as_ref().is_some_and(|tag| tag.contact_tier != crate::Tier::Owner)
+    }
+
+    /// Whether its harness is known to run isolated from any machine now:
+    /// the turn that runs, else the session it left up.
+    pub fn runs_isolated(&self) -> bool {
+        match self.state {
+            ThreadState::Running => self.turn_isolated,
+            _ => self.session_isolated,
+        }
     }
 
     /// How its harness's session is kept warm on its node between turns

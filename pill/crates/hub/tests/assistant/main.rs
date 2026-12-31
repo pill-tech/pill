@@ -10,6 +10,7 @@ mod common;
 mod assistant;
 mod assistant_answers;
 mod assistant_helpers_parity;
+mod contact_isolation;
 mod home_assistant_grant;
 mod outward_actions;
 mod routines;

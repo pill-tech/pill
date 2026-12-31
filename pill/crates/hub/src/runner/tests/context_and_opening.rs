@@ -5332,11 +5332,19 @@ fn contact_wiki_world() -> ContactWikiWorld {
         )
         .parse()
         .unwrap();
+    // A read-only one runs only isolated: in the Isolated VM of a machine.
+    let host: pill_proto::NodeId = w.made(w.me.clone(), Command::NodePair(pill_proto::command::NodePair { id: None, name: "VM host".into(), public_key: format!("sha256:{}", "ab".repeat(32)) })).parse().unwrap();
+    let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
+    w.send(Actor::Hub, Command::HubNodeVmReported(pill_proto::command::NodeVmReported { node: host.clone(), report })).unwrap();
     let approve = |w: &mut HiveWorld, request: pill_proto::RequestId, tier: pill_proto::Tier, name: &str| -> pill_proto::ContactId {
+        let runs_at = match tier {
+            pill_proto::Tier::ReadOnly => pill_proto::RunsAt::Vm(host.clone()),
+            _ => pill_proto::RunsAt::Place(place.clone()),
+        };
         let approve = pill_proto::ContactApprove {
             request,
             access: pill_proto::AccessChoice::preset(tier),
-            runs_at: Some(pill_proto::RunsAt::Place(place.clone())),
+            runs_at: Some(runs_at),
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,

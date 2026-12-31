@@ -776,8 +776,11 @@ function chats({ cmd, made, rows, place, channel }) {
   };
   const noor = contact(NOOR.name, NOOR.address);
   contact("Jordan Lee", "+1 415 555 0187");
-  // A contact's conversation runs only where they are set to run: Noor runs on this Mac.
-  if (noor && place) cmd("assistant.contact.update", { contact: noor, runs_at: `place:${place}` }, true);
+  // A contact's conversation runs only where they are set to run: Noor runs on this Mac, which only a trusted contact may.
+  if (noor && place) {
+    cmd("assistant.contact.set_tier", { contact: noor, access: { tier: "trusted" } }, true);
+    cmd("assistant.contact.update", { contact: noor, runs_at: `place:${place}` }, true);
+  }
   if (!noor || rows("thread").some((t) => t.origin?.kind === "channel" && t.origin.contact === noor)) return;
   const t = made(cmd("thread.create", { title: "Lisbon flights", harness: "claude-code", origin: { kind: "channel", channel: "iMessage", contact: noor }, ...(place ? { place } : {}) }, true));
   if (t) cmd("thread.send", { thread: t, text: NOOR_BRIEF }, true);

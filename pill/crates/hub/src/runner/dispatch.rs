@@ -3609,7 +3609,7 @@ impl Runner {
             None => match (gate.refused(false), view.node.as_ref().filter(|lives| !machines.reaches(lives))) {
                 (Some(gated), lives) => {
                     refused = Some(gated.to_owned());
-                    lasting = lives.is_some();
+                    lasting = crate::targets::refusal_lasts(&gate, lives.is_some());
                     None
                 }
                 (None, Some(lives)) => {
@@ -3645,6 +3645,7 @@ impl Runner {
         // would change nothing the record does not tell it of anyway.
         if refused.is_none() && node.is_some() {
             refused = gate.refused(in_sandbox).map(str::to_owned);
+            lasting |= crate::targets::refusal_lasts(&gate, false);
         }
         // One that edits its folder itself is never sent to an Isolated VM,
         // wherever the target that puts it there is set (its own, its role's,
@@ -4006,6 +4007,10 @@ impl Runner {
         // already) leaves it to go. Keyed by where it runs too: placed again
         // somewhere else (its target changed, its machine away), the record
         // judges the new placing rather than answering with the first.
+        // Launched isolated from any machine, as the record judges it too
+        // (`run::turn_started`): in the node's VM, or in a sandbox its
+        // provider keeps isolated.
+        let launched_isolated = isolated.is_some() || (in_sandbox && placing.as_ref().is_some_and(|p| crate::targets::sandbox_isolates(&p.providers, sandbox_provider.as_ref())));
         if let Some(turn) = row.turn.clone() {
             let start = Command::HubTurnStarted(TurnStart {
                 thread: thread.clone(),
@@ -4087,10 +4092,29 @@ impl Runner {
                     if why != pill_record::MOVED_OFF_SANDBOX || !Box::pin(self.place_moved_off(thread, &message.id, why)).await {
                         self.refuse_placing(thread, &message.id, why).await;
                     }
+                    // Moved since it was placed: what moved them came before
+                    // this refusal and lifts it no more, so its message is
+                    // asked for again now, to run where they run. Only then:
+                    // refused where they still are, it waits as any does.
+                    if why == pill_record::CONTACT_NOT_ISOLATED && self.thread(thread).await.is_some_and(|now| now.runs_at != row.runs_at) {
+                        self.unrefuse(thread);
+                        Box::pin(self.want(thread)).await;
+                    }
                     return None;
                 }
             }
             self.moved_off_retried.remove(thread);
+            // A contact that leaves the machine its harness was launched on:
+            // that harness is ended there first. Left up, a node from before
+            // it looked would run this turn in it, on the machine. One that
+            // looks ([`pill_proto::wire::HOST_END_FEATURE`]) ends it by
+            // itself as it takes the turn, and is sent nothing for it: the
+            // VM the thread may have there already is never at stake.
+            if launched_isolated && row.contact_conversation() && !row.session_isolated {
+                if let Some(was_on) = view.node.clone().filter(|was_on| was_on != &node || !speaks.host_end) {
+                    self.end_host_session(thread, &was_on);
+                }
+            }
             self.chunked.preps.hop(thread, Hop::Placed);
             // Why it woke, so usage measures what each kind of wake costs
             // (Token Efficiency Fix 1 and 5.1b): its first message decides
@@ -6806,6 +6830,77 @@ impl Runner {
                 None => format!("A turn in thread {thread} could not start: {why}."),
             };
             self.notice(text, format!("turn-refused:{thread}:{message}"), Some(thread)).await;
+        }
+    }
+
+    /// Ends the harness `thread` left up on `node`'s machine, its background
+    /// work with it: the thread stays, and its next turn launches one anew.
+    /// A node that tells the two apart
+    /// ([`pill_proto::wire::HOST_END_FEATURE`]) leaves the thread's VM alone. Owed
+    /// to a node that is away, until it is back
+    /// ([`Self::settle_host_ends`]).
+    pub(super) fn end_host_session(&mut self, thread: &ThreadId, node: &NodeId) {
+        let owed = (thread.clone(), node.clone());
+        if !self.outbox.connected(node) {
+            self.host_ends_owed.insert(owed);
+            return;
+        }
+        self.host_ends_owed.remove(&owed);
+        let id = pill_proto::wire::host_end_id(thread, self.record.revision());
+        self.transcripts.send_after(node, &HubFrame::EndThread(ThreadOrder { id, thread: thread.clone() }));
+    }
+
+    /// Ends on `node`, back now, every harness it was owed the end of while
+    /// it was away, wherever its thread has run since.
+    pub(super) fn settle_host_ends(&mut self, node: &NodeId) {
+        let owed: Vec<ThreadId> = self.host_ends_owed.iter().filter(|(_, at)| at == node).map(|(thread, _)| thread.clone()).collect();
+        for thread in owed {
+            self.end_host_session(&thread, node);
+        }
+    }
+
+    /// Ends every harness of a contact's that may be up where they may run
+    /// no more ([`crate::targets::session_exposed`]): between turns it stays
+    /// warm, its background work goes on, and it wakes itself. Never one
+    /// under a turn that runs unless that turn was stopped: the record says
+    /// which are. On a node that is away, once it is back: `back` names one
+    /// that is, whose threads alone are looked at, and of those only what is
+    /// not set to run isolated (one that is, from before its session was
+    /// kept, may be isolated already); what it is owed was settled first.
+    pub(super) async fn end_exposed_sessions(&mut self, back: Option<&NodeId>) {
+        // A sandbox's link is no machine: nothing is set to run on it so.
+        if back.is_some_and(|back| self.outbox.is_sandbox_link(back)) {
+            return;
+        }
+        let read = self.record.read(|store| {
+            let mut found = Vec::new();
+            let providers = store.find::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+            for row in store.all::<Thread>()? {
+                if row.contact_conversation() && row.state != ThreadState::Archived && crate::targets::session_exposed(store, &row)? {
+                    let bare = match &row.runs_at {
+                        Some(pill_proto::RunsAt::Sandbox(provider)) => !crate::targets::sandbox_isolates(&providers, Some(provider)),
+                        at => !at.as_ref().is_some_and(pill_proto::RunsAt::is_isolated),
+                    };
+                    found.push((row.id.clone(), row.state == ThreadState::Running, bare));
+                }
+            }
+            Ok(found)
+        });
+        let found = match read.await {
+            Ok(found) => found,
+            Err(err) => {
+                eprintln!("pill-hub: which contacts' harnesses are to be ended could not be read: {err}");
+                return;
+            }
+        };
+        for (thread, running, bare) in found {
+            let Some(node) = self.transcripts.view(&thread).and_then(|view| view.runner()) else { continue };
+            match back {
+                Some(back) if &node != back || !bare => continue,
+                None if running && !self.stop_asked.contains_key(&thread) => continue,
+                _ => {}
+            }
+            self.end_host_session(&thread, &node);
         }
     }
 

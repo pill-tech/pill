@@ -49,12 +49,13 @@ struct S {
 }
 
 fn approve(w: &mut World, place: &PlaceId, request: &RequestId, tier: Tier, name: Option<&str>) -> ContactId {
+    let runs_at = w.runs_at_for(tier, place);
     let applied = w.ok(
         w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request: request.clone(),
             access: AccessChoice::preset(tier),
-            runs_at: Some(RunsAt::Place(place.clone())),
+            runs_at: Some(runs_at),
             name: name.map(str::to_owned),
             contact: None,
             confirm_preapproval: false,

@@ -111,7 +111,10 @@ async fn a_contacts_wiki_turned_off_is_withdrawn_once_on_the_next_start_turn() {
     member.harness("a-harness");
     let node_id = NodeId::parse("nod_01JD0000000000000000000093").unwrap();
     member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(KEY) }));
-    let node = StandIn::welcomed_asking(&format!("ws://{}", hub.node_address()), node_id.as_str(), KEY, &["a-harness"]).await;
+    // Her access is cut down below, so she runs in the node's Isolated VM
+    // throughout: a contact held back from anything runs nowhere else.
+    let node = StandIn::welcomed_asking_with_vm(&format!("ws://{}", hub.node_address()), node_id.as_str(), KEY, &["a-harness"]).await;
+    apply(&hub, "vm", Actor::Hub, has_a_vm(&node_id)).await;
     let me = Actor::Member { member: owner.clone() };
     let mut w = World { _scratch: scratch, hub, _member: member, node, seq: 1 };
 
@@ -136,7 +139,7 @@ async fn a_contacts_wiki_turned_off_is_withdrawn_once_on_the_next_start_turn() {
     let approve = ContactApprove {
         request,
         access: AccessChoice::preset(Tier::Trusted),
-        runs_at: Some(RunsAt::Node(node_id.clone())),
+        runs_at: Some(RunsAt::Vm(node_id.clone())),
         name: Some("Maya".into()),
         contact: None,
         confirm_preapproval: false,

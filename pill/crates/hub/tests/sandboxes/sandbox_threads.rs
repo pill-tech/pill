@@ -5162,6 +5162,157 @@ async fn turn_on_node(node: &mut common::StandIn, member: &mut Client, thread: &
     member.at_rest(thread.as_str(), from + 1, WITHIN);
 }
 
+/// What Maya, a contact, writes on her line.
+async fn maya_says(hub: &Hub, id: &str, text: &str) {
+    use pill_proto::command::*;
+    let from = pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550111".into() };
+    hub.record.hub(id, Command::HubChannelReceived(ChannelReceived::text("imessage", from, text, 1))).await.unwrap();
+}
+
+/// The key the Mac of [`a_contact_on_the_mac`] dials with.
+const MACS_KEY: &str = "the-key-the-mac-was-given";
+
+/// A hub whose one isolated target is a sandbox provider, and Maya, trusted
+/// and set to run on a Mac: her, her conversation, its first turn wanted
+/// there and not taken yet.
+async fn a_contact_on_the_mac(name: &str) -> (Setup, common::StandIn, NodeId, pill_proto::ContactId, ThreadId) {
+    use pill_proto::command::*;
+    use pill_proto::*;
+    let cloud = Mock { isolated: true, closed_inbound: Some("boat-only"), inbound_modes: None, script: None };
+    // A contact's conversation names no role: it runs on the hub's harness.
+    let mut m = setup_many_with(name, &[("Mock Cloud", cloud)], |config| config.harness = Some("a-harness".into())).await;
+    let p = m.provs.remove(0);
+    let mut s = Setup { _scratch: m._scratch, here: p.here, hub: m.hub, clock: m.clock, member: m.member, sandboxd: p.sandboxd, provider: p.provider, gateway: m.gateway };
+    let phone = |address: &str| ChannelAddress { kind: "phone".into(), address: address.into() };
+    let mac: NodeId = IdGen::new().id(1);
+    s.member.done("node.pair", json!({ "id": mac, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(MACS_KEY) }));
+    let (node, _) = common::StandIn::welcomed(&format!("ws://{}", s.hub.node_address()), mac.as_str(), MACS_KEY).await;
+    let plugin = PluginInstall {
+        id: "dev.pill.sendblue".into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:1".into(),
+        source: PluginSource::BuiltIn,
+        package: "/hub/plugins/dev.pill.sendblue".into(),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..Default::default() },
+    };
+    s.hub.record.hub("plugin", Command::HubPluginBuiltIn(plugin)).await.unwrap();
+    s.member.done("channel.add", json!({ "name": "imessage", "plugin": "dev.pill.sendblue", "assistant": true, "member_address": phone("+15550100") }));
+    maya_says(&s.hub, "maya-1", "hi it's Maya").await;
+    let request = s.hub.record.read(|store| Ok(store.all::<AssistantRequest>()?.remove(0).id)).await.unwrap();
+    s.member.done("assistant.contact.approve", json!({ "request": request, "access": { "tier": "trusted" }, "runs_at": format!("node:{mac}"), "name": "Maya" }));
+    let (maya, hers) = s
+        .hub
+        .record
+        .read(|store| {
+            let maya = store.all::<Contact>()?.into_iter().find(|c| c.name == "Maya").expect("Maya").id;
+            let hers = store.all::<Thread>()?.into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == maya)).expect("her conversation").id;
+            Ok((maya, hers))
+        })
+        .await
+        .unwrap();
+    (s, node, mac, maya, hers)
+}
+
+/// A trusted contact at work on a machine, cut down to read only where the
+/// one isolated target there is is a sandbox provider: its turn on the
+/// machine is stopped and its harness there ended, and its conversation goes
+/// on in an isolated sandbox of its own, given what was said so far. Never
+/// stranded on the machine it lived on, nor run there again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_downgraded_contact_is_stopped_on_the_machine_and_goes_on_in_a_sandbox() {
+    use pill_proto::*;
+    let (mut s, mut node, mac, maya, hers) = a_contact_on_the_mac("sandbox-contact-downgrade").await;
+    // One turn over on the Mac, and one under way there.
+    turn_on_node(&mut node, &mut s.member, &hers, 1).await;
+    maya_says(&s.hub, "maya-2", "and the invoices?").await;
+    let turn = node.until("her second turn", |f| match f {
+        HubFrame::StartTurn(t) if t.thread == hers => Some(t.clone()),
+        _ => None,
+    });
+    let turn = turn.await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&hers, 4, started()))).await;
+    let row = |hub: &Hub| {
+        let (record, id) = (hub.record.clone(), hers.clone());
+        async move { record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap().unwrap() }
+    };
+    let before = row(&s.hub).await;
+    assert!(before.node.as_ref() == Some(&mac) && !before.turn_isolated, "the premise: at work on the Mac");
+
+    s.member.done("assistant.contact.set_tier", json!({ "contact": maya, "access": { "tier": "read_only" } }));
+    let provider = s.provider.id.clone();
+    assert_eq!(row(&s.hub).await.runs_at, Some(RunsAt::Sandbox(provider.clone())), "the one isolated target there is");
+    let mut stopped = false;
+    node.until("its harness on the Mac ended, its turn stopped first", |f| match f {
+        HubFrame::Interrupt(order) if order.thread == hers => {
+            stopped = true;
+            None
+        }
+        HubFrame::EndThread(order) if order.thread == hers => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(stopped);
+    // Written before her stopped turn is over on the Mac: kept out of it,
+    // and what her next turn is for.
+    maya_says(&s.hub, "maya-3", "still there?").await;
+    node.send(&NodeFrame::Entry(mark_piece(&hers, 5, ended(TurnOutcome::Interrupted)))).await;
+    let dialled = tokio::time::timeout(Duration::from_secs(20), s.sandboxd.conns.recv()).await;
+    let Ok(Some(mut conn)) = dialled else {
+        let at = row(&s.hub).await;
+        let entry = s.hub.record.read(|store| store.all::<QueueEntry>()).await.unwrap();
+        panic!("her sandbox was never dialled: made {:?}; bound {:?}; queue {entry:?}; row {at:#?}", lines(&s.here.join("created-args")), s.hub.sandbox_links.binding(&hers));
+    };
+    let created = lines(&s.here.join("created-args"));
+    assert!(created.len() == 1 && created[0].contains("--isolated"), "{created:?}");
+    let made = conn
+        .until("her turn in the sandbox", |f| match f {
+            HubFrame::StartTurn(t) if t.thread == hers => Some(t.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(made.message.text.contains("still there?"), "{:?}", made.message.text);
+    let now = row(&s.hub).await;
+    assert!(now.node.is_none() && now.turn_in_sandbox && now.turn_isolated, "off the Mac, and known to be isolated: {now:?}");
+    assert_eq!(now.turn_sandbox_provider, Some(provider));
+}
+
+/// Cut down while the machine she ran on is away, and answered in a sandbox
+/// before it is back: her harness may be up there still, with what it left
+/// running, and it is ended as soon as the machine is back, though her
+/// conversation runs isolated, and elsewhere, by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contacts_harness_on_a_machine_away_is_ended_once_it_is_back() {
+    let (mut s, mut node, mac, maya, hers) = a_contact_on_the_mac("sandbox-contact-mac-away").await;
+    turn_on_node(&mut node, &mut s.member, &hers, 1).await;
+    node.close().await;
+    wait_for("the Mac, away", || !s.hub.nodes.outbox().connected(&mac)).await;
+    s.member.done("assistant.contact.set_tier", json!({ "contact": maya, "access": { "tier": "read_only" } }));
+    maya_says(&s.hub, "maya-2", "still there?").await;
+    let dialled = tokio::time::timeout(WITHIN, s.sandboxd.conns.recv()).await;
+    let mut conn = dialled.expect("her sandbox is dialled").expect("a connection");
+    let turn = conn
+        .until("her turn in the sandbox", |f| match f {
+            HubFrame::StartTurn(t) if t.thread == hers => Some(t.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(turn.message.text.contains("still there?"), "{:?}", turn.message.text);
+    let id = hers.clone();
+    let now = s.hub.record.read(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.unwrap().unwrap();
+    assert!(now.node.is_none() && now.session_isolated, "the premise: nothing of the thread says the Mac now: {now:?}");
+
+    let (mut node, _) = common::StandIn::welcomed(&format!("ws://{}", s.hub.node_address()), mac.as_str(), MACS_KEY).await;
+    node.until("the end of her harness on the Mac", |f| match f {
+        HubFrame::EndThread(order) if order.thread == hers => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
 /// A thread that already lives on a machine keeps running there when its
 /// project, its role or where new runs start moves to a cloud sandbox it
 /// cannot run in: never stranded with "it stays there". A new thread in the

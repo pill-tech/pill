@@ -7498,6 +7498,8 @@ mod one_contact_per_handle {
     struct Lab {
         w: World,
         place: PlaceId,
+        /// Where a read-only one runs: isolated.
+        vm: RunsAt,
     }
 
     impl Lab {
@@ -7512,7 +7514,8 @@ mod one_contact_per_handle {
             let place = w.place("Guests", 4);
             // You, made by your own first message.
             w.ok(Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", at("phone", OWNER_PHONE), "hi", 1)));
-            Lab { w, place }
+            let vm = w.isolated_vm();
+            Lab { w, place, vm }
         }
 
         fn sorted<T: Stored>(&self, key: impl Fn(&T) -> String) -> Vec<T> {
@@ -7597,7 +7600,7 @@ mod one_contact_per_handle {
                         note: None,
                         expires_at: expires.then_some(self.w.now + 2 * MINUTE),
                         access: AccessChoice::preset(Tier::ReadOnly),
-                        runs_at: Some(RunsAt::Place(self.place.clone())),
+                        runs_at: Some(self.vm.clone()),
                     }),
                 ),
                 Step::Repoint { pre, who, extend } => {

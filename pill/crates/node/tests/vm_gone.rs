@@ -24,24 +24,29 @@ use pill_node::vm::mock::MockDriver;
 use pill_node::vm::{VmManager, config::SystemClock, exec, image};
 use pill_proto::transcript::MessageFrom;
 use pill_proto::vm::{Isolation, VmSettings};
-use pill_proto::wire::{AskBefore, CreateThread, HubFrame, IdlePriority, KeepWarm, Settings, StartTurn, TurnMessage};
+use pill_proto::wire::{AskBefore, CreateThread, HubFrame, IdlePriority, KeepWarm, Settings, StartTurn, ThreadOrder, TurnMessage};
 use pill_proto::{IdGen, MemberId, ThreadId};
 
 const SOON: Duration = Duration::from_secs(30);
 
 /// Answers as Claude Code does and stays up; each message it takes is a line
-/// `<its process> <its VM>` of `log`.
+/// `<its process> <its VM>` of `log`. One on the machine leaves a `sleep` running
+/// behind it, a line `<its process> <the sleep's>` of `log` with `.left` after it.
 fn stand_in_claude(dir: &Path, log: &Path) -> PathBuf {
     let exe = dir.join("claude");
     let script = format!(
         r#"#!/bin/sh
 case "$1" in --version) echo '2.1.355 (Claude Code)'; exit 0 ;; esac
+if [ -z "$PILL_VM" ]; then
+  sleep 600 </dev/null >/dev/null 2>&1 &
+  echo "$$ $!" >> '{0}.left'
+fi
 while read -r line; do
   case "$line" in
     *'"request_id":"zeron_initialize"'*)
       printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"zeron_initialize","response":{{}}}}}}' ;;
     *'"type":"user"'*)
-      echo "$$ ${{PILL_VM:-none}}" >> '{}'
+      echo "$$ ${{PILL_VM:-none}}" >> '{0}'
       printf '%s\n' '{{"type":"system","subtype":"init","model":"a-model","tools":[],"cwd":"/","session_id":"sess-one"}}'
       printf '%s\n' '{{"type":"result","subtype":"success","result":"Done.","usage":{{"input_tokens":1,"output_tokens":1}},"session_id":"sess-one"}}' ;;
   esac
@@ -129,6 +134,18 @@ impl World {
         let line = took(n).unwrap();
         let (pid, vm) = line.split_once(' ').unwrap();
         (pid.parse().unwrap(), vm.to_owned())
+    }
+
+    /// What process `pid`, on the machine, left running behind it.
+    fn left_by(&self, pid: u32) -> u32 {
+        let left = std::fs::read_to_string(format!("{}.left", self.log.display())).unwrap();
+        left.lines().find_map(|line| line.strip_prefix(&format!("{pid} "))).expect("it left one").parse().unwrap()
+    }
+
+    /// The hub ends what the thread left on the machine alone.
+    async fn end_on_the_machine(&self, n: u32) {
+        let id = pill_proto::wire::host_end_id(&self.thread, n);
+        apply(&self.node, HubFrame::EndThread(ThreadOrder { id: id.clone(), thread: self.thread.clone() }), &id).await;
     }
 
     fn shell(&self) -> PathBuf {
@@ -223,9 +240,16 @@ async fn no_process_of_a_vm_that_is_gone_takes_a_turn_and_its_shell_never_goes_m
     // On the machine, then in a VM: the process from before ends.
     let (on_the_machine, none) = w.turn(false).await;
     assert_eq!(none, "none");
+    let left = w.left_by(on_the_machine);
+    assert!(alive(left), "the premise: something of it goes on in the background");
     let (first, its_vm) = w.turn(true).await;
     assert_eq!(Some(&its_vm), vm.id_for(key).as_ref());
     assert!(first != on_the_machine && gone(on_the_machine).await, "a process of the machine's took an isolated turn");
+    assert!(gone(left).await, "what it left running goes on, on the machine, in the folder the guest writes");
+    // Nothing of it is on the machine: an end of what is there leaves its VM, and
+    // what runs in it.
+    w.end_on_the_machine(1).await;
+    assert_eq!(Some(&its_vm), vm.id_for(key).as_ref(), "its VM went with an end of what is on the machine");
     // One stays up from turn to turn, or nothing here shows anything.
     assert_eq!(w.turn(true).await, (first, its_vm.clone()));
     assert_eq!(w.ask_shell().await, (true, "it ran\n".into()));
@@ -258,6 +282,17 @@ async fn no_process_of_a_vm_that_is_gone_takes_a_turn_and_its_shell_never_goes_m
     assert!(out != last && gone(last).await);
     assert!(!w.shell().exists());
 
+    // Its move into a VM failed part-way: it has one, and its harness is up on the
+    // machine yet. The hub's end of what is there ends that, and not the VM.
+    let left = w.left_by(out);
+    vm.keep_in(key).unwrap();
+    let folder = w.node.store().thread(&w.thread).unwrap().unwrap().folder;
+    let given = vm.assign(&Isolation { key: key.to_owned(), compartment: None, label: "a test".into(), network: None }, Path::new(&folder)).unwrap();
+    assert!(alive(out) && alive(left), "the premise: up on the machine");
+    w.end_on_the_machine(2).await;
+    assert!(gone(out).await && gone(left).await, "still up on the machine");
+    assert_eq!(vm.id_for(key), Some(given), "its VM is kept");
+
     // A machine with no harness of its own runs an isolated turn all the same,
     // and gets none for it, though it knows how to install one.
     std::fs::remove_file(machines.join("claude")).unwrap();
@@ -278,5 +313,8 @@ async fn no_process_of_a_vm_that_is_gone_takes_a_turn_and_its_shell_never_goes_m
     assert_eq!(installed(), 1);
 
     w.node.engine.shutdown().await;
+    for line in std::fs::read_to_string(format!("{}.left", w.log.display())).unwrap().lines() {
+        let _ = std::process::Command::new("kill").arg(line.split_once(' ').unwrap().1).stderr(std::process::Stdio::null()).status();
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

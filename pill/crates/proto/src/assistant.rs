@@ -437,6 +437,15 @@ impl RunsAt {
             RunsAt::Node(_) | RunsAt::Place(_) => "node",
         }
     }
+    /// Whether it is an isolated class: a sandbox or an Isolated VM, never
+    /// a machine directly. A sandbox is only as isolated as its provider
+    /// keeps it: `SandboxProvider::supports_isolated_threads` says that.
+    pub fn is_isolated(&self) -> bool {
+        match self {
+            RunsAt::Sandbox(_) | RunsAt::Vm(_) => true,
+            RunsAt::Node(_) | RunsAt::Place(_) => false,
+        }
+    }
 }
 
 impl fmt::Display for RunsAt {
@@ -1650,6 +1659,32 @@ pub fn contact_thread_may(command: &str, caps: &Capabilities) -> bool {
 /// as the contact reads now, never another tier.
 pub fn contact_starts_subagents(tier: Tier, caps: &Capabilities) -> bool {
     tier == Tier::Trusted && caps.run_tools
+}
+
+/// Whether a contact of `tier` whose access is `caps` runs only in an
+/// isolated VM or sandbox, never on a machine directly: a read-only one
+/// always, and a fine-tuned one with anything a trusted contact has held
+/// back from it (tools, lookups, memory, agent-to-agent, the others' wikis,
+/// the Trusted circle) or kept private from other contacts. Not replying by
+/// itself (`auto_reply` off) holds back no access. The owner and a trusted
+/// contact run anywhere; a blocked one runs nowhere.
+pub fn requires_isolated_runtime(tier: Tier, caps: &Capabilities) -> bool {
+    match tier {
+        Tier::Owner | Tier::Trusted | Tier::Blocked => false,
+        Tier::ReadOnly => true,
+        Tier::Custom => {
+            // Every field named, so a new one is judged here on purpose.
+            let Capabilities { auto_reply: _, public_lookups, memory, run_tools, a2a_enabled, wiki: _, hive_mind: _, private_from_contacts } = *caps;
+            let as_trusted = public_lookups
+                && run_tools
+                && memory == MemoryMode::ReadStore
+                && a2a_enabled
+                && caps.wiki_or(tier).reads_all()
+                && caps.hive_mind_or(tier) == AssistantHiveMindMode::TrustedCircle
+                && !private_from_contacts;
+            !as_trusted
+        }
+    }
 }
 
 /// [`contact_thread_may`], by the contact's live `tier`: a trusted contact
@@ -3643,6 +3678,52 @@ mod tests {
         for kept in ["thread.send", "thread.steer"] {
             assert!(contact_thread_may_for(kept, Tier::Trusted, &trusted) && contact_thread_may(kept, &trusted), "{kept}");
         }
+    }
+
+    /// Who may run on a machine directly: the owner, a trusted contact, and
+    /// a fine-tuned one held back from nothing a trusted one has. Each
+    /// single restriction, and each default a kept row leaves out, isolates.
+    #[test]
+    fn an_untrusted_or_restricted_contact_requires_an_isolated_runtime() {
+        let trusted = Capabilities::preset(Tier::Trusted).unwrap();
+        let none = Capabilities::default();
+        for caps in [&trusted, &none, &Capabilities::preset(Tier::ReadOnly).unwrap()] {
+            for tier in [Tier::Owner, Tier::Trusted, Tier::Blocked] {
+                assert!(!requires_isolated_runtime(tier, caps), "{tier:?} {caps:?}");
+            }
+            assert!(requires_isolated_runtime(Tier::ReadOnly, caps), "read only always: {caps:?}");
+        }
+        let custom = |change: fn(&mut Capabilities)| {
+            let mut caps = Capabilities::preset(Tier::Trusted).unwrap();
+            change(&mut caps);
+            requires_isolated_runtime(Tier::Custom, &caps)
+        };
+        // Held back from nothing.
+        assert!(!custom(|_| {}));
+        assert!(!custom(|c| c.auto_reply = false), "not replying by itself restricts no access");
+        assert!(!custom(|c| c.wiki = Some(ContactWikiMode::AllReadWrite)), "more than a trusted one's wiki");
+        // Each restriction alone.
+        assert!(custom(|c| c.public_lookups = false));
+        assert!(custom(|c| c.run_tools = false));
+        assert!(custom(|c| c.a2a_enabled = false));
+        assert!(custom(|c| c.private_from_contacts = true));
+        assert!(custom(|c| c.memory = MemoryMode::Off));
+        assert!(custom(|c| c.memory = MemoryMode::Read));
+        assert!(custom(|c| c.memory = MemoryMode::Store));
+        assert!(custom(|c| c.wiki = Some(ContactWikiMode::Own)));
+        assert!(custom(|c| c.wiki = Some(ContactWikiMode::Off)));
+        assert!(custom(|c| c.wiki = None), "left out, it is a fine-tuned one's own wiki");
+        assert!(custom(|c| c.hive_mind = Some(AssistantHiveMindMode::WithOwner)));
+        assert!(custom(|c| c.hive_mind = Some(AssistantHiveMindMode::Off)));
+        assert!(custom(|c| c.hive_mind = None), "left out, a fine-tuned one shares nothing");
+        assert!(requires_isolated_runtime(Tier::Custom, &none));
+    }
+
+    #[test]
+    fn only_a_sandbox_or_an_isolated_vm_is_an_isolated_target() {
+        let at = |text: &str| text.parse::<RunsAt>().unwrap().is_isolated();
+        assert!(at("sandbox:sbx_01JD0000000000000000000001") && at("vm:nod_01JD0000000000000000000001"));
+        assert!(!at("node:nod_01JD0000000000000000000001") && !at("place:plc_01JD0000000000000000000001"));
     }
 
     #[test]

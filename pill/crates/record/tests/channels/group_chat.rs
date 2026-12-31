@@ -78,12 +78,13 @@ fn contact(w: &World, id: &ContactId) -> Contact {
 }
 
 fn approve(s: &mut Setup, request: &RequestId, tier: Tier, name: Option<&str>) -> ContactId {
+    let runs_at = s.w.runs_at_for(tier, &s.place);
     let applied = s.w.ok(
         s.w.member(),
         Command::AssistantContactApprove(ContactApprove {
             request: request.clone(),
             access: AccessChoice::preset(tier),
-            runs_at: Some(RunsAt::Place(s.place.clone())),
+            runs_at: Some(runs_at),
             name: name.map(str::to_owned),
             contact: None,
             confirm_preapproval: false,

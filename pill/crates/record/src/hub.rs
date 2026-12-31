@@ -6115,8 +6115,13 @@ fn send_parts(gate: &str) -> Option<(&str, &str, &str)> {
 // -------------------------------------------------------- room and the queue
 
 /// A thread cannot be placed because nothing its project offers is a place
-/// its role may use: one notice says why, for each time it comes to wait.
-pub(crate) fn cannot_place(ctx: &mut Ctx, thread: &Thread, since: Millis) -> R<()> {
+/// its role may use, or for the reason given (`barred`, [`Start::Barred`]):
+/// one notice says why, for each time it comes to wait. None for someone
+/// blocked: the owner stopped them himself.
+pub(crate) fn cannot_place(ctx: &mut Ctx, thread: &Thread, since: Millis, barred: Option<&str>) -> R<()> {
+    if barred == Some(CONTACT_BLOCKED) {
+        return Ok(());
+    }
     let role = match &thread.role {
         Some(role) => ctx.get::<Role>(role.as_str())?.map(|role| role.name),
         None => None,
@@ -6130,11 +6135,14 @@ pub(crate) fn cannot_place(ctx: &mut Ctx, thread: &Thread, since: Millis) -> R<(
     } else {
         thread.title.clone()
     };
-    let text = format!(
-        "`{title}` cannot start: none of the places {} offers is one the role `{}` may use. It waits until the role or the places offered change.",
-        project.unwrap_or_else(|| "the workspace".to_owned()),
-        role.unwrap_or_default(),
-    );
+    let text = match barred {
+        Some(why) => format!("`{title}` cannot start: {why}. What they wrote waits until then."),
+        None => format!(
+            "`{title}` cannot start: none of the places {} offers is one the role `{}` may use. It waits until the role or the places offered change.",
+            project.unwrap_or_else(|| "the workspace".to_owned()),
+            role.unwrap_or_default(),
+        ),
+    };
     crate::reduce::ask::post_notice(
         ctx,
         None,
@@ -6641,6 +6649,9 @@ pub(crate) enum Start {
     /// None of the places it is offered is one its role may use. It waits
     /// for its role, or for what its project offers, to change.
     Nowhere(Capacity),
+    /// A contact's, and where it is set to run is not where that contact may
+    /// run, whatever has room: why, in words. It waits for that to change.
+    Barred(Capacity, &'static str),
     /// Its project is paused or stopped and it is not kept, or the hub is
     /// paused or off: what holds it. It waits in the queue for what it would
     /// otherwise use.
@@ -6685,6 +6696,7 @@ pub(crate) fn why_waits(ctx: &Ctx, start: &Start) -> R<Option<(String, Option<Qu
             ))
         }
         Start::Nowhere(capacity) => Some((no_room(ctx, capacity)?, None)),
+        Start::Barred(_, why) => Some(((*why).to_owned(), None)),
         Start::Held(_, hold) => Some((hold_words(ctx, hold)?, Some(hold.clone()))),
     })
 }
@@ -6755,18 +6767,28 @@ fn try_start_in(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: b
     // A contact's conversation runs only where they run: a hard pin, never
     // the first place with room, never the host when their target is gone.
     if thread.assistant.as_ref().is_some_and(|tag| tag.contact_tier != Tier::Owner) {
-        let nowhere = || {
-            Start::Nowhere(Capacity::Reach {
-                needs: ReachNeeds::Place,
-                project: thread.project.clone(),
-                compartment: None,
-            })
-        };
+        let place = || Capacity::Reach { needs: ReachNeeds::Place, project: thread.project.clone(), compartment: None };
+        let nowhere = || Start::Nowhere(place());
+        // One blocked runs nowhere, whatever still waits of theirs.
+        if contact_blocked(ctx, thread)? {
+            return Ok(Start::Barred(place(), CONTACT_BLOCKED));
+        }
+        // One who runs only isolated (as they read now; one gone is held
+        // so) is never let in at a machine directly, in a sandbox their
+        // provider does not keep isolated, nor nowhere said, whatever a row
+        // kept from before says. Nor is a turn a node began by itself in a
+        // session not known to have been launched isolated: a VM and its
+        // machine are one node at one place, so where it is says nothing.
+        let isolated_only = contact_isolated_only(ctx, thread)?;
+        if isolated_only && (contact_exposed(ctx, thread)? || (on_node.is_some() && !thread.session_isolated)) {
+            return Ok(Start::Barred(place(), CONTACT_NOT_ISOLATED));
+        }
         let Some(target) = &thread.runs_at else { return Ok(nowhere()) };
         // A provider that runs their thread in an isolated sandbox of its
         // own: started with no place, the hub making the sandbox. One that
         // is gone, runs no thread, or is not isolated: nowhere, never the
-        // host. A turn a node already runs is in no sandbox.
+        // host. A turn a node already runs is in no sandbox of its own, so
+        // one who runs only isolated has none there.
         if let RunsAt::Sandbox(provider) = target {
             let found = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider));
             match found {
@@ -6776,7 +6798,7 @@ fn try_start_in(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: b
                     }
                     return start_in_sandbox_in(ctx, thread, project.as_ref(), over_room);
                 }
-                Some(_) if crate::reduce::assistant::place_of(ctx, target)?.is_none() => return Ok(nowhere()),
+                Some(_) if isolated_only || crate::reduce::assistant::place_of(ctx, target)?.is_none() => return Ok(nowhere()),
                 Some(_) => {}
                 None => return Ok(nowhere()),
             }
@@ -7192,6 +7214,56 @@ pub const NO_PLACE_UNPLACED: &str = "this thread has no target, so it runs only 
 /// Why a turn is refused a cloud sandbox of its own across a sealed wall.
 pub const SANDBOX_STRADDLES: &str = "its work crosses a sealed compartment's wall (or the threads it was started from cannot all be seen), so it cannot run in a cloud sandbox: keep it and the threads it was started from on one side of the wall";
 
+/// Why a contact's turn is refused wherever the hub places it: they run
+/// only in an isolated VM or sandbox, and are set to run on a machine
+/// directly (or nowhere).
+pub const CONTACT_NOT_ISOLATED: &str = "this contact requires an isolated VM or sandbox and cannot run directly on a machine: move them to a VM or sandbox in Assistant";
+
+/// Why a blocked contact's turn starts nowhere.
+pub const CONTACT_BLOCKED: &str = "this contact is blocked";
+
+/// Whether a thread is a contact's whose contact is blocked now.
+fn contact_blocked(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    let Some(tag) = thread.assistant.as_ref().filter(|tag| tag.contact_tier != Tier::Owner) else { return Ok(false) };
+    Ok(ctx.get::<Contact>(tag.contact_id.as_str())?.is_some_and(|contact| contact.tier() == Tier::Blocked))
+}
+
+/// Why a thread's harness may not start a run in this machine's or
+/// sandbox's session of it, if it may not: a contact's that runs only
+/// isolated ([`contact_isolated_only`]), set to run where it is not, or
+/// whose session there is not known to be isolated
+/// ([`Thread::runs_isolated`]); or a blocked one's in such a session, which
+/// is being stopped. What a harness starts runs beside it.
+pub(crate) fn session_exposed(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    if contact_isolated_only(ctx, thread)? {
+        return Ok(contact_exposed(ctx, thread)? || !thread.runs_isolated());
+    }
+    Ok(!thread.runs_isolated() && contact_blocked(ctx, thread)?)
+}
+
+/// Whether a thread is a contact's conversation (or helper, or routine's
+/// run) whose contact, as it reads now, runs only isolated
+/// ([`pill_proto::Contact::requires_isolated_runtime`]). One whose contact
+/// is gone is held so. Never the owner's own, nor a thread of work.
+pub(crate) fn contact_isolated_only(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    let Some(tag) = thread.assistant.as_ref().filter(|tag| tag.contact_tier != Tier::Owner) else { return Ok(false) };
+    Ok(ctx.get::<Contact>(tag.contact_id.as_str())?.is_none_or(|contact| contact.requires_isolated_runtime()))
+}
+
+/// Whether a contact's thread is set to run where its contact may not: one
+/// that runs only isolated ([`contact_isolated_only`]), pinned to a machine
+/// directly, to a sandbox its provider does not keep isolated, or to
+/// nothing.
+fn contact_exposed(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    if !contact_isolated_only(ctx, thread)? {
+        return Ok(false);
+    }
+    Ok(match &thread.runs_at {
+        Some(target) => !crate::reduce::assistant::target_isolates(ctx, target)?,
+        None => true,
+    })
+}
+
 /// Where the hub may place a thread's turn, judged now ([`placement_gate`]):
 /// why it may not run on a machine of the workspace at no place, and why it
 /// may not run in a cloud sandbox of its own. `None`: it may.
@@ -7199,6 +7271,9 @@ pub const SANDBOX_STRADDLES: &str = "its work crosses a sealed compartment's wal
 pub struct PlacementGate {
     /// At a place: weighed by that place's reach when it was let in.
     pub at_place: bool,
+    /// A contact's that runs only isolated, set to run where it is not:
+    /// refused everywhere, at a place too ([`CONTACT_NOT_ISOLATED`]).
+    pub not_isolated: Option<String>,
     pub on_node: Option<String>,
     pub in_sandbox: Option<String>,
 }
@@ -7207,8 +7282,12 @@ impl PlacementGate {
     /// Why the turn may not run where the hub places it: in its cloud
     /// sandbox, or on a machine. At a place, never: that place's reach was
     /// weighed when it was let in (a place it runs at instead of its own,
-    /// its machine away, is only ever one of its reach).
+    /// its machine away, is only ever one of its reach). A contact's that is
+    /// not isolated as it must be, never anywhere.
     pub fn refused(&self, in_sandbox: bool) -> Option<&str> {
+        if self.not_isolated.is_some() {
+            return self.not_isolated.as_deref();
+        }
         if self.at_place {
             return None;
         }
@@ -7249,6 +7328,9 @@ pub(crate) fn placement_gate(ctx: &Ctx, thread: &Thread) -> R<PlacementGate> {
 /// placed on a machine with no place of its own it is at none now. Either
 /// keeps it from being refused as unplaced ([`unplaced_refused`]).
 pub(crate) fn placement_gate_lived(ctx: &Ctx, thread: &Thread, lived_on: Option<&NodeId>, let_in_at_place: bool) -> R<PlacementGate> {
+    if contact_exposed(ctx, thread)? {
+        return Ok(PlacementGate { at_place: thread.place.is_some(), not_isolated: Some(CONTACT_NOT_ISOLATED.to_owned()), ..PlacementGate::default() });
+    }
     if thread.place.is_some() {
         return Ok(PlacementGate { at_place: true, ..PlacementGate::default() });
     }
@@ -7265,7 +7347,7 @@ pub(crate) fn placement_gate_lived(ctx: &Ctx, thread: &Thread, lived_on: Option<
         true => on_node.clone(),
         false => (!sandbox_wall_ok(ctx, thread, &reaching)?).then(|| SANDBOX_STRADDLES.to_owned()),
     };
-    Ok(PlacementGate { at_place: false, on_node, in_sandbox })
+    Ok(PlacementGate { at_place: false, not_isolated: None, on_node, in_sandbox })
 }
 
 /// Why open work at no place that no target places may not run on a
@@ -8009,7 +8091,12 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                 if blocked_by(ctx, &row.id)?.is_some() {
                     continue;
                 }
-                let only = queue_keeps_to(ctx, &entry)?;
+                // A contact's runs only where they are set to, read now: the
+                // place it came to wait for may be one they left since.
+                let only = match row.contact_conversation() {
+                    true => None,
+                    false => queue_keeps_to(ctx, &entry)?,
+                };
                 // Who the turn is for and whose run it is, from what heads
                 // its queue now (a row an older record kept may not say).
                 let carried = crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)?;
@@ -8045,7 +8132,7 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                     // It runs elsewhere now (its target changed, or the
                     // provider is gone): what it waits for is what that
                     // lacks, let in as any wait is from here on.
-                    if let Start::Full(now) | Start::Held(now, _) | Start::Nowhere(now) = &start {
+                    if let Start::Full(now) | Start::Held(now, _) | Start::Nowhere(now) | Start::Barred(now, _) = &start {
                         let now = now.clone();
                         if let Some(mut entry) = ctx.get::<QueueEntry>(&key)? {
                             entry.waits_for = now;
@@ -11492,6 +11579,8 @@ fn open_hub_thread(
         turn_vm_marked: false,
         turn_node: None,
         turn_tried: Vec::new(),
+        turn_isolated: false,
+        session_isolated: false,
         turn_routine: None,
         turn_routine_run: None,
         routine_runs: Default::default(),

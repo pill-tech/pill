@@ -1197,6 +1197,16 @@ impl Runner {
             let id = format!("interrupt:{thread}:unadmitted:{seq}");
             self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
         }
+        // A contact's harness that woke where they may run no more would only
+        // wake again: it is ended with the turn.
+        let id = thread.clone();
+        let exposed = self.record.read_fast(move |store| match store.find::<Thread>(id.as_str())? {
+            Some(row) => crate::targets::session_exposed(store, &row),
+            None => Ok(false),
+        });
+        if exposed.await.unwrap_or(false) {
+            self.end_host_session(thread, &node);
+        }
     }
 
     /// A turn's start in `thread`, which no machine runs: the thread left

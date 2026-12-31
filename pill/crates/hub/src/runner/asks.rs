@@ -132,6 +132,8 @@ impl Runner {
             Some(LINK_GONE.to_owned())
         } else if self.held_elsewhere(&node, &frame.thread) {
             Some(LIVES_ELSEWHERE.to_owned())
+        } else if let Some(why) = self.helper_exposed(&frame.parent, of_link).await {
+            Some(why)
         } else if of_link {
             let row = self.thread(&frame.thread).await;
             self.link_may_start(&node, &frame.parent, &frame.thread, row.as_ref()).await.err()
@@ -205,15 +207,33 @@ impl Runner {
             caller_in_vm,
             caller_node,
         };
-        let refused = match self.may_hold(&node, &frame.parent, &frame.thread).await {
-            Ok(()) => self.may_leave(&frame.thread, &ask).await.err(),
-            Err(reason) => Some(reason),
+        let refused = match self.helper_exposed(&frame.parent, self.outbox.is_sandbox_link(&node)).await {
+            Some(why) => Some(why),
+            None => match self.may_hold(&node, &frame.parent, &frame.thread).await {
+                Ok(()) => self.may_leave(&frame.thread, &ask).await.err(),
+                Err(reason) => Some(reason),
+            },
         };
         if let Some(reason) = &refused {
             eprintln!("pill-hub: {} asked for a run in {}, whose token its machine holds, and may not: {reason}", frame.parent, frame.thread);
         }
         let answer = wire::AskerChecked { id: frame.id, ok: refused.is_none(), reason: refused.unwrap_or_default() };
         self.transcripts.send_after(&node, &HubFrame::AskerChecked(answer));
+    }
+
+    /// Why `parent`'s harness may start nothing beside itself, if it may not
+    /// ([`helper::exposed`]): asked for on a cloud sandbox's link (`of_link`)
+    /// or by a machine. Unread, it may not.
+    async fn helper_exposed(&self, parent: &ThreadId, of_link: bool) -> Option<String> {
+        let id = parent.clone();
+        let read = self
+            .record
+            .read_fast(move |store| match store.find::<Thread>(id.as_str())? {
+                Some(parent) => helper::exposed(store, &parent, of_link),
+                None => Ok(None),
+            })
+            .await;
+        read.unwrap_or_else(|err| Some(format!("where the thread that asked runs could not be read: {err}")))
     }
 
     /// Whether `thread`, whose token `node` says it holds, is one it may be

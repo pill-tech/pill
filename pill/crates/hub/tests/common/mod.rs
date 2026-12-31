@@ -1309,6 +1309,19 @@ impl StandIn {
         }
     }
 
+    /// [`StandIn::welcomed_asking`], as a node that runs Isolated VMs too.
+    /// The record is told its machine has one by [`has_a_vm`].
+    pub async fn welcomed_asking_with_vm(address: &str, node: &str, key: &str, harnesses: &[&str]) -> StandIn {
+        let carries = Carries {
+            harnesses: harnesses.iter().map(|h| pill_proto::wire::HarnessState { name: (*h).to_owned(), installed: true, version: None }).collect(),
+            ..Carries::default()
+        };
+        match Self::hello_carrying(address, node, key, None, false, &["harness_ask_bare", "microvm"], None, carries).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn hello_carrying(
         address: &str,
@@ -2121,4 +2134,16 @@ pub fn made_under(root: &Path, files: &[(&str, &[u8])]) {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, bytes).unwrap();
     }
+}
+
+/// The hub says `node`'s machine can run an Isolated VM.
+pub fn has_a_vm(node: &NodeId) -> pill_proto::Command {
+    let report = pill_proto::vm::VmReport {
+        available: true,
+        reason: None,
+        driver: pill_proto::vm::VmDriverKind::VirtualizationFramework,
+        settings: pill_proto::vm::VmSettings::default(),
+        active: Vec::new(),
+    };
+    pill_proto::Command::HubNodeVmReported(pill_proto::command::NodeVmReported { node: node.clone(), report })
 }

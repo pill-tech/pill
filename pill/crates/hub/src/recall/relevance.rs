@@ -2148,10 +2148,22 @@ mod tests {
             Output::Created { row } => row.id.parse().unwrap(),
             other => panic!("{other:?}"),
         };
+        // A read-only one runs only isolated: in the Isolated VM of a machine.
+        let pair = NodePair { id: None, name: "VM host".into(), public_key: crate::keys::digest("VM host") };
+        let host: NodeId = match sent(&mut store, &mut n, &me, Command::NodePair(pair), now).output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let report = vm::VmReport { available: true, reason: None, driver: vm::VmDriverKind::VirtualizationFramework, settings: vm::VmSettings::default(), active: Vec::new() };
+        sent(&mut store, &mut n, &Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: host.clone(), report }), now);
         let person = |store: &mut SqliteStore, n: &mut u32, name: &str, number: &str, tier: Tier| -> (ContactId, Thread) {
             sent(store, n, &Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", phone(number), "hi", 1)), now);
             let request = store.all::<AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == number && r.state == RequestState::Waiting).unwrap().id;
-            let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
+            let runs_at = match tier {
+                Tier::ReadOnly => RunsAt::Vm(host.clone()),
+                _ => RunsAt::Place(place.clone()),
+            };
+            let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(runs_at), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
             sent(store, n, &me, Command::AssistantContactApprove(approve), now);
             let id = store.all::<Contact>().unwrap().into_iter().find(|c| c.name == name).unwrap().id;
             let row = store.all::<Thread>().unwrap().into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == id) || matches!(&t.origin, ThreadOrigin::Channel { contact, .. } if *contact == id)).unwrap();

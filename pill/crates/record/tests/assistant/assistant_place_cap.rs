@@ -151,6 +151,12 @@ fn owners_assistant(s: &mut Setup) -> ThreadId {
 /// A contact on iMessage at `phone`, approved with `tier`, running at the
 /// one place; and their conversation.
 fn contact(s: &mut Setup, name: &str, phone: &str, tier: Tier) -> (ContactId, ThreadId) {
+    let at = RunsAt::Place(s.place.clone());
+    contact_at(s, name, phone, tier, at)
+}
+
+/// [`contact`], running at `runs_at`.
+fn contact_at(s: &mut Setup, name: &str, phone: &str, tier: Tier, runs_at: RunsAt) -> (ContactId, ThreadId) {
     s.w.ok(Actor::Hub, received("imessage", at("phone", phone), &format!("hi it's {name}")));
     let request = s.w.store.all::<AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == phone).unwrap().id;
     let contact: ContactId = made(&s.w.ok(
@@ -158,7 +164,7 @@ fn contact(s: &mut Setup, name: &str, phone: &str, tier: Tier) -> (ContactId, Th
         Command::AssistantContactApprove(ContactApprove {
             request,
             access: AccessChoice::preset(tier),
-            runs_at: Some(RunsAt::Place(s.place.clone())),
+            runs_at: Some(runs_at),
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,
@@ -328,11 +334,18 @@ fn a_contacts_conversation_starts_past_a_full_place_and_their_helper_waits() {
     assert_eq!(s.w.store.queued_helpers(&hers).unwrap().len(), 1);
 }
 
-/// A read-only contact's conversation is exempt as well.
+/// A read-only contact's conversation is exempt as well, in the Isolated
+/// VM of the full place's machine: they run nowhere else on it.
 #[test]
 fn a_read_only_contacts_conversation_starts_past_a_full_place() {
     let mut s = setup();
-    let (_ali, his) = contact(&mut s, "Ali", "+15550112", Tier::ReadOnly);
+    let vm = s.w.isolated_vm();
+    let RunsAt::Vm(node) = &vm else { unreachable!() };
+    s.place = s.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("its place").id;
+    let place = s.place.clone();
+    update_place(&mut s.w, &place, Some(1), None);
+    let (_ali, his) = contact_at(&mut s, "Ali", "+15550112", Tier::ReadOnly, vm);
+    assert_eq!(row(&s.w, &his).place.as_ref(), Some(&place), "the premise: at the full place");
     let _going = busy(&mut s, "Already going");
     assert_eq!(s.w.hub(wants(&his)).unwrap().output, Output::Started);
 }

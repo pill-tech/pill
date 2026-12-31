@@ -3052,8 +3052,9 @@ pub(crate) fn contact_remove(ctx: &mut Ctx, a: &OnContact) -> R<Output> {
     }
     // The helpers their conversations started stop with them: queues
     // cleared, turns interrupted, and no wait, wake-on-blocked or deadline
-    // left on those conversations, as `set_tier` and `audit_undo` do.
-    super::assistant::stop_contact_helpers(ctx, &a.contact)?;
+    // left on those conversations, as `set_tier` and `audit_undo` do. So
+    // does any turn of theirs not known to run isolated.
+    super::assistant::stop_exposed_contact(ctx, &a.contact)?;
     // Their wiki goes with them: nothing of it is counted, searched or
     // recalled after.
     let pages = super::wiki::forget_contact_wiki(ctx, &a.contact)?;

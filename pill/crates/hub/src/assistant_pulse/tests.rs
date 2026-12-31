@@ -107,8 +107,25 @@ impl World {
     fn approve(&mut self, group: Option<&str>, number: &str, tier: Tier, name: &str) {
         let waiting = |r: &AssistantRequest| r.state == RequestState::Waiting && r.group_key() == group && (group.is_some() || r.from.address == number);
         let request = self.store.all::<AssistantRequest>().unwrap().into_iter().find(waiting).unwrap().id;
-        let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(self.place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
+        // A read-only one runs only isolated: in the Isolated VM of a machine.
+        let runs_at = match tier {
+            Tier::ReadOnly => self.vm_host(name),
+            _ => RunsAt::Place(self.place.clone()),
+        };
+        let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(runs_at), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
         self.apply(&self.me.clone(), Command::AssistantContactApprove(approve));
+    }
+
+    /// The Isolated VM of a machine paired for `name`.
+    fn vm_host(&mut self, name: &str) -> RunsAt {
+        let pair = NodePair { id: None, name: format!("{name}'s VM host"), public_key: crate::keys::digest(name) };
+        let node: NodeId = match self.apply(&self.me.clone(), Command::NodePair(pair)) {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let report = vm::VmReport { available: true, reason: None, driver: vm::VmDriverKind::VirtualizationFramework, settings: vm::VmSettings::default(), active: Vec::new() };
+        self.apply(&Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: node.clone(), report }));
+        RunsAt::Vm(node)
     }
 
     fn tune(&mut self, name: &str, hive_mind: AssistantHiveMindMode, private: bool) {

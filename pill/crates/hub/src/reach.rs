@@ -641,6 +641,8 @@ pub(crate) mod tests {
             turn_vm_marked: false,
             turn_node: None,
             turn_tried: Vec::new(),
+            turn_isolated: false,
+            session_isolated: false,
             turn_routine: None,
             turn_routine_run: None,
             routine_runs: Default::default(),

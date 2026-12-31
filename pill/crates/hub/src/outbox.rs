@@ -178,6 +178,11 @@ pub struct Speaks {
     /// Isolated VMs ([`pill_proto::wire::HelperFrame::in_vm`]): the word of
     /// one that does not is none.
     pub helper_in_vm: bool,
+    /// It ends what a thread left on the machine apart from the thread's
+    /// Isolated VM, and by itself as a turn takes the thread into that VM
+    /// ([`pill_proto::wire::HOST_END_FEATURE`]): one that does not ends the
+    /// thread there whole.
+    pub host_end: bool,
 }
 
 impl Speaks {
@@ -208,6 +213,7 @@ impl Speaks {
             fills_logins_anywhere: says(pill_proto::vault::VAULT_LOGIN_FILL_FEATURE) && says(pill_proto::vault::VAULT_LOGIN_ANYWHERE_FEATURE),
             fill_frame_host: says(pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE),
             helper_in_vm: says(wire::HELPER_IN_VM_FEATURE),
+            host_end: says(wire::HOST_END_FEATURE),
         }
     }
 
@@ -215,7 +221,7 @@ impl Speaks {
     /// drives no one's desktop and fills no card or login, whatever its
     /// build could.
     pub fn in_sandbox(self) -> Speaks {
-        Speaks { microvm: false, microvm_network: false, computer_use: false, fills_cards: false, fills_logins: false, fills_logins_anywhere: false, fill_frame_host: false, helper_in_vm: false, ..self }
+        Speaks { microvm: false, microvm_network: false, computer_use: false, fills_cards: false, fills_logins: false, fills_logins_anywhere: false, fill_frame_host: false, helper_in_vm: false, host_end: false, ..self }
     }
 }
 
@@ -812,10 +818,10 @@ mod tests {
         let all = Speaks::of(&wire::known_features());
         let every = Speaks {
             microvm: true, microvm_network: true, durable_steer: true, steer_only_running: true, attachment_notes: true, native_pdf: true, staged_by_path: true, computer_use: true, holds_background: true,
-            system_message: true, create_base: true, cross_harness: true, session_rotation: true, draining_slots: true, project_mentions: true, hub_compact: true, fills_cards: true, fills_logins: true, fills_logins_anywhere: true, fill_frame_host: true, helper_in_vm: true,
+            system_message: true, create_base: true, cross_harness: true, session_rotation: true, draining_slots: true, project_mentions: true, hub_compact: true, fills_cards: true, fills_logins: true, fills_logins_anywhere: true, fill_frame_host: true, helper_in_vm: true, host_end: true,
         };
         assert_eq!(all, every, "a node of this build reads all of it");
-        assert_eq!(all.in_sandbox(), Speaks { microvm: false, microvm_network: false, computer_use: false, fills_cards: false, fills_logins: false, fills_logins_anywhere: false, fill_frame_host: false, helper_in_vm: false, ..every });
+        assert_eq!(all.in_sandbox(), Speaks { microvm: false, microvm_network: false, computer_use: false, fills_cards: false, fills_logins: false, fills_logins_anywhere: false, fill_frame_host: false, helper_in_vm: false, host_end: false, ..every });
     }
 
     #[tokio::test]

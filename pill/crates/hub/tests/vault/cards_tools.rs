@@ -4006,7 +4006,17 @@ async fn contact_thread(s: &Started, name: &str, phone: &str, tier: Tier) -> (Co
     s.hub.record.apply(Envelope::new(format!("hi-{name}"), Actor::Hub, Command::HubChannelReceived(hello))).await.unwrap();
     let from = phone.to_owned();
     let request = s.hub.record.read(move |store| Ok(store.all::<AssistantRequest>()?.into_iter().find(|r| r.from.address == from).unwrap().id)).await.unwrap();
-    let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
+    // A read-only one runs only isolated: in the Isolated VM of a machine.
+    let runs_at = match tier {
+        Tier::ReadOnly => {
+            let pair = NodePair { id: None, name: format!("{name}'s VM host"), public_key: pill_hub::keys::digest(phone) };
+            let host: NodeId = created(&s.hub.record.apply(Envelope::new(format!("vm-host-{name}"), me.clone(), Command::NodePair(pair))).await.unwrap()).parse().unwrap();
+            s.hub.record.apply(Envelope::new(format!("vm-{name}"), Actor::Hub, has_a_vm(&host))).await.unwrap();
+            RunsAt::Vm(host)
+        }
+        _ => RunsAt::Place(place),
+    };
+    let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(runs_at), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
     s.hub.record.apply(Envelope::new(format!("approve-{name}"), me, Command::AssistantContactApprove(approve))).await.unwrap();
     let who = name.to_owned();
     s.hub

@@ -415,6 +415,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     HELD_RETURN_FEATURE,
     ASKER_CHECK_FEATURE,
     NODE_DIAGNOSTICS_FEATURE,
+    HOST_END_FEATURE,
 ];
 
 /// `helper_in_vm`: the node says in [`HelperFrame::in_vm`] whether the thread
@@ -434,6 +435,25 @@ pub const ASKER_CHECK_FEATURE: &str = "asker_check";
 /// stores ([`NodeFrame::Diagnostics`]), and the hub keeps the last one for
 /// `node.diagnostics`. A node never sends one to a hub without it.
 pub const NODE_DIAGNOSTICS_FEATURE: &str = "node_diagnostics";
+
+/// `host_end`: the node reads an end of what a thread left on the machine
+/// alone ([`host_end_id`]) and leaves the thread's Isolated VM, and what runs
+/// in it, as they are; and as a turn takes a thread into its VM, it ends by
+/// itself what the thread left on the machine. A node without it ends the
+/// thread there whole, its VM too.
+pub const HOST_END_FEATURE: &str = "host_end";
+
+/// The id of a [`HubFrame::EndThread`] that ends what `thread` left on the
+/// machine alone: a contact's, that may run there no more. `at`: the record's
+/// revision as it is sent.
+pub fn host_end_id(thread: &ThreadId, at: impl std::fmt::Display) -> String {
+    format!("end:{thread}:host:{at}")
+}
+
+/// Whether an [`HubFrame::EndThread`]'s id is one of [`host_end_id`]'s.
+pub fn is_host_end(id: &str) -> bool {
+    id.starts_with("end:") && id.split(':').nth(2) == Some("host")
+}
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
 /// each to the harness as an MCP image content block
@@ -9504,6 +9524,18 @@ mod tests {
             let wire = serde_json::to_value(frame(Some(said))).unwrap();
             assert_eq!(wire["in_vm"], said);
             assert_eq!(serde_json::from_value::<HelperFrame>(wire).unwrap(), frame(Some(said)));
+        }
+    }
+
+    /// An end of what a thread left on the machine is told from any other end by
+    /// its id alone.
+    #[test]
+    fn an_end_of_what_is_on_the_machine_is_known_by_its_id() {
+        assert!(WIRE_FEATURES.contains(&HOST_END_FEATURE) && known_features().contains(&HOST_END_FEATURE));
+        let id = ThreadId::from_ulid(ulid::Ulid::from_parts(1, 2));
+        assert!(is_host_end(&host_end_id(&id, 7)));
+        for other in [format!("end:{id}:7"), format!("end:{id}"), format!("interrupt:{id}:host:7"), String::new()] {
+            assert!(!is_host_end(&other), "{other}");
         }
     }
 

@@ -3492,19 +3492,32 @@ async fn end_bare_helpers(node: &Arc<Node>, thread: &ThreadId) -> anyhow::Result
         let (vm, key) = (&node.shared.vm, helper.thread.as_str());
         if vm.id_for(key).is_none() && !vm.has_mark(key) {
             end_all_for_vm(node, &helper).await?;
+            sweep_for_vm(&helper).await;
             anyhow::ensure!(crate::checkpoints::left_to_vm(&helper.thread).await, "the end of a turn of the thread {} is still being kept on this machine, and the turn runs in an Isolated VM only once it is", helper.thread);
         }
     }
     Ok(())
 }
 
+/// Ends what `row`'s thread left running in the background on this machine, its
+/// processes ended already, as it comes to run in an Isolated VM: that would go
+/// on out here, in the folder the guest writes.
+async fn sweep_for_vm(row: &ThreadRow) {
+    let left = stop::sweep(row).await;
+    if !left.is_empty() {
+        tracing::info!(thread = %row.thread, ended = ?left, "ended what a thread left on the machine: it runs in an Isolated VM now");
+    }
+}
+
 /// Settles a thread kept in an Isolated VM in it, once nothing of it is left
 /// on this machine: every process of its own ended (`up` says whether a chat
-/// has one), this machine's git done with its last turn's end (waited for at
-/// most `wait`), and the same of its bare helpers ([`end_bare_helpers`]). An
-/// error leaves it unsettled, so its next turn does all of it again.
+/// has one), with what they left in the background, this machine's git done
+/// with its last turn's end (waited for at most `wait`), and the same of its
+/// bare helpers ([`end_bare_helpers`]). An error leaves it unsettled, so its
+/// next turn does all of it again.
 async fn settle_in_vm(node: &Arc<Node>, row: &ThreadRow, wait: Duration, up: impl Fn(&str) -> bool) -> anyhow::Result<()> {
     end_all_for_vm_by(node, row, up).await?;
+    sweep_for_vm(row).await;
     anyhow::ensure!(crate::checkpoints::left_to_vm_within(&row.thread, wait).await, "the end of a turn of the thread {} is still being kept on this machine, and the turn runs in an Isolated VM only once it is", row.thread);
     end_bare_helpers(node, &row.thread).await?;
     node.shared.vm.settle_in(row.thread.as_str()).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))
@@ -5816,6 +5829,17 @@ async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Res
     node.lanes.made(&order.thread, None);
     let row = row_of(node, &order.thread)?;
     threads::ensure(node, &row.thread);
+    // Only what it left on the machine, and it has a VM: that stays, with what
+    // runs in it. Settled there, it left nothing here ([`settle_in_vm`]); a
+    // move into it that failed part-way may have.
+    if pill_proto::wire::is_host_end(&order.id) && node.shared.vm.id_for(row.thread.as_str()).is_some() {
+        if !node.shared.vm.is_settled_in_vm(row.thread.as_str()) {
+            end_all_for_vm(node, &row).await?;
+            sweep_for_vm(&row).await;
+            end_bare_helpers(node, &row.thread).await?;
+        }
+        return Ok(());
+    }
     if let Some(began) = node.engine.turn_began(&row.chat) {
         node.threads.ask_stop(&row.thread, &row.chat, began);
     }

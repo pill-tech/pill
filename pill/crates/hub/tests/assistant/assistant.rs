@@ -148,6 +148,14 @@ mod sealed_lists {
         }
     }
 
+    /// Where one that runs only isolated may run: the Isolated VM of a machine.
+    async fn vm_host(hub: &Hub, me: &Actor) -> RunsAt {
+        let pair = NodePair { id: None, name: "VM host".into(), public_key: pill_hub::keys::digest("VM host") };
+        let host: NodeId = made(&apply(hub, "vm-host", me.clone(), Command::NodePair(pair)).await);
+        apply(hub, "vm", Actor::Hub, has_a_vm(&host)).await;
+        RunsAt::Vm(host)
+    }
+
     fn plugin(id: &str, name: &str) -> PluginInstall {
         PluginInstall {
             id: id.into(),
@@ -576,7 +584,7 @@ mod sealed_lists {
         again.id = Some("m9".into());
         apply(&hub, "wrote-again", Actor::Hub, Command::HubChannelReceived(again)).await;
         let request: RequestId = sara["id"].as_str().unwrap().parse().unwrap();
-        let in_part = ContactApprove { request: request.clone(), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(RunsAt::Place(place.clone())), name: None, contact: None, confirm_preapproval: false, preapproval: None, messages: vec!["m0".into()], change_access: false };
+        let in_part = ContactApprove { request: request.clone(), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(vm_host(&hub, &me).await), name: None, contact: None, confirm_preapproval: false, preapproval: None, messages: vec!["m0".into()], change_access: false };
         apply(&hub, "in-part", me.clone(), Command::AssistantContactApprove(in_part)).await;
         let kept = hub.record.read(move |store| store.find::<AssistantRequest>(request.as_str())).await.unwrap().unwrap();
         assert_eq!((kept.state, kept.maybe.as_ref(), kept.held.len()), (RequestState::Waiting, Some(&pre), 1), "the premise");
@@ -745,9 +753,7 @@ mod sealed_lists {
         let whole = read(&me, "assistant.requests.list", json!({})).await.unwrap();
         let id_of = |from: &str| -> RequestId { of(&whole, from)["id"].as_str().unwrap().parse().unwrap() };
         apply(&hub, "block", me.clone(), Command::AssistantContactBlock(ContactBlock { contact: None, request: Some(id_of("+15550205")) })).await;
-        let add = PlaceAdd { region: None, reach: None, kind: PlaceKind::Node, id: None, keeps_idle: None, updates: None, provider: String::new(), name: "Guests".into(), location: Where::Here, at_once: 4, when_full: WhenFull::Queue };
-        let place: PlaceId = made(&apply(&hub, "place", me.clone(), Command::PlaceAdd(add)).await);
-        let approve = ContactApprove { request: id_of("+15550206"), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(RunsAt::Place(place)), name: None, contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
+        let approve = ContactApprove { request: id_of("+15550206"), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(vm_host(&hub, &me).await), name: None, contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
         let approved = contact_made(&apply(&hub, "approve", me.clone(), Command::AssistantContactApprove(approve)).await);
         let safe = format!("{SAFE_NAME}{}", "g".repeat(120 - SAFE_NAME.chars().count()));
         let change = |answer: &Value, start: &str| answer["changes"].as_array().unwrap().iter().find(|c| c["summary"].as_str().unwrap().starts_with(start)).unwrap_or_else(|| panic!("no {start}: {answer}")).clone();
