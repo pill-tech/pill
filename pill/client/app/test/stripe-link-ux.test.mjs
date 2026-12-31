@@ -19,7 +19,7 @@ const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, A
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
 const L = await load("settings/integrations/stripeLink");
-const S = await load("asks/spendApproval");
+const S = { ...(await load("asks/spendApproval")), ...(await load("asks/spendStep")) };
 const Q = await load("asks/quick");
 const R = await load("asks/rowAnswer");
 
@@ -205,7 +205,7 @@ test("the wallet goes through api.ts alone, by the owner's calls, never an agent
   assert.ok(wallet.includes('"Default set"'));
   assert.ok(code("settings/integrations/Detail.tsx").includes("<StripeLinkWallet k={props.k} profiles={profiles()} />"));
   assert.ok(code("settings/integrations/Profile.tsx").includes("<StripeLinkProfileWallet k={k()} p={p()} />"));
-  for (const f of ["settings/integrations/StripeLinkWallet.tsx", "settings/integrations/stripeLink.ts", "asks/SpendApprovalPart.tsx", "asks/spendApproval.ts", "design/stripe-link.css"]) {
+  for (const f of ["settings/integrations/StripeLinkWallet.tsx", "settings/integrations/stripeLink.ts", "asks/SpendApprovalPart.tsx", "asks/spendApproval.ts", "asks/spendStep.ts", "design/stripe-link.css"]) {
     assert.ok(!code(f).includes("·"), `${f} draws no mid-dot`);
   }
   const disk = asEnglish(readFileSync(resolve(SRC, "../../sync/src/disk.ts"), "utf8"), {}, AS_MARKUP);
@@ -347,7 +347,12 @@ test("an answered card says its state once, and one not cancelled has one red wo
   assert.ok(!view.includes("spa-done") && !source("design/stripe-link.css").includes("spa-done"));
   assert.equal(view.match(/\{word\(\)\.word\}/g).length, 1);
   assert.match(view, /<Chip class=\{word\(\)\.fault && !step\(\) \? "slink-fault" : undefined\}>\{word\(\)\.word\}<\/Chip>/);
-  assert.match(view, /<Show when=\{n\(\)\.message && n\(\)\.kind !== "not_cancelled"\}>/, "the other held kinds keep their words");
+  assert.match(view, /<Show when=\{stepMessage\(n\(\)\)\}>\{\(said\) => <p class="spa-step-m">\{said\(\)\}<\/p>\}<\/Show>/);
+  const message = (kind, said) => S.stepMessage({ kind, message: said });
+  assert.equal(message("terms_changed", "Check the payment in Link before making a new request."), "Check the payment in Link before making a new request.", "the other held kinds keep their words");
+  // Not cancelled: what Link approved, where the hub says it (it is another sum than was asked for), and never what to do.
+  for (const sum of ["30.00 USD", "5000 JPY", "12.5 usdc", "1.000 KWD"]) assert.equal(message("not_cancelled", `Link approved ${sum}. Check the payment in Link.`), `Link approved ${sum}.`);
+  for (const none of ["Check the payment in Link.", "", "Link approved a payment. Check it.", "Link approved 30.00 US. Check it.", "Link approved 30.00 DOLLARS. Check it.", "Link approved 3.0.0 USD. Check it.", "Link approved 30.00 USD.Call us", "So Link approved 30.00 USD."]) assert.equal(message("not_cancelled", none), "", none);
   assert.match(view, /<Show when=\{approvedInLink\(x\(\)\)\}>\s*<Chip>Approved in Link<\/Chip>/, "one that only waited is never said to be approved there");
 });
 
@@ -364,7 +369,18 @@ test("a check says what it found, and never an ending the ask did not take", () 
   assert.ok(!S.stillUnconfirmed(false, { unconfirmed: false }), "known not to be cancelled: the card says so");
   assert.ok(!S.stillUnconfirmed(true, { unconfirmed: true }), "over now, before the card moves on");
   assert.ok(!S.stillUnconfirmed(false, null));
-  assert.match(view, /done = a\.output\.settled !== false;\s*toast\(!answer\(\) \? checkedWord\(st, done\) : stillUnconfirmed\(done, x\(\)\.next\) \? "Not confirmed yet" : "Checked"\)/);
+  assert.equal(S.cancelledWord("requires_action", false, { unconfirmed: true }), "Not confirmed yet");
+  assert.equal(S.cancelledWord("requires_action", false, { unconfirmed: false }), "Not cancelled");
+  for (const st of ["canceled", "cancelled"]) assert.equal(S.cancelledWord(st, true, { unconfirmed: true }), "Cancelled");
+  // Over before the cancel came: in the word the card is about to show.
+  for (const [st, says] of [["denied", "Denied"], ["expired", "Expired"], ["failed", "Failed"]]) assert.equal(S.cancelledWord(st, true, { unconfirmed: true }), says, st);
+  for (const st of ["approved", "completed", "settled", ""]) assert.equal(S.cancelledWord(st, true, null), "Checked", `never a yes after a no: ${st}`);
+  assert.match(view, /const failed = answer\(\) \? "Not sent" : "Not checked";\s*return void setWhy\(plainWords\(a\.reason, failed\) \|\| failed\);/, "a cancel that did not go out is not sent, as a Deny");
+  assert.match(view, /done = a\.output\.settled !== false;\s*const said = !answer\(\) \? checkedWord\(st, done\) : cancelledWord\(st, done, x\(\)\.next\);/);
+  assert.match(view, /toast\(\{ text: said, icon: answer\(\) && !done \? "i-warn" : undefined \}\)/, "no tick beside a cancel not known to have worked");
+  // After a no the same button cancels it at Link again, and says that it does.
+  assert.match(view, /\{answer\(\) \? "Cancel again" : "Check status"\}/);
+  assert.match(view, /<Spin label=\{answer\(\) \? "Cancelling" : "Checking"\} \/>/);
   assert.equal(view.match(/checkedWord\(/g).length, 1, "Link's word is said by a check of an ask still open alone");
 });
 
@@ -401,6 +417,11 @@ test("status chips, the clock and the step-up", () => {
   for (const yes of ["approved", "completed", "settled"]) assert.deepEqual([said("no", yes), said("yes", yes)], ["denied", yes], yes);
   for (const no of ["denied", "expired", "cancelled", "canceled", "failed"]) assert.deepEqual([said("no", no), said("yes", no)], [no, "approved"], no);
   assert.deepEqual([said("no", "requires_action"), said("yes", "requires_action")], ["denied", "approved"]);
+  // A no in words is a no: never where Link has it, beside "Cancellation not confirmed", unless that is how it ended.
+  for (const [status, reads] of [["pending_approval", "denied"], ["requires_action", "denied"], ["approved", "denied"], ["canceled", "canceled"], ["expired", "expired"]]) {
+    const spec = S.readLinkSpend({ ...SPEND, approval_status: status });
+    assert.equal(S.answeredStatus({ answer: { value: { kind: "text", text: "Use the other card" }, through: "imessage" } }, spec), reads, status);
+  }
 });
 
 test("no yes in Pill approves a Link spend: the A key, a row's tick and the page's bar leave it to Link", () => {

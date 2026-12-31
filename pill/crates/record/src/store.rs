@@ -2424,6 +2424,14 @@ impl SqliteStore {
         Ok(reduce::ask::of_spend_request(&self.conn, request)?)
     }
 
+    /// The hub's asks for any payment provider's request
+    /// ([`Ask::provider_spend`]), open and answered ones, the first raised
+    /// first: never one withdrawn. For the hub's own upkeep: one that cannot be
+    /// read is said in the log and left out.
+    pub fn provider_spend_asks(&self) -> Result<Vec<Ask>, StoreError> {
+        Ok(reduce::ask::of_spend_requests(&self.conn)?)
+    }
+
     /// The thread that asked `ask` and when it was last told an answer to
     /// it: none where it was told none (still open, withdrawn, an answer its
     /// own node hands it), or the ask is no thread's.

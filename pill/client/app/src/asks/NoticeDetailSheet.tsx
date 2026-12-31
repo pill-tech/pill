@@ -26,7 +26,8 @@ import { Ic, ProjectIcon, cap, str } from "../ui";
 import { finger, pinsOfNotice, samePins } from "./NoticeView";
 import { pinsComing } from "./askPin";
 import { LinkCard } from "./LinkCard";
-import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
+import { linkName, noticeAsk, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
+import { openAsk } from "./openAsk";
 import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCommentBox";
 import { metaWords, noticeSheetParts } from "./mobileInbox";
 import { dayClock, fullTime, isoTime } from "../times";
@@ -175,17 +176,35 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
           <Show when={replies() && noticeId()} keyed>
             {(id) => <NoticeCommentBox line to={str(repliesTo()?.title) || undefined} comment={comment} thread={from.opens()!} title={parts().title || t("asks.notice")} notice={id} btn="u-btn" />}
           </Show>
+          {/* A notice about an ask opens that in the thread's place, with a thread or none: what is left to do of it is there,
+              and so is its own Open thread. One button for the two, so the foot of a narrow phone still holds them all. */}
+          <Show when={noticeAsk(n())}>
+            {(ask) => (
+              <Btn
+                onClick={() => {
+                  const id = ask();
+                  props.onClose();
+                  openAsk(id, { fromList: false });
+                }}
+              >
+                {t("asks.not.openAsk")}
+              </Btn>
+            )}
+          </Show>
           <Show when={from.opens()}>
             {(x) => (
               <>
-                <Btn
-                  onClick={() => {
-                    props.onClose();
-                    openThread(x(), props.project || null);
-                  }}
-                >
-                  {t("asks.w.openThread")}
-                </Btn>
+                <Show when={!noticeAsk(n())}>
+                  <Btn
+                    onClick={() => {
+                      const thread = x();
+                      props.onClose();
+                      openThread(thread, props.project || null);
+                    }}
+                  >
+                    {t("asks.w.openThread")}
+                  </Btn>
+                </Show>
                 <Show when={!replies()}>
                   <CommentButton comment={comment} class="u-btn" />
                 </Show>

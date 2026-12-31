@@ -324,6 +324,7 @@ export const inbox: Translated<typeof en> = {
   "spend.newRequest": "需要重新申請",
   "spend.changed": "金額或幣別已變更",
   "spend.unconfirmed": "取消尚未確認",
+  "spend.notCancelled": "未取消",
   "spend.heading": "在 Link 中核准這筆支出",
   "spend.heldHeading": "在 Link 中查看這筆支出",
   "spend.doneHeading": "Link 中的支出",

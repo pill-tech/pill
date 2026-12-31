@@ -160,6 +160,10 @@ pub struct WayIn {
     /// Whether a sweep of the files an ask stopped showing runs now
     /// ([`WayIn::sweep_dropped_ask_media`]): one at a time.
     pub(crate) ask_sweeping: std::sync::atomic::AtomicBool,
+    /// The hub is stopping, or draining: its machines are let go, and what one
+    /// did not answer for that is no word of what it did
+    /// ([`crate::integrations::stripe_link::resume_denials`]).
+    pub(crate) stopping: std::sync::atomic::AtomicBool,
     /// When the last such sweep could not finish, if it did not: the next
     /// waits [`crate::attachments::ASK_SWEEP_BACKOFF`] from then.
     pub(crate) ask_sweep_failed_at: Mutex<Option<pill_proto::Millis>>,
