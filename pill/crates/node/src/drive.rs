@@ -89,7 +89,7 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         // A list of tools is kept as it comes, and never answered.
         HubFrame::ToolCatalog(_) => None,
         // Which threads are watched is taken as it comes, never answered.
-        HubFrame::CuaWatch(_) => None,
+        HubFrame::CuaWatch(_) | HubFrame::CuaInput(_) => None,
         // A standalone terminal's order is answered under its own `req`.
         HubFrame::Terminal(_) => None,
         // Remote computer use's frames are answered by their own, under
@@ -145,6 +145,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::SpotlightRefresh(_)
         | HubFrame::RunGc(_)
         | HubFrame::CuaWatch(_)
+        | HubFrame::CuaInput(_)
         | HubFrame::Terminal(_)
         | HubFrame::CuaTargets(_)
         | HubFrame::CuaRpcReq(_)
@@ -354,6 +355,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::SpotlightRefresh(_) => "SpotlightRefresh",
         HubFrame::RunGc(_) => "RunGc",
         HubFrame::CuaWatch(_) => "CuaWatch",
+        HubFrame::CuaInput(_) => "CuaInput",
         HubFrame::Terminal(_) => "Terminal",
         HubFrame::CuaTargets(_) => "CuaTargets",
         HubFrame::CuaRpcReq(_) => "CuaRpcReq",
@@ -570,6 +572,12 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
     // The threads a screen has open: live frames go only to those.
     if let HubFrame::CuaWatch(watch) = frame {
         node.shared.cua.set_watched(watch.threads);
+        return;
+    }
+    // What the person who took a thread's desktop over does on it: in the order
+    // it comes, never behind a thread's orders.
+    if let HubFrame::CuaInput(order) = frame {
+        node.shared.cua.take_input(order);
         return;
     }
     // Remote computer use (`crate::cua::remote`): taken as they come, never
@@ -1251,6 +1259,13 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
     // permissions): never on the line of orders, so a slow driver holds up
     // no tool's answer, stop or settings behind them.
     if let HubFrame::Cua(order) = frame {
+        // Who drives the desktop waits on nothing, and a hand back is never
+        // done before the take over it was sent after.
+        if matches!(order.control, pill_proto::cua::CuaControl::Takeover { .. }) {
+            let result = node.shared.cua.control(order.control).await.map_err(|why| anyhow::anyhow!(why));
+            finish(node, id, result);
+            return;
+        }
         let node = node.clone();
         tokio::spawn(async move {
             let result = node.shared.cua.control(order.control).await.map_err(|why| anyhow::anyhow!(why));
@@ -1309,7 +1324,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
                 tracing::info!(vm = %order.vm, "asked to stop a VM the node does not have: it stopped already");
             }
         }),
-        HubFrame::Cua(_) | HubFrame::CuaWatch(_) => Ok(()),
+        HubFrame::Cua(_) | HubFrame::CuaWatch(_) | HubFrame::CuaInput(_) => Ok(()),
         // Taken above, off the line (a fresh look before the inbox).
         HubFrame::StorageRefresh(_) | HubFrame::SpotlightRefresh(_) | HubFrame::RunGc(_) => Ok(()),
         // Taken by the line itself as it comes (`crate::terminals`).

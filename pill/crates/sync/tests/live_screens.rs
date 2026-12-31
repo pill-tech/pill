@@ -63,6 +63,7 @@ fn desktop(thread: &ThreadId, seq: u64, step: &str, len: usize) -> CuaPipFrameEv
         active_app: Some("Safari".into()),
         last_action_label: Some(step.into()),
         cursor: None,
+        target_kind: None,
     }
 }
 

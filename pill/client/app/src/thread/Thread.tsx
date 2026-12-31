@@ -27,7 +27,7 @@ import { nameCrumb, sayAbove } from "../shell/breadcrumbs";
 import { ScreenTrail, SecondPaneTrail } from "../shell/ScreenTrail";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
 import { isThreadId } from "../ids";
-import { read as hubRead, link, send, status, the, useHealth, useRow, useRows, useRowsLoaded, useRowsOf, usePage, useThread, workingSetActive } from "../sync";
+import { read as hubRead, link, send, status, the, useHealth, useRow, useRows, useRowsLoaded, useRowsOf, usePage, useThread, workingSetActive, takesCuaTakeover } from "../sync";
 import { latestGen, threadOrFetched } from "../paging";
 import { findThreadOpener, holderName, peek, sameStarted, startedLines, useChildRoles, useTrayRows } from "./threadRows";
 import { sendSaid } from "../shell/sendSaid";
@@ -133,7 +133,8 @@ import { QUICK_MOST, keepPlacement, placeDeliverables, quickMeta, settledWrites,
 import type { DeliverablePlacement as FilesPlaced, PlacedDeliverable } from "./deliverablePlacement";
 import { LineageScreen } from "./LineageScreen";
 import { CuaPreview } from "./CuaPreview";
-import { HIDDEN_KEY, formFor, hiddenSet, holdOf, isCuaItem, leaseFromNode, readCua, screenLine, stopCuaWord, stopWaitLine, waitLine, withCua, withHidden } from "./cua";
+import { controlSaid, createCuaTakeover } from "./cuaTakeover";
+import { HIDDEN_KEY, formFor, hiddenSet, holdOf, isCuaItem, leaseFromNode, readCua, screenLine, stopCuaWord, stopWaitLine, takeoverSupportedFromNode, waitLine, withCua, withHidden } from "./cua";
 import { useThisComputer } from "./thisComputer";
 import { LiveSessionPreview, useThreadScreens } from "./LiveSessionPreview";
 import { SessionScreenshotStrip } from "./SessionScreenshotStrip";
@@ -4308,6 +4309,16 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       () => setCuaStopping(false),
     );
   };
+  const cuaMember = useRow("member", () => status()?.member ?? null);
+  // Take over and Hand back: where the hub offers it, the machine takes it and is there, and the member is the owner.
+  const cuaTakeover = createCuaTakeover({
+    thread: () => props.id,
+    node: createMemo(() => (cuaElsewhere() ? cuaNodeId() : null)),
+    can: () => hasFeature("cua_takeover") && takesCuaTakeover() && takeoverSupportedFromNode(node()?.computer_use) && cuaMember()?.role === "owner" && !cuaMember()?.revoked && !offline(),
+    active: cuaActive,
+    human: () => (lease() as { controller?: string } | null)?.controller === "human",
+    here: hereMachine,
+  });
   // The wait line: another thread has the screen, and this one waits its turn.
   const holder = useRow("thread", () => (lease()?.state === "queued" ? (lease() as { holder: string }).holder || null : null));
   const holderRole = useRow("role", () => str(holder()?.role) || null);
@@ -6416,6 +6427,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             phone={phone()}
             step={lastStep()}
             liveBar={liveShown()}
+            takeover={cuaTakeover}
+            toMac={/^mac/i.test(str(node()?.os))}
           />
         </Show>
         {/* A metered session's live screen (NI-P4): computer use's grammar; its bar while computer use holds the row. */}
@@ -6789,10 +6802,25 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             <Show when={cuaActive() && (previewHidden() || !pipOn())}>
               <div class="cua-wl">
                 <Ic i="i-laptop" class="ic s" />
-                <span class="cua-wl-t">{screenLine(machine(), hereMachine())}</span>
+                <span class="cua-wl-t" role="status">
+                  {cuaTakeover.held() ? controlSaid(cuaTakeover) : screenLine(machine(), hereMachine())}
+                </span>
                 <Show when={pipOn()}>
                   <button type="button" class="lk" onClick={() => setPreviewHidden(false)}>
                     {t("thread.menu.showPreview")}
+                  </button>
+                </Show>
+                {/* The agent held back with no picture at all: the person works on the machine itself. */}
+                <Show when={cuaTakeover.offered()}>
+                  <button
+                    type="button"
+                    class="btn lsp-takeover"
+                    data-taken={cuaTakeover.held() ? "" : undefined}
+                    aria-disabled={cuaTakeover.asking() ? "true" : undefined}
+                    aria-busy={cuaTakeover.asking() ? "true" : undefined}
+                    onClick={() => (cuaTakeover.held() ? cuaTakeover.handBack() : cuaTakeover.take())}
+                  >
+                    {t(cuaTakeover.held() ? "thread.live.handBack" : cuaTakeover.asking() === "human" ? "thread.live.takingOver" : "thread.live.takeOver")}
                   </button>
                 </Show>
                 <button type="button" class="btn" aria-disabled={cuaStopping() ? "true" : undefined} aria-busy={cuaStopping() ? "true" : undefined} onClick={() => !cuaStopping() && cuaStop()}>

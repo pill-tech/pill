@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use pill_proto::cua::{ask_guidance, ComputerUseStatus, CuaActionStatus, CuaLeaseState};
+use pill_proto::cua::{ask_guidance, ComputerUseStatus, CuaActionStatus, CuaLeaseState, CuaLeaseSummary};
 use pill_proto::remote_cua::{CuaEntryFrame, CuaRemoteTurnEnded, CuaRpcCancel, CuaRpcOp, CuaRpcReply, CuaRpcReq, CuaTargetInfo, CuaTargets, REMOTE_CUA_FEATURE};
 use pill_proto::targets::{node_reach, Places};
 use pill_proto::transcript::EntryBody;
@@ -224,6 +224,7 @@ impl Router {
                 let Some(inner) = weak.upgrade() else { break };
                 inner.remote_cua_sweep();
                 inner.remote_cua_settle_ahead().await;
+                inner.cua_takeover_sweep().await;
                 if kicked || last.is_none_or(|at| at.elapsed() >= RECOMPUTE_EVERY) {
                     last = Some(Instant::now());
                     inner.remote_cua_recompute(None).await;
@@ -538,6 +539,17 @@ impl Inner {
         if changed {
             self.remote_cua.kick();
         }
+    }
+
+    /// Who holds each machine's desktop, as the machines connected now last
+    /// said.
+    pub(super) fn remote_cua_leases(&self) -> Vec<(NodeId, CuaLeaseSummary)> {
+        self.remote_cua.state().reported.iter().map(|(node, status)| (node.clone(), status.lease.clone())).collect()
+    }
+
+    /// Who holds `node`'s desktop, as it last said.
+    pub(super) fn remote_cua_lease(&self, node: &NodeId) -> Option<CuaLeaseSummary> {
+        self.remote_cua.state().reported.get(node).map(|status| status.lease.clone())
     }
 
     /// Whether the hub passed a call of `thread`'s open turn to `node`: only

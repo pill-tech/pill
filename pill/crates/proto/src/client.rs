@@ -145,6 +145,8 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 ///
 /// `cua_frame_deferral`: see [`CUA_FRAME_DEFERRAL_FEATURE`].
 ///
+/// `computer_use_takeover`: see [`crate::cua::CUA_TAKEOVER_CLIENT_FEATURE`].
+///
 /// `device_node_link`: see [`DEVICE_NODE_LINK_FEATURE`].
 ///
 /// `sidebar_page_approval_policy`: see [`PAGE_APPROVAL_POLICY_FEATURE`].
@@ -153,7 +155,7 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// [`crate::notifications::NOTIFICATION_CHANNELS_FEATURE`].
 ///
 /// `role_pick_whole`: see [`ROLE_PICK_WHOLE_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS_FEATURE, ROLE_PICK_WHOLE_FEATURE];
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, crate::cua::CUA_TAKEOVER_CLIENT_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS_FEATURE, ROLE_PICK_WHOLE_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -1527,6 +1529,19 @@ pub enum Wanted {
     /// A terminal this line watches resized. Answered by
     /// [`FeedFrame::TerminalAck`].
     TerminalResize { node: NodeId, terminal_id: String, cols: u16, rows: u16 },
+    /// The owner's own input on the desktop `thread` drives, which this line
+    /// took over ([`crate::cua::CUA_TAKEOVER_COMMAND`]). Taken in the order
+    /// sent, passed to the machine and kept nowhere. Answered by
+    /// [`FeedFrame::TerminalAck`]. Only to a hub that says
+    /// [`crate::cua::CUA_TAKEOVER_CLIENT_FEATURE`].
+    CuaInput {
+        /// One more for each input of the line's.
+        seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<NodeId>,
+        thread: ThreadId,
+        event: crate::cua::CuaHumanInput,
+    },
     /// A terminal's shell ended and its output let go. Answered by
     /// [`FeedFrame::TerminalAck`].
     TerminalClose { node: NodeId, terminal_id: String },
@@ -3916,6 +3931,9 @@ mod tests {
             ("client-get-items", json!({"t": "get", "req": 34, "what": "items", "items": ["itm_01JD0000000000000000000022"]})),
             ("client-get-items_page-home", json!({"t": "get", "req": 35, "what": "items_page", "home_only": true, "limit": 50})),
             ("client-get-items_page-no-outcome", json!({"t": "get", "req": 38, "what": "items_page", "project": PRJ, "no_outcome": true, "limit": 50})),
+            ("client-get-cua_input", json!({"t": "get", "req": 39, "what": "cua_input", "thread": THR, "node": NOD, "seq": 3,
+                "event": {"kind": "click", "x": 0.5, "y": 0.25, "button": "right", "count": 1, "modifiers": ["shift"]}})),
+            ("client-get-cua_input-text", json!({"t": "get", "req": 40, "what": "cua_input", "thread": THR, "seq": 4, "event": {"kind": "type_text", "text": "Hello"}})),
             ("client-get-notices_page", json!({"t": "get", "req": 32, "what": "notices_page", "project": PRJ, "after": "[1794873600000,22200,\"ntc_01JD0000000000000000000020\"]", "limit": 50})),
             ("client-get-board_read", json!({"t": "get", "req": 17, "what": "board_read", "name": "board.read", "args": {"channel": "dev/hub", "after": 48100u64, "limit": 50}})),
             ("hub-welcome", json!({"t": "welcome", "member": MEM, "rev": 22221, "batch_ms": 100, "screenful": 400, "warm_most": 64,
@@ -4047,7 +4065,7 @@ mod tests {
             ("hub-terminal_clipboard", json!({"t": "terminal_clipboard", "req": 55, "text": "git switch main\n"})),
             ("hub-cua_pip", json!({"t": "cua_pip", "thread_id": "thr_01JD0000000000000000000002", "seq": 3, "timestamp_ms": 1794873600000u64,
                 "mime_type": "image/png", "width": 960, "height": 600, "data_base64": "iVBORw0KGgo=", "active_app": "Safari",
-                "last_action_label": "Clicked \"Save\" in Safari", "cursor": {"x_norm": 0.5, "y_norm": 0.25, "action_kind": "click"}})),
+                "last_action_label": "Clicked \"Save\" in Safari", "cursor": {"x_norm": 0.5, "y_norm": 0.25, "action_kind": "click"}, "target_kind": "window"})),
             ("hub-live_screen_held", json!({"t": "live_screen_held", "thread_id": THR, "seq": 3, "timestamp_ms": 1794873600000u64,
                 "active_app": "Safari", "last_action_label": "Clicked \"Save\" in Safari"})),
             ("hub-live_screen_held-session", json!({"t": "live_screen_held", "thread_id": THR, "session_id": "ise_01JD0000000000000000000001", "seq": 3,
@@ -4342,6 +4360,7 @@ mod tests {
             active_app: Some("Safari".into()),
             last_action_label: Some("Clicked Save".into()),
             cursor: None,
+            target_kind: None,
         };
         let held = LiveScreenHeld::from(&frame);
         let text = serde_json::to_string(&FeedFrame::LiveScreenHeld(held.clone())).unwrap();

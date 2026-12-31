@@ -25,6 +25,7 @@ use super::supervisor::DriverConfig;
 use super::{CallWaits, CuaHost, CuaRuntime, INSTRUCTIONS, locked};
 
 mod secret_fill;
+mod takeover;
 
 const MOCK: &str = r#"#!/usr/bin/env python3
 import sys, os, json, socket, signal, threading, base64, struct, time
@@ -84,6 +85,13 @@ elif args and args[0] == "mcp":
         # What cua-driver 0.87.0 takes on Linux: `post_action_wait`, say, is
         # macOS's alone.
         known["type_text"] = {"text", "pid", "window_id", "element_token", "x", "y", "scope", "target", "session", "delivery_mode", "delay_ms", "literal", "coordinate_frame", "coordinate_space", "ui_tree_revision"}
+        common = {"pid", "window_id", "session", "target", "scope", "delivery_mode", "coordinate_frame", "coordinate_space", "ui_tree_revision"}
+        known["click"] = common | {"x", "y", "button", "count", "modifier", "capture_id", "cursor_id", "element_token"}
+        known["drag"] = common | {"from_x", "from_y", "to_x", "to_y", "button", "modifier", "duration_ms", "steps", "cursor_id"}
+        known["scroll"] = common | {"x", "y", "direction", "amount", "by", "cursor_id", "element_token"}
+        known["press_key"] = common | {"x", "y", "key", "modifiers", "element_token"}
+        known["bring_to_front"] = {"pid", "window_id", "session"}
+        known["get_desktop_state"] = {"display_only", "max_image_dimension", "metadata_only", "screenshot_format", "screenshot_out_file", "screenshot_quality", "session"}
     lock = threading.Lock()
     # As macOS does: Screen Recording is read once, as the process starts
     # (a `screen-denied` file in the log folder says it is not granted).
@@ -193,6 +201,10 @@ elif args and args[0] == "mcp":
                 ended.discard(session)
             elif session in ended and name not in exempt:
                 return send({"jsonrpc": "2.0", "id": i, "result": {"content": [{"type": "text", "text": "session has ended: " + session}], "isError": True}})
+            # A `front-<tool>` file: that tool takes no input for a window
+            # behind others, and sends none, until it is asked for in front.
+            if has("front-" + name) and given.get("delivery_mode") == "background":
+                return send({"jsonrpc": "2.0", "id": i, "result": {"content": [{"type": "text", "text": "Background delivery is not available"}], "isError": True, "structuredContent": {"code": "background_unavailable", "effect": "refused"}}})
             # A `result-<tool>` file: its next call is answered with that (the
             # file is taken).
             if os.path.exists(os.path.join(log, "result-" + name)):
@@ -243,8 +255,9 @@ elif args and args[0] == "mcp":
             elif name == "slow":
                 time.sleep(5)
                 r = {"content": [{"type": "text", "text": "slow done"}]}
-            elif name == "get_window_state" and (p.get("arguments") or {}).get("display_only"):
-                # The live preview's read: the window as the OS draws it, unless
+            elif name == "get_window_state" and (p.get("arguments") or {}).get("include_accessibility_tree") is False:
+                # The live preview's read, for a screen alone or for the
+                # person who drives: the window as the OS draws it, unless
                 # it closed (a `closed-<window_id>` file in the log folder).
                 a = p.get("arguments") or {}
                 if a.get("pid") == 9100 and has("restarted-91"):

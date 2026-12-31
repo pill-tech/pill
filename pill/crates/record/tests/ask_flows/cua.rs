@@ -273,7 +273,7 @@ fn a_remote_thread_is_stopped_where_it_drives_and_remote_calls_are_a_setting() {
 
     // It waits for the mini's desktop: stopped there.
     let mut waiting = status(true);
-    waiting.lease = CuaLeaseSummary { holder: Some("thr_01JD0000000000000000000009".parse().unwrap()), since: Some(1), queued: vec![thread.clone()] };
+    waiting.lease = CuaLeaseSummary { holder: Some("thr_01JD0000000000000000000009".parse().unwrap()), since: Some(1), queued: vec![thread.clone()], ..Default::default() };
     w.hub(Command::HubNodeCuaReported(NodeCuaReported { node: mini.clone(), report: waiting })).unwrap();
     let stopped = w.ok(w.member(), Command::ThreadCuaStop(ThreadCuaStop { thread: thread.clone(), node: None, resolved_nodes: vec![] }));
     let asked = events_of(&stopped.events, EventKind::NodeCuaAsked);

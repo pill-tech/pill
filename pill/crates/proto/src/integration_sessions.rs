@@ -36,7 +36,7 @@ pub const SESSION_TAKEOVER_COMMAND: &str = "integration_session.takeover";
 
 /// The hub's own commands of a running session, on the way in beside
 /// [`crate::integrations_exec::UNRECORDED_INTEGRATION_COMMANDS`]' others.
-pub const UNRECORDED_SESSION_COMMANDS: [&str; 1] = [SESSION_TAKEOVER_COMMAND];
+pub const UNRECORDED_SESSION_COMMANDS: [&str; 2] = [SESSION_TAKEOVER_COMMAND, crate::cua::CUA_TAKEOVER_COMMAND];
 
 /// The app's read of a ticket to a screen's VNC: `{ session_id }`. The
 /// ticket opens one WebSocket at [`session_vnc_path`], once, soon.

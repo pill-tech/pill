@@ -121,15 +121,17 @@ const NOTHING: ReadonlySet<string> = new Set();
  * same thread. Two that only name the same project are taken for tied too: that costs a wait, where the reverse would
  * cost their order.
  *
- * The hub answers most reads in tasks of their own, in no order with anything, so a read has no subject but for two
+ * The hub answers most reads in tasks of their own, in no order with anything, so a read has no subject but for three
  * kinds whose order counts. A recording's pieces share its `id`. And all that is asked of one terminal (its `node` and
  * `terminal_id`) goes in the order made: the hub takes typing, a resize and an unsubscribe as they come, and a piece of
- * typing that comes after a later one is dropped as written already, with no error. What is not a `Paced` frame has none.
+ * typing that comes after a later one is dropped as written already, with no error. So is a person's input on the desktop a
+ * thread drives (`cua_input`). What is not a `Paced` frame has none.
  */
 export function subjectsOf(item: unknown): ReadonlySet<string> {
   const frame = (item as { frame?: Record<string, unknown> } | null | undefined)?.frame;
   if (frame?.t === "get") {
     if (typeof frame.terminal_id === "string") return new Set([`terminal ${String(frame.node ?? "")}/${frame.terminal_id}`]);
+    if (frame.what === "cua_input") return new Set([`desktop ${String(frame.thread)}`]);
     return typeof frame.id === "string" ? new Set([`get ${frame.id}`]) : NOTHING;
   }
   if (frame?.t !== "cmd") return NOTHING;

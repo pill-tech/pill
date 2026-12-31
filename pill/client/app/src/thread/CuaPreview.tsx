@@ -19,6 +19,10 @@
 // The floating Tile can be moved on a fine pointer (NI-P4): its head drags it anywhere inside the pane, 8px kept from
 // every edge; Dock (or a double-click on the head) puts it back. The same drag moves a metered session's live preview
 // (`LiveSessionPreview.tsx`), so both floats behave as one.
+//
+// Where the hub and the machine take it (`takeover`), the enlarged view is where the owner takes the desktop over from its
+// agent and drives it: the picture hears them (`cuaScreen.ts`), and the view is a cloud sandbox's screen's (`.lsp-big`), its
+// status, buttons and stage. Any other form says who drives, and hands back. Without it every form is what it was.
 
 import { Show, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -29,6 +33,11 @@ import { FOLD_SLOT_PAD, fitBand, fits, foldSecond, formFor, headOf, liveBarH, ne
 import type { Band, Frame } from "./cua";
 import { DRAG_EDGE, clampDrag, docked, dragStarted } from "./liveSession";
 import type { Offset } from "./liveSession";
+import { controlSaid } from "./cuaTakeover";
+import type { CuaTakeover } from "./cuaTakeover";
+import { createCuaScreen } from "./cuaScreen";
+import { isApplePlatform } from "../shell/newShortcut";
+import { onKeys } from "../shell/viewport";
 import { detachMiniPill } from "../shell/splitPane";
 import { sizesDrawn } from "../appearance/active";
 import { t } from "../i18n/t";
@@ -69,6 +78,10 @@ export interface CuaPreviewProps {
   onBeforeExpand?: () => void;
   /** A metered session's bar stands under this preview in the slot row (`LiveSessionPreview`, `underCua`). */
   liveBar?: boolean;
+  /** The desktop taken over from its agent and handed back (`cuaTakeover.ts`). */
+  takeover?: CuaTakeover;
+  /** The driven machine runs macOS. */
+  toMac?: boolean;
 }
 
 /** A step's line under a picture as it is drawn: the machine keeps it in English, where it is shown as it came. */
@@ -257,11 +270,14 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   // The phone's fold, opened (`.cua-fold`, `cua-preview.css`): its own 8px above its line, the picture 8px under it,
   // gutter to gutter at 16 to 10, then 8px and the step's one small line (16px), 12px and the rule. Past its line that is
   // the picture and 52px: 8 + 16 + 12 + FOLD_SLOT_PAD (the 8px above the line and the 8px above the picture).
-  const foldH = () => Math.round((Math.max(0, props.pane - 32) * 10) / 16) + 8 + 16 + 12 + FOLD_SLOT_PAD;
+  // With "Expand" beside the line, its foot is a tap tall (44px).
+  const offered = () => props.takeover?.offered() === true;
+  const held = () => props.takeover?.held() === true;
+  const foldH = () => Math.round((Math.max(0, props.pane - 32) * 10) / 16) + 8 + (offered() ? 44 : 16) + 12 + FOLD_SLOT_PAD;
   // A session's bar under it takes its height from the messages too (68px under the phone's fold): counted, so an
   // opened fold or a strip never leaves them under 240px. The Tile stands in the gutter beside it, never over it.
   const below = () => (props.liveBar && form() !== "tile" ? liveBarH({ coarse: props.coarse, phone: props.phone }) : 0);
-  const room = () => fits({ form: form(), room: props.room - below(), stopWaits: props.stopWaits, coarse: props.coarse, foldH: foldH() });
+  const room = () => fits({ form: form(), room: props.room - below(), stopWaits: props.stopWaits || (held() && form() !== "fold"), coarse: props.coarse, foldH: foldH() });
   const asBar = () => form() !== "fold" && (minimized() || !room());
   // The Tile moves on a fine pointer; every other form stays where the slot row puts it.
   let tileEl: HTMLDivElement | undefined;
@@ -273,7 +289,10 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   const head = () => headOf(frame()?.app ?? "", props.machine, props.elsewhere === true && form() !== "fold");
   const name = () => screenName(props.machine, props.here);
   const second = () => foldSecond(head(), props.machine, props.here);
-  const line = () => stepSaid(frame()?.label || props.step || "");
+  // The line under a compact picture: the step, or in its place who drives.
+  const line = () => (held() ? controlSaid(props.takeover!) : stepSaid(frame()?.label || props.step || ""));
+  /** A person's control is said in the text's own tone; a step is quiet. */
+  const lineClass = () => (held() ? "cua-line one" : "cua-line one q");
   const pill = () => (props.reconnecting ? t("thread.cua.reconnecting") : props.offline ? t("thread.cua.offline") : "");
   let opener: HTMLElement | undefined;
   let bigEl: HTMLDivElement | undefined;
@@ -290,6 +309,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   const closeBig = (byHand = true) => {
     setBig(false);
     if (byHand) flush();
+    props.takeover?.letGo();
     queueMicrotask(() => opener?.isConnected && opener.focus({ preventScroll: true }));
   };
   // The enlarged view goes with the lease, and the focus with it back to the preview.
@@ -336,11 +356,90 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
       </span>
     </Show>
   );
-  const picture = (cls: string) => (
-    <div class={cls} data-dim={pill() ? "" : undefined}>
+  // ── Taken over ──
+  // Driven here, in the enlarged view, over a picture there is something to point at on: none of no size.
+  const drawn = () => !!frame() && frame()!.width > 0 && frame()!.height > 0;
+  const driving = createMemo(() => big() && drawn() && props.takeover?.mine() === true && !pill());
+  const screen = createCuaScreen({
+    driving,
+    frame,
+    img: () => bigEl?.querySelector<HTMLImageElement>(".cua-pic-big>img"),
+    label: name,
+    toMac: () => props.toMac === true,
+    mac: isApplePlatform(),
+    send: (event) => props.takeover?.input(event),
+    leaves: () => bigEl?.querySelector<HTMLElement>(".lsp-takeover")?.focus({ preventScroll: true }),
+  });
+  // The screen has the keys as it is taken, never from a composer the member writes in; the button as it goes back.
+  createEffect(driving, (on, was) => {
+    const at = document.activeElement;
+    if (on ? !at || at === document.body || bigEl?.contains(at) : was && big() && (!at || at === document.body || screen.host.contains(at))) {
+      queueMicrotask(() => (on ? screen.focus() : bigEl?.querySelector<HTMLElement>(".lsp-takeover")?.focus({ preventScroll: true })));
+    }
+  });
+  // One button, the same node either way. On its way it says so; it waits for a picture to take, and never to hand back.
+  const cannotTake = () => props.takeover?.asking() != null || (!held() && (!drawn() || !!pill()));
+  const takeoverBtn = () => (
+    <Show when={offered()}>
+      <button type="button" class="btn lsp-takeover" data-taken={held() ? "" : undefined} aria-disabled={cannotTake() ? "true" : undefined} aria-busy={props.takeover!.asking() ? "true" : undefined} onClick={() => !cannotTake() && (held() ? props.takeover!.handBack() : props.takeover!.take())}>
+        {t(props.takeover!.asking() === "human" && !held() ? "thread.live.takingOver" : held() ? "thread.live.handBack" : "thread.live.takeOver")}
+      </button>
+    </Show>
+  );
+  // From any compact form too, at one tap; none while nobody holds it.
+  const handBackBtn = () => (
+    <Show when={held()}>
+      <button type="button" class="btn lsp-takeover" data-taken="" onClick={() => props.takeover!.handBack()}>
+        {t("thread.live.handBack")}
+      </button>
+    </Show>
+  );
+  // On the computer that is driven: its own window, brought to the front to work in.
+  const frontBtn = () => (
+    <Show when={props.here && props.takeover?.mine() && frame()?.target === "window"}>
+      <button type="button" class="btn cua-front" onClick={() => props.takeover!.input({ kind: "focus_target" })}>
+        {t("thread.cua.bringToFront")}
+      </button>
+    </Show>
+  );
+  // A finger's: raises the keyboard over the screen, and puts it away again (`LiveSessionPreview.tsx`).
+  const keysShown = () => typeof document !== "undefined" && document.documentElement.hasAttribute("data-u-kb");
+  const [keysUp, setKeysUp] = createSignal(keysShown(), { ownedWrite: true });
+  onCleanup(onKeys((k) => setKeysUp(k.up)));
+  let pressedOver: boolean | undefined;
+  const keyboardBtn = () => (
+    <Show when={props.coarse && driving()}>
+      <button
+        type="button"
+        class="btn lsp-keys"
+        aria-pressed={keysUp() ? "true" : "false"}
+        onPointerDown={() => void (pressedOver = keysShown())}
+        onClick={() => {
+          screen.keyboard(!(pressedOver ?? keysShown()));
+          pressedOver = undefined;
+        }}
+      >
+        {t("thread.live.keyboard")}
+      </button>
+    </Show>
+  );
+  /** What lies over the enlarged picture: the screen as it is driven here, or the press that drives it from here too. */
+  const over = () => (
+    <>
+      <Show when={driving()}>{screen.host}</Show>
+      <Show when={held() && !props.takeover!.mine() && !cannotTake()}>
+        <button type="button" class="lsp-join" aria-label={t("thread.live.takeOver")} onClick={() => props.takeover!.take()} />
+      </Show>
+    </>
+  );
+  /** The enlarged stage in the picture's own shape (`--lsp-ar`), as a cloud sandbox's desktop stands. */
+  const shape = () => (offered() && drawn() ? { "--lsp-ar": (frame()!.width / frame()!.height).toFixed(4) } : undefined);
+  const picture = (cls: string, live?: () => JSX.Element) => (
+    <div class={cls} data-dim={pill() ? "" : undefined} data-device={live && offered() ? "desktop" : undefined} style={live ? shape() : undefined}>
       <Show when={frame()} fallback={<span class="cua-none q">{t("thread.cua.noPicture")}</span>}>
         {(f) => <img src={f().src} width={f().width} height={f().height} alt={name()} draggable="false" />}
       </Show>
+      {live?.()}
     </div>
   );
   return (
@@ -356,20 +455,42 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
                 <Ic i="i-laptop" class="ic s" />
                 <span class="cua-ft">
                   <span class="one">{head()}</span>
-                  <Show when={second()}>
-                    <span class="one q">{second()}</span>
+                  {/* Who drives it, said here only while closed: open, the line under the picture says it. */}
+                  <Show
+                    when={held() && !(foldOpen() && room())}
+                    fallback={
+                      <Show when={second()}>
+                        <span class="one q">{second()}</span>
+                      </Show>
+                    }
+                  >
+                    <span class="one">{line()}</span>
                   </Show>
                 </span>
                 {pillEl()}
               </button>
-              {detach()}
+              <Show when={held()} fallback={detach()}>
+                {handBackBtn()}
+              </Show>
               {stop()}
             </div>
             {waits()}
             <Show when={foldOpen() && room()}>
               {picture("cua-pic cua-pic-f")}
-              <Show when={line()}>
-                <p class="cua-line one q">{line()}</p>
+              <Show
+                when={offered()}
+                fallback={
+                  <Show when={line()}>
+                    <p class="cua-line one q">{line()}</p>
+                  </Show>
+                }
+              >
+                <div class="cua-foot">
+                  <p class={lineClass()}>{line()}</p>
+                  <button type="button" class="btn lsp-expand" aria-haspopup="dialog" aria-expanded={big() ? "true" : "false"} onClick={(e) => openBig(e.currentTarget)}>
+                    {t("thread.live.expand")}
+                  </button>
+                </div>
               </Show>
             </Show>
           </div>
@@ -381,6 +502,11 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
             <div class="cua cua-bar" role="group" aria-label={name()} ref={(el) => (rootEl = el)}>
               <Ic i="i-laptop" class="ic s" />
               <span class="cua-h one">{head()}</span>
+              <Show when={held()}>
+                <span class="cua-by one" role="status">
+                  {line()}
+                </span>
+              </Show>
               {pillEl()}
               <Show when={minimized() && room()}>
                 <button type="button" class="ib cua-max" aria-label={t("thread.cua.showPreview")} title={t("thread.cua.showPreview")} onClick={() => setMinimized(false)}>
@@ -388,6 +514,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
                 </button>
               </Show>
               {detach()}
+              {handBackBtn()}
               {stop()}
               {waits()}
             </div>
@@ -420,10 +547,11 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
             </button>
             <div class="cua-ft2">
               <Show when={line()}>
-                <span class="cua-line one q" title={line()}>
+                <span class={lineClass()} title={line()}>
                   {line()}
                 </span>
               </Show>
+              {handBackBtn()}
               {stop()}
             </div>
             {waits()}
@@ -432,7 +560,9 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
       </Show>
       <Show when={big()}>
         <div
-          class="cua-big"
+          class={offered() ? "cua-big lsp-big cua-take" : "cua-big"}
+          data-screen={offered() ? "desktop" : undefined}
+          data-driving={driving() ? "" : undefined}
           role="dialog"
           aria-modal="false"
           aria-label={name()}
@@ -444,7 +574,15 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
               {head()}
             </span>
             {pillEl()}
+            <Show when={offered()}>
+              <span class="lsp-said" role="status" data-held={held() ? "" : undefined}>
+                {pill() ? "" : controlSaid(props.takeover!)}
+              </span>
+            </Show>
             <span class="cua-tools">
+              {takeoverBtn()}
+              {frontBtn()}
+              {keyboardBtn()}
               {stop()}
               <button type="button" class="ib cua-big-x" aria-label={t("thread.cua.closeBig")} title={t("thread.cua.closeBig")} onClick={() => closeBig()}>
                 <Ic i="i-x" class="ic s" />
@@ -452,7 +590,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
             </span>
           </div>
           {waits()}
-          {picture("cua-pic cua-pic-big")}
+          {picture("cua-pic cua-pic-big", over)}
         </div>
       </Show>
     </Show>

@@ -246,6 +246,9 @@ pub enum FillError {
     /// be. Said with [`FillError::CuaBadTarget`]'s code, as
     /// [`FillError::CuaUnread`] is.
     CuaBehind,
+    /// A person took the desktop over from the thread: nothing was typed. Said
+    /// with [`FillError::CuaBusy`]'s code, which every hub gives back.
+    CuaHumanInControl,
     /// The driver was given the value, and did not say it typed it.
     CuaRefused,
 }
@@ -279,7 +282,7 @@ impl FillError {
             FillError::NoCua => "no_cua",
             FillError::CuaStopped => "cua_stopped",
             FillError::CuaPermissionDenied => "cua_permission_denied",
-            FillError::CuaBusy => "cua_busy",
+            FillError::CuaBusy | FillError::CuaHumanInControl => "cua_busy",
             FillError::CuaBadTarget | FillError::CuaUnread | FillError::CuaBehind => "cua_bad_target",
             FillError::CuaRefused => "cua_refused",
         }
@@ -317,6 +320,7 @@ impl FillError {
             FillError::CuaBadTarget => "nothing typed: look again and name its password field (`control`), or `focused` for a prompt",
             FillError::CuaUnread => "nothing typed: window gone or not read whole: look again once loaded; `focused` only if no fields",
             FillError::CuaBehind => "nothing typed: this window takes no background typing: use `delivery_mode: \"foreground\"`",
+            FillError::CuaHumanInControl => "a person is in control of this screen: nothing typed: wait for them to hand it back",
             FillError::CuaRefused => "computer use did not say it typed it: check the field before you try again",
         }
     }

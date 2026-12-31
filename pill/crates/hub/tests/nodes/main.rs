@@ -26,5 +26,6 @@ mod pin_place_auth;
 mod places;
 mod real;
 mod remote_cua;
+mod cua_takeover;
 mod terminal_owner_gate;
 mod verification;

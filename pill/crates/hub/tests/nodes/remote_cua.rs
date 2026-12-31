@@ -166,6 +166,7 @@ fn pip(thread: &ThreadId, seq: u64) -> NodeFrame {
         active_app: None,
         last_action_label: None,
         cursor: None,
+        target_kind: None,
     })
 }
 

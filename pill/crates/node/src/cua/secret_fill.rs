@@ -221,7 +221,7 @@ fn arguments_of(target: &VaultLoginCuaTarget, token: Option<&str>) -> Value {
 
 /// `type_text`'s params with `text` in them, in a buffer wiped when dropped
 /// and sized at once, so no part of the text is left behind as it grows.
-fn params_of(text: &str, rest: &Value) -> Option<Zeroizing<String>> {
+pub(super) fn params_of(text: &str, rest: &Value) -> Option<Zeroizing<String>> {
     // At most `\u00XX` for each byte, and its quotes.
     let mut quoted = Zeroizing::new(Vec::with_capacity(text.len() * 6 + 2));
     serde_json::to_writer(&mut *quoted, text).ok()?;
@@ -394,6 +394,10 @@ impl CuaRuntime {
             {
                 break Err(FillError::CuaStopped);
             }
+            // Taken over while it waited: a person's hands are on the field.
+            if thread.is_some_and(|thread| self.lease.is_human(thread)) {
+                break Err(FillError::CuaHumanInControl);
+            }
             if !said && let Some(thread) = thread {
                 let action = action_of(thread, field);
                 self.say_action(&action);
@@ -472,6 +476,9 @@ impl CuaRuntime {
         }
         let host = self.host().ok_or(FillError::NoCua)?;
         let Some(thread) = thread else { return Ok(()) };
+        if self.lease.is_human(thread) {
+            return Err(FillError::CuaHumanInControl);
+        }
         if host.turn_running(thread) {
             if host.desktop_refused(thread).is_some() {
                 return Err(FillError::CuaDisabled);

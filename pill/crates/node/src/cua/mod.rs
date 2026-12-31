@@ -35,6 +35,7 @@ pub mod os_permissions;
 pub mod remote;
 pub mod secret_fill;
 pub mod supervisor;
+mod takeover;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,7 +44,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use pill_proto::cua::{
-    ComputerUseSettings, ComputerUseStatus, CuaActionEvent, CuaActionKind, CuaActionStatus, CuaControl, CuaErrorKind, CuaLeaseEvent, CuaLeaseState, CuaPipFrameEvent, CUA_SERVER, LEASE_IDLE_MS, PIP_MAX_EDGE,
+    ComputerUseSettings, ComputerUseStatus, CuaActionEvent, CuaActionKind, CuaActionStatus, CuaControl, CuaErrorKind, CuaLeaseEvent, CuaLeaseState, CuaPipFrameEvent, CuaTargetKind, CUA_SERVER, LEASE_IDLE_MS, PIP_MAX_EDGE,
     given_steps, packed_tool,
 };
 use pill_proto::transcript::EntryBody;
@@ -581,6 +582,9 @@ pub struct CuaRuntime {
     remote: remote::RemoteCua,
     /// The vaulted logins' fields being typed here ([`secret_fill`]).
     secret_fills: secret_fill::SecretFills,
+    /// The person who drives the desktop in place of its holder's agent
+    /// ([`takeover`]).
+    takeovers: takeover::Takeovers,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -814,6 +818,15 @@ fn timed_out(tool: &str, arguments: &Value, wait: Duration, reset: bool, machine
     format!("{} gave no answer within {} seconds on {}. {after} {next}", tool.trim(), wait.as_secs().max(1), machine.words())
 }
 
+/// A picture taken for the person who drives, in their session (`human`), is
+/// one their points may be on: the driver keeps its scale.
+fn actions_on(arguments: &mut Value, human: Option<&str>) {
+    if let Some(session) = human {
+        arguments["display_only"] = json!(false);
+        arguments["session"] = json!(session);
+    }
+}
+
 /// Ends when `stop` is bumped (or its sender goes).
 async fn stopped(mut stop: watch::Receiver<u64>) {
     let _ = stop.changed().await;
@@ -870,6 +883,7 @@ impl CuaRuntime {
             abandoned_generation: AtomicU64::new(0),
             remote: remote::RemoteCua::default(),
             secret_fills: secret_fill::SecretFills::default(),
+            takeovers: takeover::Takeovers::default(),
         })
     }
 
@@ -1258,6 +1272,7 @@ impl CuaRuntime {
             lease: self.lease.summary(),
             permissions,
             settings: self.settings(),
+            takeover_supported: true,
         }
     }
 
@@ -1435,6 +1450,7 @@ impl CuaRuntime {
     /// still under way), and its connection to the driver and its sessions
     /// there are ended ([`Self::end_sessions`]).
     fn forget_thread(&self, thread: &ThreadId) {
+        self.forget_takeover(thread);
         locked(&self.pip).threads.remove(thread);
         locked(&self.stops).remove(thread);
         // Its next hold takes new sessions; only this hold's are ended, so
@@ -1580,6 +1596,8 @@ impl CuaRuntime {
                 }
                 self.say_changes(changes);
             }
+            CuaControl::Takeover { thread, controller } => self.take_over(&thread, controller)?,
+            CuaControl::FocusTarget { thread } => self.focus_target(&thread).await?,
             CuaControl::Refresh => {
                 self.mark_asked();
                 // Never starts the driver: the node's own look is enough.
@@ -1721,6 +1739,7 @@ impl CuaRuntime {
     /// Lets go of a holder whose turn is over, or that has been idle.
     pub fn sweep(&self) {
         let now = now_ms();
+        self.expire_takeover();
         let mut changes = self.lease.expire_idle(now);
         if let (Some(holder), Some(_)) = (self.lease.holder(), self.host())
             && !self.turn_running(&holder)
@@ -1749,7 +1768,8 @@ impl CuaRuntime {
 
     /// Waits for the next frame to be due, and takes it.
     async fn pip_once(self: &Arc<Self>) {
-        let interval = self.pip_interval();
+        let human = self.lease.holder().is_some_and(|holder| self.lease.is_human(&holder));
+        let interval = if human { self.takeover_interval() } else { self.pip_interval() };
         let now_wanted = tokio::select! {
             _ = self.pip_wake.notified() => true,
             _ = tokio::time::sleep(interval) => false,
@@ -1761,11 +1781,14 @@ impl CuaRuntime {
         let Some(holder) = self.lease.holder().filter(|holder| self.watched(holder)) else { return };
         let wait = {
             let pip = locked(&self.pip);
-            let active = pip.threads.get(&holder).and_then(|of| of.active_until).is_some_and(|until| Instant::now() < until);
+            // A person who drives sees what they do as it is done, and the
+            // desktop all along.
+            let human = self.lease.is_human(&holder);
+            let active = human || pip.threads.get(&holder).and_then(|of| of.active_until).is_some_and(|until| Instant::now() < until);
             if !now_wanted && !active {
                 return;
             }
-            pip.last_frame.map(|last| interval.saturating_sub(last.elapsed())).filter(|wait| !wait.is_zero())
+            pip.last_frame.map(|last| interval.saturating_sub(last.elapsed())).filter(|wait| !wait.is_zero() && !(human && now_wanted))
         };
         if let Some(wait) = wait {
             tokio::time::sleep(wait).await;
@@ -1789,9 +1812,10 @@ impl CuaRuntime {
     /// One live frame of the window `holder`'s agent works in, or none. A
     /// window that is gone is forgotten; where it was a browser's, the driver
     /// is asked once where the agent's is now: a browser started again by the
-    /// last call has frames before the next one ends.
-    async fn window_frame(self: &Arc<Self>, observer: &mcp::McpClient, holder: &ThreadId, (pid, window_id): (u32, u32)) -> Option<actions::Frame> {
-        let arguments = json!({
+    /// last call has frames before the next one ends. `human`: the session of
+    /// the person who drives, whose points are on it ([`takeover`]).
+    async fn window_frame(self: &Arc<Self>, observer: &mcp::McpClient, holder: &ThreadId, (pid, window_id): (u32, u32), human: Option<&str>) -> Option<actions::Frame> {
+        let mut arguments = json!({
             "pid": pid,
             "window_id": window_id,
             "include_accessibility_tree": false,
@@ -1799,6 +1823,7 @@ impl CuaRuntime {
             "screenshot_format": "jpeg",
             "max_image_dimension": PIP_MAX_EDGE,
         });
+        actions_on(&mut arguments, human);
         let why = match observer.request("tools/call", json!({ "name": "get_window_state", "arguments": arguments }), FRAME_WAIT).await {
             Ok(result) if !result.get("isError").and_then(Value::as_bool).unwrap_or(false) => match actions::frame_of(&result) {
                 Some(frame) => return Some(frame),
@@ -1832,6 +1857,21 @@ impl CuaRuntime {
         None
     }
 
+    /// One live frame of the whole desktop. For a screen alone, as the
+    /// window's: the agent's own points on the desktop stay those of its last
+    /// look. `human`: as [`Self::window_frame`]'s.
+    async fn desktop_frame(&self, observer: &mcp::McpClient, human: Option<&str>) -> Option<actions::Frame> {
+        let mut arguments = json!({ "max_image_dimension": PIP_MAX_EDGE, "screenshot_format": "jpeg", "display_only": true });
+        actions_on(&mut arguments, human);
+        match observer.request("tools/call", json!({ "name": "get_desktop_state", "arguments": arguments }), FRAME_WAIT).await {
+            Ok(result) => actions::frame_of(&result),
+            Err(err) => {
+                tracing::debug!(error = %err, "no live frame");
+                None
+            }
+        }
+    }
+
     /// One live frame, for `holder` alone, while it drives the desktop and
     /// a screen has it open: none is taken otherwise. The frame is the
     /// window its agent works in, where that is known. Without one, it is the
@@ -1845,6 +1885,8 @@ impl CuaRuntime {
         // The node asks the driver how it stands, or a permission's question
         // waits for the person: no frame this time.
         let Some(_one) = self.supervisor.try_observe() else { return false };
+        let human = self.takeovers.session_of(holder);
+        let generation = self.supervisor.generation();
         let (target, works) = {
             let mut pip = locked(&self.pip);
             pip.last_frame = Some(Instant::now());
@@ -1859,28 +1901,21 @@ impl CuaRuntime {
         // the agent works elsewhere. Only pixels for a screen: the agent's
         // snapshot and its element tokens are left as they are.
         let window_frame = match target {
-            Some(window) => self.window_frame(&observer, holder, window).await,
+            Some(window) => self.window_frame(&observer, holder, window, human.as_deref()).await,
             None => None,
         };
         let of_window = window_frame.is_some();
         let frame = match window_frame {
             Some(frame) => frame,
             None if works != Works::Desktop => return false,
-            None => {
-                // For a screen alone, as the window's: the agent's own points
-                // on the desktop stay those of its last look.
-                let arguments = json!({ "max_image_dimension": PIP_MAX_EDGE, "screenshot_format": "jpeg", "display_only": true });
-                let result = match observer.request("tools/call", json!({ "name": "get_desktop_state", "arguments": arguments }), FRAME_WAIT).await {
-                    Ok(result) => result,
-                    Err(err) => {
-                        tracing::debug!(error = %err, "no live frame");
-                        return false;
-                    }
-                };
-                let Some(frame) = actions::frame_of(&result) else { return false };
-                frame
-            }
+            None => match self.desktop_frame(&observer, human.as_deref()).await {
+                Some(frame) => frame,
+                None => return false,
+            },
         };
+        if let Some(human) = &human {
+            self.takeovers.ground(human, generation, target.filter(|_| of_window), &frame);
+        }
         // The desktop changed hands meanwhile: never shown to another thread.
         if self.lease.holder().as_ref() != Some(holder) {
             return false;
@@ -1909,6 +1944,7 @@ impl CuaRuntime {
             active_app: app,
             last_action_label: label,
             cursor: None,
+            target_kind: Some(if of_window { CuaTargetKind::Window } else { CuaTargetKind::Desktop }),
         });
         true
     }
@@ -2024,6 +2060,11 @@ impl CuaRuntime {
         }
         if self.stopped_this_turn(thread, self.turn_mark(thread)) {
             return tool_error("The person stopped this thread's computer use for this turn: don't try again until they ask.");
+        }
+        // A person drives it: only what looks goes on. No step of the agent's,
+        // so none is said.
+        if self.held_back(thread, &tool, &arguments) {
+            return tool_error(takeover::refusal(&tool, &arguments));
         }
         // A parallel drag whose sessions can't be told apart is refused
         // before it waits for the desktop: the refusal is the same in every
@@ -2187,6 +2228,12 @@ impl CuaRuntime {
             };
             if over() {
                 break Err(McpError::Transport("cancelled".into()));
+            }
+            // Taken over while it waited to be sent.
+            if self.held_back(thread, &tool, &arguments) {
+                self.never_entered(thread, entered);
+                call.end(CuaActionStatus::Stopped, Some(takeover::HELD_BACK_STEP.into()), None);
+                return tool_error(takeover::refusal(&tool, &arguments));
             }
             if let Some(of) = locked(&self.pip).threads.get_mut(thread) {
                 if of.driver != generation {
@@ -2360,6 +2407,12 @@ impl CuaRuntime {
             self.pip_wake.notify_one();
         }
         result
+    }
+
+    /// Whether a call of `thread`'s agent does more than look while a person
+    /// drives its desktop.
+    fn held_back(&self, thread: &ThreadId, tool: &str, arguments: &Value) -> bool {
+        self.lease.is_human(thread) && !only_reads(tool, arguments)
     }
 
     /// The agent let go of its app (`computer`'s `stop: true`): the desktop is

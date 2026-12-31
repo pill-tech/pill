@@ -231,6 +231,10 @@ pub struct Refusal {
 /// module, so it reads the links as they stand.
 #[path = "remote_cua.rs"]
 mod remote_cua;
+/// A person driving the desktop a thread holds ([`cua_takeover`]): a child of
+/// this module, as [`remote_cua`] is.
+#[path = "cua_takeover.rs"]
+pub mod cua_takeover;
 pub(crate) use remote_cua::thread_refusal as cua_thread_refusal;
 
 /// When each machine was last seen ([`node_seen`]): a child of this module,
@@ -325,6 +329,9 @@ struct Inner {
     /// Remote computer use: calls of one place's threads to another
     /// machine's desktop ([`remote_cua`]).
     remote_cua: remote_cua::Router,
+    /// Which screens drive a desktop in place of its thread's agent
+    /// ([`cua_takeover`]).
+    cua_takeovers: cua_takeover::Takeovers,
     /// What each cloud sandbox's link said it can do, under the connection
     /// that said it: a link is never in [`Inner::now`] (`with_now` passes
     /// it over), so [`Nodes::says_now`] reads its features here.
@@ -1963,6 +1970,7 @@ impl Nodes {
                 cua_threads: Mutex::default(),
                 cua_watch_sent: Mutex::default(),
                 remote_cua: remote_cua::Router::default(),
+                cua_takeovers: cua_takeover::Takeovers::default(),
                 sandbox_features: Mutex::default(),
                 gap_closes: Mutex::default(),
                 join_from: crate::limit::Attempts::new(JOIN_PER_ADDRESS, JOIN_WINDOW),

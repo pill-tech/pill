@@ -186,6 +186,7 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::Unrecorded, "integration.plugin_update", AntiSelfForgery, "takes a changed file of the owner's plugin with its approval kept, once the owner has read what changed: a thread's change of one is added, and approved, anew", &["integration_plugin_add"]),
     entry(Surface::Unrecorded, "media_render.approve", AntiSelfForgery, "the owner's Approve on what a metered render will cost: a thread approving it would approve its own spend", &["media_render_start"]),
     entry(Surface::Unrecorded, "integration_session.takeover", AntiSelfForgery, "a person's Take over of a cloud sandbox's screen, or their Hand back: it holds the agent's own input back, so an agent calling it would let itself back in", &[]),
+    entry(Surface::Unrecorded, "thread.cua_takeover", AntiSelfForgery, "the owner's Take over of the desktop a thread drives, or their Hand back: it holds the agent's own input back, so an agent calling it would let itself back in", &[]),
     // ------------------------------------------------------- app's reads
     entry(Surface::Read, "integration_session.vnc_ticket", ClientTransport, "a one-time ticket for the owner's app to open a cloud sandbox screen's VNC through the hub: an agent sees the screen with `sandbox_screen_action`", &["sandbox_screen_action"]),
     entry(Surface::Read, "files.stream_ticket", ClientTransport, "a one-time ticket for the member's browser to stream a file's bytes over HTTP: agents read files with `files_read_from_node`", &["files_read_from_node"]),
@@ -243,6 +244,7 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::Wanted, "terminal_close", ClientTransport, TERMINAL, &["job_start"]),
     entry(Surface::Wanted, "terminal_status", ClientTransport, TERMINAL, &["job_start"]),
     entry(Surface::Wanted, "terminal_clipboard_read", ClientTransport, CLIPBOARD, &[]),
+    entry(Surface::Wanted, "cua_input", AntiSelfForgery, "the owner's own clicks and keys on a desktop they took over from its agent: an agent sending them would forge a person's hand", &[]),
     entry(Surface::Wanted, "unknown", ClientTransport, "a frame this hub does not know (an older or newer client's), answered `failed`: no capability at all", &[]),
     // ---------------------------------------------------- client frames
     entry(Surface::ClientFrame, "hello", ClientTransport, "a screen's line opened with its device's own token and features: an agent reaches the hub over its own MCP line", &[]),
@@ -347,6 +349,7 @@ pub const UNRECORDED_REACH: &[(&str, Reach)] = &[
     ("media_render.cancel", Reach::Tool("media_render_cancel")),
     ("media_render.upsert", Reach::Tools(&["media_render_start", "media_render_update"])),
     ("integration_session.takeover", Reach::Kernel),
+    ("thread.cua_takeover", Reach::Kernel),
 ];
 
 impl Wanted {
@@ -397,6 +400,7 @@ impl Wanted {
             Wanted::TerminalUnsubscribe { .. } => "terminal_unsubscribe",
             Wanted::TerminalInput { .. } => "terminal_input",
             Wanted::TerminalResize { .. } => "terminal_resize",
+            Wanted::CuaInput { .. } => "cua_input",
             Wanted::TerminalClose { .. } => "terminal_close",
             Wanted::TerminalStatus { .. } => "terminal_status",
             Wanted::TerminalClipboardRead { .. } => "terminal_clipboard_read",
@@ -509,6 +513,7 @@ pub const WANTED_REACH: &[(&str, Reach)] = &[
     ("terminal_unsubscribe", Reach::Kernel),
     ("terminal_input", Reach::Kernel),
     ("terminal_resize", Reach::Kernel),
+    ("cua_input", Reach::Kernel),
     ("terminal_close", Reach::Kernel),
     ("terminal_status", Reach::Kernel),
     ("terminal_clipboard_read", Reach::Kernel),
@@ -686,12 +691,12 @@ mod tests {
     /// of §2's classes, and a covered alias names the tools that cover it.
     #[test]
     fn the_kernel_is_counted_and_every_entry_says_why() {
-        // 138 exactly: 48 record commands (`HUMAN_ONLY_COMMANDS`), 17
-        // unrecorded commands, 36 app reads, 20 `Wanted` frames, 15 client
+        // 140 exactly: 48 record commands (`HUMAN_ONLY_COMMANDS`), 18
+        // unrecorded commands, 36 app reads, 21 `Wanted` frames, 15 client
         // frames that are a screen's own transport or its own sign-in and 2
         // kinds of row. An entry added or dropped changes this, reviewed
         // against §2.
-        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 138, "an entry added to the kernel is reviewed against §2");
+        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 140, "an entry added to the kernel is reviewed against §2");
         let mut seen = HashSet::new();
         for entry in PHYSICAL_OR_SECURITY_ONLY {
             assert!(seen.insert((entry.surface, entry.name)), "{:?} `{}` twice", entry.surface, entry.name);

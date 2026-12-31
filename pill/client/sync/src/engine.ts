@@ -511,6 +511,7 @@ const GET_IDS: Partial<Record<string, Record<string, string>>> = {
   terminal_subscribe: { node: P.node },
   terminal_unsubscribe: { node: P.node },
   terminal_input: { node: P.node },
+  cua_input: { thread: P.thread, node: P.node },
   terminal_resize: { node: P.node },
   terminal_close: { node: P.node },
   terminal_status: { node: P.node },

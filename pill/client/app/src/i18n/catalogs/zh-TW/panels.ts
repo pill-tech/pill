@@ -261,6 +261,9 @@ export const panels: Translated<typeof en> = {
   "mini.computerUse": "電腦操控",
   "mini.notStopped": "無法停止電腦操控。",
   "mini.stopping": "正在停止",
+  "mini.inControl": "由你控制",
+  "mini.handBack": "交還",
+  "mini.notHandedBack": "無法交還",
   "mini.expand": "展開",
   "mini.openSplit": "分割顯示",
   // A project's icon.

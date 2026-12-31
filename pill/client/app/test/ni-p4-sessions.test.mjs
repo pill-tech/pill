@@ -332,7 +332,7 @@ test("#51800: computer use's pills and buttons take a control's tone where they 
   assert.match(c, /\n\.cua-pill\{[^}]*border-radius:var\(--u-r-pill,999px\)/);
   assert.doesNotMatch(c, /\.cua-pill[^{}]*\{[^}]*(border:|box-shadow|outline)/, "flat");
   // Every form both previews draw carries the class the rules name.
-  for (const f of ["thread/CuaPreview.tsx", "thread/LiveSessionPreview.tsx"]) for (const cls of [/class="cua cua-pv[ "]/, /class="cua cua-bar[ "]/, /class="cua cua-fold[ "]/, /class="cua-big[ "]/]) assert.match(source(f), cls, f);
+  for (const f of ["thread/CuaPreview.tsx", "thread/LiveSessionPreview.tsx"]) for (const cls of [/class="cua cua-pv[ "]/, /class="cua cua-bar[ "]/, /class="cua cua-fold[ "]/, /class=(?:\{offered\(\) \? )?"cua-big[ "]/]) assert.match(source(f), cls, f);
   const shots = readFileSync(resolve(HERE, "ni-p4-shots.mjs"), "utf8");
   for (const s of ["cua-card-reconnecting", "cua-tile-reconnecting", "cua-bar-offline", "cua-big-offline", "cua-big-reconnecting", "cua-fold-closed-offline", "cua-fold-open-offline"]) assert.ok(shots.includes(`snap("${s}"`), s);
 });

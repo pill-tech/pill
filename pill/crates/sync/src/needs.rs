@@ -501,6 +501,13 @@ pub trait Commands: Send + Sync + 'static {
         let _ = (member, id, name, args, expect);
         Box::pin(async { None })
     }
+
+    /// [`Commands::send_unrecorded`], sent on the client's line `line` (as
+    /// [`Rows::ask_on`] is given), for what lasts only as long as that line.
+    fn send_unrecorded_on(&self, line: u64, member: MemberId, id: String, name: String, args: serde_json::Value, expect: Vec<pill_proto::Expect>) -> Fut<'_, Option<Result<Applied, Rejected>>> {
+        let _ = line;
+        self.send_unrecorded(member, id, name, args, expect)
+    }
 }
 
 /// Everything the feed is given when it starts.

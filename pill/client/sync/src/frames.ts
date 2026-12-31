@@ -153,6 +153,11 @@ export const VIEW_REF = "view_ref";
  * welcome said this and `slow_link_tuning`.
  */
 export const CUA_FRAME_DEFERRAL = "cua_frame_deferral";
+/**
+ * The feature a hub says when it takes a person's Take over of the desktop a thread drives (`thread.cua_takeover`) and
+ * their input on it (`cua_input`): a screen sends neither to a hub that did not say it.
+ */
+export const CUA_TAKEOVER = "computer_use_takeover";
 /** The most threads a line may ask the live pictures of while the rest are held back (`Pace.live_screen_threads`). */
 export const LIVE_SCREEN_THREADS_MOST = 16;
 /** The most pictures a line may say its client has (`Pace.live_screens_received`). */
@@ -186,7 +191,7 @@ export const VIEW_SECTIONS = "view_sections";
  * goes on showing it, so none is confirmed unseen, unless the hub said this.
  */
 export const ROLE_PICK_WHOLE = "role_pick_whole";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY, NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS, ROLE_PICK_WHOLE];
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, CUA_TAKEOVER, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY, NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS, ROLE_PICK_WHOLE];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -570,6 +575,7 @@ export type TerminalGet =
   | { t: "get"; req: number; what: "terminal_list"; node?: string }
   | { t: "get"; req: number; what: "terminal_subscribe"; node: string; terminal_id: string; after_seq?: number }
   | { t: "get"; req: number; what: "terminal_unsubscribe"; node: string; terminal_id: string }
+  | { t: "get"; req: number; what: "cua_input"; thread: string; node?: string; seq: number; event: CuaHumanInput }
   | { t: "get"; req: number; what: "terminal_input"; node: string; terminal_id: string; viewer_id: string; seq: number; data_b64: string }
   | { t: "get"; req: number; what: "terminal_resize"; node: string; terminal_id: string; cols: number; rows: number }
   | { t: "get"; req: number; what: "terminal_close"; node: string; terminal_id: string }
@@ -1168,7 +1174,20 @@ export interface TerminalEventFrame { t: "terminal_event"; node: string; termina
 export interface CuaPipFrame {
   t: "cua_pip"; thread_id: string; seq: number; timestamp_ms: number; mime_type: string; width: number; height: number;
   data_base64: string; active_app?: string; last_action_label?: string; cursor?: Json;
+  /** What it is a picture of, from a machine that says. */
+  target_kind?: "window" | "desktop";
 }
+/**
+ * One thing a person does on a desktop they took over (`pill_proto::cua::CuaHumanInput`): points from 0 to 1 across and
+ * down its live picture, a scroll in notches right and down, `text` 4096 characters at most.
+ */
+export type CuaHumanInput =
+  | { kind: "click"; x: number; y: number; button?: "left" | "right" | "middle"; count?: number; modifiers?: string[] }
+  | { kind: "drag"; x1: number; y1: number; x2: number; y2: number }
+  | { kind: "scroll"; x: number; y: number; dx: number; dy: number }
+  | { kind: "type_text"; text: string }
+  | { kind: "press_key"; key: string; modifiers?: string[] }
+  | { kind: "focus_target" };
 /**
  * A live screen of an open thread whose pictures the hub holds back from this line (`pill_proto::client::LiveScreenHeld`):
  * what the newest shows, in words. `session_id`: the metered session whose screen it is; none, the desktop the thread
@@ -1255,7 +1274,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   close: ["thread"],
   page: ["req", "thread", "before", "after", "around", "limit"],
   detail: ["req", "thread", "seq"],
-  get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url", "text", "voice"],
+  get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url", "text", "voice", "event"],
   cmd: ["id", "name", "args", "expect"],
   ping: ["n"],
   pace: ["low_bandwidth", "defer_live_screens", "live_screen_threads", "live_screens_received"],
@@ -1320,7 +1339,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   tts_error: ["req", "session_id", "error"],
   harness_sign_in: ["req", "harness", "nodes"],
   harness_updates: ["req", "harness", "nodes"],
-  cua_pip: ["thread_id", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "active_app", "last_action_label", "cursor"],
+  cua_pip: ["thread_id", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "active_app", "last_action_label", "cursor", "target_kind"],
   live_screen_held: ["thread_id", "session_id", "seq", "timestamp_ms", "active_app", "last_action_label", "url", "ended"],
   integration_pip: ["session_id", "thread_id", "kind", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "last_action_label", "url"],
   integration_session_frames: ["req", "session_id", "frames", "live_url", "live_url_seq"],

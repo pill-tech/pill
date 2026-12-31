@@ -87,6 +87,7 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("secret.set_policy", DeviceOnly),
     ("secret.totp_code", DeviceOnly),
     ("thread.compact", DeviceOnly),
+    ("thread.cua_takeover", DeviceOnly),
     ("thread.respond", DeviceOnly),
     ("thread.rotate", DeviceOnly),
     ("tts.set_config", DeviceOnly),
@@ -422,6 +423,7 @@ const NO_SCHEMA: &[&str] = &[
     "media_render.approve", "media_render.upsert",
     "media_renders.get", "media_renders.list",
     "secret.history",
+    "thread.cua_takeover",
     "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
     "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.reset", "view_offer.respond", "view_offer.update", "view_offer.update_check", "view_offer.updates",
 ];

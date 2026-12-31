@@ -66,7 +66,9 @@
 //!   (`png_base64` or `jpeg_base64`, `width`, `height`) every `every_ms`
 //!   while it holds it. `thread` may run on another place: the hub routes
 //!   remote computer use (`pill_proto::remote_cua`). With no `thread`, it
-//!   lets go.
+//!   lets go. A person takes it over and hands it back
+//!   (`pill_proto::cua::CuaControl::Takeover`), as on a real machine.
+//! - `cua_inputs`: what a person did on the desktop they took over, in order.
 //!
 //! `stream`, `say` and `play` take the hub's turn they tell as `turn`: the id
 //! the op `turn` answered (the hub's order to start it, not the shorter
@@ -198,6 +200,8 @@ struct StandInCua {
     frame: Option<(String, String, u32, u32)>,
     /// One more each time the holder changes, so an old frame loop ends.
     hold: u64,
+    /// What a person who took it over did, as it came.
+    inputs: Vec<Value>,
 }
 
 /// What a stand-in says of its computer use: available and running, every
@@ -218,6 +222,7 @@ fn cua_status() -> pill_proto::cua::ComputerUseStatus {
             checked_at: Some(1),
             extra: Value::Null,
         },
+        takeover_supported: true,
         ..Default::default()
     }
 }
@@ -838,6 +843,14 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
                 use pill_proto::cua::CuaControl;
                 let status = node.cua.as_ref().and_then(|cua| {
                     let mut cua = cua.lock().unwrap();
+                    if let CuaControl::Takeover { thread, controller } = &order.control {
+                        if cua.status.lease.holder.as_ref() != Some(thread) {
+                            return None;
+                        }
+                        cua.status.lease.controller = *controller;
+                        cua.status.lease.human_since = (!controller.is_agent()).then_some(now_micros() as i64 / 1000);
+                        return Some(cua.status.clone());
+                    }
                     let lets_go = match &order.control {
                         CuaControl::StopThread { thread } => cua.status.lease.holder.as_ref() == Some(thread),
                         CuaControl::ReleaseLease => true,
@@ -851,6 +864,12 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
                 });
                 if let Some(status) = status {
                     let _ = node.send(&NodeFrame::Cua(status)).await;
+                }
+            }
+            // What the person who took the desktop over does on it.
+            HubFrame::CuaInput(order) => {
+                if let Some(cua) = node.cua.as_ref() {
+                    cua.lock().unwrap().inputs.push(serde_json::to_value(&order.event).unwrap_or_default());
                 }
             }
             // A remote call is answered as the driver would, done.
@@ -879,6 +898,7 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
                 | HubFrame::SignIn(_)
                 | HubFrame::CuaTargets(_)
                 | HubFrame::CuaWatch(_)
+                | HubFrame::CuaInput(_)
                 | HubFrame::CuaRpcCancel(_)
                 | HubFrame::CuaRpcReply(_)
                 | HubFrame::CuaEntry(_)
@@ -1200,6 +1220,10 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             node.send(&NodeFrame::CuaRpcReq(req)).await?;
             node.wait_for(Duration::from_millis(num("within_ms", 20_000)), |t| t.cua_replies.get(&id).cloned()).await
         }
+        "cua_inputs" => {
+            let Some(cua) = node.cua.as_ref() else { return Err("computer use is off here: start it with PILL_STAND_IN_CUA=1".into()) };
+            Ok(json!({ "inputs": cua.lock().unwrap().inputs }))
+        }
         "cua_hold" => {
             let Some(cua) = node.cua.as_ref() else { return Err("computer use is off here: start it with PILL_STAND_IN_CUA=1".into()) };
             let holder = request["thread"].as_str().map(ThreadId::parse).transpose().map_err(|e| format!("`thread`: {e}"))?;
@@ -1211,7 +1235,7 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             let (status, hold) = {
                 let mut cua = cua.lock().unwrap();
                 cua.hold += 1;
-                cua.status.lease = pill_proto::cua::CuaLeaseSummary { holder: holder.clone(), since: holder.as_ref().map(|_| now_micros() as i64 / 1000), queued: Vec::new() };
+                cua.status.lease = pill_proto::cua::CuaLeaseSummary { holder: holder.clone(), since: holder.as_ref().map(|_| now_micros() as i64 / 1000), queued: Vec::new(), ..Default::default() };
                 cua.frame = frame.map(|(mime, data)| (mime, data, num("width", 960) as u32, num("height", 600) as u32));
                 (cua.status.clone(), cua.hold)
             };
@@ -1230,7 +1254,7 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
                         };
                         if let Some((mime_type, data_base64, width, height)) = frame {
                             seq += 1;
-                            let pip = pill_proto::cua::CuaPipFrameEvent { thread_id: thread.clone(), seq, timestamp_ms: now_micros() as i64 / 1000, mime_type, width, height, data_base64, active_app: Some("Safari".into()), last_action_label: Some("Clicked \"Book\" in Safari".into()), cursor: None };
+                            let pip = pill_proto::cua::CuaPipFrameEvent { thread_id: thread.clone(), seq, timestamp_ms: now_micros() as i64 / 1000, mime_type, width, height, data_base64, active_app: Some("Safari".into()), last_action_label: Some("Clicked \"Book\" in Safari".into()), cursor: None, target_kind: Some(pill_proto::cua::CuaTargetKind::Window) };
                             if node.send(&NodeFrame::CuaPip(pip)).await.is_err() {
                                 return;
                             }
@@ -1338,7 +1362,7 @@ async fn main() {
                 reads.into_iter().chain(confines.into_iter().filter(move |_| holds)).map(str::to_owned)
             }))
             .chain(logins().is_some().then(|| pill_proto::vault::VAULT_SYNC_FEATURE.to_owned()))
-            .chain(cua.then(|| [pill_proto::cua::CUA_FEATURE.to_owned(), pill_proto::remote_cua::REMOTE_CUA_FEATURE.to_owned()]).into_iter().flatten())
+            .chain(cua.then(|| [pill_proto::cua::CUA_FEATURE.to_owned(), pill_proto::remote_cua::REMOTE_CUA_FEATURE.to_owned(), pill_proto::cua::CUA_TAKEOVER_FEATURE.to_owned()]).into_iter().flatten())
             .collect(),
         node: node_id.clone(),
         key,
@@ -1390,7 +1414,7 @@ async fn main() {
         threads.acked.insert(ack.thread, ack.seq);
     }
     let (sink, stream) = socket.split();
-    let node = Arc::new(Node { sink: Arc::new(AsyncMutex::new(sink)), threads: Mutex::new(threads), moved: watch::channel(0).0, changes: arg("--changes").map(std::path::PathBuf::from), auto: arg("--auto").map(|text| auto_of(&text)), vm: Mutex::new(microvm), cua: cua.then(|| Mutex::new(StandInCua { status: cua_status(), frame: None, hold: 0 })) });
+    let node = Arc::new(Node { sink: Arc::new(AsyncMutex::new(sink)), threads: Mutex::new(threads), moved: watch::channel(0).0, changes: arg("--changes").map(std::path::PathBuf::from), auto: arg("--auto").map(|text| auto_of(&text)), vm: Mutex::new(microvm), cua: cua.then(|| Mutex::new(StandInCua { status: cua_status(), frame: None, hold: 0, inputs: Vec::new() })) });
     tokio::spawn(read(node.clone(), stream));
 
     let out = Arc::new(AsyncMutex::new(tokio::io::stdout()));

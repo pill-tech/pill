@@ -155,6 +155,7 @@ html:is([data-u-kb],[data-u-kb-bar="native"]) .map{display:none}
 .bd .map .map-stop[aria-disabled="true"]{opacity:.6;cursor:default}
 .map-snip{display:-webkit-box;margin:0;overflow:hidden;color:var(--u-text-2,var(--text-2));overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
 /* The card's foot: its actions share the width evenly, Stop computer use a calm row of its own over them. */
+.map-snip.map-held{color:var(--u-text,var(--text))}
 .map-acts{display:flex;flex-wrap:wrap;gap:8px}
 .bd .map .map-acts>:is(.map-btn,.map-stop){flex:1 1 0;min-width:0}
 /* In the 300px card Stop computer use always has its own row (beside Expand it would be cut short); only the phone's
@@ -165,6 +166,9 @@ html:is([data-u-kb],[data-u-kb-bar="native"]) .map{display:none}
 .map-stop>.ic{flex:none;color:var(--u-text-2,var(--text-2))}
 .map-acts .one,.map-acts span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .map .map-btn{padding-inline:10px 12px}
+/* A person drives the screen: Hand back leads, a row of its own in the solid tone, over the calm stop. */
+.bd .map .map-acts[data-cua]>.map-hand{flex:1 0 100%;padding-inline:12px;background:var(--u-button,var(--button));color:var(--u-on-button,var(--on-button));--u-wash:var(--u-wash-pri)}
+.bd .map .map-hand[aria-disabled="true"]{opacity:.6;cursor:default}
 .map-btn>.ic{flex:none;color:var(--u-text-2,var(--text-2))}
 .bd .map .map-exp{background:var(--u-text,var(--text));color:var(--u-ground,var(--ground))}
 .map-exp>.ic{color:inherit}

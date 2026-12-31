@@ -14,7 +14,7 @@ import "../i18n/catalogs/en/panels";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import { openThread, place } from "../route";
-import { send, useRow, useRows, useThread } from "../sync";
+import { send, takeOverCua, useRow, useRows, useThread } from "../sync";
 import { useModel } from "../model";
 import { Ic, now, str } from "../ui";
 import { runsNow } from "./grouping";
@@ -105,6 +105,26 @@ export function MiniActivityPill(): JSX.Element {
   // pill shows a live screen and its pane does not.
   useThread(() => (cua() && !onScreen() ? id() : null), 1);
   const frame = useFrames(() => id() ?? "", cua);
+
+  // A person drives it in place of the thread's agent, from here or another device.
+  const human = () => {
+    const [t, n] = [id(), cuaNode()];
+    const lease = t && n ? leaseFromNode(n.computer_use, t) : null;
+    return lease?.state === "active" && lease.controller === "human";
+  };
+  const [handing, setHanding] = createSignal(false, { ownedWrite: true });
+  createEffect(human, (on) => void (!on && setHanding(false)));
+  const handBack = () => {
+    const thread = id();
+    const n = cuaNode();
+    if (!thread || !n || handing()) return;
+    setHanding(true);
+    const refused = () => {
+      setHanding(false);
+      toast({ text: t("panels.mini.notHandedBack"), icon: "i-warn" });
+    };
+    void Promise.resolve(takeOverCua(thread, "agent", str(n.id) !== str(row()?.node) ? str(n.id) : null)?.answer).then((a) => void (a?.ok || refused()), refused);
+  };
 
   // ── Stop the screen ──
   const [stopping, setStopping] = createSignal(false, { ownedWrite: true });
@@ -357,9 +377,7 @@ export function MiniActivityPill(): JSX.Element {
                 {/* The app and its newest step, read as one caption under the picture. */}
                 <div class="map-cap">
                   <span class="map-app one">{frame()?.app || str(cuaNode()?.name) || t("panels.mini.computerUse")}</span>
-                  <Show when={snippet()}>
-                    <p class="map-snip">{snippet()}</p>
-                  </Show>
+                  <Show when={human() ? t("panels.mini.inControl") : snippet()}>{(said) => <p class={human() ? "map-snip map-held" : "map-snip"}>{said()}</p>}</Show>
                 </div>
               </div>
             </Show>
@@ -369,6 +387,11 @@ export function MiniActivityPill(): JSX.Element {
             {/* Every action at the card's foot: Expand and Open in split side by side; Stop computer use a calm row of its
                 own over them, or beside Expand where there is no split. */}
             <div class="map-acts" data-split={canOpenSplit() ? "" : undefined} data-cua={cua() ? "" : undefined}>
+              <Show when={human()}>
+                <button type="button" class="btn map-btn map-hand" aria-busy={handing() ? "true" : undefined} aria-disabled={handing() ? "true" : undefined} onClick={handBack}>
+                  <span>{t("panels.mini.handBack")}</span>
+                </button>
+              </Show>
               <Show when={cua()}>
                 <button type="button" class="btn map-stop" aria-busy={stopping() ? "true" : undefined} aria-disabled={stopping() ? "true" : undefined} onClick={stopCua}>
                   <Ic i="i-stop" class="ic s" />

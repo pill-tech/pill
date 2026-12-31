@@ -317,6 +317,13 @@ test("all that is asked of one terminal goes in the order made: nothing small pa
   assert.deepEqual(behind(cmdOf("thread.send", { thread: "thr_1", text: "hi" })), ["go", "paste"]);
 });
 
+test("a person's input on one desktop goes in the order made, a long text and what follows it alike", () => {
+  const input = (event: Record<string, unknown>, more: Record<string, unknown> = {}) => getOf("cua_input", { thread: "thr_1", seq: 1, event, ...more });
+  const one = subjectsOf(input({ kind: "type_text", text: "a".repeat(4000) }));
+  assert.deepEqual([...one], [...subjectsOf(input({ kind: "press_key", key: "enter" }, { seq: 2, node: "nod_1" }))]);
+  assert.equal([...subjectsOf(input({ kind: "press_key", key: "enter" }, { thread: "thr_2" }))].some((s) => one.has(s)), false, "another thread's waits for none of it");
+});
+
 test("a send that fails gives back what it counted: a large one is passed no more often for it", () => {
   let fail = false;
   const p = new Pacer<string>(() => !fail, 1_000, 1_100, 10);
@@ -539,6 +546,7 @@ test("a turn dropped as its room came holds nothing, passed nothing, and lets th
 
 test("a project's picture is sent from memory only: never kept on the device, never sent again after a reload", async () => {
   assert.equal(keptOffDevice("picture.upload", { data: "AAAA" }), true);
+  assert.equal(keptOffDevice("thread.cua_takeover", { thread: "thr_1", mode: "human" }), true, "never pressed again after a reload");
   assert.equal(keptOffDevice("attachment.upload", { data: "AAAA" }), true);
   assert.equal(keptOffDevice("project.set_icon", { project: "p", icon: { kind: "picture", at: "sha256:00" } }), false);
   const disk = new IdbDisk("kept-off-picture");

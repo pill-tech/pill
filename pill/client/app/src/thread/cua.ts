@@ -44,6 +44,9 @@ export type CuaLease = (
   /** The machine whose screen it is, when that is not the thread's own (driven from another place). */
   node?: string;
   machine?: string;
+  /** Who drives it, where it is not the thread's agent: a person took it over, at `humanSince`. */
+  controller?: "human";
+  humanSince?: number;
 };
 
 /** A note of 7.3, in the flow where the work lines are. */
@@ -246,17 +249,19 @@ export interface Frame {
   height: number;
   app: string;
   label: string;
+  /** What it is a picture of; `""` from a machine that does not say. */
+  target: "window" | "desktop" | "";
 }
 
 /**
  * The frame to draw: the newest only, and a frame whose `seq` is not higher than the last one drawn is dropped. The
  * frame's own `timestamp_ms` is never read.
  */
-export function nextFrame(last: Frame | null, f: { thread_id: string; seq: number; mime_type: string; data_base64: string; width: number; height: number; active_app?: string; last_action_label?: string }, thread: string): Frame | null {
+export function nextFrame(last: Frame | null, f: { thread_id: string; seq: number; mime_type: string; data_base64: string; width: number; height: number; active_app?: string; last_action_label?: string; target_kind?: string }, thread: string): Frame | null {
   if (f.thread_id !== thread) return null;
   if (last && !(f.seq > last.seq)) return null;
   const mime = /^image\/(png|jpeg|webp)$/.test(f.mime_type) ? f.mime_type : "image/png";
-  return { seq: f.seq, src: `data:${mime};base64,${f.data_base64}`, width: f.width, height: f.height, app: f.active_app ?? last?.app ?? "", label: f.last_action_label ?? "" };
+  return { seq: f.seq, src: `data:${mime};base64,${f.data_base64}`, width: f.width, height: f.height, app: f.active_app ?? last?.app ?? "", label: f.last_action_label ?? "", target: f.target_kind === "window" || f.target_kind === "desktop" ? f.target_kind : "" };
 }
 
 // ── Forms and the short pane (C5, C6) ───────────────────────────────────────────────────────────────────────────────
@@ -416,7 +421,7 @@ export function leaseFromNode(computerUse: unknown, thread: string): CuaLease | 
   const l = (cu?.lease ?? null) as Rec | null;
   if (!cu || !l) return undefined;
   const holder = s(l.holder);
-  if (holder && holder === thread) return { state: "active", at: Number(l.since) || 0 };
+  if (holder && holder === thread) return { state: "active", at: Number(l.since) || 0, ...(l.controller === "human" ? { controller: "human" as const, humanSince: Number(l.human_since) || 0 } : {}) };
   const queued = Array.isArray(l.queued) ? (l.queued as unknown[]).map(s) : [];
   const at = queued.indexOf(thread);
   if (at >= 0) return { state: "queued", position: at + 1, holder, at: 0 };
@@ -442,4 +447,42 @@ export function holdOf(fromNode: CuaLease | null | undefined, fromTranscript: Cu
  */
 export function isThisComputer(i: { phone: boolean; desktop: boolean; node: string; localNode: string }): boolean {
   return !i.phone && i.desktop && !!i.node && i.node === i.localNode;
+}
+
+// ── Taken over by a person ──────────────────────────────────────────────────────────────────────────────────────────
+
+/** Whether the machine takes a takeover of its desktop: one from before it says nothing. */
+export const takeoverSupportedFromNode = (computerUse: unknown): boolean => ((computerUse ?? null) as Rec | null)?.takeover_supported === true;
+
+export interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Where a picture of `frame`'s shape is drawn in `box`, fitted whole (`object-fit: contain`): the bars round it left out.
+ * `null` where there is nothing to point at: a picture or a box of no size.
+ */
+export function containRect(box: Box, frame: { width: number; height: number }): Box | null {
+  if (![box.width, box.height, frame.width, frame.height].every((n) => Number.isFinite(n) && n > 0)) return null;
+  const scale = Math.min(box.width / frame.width, box.height / frame.height);
+  const width = frame.width * scale;
+  const height = frame.height * scale;
+  return { left: box.left + (box.width - width) / 2, top: box.top + (box.height - height) / 2, width, height };
+}
+
+/**
+ * A point of the page on a picture drawn at `rect`, from 0 to 1 across and down: `null` off it (its bars), or held to its
+ * edge where `held` (the end of a drag that began on it).
+ */
+export function normPoint(at: { x: number; y: number }, rect: Box | null, held = false): { x: number; y: number } | null {
+  if (!rect) return null;
+  const x = (at.x - rect.left) / rect.width;
+  const y = (at.y - rect.top) / rect.height;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (!held && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
+  const hold = (v: number) => Math.min(1, Math.max(0, v));
+  return { x: hold(x), y: hold(y) };
 }

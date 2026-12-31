@@ -117,6 +117,7 @@ export const PRODUCT_FEATURE_IDS = [
   "native_action_ui",
   "project_overview_v2",
   "hub_tts",
+  "cua_takeover",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

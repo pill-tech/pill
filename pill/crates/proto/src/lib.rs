@@ -185,7 +185,7 @@ pub use sandbox_jobs::{JobSandbox, SandboxOs};
 pub use status::{asks_member, thread_status, ThreadStatus};
 pub use tier::{PluginTier, TierRestriction};
 pub use targets::{ExecTarget, PlaceTarget, PlaceTargets, SandboxJobs, TargetGroup, TargetKind};
-pub use cua::{ComputerUseSettings, ComputerUseStatus, CuaActionEvent, CuaActionKind, CuaActionStatus, CuaControl, CuaCursor, CuaLeaseEvent, CuaLeaseState, CuaLeaseSummary, CuaPermission, CuaPermissionState, CuaPermissions, CuaPipFrameEvent, CUA_FEATURE, CUA_SERVER};
+pub use cua::{ComputerUseSettings, ComputerUseStatus, CuaActionEvent, CuaActionKind, CuaActionStatus, CuaControl, CuaController, CuaCursor, CuaHumanInput, CuaInputOrder, CuaLeaseEvent, CuaLeaseState, CuaLeaseSummary, CuaPermission, CuaPermissionState, CuaPermissions, CuaPipFrameEvent, CuaTargetKind, CUA_FEATURE, CUA_SERVER, CUA_TAKEOVER_COMMAND, CUA_TAKEOVER_FEATURE};
 pub use vm::{ActiveVm, HostCapacity, Isolation, MicroVm, VmDriverKind, VmNetwork, VmReport, VmSettings, VmState};
 pub use wiki::*;
 pub use ui_prefs::{AppearancePrefs, AppearancePrefsPatch, CodeFont, CustomSyntaxPalette, CustomTheme, CustomThemePalette, FavoriteModel, MemberSetUiPrefs, MemberUiPrefs, ReadingFont, SearchCategory, SidebarSection, UiFont, UiLocale, DEFAULT_SEARCH_ORDER, DEFAULT_SIDEBAR_ORDER, CUSTOM_THEMES_MAX, FAVORITE_HARNESS_MAX, FAVORITE_MODELS_MAX, FAVORITE_MODEL_MAX};

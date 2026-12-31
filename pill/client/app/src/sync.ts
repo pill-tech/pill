@@ -2,7 +2,7 @@
 // a subscription to the worker, so a changed row repaints what shows it and
 // nothing else. Nothing here waits on the network.
 
-import { Pill, ROOT_DEPTH, carryPlain } from "@pill/sync";
+import { CUA_TAKEOVER, Pill, ROOT_DEPTH, carryPlain } from "@pill/sync";
 import type { DeliverablesEvent, DeviceAuth, Expect, ListSpec, Picks, PlainWay, Row, Status, Window } from "@pill/sync";
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -1499,6 +1499,23 @@ async function threadsIndexed(filter: Record<string, string>): Promise<unknown[]
 export function onCuaPip(fn: (frame: Omit<import("@pill/sync").CuaPipFrame, "t">) => void): () => void {
   return the().onCuaPip(fn);
 }
+
+/**
+ * The desktop a thread drives taken over by the owner (`human`), or handed back to its agent: sent from memory only,
+ * never kept. Who drives it then is the machine's row's to say (`computer_use.lease.controller`), not the answer's.
+ * `node`: the machine, where it is not the thread's own.
+ */
+export function takeOverCua(thread: string, mode: "human" | "agent", node?: string | null) {
+  return send("thread.cua_takeover", { thread, mode, ...(node ? { node } : {}) });
+}
+
+/** What the person does on a desktop they took over: passed on in order, never kept, logged or sent again. */
+export function sendCuaInput(thread: string, event: import("@pill/sync").CuaHumanInput, node?: string | null): Promise<void> {
+  return the().cuaInput(thread, event, node ?? undefined);
+}
+
+/** Whether this hub takes a takeover of computer use at all. */
+export const takesCuaTakeover = (): boolean => the().hasFeature(CUA_TAKEOVER);
 
 // ------------------------------------------------------------------ Metered integration sessions (NI-P4)
 

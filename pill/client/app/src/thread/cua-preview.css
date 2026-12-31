@@ -245,6 +245,23 @@
 .lsp-big>.cua-pic-big[data-device="desktop"]{flex:0 1 auto;max-width:none;aspect-ratio:auto;height:calc((100cqw - 2*var(--lsp-in))/var(--lsp-ar) + 2*var(--lsp-in));--lsp-in:8px}
 .lsp-big[data-screen="desktop"]>.cua-hd{max-width:none}
 @container (max-width:520px){.lsp-big>.cua-pic-big[data-device="desktop"]{border-radius:var(--u-r-panel,12px);--lsp-in:4px}}
+/* Computer use taken over. The picture hears the person who drives it: what they press lands on it, never on the page. */
+.cua-drive{position:absolute;inset:0;z-index:1;overflow:hidden;border-radius:inherit;cursor:default;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+/* Who drives, in the bar's one line, after its name; the name gives way first. */
+.cua-bar>.cua-by{flex:0 1 auto;font:var(--u-t-small,500 12px/16px var(--u-sans))}
+.cua-bar:has(>.cua-by)>.cua-h{flex:1 1 0}
+/* The opened fold's foot, where it can be enlarged: the line and Expand on one row under the picture. */
+.cua-fold .cua-foot{display:flex;align-items:center;gap:8px;min-width:0;margin-top:8px}
+.cua-fold[data-open] .cua-foot>.cua-line{flex:1 1 0;min-width:0;margin:0}
+.cua-fold .cua-foot>.btn{flex:none}
+/* Hand back beside the stop: the Tile's a row of its own over it, any other's at the row's end with it. */
+.cua-pv[data-form="tile"]:not(.lsp) .lsp-takeover{width:100%;justify-content:center}
+.cua-pv:not(.lsp):not([data-form="tile"]) .cua-ft2>.lsp-takeover{flex:none;margin-inline-start:auto}
+.cua-pv:not(.lsp):not([data-form="tile"]) .cua-ft2>.lsp-takeover+.cua-stop{margin-inline-start:0}
+@media (pointer:coarse){.cua .lsp-takeover,.cua .lsp-expand,.cua-wl>.lsp-takeover{height:auto;min-height:var(--u-tap,44px)}}
+/* Taken over in a narrow view: its close stands at the end of the title's row, after who drives, and its actions have the
+   row under it to themselves, so it never wraps to a third. */
+@container (max-width:520px){.cua-take>.cua-hd>.cua-tools{display:contents}.cua-take>.cua-hd::after{content:"";order:2;flex:0 0 100%}.cua-take>.cua-hd>.cua-tools>.btn{order:3}.cua-take>.cua-hd>.cua-tools>.cua-big-x{order:1;margin-inline-start:0}.cua-take>.cua-hd:has(>.lsp-said:empty)>.cua-h{flex:1 1 0;max-width:none}.cua-take>.cua-hd>.cua-tools>.cua-stop{margin-inline-start:auto}}
 /* Driven with the keyboard up, the composer's room is the screen's: what is typed goes to the machine. It steps out of the
    layout unseen, its box kept at the foot for the keyboard's own slide (`shell/viewport.ts`), and is back with the keys. */
 html[data-u-kb] .bd .app.r27>.th>.th-slot:has(.lsp-big[data-driving])~.cmp{position:absolute;inset:auto 0 0;visibility:hidden}

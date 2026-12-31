@@ -101,6 +101,9 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// settings ([`Settings::computer_use`]) and the member's stops and
 /// restarts ([`HubFrame::Cua`]). A node offers no computer use at all to a
 /// hub without it, and a hub sends none of it to a node without it.
+/// `cua_takeover`: a person may take over the desktop a thread of the node's
+/// holds ([`crate::cua::CuaControl::Takeover`]) and drive it from the app
+/// ([`HubFrame::CuaInput`]), its agent held back meanwhile.
 /// `cancel_tool_call`: a call of the hub's tools the node no longer waits
 /// for (its harness cancelled it with `notifications/cancelled`, its relay
 /// ended, its time ran out, or its turn was stopped) is said to the hub
@@ -331,6 +334,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     JOB_WAIT_FEATURE,
     crate::cua::CUA_FEATURE,
     crate::remote_cua::REMOTE_CUA_FEATURE,
+    crate::cua::CUA_TAKEOVER_FEATURE,
     FILES_V2_FEATURE,
     HOLDS_BACKGROUND_FEATURE,
     BLOCK_RETRACT_FEATURE,
@@ -2635,6 +2639,11 @@ pub enum HubFrame {
     /// those, and none of a thread nobody watches. Not an order: never
     /// answered. Only to a node that says `computer_use`.
     CuaWatch(CuaWatch),
+    /// A person's input for the desktop one of the node's threads (or one
+    /// that drives it from elsewhere) holds, which they took over. Taken in
+    /// the order sent, never kept, never answered, never logged with what was
+    /// typed. Only to a node that says [`crate::cua::CUA_TAKEOVER_FEATURE`].
+    CuaInput(crate::cua::CuaInputOrder),
     /// The machines this link's threads may drive from elsewhere
     /// ([`crate::remote_cua`]), again whenever that changes. Only to a link
     /// that says [`crate::remote_cua::REMOTE_CUA_FEATURE`].

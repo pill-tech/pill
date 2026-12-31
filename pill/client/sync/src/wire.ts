@@ -63,7 +63,7 @@ const FILE_COMMANDS: readonly string[] = ["attachment.upload", "wiki.asset_uploa
 /**
  * What a read may ask for (`what`) and be deflated: those that grow long and carry no secret. Any other goes as it is,
  * one not known here included: a View's sign-in (`sidebar_page_auth`) carries a key or a cookie jar, and what is typed
- * or pasted into a terminal (`terminal_input`) may be a password or a private key.
+ * or pasted into a terminal (`terminal_input`) or a desktop taken over (`cua_input`) may be a password or a private key.
  */
 const DEFLATED_READS: ReadonlySet<string> = new Set(["read", "board_read", "threads", "items", "dictation_transcribe", "dictation_chunk"]);
 

@@ -14,12 +14,19 @@
 //! or when computer use is turned off ([`CuaLeaseManager::clear`]). Each
 //! change is handed back to the caller as [`LeaseChange`]s, each for one
 //! thread alone, to be said to that thread and no other.
+//!
+//! A person may take the desktop over from the holder's agent, and hand it
+//! back ([`CuaLeaseManager::takeover`]). The hold is the thread's all along:
+//! nothing changes hands, so it makes no [`LeaseChange`]. While a person
+//! drives, the hold is not idle however long the agent calls nothing; a
+//! person who does nothing for [`HUMAN_TAKEOVER_IDLE_MS`] is taken to have
+//! left ([`CuaLeaseManager::expire_human`]).
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use pill_proto::cua::{CuaLeaseState, CuaLeaseSummary};
+use pill_proto::cua::{CuaController, CuaLeaseState, CuaLeaseSummary, HUMAN_TAKEOVER_IDLE_MS};
 use pill_proto::{Millis, ThreadId};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -66,6 +73,14 @@ struct Holder {
     last_used: Instant,
     /// Calls of the holder's under way: it is never idle while one runs.
     in_flight: u32,
+    /// The person who drives it in place of the holder's agent, if one does.
+    human: Option<Human>,
+}
+
+/// A person who took the desktop over.
+struct Human {
+    since: Millis,
+    last_active: Instant,
 }
 
 struct Waiter {
@@ -129,10 +144,13 @@ impl CuaLeaseManager {
     /// Who holds the desktop and who waits, first first.
     pub fn summary(&self) -> CuaLeaseSummary {
         let inner = self.locked();
+        let human = inner.holder.as_ref().and_then(|holder| holder.human.as_ref());
         CuaLeaseSummary {
             holder: inner.holder.as_ref().map(|holder| holder.thread.clone()),
             since: inner.holder.as_ref().map(|holder| holder.since),
             queued: inner.queue.iter().map(|queued| queued.thread.clone()).collect(),
+            controller: if human.is_some() { CuaController::Human } else { CuaController::Agent },
+            human_since: human.map(|human| human.since),
         }
     }
 
@@ -143,6 +161,53 @@ impl CuaLeaseManager {
     /// `thread` holds the desktop now.
     pub fn holds(&self, thread: &ThreadId) -> bool {
         self.locked().holder.as_ref().is_some_and(|holder| holder.thread == *thread)
+    }
+
+    /// A person drives the desktop `thread` holds.
+    pub fn is_human(&self, thread: &ThreadId) -> bool {
+        self.locked().holder.as_ref().is_some_and(|holder| holder.thread == *thread && holder.human.is_some())
+    }
+
+    /// A person takes over the desktop `thread` holds, or hands it back to
+    /// its agent, which then has a whole idle time to go on. Whether that
+    /// changed who drives. Taken over again, it only counts as a sign of the
+    /// person; handed back with nobody there, or once the thread let go,
+    /// there is nothing to do.
+    pub fn takeover(&self, thread: &ThreadId, controller: CuaController, now: Millis) -> Result<bool, String> {
+        let mut inner = self.locked();
+        let holder = inner.holder.as_mut().filter(|holder| holder.thread == *thread);
+        match (holder, controller) {
+            (None, CuaController::Human) => Err("this thread isn't using the desktop now: there is nothing to take over".into()),
+            (None, CuaController::Agent) => Ok(false),
+            (Some(holder), CuaController::Human) => {
+                let taken = holder.human.is_none();
+                holder.human.get_or_insert(Human { since: now, last_active: Instant::now() }).last_active = Instant::now();
+                Ok(taken)
+            }
+            (Some(holder), CuaController::Agent) => {
+                holder.last_used = Instant::now();
+                Ok(holder.human.take().is_some())
+            }
+        }
+    }
+
+    /// The person who drives `thread`'s desktop did something with it.
+    pub fn touch_human(&self, thread: &ThreadId) {
+        if let Some(human) = self.locked().holder.as_mut().filter(|holder| holder.thread == *thread).and_then(|holder| holder.human.as_mut()) {
+            human.last_active = Instant::now();
+        }
+    }
+
+    /// The person who took the desktop over did nothing for
+    /// [`HUMAN_TAKEOVER_IDLE_MS`]: it is the agent's again, which keeps it as
+    /// after a hand back. The thread whose it is, when that happened.
+    pub fn expire_human(&self) -> Option<ThreadId> {
+        let mut inner = self.locked();
+        let holder = inner.holder.as_mut()?;
+        holder.human.as_ref().filter(|human| human.last_active.elapsed() >= Duration::from_millis(HUMAN_TAKEOVER_IDLE_MS))?;
+        holder.human = None;
+        holder.last_used = Instant::now();
+        Some(holder.thread.clone())
     }
 
     /// The desktop for `thread`, once it is its turn. `changed` is told of
@@ -160,7 +225,7 @@ impl CuaLeaseManager {
                     return Ok(Acquired::Held);
                 }
                 None => {
-                    inner.holder = Some(Holder { thread: thread.clone(), since: now, last_used: Instant::now(), in_flight: 1 });
+                    inner.holder = Some(Holder { thread: thread.clone(), since: now, last_used: Instant::now(), in_flight: 1, human: None });
                     drop(inner);
                     changed(LeaseChange { thread: thread.clone(), state: CuaLeaseState::Active });
                     return Ok(Acquired::Granted);
@@ -261,7 +326,7 @@ impl CuaLeaseManager {
             }
             if woke {
                 // Its calls count themselves as they run.
-                inner.holder = Some(Holder { thread: next.thread, since: now, last_used: Instant::now(), in_flight: 0 });
+                inner.holder = Some(Holder { thread: next.thread, since: now, last_used: Instant::now(), in_flight: 0, human: None });
                 break;
             }
         }
@@ -295,11 +360,11 @@ impl CuaLeaseManager {
     }
 
     /// `thread`'s agent is done with the desktop, though its turn goes on: it
-    /// lets go, in one step, unless another of its calls is under way. A
-    /// thread that only waits keeps its place.
+    /// lets go, in one step, unless another of its calls is under way, or a
+    /// person drives it. A thread that only waits keeps its place.
     pub fn release_if_idle(&self, thread: &ThreadId, now: Millis) -> Vec<LeaseChange> {
         let mut inner = self.locked();
-        if !inner.holder.as_ref().is_some_and(|holder| holder.thread == *thread && holder.in_flight == 0) {
+        if !inner.holder.as_ref().is_some_and(|holder| holder.thread == *thread && holder.in_flight == 0 && holder.human.is_none()) {
             return Vec::new();
         }
         Self::take_off_locked(&mut inner, thread, now, CuaLeaseState::Released, LeaseError::Stopped)
@@ -322,10 +387,10 @@ impl CuaLeaseManager {
 
     /// The holder used no computer-use tool for the idle time, and none of
     /// its calls runs: it lets go, in one step (a call that starts meanwhile
-    /// keeps it).
+    /// keeps it). Never while a person drives it.
     pub fn expire_idle(&self, now: Millis) -> Vec<LeaseChange> {
         let mut inner = self.locked();
-        let idle = inner.holder.as_ref().filter(|holder| holder.in_flight == 0 && holder.last_used.elapsed() >= self.idle).map(|holder| holder.thread.clone());
+        let idle = inner.holder.as_ref().filter(|holder| holder.human.is_none() && holder.in_flight == 0 && holder.last_used.elapsed() >= self.idle).map(|holder| holder.thread.clone());
         match idle {
             Some(thread) => Self::take_off_locked(&mut inner, &thread, now, CuaLeaseState::Released, LeaseError::Stopped),
             None => Vec::new(),
@@ -413,6 +478,68 @@ mod tests {
         lease.release(&thread(2), 5);
         assert_eq!(third.await.unwrap(), Ok(Acquired::AfterWaiting));
         assert!(lease.holds(&thread(3)));
+    }
+
+    #[tokio::test]
+    async fn a_person_takes_the_hold_over_and_hands_it_back() {
+        let lease = CuaLeaseManager::new(Duration::from_secs(60));
+        let (seen, tell) = recorder();
+        assert!(lease.takeover(&thread(1), CuaController::Human, 1).is_err(), "nothing is held");
+        assert_eq!(lease.takeover(&thread(1), CuaController::Agent, 1), Ok(false));
+        lease.acquire(&thread(1), 1, &tell).await.unwrap();
+        assert!(lease.takeover(&thread(2), CuaController::Human, 2).is_err(), "another's hold");
+        assert_eq!(lease.takeover(&thread(1), CuaController::Human, 5), Ok(true));
+        assert_eq!(lease.takeover(&thread(1), CuaController::Human, 9), Ok(false), "asked again, nothing changes");
+        let held = lease.summary();
+        assert_eq!((held.holder, held.since, held.controller, held.human_since), (Some(thread(1)), Some(1), CuaController::Human, Some(5)));
+        assert!(lease.is_human(&thread(1)) && !lease.is_human(&thread(2)));
+        assert_eq!(seen.lock().unwrap().len(), 1, "the thread's list is told of no change");
+
+        // Its agent's last call ends, done with the app: the hold stays.
+        lease.done_with_call(&thread(1));
+        assert!(lease.release_if_idle(&thread(1), 10).is_empty() && lease.holds(&thread(1)));
+        assert_eq!(lease.takeover(&thread(2), CuaController::Agent, 11), Ok(false));
+        assert!(lease.is_human(&thread(1)));
+        assert_eq!(lease.takeover(&thread(1), CuaController::Agent, 12), Ok(true));
+        let back = lease.summary();
+        assert_eq!((back.holder, back.controller, back.human_since), (Some(thread(1)), CuaController::Agent, None));
+
+        // A stop, a turn's end and a switch off let go whoever drives.
+        for let_go in [CuaLeaseManager::stop, CuaLeaseManager::release] {
+            lease.acquire(&thread(1), 13, &tell).await.unwrap();
+            lease.takeover(&thread(1), CuaController::Human, 14).unwrap();
+            assert_eq!(let_go(&lease, &thread(1), 15).len(), 1);
+            assert_eq!(lease.summary(), CuaLeaseSummary::default());
+        }
+        lease.acquire(&thread(1), 16, &tell).await.unwrap();
+        assert!(!lease.is_human(&thread(1)), "a new hold is its agent's");
+        lease.takeover(&thread(1), CuaController::Human, 17).unwrap();
+        lease.clear();
+        assert_eq!(lease.summary(), CuaLeaseSummary::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_a_person_drives_is_idle_only_once_they_leave() {
+        let lease = CuaLeaseManager::new(Duration::from_secs(60));
+        let (_, tell) = recorder();
+        lease.acquire(&thread(1), 1, &tell).await.unwrap();
+        lease.done_with_call(&thread(1));
+        lease.takeover(&thread(1), CuaController::Human, 2).unwrap();
+        tokio::time::advance(Duration::from_secs(299)).await;
+        assert!(lease.expire_idle(3).is_empty() && lease.expire_human().is_none());
+        lease.touch_human(&thread(1));
+        tokio::time::advance(Duration::from_secs(299)).await;
+        assert_eq!(lease.expire_human(), None, "they did something meanwhile");
+        lease.takeover(&thread(1), CuaController::Human, 4).unwrap();
+        tokio::time::advance(Duration::from_secs(299)).await;
+        assert_eq!(lease.expire_human(), None, "said again that they are there");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(lease.expire_human(), Some(thread(1)));
+        assert!(lease.holds(&thread(1)) && !lease.is_human(&thread(1)), "handed back, never let go");
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(lease.expire_idle(5).is_empty(), "the agent has a whole idle time from then");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(lease.expire_idle(6).len(), 1);
     }
 
     #[tokio::test]

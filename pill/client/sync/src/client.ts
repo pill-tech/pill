@@ -12,8 +12,8 @@ import { DICTATION_PCM_RATE } from "./dictation.js";
 import { RELAY_DIAL_MOST, relayLineUrl, relaySocket } from "./relay.js";
 import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
 import type { DeviceAuth } from "./browserKeys.js";
-import { HEALTH_KEY, MIN_VERSION, TERMINAL_CLIPBOARD, VERSION } from "./frames.js";
-import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
+import { CUA_TAKEOVER, HEALTH_KEY, MIN_VERSION, TERMINAL_CLIPBOARD, VERSION } from "./frames.js";
+import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaHumanInput, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo, VerificationRequiredFrame } from "./frames.js";
 import { Grace } from "./grace.js";
 import type { GraceBounds } from "./grace.js";
@@ -463,6 +463,7 @@ export class Pill {
   private otherCountListeners = new Set<(counts: Readonly<Record<string, number>> | null) => void>();
   private usageListeners = new Set<(tick: Omit<UsageTickFrame, "t">) => void>();
   private cuaListeners = new Set<(frame: Omit<CuaPipFrame, "t">) => void>();
+  private cuaSeq = 0;
   private terminalListeners = new Set<(event: TerminalEvent) => void>();
   /**
    * The terminals this client watches (`terminalSubscribe`), by node and id, with the last output `seq` it was sent:
@@ -1388,6 +1389,18 @@ export class Pill {
   onCuaPip(fn: (frame: Omit<CuaPipFrame, "t">) => void): () => void {
     this.cuaListeners.add(fn);
     return () => this.cuaListeners.delete(fn);
+  }
+
+  /**
+   * What the person does on the desktop `thread` drives, which this screen took over (`thread.cua_takeover`): passed on
+   * in the order sent, numbered by this screen, and kept nowhere. Never sent again: a press that comes late is not wanted.
+   */
+  cuaInput(thread: string, event: CuaHumanInput, node?: string): Promise<void> {
+    if (!this.hasFeature(CUA_TAKEOVER)) return Promise.reject(new Error("This hub takes no input for a computer"));
+    // By the clock, so that two pages on one line never number theirs alike.
+    this.cuaSeq = Math.max(this.cuaSeq + 1, Date.now() * 8);
+    const ask = { what: "cua_input" as const, thread, ...(node ? { node } : {}), seq: this.cuaSeq, event };
+    return (this.request({ op: "get", req: this.nextReq++, ask }) as Promise<void>).then(() => undefined);
   }
 
   /**

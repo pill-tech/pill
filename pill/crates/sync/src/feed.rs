@@ -3704,11 +3704,12 @@ async fn handle(
             if from_copy(inner, conn, &get, tasks) {
                 return true;
             }
-            // A terminal's typing, resize and unsubscribe, and a text read
-            // aloud called off: answered here, in the order they came, never
-            // waiting their turn among the line's reads (keys typed fast
-            // would be refused, or reordered).
-            if matches!(get.what, Wanted::TerminalInput { .. } | Wanted::TerminalResize { .. } | Wanted::TerminalUnsubscribe { .. } | Wanted::TtsCancel { .. }) {
+            // A terminal's typing, resize and unsubscribe, a person's input on a
+            // desktop they took over, and a text read aloud called off:
+            // answered here, in the order they came, never waiting their turn
+            // among the line's reads (keys typed fast would be refused, or
+            // reordered).
+            if matches!(get.what, Wanted::TerminalInput { .. } | Wanted::TerminalResize { .. } | Wanted::TerminalUnsubscribe { .. } | Wanted::CuaInput { .. } | Wanted::TtsCancel { .. }) {
                 if let Some(answer) = inner.needs.rows.ask_now(conn.id, &conn.member, get.req, &get.what) {
                     let frame = answer.unwrap_or_else(|reason| FeedFrame::Failed(Failed { req: get.req, thread: None, reason }));
                     conn.push_kept(inner.frame(&frame));
@@ -3775,7 +3776,7 @@ async fn handle(
                 if conn.is_cut() || conn.is_closed() {
                     return;
                 }
-                let bytes = answer(&inner, &conn.member, conn.device.as_deref(), command).await;
+                let bytes = answer(&inner, conn.id, &conn.member, conn.device.as_deref(), command).await;
                 conn.push_wait(bytes).await;
                 drop(turn);
                 drop(queued);
@@ -4165,6 +4166,7 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
         | Wanted::TerminalUnsubscribe { .. }
         | Wanted::TerminalInput { .. }
         | Wanted::TerminalResize { .. }
+        | Wanted::CuaInput { .. }
         | Wanted::TerminalClose { .. }
         | Wanted::TerminalStatus { .. }
         | Wanted::TerminalClipboardRead { .. }) => {
@@ -4517,9 +4519,10 @@ const UNRECORDED_INTEGRATION: &[&str] = &pill_proto::integrations_exec::UNRECORD
 /// Whether a held-aside command's answer is kept for the same id's replay:
 /// never a one-time pairing link (`Output::SignInLink` of
 /// `integration.extension_pair`, Ruling 44), and never an owner's setup
-/// command's ([`UNRECORDED_SETUP`]); asked again, it is asked of the hub.
+/// command's ([`UNRECORDED_SETUP`]), nor a desktop taken over, which is the
+/// line's that asked; asked again, it is asked of the hub.
 fn kept_for_replay(name: &str, output: &pill_proto::Output) -> bool {
-    !(UNRECORDED_SETUP.contains(&name) || (name == UNRECORDED_PAIRING && matches!(output, pill_proto::Output::SignInLink { .. })))
+    !(UNRECORDED_SETUP.contains(&name) || name == pill_proto::CUA_TAKEOVER_COMMAND || (name == UNRECORDED_PAIRING && matches!(output, pill_proto::Output::SignInLink { .. })))
 }
 
 /// Applies a lane's commands one at a time, in the order they came, and
@@ -4530,7 +4533,7 @@ async fn answer_commands(inner: Arc<Inner>, conn: Arc<Conn>, mut waiting: mpsc::
         if conn.is_cut() || conn.is_closed() {
             return;
         }
-        let bytes = answer(&inner, &conn.member, conn.device.as_deref(), next.take()).await;
+        let bytes = answer(&inner, conn.id, &conn.member, conn.device.as_deref(), next.take()).await;
         if !conn.push_wait(bytes).await {
             return;
         }
@@ -4618,7 +4621,8 @@ fn not_finished(name: &str) -> String {
 /// key). A repeat of its id sent while it runs, on whichever line, waits for
 /// that same answer: it is never applied twice. An answer told once is kept
 /// for a short while, any other as every command's is.
-async fn answer_once(inner: &Arc<Inner>, key: AnswerKey, hash: u64, device: Option<&str>, frame: CommandFrame, guarded: Option<Result<Command, serde_json::Error>>, raw: Option<Vec<u8>>) -> Bytes {
+#[allow(clippy::too_many_arguments)]
+async fn answer_once(inner: &Arc<Inner>, line: u64, key: AnswerKey, hash: u64, device: Option<&str>, frame: CommandFrame, guarded: Option<Result<Command, serde_json::Error>>, raw: Option<Vec<u8>>) -> Bytes {
     let (tell, mut finished) = {
         let mut answers = locked(&inner.answers);
         if let Some(bytes) = repeated(inner, &mut answers, &key, hash) {
@@ -4653,7 +4657,7 @@ async fn answer_once(inner: &Arc<Inner>, key: AnswerKey, hash: u64, device: Opti
         let device = device.map(str::to_owned);
         tokio::spawn(async move {
             let (inner, key) = (&note.inner, &note.key);
-            let (answer, _) = carried_out(inner, &key.0, device.as_deref(), &frame, guarded, raw).await;
+            let (answer, _) = carried_out(inner, line, &key.0, device.as_deref(), &frame, guarded, raw).await;
             let told_once = told_once_command(&frame.name);
             let bytes = if told_once { encode_wiped(&answer) } else { inner.frame(&answer) };
             drop(answer);
@@ -4672,7 +4676,7 @@ async fn answer_once(inner: &Arc<Inner>, key: AnswerKey, hash: u64, device: Opti
     told.unwrap_or_else(|| inner.frame(&refusal(&key.1, Rejected::Failed { error: not_finished(&name) })))
 }
 
-async fn answer(inner: &Arc<Inner>, member: &MemberId, device: Option<&str>, mut frame: CommandFrame) -> Bytes {
+async fn answer(inner: &Arc<Inner>, line: u64, member: &MemberId, device: Option<&str>, mut frame: CommandFrame) -> Bytes {
     Counts::add(&inner.counts.commands, 1);
     // Before anything is waited for, so its arguments are never left behind.
     let guarded = guarded_command(&frame.name).then(|| read_guarded(&mut frame));
@@ -4687,13 +4691,13 @@ async fn answer(inner: &Arc<Inner>, member: &MemberId, device: Option<&str>, mut
         wipe_bytes(raw);
     }
     if runs_apart(&frame.name) {
-        return answer_once(inner, key, hash, device, frame, guarded, raw).await;
+        return answer_once(inner, line, key, hash, device, frame, guarded, raw).await;
     }
     // The same id again gets the first answer, whatever has changed since.
     if let Some(bytes) = repeated(inner, &mut locked(&inner.answers), &key, hash) {
         return bytes;
     }
-    let (answer, keep) = carried_out(inner, member, device, &frame, guarded, raw).await;
+    let (answer, keep) = carried_out(inner, line, member, device, &frame, guarded, raw).await;
     let bytes = inner.frame(&answer);
     if keep {
         locked(&inner.answers).keep(key, Answered { hash, bytes: Some(bytes.clone()), until: None }, inner.config.answers_kept);
@@ -4703,7 +4707,7 @@ async fn answer(inner: &Arc<Inner>, member: &MemberId, device: Option<&str>, mut
 
 /// A command carried out: what it is told, and whether that is kept for a
 /// repeat of its id.
-async fn carried_out(inner: &Inner, member: &MemberId, device: Option<&str>, frame: &CommandFrame, guarded: Option<Result<Command, serde_json::Error>>, raw: Option<Vec<u8>>) -> (FeedFrame, bool) {
+async fn carried_out(inner: &Inner, line: u64, member: &MemberId, device: Option<&str>, frame: &CommandFrame, guarded: Option<Result<Command, serde_json::Error>>, raw: Option<Vec<u8>>) -> (FeedFrame, bool) {
     let refused = |rejected: Rejected| refusal(&frame.id, rejected);
     let held_a_secret = guarded.is_some();
     // A command the hub takes itself, never written to the record, is
@@ -4711,7 +4715,7 @@ async fn carried_out(inner: &Inner, member: &MemberId, device: Option<&str>, fra
     // Only the held-aside commands may be one (`held_aside`): any other is
     // read as a record command at once.
     let unrecorded = if held_aside(&frame.name) {
-        inner.needs.commands.send_unrecorded(member.clone(), frame.id.clone(), frame.name.clone(), frame.args.clone(), frame.expect.clone()).await
+        inner.needs.commands.send_unrecorded_on(line, member.clone(), frame.id.clone(), frame.name.clone(), frame.args.clone(), frame.expect.clone()).await
     } else {
         None
     };
@@ -5239,16 +5243,16 @@ mod picture_tests {
         assert_eq!(Config::default().told_once_kept, Duration::from_secs(300));
 
         let (feed, sets) = start(Duration::from_secs(3_600)).await;
-        let first = answer(&feed.inner, &member, None, enable("a long vault password")).await;
+        let first = answer(&feed.inner, 1, &member, None, enable("a long vault password")).await;
         assert!(String::from_utf8_lossy(&first).contains("PRK1-TOLD-1"));
         for password in ["a long vault password", "another"] {
-            assert_eq!(answer(&feed.inner, &member, None, enable(password)).await, first, "told again");
+            assert_eq!(answer(&feed.inner, 1, &member, None, enable(password)).await, first, "told again");
         }
         feed.stop();
 
         // Wiped on its own: nothing is asked while it is waited for.
         let (feed, _) = start(Duration::from_millis(20)).await;
-        answer(&feed.inner, &member, None, enable("a long vault password")).await;
+        answer(&feed.inner, 1, &member, None, enable("a long vault password")).await;
         let kept = || locked(&feed.inner.answers).by_id.values().filter(|kept| kept.bytes.is_some()).count();
         for _ in 0..400 {
             if kept() == 0 {
@@ -5257,7 +5261,7 @@ mod picture_tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!((kept(), locked(&feed.inner.answers).by_id.len()), (0, 1), "wiped, and known still");
-        let late = answer(&feed.inner, &member, None, enable("a long vault password")).await;
+        let late = answer(&feed.inner, 1, &member, None, enable("a long vault password")).await;
         assert!(!String::from_utf8_lossy(&late).contains("PRK1"));
         let late = decode::<FeedFrame>(&late, 1 << 20).unwrap();
         assert!(matches!(&late, FeedFrame::Refused(Refused { rejected: Rejected::Conflict { reason }, .. }) if reason == ANSWER_GONE), "{late:?}");
@@ -5306,7 +5310,7 @@ mod picture_tests {
 
         fn sent_by(feed: &Feed, member: &str, id: &str, name: &'static str, args: serde_json::Value) -> tokio::task::JoinHandle<Bytes> {
             let (inner, member, id) = (feed.inner.clone(), MemberId::parse(member).unwrap(), id.to_owned());
-            tokio::spawn(async move { answer(&inner, &member, None, CommandFrame { id, name: name.into(), args, expect: Vec::new(), raw: None }).await })
+            tokio::spawn(async move { answer(&inner, 1, &member, None, CommandFrame { id, name: name.into(), args, expect: Vec::new(), raw: None }).await })
         }
 
         async fn begun(&self) {
@@ -5456,7 +5460,7 @@ mod picture_tests {
         let (feed, _) = SetsSlowly::feed().await;
         let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         for (name, args) in [("vault.password_change", serde_json::json!({ "rotate_recovery_key": "typed-in-the-wrong-place" })), ("secret.save", serde_json::json!({ "name": "A", "kind": "typed-in-the-wrong-place" })), ("ask.answer", serde_json::json!({ "ask": "typed-in-the-wrong-place" }))] {
-            let told = answer(&feed.inner, &member, None, CommandFrame { id: name.into(), name: name.into(), args, expect: Vec::new(), raw: None }).await;
+            let told = answer(&feed.inner, 1, &member, None, CommandFrame { id: name.into(), name: name.into(), args, expect: Vec::new(), raw: None }).await;
             let told = format!("{:?}", decode::<FeedFrame>(&told, 1 << 20).unwrap());
             assert!(told.contains("do not read") && !told.contains("typed-in"), "{name}: {told}");
         }
@@ -5492,27 +5496,27 @@ mod picture_tests {
         let cmd = |id: &str, args: serde_json::Value, raw: Option<Vec<u8>>| CommandFrame { id: id.into(), name: "attachment.upload".into(), args, expect: Vec::new(), raw: raw.map(RawBytes) };
         let place = serde_json::json!({ "upload_id": "ul_1", "offset": 0, "done": false });
         // Sent as its bytes on a binary line, and answered `done`.
-        let first = answer(&feed.inner, &member, None, cmd("c1", place.clone(), Some(piece.clone()))).await;
+        let first = answer(&feed.inner, 1, &member, None, cmd("c1", place.clone(), Some(piece.clone()))).await;
         assert!(matches!(decode::<FeedFrame>(&first, 1 << 20).unwrap(), FeedFrame::Done(Done { output: pill_proto::Output::Done, .. })));
         // The line drops; the engine sends it again with its hello, in base64: the first answer, not a reused id.
         let mut b64 = place.clone();
         b64["data"] = serde_json::Value::String(pill_proto::sandbox_tunnel::b64_encode(&piece));
-        let again = answer(&feed.inner, &member, None, cmd("c1", b64.clone(), None)).await;
+        let again = answer(&feed.inner, 1, &member, None, cmd("c1", b64.clone(), None)).await;
         assert_eq!(again, first, "the cached first answer");
         assert_eq!(takes.0.load(Ordering::SeqCst), 1, "applied once");
         // Sent first in base64 and again as its bytes: the same.
-        let b = answer(&feed.inner, &member, None, cmd("c2", b64.clone(), None)).await;
-        assert_eq!(answer(&feed.inner, &member, None, cmd("c2", place.clone(), Some(piece.clone()))).await, b);
+        let b = answer(&feed.inner, 1, &member, None, cmd("c2", b64.clone(), None)).await;
+        assert_eq!(answer(&feed.inner, 1, &member, None, cmd("c2", place.clone(), Some(piece.clone()))).await, b);
         // The empty last piece (a file put by plain HTTP), either way.
         let done = serde_json::json!({ "upload_id": "ul_1", "offset": 9, "done": true, "data": "" });
-        let e = answer(&feed.inner, &member, None, cmd("c3", done.clone(), None)).await;
+        let e = answer(&feed.inner, 1, &member, None, cmd("c3", done.clone(), None)).await;
         let mut bare = done.clone();
         bare.as_object_mut().unwrap().remove("data");
-        assert_eq!(answer(&feed.inner, &member, None, cmd("c3", bare, Some(Vec::new()))).await, e);
+        assert_eq!(answer(&feed.inner, 1, &member, None, cmd("c3", bare, Some(Vec::new()))).await, e);
         // Other bytes under the same id are still a reused id.
         let mut other = piece.clone();
         other[0] ^= 1;
-        let reused = answer(&feed.inner, &member, None, cmd("c1", place.clone(), Some(other))).await;
+        let reused = answer(&feed.inner, 1, &member, None, cmd("c1", place.clone(), Some(other))).await;
         let reused = decode::<FeedFrame>(&reused, 1 << 20).unwrap();
         assert!(matches!(&reused, FeedFrame::Refused(Refused { rejected: Rejected::IdReused { .. }, .. })), "other bytes: {reused:?}");
         feed.stop();

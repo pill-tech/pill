@@ -1708,6 +1708,7 @@ these from a caller that shows the local key alone, and takes them only from a s
   (`account.spend_reset`), rolling Production back (`integration.web_deploy_rollback`), and updating the desktop
   app that runs the hub (`fleet.desktop_update`), restarting it into its update (`fleet.desktop_restart`) or calling
   that restart off (`fleet.desktop_cancel_restart`);
+- taking the desktop a thread drives over from its agent, or handing it back (`thread.cua_takeover`);
 - taking a cloud sandbox's screen over from its agent, or handing it back (`integration_session.takeover`), and
   asking for a ticket that watches and drives one (`integration_session.vnc_ticket`);
 - anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of

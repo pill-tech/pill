@@ -449,7 +449,8 @@ test("C6 (Slice 5 QA): the Tile only where the end gutter holds it, 16px from th
   assert.match(rule('.cua-pv[data-form="tile"] .cua-ft2'), /gap:6px/);
   assert.match(rule('.cua-pv[data-form="tile"] .cua-line'), /white-space:normal/, "never cut to \"Used r…\"");
   assert.match(rule('.cua-pv[data-form="tile"] .cua-line'), /-webkit-line-clamp:2/, "two lines at most, so the short-pane rule holds");
-  assert.match(pv, /<span class="cua-line one q" title=\{line\(\)\}>/, "the whole step in its title");
+  assert.match(pv, /<span class=\{lineClass\(\)\} title=\{line\(\)\}>/, "the whole step in its title");
+  assert.match(pv, /const lineClass = \(\) => \(held\(\) \? "cua-line one" : "cua-line one q"\);/, "a step is quiet; who drives, taken over, is said in the text's own tone");
   assert.doesNotMatch(rule('.cua-pv[data-form="tile"]'), /max-width/);
   // The slot row stands on the thread's one reading rail (--th-x, #40067: no inset of its own, so a tablet or desktop
   // strip's edges are the transcript cards', the band's and the composer's, and its gutters are the column's); on the

@@ -129,6 +129,8 @@ const KEPT_OFF: readonly string[] = [
   // A cloud sandbox's screen taken over or handed back: a press on what is on screen now. Replayed after a reload a
   // take over would hold an agent back with nobody at the screen.
   "integration_session.takeover",
+  // The desktop a thread drives, taken over or handed back: the same, and the hub holds it for the line that asked.
+  "thread.cua_takeover",
   // A metered render approved, canceled or seeded (NI-W7): answered once, by the hub. Replayed after a reload an
   // Approve would start a render (and spend) the member no longer sees waiting.
   "media_render.approve",

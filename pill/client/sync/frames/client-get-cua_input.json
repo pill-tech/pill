@@ -1,0 +1,1 @@
+{"t":"get","req":39,"what":"cua_input","seq":3,"node":"nod_01JD0000000000000000000008","thread":"thr_01JD0000000000000000000001","event":{"kind":"click","x":0.5,"y":0.25,"button":"right","count":1,"modifiers":["shift"]}}

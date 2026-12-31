@@ -1417,6 +1417,8 @@ async fn the_local_key_says_yes_by_none_of_the_hubs_own_commands() {
         ("integration.web_deploy_rollback", json!({ "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FAV" })),
         // A cloud sandbox's screen taken from its agent.
         ("integration_session.takeover", json!({ "session_id": "ise_01ARZ3NDEKTSV4RRFFQ69G5FAV", "mode": "human" })),
+        // The desktop a thread drives, taken from its agent.
+        ("thread.cua_takeover", json!({ "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV", "mode": "human" })),
         ("integration.secret_lease_unlock", json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "part": "p1", "verified_via": "passkey" })),
         ("integration.plugin_approve", json!({ "plugin": "me.weatherdesk" })),
         ("integration.plugin_update", json!({ "plugin": "me.weatherdesk", "manifest_sha256": "a".repeat(64) })),

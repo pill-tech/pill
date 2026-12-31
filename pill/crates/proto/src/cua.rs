@@ -329,6 +329,214 @@ pub fn ask_guidance(permissions: &[String], node: Option<&NodeId>, unnamed: bool
     )
 }
 
+/// The wire feature a node says to speak a person's Take over of the desktop
+/// a thread drives: a hub sends [`CuaControl::Takeover`],
+/// [`CuaControl::FocusTarget`] and [`crate::wire::HubFrame::CuaInput`] only
+/// to a node that says it.
+pub const CUA_TAKEOVER_FEATURE: &str = "cua_takeover";
+/// The feature a hub says to its screens for the same: an app sends
+/// [`CUA_TAKEOVER_COMMAND`] and [`crate::client::Wanted::CuaInput`] only to a
+/// hub that says it. Never the product feature's own id (`cua_takeover`,
+/// [`crate::features::PRODUCT_FEATURES`]), which says what is shown.
+pub const CUA_TAKEOVER_CLIENT_FEATURE: &str = "computer_use_takeover";
+/// `thread.cua_takeover` ([`ThreadCuaTakeover`]): the desktop a thread drives
+/// taken over by the owner, or handed back to its agent. The hub's own
+/// command, never written to the record.
+pub const CUA_TAKEOVER_COMMAND: &str = "thread.cua_takeover";
+/// A person who took the desktop over and did nothing with it for this long
+/// is taken to have left: the node hands it back to the agent.
+pub const HUMAN_TAKEOVER_IDLE_MS: u64 = 300_000;
+/// How long the hub waits for a screen that took a desktop over and lost its
+/// line to come back, before it hands the desktop back.
+pub const TAKEOVER_GRACE_MS: u64 = 15_000;
+/// The fewest live frames a second while a person drives and watches.
+pub const TAKEOVER_FPS_MIN: u8 = 4;
+/// The most characters one [`CuaHumanInput::TypeText`] carries.
+pub const HUMAN_TEXT_MOST: usize = 4096;
+/// The longest key name one [`CuaHumanInput::PressKey`] carries, in bytes.
+pub const HUMAN_KEY_MOST: usize = 64;
+/// The most modifiers held with one key or click.
+pub const HUMAN_MODIFIERS_MOST: usize = 4;
+/// The modifiers a person's input may hold.
+pub const HUMAN_MODIFIERS: [&str; 4] = ["ctrl", "alt", "shift", "cmd"];
+/// The furthest one [`CuaHumanInput::Scroll`] goes either way, in notches of
+/// a wheel.
+pub const HUMAN_SCROLL_MOST: i32 = 50;
+
+/// Who drives the desktop a thread holds: its agent, or a person who took it
+/// over. One this build does not know reads as the agent's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CuaController {
+    #[default]
+    Agent,
+    Human,
+}
+
+impl CuaController {
+    pub fn is_agent(&self) -> bool {
+        *self == CuaController::Agent
+    }
+}
+
+/// `thread.cua_takeover`: who drives the desktop `thread` holds from now on.
+/// Asked again as it stands, nothing changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadCuaTakeover {
+    pub thread: ThreadId,
+    /// `human` takes it over; `agent` hands it back.
+    pub mode: CuaController,
+    /// The machine whose desktop it is, as the screen shows it: refused when
+    /// the thread drives another by now. Left out: the one it drives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+}
+
+/// What a live frame is a picture of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CuaTargetKind {
+    /// One window, which can be brought to the front of its desktop.
+    Window,
+    Desktop,
+}
+
+/// The button of a person's click.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CuaMouseButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+impl CuaMouseButton {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CuaMouseButton::Left => "left",
+            CuaMouseButton::Right => "right",
+            CuaMouseButton::Middle => "middle",
+        }
+    }
+}
+
+fn one() -> u8 {
+    1
+}
+
+/// One thing a person who took a desktop over does on it. Points are on the
+/// live frame they see, from 0 to 1 across and down. What is typed is never
+/// written down: [`std::fmt::Debug`] says its length alone.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CuaHumanInput {
+    Click {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        button: CuaMouseButton,
+        /// 1, 2 (a double click) or 3.
+        #[serde(default = "one")]
+        count: u8,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<String>,
+    },
+    Drag { x1: f32, y1: f32, x2: f32, y2: f32 },
+    /// `dx`, `dy`: notches of a wheel, right and down.
+    Scroll { x: f32, y: f32, dx: i32, dy: i32 },
+    /// At most [`HUMAN_TEXT_MOST`] characters.
+    TypeText { text: String },
+    PressKey {
+        /// The key's name, as [`human_key`] takes it.
+        key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<String>,
+    },
+    /// Bring the window the frames show to the front of its desktop.
+    FocusTarget,
+}
+
+impl std::fmt::Debug for CuaHumanInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CuaHumanInput::Click { x, y, button, count, modifiers } => f.debug_struct("Click").field("x", x).field("y", y).field("button", button).field("count", count).field("modifiers", modifiers).finish(),
+            CuaHumanInput::Drag { x1, y1, x2, y2 } => f.debug_struct("Drag").field("x1", x1).field("y1", y1).field("x2", x2).field("y2", y2).finish(),
+            CuaHumanInput::Scroll { x, y, dx, dy } => f.debug_struct("Scroll").field("x", x).field("y", y).field("dx", dx).field("dy", dy).finish(),
+            CuaHumanInput::TypeText { text } => write!(f, "TypeText {{ {} characters }}", text.chars().count()),
+            // One key at a time says what was typed as well as its text does.
+            CuaHumanInput::PressKey { key, modifiers } if key.chars().count() == 1 => f.debug_struct("PressKey").field("key", &"a character").field("modifiers", modifiers).finish(),
+            CuaHumanInput::PressKey { key, modifiers } => f.debug_struct("PressKey").field("key", key).field("modifiers", modifiers).finish(),
+            CuaHumanInput::FocusTarget => f.write_str("FocusTarget"),
+        }
+    }
+}
+
+impl CuaHumanInput {
+    /// Whether this is input a node may be given, and if not, why: said to
+    /// the screen that sent it, so never with anything that was typed.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let on_frame = |points: &[f32]| if points.iter().all(|at| at.is_finite() && (0.0..=1.0).contains(at)) { Ok(()) } else { Err("a point is from 0 to 1 across and down the live picture") };
+        let held = |modifiers: &[String]| match modifiers {
+            many if many.len() > HUMAN_MODIFIERS_MOST => Err("at most 4 modifiers are held at once"),
+            some if some.iter().any(|name| !HUMAN_MODIFIERS.contains(&name.as_str())) => Err("a modifier is `ctrl`, `alt`, `shift` or `cmd`"),
+            _ => Ok(()),
+        };
+        match self {
+            CuaHumanInput::Click { x, y, count, modifiers, .. } => {
+                on_frame(&[*x, *y])?;
+                held(modifiers)?;
+                if (1..=3).contains(count) { Ok(()) } else { Err("a click's `count` is 1 to 3") }
+            }
+            CuaHumanInput::Drag { x1, y1, x2, y2 } => on_frame(&[*x1, *y1, *x2, *y2]),
+            CuaHumanInput::Scroll { x, y, dx, dy } => {
+                on_frame(&[*x, *y])?;
+                let far = |by: &i32| (-HUMAN_SCROLL_MOST..=HUMAN_SCROLL_MOST).contains(by);
+                if far(dx) && far(dy) { Ok(()) } else { Err("one scroll goes at most 50 notches") }
+            }
+            CuaHumanInput::TypeText { text } if text.is_empty() => Err("there is no text to type"),
+            CuaHumanInput::TypeText { text } if text.chars().count() > HUMAN_TEXT_MOST => Err("at most 4096 characters are typed at once"),
+            CuaHumanInput::TypeText { .. } => Ok(()),
+            CuaHumanInput::PressKey { key, modifiers } => {
+                held(modifiers)?;
+                if human_key(key) { Ok(()) } else { Err("that is no key a machine is told") }
+            }
+            CuaHumanInput::FocusTarget => Ok(()),
+        }
+    }
+
+    /// Whether it lands at a point of the live frame, so nothing can be made
+    /// of it without one.
+    pub fn points(&self) -> bool {
+        matches!(self, CuaHumanInput::Click { .. } | CuaHumanInput::Drag { .. } | CuaHumanInput::Scroll { .. })
+    }
+}
+
+/// Whether `key` names a key: one character that is written, or a name in
+/// small letters, digits and `_` (`enter`, `page_down`, `f5`).
+pub fn human_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > HUMAN_KEY_MOST {
+        return false;
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(one), None) => !one.is_control() && !one.is_whitespace(),
+        _ => key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+    }
+}
+
+/// A person's input for the desktop `thread` drives, which they took over
+/// ([`crate::wire::HubFrame::CuaInput`]). Never an order kept or answered: a
+/// press that comes late is not wanted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CuaInputOrder {
+    pub thread: ThreadId,
+    /// One more for each input of a screen's, from 1.
+    pub seq: u64,
+    pub event: CuaHumanInput,
+}
+
 /// Who holds a node's desktop now, and who waits for it, first first.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CuaLeaseSummary {
@@ -339,6 +547,13 @@ pub struct CuaLeaseSummary {
     pub since: Option<Millis>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<ThreadId>,
+    /// Who drives it for the holder: its agent, or a person who took it over.
+    /// The hold is the thread's either way.
+    #[serde(default, skip_serializing_if = "CuaController::is_agent")]
+    pub controller: CuaController,
+    /// Since when a person drives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_since: Option<Millis>,
 }
 
 impl CuaLeaseSummary {
@@ -393,6 +608,10 @@ pub struct ComputerUseStatus {
     /// The settings the node runs under now.
     #[serde(default)]
     pub settings: ComputerUseSettings,
+    /// The node takes a person's Take over of its desktop
+    /// ([`CUA_TAKEOVER_FEATURE`]). A node from before it says nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takeover_supported: bool,
 }
 
 impl ComputerUseStatus {
@@ -651,6 +870,9 @@ pub struct CuaPipFrameEvent {
     pub last_action_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<CuaCursor>,
+    /// What it is a picture of, from a node that says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<CuaTargetKind>,
 }
 
 /// How a thread's hold on its node's desktop stands.
@@ -707,12 +929,21 @@ pub enum CuaControl {
     /// machine, where there is one (macOS Automation, Accessibility and
     /// Screen Recording; the Wayland portal's screen and input grant).
     RequestPermission { permission: String },
+    /// A person takes over the desktop `thread` holds, or hands it back. The
+    /// hold, the driver and the agent's app and browser stay as they are.
+    /// Only to a node that says [`CUA_TAKEOVER_FEATURE`].
+    Takeover { thread: ThreadId, controller: CuaController },
+    /// Bring the window `thread` drives to the front of its desktop, for the
+    /// person who took it over. Only to a node that says
+    /// [`CUA_TAKEOVER_FEATURE`].
+    FocusTarget { thread: ThreadId },
 }
 
 impl CuaControl {
     /// Whether the hub keeps it for a node that is away, to give it when
     /// it is back: a restart, a release and a stop. A fresh look or a pane
-    /// opened hours later would mean nothing, so those are dropped.
+    /// opened hours later would mean nothing, so those are dropped; so is a
+    /// take over, whose person may be long gone.
     pub fn kept_while_away(&self) -> bool {
         matches!(self, CuaControl::Restart | CuaControl::StopThread { .. } | CuaControl::ReleaseLease)
     }
@@ -779,6 +1010,110 @@ mod tests {
         };
         assert_eq!(permissions.lacking(), [permission::SCREEN_RECORDING]);
         assert!(CuaPermissions::default().lacking().is_empty());
+    }
+
+    /// What a node or a hub from before takeover said still reads, and says
+    /// nothing new; what a newer one says of an agent's hold is what it was.
+    #[test]
+    fn takeover_adds_nothing_to_what_was_said_before_it() {
+        let old = r#"{"holder":"thr_01JD0000000000000000000001","since":5}"#;
+        let lease: CuaLeaseSummary = serde_json::from_str(old).unwrap();
+        assert_eq!((lease.controller, lease.human_since), (CuaController::Agent, None));
+        assert_eq!(serde_json::to_string(&lease).unwrap(), old);
+        let held = CuaLeaseSummary { controller: CuaController::Human, human_since: Some(9), ..lease };
+        let said = serde_json::to_value(&held).unwrap();
+        assert_eq!((said["controller"].as_str(), said["human_since"].as_i64()), (Some("human"), Some(9)));
+        assert_eq!(serde_json::from_value::<CuaLeaseSummary>(said).unwrap(), held);
+        let status: ComputerUseStatus = serde_json::from_str(r#"{"available":true}"#).unwrap();
+        assert!(!status.takeover_supported && serde_json::to_value(&status).unwrap().get("takeover_supported").is_none());
+        let frame: CuaPipFrameEvent =
+            serde_json::from_str(r#"{"thread_id":"thr_01JD0000000000000000000001","seq":1,"timestamp_ms":2,"mime_type":"image/jpeg","width":3,"height":4,"data_base64":"AA"}"#).unwrap();
+        assert!(frame.target_kind.is_none() && serde_json::to_value(&frame).unwrap().get("target_kind").is_none());
+        let states = [CuaLeaseState::Active, CuaLeaseState::Released, CuaLeaseState::StoppedByUser];
+        assert_eq!(states.map(|state| serde_json::to_value(state).unwrap()["state"].as_str().unwrap().to_owned()), ["active", "released", "stopped_by_user"]);
+    }
+
+    #[test]
+    fn a_takeover_is_never_kept_for_a_machine_that_is_away() {
+        let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
+        for (control, said) in [
+            (CuaControl::Takeover { thread: thread.clone(), controller: CuaController::Human }, serde_json::json!({ "do": "takeover", "thread": thread, "controller": "human" })),
+            (CuaControl::Takeover { thread: thread.clone(), controller: CuaController::Agent }, serde_json::json!({ "do": "takeover", "thread": thread, "controller": "agent" })),
+            (CuaControl::FocusTarget { thread: thread.clone() }, serde_json::json!({ "do": "focus_target", "thread": thread })),
+        ] {
+            assert!(!control.kept_while_away(), "{control:?}");
+            assert_eq!(serde_json::to_value(&control).unwrap(), said);
+            assert_eq!(serde_json::from_value::<CuaControl>(said).unwrap(), control);
+        }
+        assert!(CuaControl::StopThread { thread }.kept_while_away());
+    }
+
+    #[test]
+    fn a_persons_input_reads_back_as_written() {
+        use serde_json::json;
+        let click = CuaHumanInput::Click { x: 0.5, y: 0.25, button: CuaMouseButton::Left, count: 1, modifiers: vec![] };
+        for (event, said) in [
+            (click.clone(), json!({ "kind": "click", "x": 0.5, "y": 0.25, "button": "left", "count": 1 })),
+            (CuaHumanInput::Drag { x1: 0.0, y1: 0.5, x2: 1.0, y2: 0.75 }, json!({ "kind": "drag", "x1": 0.0, "y1": 0.5, "x2": 1.0, "y2": 0.75 })),
+            (CuaHumanInput::Scroll { x: 0.5, y: 0.5, dx: 0, dy: -3 }, json!({ "kind": "scroll", "x": 0.5, "y": 0.5, "dx": 0, "dy": -3 })),
+            (CuaHumanInput::TypeText { text: "hi".into() }, json!({ "kind": "type_text", "text": "hi" })),
+            (CuaHumanInput::PressKey { key: "c".into(), modifiers: vec!["cmd".into()] }, json!({ "kind": "press_key", "key": "c", "modifiers": ["cmd"] })),
+            (CuaHumanInput::FocusTarget, json!({ "kind": "focus_target" })),
+        ] {
+            assert_eq!(serde_json::to_value(&event).unwrap(), said);
+            assert_eq!(serde_json::from_value::<CuaHumanInput>(said).unwrap(), event);
+            assert_eq!(event.check(), Ok(()), "{event:?}");
+        }
+        assert_eq!(serde_json::from_value::<CuaHumanInput>(json!({ "kind": "click", "x": 0.5, "y": 0.25 })).unwrap(), click, "a plain left click is said short");
+    }
+
+    /// What was typed is in no log line, whatever carries it.
+    #[test]
+    fn what_a_person_types_is_never_in_debug() {
+        const TYPED: &str = "hunter2-correct-horse";
+        let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
+        let event = CuaHumanInput::TypeText { text: TYPED.into() };
+        assert_eq!(format!("{event:?}"), "TypeText { 21 characters }");
+        let order = CuaInputOrder { thread: thread.clone(), seq: 1, event: event.clone() };
+        let wanted = crate::client::ClientFrame::Get(crate::client::GetRequest { req: 1, what: crate::client::Wanted::CuaInput { thread, node: None, seq: 1, event } });
+        for said in [format!("{order:?}"), format!("{order:#?}"), format!("{:?}", crate::wire::HubFrame::CuaInput(order)), format!("{wanted:?}"), format!("{wanted:#?}")] {
+            assert!(!said.contains("hunter2") && !said.contains("horse"), "{said}");
+        }
+        assert!(!format!("{:?}", CuaHumanInput::PressKey { key: "q".into(), modifiers: vec![] }).contains('q'), "nor a character pressed alone");
+        assert!(format!("{:?}", CuaHumanInput::PressKey { key: "enter".into(), modifiers: vec![] }).contains("enter"));
+    }
+
+    #[test]
+    fn input_out_of_bounds_is_refused_and_never_said_back() {
+        let click = |x: f32, y: f32, count: u8, modifiers: &[&str]| CuaHumanInput::Click { x, y, button: CuaMouseButton::Left, count, modifiers: modifiers.iter().map(|m| (*m).to_owned()).collect() };
+        let key = |key: &str| CuaHumanInput::PressKey { key: key.into(), modifiers: vec![] };
+        for bad in [
+            click(-0.01, 0.5, 1, &[]),
+            click(0.5, 1.01, 1, &[]),
+            click(f32::NAN, 0.5, 1, &[]),
+            click(0.5, f32::INFINITY, 1, &[]),
+            click(0.5, 0.5, 0, &[]),
+            click(0.5, 0.5, 4, &[]),
+            click(0.5, 0.5, 1, &["hyper"]),
+            click(0.5, 0.5, 1, &["ctrl", "alt", "shift", "cmd", "ctrl"]),
+            CuaHumanInput::Drag { x1: 0.0, y1: 0.0, x2: 2.0, y2: 0.0 },
+            CuaHumanInput::Scroll { x: 0.5, y: 0.5, dx: 0, dy: 51 },
+            CuaHumanInput::Scroll { x: 0.5, y: 0.5, dx: i32::MIN, dy: 0 },
+            CuaHumanInput::TypeText { text: String::new() },
+            CuaHumanInput::TypeText { text: "é".repeat(HUMAN_TEXT_MOST + 1) },
+            key(""),
+            key(" "),
+            key("\n"),
+            key("Enter\n"),
+            key("a b"),
+            key(&"a".repeat(HUMAN_KEY_MOST + 1)),
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        for good in [click(0.0, 1.0, 3, &["ctrl", "alt", "shift", "cmd"]), CuaHumanInput::TypeText { text: "é".repeat(HUMAN_TEXT_MOST) }, key("é"), key("/"), key("page_down"), key("f12")] {
+            assert_eq!(good.check(), Ok(()), "{good:?}");
+        }
+        assert!(click(0.0, 0.0, 1, &[]).points() && !key("a").points() && !CuaHumanInput::FocusTarget.points());
     }
 
     #[test]

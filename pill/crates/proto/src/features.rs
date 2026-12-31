@@ -447,6 +447,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // or may send one, the hub speaks nothing, and replies are read aloud in
     // the device's own voice as before.
     hidden("hub_tts", "Hub-served Read aloud: local downloadable voice models and cloud TTS APIs"),
+    // Drawn only where the machine says it takes one too
+    // (`ComputerUseStatus::takeover_supported`). Unsaid, computer use's preview
+    // is watched and stopped as it was.
+    redpill("cua_takeover", "Computer use taken over: the agent held back while a person drives its desktop from any device, then handed back"),
 ];
 
 /// The features a hub says, and what it was told that names none.

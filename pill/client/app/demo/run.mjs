@@ -1531,6 +1531,17 @@ const server = createServer(async (req, res) => {
       return res.end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
     }
   }
+  // What a person did on the desktop they took over (`POST /__demo/cua-inputs`), in order, as the machine was told it.
+  if (path === "/__demo/cua-inputs" && req.method === "POST") {
+    try {
+      const out = await ask("cua_inputs", {});
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ ok: true, ...out }));
+    } catch (e) {
+      res.writeHead(500, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+    }
+  }
   // One of a thread's tools called as its harness would (`POST /__demo/tool {"thread", "tool", "arguments"}`): the hub's
   // answer, or its refusal. How a shot spends a secret lease for real (`job_start`'s `secret_leases`).
   if (path === "/__demo/tool" && req.method === "POST") {

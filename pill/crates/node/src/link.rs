@@ -4235,6 +4235,7 @@ mod tests {
             active_app: None,
             last_action_label: None,
             cursor: None,
+            target_kind: None,
         };
         link.pip(frame(thread(1), 1));
         assert!(!link.has_pip(), "none kept while the line is down");
@@ -4803,6 +4804,7 @@ mod tests {
             active_app: None,
             last_action_label: None,
             cursor: None,
+            target_kind: None,
         });
         node.link.connected.store(false, Ordering::Release);
 

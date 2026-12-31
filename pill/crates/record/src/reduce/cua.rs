@@ -248,9 +248,10 @@ fn kept(report: &ComputerUseStatus) -> ComputerUseStatus {
         host_app_name: kept_text(&report.host_app_name),
         generation: report.generation,
         last_error: kept_text(&report.last_error),
-        lease: CuaLeaseSummary { holder: report.lease.holder.clone(), since: report.lease.since, queued: report.lease.queued.iter().take(LIST_MOST).cloned().collect() },
+        lease: CuaLeaseSummary { holder: report.lease.holder.clone(), since: report.lease.since, queued: report.lease.queued.iter().take(LIST_MOST).cloned().collect(), controller: report.lease.controller, human_since: report.lease.human_since },
         permissions: CuaPermissions { items, source: kept_text(&report.permissions.source), checked_at: report.permissions.checked_at, extra },
         settings: report.settings,
+        takeover_supported: report.takeover_supported,
     }
 }
 

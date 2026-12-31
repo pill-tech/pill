@@ -631,8 +631,8 @@ impl Rows for RecordRows {
             // (as the owner) alone. Taken at once when they come
             // ([`Rows::ask_now`](pill_sync::Rows::ask_now)); here only on
             // the way any read goes.
-            wanted @ (Wanted::TerminalInput { .. } | Wanted::TerminalResize { .. } | Wanted::TerminalUnsubscribe { .. }) => {
-                let answer = self.files.terminals().now(line, req, &wanted).unwrap_or_else(|| Err("this hub does not answer that".into()));
+            wanted @ (Wanted::TerminalInput { .. } | Wanted::TerminalResize { .. } | Wanted::TerminalUnsubscribe { .. } | Wanted::CuaInput { .. }) => {
+                let answer = self.ask_now(line, &member, req, &wanted).unwrap_or_else(|| Err("this hub does not answer that".into()));
                 Box::pin(async move { answer })
             }
             wanted => self.ask(member, req, wanted),
@@ -647,6 +647,15 @@ impl Rows for RecordRows {
                 self.places.tts.cancel(line, session_id);
                 pill_proto::client::FeedFrame::Got(pill_proto::client::Got { req, rev: self.record.revision(), rows: Vec::new() })
             }));
+        }
+        // The owner's own hands on a desktop this line took over, which
+        // weighed who they are ([`crate::nodes::cua_takeover`]).
+        if let pill_proto::client::Wanted::CuaInput { thread, node, seq, event } = wanted {
+            let done = match self.places.nodes.get() {
+                Some(nodes) => nodes.cua_input(line, thread, node.as_ref(), *seq, event),
+                None => Err("the hub is still starting: retry".into()),
+            };
+            return Some(done.map(|()| pill_proto::client::FeedFrame::TerminalAck(pill_proto::terminal::TerminalAck { req })));
         }
         self.files.terminals().now(line, req, wanted)
     }
@@ -669,6 +678,9 @@ impl Rows for RecordRows {
         self.places.dictation.streams().line_closed(line);
         self.places.tts.line_closed(line);
         self.files.terminals().line_closed(line);
+        if let Some(nodes) = self.places.nodes.get() {
+            nodes.cua_line_closed(line);
+        }
     }
 
     fn picture(&self, at: String) -> Fut<'_, Result<Option<pill_sync::PictureData>, String>> {
@@ -2179,6 +2191,10 @@ impl Commands for MemberCommands {
             }
             Some(self.way.send_now(pill_proto::Actor::Member { member }, Some(id), &name, args, expect).await)
         })
+    }
+
+    fn send_unrecorded_on(&self, line: u64, member: pill_proto::MemberId, id: String, name: String, args: serde_json::Value, expect: Vec<pill_proto::Expect>) -> Fut<'_, Option<Result<Applied, Rejected>>> {
+        Box::pin(crate::nodes::cua_takeover::on_line(line, self.send_unrecorded(member, id, name, args, expect)))
     }
 }
 

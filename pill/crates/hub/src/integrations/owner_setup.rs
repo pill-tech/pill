@@ -995,6 +995,8 @@ pub(super) async fn unrecorded_step(way: &WayIn, actor: &Actor, pin: &SetupPin, 
         render if pill_proto::media_render::MEDIA_RENDER_COMMANDS.contains(&render) => return built_on_heap(|| media_render::command(way, actor, name, args)).await,
         // A cloud sandbox's screen taken over or handed back.
         pill_proto::SESSION_TAKEOVER_COMMAND => Box::pin(crate::sandbox_screens::command(way, actor, name, args)).await,
+        // The desktop a thread drives taken over or handed back.
+        pill_proto::CUA_TAKEOVER_COMMAND => Box::pin(crate::nodes::cua_takeover::command(way, actor, args)).await,
         _ => return None,
     };
     Some(done)

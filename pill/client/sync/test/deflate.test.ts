@@ -98,6 +98,7 @@ test("a frame that may carry a secret is never deflated, however long", () => {
   frames.push(["headers", connect({ kind: "bearer", extra_headers: { "X-Key": LONG } })]);
   frames.push(["a label alone", connect({ kind: "cookies", account_label: LONG })]);
   frames.push(["a paste", { t: "get", req: 1, what: "terminal_input", node: "nod_1", terminal_id: "pty-1", viewer_id: "v", seq: 1, data_b64: Buffer.from(LONG).toString("base64") }]);
+  frames.push(["typed on a desktop taken over", { t: "get", req: 1, what: "cua_input", thread: "thr_1", seq: 1, event: { kind: "type_text", text: LONG } }]);
   frames.push(["a read of no kind known", { t: "get", req: 1, what: "zz_new", note: LONG }]);
   // Those fields in a read or a command that may be deflated otherwise.
   for (const key of ["cookies", "extra_headers"]) {
