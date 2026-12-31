@@ -4274,6 +4274,14 @@ impl SessionsEngine {
         push_within(&self.inner.cancelled_sends, mark, CANCELLED_SEND_MARKS);
     }
 
+    /// The message `command` sends goes under `message_id` now: so does the
+    /// mark a Stop left on it.
+    pub(crate) fn cancelled_command_sends(&self, chat_id: &str, command_id: &str, message_id: &str) {
+        for mark in lock(&self.inner.cancelled_sends).iter_mut().filter(|mark| mark.of_command(chat_id, command_id)) {
+            mark.message = message_id.to_owned();
+        }
+    }
+
     /// For tests: [`Self::cancel_sent_command`] of messages each sent by a
     /// command of the same id. A Stop marks what it finds pending by its
     /// command ([`crate::doc_host::DocHost::cancel_pending_prompt`]).

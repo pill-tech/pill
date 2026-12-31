@@ -134,6 +134,15 @@ impl SessionCommandPayload {
         }
     }
 
+    /// Sends a run's or a steer's message under `id`.
+    pub fn set_message_id(&mut self, id: &str) {
+        match self {
+            Self::Run { message_id, .. } => *message_id = id.to_owned(),
+            Self::Steer { message_id, .. } => *message_id = Some(id.to_owned()),
+            _ => {}
+        }
+    }
+
     pub fn kind(&self) -> SessionCommandKind {
         match self {
             SessionCommandPayload::Run { .. } => SessionCommandKind::Run,
