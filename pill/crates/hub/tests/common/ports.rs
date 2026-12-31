@@ -5,9 +5,9 @@
 // `oauth_capture` unit tests (`pill/crates/node/src/oauth_capture.rs`, by
 // `include!`).
 //
-// The standard library, and on Windows `socket2` too, which the hub and the
-// node both depend on; no inner attributes or inner doc comments: `include!`
-// takes items only.
+// The standard library, `libc` on Unix and `socket2` on Windows, which the
+// hub and the node both depend on; no inner attributes or inner doc comments:
+// `include!` takes items only.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -281,14 +281,87 @@ impl TimedOutInARow {
 /// A port in `ports` nothing listens on now on IPv4 or IPv6 loopback, for a
 /// test to bind: the first free from `from` on, at the next place `given`
 /// counts (so never one given before by the same `given`), each looked at
-/// by [`probe`]. Panics when none is free, or, by [`TimedOutInARow`], when
-/// loopback connections keep timing out.
+/// by [`probe`], and this process's alone until it ends ([`claimed`]).
+/// Seen free is not enough: another test process looking before this one
+/// binds it, or while this one has let go of it, would see it free too, and
+/// the two would meet on it. Panics when none is free, or, by
+/// [`TimedOutInARow`], when loopback connections keep timing out.
 pub fn free_in(ports: std::ops::Range<u16>, from: u64, given: &AtomicU64) -> u16 {
-    free_in_by(ports, from, given, has_ipv6_loopback(), probe)
+    for _ in ports.clone() {
+        let port = free_in_by(ports.clone(), from, given, has_ipv6_loopback(), probe);
+        if claimed(port) {
+            return port;
+        }
+    }
+    panic!("every port in {ports:?} is claimed by another test process");
+}
+
+/// Claims `port` for this process among the user's test processes: false
+/// when another has it. The system lets go of it when this process ends,
+/// however it ends; a child never has it.
+///
+/// On Unix, by a lock on the byte at `port` of a file they share, opened
+/// once and never closed: closing any handle on it would let go of every
+/// claim. The lock is the whole process's, so it never keeps two tests of
+/// one process apart: a port this process already holds is claimed again,
+/// and answers true. What keeps them apart is the count [`free_in`] is
+/// given, which gives each port once until it wraps.
+#[cfg(unix)]
+pub fn claimed(port: u16) -> bool {
+    use std::os::fd::AsRawFd;
+    static CLAIMS: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+    let claims = CLAIMS.get_or_init(|| {
+        // SAFETY: only reads this process's user id.
+        let user = unsafe { libc::getuid() };
+        let path = std::env::temp_dir().join(format!("pill-hub-test-ports-{user}"));
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap_or_else(|err| panic!("the ports' claims, {}: {err}", path.display()))
+    });
+    // SAFETY: a `flock` is plain numbers, for which zero is a value.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    lock.l_start = libc::off_t::from(port);
+    lock.l_len = 1;
+    // SAFETY: an open file, and a `flock` that outlives the call.
+    if unsafe { libc::fcntl(claims.as_raw_fd(), libc::F_SETLK, &lock) } == 0 {
+        return true;
+    }
+    let err = std::io::Error::last_os_error();
+    assert!(matches!(err.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)), "port {port} could not be claimed: {err}");
+    false
+}
+
+/// The same claim on Windows, by a file of the port's own in the user's
+/// temporary folder, held open with no sharing: another process's open of
+/// it is refused while this one has it. The handle is kept until this
+/// process ends, and is not one a child inherits (no file opened this way
+/// is). The empty file stays behind: only an open handle on it is a claim.
+/// Unlike on Unix, the claim is the handle's, not the process's: a port this
+/// process already holds is refused to it too, and answers false.
+#[cfg(windows)]
+pub fn claimed(port: u16) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::{Mutex, PoisonError};
+    /// Another handle on the file is open: another claim's, or any other
+    /// program's (a virus scanner's, say), whatever it shares, since this
+    /// open shares nothing. Either way the port is passed over.
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    static CLAIMS: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+    let path = std::env::temp_dir().join(format!("pill-hub-test-port-{port}"));
+    match std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(&path) {
+        Ok(claim) => {
+            CLAIMS.lock().unwrap_or_else(PoisonError::into_inner).push(claim);
+            true
+        }
+        Err(err) => {
+            assert!(err.raw_os_error() == Some(ERROR_SHARING_VIOLATION), "port {port} could not be claimed, {}: {err}", path.display());
+            false
+        }
+    }
 }
 
 /// [`free_in`], connecting by `connect`, where the machine has IPv6
-/// loopback or not as `ipv6_loopback` says.
+/// loopback or not as `ipv6_loopback` says, and claiming none.
 pub fn free_in_by(
     ports: std::ops::Range<u16>,
     from: u64,

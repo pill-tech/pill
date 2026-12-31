@@ -5430,17 +5430,18 @@ async fn queued_up(queued: tokio::sync::oneshot::Receiver<()>) {
 /// Waits until `many` of `h`'s pulls, sweeps and deletes are at the names of
 /// 1Password's items: one holds them, and the rest wait their turn behind it.
 /// Told by the lock's own count: each keeps it from when it asks until it is
-/// done ([`names_held`]).
+/// done ([`names_held`]). That one has them is told by the lock itself: one
+/// that has only asked is counted too, and would let the next past it.
 async fn at_the_names(h: &Hub, many: usize) {
-    let mut at = 0;
+    let (mut at, mut held) = (0, false);
     for _ in 0..3_000 {
-        at = h.hub.way.keys.provider_names.lock().unwrap().get(&VaultProvider::OnePassword).map_or(0, |names| Arc::strong_count(names) - 1);
-        if at == many {
+        (at, held) = h.hub.way.keys.provider_names.lock().unwrap().get(&VaultProvider::OnePassword).map_or((0, false), |names| (Arc::strong_count(names) - 1, names.try_lock().is_err()));
+        if at == many && held {
             return;
         }
         later(20).await;
     }
-    panic!("{at} at the names, not {many}");
+    panic!("{at} at the names, not {many} (held: {held})");
 }
 
 /// Two hubs in one process, as every test's here are, share no names.

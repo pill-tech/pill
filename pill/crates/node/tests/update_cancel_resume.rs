@@ -12,7 +12,8 @@
 //!   self-check hangs. The cancel stops the self-check (its process gone)
 //!   and leaves nothing; a good release ordered after swaps.
 //! - **At the commit**: a cancel raced against the end of the drain, swept
-//!   from inside the drain to after the swap. Each run is one or the other,
+//!   from inside the drain to after the swap, its first and last held to
+//!   either side of the commit. Each run is one or the other,
 //!   whole: called off with nothing swapped and the trust state as it was,
 //!   or committed once and swapped whole with the manifest taken. Never a
 //!   half-swapped install, never both.
@@ -450,10 +451,15 @@ async fn a_cancel_mid_verify_stops_the_self_check_leaves_nothing_and_a_later_ord
 async fn a_cancel_racing_the_commit_is_either_called_off_whole_or_swapped_whole() {
     let _one = serial().await;
     const DRAIN: Duration = Duration::from_millis(200);
-    // From inside the drain to well after the swap, through its end.
-    let delays: Vec<Duration> = (0..12u64).map(|i| Duration::from_millis(i * 36)).collect();
+    // From inside the drain to well after the swap, through its end: raced,
+    // so which side of the commit each lands on is the machine's to say. The
+    // two sides themselves are not left to it: before them all, a drain that
+    // lasts until the cancel is answered, and after them, a cancel that waits
+    // until the update has ended.
+    let raced = (0..12u64).map(|i| Race::After(Duration::from_millis(i * 36)));
+    let races: Vec<Race> = std::iter::once(Race::InTheDrain).chain(raced).chain([Race::PastTheCommit]).collect();
     let mut outcomes = Vec::new();
-    for (n, delay) in delays.iter().copied().enumerate() {
+    for (n, race) in races.iter().copied().enumerate() {
         let seq = 30 + n as u64;
         let rel = release(NEW, seq, &good_files());
         let install = Install::new(&format!("cancel-resume-commit-{n}"));
@@ -466,45 +472,76 @@ async fn a_cancel_racing_the_commit_is_either_called_off_whole_or_swapped_whole(
         let _ends = Ends(id.clone());
         let said: Mutex<Said> = Mutex::new(Vec::new());
         let answer: Arc<Mutex<Option<Cancelled>>> = Arc::new(Mutex::new(None));
+        let (answered, ended) = (Arc::new(tokio::sync::Notify::new()), Arc::new(std::sync::Barrier::new(2)));
         let canceller: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
         let report = |state: NodeUpdateState, failure: Option<&update::Failure>| {
             said.lock().unwrap().push((state, failure.cloned()));
-            // As the drain begins, a cancel `delay` later, from another
-            // thread, as the line's reader would call it.
+            // As the drain begins, a cancel by `race`, from another thread,
+            // as the line's reader would call it.
             let mut canceller = canceller.lock().unwrap();
             if state == NodeUpdateState::Draining && canceller.is_none() {
-                let (id, answer) = (id.clone(), answer.clone());
+                let (id, answer, answered, ended) = (id.clone(), answer.clone(), answered.clone(), ended.clone());
                 *canceller = Some(std::thread::spawn(move || {
-                    std::thread::sleep(delay);
+                    match race {
+                        Race::InTheDrain => {}
+                        Race::After(delay) => std::thread::sleep(delay),
+                        Race::PastTheCommit => {
+                            ended.wait();
+                        }
+                    }
                     *answer.lock().unwrap() = Some(update::cancel(&id));
+                    answered.notify_one();
                 }));
             }
         };
-        let plan = tokio::time::timeout(Duration::from_secs(60), update::run_cancellable(&ctx, &the_order, &report, tokio::time::sleep(DRAIN), &cancel)).await.expect("the update ends");
+        // The drain's time runs from when it is waited for: a sleep made here
+        // would run while the release is fetched and checked, and on a busy
+        // machine be over before the drain began.
+        let drain = async {
+            match race {
+                Race::InTheDrain => answered.notified().await,
+                _ => tokio::time::sleep(DRAIN).await,
+            }
+        };
+        let plan = tokio::time::timeout(Duration::from_secs(60), update::run_cancellable(&ctx, &the_order, &report, drain, &cancel)).await.expect("the update ends");
+        if race == Race::PastTheCommit {
+            ended.wait();
+        }
         canceller.lock().unwrap().take().expect("the drain began").join().unwrap();
         update::end(&id);
         let said = said.into_inner().unwrap();
         let answer = answer.lock().unwrap().expect("the cancel was made");
         match answer {
             Cancelled::Stopped => {
-                assert!(plan.is_none(), "{delay:?}: called off, yet a restart: {said:?}");
-                assert_eq!(changes(&said), [NodeUpdateState::Staging, NodeUpdateState::Draining, NodeUpdateState::Current], "{delay:?}: {said:?}");
+                assert!(plan.is_none(), "{race:?}: called off, yet a restart: {said:?}");
+                assert_eq!(changes(&said), [NodeUpdateState::Staging, NodeUpdateState::Draining, NodeUpdateState::Current], "{race:?}: {said:?}");
                 assert!(!cancel.is_committed());
                 install.as_it_was(&before);
             }
             Cancelled::Committed => {
-                assert!(plan.is_some(), "{delay:?}: committed, yet nothing to restart on: {said:?}");
-                assert_eq!(changes(&said), [NodeUpdateState::Staging, NodeUpdateState::Draining, NodeUpdateState::Swapping], "{delay:?}: {said:?}");
+                assert!(plan.is_some(), "{race:?}: committed, yet nothing to restart on: {said:?}");
+                assert_eq!(changes(&said), [NodeUpdateState::Staging, NodeUpdateState::Draining, NodeUpdateState::Swapping], "{race:?}: {said:?}");
                 assert!(!cancel.is_cancelled());
                 install.swapped_whole(&before, seq);
             }
-            other => panic!("{delay:?}: the cancel found {other:?} with the order under way"),
+            other => panic!("{race:?}: the cancel found {other:?} with the order under way"),
         }
-        assert!(said.iter().all(|(_, failure)| failure.is_none()), "{delay:?}: {said:?}");
+        assert!(said.iter().all(|(_, failure)| failure.is_none()), "{race:?}: {said:?}");
         assert!(!update::draining() && update::active_order().is_none());
-        outcomes.push((delay, answer));
+        outcomes.push((race, answer));
     }
-    // The sweep reaches both sides of the commit.
-    assert!(outcomes.iter().any(|(_, a)| *a == Cancelled::Stopped), "{outcomes:?}");
-    assert!(outcomes.iter().any(|(_, a)| *a == Cancelled::Committed), "{outcomes:?}");
+    // Both sides of the commit are reached, each by the one held to it.
+    assert_eq!(outcomes.first(), Some(&(Race::InTheDrain, Cancelled::Stopped)), "{outcomes:?}");
+    assert_eq!(outcomes.last(), Some(&(Race::PastTheCommit, Cancelled::Committed)), "{outcomes:?}");
+}
+
+/// When a cancel comes, of the drain it is raced against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Race {
+    /// While it lasts, for certain: the drain ends once it is answered.
+    InTheDrain,
+    /// So long after it began.
+    After(Duration),
+    /// Once the update has ended, and before its order is let go of.
+    PastTheCommit,
 }

@@ -1665,8 +1665,8 @@ impl Drop for Scratch {
 /// before the node binds it ends the node with "Address already in use"
 /// while its test waits for a hello that never comes. These come from below
 /// the system's ephemeral range ([`fixed_ports`]), each one at most once per
-/// test process, from a point picked from the process id so test processes
-/// run side by side rarely meet.
+/// test process, and never one another test process was given
+/// ([`ports::claimed`]).
 ///
 /// Each is looked at by connecting, on IPv4 and IPv6 loopback
 /// ([`ports::free_in`]), never by binding; loopback connections that keep
