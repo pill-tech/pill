@@ -1647,7 +1647,8 @@ impl HubOps {
     /// the node's): each operation is attached and read once however
     /// little is left, and a wait spent already answers that at once.
     async fn wait_for(&self, thread: &ThreadId, asked: WaitFor, held: &Held<'_>, started: tokio::time::Instant) -> Result<Value, String> {
-        let until = started.checked_add(asked.wait).unwrap_or_else(tokio::time::Instant::now);
+        // Answered before the caller's harness gives up on the call.
+        let until = crate::call_hold::until(started.checked_add(asked.wait).unwrap_or_else(tokio::time::Instant::now));
         let mut handles = Vec::with_capacity(asked.ids.len());
         for id in &asked.ids {
             handles.push(self.attach(thread, id).await?);

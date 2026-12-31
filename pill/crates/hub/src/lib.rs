@@ -48,6 +48,7 @@ pub mod assistant;
 pub mod assistant_pulse;
 pub mod attachments;
 pub mod calendar;
+pub mod call_hold;
 pub mod jobs;
 mod job_folder_cache;
 pub mod job_output;
@@ -1087,6 +1088,9 @@ impl Hub {
         tools.set_read_deadline(crate::tools::read_deadline_for(config.tool_wait_ms));
         if let Some(ms) = config.peer_call_most_ms {
             tools.set_peer_call_most(ms);
+        }
+        if let Some(ms) = config.harness_hold_most_ms {
+            tools.set_harness_hold_most(ms);
         }
         if let Some(ms) = config.calling_most_ms {
             tools.set_calling_most(ms);

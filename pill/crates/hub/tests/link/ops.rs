@@ -95,6 +95,10 @@
 //!     its own monotonic clock: one spent already answers how the job stands
 //!     at once (its handle, or its end), one partly spent waits only what is
 //!     left, and `op_wait` the same.
+//! 34. A thread on a harness with a ceiling for a tool (Antigravity) is
+//!     answered under it, on a line with nothing wrong, by each call that
+//!     waits on purpose, as when its wait runs out; one on any other
+//!     harness waits as long as it asks.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -229,16 +233,24 @@ impl Ops {
     }
 
     async fn open_saying(name: &str, features: &[&str]) -> Ops {
+        Self::open_as(name, features, "a-harness", &[]).await
+    }
+
+    /// [`Ops::open_saying`], the asker on `harness`, the hub run with `env`.
+    async fn open_as(name: &str, features: &[&str], harness: &str, env: &[(&str, &str)]) -> Ops {
         let scratch = Scratch::new(name);
-        let hub = HubProcess::start(&scratch.dir, &[]);
+        let hub = HubProcess::start(&scratch.dir, env);
         let mut client = hub.client();
         client.harness("a-harness");
+        if harness != "a-harness" {
+            client.harness(harness);
+        }
         let (node_id, node_key) = hub.pair("the laptop");
         let stand = match StandIn::hello_full(&hub.address(), &node_id, &node_key, None, false, features).await {
             Greeted::Welcomed(stand, _) => stand,
             Greeted::Refused(why) => panic!("not welcomed: {why}"),
         };
-        let asker = thread_id(&client.created("thread.create", json!({ "title": "Asker", "harness": "a-harness" })));
+        let asker = thread_id(&client.created("thread.create", json!({ "title": "Asker", "harness": harness })));
         let peer = thread_id(&client.created("thread.create", json!({ "title": "Peer", "harness": "a-harness" })));
         Ops { _scratch: scratch, hub: Backing::Process(hub), client, node: Node { stand, held: Vec::new() }, asker, peer, seqs: HashMap::new(), calls: 0 }
     }
@@ -2010,4 +2022,58 @@ async fn a_wait_is_counted_from_when_the_hub_took_the_call() {
     assert_eq!((said["status"].as_str(), said["exit_code"].as_i64(), said["job_id"].as_str()), (Some("done"), Some(0), Some(job.as_str())), "{said}");
     assert_eq!(ops.calls_kept(), 0, "every call let go");
     o.stop().await;
+}
+
+/// 34. The hub's holds end under the ceiling of the calling thread's
+/// harness (set to 3 s here): an `op_wait` with its default wait, a job
+/// waited on, and a blocking question each answer how it stands, nothing
+/// given up, and what they waited on goes on. The peer, on a harness that
+/// waits as long as it asks, is held its whole wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_harness_with_a_ceiling_is_answered_under_it_and_what_it_waited_on_goes_on() {
+    const HELD: Duration = Duration::from_millis(2_800);
+    const WELL_UNDER: Duration = Duration::from_secs(12);
+    let mut o = Ops::open_as("ops-harness-ceiling", &["durable_steer"], "antigravity", &[("PILL_HUB_HARNESS_HOLD_MOST_MS", "3000")]).await;
+    o.both_running().await;
+    let (asker, peer) = (o.asker.clone(), o.peer.clone());
+
+    // An `op_wait` over a question and a job, neither settling.
+    let job = o.job(&asker, "cargo test").await;
+    o.says(&job, vec![JobOutKind::Started]).await;
+    let (op, question) = o.ask("Which branch?").await;
+    let asked = Instant::now();
+    let wait = o.call(&asker, "op_wait", json!({ "ids": [job, op], "mode": "all" })).await;
+    let said = o.answer_of(&wait, WELL_UNDER).await;
+    assert!(asked.elapsed() >= HELD, "held its most: {:?}", asked.elapsed());
+    assert_eq!((said["settled"].as_u64(), said["running"].as_u64()), (Some(0), Some(2)), "{said}");
+
+    // A question that blocks with no end: the turn still waits on it, and its answer comes into the turn.
+    let asked = Instant::now();
+    let blocking = o.call(&asker, "thread_ask_peer", json!({ "thread": peer, "text": "And which tag?", "blocking": true })).await;
+    let said = o.answer_of(&blocking, WELL_UNDER).await;
+    assert!(asked.elapsed() >= HELD, "held its most: {:?}", asked.elapsed());
+    assert_eq!(said["status"], "waiting", "{said}");
+    let tag = said["question"].as_str().expect("the question's id").to_owned();
+    o.answer(&tag, "v2.1.0").await;
+    o.node
+        .take("the answer, steered", QUICK, |frame| match frame {
+            HubFrame::Steer(steer) if steer.thread == asker && steer.message.text.contains("v2.1.0") => Some(()),
+            _ => None,
+        })
+        .await;
+
+    // What the first wait waited on went on: a wait again takes it.
+    let wait = o.call(&asker, "op_wait", json!({ "id": op })).await;
+    o.answer(&question, "main").await;
+    let said = o.answer_of(&wait, QUICK).await;
+    assert_eq!((said["status"].as_str(), said["answer"].as_str(), said["already_delivered"].as_bool()), (Some("answered"), Some("main"), Some(false)), "{said}");
+
+    // Another harness is held as long as it asks.
+    let theirs = o.job(&peer, "cargo build").await;
+    o.says(&theirs, vec![JobOutKind::Started]).await;
+    let asked = Instant::now();
+    let wait = o.call(&peer, "op_wait", json!({ "id": theirs, "wait_ms": 6_000 })).await;
+    let said = o.answer_of(&wait, QUICK).await;
+    assert!(asked.elapsed() >= Duration::from_millis(5_800), "its whole wait: {:?}", asked.elapsed());
+    assert_eq!(said["status"], "still_running", "{said}");
 }

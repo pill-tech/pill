@@ -34,7 +34,9 @@
 //! time the harness is told the hub did not answer: every call has a
 //! time, Memory's `recall_ask` the harnesses' own ceiling
 //! ([`RECALL_ASK_WAIT`]), a long poll (`board_read`, `board_task_claim`)
-//! the `wait` it asks for plus `LONG_POLL_GRACE`. A call the harness
+//! the `wait` it asks for plus `LONG_POLL_GRACE`; and none longer than its
+//! harness itself waits on a tool ([`answer_by`]), or the harness would say
+//! only that the call timed out. A call the harness
 //! cancels (`notifications/cancelled`), or whose relay ends, is no longer
 //! waited for or sent again. However a call stops being waited for before
 //! the hub answers (cancelled, its relay gone, its time up, its turn
@@ -137,6 +139,10 @@ const LONG_POLLS: [(&str, u64); 2] = [("board_read", READ_WAIT_MOST as u64), ("b
 /// B70: how long past a long poll's own `wait` the node still waits, so the
 /// hub's deadline (and a claim's last try after it) always answers first.
 const LONG_POLL_GRACE: Duration = Duration::from_secs(30);
+/// How far under its harness's own ceiling for a tool
+/// ([`pill_proto::api::harness_tool_ceiling`]) the node answers a call the
+/// hub has not: enough for the answer to reach the harness first.
+const HARNESS_CEILING_MARGIN: Duration = Duration::from_secs(5);
 /// The hub's limit on each git command it runs for a git handoff or origin
 /// call (the hub's `git_handoff::HUB_GIT_WAIT`, said again here as the node
 /// does not depend on the hub). The hub sets no deadline on the whole call:
@@ -701,22 +707,25 @@ impl Tools {
     /// A hub that takes it is told, so it stops doing the call, only when
     /// the call went out ([`Waiting::transmitted`]): a call that never left
     /// was never seen, and a cancel of it would only queue behind nothing.
-    fn given_up(&self, waiting: &Waiting) {
+    /// Whether the hub was told.
+    fn given_up(&self, waiting: &Waiting) -> bool {
         let frame = &waiting.frame;
         if let Some(evict) = self.evict_to.get() {
             evict(&frame.call);
         }
         if !waiting.transmitted {
             tracing::info!(thread = %frame.thread, tool = %frame.tool, call = %frame.call, "a call nobody waits for any longer never left the node: the hub is not told");
-            return;
+            return false;
         }
         if !self.hub_cancels.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         if let Some(to) = self.cancel_to.get() {
             tracing::info!(thread = %frame.thread, tool = %frame.tool, call = %frame.call, "a call nobody waits for any longer: the hub is told to stop it");
             to(CancelToolCall { call: frame.call.clone(), thread: frame.thread.clone() });
+            return true;
         }
+        false
     }
 
     /// A call waiting for the hub, put as [`ask_hub_reply`] puts it, not yet
@@ -1738,7 +1747,7 @@ async fn call(node: &Arc<Node>, thread: &ThreadId, params: Value) -> Result<Tool
     }
     let frame = ToolCallFrame { call: uuid::Uuid::new_v4().simple().to_string(), thread: thread.clone(), tool: name.clone(), arguments, at: now_ms() };
     let wait = Duration::from_millis(node.shared.settings().tool_wait_ms.unwrap_or(DEFAULT_WAIT_MS));
-    let reply = ask_hub_reply(&node.shared.tools, frame, wait, kind, |frame| node.link.send(NodeFrame::ToolCall(frame))).await?;
+    let reply = ask_hub_reply(&node.shared.tools, frame, wait, answer_by(&row.harness), kind, |frame| node.link.send(NodeFrame::ToolCall(frame))).await?;
     let reply = with_decodable_images(reply).await;
     if reply.undecodable {
         tracing::warn!(%thread, tool = %runs_tool, via = %name, "a call's answer carried a picture that does not decode: left out, and the model told");
@@ -1781,7 +1790,19 @@ fn settled(result: ToolResult) -> Result<ToolReply, String> {
 /// [`ask_hub_reply`], its text alone: for tests.
 #[cfg(test)]
 async fn ask_hub_as(tools: &Tools, frame: ToolCallFrame, wait: Duration, kind: CallKind, send: impl FnMut(ToolCallFrame)) -> Result<String, String> {
-    ask_hub_reply(tools, frame, wait, kind, send).await.map(|reply| reply.text)
+    ask_hub_reply(tools, frame, wait, None, kind, send).await.map(|reply| reply.text)
+}
+
+/// The most a call from a thread on `harness` is waited for, whatever
+/// [`wait_for`] says: [`HARNESS_CEILING_MARGIN`] under the time the harness
+/// itself gives a tool. Past that the harness gives up first and tells its
+/// agent only that the call timed out, never whether it left the node or
+/// may still be running ([`late`]). A hub that knows the ceiling answers a
+/// call it holds on purpose before this (its `call_hold`); one that does
+/// not, or a call sent again after the hub restarted, ends here. None for a
+/// harness that waits as long as the node does.
+fn answer_by(harness: &str) -> Option<Duration> {
+    pill_proto::api::harness_tool_ceiling(harness).map(|ceiling| ceiling.saturating_sub(HARNESS_CEILING_MARGIN))
 }
 
 /// [`ask_hub`] for a call of `kind`: if the hub does not answer in time,
@@ -1794,7 +1815,9 @@ async fn ask_hub_as(tools: &Tools, frame: ToolCallFrame, wait: Duration, kind: C
 /// the call's. While it waits it stays in [`Tools::waiting`], paused: never
 /// sent again by a reconnect meanwhile, and answered at once if its
 /// thread's turn is stopped.
-async fn ask_hub_reply(tools: &Tools, frame: ToolCallFrame, wait: Duration, kind: CallKind, mut send: impl FnMut(ToolCallFrame)) -> Result<ToolReply, String> {
+///
+/// `most` ([`answer_by`]) caps the wait, [`wait_for`]'s own included.
+async fn ask_hub_reply(tools: &Tools, frame: ToolCallFrame, wait: Duration, most: Option<Duration>, kind: CallKind, mut send: impl FnMut(ToolCallFrame)) -> Result<ToolReply, String> {
     let started = tokio::time::Instant::now();
     // A call put back to wait out a busy hub went out already: the hub
     // answered it.
@@ -1806,7 +1829,9 @@ async fn ask_hub_reply(tools: &Tools, frame: ToolCallFrame, wait: Duration, kind
     let mut answered = put(false, false);
     let _forget = Forget { tools, call: frame.call.clone() };
     send(frame.clone());
-    let wait = wait_for(&frame.tool, &frame.arguments, wait);
+    let own = wait_for(&frame.tool, &frame.arguments, wait);
+    let wait = most.map_or(own, |most| own.min(most));
+    let capped = wait < own;
     let deadline = started + wait;
     let thread = &frame.thread;
     let tool = runs(&frame.tool, &frame.arguments).tool.into_owned();
@@ -1822,15 +1847,15 @@ async fn ask_hub_reply(tools: &Tools, frame: ToolCallFrame, wait: Duration, kind
                 // out: the link cannot put it on the line after this says
                 // it never left. Gone already (answered or stopped as its
                 // time ran out): said as one that went out.
-                let transmitted = match tools.take(&frame.call) {
+                let (transmitted, stopped) = match tools.take(&frame.call) {
                     Some(given) => {
-                        tools.given_up(&given);
-                        given.transmitted
+                        let told = tools.given_up(&given);
+                        (given.transmitted, told)
                     }
-                    None => true,
+                    None => (true, false),
                 };
-                tracing::warn!(%thread, tool = %tool, via = %frame.tool, call = %frame.call, phase = phase.stalled(), node_waiting = waiting, transmitted, "the hub did not answer a call in time");
-                return Err(late(tool, wait, phase, waiting, kind, Attempt::of(&frame, transmitted)));
+                tracing::warn!(%thread, tool = %tool, via = %frame.tool, call = %frame.call, phase = phase.stalled(), node_waiting = waiting, transmitted, capped, "the hub did not answer a call in time");
+                return Err(late(tool, wait, phase, waiting, kind, Attempt { capped, stopped, ..Attempt::of(&frame, transmitted) }));
             }
         };
         let again = result.error.as_deref().and_then(busy_retry_after).filter(|after| retries < BUSY_RETRIES && tokio::time::Instant::now() + *after < deadline);
@@ -2157,38 +2182,56 @@ fn replayed(mut frame: ToolCallFrame, elapsed: Duration) -> ToolCallFrame {
 /// (nothing of it was done); one that did, if a command, is told how to
 /// retry it safely ([`Attempt`]), and a call that does something outside
 /// the record that it may still be running.
+///
+/// One that went out on a line still up, and was cut short by its harness's
+/// own limit ([`answer_by`], [`Attempt::capped`]) before the time the node
+/// would give the hub, is no silence of the hub's: it says the harness's
+/// limit was reached (`phase=harness_limit`), and what became of the call.
 fn late(tool: &str, wait: Duration, phase: LinkPhase, waiting: usize, kind: CallKind, attempt: Attempt) -> String {
     let seconds = wait.as_secs().max(1);
-    let stalled = format!("(phase={}, node_waiting={waiting})", phase.stalled());
+    let limited = attempt.capped && attempt.transmitted && phase == LinkPhase::Connected;
+    let head = if limited {
+        format!("no answer yet after {seconds} seconds, the most this harness lets a tool call wait (phase=harness_limit, node_waiting={waiting}; the hub is connected)")
+    } else {
+        format!("the hub did not answer within {seconds} seconds (phase={}, node_waiting={waiting})", phase.stalled())
+    };
     match (tool, kind) {
-        ("recall_ask", _) => format!("the hub never answered within {seconds} seconds {stalled}: use recall_search, then recall_read on what it finds, instead"),
-        _ if !attempt.transmitted => format!("the hub did not answer within {seconds} seconds {stalled}: the call never left this node (nothing was changed; safe to retry)"),
+        ("recall_ask", _) if limited => format!("{head}: use recall_search, then recall_read on what it finds, instead"),
+        ("recall_ask", _) => format!("the hub never answered within {seconds} seconds (phase={}, node_waiting={waiting}): use recall_search, then recall_read on what it finds, instead", phase.stalled()),
+        _ if !attempt.transmitted => format!("{head}: the call never left this node (nothing was changed; safe to retry)"),
+        // Given up, a blocking consult is stopped by the hub.
+        ("consult_model", _) if limited && attempt.stopped => {
+            format!("{head}: a consult this call was waiting on was stopped with it and will not answer. Ask again with `blocking: false`, and its answer comes into this thread")
+        }
+        // Its question stays open, and its answer is steered into the turn.
+        ("thread_ask_peer", _) if limited => format!("{head}: the question may be asked already, and its answer then comes into your turn. Asking the same again (same thread, same words) does not ask it twice"),
+        (_, CallKind::Reads) if limited => format!("{head}: nothing was changed, and it is safe to call again"),
         // A fetch that went out may still land its ref: what to look at,
         // and where, before fetching again.
-        ("branch_fetch", CallKind::MayRun) => format!("the hub did not answer within {seconds} seconds {stalled}: the call may still be running. Check the target ref (`ref_name`, default `refs/pill/handoffs/<branch>`) in the fetched folder before retrying"),
-        ("git_fetch", CallKind::MayRun) => format!("the hub did not answer within {seconds} seconds {stalled}: the call may still be running. Check the target ref (`target_ref`, default `refs/remotes/origin/<branch>`, `refs/tags/<tag>` or `refs/pill/handoffs/commits/<12 hex>`) in the fetched folder before retrying"),
-        (_, CallKind::Command) if attempt.keyed => format!("the hub did not answer within {seconds} seconds {stalled}: the change may still be made; retrying with the same idempotency_key is safe (made once)"),
+        ("branch_fetch", CallKind::MayRun) => format!("{head}: the call may still be running. Check the target ref (`ref_name`, default `refs/pill/handoffs/<branch>`) in the fetched folder before retrying"),
+        ("git_fetch", CallKind::MayRun) => format!("{head}: the call may still be running. Check the target ref (`target_ref`, default `refs/remotes/origin/<branch>`, `refs/tags/<tag>` or `refs/pill/handoffs/commits/<12 hex>`) in the fetched folder before retrying"),
+        (_, CallKind::Command) if attempt.keyed => format!("{head}: the change may still be made; retrying with the same idempotency_key is safe (made once)"),
         // An upload that went out may have landed: where to look for it
         // before sending it again.
-        ("wiki_asset_upload", CallKind::Command) => format!("the hub did not answer within {seconds} seconds {stalled}: the upload may still have succeeded. Check with `wiki_asset_list` (retrying the same bytes deduplicates to the same asset)"),
-        ("deliverable_register", CallKind::Command) => format!("the hub did not answer within {seconds} seconds {stalled}: the registration may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) before retrying"),
-        ("deliverable_commit_revision", CallKind::Command) => format!("the hub did not answer within {seconds} seconds {stalled}: the revision may still have been added. Check with `deliverables_revisions` before retrying"),
+        ("wiki_asset_upload", CallKind::Command) => format!("{head}: the upload may still have succeeded. Check with `wiki_asset_list` (retrying the same bytes deduplicates to the same asset)"),
+        ("deliverable_register", CallKind::Command) => format!("{head}: the registration may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) before retrying"),
+        ("deliverable_commit_revision", CallKind::Command) => format!("{head}: the revision may still have been added. Check with `deliverables_revisions` before retrying"),
         ("deliverable_commit", CallKind::MayRun) => format!(
-            "the hub did not answer within {seconds} seconds {stalled}: the commit may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) (or `deliverables_revisions` for an existing deliverable) before retrying to avoid creating a duplicate"
+            "{head}: the commit may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) (or `deliverables_revisions` for an existing deliverable) before retrying to avoid creating a duplicate"
         ),
         ("media_render_update", CallKind::MayRun) => {
-            format!("the hub did not answer within {seconds} seconds {stalled}: the update may still have been made and its output registered. Check with `media_render_status` before retrying")
+            format!("{head}: the update may still have been made and its output registered. Check with `media_render_status` before retrying")
         }
         // Through `tool_run` the hub reads a key only inside `args`.
         (_, CallKind::Command) if attempt.via_tool_run => format!(
-            "the hub did not answer within {seconds} seconds {stalled}: the change may still be made. Check before retrying (a new idempotency_key will not deduplicate against this unkeyed attempt; pass the same idempotency_key inside `args` from the first attempt when retries must be once-only)"
+            "{head}: the change may still be made. Check before retrying (a new idempotency_key will not deduplicate against this unkeyed attempt; pass the same idempotency_key inside `args` from the first attempt when retries must be once-only)"
         ),
         (_, CallKind::Command) if IDEMPOTENCY_SCHEMA_TOOLS.contains(&tool) => format!(
-            "the hub did not answer within {seconds} seconds {stalled}: the change may still be made. Check before retrying (a new idempotency_key will not deduplicate against this unkeyed attempt; pass the same idempotency_key from the first attempt when retries must be once-only)"
+            "{head}: the change may still be made. Check before retrying (a new idempotency_key will not deduplicate against this unkeyed attempt; pass the same idempotency_key from the first attempt when retries must be once-only)"
         ),
-        (_, CallKind::Command) => format!("the hub did not answer within {seconds} seconds {stalled}: the change may still be made. Check before retrying"),
-        (_, CallKind::MayRun) => format!("the hub did not answer within {seconds} seconds {stalled}: the call may still be running. Check before retrying"),
-        (_, CallKind::Reads) => format!("the hub did not answer within {seconds} seconds {stalled}"),
+        (_, CallKind::Command) => format!("{head}: the change may still be made. Check before retrying"),
+        (_, CallKind::MayRun) => format!("{head}: the call may still be running. Check before retrying"),
+        (_, CallKind::Reads) => head,
     }
 }
 
@@ -2200,20 +2243,24 @@ const IDEMPOTENCY_SCHEMA_TOOLS: &[&str] = &["channel_send", "channel_react", "ch
 
 /// What a call the hub did not answer in time was, as [`late`] tells a
 /// retry: whether it went out at all, whether it gave an idempotency key
-/// (at its top, or in a `tool_run` call's `args`), and whether it ran
-/// through `tool_run`.
+/// (at its top, or in a `tool_run` call's `args`), whether it ran through
+/// `tool_run`, whether its harness's limit ([`answer_by`]) ended its wait
+/// before the node's own time for it, and whether the hub was told to stop
+/// it as it was given up ([`Tools::given_up`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Attempt {
     pub transmitted: bool,
     pub keyed: bool,
     pub via_tool_run: bool,
+    pub capped: bool,
+    pub stopped: bool,
 }
 
 impl Attempt {
     fn of(frame: &ToolCallFrame, transmitted: bool) -> Self {
         let run = runs(&frame.tool, &frame.arguments);
         let keyed = run.arguments.get("idempotency_key").and_then(Value::as_str).is_some_and(|key| !key.trim().is_empty());
-        Attempt { transmitted, keyed, via_tool_run: run.through_run() }
+        Attempt { transmitted, keyed, via_tool_run: run.through_run(), ..Attempt::default() }
     }
 }
 
@@ -3058,6 +3105,104 @@ mod tests {
         assert!(tools.waiting().is_empty(), "never sent again");
     }
 
+    /// A harness that gives up on a tool before the node would is answered
+    /// just before it does, so its agent reads where the call stood and
+    /// whether it may be retried, not a bare timeout. Seen live: an
+    /// `integration_exec` with `timeout_s: 150` (195 s here) that met a hub
+    /// restart, on Antigravity (180 s).
+    #[tokio::test(start_paused = true)]
+    async fn a_call_is_answered_before_its_harness_gives_up_on_it() {
+        let ceiling = pill_proto::api::ANTIGRAVITY_TOOL_CEILING;
+        let most = answer_by("antigravity").expect("Antigravity gives up at 3 minutes");
+        assert_eq!(most, Duration::from_secs(175));
+        for waits in ["claude-code", "codex", "opencode", ""] {
+            assert_eq!(answer_by(waits), None, "{waits:?} waits as long as the node");
+        }
+
+        let tools = Tools::open().unwrap();
+        let settings = Duration::from_millis(DEFAULT_WAIT_MS);
+        let arguments = json!({ "integration": "github", "args": ["run", "watch", "1"], "timeout_s": 150 });
+        let frame = |call: &str, tool: &str, arguments: Value| ToolCallFrame { call: call.into(), thread: pill_proto::IdGen::new().id(1), tool: tool.into(), arguments, at: 1 };
+        assert!(wait_for("integration_exec", &arguments, settings) > ceiling, "the node alone would outlast the harness");
+        // The hub's own answer to that run (its limit and 15 s) still fits.
+        assert!(Duration::from_secs(150 + 15) < most);
+
+        // The line down the whole time: it never left, and is safe to retry.
+        let began = tokio::time::Instant::now();
+        let why = ask_hub_reply(&tools, frame("unsent", "integration_exec", arguments.clone()), settings, Some(most), CallKind::MayRun, |_| {}).await.unwrap_err();
+        assert_eq!(began.elapsed(), most);
+        assert_eq!(why, "the hub did not answer within 175 seconds (phase=hub_disconnected, node_waiting=1): the call never left this node (nothing was changed; safe to retry)");
+        // Sent, then the hub went away: it may still be running.
+        let why = ask_hub_reply(&tools, frame("sent", "integration_exec", arguments.clone()), settings, Some(most), CallKind::MayRun, |frame| assert!(tools.mark_transmitted(&frame.call))).await.unwrap_err();
+        assert!(why.ends_with("the call may still be running. Check before retrying"), "{why}");
+        // Run through `tool_run`, the same.
+        let began = tokio::time::Instant::now();
+        let through = json!({ "name": "integration_exec", "args": arguments });
+        ask_hub_reply(&tools, frame("through", TOOL_RUN, through), settings, Some(most), CallKind::MayRun, |_| {}).await.unwrap_err();
+        assert_eq!(began.elapsed(), most);
+
+        // The cap never lengthens a wait, and no cap leaves it whole.
+        let began = tokio::time::Instant::now();
+        ask_hub_reply(&tools, frame("short", "wiki_read", json!({})), settings, Some(most), CallKind::Reads, |_| {}).await.unwrap_err();
+        assert_eq!(began.elapsed(), settings);
+        let began = tokio::time::Instant::now();
+        ask_hub_reply(&tools, frame("whole", "integration_exec", arguments), settings, None, CallKind::MayRun, |_| {}).await.unwrap_err();
+        assert_eq!(began.elapsed(), Duration::from_secs(195));
+        assert!(tools.waiting().is_empty(), "none is sent again");
+    }
+
+    /// On a line still up, a call its harness's limit cut short is not the
+    /// hub's silence: it says the limit was reached and what became of the
+    /// call. A blocking consult was stopped (the hub is told as the call is
+    /// given up), never "may still be running"; a quiet long poll changed
+    /// nothing. A call within the node's own time is still the hub's.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_cut_by_its_harness_on_a_line_still_up_says_so() {
+        let tools = Tools::open().unwrap();
+        let cancelled = Arc::new(Mutex::new(Vec::new()));
+        tools.cancel_to(Box::new({
+            let cancelled = cancelled.clone();
+            move |cancel| cancelled.lock().unwrap().push(cancel.call)
+        }));
+        tools.hub_cancels(true);
+        tools.set_link_phase(LinkPhase::Connected);
+        let most = answer_by("antigravity");
+        let settings = Duration::from_millis(DEFAULT_WAIT_MS);
+        let head = "no answer yet after 175 seconds, the most this harness lets a tool call wait (phase=harness_limit, node_waiting=1; the hub is connected)";
+        let consult = json!({ "question": "q", "model": "m" });
+        let stopped = format!("{head}: a consult this call was waiting on was stopped with it and will not answer. Ask again with `blocking: false`, and its answer comes into this thread");
+        for (call, tool, arguments, said) in [
+            ("consult", "consult_model", consult.clone(), stopped.clone()),
+            ("through", TOOL_RUN, json!({ "name": "consult_model", "args": consult.clone() }), stopped),
+            ("ops", "op_wait", json!({ "id": "cst_1" }), format!("{head}: nothing was changed, and it is safe to call again")),
+            ("board", "board_read", json!({ "channel": "waves/", "wait": 300 }), format!("{head}: nothing was changed, and it is safe to call again")),
+            ("peer", "thread_ask_peer", json!({ "blocking": true }), format!("{head}: the question may be asked already, and its answer then comes into your turn. Asking the same again (same thread, same words) does not ask it twice")),
+            ("job", "job_start", json!({ "command": "make", "wait_ms": 300_000 }), format!("{head}: the change may still be made. Check before retrying")),
+            ("exec", "integration_exec", json!({ "timeout_s": 300 }), format!("{head}: the call may still be running. Check before retrying")),
+        ] {
+            let kind = match tool {
+                "consult_model" | TOOL_RUN | "integration_exec" => CallKind::MayRun,
+                "thread_ask_peer" | "job_start" => CallKind::Command,
+                _ => CallKind::Reads,
+            };
+            let frame = ToolCallFrame { call: call.into(), thread: pill_proto::IdGen::new().id(1), tool: tool.into(), arguments, at: 1 };
+            let why = ask_hub_reply(&tools, frame, settings, most, kind, |frame| assert!(tools.mark_transmitted(&frame.call))).await.unwrap_err();
+            assert_eq!(why, said, "{call}");
+            assert_eq!(cancelled.lock().unwrap().last().map(String::as_str), Some(call), "the hub is told");
+        }
+
+        // The hub silent past the node's own time, with no limit reached.
+        let read = |call: &str| ToolCallFrame { call: call.into(), thread: pill_proto::IdGen::new().id(1), tool: "wiki_read".into(), arguments: json!({}), at: 1 };
+        let why = ask_hub_reply(&tools, read("short"), settings, most, CallKind::Reads, |frame| assert!(tools.mark_transmitted(&frame.call))).await.unwrap_err();
+        assert_eq!(why, "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=1)");
+        // A hub never told to stop it (one from before cancels): the consult
+        // may well go on, and is not said to be stopped.
+        tools.hub_cancels(false);
+        let frame = ToolCallFrame { call: "untold".into(), thread: pill_proto::IdGen::new().id(1), tool: "consult_model".into(), arguments: consult, at: 1 };
+        let why = ask_hub_reply(&tools, frame, settings, most, CallKind::MayRun, |frame| assert!(tools.mark_transmitted(&frame.call))).await.unwrap_err();
+        assert_eq!(why, format!("{head}: the call may still be running. Check before retrying"));
+    }
+
     /// A call the hub did not answer in time says where it stalled: the
     /// line down, the hub not answering the hello, or connected and
     /// silent; with how many calls the node was waiting on. One that may
@@ -3396,7 +3541,7 @@ mod tests {
             }
             let wait = UPLOAD_FROM_FOLDER_WAIT + LONG_POLL_GRACE;
             for via_tool_run in [false, true] {
-                let said = |transmitted: bool, keyed: bool| late(tool, wait, LinkPhase::Connected, 1, kind, Attempt { transmitted, keyed, via_tool_run });
+                let said = |transmitted: bool, keyed: bool| late(tool, wait, LinkPhase::Connected, 1, kind, Attempt { transmitted, keyed, via_tool_run, ..Attempt::default() });
                 for keyed in [false, true] {
                     assert_eq!(said(false, keyed), format!("{head}the call never left this node (nothing was changed; safe to retry)"), "{tool} never sent");
                 }
@@ -3567,12 +3712,12 @@ mod tests {
     fn a_late_call_says_whether_it_left_the_node_and_what_its_key_does() {
         let wait = Duration::from_millis(DEFAULT_WAIT_MS);
         let head = "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=1): ";
-        let sent = |keyed: bool, via_tool_run: bool| Attempt { transmitted: true, keyed, via_tool_run };
+        let sent = |keyed: bool, via_tool_run: bool| Attempt { transmitted: true, keyed, via_tool_run, ..Attempt::default() };
         let late_as = |tool: &str, kind: CallKind, attempt: Attempt| late(tool, wait, LinkPhase::Connected, 1, kind, attempt);
         let never = format!("{head}the call never left this node (nothing was changed; safe to retry)");
         for (tool, kind) in [("channel_send", CallKind::Command), ("board_post", CallKind::Command), ("consult_model", CallKind::MayRun), ("wiki_read", CallKind::Reads)] {
             assert_eq!(late_as(tool, kind, Attempt::default()), never, "{tool}");
-            assert_eq!(late_as(tool, kind, Attempt { keyed: true, via_tool_run: true, transmitted: false }), never, "{tool}");
+            assert_eq!(late_as(tool, kind, Attempt { keyed: true, via_tool_run: true, ..Attempt::default() }), never, "{tool}");
         }
         let keyed = format!("{head}the change may still be made; retrying with the same idempotency_key is safe (made once)");
         assert_eq!(late_as("channel_send", CallKind::Command, sent(true, false)), keyed);
@@ -3604,7 +3749,7 @@ mod tests {
             assert!(!Attempt::of(&frame("channel_send", json!({ "idempotency_key": blank })), true).keyed, "{blank}");
         }
         assert_eq!(Attempt::of(&frame(TOOL_RUN, json!({ "name": "item_file", "args": { "idempotency_key": "k" } })), true), sent(true, true));
-        assert_eq!(Attempt::of(&frame(TOOL_RUN, json!({ "name": "item_file", "args": {} })), false), Attempt { transmitted: false, keyed: false, via_tool_run: true });
+        assert_eq!(Attempt::of(&frame(TOOL_RUN, json!({ "name": "item_file", "args": {} })), false), Attempt { via_tool_run: true, ..Attempt::default() });
     }
 
     /// A `channel_send` is waited for at least 60 s, 15 s more for each
@@ -4693,7 +4838,7 @@ mod tests {
         let thread: ThreadId = pill_proto::IdGen::new().id(1);
         let frame = |tool: &str, arguments: Value| ToolCallFrame { call: "c".into(), thread: thread.clone(), tool: tool.into(), arguments, at: 1 };
         let keyed = |tool: &str, arguments: Value| Attempt::of(&frame(tool, arguments), true);
-        let through = |keyed: bool| Attempt { transmitted: true, keyed, via_tool_run: true };
+        let through = |keyed: bool| Attempt { transmitted: true, keyed, via_tool_run: true, ..Attempt::default() };
         assert_eq!(keyed(TOOL_RUN, json!({ "name": "item_file", "arguments": { "idempotency_key": "k" } })), through(true));
         assert_eq!(keyed("pill_call_tool", json!({ "name": "item_file", "args": { "idempotency_key": "k" } })), through(true));
         assert_eq!(keyed(TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": "item_file", "arguments": { "idempotency_key": "k" } } })), through(true));
@@ -4705,8 +4850,8 @@ mod tests {
         // Refused by the hub (it runs nothing), or `tool_find` called
         // directly by a harness's name for it: neither runs a tool through
         // `tool_run`. (`tool_find` named inside `tool_run` is through it.)
-        assert_eq!(keyed(TOOL_RUN, json!({ "name": "item_file", "arguments": [1] })), Attempt { transmitted: true, keyed: false, via_tool_run: false });
-        assert_eq!(keyed("pill_search_tools", json!({ "query": "q" })), Attempt { transmitted: true, keyed: false, via_tool_run: false });
+        assert_eq!(keyed(TOOL_RUN, json!({ "name": "item_file", "arguments": [1] })), Attempt { transmitted: true, ..Attempt::default() });
+        assert_eq!(keyed("pill_search_tools", json!({ "query": "q" })), Attempt { transmitted: true, ..Attempt::default() });
         assert_eq!(keyed(TOOL_RUN, json!({ "name": "pill_search_tools", "args": { "query": "q" } })), through(false));
         // Labels name the tool the call runs, in any shape.
         let call = |tool: &str, input: Value| json!({ "kind": "mcp", "server": SERVER, "tool": tool, "input": input });

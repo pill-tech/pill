@@ -948,3 +948,39 @@ async fn board_tasks_and_search_keep_the_longer_default_list() {
     assert_eq!((read["threads"].as_array().unwrap().len(), read["more"].clone()), (15, json!(true)), "{read}");
     hub.stop().await;
 }
+
+/// A thread on a harness with a ceiling for a tool (Antigravity, held here
+/// to 2 s) is answered under it by a quiet long poll and a claim with
+/// nothing ready, however long they ask to wait: nothing new, as when the
+/// wait runs out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_poll_is_answered_under_its_harness_ceiling() {
+    let scratch = Scratch::new("board-harness-ceiling");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESS_HOLD_MOST_MS", "2000")]);
+    let mut client = hub.client();
+    client.harness("antigravity");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let project = client.created("project.create", json!({ "name": "Spring launch" }));
+    client.done("board.create_channel", json!({ "project": project, "path": "venue" }));
+    let thread = client.created("thread.create", json!({ "title": "Book the venue", "project": project, "harness": "antigravity" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Book the venue" }));
+    let turn: StartTurn = node
+        .until("a turn", |frame| match frame {
+            HubFrame::StartTurn(turn) => Some(turn.clone()),
+            _ => None,
+        })
+        .await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &tid, 1)).await;
+
+    let asked = std::time::Instant::now();
+    let read = read_back(&answer(&mut node, call("p1", &tid, "board_read", json!({ "channel": "venue", "after": 1_000, "wait": 300 }))).await);
+    assert!((1_800..12_000).contains(&asked.elapsed().as_millis()), "{:?}: {read}", asked.elapsed());
+    let asked = std::time::Instant::now();
+    let claimed = answer(&mut node, call("p2", &tid, "board_task_claim", json!({ "ready": "venue", "wait": 300 }))).await;
+    assert!(claimed.error.as_deref().is_some_and(|why| why.contains("nothing_ready")), "{claimed:?}");
+    assert!((1_800..12_000).contains(&asked.elapsed().as_millis()), "{:?}", asked.elapsed());
+}

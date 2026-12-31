@@ -1578,6 +1578,32 @@ impl Node {
     }
 }
 
+/// 11. A blocking consult of a thread whose harness gives up on a tool
+/// before the consult's wait (Antigravity, held here to 3 s), on a node with
+/// nothing wrong: answered `still_running` with its id before that, the
+/// consult never stopped, and its answer comes into the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_consult_past_its_harness_ceiling_goes_on_and_comes_back_into_the_thread() {
+    let scratch = Scratch::new("consult-harness-ceiling");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_DEMO_SEATS", "1"), ("PILL_HUB_HARNESS_HOLD_MOST_MS", "3000")]);
+    let mut w = World::on(scratch, hub, DETACHING).await;
+    w.client.harness("antigravity");
+    let thread = w.client.created("thread.create", json!({ "title": "Planner", "harness": "antigravity" }));
+    w.turn_for(&thread, "Plan the locking").await;
+    let thread = w.thread.clone();
+    let asked = Instant::now();
+    let call = w.consult(json!({ "question": "Which lock first?", "model": MODEL, "harness": "claude-code" })).await;
+    let running = card(&w.node.entry(&thread, true).await);
+    let job = w.node.job().await;
+    let still = w.answer_of(&call, Duration::from_secs(12)).await;
+    assert!(asked.elapsed() >= Duration::from_millis(2_800), "held its most: {:?}", asked.elapsed());
+    assert_eq!((still["status"].as_str(), still["op"].as_str()), (Some("still_running"), Some(running.id.as_str())), "{still}");
+    w.node.not_cancelled(&job, Duration::from_secs(2)).await;
+    w.node.answer(&job, Some("The outer one, always."), None).await;
+    let told = w.node.told(&thread, "The outer one, always.").await;
+    assert!(told.contains(&running.id), "{told}");
+}
+
 /// A blocking consult with a short wait, on a node that detaches: its call
 /// answered `still_running`, the job never stopped.
 async fn detached(w: &mut World, question: &str) -> (String, AskHarness) {

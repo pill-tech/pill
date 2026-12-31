@@ -631,7 +631,7 @@ async fn claim(way: &WayIn, shown: Shown, actor: &Actor, id: Option<String>, mut
     if wait == 0 || asked.seq.is_some() {
         return way.send_now_shown(shown, actor.clone(), id, "board.task_claim", args, expect).await;
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(wait));
+    let deadline = crate::call_hold::until(tokio::time::Instant::now() + Duration::from_secs(u64::from(wait)));
     let project = match reader(&way.record, actor, asked.project.clone()).await {
         Ok(who) => who.project,
         // Refused as the record refuses it.
@@ -2129,7 +2129,7 @@ async fn answer_board_read(record: &Record, actor: &Actor, name: &str, args: Val
         who.scope(&scope)?;
     }
     let wait = asked.wait.unwrap_or(0).min(READ_WAIT_MOST);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(wait));
+    let deadline = crate::call_hold::until(tokio::time::Instant::now() + Duration::from_secs(u64::from(wait)));
     // Woken only when some board moves (`Record::follow_board`), and
     // read again only when this project's has: never on every
     // commit of the workspace.

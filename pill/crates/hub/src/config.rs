@@ -349,6 +349,10 @@ pub struct Config {
     /// [`pill_proto::PEER_CALL_MOST`] only (a longer one is held to it):
     /// for tests, and harnesses with a shorter ceiling for a tool call.
     pub peer_call_most_ms: Option<u64>,
+    /// The longest a call is held for a thread whose harness has a ceiling
+    /// for a tool, lower than [`crate::call_hold::most_for`] only (a longer
+    /// one is held to it): for tests.
+    pub harness_hold_most_ms: Option<u64>,
     /// The longest a call of a thread's in flight spares its turn from
     /// quiet handling. It lowers both bounds of that sparing: how long the
     /// turn's oldest call has been held, and how long the turn itself has
@@ -782,6 +786,7 @@ impl Config {
             helper_wait_ms: None,
             tool_wait_ms: None,
             peer_call_most_ms: None,
+            harness_hold_most_ms: None,
             calling_most_ms: None,
             order_ms: 30_000,
             forced: true,
@@ -1078,6 +1083,7 @@ impl Config {
         config.helper_wait_ms = number("PILL_HUB_HELPER_WAIT_MS")?;
         config.tool_wait_ms = number("PILL_HUB_TOOL_WAIT_MS")?;
         config.peer_call_most_ms = number("PILL_HUB_PEER_CALL_MOST_MS")?;
+        config.harness_hold_most_ms = number("PILL_HUB_HARNESS_HOLD_MOST_MS")?;
         config.calling_most_ms = number("PILL_HUB_CALLING_MOST_MS")?;
         config.gateway = match var("PILL_HUB_GATEWAY") {
             Some(off) if off.trim() == "off" => None,

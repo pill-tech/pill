@@ -7880,6 +7880,9 @@ pub struct Tools {
     /// The longest one blocking `thread_ask_peer` call is held
     /// ([`pill_proto::PEER_CALL_MOST`] unless set lower).
     peer_call_most_ms: std::sync::atomic::AtomicU64,
+    /// The longest a call is held for a thread whose harness has a ceiling
+    /// for a tool ([`crate::call_hold::most_for`] unless set lower).
+    harness_hold_most_ms: std::sync::atomic::AtomicU64,
     /// The longest a call in flight spares its turn from quiet handling
     /// ([`CALLING_MOST`] unless set lower).
     calling_most_ms: std::sync::atomic::AtomicU64,
@@ -7991,6 +7994,7 @@ impl Tools {
             slow_call_ms: std::sync::atomic::AtomicU64::new(SLOW_CALL_MS),
             read_deadline_ms: std::sync::atomic::AtomicU64::new(DEFAULT_HUB_READ_DEADLINE.as_millis() as u64),
             peer_call_most_ms: std::sync::atomic::AtomicU64::new(pill_proto::PEER_CALL_MOST as u64),
+            harness_hold_most_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
             calling_most_ms: std::sync::atomic::AtomicU64::new(CALLING_MOST.as_millis() as u64),
             call_log: Mutex::new(VecDeque::new()),
             busy_log: Mutex::new(BusyLog::default()),
@@ -8035,7 +8039,7 @@ impl Tools {
         // A `tool_run` call is the tool it names, as a node's is (one of
         // today's, which reads every shape).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), NodeReads::EveryShape);
-        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &via, Arc::new(crate::record::CallTiming::new()), &Arc::new(CallStart::default()))).await;
+        let Ran { content, error, .. } = Box::pin(self.timed_run_for_harness(&frame, &via, Arc::new(crate::record::CallTiming::new()), &Arc::new(CallStart::default()))).await;
         self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
@@ -8599,6 +8603,13 @@ impl Tools {
         self.peer_call_most_ms.store(ms.clamp(1, pill_proto::PEER_CALL_MOST as u64), std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Holds a call for a thread whose harness has a ceiling for a tool at
+    /// most `ms` (at least 1 ms, never more than
+    /// [`crate::call_hold::most_for`]).
+    pub fn set_harness_hold_most(&self, ms: u64) {
+        self.harness_hold_most_ms.store(ms.max(1), std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Spares a turn from quiet handling for a call in flight at most `ms`
     /// (at least 1 ms, never more than [`CALLING_MOST`]).
     pub fn set_calling_most(&self, ms: u64) {
@@ -8702,7 +8713,20 @@ impl Tools {
     /// Does a call once it is let in, timed (`timing`): a read that may be
     /// stopped is given the hub's deadline, and answers where it stalled if
     /// it passes; a command is never cut short. A slow call is logged.
+    /// Held as long as it asks to wait: no harness waits on it (a thread's
+    /// own call on the hub's socket).
     async fn timed_run(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &Arc<CallStart>) -> Ran {
+        Box::pin(self.timed_call(frame, via, timing, start, false)).await
+    }
+
+    /// [`Tools::timed_run`] of a call its thread's harness made and waits
+    /// on: one that waits on purpose is held under that harness's ceiling
+    /// ([`Tools::call_hold`]).
+    async fn timed_run_for_harness(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &Arc<CallStart>) -> Ran {
+        Box::pin(self.timed_call(frame, via, timing, start, true)).await
+    }
+
+    async fn timed_call(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &Arc<CallStart>, from_harness: bool) -> Ran {
         let (_active, _) = Counted::enter(&self.active);
         let held = Held::of(&frame.tool, &frame.arguments);
         let long = held.long();
@@ -8719,7 +8743,12 @@ impl Tools {
             // From when the call came in: a wait to be started at all is a
             // wait for its turn too.
             timing.admitted(timing.started().elapsed(), self.active_calls());
-            let (content, error) = self.run(frame, via, start).await;
+            let hold = if from_harness && long { self.call_hold(&frame.thread, timing.started()).await } else { None };
+            let run = self.run_on_heap(frame, via, start);
+            let (content, error) = match hold {
+                Some(hold) => crate::call_hold::CALL_HOLD.scope(hold, run).await,
+                None => run.await,
+            };
             drop(turn);
             Ran { content, error, transient: false }
         };
@@ -8766,6 +8795,18 @@ impl Tools {
         let harness = self.way.record.read(move |store| store.thread_harnesses(&of)).await.ok()?.remove(thread);
         let started = crate::record::CALL_TIMING.try_with(|timing| tokio::time::Instant::from_std(timing.started())).unwrap_or_else(|_| tokio::time::Instant::now());
         crate::recall_budget::RecallBudget::for_harness(harness.as_deref(), started)
+    }
+
+    /// How long a call of `thread`'s that came in at `started` may be held,
+    /// where its harness gives up on a tool sooner than the call may ask to
+    /// wait ([`crate::call_hold`]). None where it waits as long, or its
+    /// harness cannot be read.
+    async fn call_hold(&self, thread: &ThreadId, started: std::time::Instant) -> Option<crate::call_hold::CallHold> {
+        let of = vec![thread.clone()];
+        let harness = self.way.record.read_fast(move |store| store.thread_harnesses(&of)).await.ok()?.remove(thread)?;
+        let set = std::time::Duration::from_millis(self.harness_hold_most_ms.load(std::sync::atomic::Ordering::Relaxed));
+        let most = crate::call_hold::most_for(&harness)?.min(set);
+        Some(crate::call_hold::CallHold::within(tokio::time::Instant::from_std(started), most))
     }
 
     /// Whether a call of `tool` may be stopped where it stands when its
@@ -8977,7 +9018,7 @@ impl Tools {
         }
         let key = (frame.thread.clone(), frame.call.clone());
         let mut settle = Settle { tools: self, key: key.clone(), serial, armed: true };
-        let Ran { mut content, error, transient } = self.timed_run(&frame, &via, timing, &start).await;
+        let Ran { mut content, error, transient } = self.timed_run_for_harness(&frame, &via, timing, &start).await;
         // A picture's bytes carried beside the text, for a node that shows
         // them ([`split_images`]): never in the text as base64 there.
         let images = if takes_images && error.is_none() { split_images(&frame.tool, &mut content) } else { Vec::new() };
@@ -9053,6 +9094,12 @@ impl Tools {
         let bytes = content.len() + error.as_ref().map_or(0, String::len);
         self.way.tool_payloads.record(self.counted_as(&frame.tool), &frame.arguments, bytes);
         (content, error)
+    }
+
+    /// [`Tools::run`] on the heap, for the same reason as
+    /// [`Tools::dispatch_on_heap`].
+    fn run_on_heap<'a>(&'a self, frame: &'a ToolCallFrame, via: &'a Via, start: &'a CallStart) -> crate::deliverables::OnHeap<'a, (String, Option<String>)> {
+        Box::pin(self.run(frame, via, start))
     }
 
     /// The name a call's answer is counted under: a tool this hub has (a
@@ -9689,6 +9736,13 @@ impl Tools {
                     } else {
                         (self.peer_call_most(), false)
                     };
+                    // Nor longer than its harness waits on the call: the
+                    // record's margin included, or the node gives it up
+                    // first. Its own time counts from when the node made it.
+                    let (most, cap_margin) = match crate::call_hold::CallHold::current() {
+                        Some(hold) => (most.min(i64::try_from(hold.most.as_millis()).unwrap_or(i64::MAX)), true),
+                        None => (most, cap_margin),
+                    };
                     let over = self.wait_for_peer(&frame.thread, watch, &question, frame.at, most, cap_margin).await;
                     self.peer_entries.wait_over(&question, &over);
                     (peer_wait_answer(command_answer(&applied), &question, over).to_string(), None, ArgsWrong::None)
@@ -9933,8 +9987,8 @@ impl Tools {
     /// call that stops waiting leaves any later outcome to the runner,
     /// which steers it into the asking turn.
     ///
-    /// No call is held longer than [`pill_proto::PEER_CALL_MOST`], under
-    /// every harness's own ceiling for a tool call: a longer wait (or one
+    /// No call is held longer than [`pill_proto::PEER_CALL_MOST`], nor than
+    /// its harness waits on a tool ([`crate::call_hold`]): a longer wait (or one
     /// with no end) goes on in the record, and the call says so
     /// ([`WaitOver::StillWaits`], with the wait's end and the asked
     /// thread's state), so the turn asks the same again to go on waiting.
@@ -9944,7 +9998,8 @@ impl Tools {
     /// only what is left of its most ([`peer_call_slice`]).
     ///
     /// `most` is what one call may be held; with `cap_margin` (a question
-    /// made blocking by its `wait` alone) the call never outlasts `most`,
+    /// made blocking by its `wait` alone, or a harness with a ceiling of its
+    /// own, [`crate::call_hold`]) the call never outlasts `most`,
     /// the record's margin included.
     async fn wait_for_peer(&self, thread: &ThreadId, mut watch: crate::peer_waits::PeerWatch, question: &str, call_at: pill_proto::Millis, most: pill_proto::Millis, cap_margin: bool) -> crate::peer_waits::WaitOver {
         use crate::peer_waits::WaitOver;

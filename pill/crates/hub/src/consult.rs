@@ -2030,7 +2030,8 @@ impl Consults {
     }
 
     /// How long a blocking call of `thread` waits: its `asked.wait` less
-    /// what a replay `spent`, held short of an older node's own limit.
+    /// what a replay `spent`, held short of an older node's own limit and
+    /// of its harness's ([`crate::call_hold`]).
     fn wait_for(&self, wired: &Wired, thread: &ThreadId, holder: Option<&NodeId>, asked: &Asked, spent: Duration) -> Duration {
         let mut wait = if asked.blocking { asked.wait.saturating_sub(spent) } else { Duration::ZERO };
         // A node older than detaching consults gives the call up sooner:
@@ -2041,6 +2042,11 @@ impl Consults {
             let says = |feature: &str| runner.as_ref().is_some_and(|runner| wired.nodes.says(runner, feature));
             if let Some(cap) = wait_cap(says(THREAD_ENTRY_FEATURE), says(CONSULT_DETACH_FEATURE), asked, spent) {
                 wait = wait.min(cap);
+            }
+            // Answered before the caller's harness gives up on the call,
+            // which would stop the consult: past it, it goes on.
+            if let Some(hold) = crate::call_hold::CallHold::current() {
+                wait = wait.min(hold.left(spent));
             }
         }
         wait

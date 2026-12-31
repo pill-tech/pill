@@ -1974,6 +1974,23 @@ pub fn harness_id(name: &str) -> String {
     }
 }
 
+/// How long Antigravity's MCP client waits on one tool call before it gives
+/// up (`MCP tool call to server "pill" timed out after 3m0s`): fixed in the
+/// CLI, never a setting Pill passes it.
+pub const ANTIGRAVITY_TOOL_CEILING: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// How long a harness waits on one tool call before it gives up on it, where
+/// that is shorter than Pill may take; `None` for a harness that waits as
+/// long as the node does (Claude Code, Codex: Pill sets their ceiling to
+/// the engine's own) or one not known. The hub holds Memory's answer under
+/// it, and the node every call it waits on.
+pub fn harness_tool_ceiling(harness: &str) -> Option<std::time::Duration> {
+    match harness_id(harness).as_str() {
+        "antigravity" => Some(ANTIGRAVITY_TOOL_CEILING),
+        _ => None,
+    }
+}
+
 /// Whether a read-only run of `harness` keeps its read-only measure by the
 /// driver's own means, as the engine's `zeron_harness::Harness::holds_read_only`
 /// says (Claude Code, Codex, Codex Security): the one list the hub weighs a

@@ -22,10 +22,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-/// How long Antigravity's MCP client waits on one tool call before it gives
-/// up (`MCP tool call to server "pill" timed out after 3m0s`): fixed in the
-/// CLI, never a setting Pill passes it.
-pub const ANTIGRAVITY_TOOL_CEILING: Duration = Duration::from_secs(180);
+/// How long a harness waits on one tool call, said once for the hub and the
+/// node.
+pub use pill_proto::api::{ANTIGRAVITY_TOOL_CEILING, harness_tool_ceiling};
 
 /// How far under the harness's ceiling Memory's answer is given: the node's
 /// and the harness's own hops, and an answer of many kilobytes sent back.
@@ -35,17 +34,6 @@ pub const CEILING_MARGIN: Duration = Duration::from_secs(45);
 /// follows it (the sources picked, the answer written to the record) still
 /// lands within the budget.
 pub const SYNTHESIS_MARGIN: Duration = Duration::from_secs(5);
-
-/// How long a harness waits on one tool call before it gives up on it, where
-/// that is shorter than Memory may take; `None` for a harness that waits as
-/// long as the node does (Claude Code, Codex: Pill sets their ceiling to
-/// the engine's own) or one not known.
-pub fn harness_tool_ceiling(harness: &str) -> Option<Duration> {
-    match harness {
-        "antigravity" => Some(ANTIGRAVITY_TOOL_CEILING),
-        _ => None,
-    }
-}
 
 /// Memory's budget for one call: when its answer must be given by, and the
 /// ceiling it was set under.
