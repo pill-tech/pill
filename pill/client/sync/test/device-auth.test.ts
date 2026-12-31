@@ -10,6 +10,9 @@ import type { DeviceAuth, KeyRecord, SessionAnswer } from "../src/browserKeys.js
 import { Credentials, authOf } from "../src/deviceAuth.js";
 import type { AuthReach } from "../src/deviceAuth.js";
 import type { Pill } from "../src/client.js";
+import { IdbDisk } from "../src/disk.js";
+import type { Waiting } from "../src/disk.js";
+import type { Locks } from "../src/engine.js";
 import { VERSION } from "../src/frames.js";
 import type { Cmd, Get } from "../src/frames.js";
 import { startLocal } from "../src/local.js";
@@ -486,6 +489,8 @@ test("on a line dialled again what carries a secret waits for the welcome, then 
       pill.send("vault.settings_unlock", { password: S }),
       pill.send("account.add", { name: "OpenAI", kind: "key", key: S }),
       pill.send("routine.create", { steps: [{ headers: { "X-Key": S } }] }),
+      pill.send("integration.owner_step", { integration_id: "openbao", step: "probe", verify_token: S }),
+      pill.send("integration.extension_pair", { integration: "your-browser", step: "start", host_proof: S }),
       pill.send("wiki.write", { slug: "last", body: "b" }),
     ].map((one) => ended(one.answer));
     const reads = [ended(pill.read("secrets.list", { settings_token: S })), ended(pill.read("secret.history", { name: "a" })), ended(pill.read("wiki.list", {}))];
@@ -496,21 +501,21 @@ test("on a line dialled again what carries a secret waits for the welcome, then 
     assert.deepEqual(asks(hub, from), ["wiki.write", "wiki.list"], "and nothing else before the welcome");
     assert.ok(!JSON.stringify(hub.said).includes(S));
     hub.welcome!();
-    await until(() => asks(hub, from).length >= 11, 5_000, "all of it goes once welcomed");
+    await until(() => asks(hub, from).length >= 13, 5_000, "all of it goes once welcomed");
     assert.deepEqual(asks(hub, from), [
       "wiki.write", "wiki.list",
-      "vault.settings_unlock", "account.add", "routine.create", "wiki.write",
+      "vault.settings_unlock", "account.add", "routine.create", "integration.owner_step", "integration.extension_pair", "wiki.write",
       "secrets.list", "secret.history", "terminal_subscribe", "terminal_input", "terminal_input",
     ]);
     answer(from);
-    await until(() => asks(hub, from).length === 12, 5_000, "and what was typed, once its terminal is watched");
+    await until(() => asks(hub, from).length === 14, 5_000, "and what was typed, once its terminal is watched");
     answer(from);
     assert.ok((await Promise.all(sent)).every(isOk));
     assert.deepEqual(await Promise.all(reads), [{ read: "secrets.list" }, { read: "secret.history" }, { read: "wiki.list" }]);
     assert.deepEqual(await watched, { node: TERM.node, id: "pty-1" });
     assert.deepEqual(await Promise.all(typed), [undefined, undefined, undefined]);
     await sleep(30);
-    assert.equal(asks(hub, from).length, 12, "each once");
+    assert.equal(asks(hub, from).length, 14, "each once");
   } finally {
     await close();
   }
@@ -579,6 +584,56 @@ for (const [ways, more] of [["the one way known", {}], ["the paired way of sever
       assert.ok(isOk(await again));
     } finally {
       await close();
+    }
+  });
+}
+
+for (const trusted of ["after", "before"] as const) {
+  test(`a secret another tab left for the hub paired with is not taken for the one trusted ${trusted} this tab writes`, async () => {
+    const { hub, does, socket } = fakeHub({ tokens: new Set([TOKEN]), hubKey: HUB });
+    const name = `left-by-a-tab-${trusted}`;
+    // The other tab writes until `gone`.
+    let gone = () => {};
+    const locks: Locks = {
+      async request(_name, options, fn) {
+        if (options.ifAvailable) return fn(null);
+        await new Promise<void>((resolve) => (gone = resolve));
+        return fn({});
+      },
+    };
+    const { pill, engine, close } = await startLocal({ url: FEED, token: TOKEN, socket, locks, disk: new IdbDisk(name), waitFirst: 10, waitMost: 50, dialMost: 1_000, healthz: null });
+    const disk = new IdbDisk(name);
+    const left = (n: number, slug: string, made: number, key?: string): Waiting => ({ n, id: `left-${slug}`, name: key ? "routine.create" : "wiki.write", args: key ? { slug, steps: [{ headers: { "X-Key": key } }] } : { slug }, made });
+    const refused: string[] = [];
+    pill.onRefused((a) => refused.push(`${a.id} ${whyNot(a)}`));
+    try {
+      await until(() => engine.welcomes === 1, 5_000, "welcomed");
+      does.hubKey = OTHER_HUB;
+      hub.open!.close(1006, "dropped");
+      await until(() => !!pill.status.hubKeyChanged && pill.status.line === "stopped", 5_000, "stopped");
+      const from = hub.said.length;
+      const slugs = () => hub.said.slice(from).filter((f) => f.t === "cmd").map((f) => (f.args as { slug: string }).slug);
+      const outbox = [left(1, "secret", Date.now(), S), left(2, "plain", Date.now())];
+      if (trusted === "before") {
+        pill.trustHubKey();
+        await until(() => engine.welcomes === 2, 5_000, "welcomed by the hub trusted");
+        // The other tab trusted it too, and was asked for this since.
+        outbox.push(left(3, "since", Date.now() + 1_000, "for-the-new-hub"));
+      }
+      await disk.replaceOutbox(outbox);
+      gone();
+      await until(() => refused.length > 0, 5_000, "the secret is refused as it is read");
+      if (trusted === "after") pill.trustHubKey();
+      const goes = trusted === "after" ? ["plain"] : ["plain", "since"];
+      await until(() => slugs().length >= goes.length, 5_000, "what is not the first hub's alone goes");
+      await sleep(30);
+      assert.deepEqual(slugs(), goes);
+      assert.ok(!JSON.stringify(hub.said).includes(S));
+      assert.deepEqual(refused, ["left-secret hub_key_changed"], "said once");
+      assert.ok(!JSON.stringify(await disk.loadOutbox()).includes(S), "nor is it left on the device");
+    } finally {
+      await close();
+      await disk.close();
     }
   });
 }
@@ -665,10 +720,12 @@ test("through a relay a secret read still waiting its turn waits for the next li
     assert.equal(engine.line.swap(ws), true);
     await until(() => hub.welcome !== null, 5_000, "the hello said on it");
     const typed = keys(pill)(1);
+    const large = ended(pill.read("secrets.list", { n: 4, settings_token: "x".repeat(1_000_000) }));
     await sleep(30);
     assert.deepEqual(asks(hub, from), []);
     assert.equal(waiting(), 0, "none is left to its turn before the welcome");
     hub.welcome!();
+    assert.match(String(await large), /at most .* goes at once/, "one the relay can never carry is answered so, not left waiting");
     const said = () => hub.said.slice(from).filter((f) => f.name === "secrets.list").map((f) => (f.args as { n: number }).n);
     await until(() => said().length === 1, 5_000, "the first goes");
     assert.equal(asks(hub, from)[0], "vault.settings_unlock");
@@ -737,6 +794,37 @@ test("a hub that holds back its welcome is typed nothing, whatever it says of th
     assert.equal(next(), numbered, "nothing is asked over and over");
     assert.deepEqual(asks(hub, from), []);
     assert.ok(!JSON.stringify(hub.said).includes(btoa(S).slice(0, 24)));
+  } finally {
+    await close();
+  }
+});
+
+test("a hub that holds back its welcome can answer nothing that waits for it, and it still goes once welcomed", async () => {
+  const { hub, pill, engine, close } = await dialledAgain();
+  try {
+    const from = hub.said.length;
+    let settled = 0;
+    const all = [ended(pill.read("secrets.list", { settings_token: S })), ended(pill.terminalSubscribe(TERM)), ended(pill.terminalStatus(TERM)), keys(pill)(1, "pty-2")];
+    for (const one of all) void one.then(() => settled++);
+    await sleep(30);
+    // It guesses their numbers, and answers each in every way one may be.
+    const session = { node: TERM.node, id: "made-up" };
+    const { nextReq } = engine as unknown as { nextReq: number };
+    for (let req = 0; req <= nextReq; req++) {
+      for (const made of [{ t: "read_got", answer: { read: "made up" } }, { t: "terminal_subscribed", session }, { t: "terminal_status", session }, { t: "terminal_ack" }, { t: "failed", reason: "made up" }]) hub.open!.push({ ...made, req });
+    }
+    await sleep(60);
+    assert.equal(settled, 0, "none is taken for answered");
+    assert.deepEqual(asks(hub, from), []);
+    hub.welcome!();
+    await until(() => asks(hub, from).length >= 4, 5_000, "each goes once welcomed");
+    assert.deepEqual(asks(hub, from), ["secrets.list", "terminal_subscribe", "terminal_status", "terminal_input"]);
+    for (const f of hub.said.slice(from)) {
+      if (f.what === "terminal_status") hub.open!.push({ t: "terminal_status", req: f.req, session: { node: f.node, id: f.terminal_id } });
+    }
+    answerer(hub)(from);
+    const real = { node: TERM.node, id: TERM.terminalId };
+    assert.deepEqual(await Promise.all(all), [{ read: "secrets.list" }, real, real, undefined]);
   } finally {
     await close();
   }

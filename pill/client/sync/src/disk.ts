@@ -68,9 +68,10 @@ export const FIRST: readonly string[] = ["workspace", "member", "project", "thre
 /**
  * The names of arguments whose value is a secret (as the record's own list, `SECRET_FIELDS`). A command carrying one
  * is sent from memory and never kept on the device: a tab closed before it was answered loses it, and the member
- * pastes it again.
+ * pastes it again. Two are not in the record's list: `verify_token` (`integration.owner_step`: a token checked against
+ * its vault) and `host_proof` (`integration.extension_pair`: the token of the machine this app is on).
  */
-export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password"];
+export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password", "verify_token", "host_proof"];
 
 /** Commands whose `key` argument is a pasted key (other commands' `key` is a plain name). */
 const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach", "pill_router.connect", "pill_router.update"];

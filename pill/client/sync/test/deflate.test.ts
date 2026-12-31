@@ -89,6 +89,8 @@ test("a frame that may carry a secret is never deflated, however long", () => {
   // Commands whose `key` is a pasted key, and an integration's sign-in steps, which carry codes.
   for (const name of ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "plugin.attach"]) frames.push([name, cmd(name, { note: LONG, key: "sk-1" })]);
   for (const name of ["integration.owner_step", "integration.owner_step_input", "integration.owner_step_start"]) frames.push([name, cmd(name, { note: LONG })]);
+  frames.push(["a machine's own proof", cmd("integration.extension_pair", { note: LONG, step: "start", host_proof: "f" })]);
+  frames.push(["a vault's token", cmd("integration.owner_step", { note: LONG, step: "probe", verify_token: "s.x" })]);
   frames.push(["channel.add", cmd("channel.add", { note: LONG, secrets: [{ name: "TOKEN", value: "x" }] })]);
   // A View's sign-in, whatever it is of; what is typed into a terminal; and a read not known here.
   const connect = (bundle: Record<string, unknown>) => ({ t: "get", req: 1, what: "sidebar_page_auth", provider: "p", action: { op: "connect", bundle } });
@@ -135,6 +137,8 @@ test("what waits for a line's welcome: a command or a read that may carry a secr
     ["git_account.add", { forge: "github", token: "t" }],
     ["channel.add", { secrets: [{ name: "TOKEN", value: "x" }] }],
     ["integration.owner_step", { step: "login_complete", code: "4/0" }],
+    ["integration.owner_step", { step: "probe", verify_token: "s.x" }],
+    ["integration.extension_pair", { integration: "your-browser", step: "start", host_proof: "f" }],
     ["integration.remote_mcp_oauth_finish", { session_id: "s", returned_url: "https://a.example/?code=1" }],
     ["ask.answer", { ask: "ask_1", value: { kind: "given", secret: "x" } }],
     ["ask.answer_many", { answers: [{ ask: "ask_1", value: { kind: "given", saved: "x" } }] }],
@@ -152,6 +156,7 @@ test("what waits for a line's welcome: a command or a read that may carry a secr
     ["wiki.write", { slug: "vault.notes", body: "b", token: null, secret: "" }],
     ["attachment.upload", { upload_id: "ul_1", offset: 0, data: new Uint8Array(8) }],
     ["integration.owner_step", { integration_id: "github", session_id: "ostep_1" }],
+    ["integration.extension_pair", { integration: "your-browser", step: "poll", host_proof: "" }],
     ["some.command", null],
   ];
   for (const [name, args] of goes) assert.equal(cmdWaitsForWelcome(name, args), false, name);

@@ -444,6 +444,9 @@ const waitsForWelcome = (f: Cmd | Get): boolean => (f.t === "cmd" ? cmdWaitsForW
 /** Why a command that carries a secret is refused once another hub answered for the one this device is paired with. */
 const ANOTHER_HUB = "The hub that answered is not the one this device was paired with, so nothing secret is sent to it: pair again, or trust its new key, then try again.";
 
+/** The same, of one made before that: it may have gone on a line before, and its answer been lost with it. */
+const ANOTHER_HUB_SINCE = "The hub that answered is not the one this device was paired with, so nothing secret is sent to it. The paired hub may already have done this: pair again, or trust the new key, then check before trying again.";
+
 /** The most thread rows one `get` `threads` asks for whole. */
 const FILL_MOST = 200;
 
@@ -716,6 +719,8 @@ export class Engine {
    * one a terminal's input would be tried again at once, over and over, and the Vault's list not until the next line.
    */
   private deferredReads: Array<{ req: number; page: number; frame: Get }> = [];
+  /** When the person last trusted a changed key: a secret left on the device from before was not for the hub trusted. */
+  private trustedAt = 0;
   /** Whether the line is taken as on a slow link: as measured, or as the person says. */
   private lowBandwidth: LowBandwidth;
   /** As measured, the line through a relay is on a slow link (`sawRtt`); and how many samples in a row say slow, or fast. */
@@ -1358,6 +1363,11 @@ export class Engine {
     }
     for (const c of left) {
       if (this.waiting.some((w) => w.id === c.id) || keptOffDevice(c.name, c.args)) continue;
+      // Made for the hub paired with before its key changed, and not here to be refused with the rest (`refuseSecrets`).
+      if ((this.hubKeyChanged !== null || c.made <= this.trustedAt) && cmdWaitsForWelcome(c.name, c.args)) {
+        this.post({ op: "answer", answer: { id: c.id, ok: false, reason: ANOTHER_HUB_SINCE, rejected: { why: "hub_key_changed" } } });
+        continue;
+      }
       const w: Pending = { ...c, n: ++this.madeN, sent: false };
       this.waiting.push(w);
       this.sendCommand(w);
@@ -1968,6 +1978,8 @@ export class Engine {
     this.counts.json += size.json;
     this.counts.readMs += size.readMs;
     this.counts.types[frame.t] = (this.counts.types[frame.t] ?? 0) + 1;
+    // An answer to a read still waiting for the welcome is made up, as the read was never sent: it settles nothing.
+    if (this.deferredReads.some((r) => r.req === (frame as { req?: unknown }).req)) return;
     // An answer frees what its command or read held of the relay, and all sent before it; a read receipt's `pong`, all
     // sent before the receipt (`pace.ts`). What waited goes, and if something still waits, a receipt follows it.
     if (this.pacer.on) {
@@ -2739,7 +2751,7 @@ export class Engine {
   /** The paired hub's key changed: the commands that carry a secret are refused, never kept for the hub trusted instead. */
   private refuseSecrets() {
     for (const w of this.waiting.filter((w) => w.doneAt === undefined && cmdWaitsForWelcome(w.name, w.args))) {
-      this.answered(w.id, { id: w.id, ok: false, reason: ANOTHER_HUB, rejected: { why: "hub_key_changed" } });
+      this.answered(w.id, { id: w.id, ok: false, reason: ANOTHER_HUB_SINCE, rejected: { why: "hub_key_changed" } });
     }
   }
 
@@ -4872,6 +4884,7 @@ export class Engine {
     if (changed.key === "hub_key") this.hubKey = changed.said;
     else this.e2eKey = changed.said;
     this.hubKeyChanged = null;
+    this.trustedAt = Date.now();
     this.line.resume();
     this.status();
   }

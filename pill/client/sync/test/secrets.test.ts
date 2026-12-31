@@ -105,6 +105,20 @@ test("an integration's sign-in step and a live sign-in's start, polls and cancel
   assert.ok(!keptOffDevice("integration.profile_test", { integration_id: "github", profile_id: "ipr_1" }));
 });
 
+// Two of an integration's setup name their secret in words of their own: OpenBao's token as its check is run, and the
+// token of the machine this app is on, which shows it runs there.
+test("a vault's token checked and a machine's own proof are secrets, never written to the device", () => {
+  for (const [name, args, field] of [
+    ["integration.owner_step", { integration_id: "openbao", step: "probe" }, "verify_token"],
+    ["integration.extension_pair", { integration: "your-browser", step: "start" }, "host_proof"],
+  ] as const) {
+    assert.ok(carriesSecret(name, { ...args, [field]: SECRET }), `${name} ${field}`);
+    assert.ok(keptOffDevice(name, { ...args, [field]: SECRET }), `${name} ${field}`);
+    for (const none of [{}, { [field]: "" }, { [field]: null }]) assert.ok(!carriesSecret(name, { ...args, ...none }), `${name} with none`);
+  }
+  assert.ok(!keptOffDevice("integration.extension_pair", { integration: "your-browser", step: "start" }), "without its proof it is kept, as ever");
+});
+
 // Telegram's sign-in asks for a phone number, a code and a password: what is typed is a secret whatever it is, and is
 // never written to the device.
 test("a live sign-in's prompt answered is a secret, sent from memory only", () => {
