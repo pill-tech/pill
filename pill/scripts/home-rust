@@ -282,9 +282,14 @@ dest="$(destination)" || { [ "$cmd" = probe ] && fail "no home host is configure
 command -v jq >/dev/null 2>&1 || die "jq is needed"
 setup_ssh
 trap close_ssh EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+# The ) on a line of its own is for bash 5.2: see interrupts in
+# pill/scripts/install.sh.
+trap 'exit 130
+)' INT
+trap 'exit 143
+)' TERM
+trap 'exit 129
+)' HUP
 
 case "$cmd" in
   probe)

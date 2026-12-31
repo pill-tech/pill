@@ -2201,15 +2201,18 @@ signals_sh() { # <file>: a script with the traps on stdin, that sends itself $1,
     echo 'echo "went on"'
   } >"$1"
 }
+# As pty.py, and for every signal sent: bash can never trap one that was
+# ignored as it started, as Ctrl-C is in the background (CI) and HUP is under
+# nohup.
+as_terminal() { # <command...>
+  python3 -I -c 'import os, signal, sys
+for s in signal.SIGHUP, signal.SIGINT, signal.SIGTERM: signal.signal(s, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+}
 signalled() { # <name> <script> <signal> <code> [<all it says>]
   local at
   for at in within between; do
-    # As pty.py, and for every signal sent: bash can never trap one that was
-    # ignored as it started, as Ctrl-C is in the background (CI) and HUP is
-    # under nohup.
-    exits "$1: SIG$3 $at \$(...)s" "$4" python3 -I -c 'import os, signal, sys
-for s in signal.SIGHUP, signal.SIGINT, signal.SIGTERM: signal.signal(s, signal.SIG_DFL)
-os.execvp(sys.argv[1], sys.argv[1:])' "$bash_bin" "$2" "$3" "$at"
+    exits "$1: SIG$3 $at \$(...)s" "$4" as_terminal "$bash_bin" "$2" "$3" "$at"
     [ "$(cat "$tmp/out")" = "${5:-cleaned}" ] && [ ! -s "$tmp/err" ] && ok "  ... cleaned up once, nothing else said" || bad "  ... $(cat "$tmp/out" "$tmp/err")"
   done
 }
@@ -2222,17 +2225,48 @@ if command -v python3 >/dev/null 2>&1; then
   signalled "install.sh, at the menu" "$tmp/menu-signals.sh" INT 130 "$(printf '\n  Nothing was installed.\ncleaned')"
   # The other scripts' that end on a signal. One left without its ) would not
   # be cut out, and bash ends on most signals by itself: looked for first.
-  while read -r s sigs; do
+  # Each set of traps, one after the other, is signalled by itself: together,
+  # the last set would stand in for those before it.
+  trap_sets() { # <script> [<n>]: how many it has, or the nth
+    awk -v n="${2:-0}" '
+      /^ *trap .exit [0-9]+$/ { if (NR != last + 1) k++; last = NR; open = 1; if (k == n) print; next }
+      open && /^\). [A-Z ]+$/ { last = NR; if (k == n) print }
+      { open = 0 }
+      END { if (!n) print k + 0 }' "$1"
+  }
+  while read -r s sets sigs; do
     ! grep -Eq "exit [0-9]+' .*(HUP|INT|TERM)" "$pill/$s" && ok "$s: each trap has its )" || bad "$s: $(grep -En "exit [0-9]+' .*(HUP|INT|TERM)" "$pill/$s")"
-    sed -n "/^ *trap 'exit [0-9]*$/,/^)' [A-Z ]*$/p" "$pill/$s" | signals_sh "$tmp/other-signals.sh"
-    for c in $sigs; do signalled "$s" "$tmp/other-signals.sh" "${c%:*}" "${c#*:}"; done
+    [ "$(trap_sets "$pill/$s")" = "$sets" ] && ok "  ... in $sets set(s)" || bad "  ... in $(trap_sets "$pill/$s") set(s), not $sets"
+    for ((n = 1; n <= sets; n++)); do
+      trap_sets "$pill/$s" "$n" | signals_sh "$tmp/other-signals.sh"
+      for c in $sigs; do signalled "$s, set $n" "$tmp/other-signals.sh" "${c%:*}" "${c#*:}"; done
+    done
   done <<'SCRIPTS'
-e2e/scripts/release-connect-matrix-gate.sh INT:130 TERM:143 HUP:143
-scripts/release-connect-gate.sh INT:130 TERM:143 HUP:143
-scripts/boat-hub-tests.sh INT:130 TERM:143
-scripts/sync-cua-driver.sh INT:130 TERM:143
-client/app/test/webkit-qa/sheet-cell-edit-perf-boat.sh INT:130 TERM:130 HUP:130
+e2e/scripts/release-connect-matrix-gate.sh 1 INT:130 TERM:143 HUP:143
+scripts/release-connect-gate.sh 2 INT:130 TERM:143 HUP:143
+scripts/boat-hub-tests.sh 1 INT:130 TERM:143
+scripts/sync-cua-driver.sh 1 INT:130 TERM:143
+scripts/pill-deploy 4 INT:130 TERM:143
+scripts/pill-redpill-release 2 INT:130 TERM:143 HUP:129
+scripts/home-rust 1 INT:130 TERM:143 HUP:129
+client/app/test/webkit-qa/sheet-cell-edit-perf-boat.sh 1 INT:130 TERM:130 HUP:130
 SCRIPTS
+  # Its warm save's go on instead, with no ): bash would come to it. So it
+  # reads no $(...) while they are set, and a signal waits for the save.
+  sed -n '/^save_builder() {$/,/^}$/p' "$here/pill-redpill-release" >"$tmp/save_builder.sh"
+  grep -q "trap 'caught=" "$tmp/save_builder.sh" && ! grep -v '^ *#' "$tmp/save_builder.sh" | grep -q '[$<>](\|`' && ok "pill-redpill-release: its warm save reads no \$(...)" || bad "pill-redpill-release: its warm save: $(grep -n '[$<>](\|`\|caught=' "$tmp/save_builder.sh")"
+  printf '#!/bin/sh\nkill -"$SIG" "$RUN"\nsleep 0.5\necho saved >&2\n' >"$tmp/save-cli"
+  chmod 755 "$tmp/save-cli"
+  {
+    echo 'set -euo pipefail; say() { echo "$*" >&2; }; id=vm box_out=/out cli="$2"; export SIG="$1" RUN=$$'
+    trap_sets "$here/pill-redpill-release" 1
+    cat "$tmp/save_builder.sh"
+    echo 'save_builder; echo "went on"'
+  } >"$tmp/save-signals.sh"
+  for c in "HUP 129" "INT 130" "TERM 143"; do
+    exits "pill-redpill-release: SIG${c% *} in the warm save" "${c#* }" as_terminal "$bash_bin" "$tmp/save-signals.sh" "${c% *}" "$tmp/save-cli"
+    [ ! -s "$tmp/out" ] && [ "$(cat "$tmp/err")" = "$(printf 'saving the warm builder from vm (a signal now waits for the save to end)\nsaved\nstopped by a signal once the save ended')" ] && ok "  ... ends the run once it is saved, nothing else said" || bad "  ... $(cat "$tmp/out" "$tmp/err")"
+  done
 fi
 # A child bash forked can come to run cleanup too: it is left to the script.
 {
