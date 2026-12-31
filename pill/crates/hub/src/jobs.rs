@@ -4043,6 +4043,26 @@ impl Jobs {
         }
     }
 
+    /// The pause before a transfer that failed for `why` is tried again:
+    /// `backoff`; then, where the machine it was `sent` to said it was
+    /// stopping ([`pill_proto::wire::is_node_stopping_job_failure`]) on a
+    /// connection still up, until that connection goes, at most
+    /// [`DELIVER_RECONNECT_WAIT`]. A stopping machine may hold it for some
+    /// 20 s, refusing all it is sent: every quick try would be spent on it.
+    /// `false` once the job's stop is asked.
+    async fn pause_before_retry(&self, sent: Option<(NodeId, Option<u64>)>, why: &str, backoff: Duration, stop: &mut watch::Receiver<bool>) -> bool {
+        let pause = async {
+            tokio::time::sleep(backoff).await;
+            if let Some((at, Some(conn))) = sent.filter(|_| pill_proto::wire::is_node_stopping_job_failure(why)) {
+                self.outbox.wait_moved(&at, conn, self.deliver_pace().reconnect_wait).await;
+            }
+        };
+        tokio::select! {
+            () = pause => true,
+            _ = crate::sandboxes::stop_asked(stop) => false,
+        }
+    }
+
     fn lanes(&self) -> std::sync::MutexGuard<'_, JobsLanes> {
         self.lanes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -8204,7 +8224,9 @@ impl Jobs {
     /// from, or did not start ([`NOT_STARTED`]: a line stalled and not yet
     /// dropped looks so; never parked for that alone), or that could not
     /// wake it for now, is tried again [`DELIVER_ATTEMPTS`] times, its
-    /// pauses growing ([`DeliverPace::backoff`]), from the same archive on
+    /// pauses growing ([`DeliverPace::backoff`]) and outlasting the
+    /// connection of a machine that is stopping
+    /// ([`Jobs::pause_before_retry`]), from the same archive on
     /// the hub, never made again. Once an unpack was sent, the next try goes
     /// by a name of its own there ([`pill_proto::sandbox_jobs::pull_archive`]):
     /// that unpack, given up on, may still run, and removes its pieces by
@@ -8266,6 +8288,8 @@ impl Jobs {
         let mut next_said: Option<NodeId> = None;
         let got = loop {
             attempt += 1;
+            // Where this try was sent, and on which connection.
+            let mut sent: Option<(NodeId, Option<u64>)> = None;
             let set = match to.take() {
                 Some(set) => Ok(set),
                 None => self.pull_setting(&row.thread, node).await,
@@ -8320,6 +8344,7 @@ impl Jobs {
                             let archive = pull_archive(row.id.as_str(), named);
                             let handing = Handing { archive: archive.as_str(), remade: remade.as_path(), parts, size: archived.size, sha: archived.sha.as_str(), lands_in: landing.lands_in.as_deref(), roots: landing.roots.as_slice(), isolated, say_start, unpacking: &unpacking };
                             let sent_on = self.outbox.connection(&at);
+                            sent = Some((at.clone(), sent_on));
                             let got = self.hand_over(row, &at, &handing, hide, stop).await;
                             made = Some((landing.dest, archived));
                             let went_away = matches!(&got, Err(Some(why)) if self.link_went_away(&at, sent_on, why));
@@ -8391,9 +8416,8 @@ impl Jobs {
                 self.printed(&row.id, JobStream::Stderr, format!("sandbox: bringing back its files stopped ({reason}); trying again ({trying})\n"));
                 said = Some((tokio::time::Instant::now(), without_sent(&reason).to_owned()));
             }
-            tokio::select! {
-                _ = tokio::time::sleep(pace.backoff(attempt)) => {}
-                _ = crate::sandboxes::stop_asked(stop) => break Err(None),
+            if !self.pause_before_retry(sent, &why, pace.backoff(attempt), stop).await {
+                break Err(None);
             }
         };
         // Removed however it went, once every try is done, where the last
@@ -8889,7 +8913,8 @@ impl Jobs {
     /// [`PACK_FILE_CHANGED_ATTEMPTS`] did, or at least
     /// [`PACK_FILE_CHANGED_MIN_ATTEMPTS`] over
     /// [`PACK_FILE_CHANGED_GIVE_UP_AFTER`]. Each kind is counted alone, its
-    /// own pauses growing ([`DeliverPace::backoff`]), so both together end
+    /// own pauses growing ([`DeliverPace::backoff`],
+    /// [`Jobs::pause_before_retry`]), so both together end
     /// too, and the caller's upload spool slot is kept throughout; any other
     /// failure ends it at once. Each
     /// try packs an archive of its own name ([`upload_archive`]), removed
@@ -8919,6 +8944,8 @@ impl Jobs {
             let ready = self.ensure_delivery_link(row, node, route, "to pack its folder", "before packing its folder", false, stop).await;
             // Pinned anew by now, or its link failed: the last one goes.
             drop(retry_pin.take());
+            // Where this try was sent, and on which connection.
+            let mut sent: Option<(NodeId, Option<u64>)> = None;
             // `changed`: what `tar` said, its files having changed.
             let (why, again, changed) = match ready {
                 Err(None) => return Err(None),
@@ -8938,6 +8965,7 @@ impl Jobs {
                         return Err(Some(ON_NO_MACHINE.into()));
                     }
                     let sent_on = self.outbox.connection(&at);
+                    sent = Some((at.clone(), sent_on));
                     let archive = upload_archive(&row.id, attempt);
                     let ask = self.sandboxes.get().map(|setup| {
                         let key = FolderKey { group: synced.group.clone(), thread: row.thread.clone(), node: at.clone(), folder: asked.folder.clone() };
@@ -8993,11 +9021,10 @@ impl Jobs {
                 return Err(Some(why));
             }
             // Hidden before it is cut short, never after.
-            let why = changed.map_or_else(|| hide(&why), |said| pack_changed_summary(&hide(&said)));
-            self.printed(&row.id, JobStream::Stderr, format!("sandbox: sending its folder stopped ({why}); trying again ({} of {most})\n", failures + 1));
-            tokio::select! {
-                _ = tokio::time::sleep(pace.backoff(failures)) => {}
-                _ = crate::sandboxes::stop_asked(stop) => return Err(None),
+            let said = changed.map_or_else(|| hide(&why), |said| pack_changed_summary(&hide(&said)));
+            self.printed(&row.id, JobStream::Stderr, format!("sandbox: sending its folder stopped ({said}); trying again ({} of {most})\n", failures + 1));
+            if !self.pause_before_retry(sent, &why, pace.backoff(failures), stop).await {
+                return Err(None);
             }
         }
     }
@@ -20400,6 +20427,37 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(!seen.iter().any(|o| o.command.contains(pill_proto::sandbox_jobs::PACK_SAID)), "packed twice in all: {seen:?}");
     }
 
+    /// An upload its stopping machine refuses, on a connection held far
+    /// longer than its tries take, spends one try there: the next is made
+    /// once the machine is back on another, and it arrives whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_upload_its_stopping_machine_refuses_waits_for_it_to_come_back() {
+        let mut w = World::new("upload-node-stops").await;
+        let data = noise(1000, 87);
+        let pieces = Arc::new(Pieces { files: HashMap::from([(ARCHIVE.to_owned(), data.clone())]), ..Pieces::default() });
+        let jobs = packing_within(&w, &pieces, START_WITHIN, PACK_WITHIN);
+        jobs.set_deliver_pace(Duration::from_secs(30), Duration::from_millis(20));
+        let node = w.node.clone();
+        let (_stop, stop) = watch::channel(false);
+        let row = kept_row(&mut w, &jobs).await;
+        let going = fetch_going(&jobs, &row, &node, w.dir.join("stopping.tgz"), stop);
+        let first = until_packs(&mut w.rx, 1).await.remove(0);
+        let refusal = pill_proto::wire::job_stopping_reason("the node was asked to stop");
+        jobs.out(&node, said(&first.job, JobOutKind::Failed { reason: refusal.clone() })).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(!runs_on(&mut w.rx).iter().any(|o| o.command.contains(pill_proto::sandbox_jobs::PACK_SAID)), "nothing packed on the closing connection");
+        assert!(!going.is_finished());
+        dialled_again(&mut w, 2);
+        let mut seen = Vec::new();
+        let second = until_run(&mut w.rx, &mut seen, |o| packs_into(o, &upload_archive(&row.id, 2))).await;
+        packed(&jobs, &node, &second, &data).await;
+        assert_eq!(fetched(going).await, Ok(None), "{}", said_of(&jobs, &row.id));
+        assert!(std::fs::read(w.dir.join("stopping.tgz")).unwrap() == data, "it arrived whole");
+        let text = said_of(&jobs, &row.id);
+        assert_eq!(text.matches(&format!("sandbox: sending its folder stopped ({refusal}); trying again (2 of 3)\n")).count(), 1, "{text}");
+        assert!(!text.contains("3 of 3"), "{text}");
+    }
+
     /// An upload is never sent again for what its machine said (a pack
     /// that failed), nor for an order unstarted on a line still up (slow,
     /// not away): it fails at its first try, saying nothing of another.
@@ -23387,6 +23445,90 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             assert!(left.is_empty(), "left on the machine: {left:?}");
             nothing_left_on_the_hub(&w, &jobs);
         }
+    }
+
+    #[cfg(unix)]
+    /// Its machine is stopping as it is handed what the job brought back,
+    /// and refuses every order on a connection it holds far longer than the
+    /// quick tries take: one try alone is spent on it, the next made once
+    /// the machine is back on another connection, and the files land.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_its_stopping_machine_refuses_waits_for_it_to_come_back() {
+        let mut w = World::new("pull-node-stops").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        // Never parked: its quick tries, 60 ms in all, are all it has.
+        jobs.set_deliver_pace(Duration::from_secs(30), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let line = relined(&mut w);
+        let to = folder.join("landed");
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let refusal = pill_proto::wire::job_stopping_reason("the node was asked to stop");
+        // Refused, then held a while longer, taking nothing more.
+        let (mut refused, mut closing_at) = (Vec::new(), None::<std::time::Instant>);
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        while closing_at.is_none_or(|at| at.elapsed() < Duration::from_millis(600)) {
+            assert!(std::time::Instant::now() < until, "never handed over: {}", all_text(&jobs, &job));
+            for frame in w.sent() {
+                let HubFrame::RunJob(order) = frame else { continue };
+                closing_at.get_or_insert_with(std::time::Instant::now);
+                refused.push(order.command.clone());
+                jobs.out(&w.node, said(&order.job, JobOutKind::Failed { reason: refusal.clone() })).await;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(refused.len() == 1 && is_piece(&refused[0]), "one try on the closing connection: {refused:?}");
+        assert!(!w.row(&job).await.state.ended(), "{}", all_text(&jobs, &job));
+        gone_away(&w);
+        said_line(&jobs, &job, "sandbox: waiting for the thread's machine to reconnect before bringing back its files\n").await;
+        came_back(&w, &jobs, &line).await;
+        let ran = answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {ran:?}");
+        assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n");
+        assert_eq!(text.matches(&format!("sandbox: bringing back its files stopped ({refusal}); trying again (2 of 3)\n")).count(), 1, "{text}");
+        assert_eq!(text.matches("trying again").count(), 1, "{text}");
+        assert_eq!(jobs.remakes.load(Ordering::Acquire), 1, "never made again");
+        nothing_left_on_the_hub(&w, &jobs);
+    }
+
+    /// The pause before a transfer is tried again lasts as long as the
+    /// connection its stopping machine refused it on, within its bound and
+    /// until the job is stopped; a machine that drains, or anything else it
+    /// said, is waited for no longer than the pause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retry_waits_out_the_connection_of_a_stopping_machine_alone() {
+        use pill_proto::wire::{job_draining_reason, job_stopped_reason, job_stopping_reason};
+        let mut w = World::new("retry-waits-out").await;
+        let jobs = w.jobs(START_WITHIN);
+        let _line = relined(&mut w);
+        let sent = Some((w.node.clone(), w.outbox.connection(&w.node)));
+        let (stopping, mut stop) = watch::channel(false);
+        let (brief, bound) = (Duration::from_millis(5), Duration::from_millis(400));
+        jobs.set_deliver_pace(bound, brief);
+        for (why, waits) in [(job_stopping_reason(""), true), (job_stopped_reason("asked to"), true), (job_draining_reason("swapping"), false), ("Its machine is away".into(), false)] {
+            let began = std::time::Instant::now();
+            assert!(jobs.pause_before_retry(sent.clone(), &why, brief, &mut stop).await);
+            assert_eq!(began.elapsed() >= bound, waits, "{why}: {:?}", began.elapsed());
+        }
+        // Gone meanwhile: no longer than that.
+        jobs.set_deliver_pace(LONGEST_WAIT * 4, brief);
+        let why = job_stopping_reason("");
+        let (went, ()) = tokio::join!(tokio::time::timeout(LONGEST_WAIT, jobs.pause_before_retry(sent.clone(), &why, brief, &mut stop)), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            gone_away(&w);
+        });
+        assert_eq!(went, Ok(true));
+        // Stopped meanwhile: let go of at once.
+        let _line = relined(&mut w);
+        let sent = Some((w.node.clone(), w.outbox.connection(&w.node)));
+        let (went, ()) = tokio::join!(tokio::time::timeout(LONGEST_WAIT, jobs.pause_before_retry(sent, &why, brief, &mut stop)), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            stopping.send_replace(true);
+        });
+        assert_eq!(went, Ok(false));
     }
 
     /// Answers every order as [`answer_until_pulled`] does, each said

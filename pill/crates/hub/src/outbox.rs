@@ -340,7 +340,8 @@ pub struct Outbox {
     overflows: Arc<AtomicU64>,
     /// Woken each time a connection is forgotten or replaced here
     /// ([`Outbox::take`], [`Outbox::drop_node`], [`Outbox::put`], a cut for
-    /// falling behind): what [`Outbox::close_graceful`] waits on.
+    /// falling behind): what [`Outbox::close_graceful`] and
+    /// [`Outbox::wait_moved`] wait on.
     ended: Arc<Notify>,
     /// Woken each time a connection is made a node's ([`Outbox::put`]):
     /// what [`Outbox::wait_connected`] waits on.
@@ -436,6 +437,25 @@ impl Outbox {
             }
         };
         tokio::time::timeout(within, came).await.is_ok()
+    }
+
+    /// Waits, at most `within`, until `conn` is no longer the node's
+    /// connection: gone, or another in its place. `true` at once when it is
+    /// not now; `false` when it still is once the wait is over.
+    pub async fn wait_moved(&self, node: &NodeId, conn: u64, within: std::time::Duration) -> bool {
+        let moved = async {
+            loop {
+                let notified = self.ended.notified();
+                tokio::pin!(notified);
+                // Enabled before the check, so an end between the two is not missed.
+                notified.as_mut().enable();
+                if self.connection(node) != Some(conn) {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        tokio::time::timeout(within, moved).await.is_ok()
     }
 
     /// Forgets a sandbox link once its sandbox is gone, dropping its
@@ -963,6 +983,46 @@ mod tests {
         // Gone again: waits once more.
         assert!(outbox.take(&node, 2));
         assert!(!outbox.wait_connected(&node, std::time::Duration::from_millis(20)).await);
+    }
+
+    /// Waiting for a node's connection to go: at once when it is gone or
+    /// another is in its place, woken by either, and `false` when it is
+    /// still there once the wait is over.
+    #[tokio::test]
+    async fn waiting_for_a_connection_to_go_wakes_on_its_end_or_gives_up_in_time() {
+        use std::time::Duration;
+        let mut ids = IdGen::new();
+        let (node, other): (NodeId, NodeId) = (ids.id(1), ids.id(1));
+        let outbox = Outbox::with_bound(8);
+        let long = Duration::from_secs(30);
+        let soon = Duration::from_secs(5);
+        assert!(tokio::time::timeout(soon, outbox.wait_moved(&node, 1, long)).await.expect("at once"), "never connected");
+        let (line, _rx) = outbox.line();
+        outbox.put(&node, 1, line);
+        let (other_line, _other_rx) = outbox.line();
+        outbox.put(&other, 1, other_line);
+        // Still there; another node's end is not this one's.
+        assert!(!outbox.wait_moved(&node, 1, Duration::from_millis(30)).await);
+        let waiting = |conn: u64| {
+            let (outbox, node) = (outbox.clone(), node.clone());
+            tokio::spawn(async move { outbox.wait_moved(&node, conn, long).await })
+        };
+        let gone = waiting(1);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(outbox.take(&other, 1));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!gone.is_finished(), "another node's end is not this one's");
+        assert!(outbox.take(&node, 1));
+        assert!(tokio::time::timeout(soon, gone).await.expect("woken at once").unwrap());
+        // Replaced: gone too.
+        let (line, _rx) = outbox.line();
+        outbox.put(&node, 2, line);
+        let replaced = waiting(2);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let (line, _rx) = outbox.line();
+        outbox.put(&node, 3, line);
+        assert!(tokio::time::timeout(soon, replaced).await.expect("woken at once").unwrap());
+        assert!(tokio::time::timeout(soon, outbox.wait_moved(&node, 2, long)).await.expect("at once"), "another in its place");
     }
 
     #[test]

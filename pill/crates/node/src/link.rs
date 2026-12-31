@@ -2907,7 +2907,11 @@ where
                         // (but for the few large outputs kept, looked at in
                         // their folder).
                         let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count(), crate::integrations::unfinished_count(&node.shared.config.data)).unwrap_or_default();
-                        let refused = crate::jobs::arrival_refusal(node.closing.load(Ordering::Acquire), crate::update::draining(), order.remote, || node.stop_why(), drain);
+                        // Looked at before `closing`: a drain that ends as
+                        // the node restarts ends once `closing` is set, so
+                        // one seen over is never seen with the node open.
+                        let draining = crate::update::draining();
+                        let refused = crate::jobs::arrival_refusal(node.closing.load(Ordering::Acquire), draining, order.remote, || node.stop_why(), drain);
                         take_run_job(&node.link, order, refused, |order| crate::jobs::run(&node, order));
                     }
                     Ok(HubFrame::StopJob(order)) => {
@@ -5033,7 +5037,7 @@ mod tests {
 
     /// [#44028] A job the hub sends while the node stops is refused at once,
     /// saying it never ran; while the node drains for an update, a remote
-    /// command is, and the hub's own job for a thread here runs. A refusal
+    /// command is, and any other job runs. A refusal
     /// is handed to the line, the job never taken nor run, never left for
     /// the hub to find lost once the node is back.
     #[test]

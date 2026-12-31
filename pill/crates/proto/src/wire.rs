@@ -3293,8 +3293,21 @@ pub fn job_stopped_reason(why: &str) -> String {
 /// [`job_stopped_reason`]), never for anything the command did: the hub
 /// may send it again once the node is back.
 pub fn is_node_shutdown_job_failure(why: &str) -> bool {
-    let said = |prefix: &str| why == prefix || why.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(": "));
-    said(JOB_DRAINING_REFUSED) || said(JOB_STOPPING_PREFIX) || said(JOB_STOPPED_MID_RUN_PREFIX)
+    says(why, JOB_DRAINING_REFUSED) || is_node_stopping_job_failure(why)
+}
+
+/// Whether a job failed because its node was stopping already
+/// ([`job_stopping_reason`], [`job_stopped_reason`]): the connection it said
+/// so on takes no job again, and closes soon. Never for one that drains,
+/// which may be called off with its connection still up.
+pub fn is_node_stopping_job_failure(why: &str) -> bool {
+    says(why, JOB_STOPPING_PREFIX) || says(why, JOB_STOPPED_MID_RUN_PREFIX)
+}
+
+/// Whether `why` is `prefix`, alone or with more after `": "`
+/// ([`with_why`]).
+fn says(why: &str, prefix: &str) -> bool {
+    why.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
 }
 
 #[cfg(test)]
@@ -3314,6 +3327,7 @@ mod job_shutdown_reason_tests {
         assert_eq!(job_draining_reason(""), "The machine is restarting for an update; retry once it is back");
         for known in [job_draining_reason(drain), job_draining_reason(""), job_stopping_reason(why), job_stopping_reason(""), job_stopped_reason(why), job_stopped_reason("")] {
             assert!(is_node_shutdown_job_failure(&known), "{known}");
+            assert_eq!(is_node_stopping_job_failure(&known), !known.starts_with(JOB_DRAINING_REFUSED), "one that drains may be called off: {known}");
         }
         for other in [
             "",
@@ -3328,7 +3342,7 @@ mod job_shutdown_reason_tests {
             "note: The machine is restarting for an update; retry once it is back",
             "note: The machine stopped while the command was running",
         ] {
-            assert!(!is_node_shutdown_job_failure(other), "{other}");
+            assert!(!is_node_shutdown_job_failure(other) && !is_node_stopping_job_failure(other), "{other}");
         }
     }
 }
