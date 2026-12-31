@@ -1816,6 +1816,12 @@ impl Chrome {
         locate(&mut self.cdp, &top, Some(selector)).await.unwrap()
     }
 
+    /// Whether a fill's observer still watches the field `selector` names.
+    async fn kept(&mut self, selector: &str) -> bool {
+        let field = self.at(selector).await;
+        on_field(&mut self.cdp, &field, "function() { return globalThis.pillVaultKept instanceof WeakSet && globalThis.pillVaultKept.has(this); }", json!([])).await.unwrap() == true
+    }
+
     async fn close(mut self) {
         self.cdp.close().await;
         let _ = self.child.kill().await;
@@ -2016,6 +2022,7 @@ async fn chrome_keeps_a_card_as_dots_when_its_page_draws_the_form_again() {
         assert_eq!(chrome.read(&format!("[bared.{id}, frames_.{id}.length > 20]")).await, json!([100, true]), "{id}: the premise: bare each time, and frames went by");
         assert_eq!(chrome.read(&format!("frames_.{id}.every((as) => as === 'disc')")).await, true, "{id}: {}", chrome.read(&format!("frames_.{id}")).await);
         assert_eq!(chrome.read(&format!("{SEEN}({id})")).await, json!(["text", PAN, "1", "disc", "disc"]), "{id}");
+        assert_eq!(chrome.kept(&format!("#{id}")).await, true, "{id}: seen from another session, so the next fill adds no observer");
     }
     chrome.close().await;
 }
@@ -2048,6 +2055,7 @@ async fn chrome_gives_up_on_a_page_that_takes_every_mark_off() {
         assert!((64..=80).contains(&(fought - before)), "{round}: {before} then {fought}");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(chrome.read("fought").await, fought, "{round}: it is over");
+        assert_eq!(chrome.kept("#cc").await, false, "{round}: watched again by the next fill");
         before = fought;
     }
     assert_eq!(chrome.read(&format!("{SEEN}(cc)")).await, json!(["text", PAN, null, "", "none"]), "the residual the module names");
@@ -2129,7 +2137,8 @@ async fn chrome_marks_a_field_again_after_the_handlers_that_unmark_it() {
     assert_eq!(chrome.read(&format!("{SEEN}(typed)")).await, dots, "changed");
     assert_eq!(on_field_with(&mut chrome.cdp, &given, SET, PAN, &place).await.unwrap(), true);
     assert_eq!(chrome.read(&format!("{SEEN}(given)")).await, dots, "set");
-    assert_eq!(chrome.read("took.slice(0, 3)").await, json!(["typed input", "typed change", "given input"]), "the premise");
+    // The second change is the browser's own, as `given` takes the focus.
+    assert_eq!(chrome.read("took").await, json!(["typed input", "typed change", "typed change", "given input"]), "the premise");
     chrome.read("given.removeAttribute('data-pill-vault-masked'); given.removeAttribute('style'); 1").await;
     assert_eq!(chrome.read(&format!("{SEEN}(given)")).await, json!(["text", PAN, null, "", "none"]), "the premise: nothing watches it");
     chrome.close().await;

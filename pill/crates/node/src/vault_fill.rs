@@ -86,9 +86,9 @@
 //!   value elsewhere, or puts another field in its place, paints that
 //!   itself; one that takes the mark off each time it is put back, from an
 //!   observer of its own, is given up on after 64 in a row (else neither
-//!   would let the page go on) and ends with it readable; and one that
-//!   resets the field's style, then drops the adopted sheet, changes nothing
-//!   of the field's that is watched.
+//!   would let the page go on) and ends with it readable, until it is
+//!   filled again; and one that resets the field's style, then drops the
+//!   adopted sheet, changes nothing of the field's that is watched.
 //! - **A list** (`<select>`, as expiry months and years often are): its
 //!   choices are read and matched here ([`pick_choice`]: `01`, `1`,
 //!   `01 - January`, `Jan`; `2028` or `28`; a zero-based month list), and
@@ -790,31 +790,36 @@ macro_rules! here {
 /// and by a sheet adopted in its shadow root, if in one, and its document;
 /// only where none can be adopted by a `<style>`, which a page's content
 /// policy refuses and reports. What is there already is not added again.
-/// `keep()` puts it back whenever the page takes it off (one observer to a
-/// field in this world; each fill has a world of its own, and one that finds
-/// dots does nothing): 64 times without letting the page go on, then never.
-/// It never throws, whatever the page made of its document. It may run the
-/// page's own code (an element that watches its attributes): look [`here`]
-/// again after it.
+/// `keep()`, before a value goes in, has it put back whenever the page takes
+/// it off: one observer to a field, however often it is filled (a browser
+/// gives every fill of a document the same world, by its name). 64 times
+/// without letting the page go on, then no more until it is filled again.
+/// Neither throws, whatever the page made of its document. `mask()` may run
+/// the page's own code (an element that watches its attributes): look
+/// [`here`] again after it.
 macro_rules! mask {
     () => {
         r#"
   const mark = 'data-pill-vault-masked';
   const dots = () => el.getAttribute(mark) === '1' && (el.isConnected ? getComputedStyle(el) : el.style).webkitTextSecurity === 'disc';
   const keep = () => {
-    const kept = globalThis.pillVaultKept || (globalThis.pillVaultKept = new WeakSet());
-    if (kept.has(el)) return;
-    kept.add(el);
-    let left = 64;
-    const watch = new MutationObserver(() => {
-      if (dots()) return;
-      if (left === 0) return watch.disconnect();
-      if (left === 64) setTimeout(() => { if (left > 0) left = 64; }, 0);
-      left -= 1;
-      mask();
-      watch.takeRecords();
-    });
-    watch.observe(el, { attributes: true, attributeFilter: ['style', mark] });
+    try {
+      // The page's own `id`s are globals here too: only a set is ours.
+      if (!(globalThis.pillVaultKept instanceof WeakSet)) globalThis.pillVaultKept = new WeakSet();
+      const kept = globalThis.pillVaultKept;
+      if (kept.has(el)) return;
+      let left = 64;
+      const watch = new MutationObserver(() => {
+        if (dots()) return;
+        if (left === 0) { kept.delete(el); return watch.disconnect(); }
+        if (left === 64) setTimeout(() => { if (left > 0) left = 64; }, 0);
+        left -= 1;
+        mask();
+        watch.takeRecords();
+      });
+      watch.observe(el, { attributes: true, attributeFilter: ['style', mark] });
+      kept.add(el);
+    } catch (e) {}
   };
   const mask = () => {
     const marked = '[' + mark + '="1"]';
@@ -829,7 +834,6 @@ macro_rules! mask {
     // Looked up first: marking it may have the page move it elsewhere.
     const doc = el.ownerDocument;
     const root = el.getRootNode();
-    try { keep(); } catch (e) {}
     try {
       el.setAttribute(mark, '1');
       el.style.setProperty('-webkit-text-security', 'disc', 'important');
@@ -870,7 +874,7 @@ const TYPE: &str = concat!(r#"function(text, url, masked) { /*pill:type*/
   try { el.focus(); } catch (e) {}
   try { el.select(); } catch (e) {}
   if (!here()) return 'moved';
-  if (masked) mask();
+  if (masked) { keep(); mask(); }
   let active = document.activeElement;
   while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
   if (active !== el) return 'unfocused';
@@ -896,7 +900,7 @@ const SET: &str = concat!(r#"function(text, url, masked) { /*pill:set*/
   const set = Object.getOwnPropertyDescriptor(proto, 'value').set;
   try { el.focus(); } catch (e) {}
   if (!here()) return false;
-  if (masked) mask();
+  if (masked) { keep(); mask(); }
   if (!here()) return false;
   set.call(el, text);
   el.dispatchEvent(new Event('input', { bubbles: true }));
