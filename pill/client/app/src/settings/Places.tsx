@@ -41,7 +41,7 @@ import { showPlacePicker } from "../thread/execLocation";
 import { useThisComputer } from "../thread/thisComputer";
 import { hasUpdates, nodeVersion, takeUpdatesWanted, updatesLine } from "./Updates";
 import { keptNumber, type LateRelease, PlaceAtOnceSends, stepOf, steppedFrom, StepPress } from "./atOnce";
-import { runningOnPlace, takesPlaceRoom } from "../queue/placeLoad";
+import { runningOnPlace, waitingOnPlace } from "../queue/placeLoad";
 import { IsolatedVmsRow } from "./IsolatedVms";
 import { LActs, LDanger, LEmpty, LMore, LPage, LRow, LRows, LSection } from "./DetailParts";
 import type { LMoreProps } from "./DetailParts";
@@ -2163,16 +2163,11 @@ function usePlaceState(close: () => void = leaveSettings) {
   const m = useModel();
   const health = useHealth();
   const running = useRows("thread", () => ({ kind: "thread", where: { state: "running" } }));
-  const queued = useRows("thread", () => ({ kind: "thread", where: { state: "queued" } }));
+  const waiting = useRows("queue_entry", () => ({ kind: "queue_entry", where: { "waits_for.kind": "place" } }));
   const healthOf = (n: Row) => machineHealth(health(), n);
-  const one = () => m.places().filter((p) => kindOf(p) === "node").length === 1;
-  const on = (p: Row, list: Row[]) => list.filter((t) => t.place === p.id || (!t.place && one() && kindOf(p) === "node")).length;
-  // As the hub counts its slots: a top-level assistant main thread running there takes none (`runningOnPlace`).
-  const runningOn = (p: Row) => {
-    const own = str(m.workspace()?.assistant_thread) || null;
-    return on(p, running().filter((t) => takesPlaceRoom(t, own)));
-  };
-  const queuedOn = (p: Row) => on(p, queued());
+  // As the hub counts its slots: a cloud sandbox's run is at no place, and a top-level assistant main thread takes none.
+  const runningOn = (p: Row) => runningOnPlace(running(), str(p.id), str(m.workspace()?.assistant_thread) || null);
+  const queuedOn = (p: Row) => waitingOnPlace(waiting(), str(p.id));
   const placeLine = (p: Row): { line: string; act?: JSX.Element; bad?: boolean; full?: boolean } => {
     if (p.state === "off") return { line: t("settings.places.switchedOff") };
     const ran = str(p.node) ? healthOf({ id: str(p.node), name: str(p.name) }) : undefined;
