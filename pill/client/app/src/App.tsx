@@ -989,7 +989,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
         </div>
         {/* This device's focus, notifications, push, links, shares and the App lock (platform/bridgeRuntime.ts): the
             lock beside the frame, never under the first sync's inert gate. */}
-        <div class="cft-top" data-mode={mode()}>
+        <div class="cft-top" data-mode={mode()} inert={appLocked() ? true : undefined} aria-hidden={appLocked() ? "true" : undefined}>
           <LaunchLayer gate={() => sync().gate} />
           <ShipHost />
           {REVIEW && <ReviewBar />}

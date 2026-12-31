@@ -18,6 +18,7 @@ import { crafted, markCrafted } from "./which";
 import { homePlace, nod } from "./rail";
 import { the, useRowsLoaded } from "../sync";
 import { go, place } from "../route";
+import { appLocked } from "../shell/appLockState";
 import { str } from "../ui";
 import "../i18n/catalogs/en/platform";
 import { t } from "../i18n/t";
@@ -29,11 +30,18 @@ export interface Ship {
 }
 const [now, setNow] = createSignal<Ship | null>(null, { ownedWrite: true });
 const waiting: Ship[] = [];
+/** Shows it, after any already up; behind the App lock it is not said at all, as a toast is not. */
 export function playShip(s: Ship): void {
+  if (appLocked()) return;
   if (now()) return void waiting.push(s);
   setNow(s);
 }
 const next = (): void => void setNow(waiting.shift() ?? null);
+/** The one up and those after it, gone for good. */
+const drop = (): void => {
+  waiting.length = 0;
+  setNow(null);
+};
 
 /** Hears an outcome finish. */
 function Hears(): JSX.Element {
@@ -58,6 +66,8 @@ function Hears(): JSX.Element {
 /** Mounted once with the frame: hears an outcome finish, where capsules are on, and shows it. */
 export function ShipHost(): JSX.Element {
   createEffect(crafted, (on) => markCrafted(on));
+  // As the App lock engages, what is up is taken down with what waits, and none comes back as it opens (a toast's rule).
+  createEffect(appLocked, (on) => void (on && drop()));
   // Never while the Terminal is on screen: what it measures holds the page for as long as it draws (seconds, with no GPU),
   // and a key typed meanwhile waits. It is made ready once that is left.
   createEffect(createMemo(() => crafted() && place().screen.kind !== "terminal"), (on) => {
@@ -70,7 +80,7 @@ export function ShipHost(): JSX.Element {
   return (
     <Show when={crafted()}>
       <Hears />
-      <Show when={now()} keyed>
+      <Show when={!appLocked() && now()} keyed>
         {(s) => <Card {...s} />}
       </Show>
     </Show>

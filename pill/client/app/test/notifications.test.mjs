@@ -2221,6 +2221,13 @@ test("App lock: drawn beside the app's frame (never under the first sync's inert
   assert.match(app, /aria-hidden=\{sync\(\)\.gate \|\| appLocked\(\) \? "true" : undefined\}/);
   // After the frame closes, inside `.bd`: the lock is the frame's sibling, with only the capsules' `.cft-top` between.
   assert.match(app, /\n( +)<\/div>\n\1\{\/\*(?:(?!\*\/)[^])*\*\/\}\n(?:\1<div class="cft-top"[^\n]*>\n(?:\1 +[^\n]*\n)*\1<\/div>\n)?\1<BridgeRuntime side=\{side\} onPeek=\{[^}]*\} \/>\n +<\/div>\n +<\/ModelContext>/);
+  // What stands beside the frame is out of reach with it, and an outcome shipped is not said behind the lock, nor kept to be
+  // said as it opens (in a real browser: capsules-live.test.mjs).
+  assert.match(app, /<div class="cft-top" data-mode=\{mode\(\)\} inert=\{appLocked\(\) \? true : undefined\} aria-hidden=\{appLocked\(\) \? "true" : undefined\}>/);
+  const ship = source("craft/ShipLayer.tsx");
+  assert.match(ship, /export function playShip\(s: Ship\): void \{\n\s+if \(appLocked\(\)\) return;/);
+  assert.match(ship, /createEffect\(appLocked, \(on\) => void \(on && drop\(\)\)\);/);
+  assert.match(ship, /<Show when=\{!appLocked\(\) && now\(\)\} keyed>/);
   const runtime = source("shell/BridgeRuntime.tsx");
   // In the frame's own Dark or Light (`.pd` tokens), never `.scr`: its scoped `position:relative` would push the lock
   // below the fold.
