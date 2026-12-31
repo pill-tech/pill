@@ -98,9 +98,9 @@ html[data-u-at="phone"] .us-page .us-rows + .upd-n {
   border-start-start-radius: 0;
   border-start-end-radius: 0;
 }
-/* Memory's refused files and a plugin's checks keep a fill and a height of their own; a row's words stand 16 in from
-   their edges too, on the same corner. */
-html[data-u-at="phone"] .us-page :is(.mmbad, .apc) {
+/* Memory's refused files are a panel at every size, and keep a height of their own; here a row's words stand 16 in from
+   its edges too, on the same corner (a plugin's checks the same, r5b-ops.css). */
+html[data-u-at="phone"] .us-page .mmbad {
   padding-inline: 16px;
   border-radius: var(--u-r-window);
 }

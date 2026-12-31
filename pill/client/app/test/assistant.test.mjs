@@ -2828,6 +2828,9 @@ test("Add a channel's Attach a plugin: the form in the wizard's place, Back and 
     assert.equal(await app.run(`${FORM}.querySelector('.why')?.textContent ?? ''`), "", "the hub answered the check");
     assert.ok(await app.run(`!!${FORM}.querySelector('.apv .aps.bad')`), "the checks failed");
     assert.ok(await app.run(`${FORM}.querySelectorAll('.apc li.bad').length > 0`), "a failed check is listed");
+    // The hub's line on the whole: a screen reader's alone where a row says it already, drawn where every check passed.
+    const DRAWN = `(() => { const b = ${FORM}.querySelector('.apv .aps[role=status]').getBoundingClientRect(); return b.width > 1 && b.height > 1; })()`;
+    assert.equal(await app.run(DRAWN), false, "a failed check is said once on the screen, in its row");
     assert.equal(await app.run(`${button("Attach")}.disabled`), true);
 
     step("a plugin that passes: every check passed, Attach, then its own Connect with Remove plugin");
@@ -2838,6 +2841,7 @@ test("Add a channel's Attach a plugin: the form in the wizard's place, Back and 
     assert.equal(await app.run(`${FORM}.querySelector('.why')?.textContent ?? ''`), "", "the hub answered the check");
     assert.ok(await app.run(`!!${FORM}.querySelector('.apv[data-ok]')`), `every check passed: ${await app.run(`${FORM}.querySelector('.apv')?.innerText ?? ''`)}`);
     assert.equal(await app.run(`${FORM}.querySelectorAll('.apc li.bad').length`), 0);
+    assert.equal(await app.run(DRAWN), true, "that it can be attached is drawn");
     await app.run(`${button("Attach")}.click()`);
     await app.until(`${WZ}.querySelector('.uw-connect form.uw-form')?.getAttribute('aria-label') === ${J(`Connect ${GOOD.name}`)}`, 90_000);
     assert.ok(hubRows(app.hub, "plugin").some((p) => p.id === GOOD.id), "attached on the hub");

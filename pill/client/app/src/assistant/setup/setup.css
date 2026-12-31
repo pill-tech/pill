@@ -169,12 +169,11 @@ html[data-u-at="phone"] .uw-folded .u-btn {
 .uw-attach .stf {
   padding: 0 0 calc(24px + var(--u-safe-b, 0px));
 }
-/* The checks: one column that wraps a long name or detail, never wider than the screen. The page's list reset
-   (.u-page ul) would take the panel's inset away; it is the panel's own again here. */
+/* The checks: one column that wraps a long name or detail, never wider than the screen. The panel itself is the form's
+   own (r5b-ops.css), as in Settings. */
 .uw-attach .apc {
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  padding: 4px 12px;
 }
 .uw-attach .apcn,
 .uw-attach .apcn > b {

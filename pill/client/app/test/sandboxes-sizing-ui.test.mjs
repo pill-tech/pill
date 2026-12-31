@@ -516,6 +516,29 @@ test("Attach a plugin: off until every check passed, but for its own bad name wi
   assert.equal(attachable(v("name"), "Lab"), true);
 });
 
+test("Attach a plugin: a failed check is said once, in its row, on one panel wherever the form is drawn", async () => {
+  const { checkDetail } = await loadTsx("settings/AttachPlugin");
+  for (const [name, detail, want] of [
+    ["describe", "describe: the plugin did not answer in JSON", "the plugin did not answer in JSON"],
+    ["count", "no `active` number", "no `active` number"],
+    ["name", "names differ", "names differ"],
+    ["errors", "pill-probe-unknown: the plugin exited 3", "pill-probe-unknown: the plugin exited 3"],
+    ["probe: sends a reply", "probe: sends a reply: none came", "none came"],
+    ["probe: sends a reply", "sends none", "sends none"],
+    ["program", "", ""],
+  ]) {
+    assert.equal(checkDetail({ name, detail }), want);
+  }
+  // Hidden only where a failed check's row says it: "the plugin was not checked whole", with every row passed, is drawn.
+  const form = source("settings/AttachPlugin.tsx");
+  assert.match(form, /const told = \(\) => props\.v\.checks\.some\(\(c\) => !c\.ok\);/);
+  assert.match(form, /class=\{props\.v\.ok \? "aps" : told\(\) \? "aps bad sr" : "aps bad"\}/);
+  // Named by its parent, so the page's list reset takes its inset nowhere: Settings, the wizard, the Assistant's page.
+  const css = source("design/r5b-ops.css");
+  assert.match(css, /\.apv>\.apc\{[^}]*padding:4px 12px;border-radius:var\(--u-r-panel\);background:var\(--u-panel\)/);
+  assert.match(css, /html\[data-u-at="phone"\] \.apv>\.apc\{padding-inline:16px;border-radius:var\(--u-r-window\)\}/);
+});
+
 test("Attach a plugin: the Name field's placeholder is the plugin's own name, never one that turns or hides text", async () => {
   const { ownName, shownName } = await loadTsx("settings/AttachPlugin");
   const v = (name, ...failed) => ({ name, checks: [{ name: "manifest", ok: true, detail: "" }, ...failed.map((f) => ({ name: f, ok: false, detail: "" }))] });
