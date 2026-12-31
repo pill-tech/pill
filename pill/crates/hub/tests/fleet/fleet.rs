@@ -712,6 +712,7 @@ async fn a_thread_sees_its_own_projects_agent_managed_servers_alone() {
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.harness("a-harness");
     member.done("integration.connect", json!({ "integration_id": CLOUD }));
     member.created("integration.profile_add", json!({ "integration_id": CLOUD, "name": "Work" }));
 
@@ -720,10 +721,10 @@ async fn a_thread_sees_its_own_projects_agent_managed_servers_alone() {
     let client_a = member.created("project.create", json!({ "name": "Client A" }));
     let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
     member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
-    let ops = member.created("thread.create", json!({ "title": "Ops", "project": shop }));
-    let elsewhere = member.created("thread.create", json!({ "title": "Elsewhere", "project": other }));
-    let audit = member.created("thread.create", json!({ "title": "Audit", "project": client_a }));
-    let home = member.created("thread.create", json!({ "title": "Errands" }));
+    let ops = member.created("thread.create", json!({ "title": "Ops", "harness": "a-harness", "project": shop }));
+    let elsewhere = member.created("thread.create", json!({ "title": "Elsewhere", "harness": "a-harness", "project": other }));
+    let audit = member.created("thread.create", json!({ "title": "Audit", "harness": "a-harness", "project": client_a }));
+    let home = member.created("thread.create", json!({ "title": "Errands", "harness": "a-harness" }));
 
     // The workspace's own machine, an open project's server and a sealed
     // project's.
