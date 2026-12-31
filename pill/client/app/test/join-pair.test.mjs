@@ -38,6 +38,14 @@ const [P, U, W, A] = await loadMany(["home/pair", "home/usePairing", "shell/work
 });
 const reset = () => (seen.fetched.length = seen.lines.length = seen.out.length = 0);
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+/** Once it no longer connects. A relay link's key is hashed off this thread, so no fixed wait is long enough on a busy machine. */
+const answered = async (p) => {
+  const end = performance.now() + 10_000;
+  while (p.stage().at === "connecting") {
+    assert.ok(performance.now() < end, "still connecting after 10 s");
+    await tick(1);
+  }
+};
 
 test("every fault says what is wrong and what to do, in one line and with no word of ours", () => {
   const said = {
@@ -220,18 +228,18 @@ test("another relay is asked about before any line is opened, and once", async (
   const { p, got } = machine();
   const raw = `https://relay.harbour.example/pair/${RELAY_HUB.hub}#k=${RELAY_HUB.k}&t=pd_x`;
   p.start({ k: RELAY_HUB.k, t: "pd_x", raw }, "https://relay.harbour.example");
-  await tick(20);
+  await answered(p);
   assert.deepEqual(p.stage(), { at: "confirm", relay: { relay: "https://relay.harbour.example", hub: RELAY_HUB.hub } });
   assert.deepEqual([seen.lines, seen.fetched], [[], []], "nothing is sent");
   p.confirm();
-  await tick(20);
+  await answered(p);
   assert.equal(p.stage().at, "waiting");
   held[0].approve();
   await tick();
   assert.equal(got[0].relayUrl, "https://relay.harbour.example");
   // pill.link itself: no question.
   p.start({ k: RELAY_HUB.k, t: "pd_y", raw: `https://pill.link/pair/${RELAY_HUB.hub}#k=${RELAY_HUB.k}&t=pd_y` }, "https://pill.link");
-  await tick(20);
+  await answered(p);
   assert.equal(p.stage().at, "waiting");
   p.cancel();
 });
