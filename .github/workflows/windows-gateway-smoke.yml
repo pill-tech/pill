@@ -4,7 +4,8 @@ name: windows-gateway-smoke
 # Windows' own sockets can say so (SO_EXCLUSIVEADDRUSE), and windows-msvc.yml
 # only compiles the test. pill-gateway's tests alone, as pill-hub's would build
 # the whole hub for a single one. The step checks that the test ran and
-# passed, so one renamed or left out is a red run too.
+# passed, so one renamed or left out is a red run too. A red run on main is
+# told by green-main-watch.mjs (HOSTED_WORKFLOWS).
 #
 # Apart from windows-smoke.yml (the desktop shell's and the installer's), so
 # neither's changes run the other's jobs.

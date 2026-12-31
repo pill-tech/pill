@@ -23,7 +23,18 @@
 //      only a dead watcher's lock goes stale (--break-stale-lock, 180 min);
 //      every state write is fenced on this run's claim. --reclaim-own takes
 //      back one this holder's dead run left, as the train's.
-//   2. Fetch main. At `last_green` already: idle.
+//   2. Fetch main, and read how the HOSTED_WORKFLOWS last ended there: GitHub
+//      alone can run them (a real Windows), and a red run on main tells nobody.
+//      The newest push run that passed or failed counts. One cancelled for
+//      another run says nothing; one cancelled for none is red (a job out of
+//      time ends so). One being run again is neither red nor green until it
+//      ends. Red: one P1 incident with the run, the commits since the last
+//      one that passed and nobody blamed; a reply for each later red run;
+//      resolved once one passes. They end long after their push, so this is
+//      asked every tick, before the head is looked at, and never holds
+//      `last_green` back. An answer GitHub refuses (its limit for callers with
+//      no login is per address, and sandboxes share theirs) is a note, neither
+//      red nor green. Then, at `last_green` already: idle.
 //   3. Run the full suite on main's head in a throwaway worktree: every step,
 //      one red step hiding none after it (a step whose `needs` failed is
 //      skipped). A step killed by a timeout or signal runs once more, in one
@@ -74,7 +85,8 @@
 //      `red_head` (only once every red step is on record, nothing killed twice
 //      or unsettled, and every skipped step sits behind a red one), one
 //      `inc.<step>=<seq>|<kind>|<culprit>|<revert>` label per open incident,
-//      and `incident`/`red_step`/`culprit`/`revert` mirroring the first.
+//      and `incident`/`red_step`/`culprit`/`revert` mirroring the first (a
+//      hosted workflow's incident has its `inc.*` label alone).
 //
 // The state post is a root in `ops/deploys` labelled `kind=green-main-watch`,
 // `lock=free` (make it with --init-state). An ephemeral Boat box keeps
@@ -102,7 +114,8 @@
 // Chrome (`npm run test:full-chrome`: chrome.sh's headless shell has no
 // overscroll Back of its own to catch; always chrome.sh --full's, whatever
 // CHROME names), all three on the build, `e2e` pill-e2e --fast. --suite
-// picks some, --step adds one, --verify-cmd replaces them all. Also as CI:
+// picks some, --step adds one, --verify-cmd replaces them all (and step 2's
+// look at the hosted workflows, which --suite leaves on). Also as CI:
 // the hub's gateway end-to-end test with the real pill-gateway (rust-pill)
 // and pill-node's doc tests and vault_fill tests in Chrome (rust-node). A custom step whose name is not its
 // own label slug gets a short hash in it, so two never share an incident.
@@ -269,6 +282,9 @@ export function parseStep(text) {
 // The suite
 
 export const SUITES = Object.freeze(["scripts", "rust-pill", "rust-node", "windows-msvc", "app", "e2e"]);
+/** The workflows only GitHub's own runners can run (a real Windows), required by nothing: a red one on main is seen here or nowhere. */
+export const HOSTED_WORKFLOWS = Object.freeze(["windows-smoke.yml", "windows-gateway-smoke.yml"]);
+const hostedStep = (file) => `github: ${file}`;
 /** Run from the root. The files are found in the tree checked out, so a new one runs unasked; none is a failure, not a pass. */
 const SCRIPTS_NODE_TESTS = 'set -- pill/scripts/tests/*.test.mjs && { [ -f "$1" ] || { echo "no pill/scripts/tests/*.test.mjs to run" >&2; exit 1; }; } && node --test "$@"';
 const RUST_SETUP = "bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && export PATH=\"$HOME/.local/bin:$PATH\"";
@@ -560,6 +576,122 @@ export function culpritInfo(git, sha) {
 }
 
 // ---------------------------------------------------------------------------
+// Hosted workflows
+
+/** `owner/name` of a GitHub remote's address (https or ssh); null for any other. */
+export function githubRepo(url) {
+  return /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(String(url).trim())?.[1] || null;
+}
+
+const HOSTED_RED = Object.freeze(["failure", "timed_out", "startup_failure"]);
+
+/**
+ * Cancelled for no other run: a job at its `timeout-minutes` ends its run so,
+ * not as `timed_out`. Where another run took its place (the workflows'
+ * `cancel-in-progress`), that one started before this one ended.
+ */
+function cancelledAlone(run, runs) {
+  if (run.conclusion !== "cancelled") return false;
+  const during = (at) => at >= run.run_started_at && at <= run.updated_at;
+  return !runs.some((r) => r !== run && (during(r.created_at) || during(r.run_started_at)));
+}
+
+/**
+ * What a workflow's runs (newest first, unfinished ones too) say: { red, run,
+ * first, green }, `run` the newest that passed or failed and, when red, `first`
+ * the oldest red one since `green`, the last that passed (null: none among
+ * these). A first attempt not finished, or a run cancelled for another or
+ * skipped, says nothing; none left: null. `red` is null when a newer `run` was
+ * run again and has no answer yet (or was cancelled for another): GitHub no
+ * longer shows how it ended before, so the runs behind it are not the newest.
+ */
+export function hostedVerdict(runs) {
+  const isRed = (r) => HOSTED_RED.includes(r.conclusion) || cancelledAlone(r, runs);
+  const says = (r) => r.status === "completed" && (r.conclusion === "success" || isRed(r));
+  const newest = runs.find((r) => says(r) || r.run_attempt > 1);
+  if (!newest) return null;
+  if (!says(newest)) return { red: null, run: newest, first: null, green: null };
+  const said = runs.filter(says);
+  const at = said.findIndex((r) => r.conclusion === "success");
+  if (at === 0) return { red: false, run: said[0], first: null, green: said[0] };
+  return { red: true, run: said[0], first: said[at < 0 ? said.length - 1 : at - 1], green: at < 0 ? null : said[at] };
+}
+
+/**
+ * Asks GitHub for a workflow's push runs on main: `(file) => { runs }` or
+ * `{ error }`. Unfinished ones too: a run being run again is one, and asked
+ * for finished runs alone GitHub leaves it out. With no login (the repository
+ * is public, and no credential is on the box); a refusal is asked again, as
+ * sandboxes leave by several addresses and the limit is each one's.
+ */
+export function makeHostedRuns({ repo, main, sleep = () => {}, tries = 4, fetchJson = curlJson }) {
+  return (file) => {
+    const url = `https://api.github.com/repos/${repo}/actions/workflows/${file}/runs?branch=${encodeURIComponent(main)}&event=push&per_page=20`;
+    let error = null;
+    for (let i = 0; i < tries; i++) {
+      if (i) sleep(2000);
+      const got = fetchJson(url);
+      if (Array.isArray(got.json?.workflow_runs)) return { runs: got.json.workflow_runs };
+      error = got.error || "an answer with no runs in it";
+    }
+    return { error };
+  };
+}
+
+function curlJson(url) {
+  const res = run("curl", ["-fsS", "--max-time", "20", "-H", "Accept: application/vnd.github+json", url], { timeoutMs: 30_000 });
+  if (res.code !== 0) return { error: (res.stderr || String(res.error || `curl exit ${res.code}`)).trim() };
+  try {
+    return { json: JSON.parse(res.stdout) };
+  } catch {
+    return { error: "not JSON" };
+  }
+}
+
+/** Step 2's look at the hosted workflows: files, follows and resolves their incidents in `incidents` (and the state). */
+function watchHosted(opts, { board, state, incidents, summary, hostedRuns }) {
+  summary.hosted = [];
+  for (const file of HOSTED_WORKFLOWS) {
+    const step = hostedStep(file);
+    const slug = slugOf(step);
+    const open = incidents[slug];
+    const { runs, error } = hostedRuns(file);
+    const verdict = runs ? hostedVerdict(runs) : null;
+    if (!verdict) {
+      summary.notes.push(`${file}: ${error ? `its runs on ${opts.main} could not be read (${error})` : `no run on ${opts.main} passed or failed lately`}: neither red nor green this tick`);
+      continue;
+    }
+    const { red, run: last, first, green } = verdict;
+    if (red === null) {
+      summary.notes.push(`${file}: ${last.html_url} was run again and has not passed or failed yet: neither red nor green this tick`);
+      continue;
+    }
+    const at = `\`${short(last.head_sha)}\` (${last.html_url})`;
+    const cancelled = last.conclusion === "cancelled" ? "The newest run was cancelled with no later push to take its place: a job ran out of time (a test that hangs), or someone stopped it or started a run by hand." : "";
+    if (!red && open) {
+      resolveIncident(board, summary, open.seq, `\`${file}\` passes at ${at}`, { green: last.head_sha });
+      delete incidents[slug];
+    } else if (red && !open) {
+      const seq = fileIncident(opts, board, summary, {
+        severity: "p1",
+        title: `\`${file}\` is red on ${opts.main} at ${at}`,
+        labels: { culprit: "unknown", red_head: last.head_sha, step, ...(green ? { last_green: green.head_sha } : {}) },
+        lines: [
+          `${green ? `It passed at \`${short(green.head_sha)}\` and first failed at` : "None of its latest runs passed; the oldest of them failed at"} \`${short(first.head_sha)}\` (${first.html_url}).${cancelled && ` ${cancelled}`}`,
+          "It runs on GitHub's own runners alone, so nothing was run again, bisected or reverted here. Open the run: a failure of the runner's own is run again there, any other is fixed. This incident resolves when a run on a push passes.",
+        ],
+      });
+      if (seq) incidents[slug] = { seq, kind: "hosted", culprit: last.head_sha, revert: null };
+    } else if (red && open.culprit !== last.head_sha) {
+      writeOrNote(summary, board.reply(open.seq, `**green-main-watch: still red** at ${at}.${cancelled && ` ${cancelled}`}`), `reply #${open.seq}`);
+      incidents[slug] = { ...open, culprit: last.head_sha };
+    }
+    if (incidents[slug] !== open) mustWrite(state.write({ incidents }), "state");
+    summary.hosted.push({ workflow: file, red, run: last.html_url, incident: (incidents[slug] || open)?.seq ?? null });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Revert
 
 /**
@@ -607,7 +739,9 @@ export function laneOf(files) {
 // Every store answers read() -> { last_green, last_checked, red_head,
 // red_step, culprit, incident, revert, incidents } where `incidents` maps a
 // step's slug to its open incident { seq, kind, culprit, revert } (kind:
-// regression | candidates | flaky | base-red | no-baseline; `candidates` is a
+// regression | candidates | flaky | base-red | no-baseline | hosted; `hosted`
+// is a workflow GitHub ran, its `culprit` the commit of the last red run told
+// of, blamed for nothing and never mirrored; `candidates` is a
 // regression not pinned to one commit, its `culprit` the first commit seen
 // red: never reverted, never mirrored). On the board each is one
 // label `inc.<slug>=<seq>|<kind>|<culprit>|<revert>`, inside the hub's limits
@@ -640,6 +774,7 @@ export const BUILTIN_STEPS = Object.freeze([
   "client/app: swipe-back (full Chrome)",
   "e2e: pill-e2e --fast (Chrome)",
   "verify-cmd",
+  ...HOSTED_WORKFLOWS.map(hostedStep),
 ]);
 const SLUG_MAX = 56;
 
@@ -949,7 +1084,8 @@ function failuresOf(r) {
 const STATUS_RANK = ["red", "flaky", "base-red", "no-baseline-red", "infra-error", "still-red"];
 
 /**
- * One look at main. `deps`: { git, board, state, verify, log?, sleep? }.
+ * One look at main. `deps`: { git, board, state, verify, hostedRuns?, log?,
+ * sleep? } (`hostedRuns`: makeHostedRuns'; without it none is looked at).
  * Every step of the suite is judged on its own: a step that passes resolves
  * its open incident; a step red with one open says so once per head; a step
  * newly red is checked on the last green, bisected and filed. `last_green`
@@ -976,6 +1112,7 @@ export function runTick(opts, deps) {
     summary.head = head;
     const st = state.read();
     const incidents = { ...(st.incidents || {}) };
+    if (deps.hostedRuns) watchHosted(opts, { board, state, incidents, summary, hostedRuns: deps.hostedRuns });
     const valid = (sha, what) => {
       if (!sha) return null;
       if (!revParse(git, sha)) {
@@ -1085,13 +1222,13 @@ export function runTick(opts, deps) {
     // Steps that passed (or are no longer in the suite) resolve their own incidents now.
     const plannedSlugs = new Map(planned.map((n) => [slugOf(n), n]));
     for (const [slug, inc] of Object.entries(incidents)) {
+      if (inc.kind === "hosted") continue; // watchHosted's, whatever passed here
       const name = plannedSlugs.get(slug);
       const gone = planned.length > 0 && !name;
       const passed = name && !redSteps.has(name) && !unknown.has(name);
       if (!(allGreen || passed || gone)) continue;
       const why = gone ? "its step is no longer in the suite" : `\`${name || slug}\` passes at \`${short(head)}\``;
-      writeOrNote(summary, board.reply(inc.seq, `**green-main-watch: resolved**: ${why}.`), `reply #${inc.seq}`);
-      writeOrNote(summary, board.label(inc.seq, { if: { status: "open" }, set: { status: "resolved", green: head } }), `label #${inc.seq}`);
+      resolveIncident(board, summary, inc.seq, why, { green: head });
       delete incidents[slug];
       summary.resolved = [...(summary.resolved || []), inc.seq];
       summary.results.push({ step: name || slug, outcome: "resolved", incident: inc.seq });
@@ -1183,7 +1320,7 @@ export function runTick(opts, deps) {
 /** The single legacy keys, from the first open incident (suite order): culprit and revert only where there is one. */
 export function legacyOf(incidents, planned = []) {
   const order = planned.map(slugOf);
-  const slugs = Object.keys(incidents).sort((a, b) => (order.indexOf(a) + 1 || 1e9) - (order.indexOf(b) + 1 || 1e9));
+  const slugs = Object.keys(incidents).filter((s) => incidents[s].kind !== "hosted").sort((a, b) => (order.indexOf(a) + 1 || 1e9) - (order.indexOf(b) + 1 || 1e9));
   const slug = slugs[0];
   if (!slug) return { incident: null, red_step: null, culprit: null, revert: null };
   const i = incidents[slug];
@@ -1211,6 +1348,11 @@ function stillRedWhy(i) {
     default:
       return i.kind;
   }
+}
+
+function resolveIncident(board, summary, seq, why, labels) {
+  writeOrNote(summary, board.reply(seq, `**green-main-watch: resolved**: ${why}.`), `reply #${seq}`);
+  writeOrNote(summary, board.label(seq, { if: { status: "open" }, set: { status: "resolved", ...labels } }), `label #${seq}`);
 }
 
 function supersede(board, summary, old, by) {
@@ -1567,6 +1709,7 @@ export function humanSummary(s) {
   if (s.revert) lines.push(`  revert: ${s.revert.pushed ? `${s.revert.pushed} ${short(s.revert.commit)}${s.revert.seq ? ` (#${s.revert.seq})` : ""}` : s.revert.reason}`);
   if (s.incident) lines.push(`  incident: #${s.incident}`);
   if (s.abort) lines.push(`  stopped (${s.status}) at ${s.abort.step || "?"}: nobody blamed`);
+  for (const h of s.hosted || []) if (h.red) lines.push(`  red on GitHub: ${h.workflow} ${h.run}${h.incident ? ` (#${h.incident})` : ""}`);
   if (s.lockHolder) lines.push(`  watcher lock held by ${s.lockHolder}`);
   for (const n of s.notes || []) lines.push(`  note ${n}`);
   return lines.join("\n");
@@ -1680,13 +1823,19 @@ function main(argv) {
   else state = new FileState(opts.stateFile, opts.holder, { breakStaleMs, reclaimOwn: opts.reclaimOwn });
   const worktree = makeWorktree(git, opts.logDir);
   const verify = makeSuiteVerifier({ git, worktree, opts, log, fsOf: treeFs });
+  let hostedRuns = null;
+  if (!opts.verifyCmd) {
+    const repo = githubRepo(git.try(["remote", "get-url", opts.remote]).stdout);
+    if (repo) hostedRuns = makeHostedRuns({ repo, main: opts.main, sleep: sleepSync });
+    else log(`${opts.remote} is not on GitHub: its hosted workflows are not watched`);
+  }
   let streak = 0;
   let last = null;
   try {
     for (;;) {
       let summary;
       try {
-        summary = runTick(opts, { git, board, state, verify, log, sleep: sleepSync });
+        summary = runTick(opts, { git, board, state, verify, hostedRuns, log, sleep: sleepSync });
       } catch (err) {
         log(`failed: ${err.message}`);
         if (opts.once || opts.dryRun) return 1;

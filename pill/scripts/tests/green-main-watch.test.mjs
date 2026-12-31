@@ -17,6 +17,7 @@ import {
   BoardState,
   DryBoard,
   FileState,
+  HOSTED_WORKFLOWS,
   HubBoard,
   MemoryState,
   STATE_KEYS,
@@ -26,8 +27,11 @@ import {
   decodeIncident,
   firstParentRange,
   fullSuite,
+  githubRepo,
+  hostedVerdict,
   laneOf,
   legacyOf,
+  makeHostedRuns,
   makeRevert,
   makeSuiteVerifier,
   needsOf,
@@ -1940,6 +1944,222 @@ test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is b
   assert.match(incident.body, /not green for x86_64-pc-windows-msvc/);
   assert.equal(board.labels(board.state).last_green, lastGreen, "held at the last green commit");
   assert.ok(board.labels(board.state)["inc.rust-windows-check-and-clippy-msvc"]);
+});
+
+// Run `n` starts at minute 10n and takes 5; as GitHub's API gives them (seconds, UTC).
+const hostedAt = (minute) => new Date(Date.UTC(2026, 11, 31, 0, minute)).toISOString().replace(".000Z", "Z");
+const hostedRun = (n, conclusion, over = {}) => ({ id: n, status: "completed", conclusion, run_attempt: 1, created_at: hostedAt(10 * n), run_started_at: hostedAt(10 * n), updated_at: hostedAt(10 * n + 5), head_sha: String(n).padStart(40, "0"), html_url: `https://github.com/o/r/actions/runs/${n}`, ...over });
+/** Cancelled as run `n + 1` took its place: it ends just after that one starts. */
+const hostedReplaced = (n, over = {}) => hostedRun(n, "cancelled", { updated_at: hostedAt(10 * n + 11), ...over });
+/** Not finished: a first attempt, or (`attempt` 2) one run again long after. */
+const hostedRunning = (n, attempt = 1) => hostedRun(n, null, { status: "in_progress", run_attempt: attempt, ...(attempt > 1 ? { run_started_at: hostedAt(10 * n + 300), updated_at: hostedAt(10 * n + 301) } : {}) });
+
+test("hosted: the newest run that passed or failed counts; the first red one since a pass; one replaced by another or skipped says nothing", () => {
+  const of = (...conclusions) => hostedVerdict(conclusions.map((c, i) => (c === "replaced" ? hostedReplaced(100 - i) : hostedRun(100 - i, c))));
+  const ids = (v) => [v.red, v.run.id, v.first?.id ?? null, v.green?.id ?? null];
+  assert.deepEqual(ids(of("success", "failure")), [false, 100, null, 100]);
+  assert.deepEqual(ids(of("failure", "success")), [true, 100, 100, 99]);
+  assert.deepEqual(ids(of("failure", "timed_out", "replaced", "startup_failure", "success", "failure")), [true, 100, 97, 96]);
+  assert.deepEqual(ids(of(null, "replaced", "success", "failure")), [false, 98, null, 98], "a push that took a run's place does not make it red");
+  assert.deepEqual(ids(of(null, "replaced", "failure", "success")), [true, 98, 98, 97], "nor hides a red one");
+  assert.deepEqual(ids(of("failure", "failure")), [true, 100, 99, null], "none that passed among them");
+  assert.equal(of("skipped", "replaced"), null);
+  assert.equal(of(), null);
+});
+
+test("hosted: a run being run again leaves no verdict unless a newer one passed or failed; a first attempt not finished is passed over", () => {
+  const ids = (runs) => ((v) => v && [v.red, v.run.id])(hostedVerdict(runs));
+  const [pass, fail] = [hostedRun(10, "success"), hostedRun(10, "failure")];
+  assert.deepEqual(ids([hostedRunning(12, 2), pass]), [null, 12], "a red run run again: the older pass is not the newest answer");
+  assert.deepEqual(ids([hostedRunning(12, 2), fail]), [null, 12], "a green one run again: nor is the older failure");
+  assert.deepEqual(ids([{ ...hostedRunning(12, 2), status: "queued" }, pass]), [null, 12]);
+  assert.deepEqual(ids([hostedRunning(13), hostedRunning(12, 2), pass]), [null, 12], "with a newer push's run on its way too");
+  assert.deepEqual(ids([hostedRunning(12, 2)]), [null, 12]);
+  assert.deepEqual(ids([hostedRun(13, "failure"), hostedRunning(12, 2), pass]), [true, 13], "a newer answer stands");
+  assert.deepEqual(ids([hostedRun(13, "success"), hostedRunning(12, 2), fail]), [false, 13]);
+  assert.deepEqual(ids([hostedRunning(13), pass]), [false, 10]);
+  assert.deepEqual(ids([hostedRunning(13), fail]), [true, 10]);
+  assert.equal(ids([hostedRunning(13)]), null);
+
+  // Run 12's second attempt, cancelled by push 13: its first answer is gone all the same.
+  const again = hostedRun(12, "cancelled", { run_attempt: 2, run_started_at: hostedAt(128), updated_at: hostedAt(131) });
+  assert.deepEqual(ids([hostedRunning(13), again, pass]), [null, 12]);
+  assert.deepEqual(ids([hostedRun(13, "success"), again, pass]), [false, 13]);
+  // Run again to its end, it counts as any other.
+  assert.deepEqual(ids([hostedRun(12, "success", { run_attempt: 2 }), fail]), [false, 12]);
+  assert.deepEqual(ids([hostedRun(12, "failure", { run_attempt: 2 }), pass]), [true, 12]);
+});
+
+test("hosted: a run cancelled for no other one is red (a job out of time); one another run replaced is not", () => {
+  const ids = (runs) => ((v) => [v.red, v.run.id, v.first?.id ?? null, v.green?.id ?? null])(hostedVerdict(runs));
+  const pass = hostedRun(10, "success");
+  const late = hostedRun(12, "cancelled");
+  assert.deepEqual(ids([late, pass]), [true, 12, 12, 10]);
+  assert.deepEqual(ids([hostedRunning(13), late, pass]), [true, 12, 12, 10], "a push after it ended did not replace it");
+  assert.deepEqual(ids([hostedRun(13, "failure"), late, pass]), [true, 13, 12, 10]);
+  assert.deepEqual(ids([hostedRunning(13), hostedReplaced(12), pass]), [false, 10, null, 10]);
+  assert.deepEqual(ids([hostedRunning(13, 2), hostedRun(14, "success"), hostedReplaced(12), pass].sort((a, b) => b.id - a.id)), [false, 14, null, 14]);
+  // An older run run again replaces the newest one just the same.
+  const older = hostedRun(11, "success", { run_attempt: 2, run_started_at: hostedAt(123), updated_at: hostedAt(128) });
+  assert.deepEqual(ids([late, older]), [false, 11, null, 11]);
+});
+
+test("hosted: a GitHub remote's repository; refusals asked again, then an error, never a verdict", () => {
+  for (const url of ["https://github.com/pill-tech/pill.git", "https://github.com/pill-tech/pill", "https://x-access-token:t@github.com/pill-tech/pill.git\n", "git@github.com:pill-tech/pill.git", "ssh://git@github.com/pill-tech/pill.git"]) assert.equal(githubRepo(url), "pill-tech/pill", url);
+  for (const url of ["", "/tmp/origin.git", "https://example.com/pill-tech/pill.git", "https://github.com.evil.test/a/b", "https://evil.test/github.com/a/b"]) assert.equal(githubRepo(url), null, url);
+
+  const answers = [{ error: "curl: (22) The requested URL returned error: 403" }, { json: { message: "rate limit" } }, { json: { workflow_runs: [hostedRun(1, "success")] } }];
+  const urls = [];
+  let slept = 0;
+  const ask = (tries) => makeHostedRuns({ repo: "o/r", main: "main", tries, sleep: () => slept++, fetchJson: (url) => (urls.push(url), answers[urls.length - 1]) })("windows-smoke.yml");
+  assert.deepEqual(ask(4), { runs: [hostedRun(1, "success")] });
+  assert.equal(urls.length, 3);
+  assert.equal(slept, 2, "a pause between tries alone");
+  assert.equal(urls[0], "https://api.github.com/repos/o/r/actions/workflows/windows-smoke.yml/runs?branch=main&event=push&per_page=20");
+  urls.length = 0;
+  assert.deepEqual(ask(1), { error: "curl: (22) The requested URL returned error: 403" });
+});
+
+test("hosted: a red run on main files one P1, blames and reverts nobody, follows each later red run and is resolved by one that passes, at an idle head too", (t) => {
+  const { fx, board, git, state } = setup(t);
+  const verify = mockVerifier(fx);
+  const [smoke, gateway] = HOSTED_WORKFLOWS;
+  const label = "inc.github-windows-smoke-yml";
+  let answers;
+  const tick = (runs, o = {}) => {
+    answers = { [smoke]: { runs }, [gateway]: { runs: [hostedRun(1, "success")] } };
+    return runTick(opts(fx, { revert: "main", ...o }), { git, board, state, verify, hostedRuns: (file) => answers[file], log: () => {}, sleep: () => {} });
+  };
+  const filed = () => board.posts("ops/deploys", "incident");
+  const green = [hostedRun(10, "success")];
+  assert.equal(tick(green).status, "seeded");
+  assert.deepEqual(filed(), []);
+  const ran = verify.calls.length;
+
+  // The head is idle by the time its Windows run ends: seen all the same.
+  const red = [hostedRun(12, "failure"), hostedRun(11, "failure"), ...green];
+  const s = tick(red);
+  assert.equal(s.status, "idle");
+  assert.equal(s.last_green, fx.originMain(), "main's own suite is green: last_green is not held back");
+  const [incident, ...others] = filed();
+  assert.deepEqual(others, []);
+  assert.deepEqual(s.hosted, [{ workflow: smoke, red: true, run: red[0].html_url, incident: incident.seq }, { workflow: gateway, red: false, run: hostedRun(1).html_url, incident: null }]);
+  assert.equal(incident.labels.severity, "p1");
+  assert.equal(incident.labels.culprit, "unknown");
+  assert.equal(incident.labels.step, `github: ${smoke}`);
+  assert.equal(incident.labels.red_head, red[0].head_sha);
+  assert.equal(incident.labels.last_green, green[0].head_sha);
+  for (const run of red.slice(0, 2)) assert.ok(incident.body.includes(run.html_url), "the newest red run and the first");
+  assert.equal(board.labels(board.state)[label], `${incident.seq}|hosted|${red[0].head_sha}|`);
+  for (const k of ["incident", "red_step", "culprit"]) assert.equal(board.labels(board.state)[k], undefined, `${k} mirrors the suite's own incidents alone`);
+
+  // The same run again says nothing more; a later red one once.
+  tick(red);
+  assert.deepEqual(board.msgs.get(incident.seq).replies, []);
+  const later = [hostedRun(13, "timed_out"), ...red];
+  tick(later);
+  tick(later);
+  assert.equal(board.msgs.get(incident.seq).replies.length, 1);
+  assert.match(board.msgs.get(incident.seq).replies[0], /still red.*runs\/13/);
+
+  // The suite passing on a new head does not resolve it, nor does an answer GitHub refused or a cancelled run.
+  fx.merge("wip/fine", { "a.txt": "a\n" });
+  assert.equal(tick(later).status, "green");
+  assert.equal(tick([hostedRunning(15), hostedReplaced(14)]).status, "idle");
+  answers[smoke] = { error: "403" };
+  const refused = runTick(opts(fx), { git, board, state, verify, hostedRuns: (file) => answers[file], log: () => {}, sleep: () => {} });
+  assert.match(refused.notes.join("\n"), /windows-smoke\.yml: its runs on main could not be read \(403\)/);
+  assert.equal(incident.labels.status, "open");
+  assert.ok(board.labels(board.state)[label]);
+
+  const fixed = [hostedRun(15, "success"), ...later];
+  tick(fixed);
+  assert.equal(incident.labels.status, "resolved");
+  assert.equal(incident.labels.green, fixed[0].head_sha);
+  assert.equal(board.labels(board.state)[label], undefined);
+  assert.equal(filed().length, 1);
+  assert.equal(verify.calls.length, ran + 1, "nothing run here for it but the new head's own suite");
+  assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
+});
+
+test("hosted: running a red run again keeps its one incident until it ends; running a green one again files none", (t) => {
+  const { fx, board, git, state } = setup(t);
+  const verify = mockVerifier(fx);
+  const [smoke] = HOSTED_WORKFLOWS;
+  // GitHub's side: it filters by the address asked, as the API does.
+  let runs;
+  const fetchJson = (url) => {
+    const q = new URL(url).searchParams;
+    return { json: { workflow_runs: url.includes(`/${smoke}/`) ? runs.filter((r) => !q.get("status") || r.status === q.get("status")) : [hostedRun(1, "success")] } };
+  };
+  const hostedRuns = makeHostedRuns({ repo: "o/r", main: "main", fetchJson });
+  const tick = (...now) => {
+    runs = now;
+    return runTick(opts(fx), { git, board, state, verify, hostedRuns, log: () => {}, sleep: () => {} });
+  };
+  const filed = () => board.posts("ops/deploys", "incident");
+  const green = hostedRun(10, "success");
+  const note = /windows-smoke\.yml: https:\S+\/runs\/12 was run again and has not passed or failed yet/;
+
+  tick(hostedRun(12, "failure"), green);
+  const [incident] = filed();
+  assert.match(tick(hostedRunning(12, 2), green).notes.join("\n"), note);
+  assert.equal(incident.labels.status, "open");
+  tick(hostedRun(12, "failure", { run_attempt: 2 }), green);
+  assert.equal(filed().length, 1);
+  assert.deepEqual(board.msgs.get(incident.seq).replies, []);
+  tick(hostedRunning(12, 3), green);
+  tick(hostedRun(12, "success", { run_attempt: 3 }), green);
+  assert.equal(incident.labels.status, "resolved");
+
+  // The reverse: green, run again with an older red one behind it.
+  const red = hostedRun(11, "failure");
+  assert.match(tick(hostedRunning(12, 4), red).notes.join("\n"), note);
+  assert.equal(filed().length, 1);
+
+  // A job out of time: told, and not resolved by the next push's run starting.
+  tick(hostedRun(14, "cancelled"), green);
+  assert.equal(filed().length, 2);
+  const late = filed().find((p) => p !== incident);
+  assert.match(late.body, /runs\/14\)\. The newest run was cancelled with no later push to take its place: a job ran out of time/);
+  tick(hostedRunning(15), hostedRun(14, "cancelled"), green);
+  assert.equal(late.labels.status, "open");
+  assert.deepEqual(board.msgs.get(late.seq).replies, []);
+  tick(hostedRun(15, "cancelled"), hostedRun(14, "cancelled"), green);
+  assert.match(board.msgs.get(late.seq).replies[0], /still red.*runs\/15\)\. The newest run was cancelled/);
+  tick(hostedRun(16, "success"), hostedRun(15, "cancelled"), green);
+  assert.equal(late.labels.status, "resolved");
+  assert.equal(filed().length, 2);
+});
+
+test("hosted: a refused incident post is a failed tick, filed again at the next; a dry run posts nothing; without hostedRuns nothing is asked", (t) => {
+  const { fx, board, git, state } = setup(t);
+  const verify = mockVerifier(fx);
+  const hostedRuns = () => ({ runs: [hostedRun(2, "failure"), hostedRun(1, "success")] });
+  const tick = (over = {}) => runTick(opts(fx), { git, board, state, verify, hostedRuns, log: () => {}, sleep: () => {}, ...over });
+  assert.equal(tick({ hostedRuns: null }).hosted, undefined);
+  const post = board.post.bind(board);
+  board.post = () => ({ ok: false, error: "down" });
+  assert.equal(tick().boardWriteFailed, true);
+  assert.ok(!board.labels(board.state)["inc.github-windows-smoke-yml"]);
+  board.post = post;
+  const dry = new DryBoard();
+  const said = runTick(opts(fx), { git, board: dry, state: new MemoryState(state.read()), verify, hostedRuns, log: () => {}, sleep: () => {} });
+  assert.equal(said.boardWriteFailed, false);
+  assert.equal(said.incidentPosts.length, HOSTED_WORKFLOWS.length);
+  assert.deepEqual(board.posts("ops/deploys", "incident"), []);
+  assert.equal(tick().boardWriteFailed, false);
+  assert.equal(board.posts("ops/deploys", "incident").length, HOSTED_WORKFLOWS.length, "one each");
+});
+
+test("hosted: each workflow watched is there, runs on main's pushes and on GitHub's Windows; its label is plain", () => {
+  const root = resolve(dirname(SCRIPT), "../..");
+  for (const file of HOSTED_WORKFLOWS) {
+    const text = readFileSync(join(root, ".github/workflows", file), "utf8");
+    assert.match(text, /^  push:\n    branches: \[main\]$/m, file);
+    assert.match(text, /^    runs-on: windows-/m, file);
+    assert.equal(slugOf(`github: ${file}`), `github-${file.replace(".", "-")}`);
+  }
 });
 
 test("scripts: every pill/scripts node test runs first by default, as the merge train's step; a red one is bisected alone and files its incident; none found is red", (t) => {

@@ -10,9 +10,12 @@ name: windows-smoke
 # tests are about.
 #
 # PILL_REQUIRE_REAL_WINDOWS=1: a test that skips where Windows itself is
-# missing something fails here instead, and the first step of tests checks
-# that each of the first four ran and passed, so one renamed or left out is a
-# red run too.
+# missing something fails here instead. And each step of tests checks that
+# what it is for ran and passed, so one renamed or left out is a red run too:
+# the first two by the tests' names, the last by its modules'.
+#
+# A red run on main is told by green-main-watch.mjs (HOSTED_WORKFLOWS), as no
+# other machine of ours runs these.
 #
 # And the installer's hooks (pill/desktop/windows/installer-hooks.nsh), in a job
 # of their own: compiled by makensis as it is on Windows, and run on a folder
@@ -40,6 +43,7 @@ on:
       - "pill/desktop/src/update.rs"
       - "pill/desktop/src/win_swap.rs"
       - "pill/crates/platform/src/process/windows.rs"
+      - "pill/crates/platform/src/storage.rs"
       - "pill/desktop/windows/installer-hooks.nsh"
       - "pill/scripts/tests/build-windows-desktop.sh"
       - "pill/desktop/Cargo.toml"
@@ -57,6 +61,7 @@ on:
       - "pill/desktop/src/update.rs"
       - "pill/desktop/src/win_swap.rs"
       - "pill/crates/platform/src/process/windows.rs"
+      - "pill/crates/platform/src/storage.rs"
       - "pill/desktop/windows/installer-hooks.nsh"
       - "pill/scripts/tests/build-windows-desktop.sh"
       - "pill/desktop/Cargo.toml"
@@ -130,7 +135,20 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           PILL_REQUIRE_REAL_WINDOWS: "1"
-        run: cargo test --locked --manifest-path pill/desktop/Cargo.toml win_os
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path pill/desktop/Cargo.toml win_os | tee "$RUNNER_TEMP/win_os.txt"
+          for t in \
+            a_child_on_this_console_is_ours_and_this_terminal_is_not \
+            the_process_list_and_snapshot_are_read \
+            only_the_watchdogs_program_is_ever_killed \
+            ctrl_break_stops_a_watchdog_in_a_group_of_its_own \
+            ctrl_break_if_reaches_the_watchdogs_program_alone \
+            ctrl_break_never_reaches_a_terminal_a_watchdog_was_started_from \
+            a_junction_is_opened_as_itself_and_refused \
+            a_private_file_is_written_whole; do
+            grep -Eq "^test win_os::tests::$t \.\.\. ok"$'\r?$' "$RUNNER_TEMP/win_os.txt" || { echo "::error::$t did not run and pass"; exit 1; }
+          done
       # The files swapped and put back, the helper that does it, the list it
       # goes by, and the lock handed to it.
       - name: The app's update (win_swap, swap_dir, shipped, single_instance)
@@ -138,7 +156,11 @@ jobs:
         env:
           PILL_REQUIRE_REAL_WINDOWS: "1"
         run: |
-          cargo test --locked --manifest-path pill/desktop/Cargo.toml -- win_swap:: swap_dir:: shipped:: single_instance::
+          set -euo pipefail
+          cargo test --locked --manifest-path pill/desktop/Cargo.toml -- win_swap:: swap_dir:: shipped:: single_instance:: | tee "$RUNNER_TEMP/update.txt"
+          for m in win_swap swap_dir shipped single_instance; do
+            grep -Eq "^test $m::.* \.\.\. ok"$'\r?$' "$RUNNER_TEMP/update.txt" || { echo "::error::no test of $m ran and passed"; exit 1; }
+          done
 
   installer:
     name: Installer hooks (real Windows)
