@@ -71,6 +71,8 @@ pub mod linux;
 pub mod mock;
 mod owed;
 pub mod paths;
+#[cfg(unix)]
+mod pids;
 pub mod pool;
 pub mod reaper;
 pub mod sessions;
@@ -1216,6 +1218,24 @@ fn is_a_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|there| there.is_symlink())
 }
 
+/// Whether there is nothing at `path`, in a folder of `<data>/vm`, on the disk it would be
+/// on, or what `is_none_of_it` says is none: asked of that folder held open, for a disk that
+/// is away as a path is followed may be back a moment later.
+fn surely_not_there(path: &Path, is_none_of_it: impl Fn(at::Kind) -> bool) -> bool {
+    let missing = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    let (Some(all), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    let (Some(vm), Some(all_name)) = (all.parent(), all.file_name()) else { return false };
+    match at::open_path(all) {
+        Ok(all) => at::stat(&all, name).map_or_else(|err| missing(&err), |there| is_none_of_it(there.kind)),
+        Err(err) if missing(&err) => match at::open_path(vm) {
+            // (Not where one is there after all, or a link that leads nowhere.)
+            Ok(vm) => at::stat(&vm, all_name).is_err_and(|err| missing(&err)),
+            Err(err) => missing(&err) && !is_a_link(vm),
+        },
+        Err(_) => false,
+    }
+}
+
 /// Whether [`KEPT_IN`] is gone from `<data>/vm` (`vm`), or something else is in its place
 /// ([`kept_in_is_other`]). No loss by itself: it is not there before the first thread is
 /// kept in either.
@@ -1928,7 +1948,7 @@ impl VmManager {
             };
             // What an earlier run left running for it is stopped first: a
             // VM is never booted twice on one disk.
-            linux::reap_stale(&dir);
+            linux::reap_stale(&self.data, id);
             // It would not go just now.
             if self.unremoved.contains(id) {
                 continue;
@@ -3059,27 +3079,16 @@ impl VmManager {
     /// runs any more. Not where that cannot be told: the disk it is on may be away, or have
     /// been as it was looked for. It may wait.
     fn has_ended(&self, id: &str) -> bool {
-        match driver::aside(|| linux::reap_stale(&image::instances_dir(&self.data).join(id))) {
+        match driver::aside(|| linux::reap_stale(&self.data, id)) {
             Some(reaped) => reaped.left == 0,
             None => self.surely_has_no_folder(id),
         }
     }
 
-    /// Whether there is no folder of VM `id`, on the disk it would be on: asked of that one
-    /// held open, for one that is away as a path is followed may be back a moment later.
+    /// Whether there is no folder of VM `id`, on the disk it would be on.
     fn surely_has_no_folder(&self, id: &str) -> bool {
-        let missing = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
-        let (vm, all) = (self.data.join("vm"), image::instances_dir(&self.data));
-        match at::open_path(&all) {
-            // (What is no folder is none of a VM's.)
-            Ok(all) => at::stat(&all, id.as_ref()).map_or_else(|err| missing(&err), |there| there.kind != at::Kind::Dir),
-            Err(err) if missing(&err) => match at::open_path(&vm) {
-                // (Not where one is there after all, or a link that leads nowhere.)
-                Ok(vm) => all.file_name().is_some_and(|name| at::stat(&vm, name).is_err_and(|err| missing(&err))),
-                Err(err) => missing(&err) && !is_a_link(&vm),
-            },
-            Err(_) => false,
-        }
+        // (What is no folder is none of a VM's.)
+        surely_not_there(&image::instances_dir(&self.data).join(id), |there| there != at::Kind::Dir)
     }
 
     /// As [`VmManager::settle_removed`], where nothing runs any more in any VM of the thread's
@@ -3654,6 +3663,7 @@ impl VmManager {
         Ok(BootSpec {
             id: meta.id.clone(),
             instance: vm.dir.clone(),
+            pids: image::pids_path(&self.data, &meta.id),
             guest_socket: self.guest_socket(&meta.id),
             kernel: image.kernel(),
             kernel_format: image.manifest.kernel_format.clone(),
@@ -4307,7 +4317,7 @@ impl VmManager {
 
     /// As [`VmManager::remove_folders`], of a VM in which a process may have outlived whoever
     /// stopped it, or an earlier run of the node: ended first. An error where one has not
-    /// ended, and then nothing goes: its pidfile, there, is all that says it may still write
+    /// ended, and then nothing goes: what is kept of it is all that says it may still write
     /// where the VM's thread worked ([`VmManager::settle_removed`]).
     fn remove_ended(&self, id: &str) -> std::io::Result<()> {
         if self.has_ended(id) { self.remove_folders(id) } else { Err(not_ended()) }
@@ -7106,7 +7116,7 @@ mod share_tests {
             let began = std::time::Instant::now();
             while began.elapsed() < std::time::Duration::from_secs(2) {
                 wrong += usize::from(node.has_ended("vm-a"));
-                match linux::reap_stale(&image::instances_dir(&w.data).join("vm-a")) {
+                match linux::reap_stale(&w.data, "vm-a") {
                     None => missed += 1,
                     Some(_) => found += 1,
                 }
@@ -8808,6 +8818,7 @@ mod tests {
             let spec = BootSpec {
                 id: id.into(),
                 instance: dir.clone(),
+                pids: w.at.join(format!("{id}.pids")),
                 guest_socket: dir.join("guest.sock"),
                 kernel: dir.join("kernel"),
                 kernel_format: None,

@@ -186,6 +186,7 @@ mod tests {
         BootSpec {
             id: "vm-1".into(),
             instance: at.join("instance"),
+            pids: at.join("vm-1.pids"),
             guest_socket: at.join("guest.sock"),
             kernel,
             kernel_format: Some("elf".into()),
