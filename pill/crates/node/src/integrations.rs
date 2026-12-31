@@ -1966,6 +1966,13 @@ impl Runner {
             }
             InstallStep::Download { assets, max_download_bytes, max_unpacked_bytes } => {
                 let (download_most, unpack_caps) = release_caps(*max_download_bytes, *max_unpacked_bytes);
+                // `version` is the folder's key ([`InstallOrder::version`]),
+                // reported below as the version installed. That holds while
+                // only a `uv` install pins a git commit (`<version>+<rev12>`,
+                // whose `Command` step reports `expected_version` instead):
+                // should a release download ever take a commit pin, report
+                // its release version here, never the `+<rev12>` key
+                // (`#24868` note 4).
                 let version = order.version.as_deref().ok_or("the install names no version")?;
                 let program = order.program.as_deref().ok_or("the manifest names no program to install")?;
                 let platform = pill_proto::integrations_exec::current_platform().ok_or("this machine's platform has no release of it")?;
@@ -15624,6 +15631,14 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         let mut escaping = order("1.2.3");
         escaping.plugin_id = "../x".into();
         assert!(matches!(runner.answer(IntegrationOp::Install { install: escaping }).await, IntegrationResult::Installed { installed: false, .. }));
+        // `#24868` Minor 2: the hub keys a git-pinned uv install's folder
+        // `<version>+<rev12>` (`pill_plugin::installer::install_key`): a plain
+        // name here, `+` and all, never refused as another folder's.
+        let pinned = runner.install_dir("dev.pill.telegram", "3.5.33+36a598f5abd1").unwrap();
+        assert!(pinned.ends_with("installs/dev.pill.telegram/3.5.33+36a598f5abd1"), "{pinned:?}");
+        for bad in ["..+x", "3.5.33+../x", "3.5.33+a/b", "+../x"] {
+            assert!(runner.install_dir("dev.pill.telegram", bad).is_err(), "{bad}");
+        }
         // A hosted server needs nothing; a program already on the machine is
         // only looked for.
         let remote = InstallOrder { integration_id: "example".into(), plugin_id: "dev.pill.example".into(), step: InstallStep::Remote, ..InstallOrder::default() };

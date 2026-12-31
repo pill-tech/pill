@@ -422,17 +422,36 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
     let posing = Entry { id: talk.id.clone(), manifest, raw: raw.into(), package_dir: None };
     assert_eq!(folder(&posing).0, "dev.pill.nextcloud-talk");
 
-    // Every other built-in: its own manifest id, and its version alone
-    // unless it pins a commit, constraints, extras, packages beside it
-    // or scripts, or is a uv install (its Python).
+    // Every built-in (`#24868` Minor 3): each plans, none skipped; one
+    // sharing its program and `install` with other built-ins (as
+    // `install_folder` reads it: never `custom`, never one with no
+    // program) goes in the least of their manifest ids, any other in its
+    // own; and its version alone names the folder unless it pins a commit,
+    // constraints, extras, packages beside it or scripts, or is a uv
+    // install (its Python).
+    use pill_plugin::installer::INSTALL_KEY_REV_LEN;
+    use pill_plugin::integration::IntegrationTier;
+    let mut shared_groups = std::collections::BTreeSet::new();
     for entry in catalog.iter() {
-        let Ok(order) = plan_install_in(entry, &catalog) else { continue };
-        let spec = entry.manifest.install.as_ref();
-        let sharing = catalog.iter().filter(|other| other.manifest.install.is_some() && other.manifest.install.as_ref() == spec && install_program(&other.manifest) == install_program(&entry.manifest)).count() > 1;
-        if !sharing {
-            assert_eq!(order.plugin_id, entry.manifest.id, "{}", entry.id);
+        let order = plan_install_in(entry, &catalog).unwrap_or_else(|why| panic!("{} plans no install: {why}", entry.id));
+        let manifest = &entry.manifest;
+        let spec = manifest.install.as_ref();
+        let group: Vec<&str> = match (spec, install_program(manifest)) {
+            (Some(spec), Some(program)) if manifest.tier != IntegrationTier::Custom => catalog
+                .iter()
+                .filter(|other| other.manifest.tier != IntegrationTier::Custom && other.manifest.install.as_ref() == Some(spec) && install_program(&other.manifest).as_deref() == Some(program.as_str()))
+                .map(|other| other.manifest.id.as_str())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if group.len() > 1 {
+            let least = group.iter().copied().min().unwrap();
+            assert_eq!(order.plugin_id, least, "{} shares {group:?}'s folder", entry.id);
+            shared_groups.insert(least.to_owned());
+        } else {
+            assert_eq!(order.plugin_id, manifest.id, "{}", entry.id);
         }
-        let rev = spec.and_then(|spec| spec.git_rev.as_deref()).map(|rev| rev[..12].to_owned());
+        let rev = spec.and_then(|spec| spec.git_rev.as_deref()).map(|rev| rev[..INSTALL_KEY_REV_LEN].to_owned());
         let bounds = spec.filter(|spec| !spec.constraints.is_empty()).map(|spec| format!("c-{}", pill_plugin::installer::constraints_digest(&spec.constraints)));
         let extras = spec
             .filter(|spec| spec.strategy == pill_plugin::installer::InstallStrategy::Uv)
@@ -449,6 +468,7 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
         let version = spec.and_then(|spec| spec.version.clone());
         assert_eq!(order.version, version.map(|version| if suffix.is_empty() { version } else { format!("{version}+{suffix}") }), "{}", entry.id);
     }
+    assert!(shared_groups.contains("dev.pill.nextcloud-files"), "the sweep sees Nextcloud's shared folder: {shared_groups:?}");
 }
 
 /// `itm_01M9VEWMWDR2VVCFWJ937P7CWW` (N4): a uv install's `constraints`
