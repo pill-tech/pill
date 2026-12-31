@@ -725,12 +725,28 @@ const EDITS: &str = "stock_view_updates,stock_view_edits,view_customize";
 /// A setting, in the block a page declares it in.
 const TAB: &str = "<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"tab\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"late\",\"Late\"]],\"default\":\"all\"}]}</script>\n";
 
+/// One line of the Delivery Matrix's styles: an earlier release's, and this
+/// one's.
+const FIGS: (&str, &str) = (".sk-figs { display: flex; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }", ".sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }");
+
 /// The Delivery Matrix of an earlier release, this release's but for one line
-/// of its styles, and a setting it had: what the update changes.
+/// of its styles, and a setting it had in place of this one's: what the update
+/// changes.
 fn near_matrix() -> &'static [StockViewSpec] {
     let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
-    let html = format!("{TAB}{}", swap(now.html, ".dm-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }", ".dm-kpis { display: flex; gap: 4px 24px; }"));
+    // A page declares its settings once: its own block makes way for `TAB`.
+    let (block, rest) = now.html.split_once("</script>\n").unwrap();
+    assert!(block.starts_with(pill_hub::sidebar_page_customize::BLOCK_OPEN) && !rest.contains(pill_hub::sidebar_page_customize::BLOCK_OPEN));
+    let html = format!("{TAB}{}", swap(rest, FIGS.1, FIGS.0));
     Box::leak(vec![StockViewSpec { template_version: "0.9.0", html: Box::leak(html.into_boxed_str()), bundle_sha256: "", ..*now }].into_boxed_slice())
+}
+
+/// The Delivery Matrix as a page of a few lines, made with `kit`.
+fn small_matrix(template_version: &'static str, kit: u32) -> &'static [StockViewSpec] {
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let class = if kit >= 3 { "u-wb u-page" } else { "u-page" };
+    let html = format!("<main class=\"{class}\">\n<h2>Delivery Matrix</h2>\n<p>Every cut, by where it goes.</p>\n<p>Checked by hand.</p>\n</main>\n<script>pill.ready();</script>\n");
+    Box::leak(vec![StockViewSpec { template_version, kit, html: Box::leak(html.into_boxed_str()), bundle_sha256: "", ..*now }].into_boxed_slice())
 }
 
 /// A page with one line of it otherwise.
@@ -739,10 +755,13 @@ fn swap(html: &str, was: &str, now: &str) -> String {
     html.replace(was, now)
 }
 
-const CSV: (&str, &str) = ("id=\"dm-csv\">Export CSV</button>", "id=\"dm-csv\">Save CSV</button>");
+const CSV: (&str, &str) = ("id=\"dm-csv\" aria-label=\"Export CSV\">", "id=\"dm-csv\" aria-label=\"Save CSV\">");
 
+/// A copy of `specs`' first View on a project's sidebar, as the hub that
+/// shipped it made it: one that offers kit 3.
 async fn install(w: &World, specs: &'static [StockViewSpec], project: &ProjectId, slug: &str) -> SidebarPageId {
-    let pages = pill_hub::sidebar_pages::SidebarPages::new(w.hub.config.data.join("sidebar_pages")).with_stock_views(specs);
+    let offers = [format!("{}{}", pill_proto::features::FEATURE_PREFIX, pill_hub::sidebar_pages::VIEWS_KIT_3_FEATURE)];
+    let pages = pill_hub::sidebar_pages::SidebarPages::new(w.hub.config.data.join("sidebar_pages")).with_kit(&offers).with_stock_views(specs);
     let made = pill_hub::stock_views::publish(&w.hub.record, &pages, w.hub.way.view_contracts(), None, specs[0].upsert(Some(project.clone()), slug).unwrap()).await.unwrap();
     let Output::SidebarPage { id, .. } = made.output else { panic!("{:?}", made.output) };
     id
@@ -807,17 +826,17 @@ async fn edits_that_clash_are_an_agents_to_carry() {
     let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
     let older = near_matrix();
     let page = install(&w, older, &w.household, "delivery").await;
-    let mine = swap(older[0].html, ".dm-kpis { display: flex; gap: 4px 24px; }", ".dm-kpis { display: flex; gap: 0; }");
+    let mine = swap(older[0].html, FIGS.0, &FIGS.0.replace("gap: 6px 24px;", "gap: 0;"));
     w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": mine }));
     let before = page_row(&w.hub, &page).await;
     let answer = read(&mut w.ana, "view_offer.update", json!({ "page": page, "expected_version": 2, "keep_edits": true }));
     assert_eq!((&answer["ok"], &answer["code"], &answer["check"]["merge"]), (&json!(false), &json!("needs_agent"), &json!("conflict")), "{answer}");
     let clash = &answer["check"]["clashes"][0];
-    assert!(clash["yours"].as_str().unwrap().contains("gap: 0;") && clash["theirs"].as_str().unwrap().contains("flex-wrap") && clash["base"].as_str().unwrap().contains("display: flex; gap: 4px"), "{clash}");
+    assert!(clash["yours"].as_str().unwrap().contains("gap: 0;") && clash["theirs"].as_str().unwrap().contains("flex-wrap") && clash["base"].as_str().unwrap().contains("display: flex; gap: 6px"), "{clash}");
     assert!(answer.to_string().len() < 4_000, "never the pages");
     assert_eq!(page_row(&w.hub, &page).await, before);
 
-    let resolved = swap(now.html, ".dm-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }", ".dm-kpis { display: flex; flex-wrap: wrap; gap: 0; }");
+    let resolved = swap(now.html, FIGS.1, &FIGS.1.replace("gap: 6px 24px;", "gap: 0;"));
     let send = |version: &str| json!({ "do": "command", "id": format!("takes-{version}"), "name": "sidebar_page.upsert", "args": { "page": page, "html": resolved, "takes_update": version } });
     let refused = w.worker.ask(send("9.9.9"));
     assert!(refused["ok"] == false && refused.to_string().contains(now.template_version), "{refused}");
@@ -848,7 +867,7 @@ async fn edits_are_patched_onto_a_newer_built_in_version() {
     for (call, args, why) in [
         ("other", patch(2, "9.9.9", CSV.0, CSV.1), format!("`onto` is `{}`", now.template_version)),
         ("stale", patch(1, now.template_version, CSV.0, CSV.1), "the page is at version 2 now".to_owned()),
-        ("theirs", patch(2, now.template_version, ".dm-kpis { display: flex; gap: 4px 24px; }", ""), "matched 0 times".to_owned()),
+        ("theirs", patch(2, now.template_version, FIGS.0, ""), "matched 0 times".to_owned()),
     ] {
         let (_, refused) = Box::pin(w.hub.tools.call_as_thread(&thread, call, "sidebar_page_patch", args)).await;
         assert!(refused.as_deref().is_some_and(|refused| refused.contains(&why)), "{call}: {refused:?}");
@@ -953,11 +972,13 @@ async fn edited_views_are_updated_and_reset_only_where_the_hub_offers_it() {
 
     for (name, features, offered) in [("view-offers-edits-kit-2", "-views_kit_3,stock_view_edits", false), ("view-offers-edits-kit-3", "views_kit_3,stock_view_edits", true)] {
         let mut w = world_with(name, Some(features)).await;
-        let html: &'static str = Box::leak(now.html.replacen("class=\"u-page", "class=\"u-wb u-page", 1).into_boxed_str());
-        let three: &'static [StockViewSpec] = Box::leak(vec![StockViewSpec { template_version: "99.0.0", kit: 3, html, bundle_sha256: "", ..*now }].into_boxed_slice());
+        // The shipped page is kit 3's, and no edit of it is taken where kit 3
+        // is not offered: here one of kit 2's, and its kit 3 version.
+        let (two, three) = (small_matrix("0.9.0", 2), small_matrix("99.0.0", 3));
+        assert_eq!(pill_hub::stock_views::validate_stock_views(three), Ok(()));
         w.hub.way.view_offers().register_stock_registry(three);
-        let page = install(&w, older, &w.household, "delivery").await;
-        w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": swap(older[0].html, CSV.0, CSV.1) }));
+        let page = install(&w, two, &w.household, "delivery").await;
+        w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": swap(two[0].html, "Checked by hand.", "Checked by Ana.") }));
         let updates = read(&mut w.ana, "view_offer.updates", json!({}))["updates"].clone();
         let check = read(&mut w.ana, "view_offer.update_check", json!({ "page": page, "expected_version": 2 }));
         if offered {
