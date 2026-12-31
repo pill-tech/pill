@@ -29,6 +29,8 @@ export interface PdfFormField {
   choices?: { export: string; display: string }[];
   read_only?: boolean;
   multiline?: boolean;
+  /** Every character of its value counts toward `max_len`, seen or not. */
+  password?: boolean;
   max_len?: number | null;
   widgets: PdfFieldWidget[];
 }

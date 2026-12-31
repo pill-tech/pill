@@ -16,6 +16,7 @@ use reader_ops::pdf::{Data, Obj, Ref, SaveOptions, StreamObj};
 use reader_ops::{Bytes, ErrorKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -162,6 +163,7 @@ struct FieldOut {
     choices: Vec<ChoiceOut>,
     read_only: bool,
     multiline: bool,
+    password: bool,
     max_len: Option<i32>,
     widgets: Vec<WidgetOut>,
 }
@@ -328,6 +330,11 @@ pub fn inspect_pdf_json(bytes: &[u8]) -> Result<String, String> {
                 });
             }
         }
+        let passwords: HashSet<String> = forms::fields(&d)
+            .into_iter()
+            .filter(|f| matches!(f.kind, forms::Kind::Text { password: true, .. }))
+            .map(|f| f.name)
+            .collect();
         let form_fields = form
             .fields
             .into_iter()
@@ -343,6 +350,7 @@ pub fn inspect_pdf_json(bytes: &[u8]) -> Result<String, String> {
                         })
                     })
                     .collect(),
+                password: passwords.contains(&f.name),
                 name: f.name,
                 kind: f.kind,
                 value: f.value.unwrap_or(Value::Null),
