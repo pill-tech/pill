@@ -3465,19 +3465,23 @@ const OFFLINE_PLACED = `JSON.stringify([
 // `late`), and a measure sets its place with no transition (MOVES_EXPR never sees it): no read before the last of them
 // counts, or two equal reads 0.3s in pass a bar that the 800ms measure then moves.
 const LATE_MEASURE_MS = 1000;
+/** Reads offlinePlaced takes at least before it says the bar or the toast never stopped, however long each one took. */
+const PLACED_READS = 4;
 /**
  * At rest: past SyncChromeHost's last measure (`since`, when offline was put up, plus LATE_MEASURE_MS), every finite
- * animation run out, and the bar and the toast where they were on the read before (3s more at most). False: still
- * moving then.
+ * animation run out, and the bar and the toast where they were on the read before. False: still moving after 3s more
+ * and PLACED_READS reads. Never on the 3s alone: settleAnimations takes up to 3s itself, so on a loaded box whose
+ * frames stall one settle spent them all, and a bar read once, compared with nothing, was said to be moving (Home +
+ * update + offline [390x844 paper], once in 1,670 views). `reads`: each place read before the one that matched, for the
+ * caller to say.
  */
-export async function offlinePlaced(app, since) {
+export async function offlinePlaced(app, since, reads = []) {
   await sleep(Math.max(0, since + LATE_MEASURE_MS - Date.now()));
-  let last = null;
-  for (const until = Date.now() + 3000; Date.now() < until; ) {
+  for (const until = Date.now() + 3000; reads.length < PLACED_READS || Date.now() < until; ) {
     await settleAnimations(app);
     const now = await app.run(OFFLINE_PLACED);
-    if (now === last) return true;
-    last = now;
+    if (now === reads.at(-1)) return true;
+    reads.push(now);
     await sleep(120);
   }
   return false;
@@ -3525,7 +3529,8 @@ async function updateOfflineViews(app, vp, findings, shot) {
     const since = Date.now();
     // The deck eases under the bar (its `top`'s own move): read once the bar and the toast have stopped moving, and
     // said if they never do (the overlap is then read on a bar still on its way).
-    if (!(await offlinePlaced(app, since))) findings.push({ view, rule: "update-covers-offline", detail: `the offline bar or the update toast still moving ${Math.round((Date.now() - since) / 1000)}s after offline was put up: read where it was` });
+    const reads = [];
+    if (!(await offlinePlaced(app, since, reads))) findings.push({ view, rule: "update-covers-offline", detail: `the offline bar or the update toast still moving ${Math.round((Date.now() - since) / 1000)}s after offline was put up (${reads.length} reads, the last two ${reads.slice(-2).join(" then ")}): read where it was` });
     n++;
     await auditView(app, name, vp, findings, shotName, want, { after: clear });
   }
