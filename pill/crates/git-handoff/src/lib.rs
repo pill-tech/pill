@@ -267,6 +267,22 @@ const DROPPED_PREFIX: &str = "refs/pill/dropped/";
 /// Where it keeps origin's branches, as last synced ([`Git::sync_cache`]).
 const ORIGIN_PREFIX: &str = "refs/remotes/origin/";
 
+/// Where it keeps what `git_fetch` fetched of origin's branches and tags by
+/// name ([`Git::fetch_origin_ref`]).
+const HEAD_COPIES_PREFIX: &str = "refs/pill/origin/heads/";
+const TAG_COPIES_PREFIX: &str = "refs/pill/origin/tags/";
+
+/// The file in the hub's cache that lists, one to a line, the commits a fetch
+/// under way may take the last ref off: written ahead of it, and gone once
+/// each that was dropped is pinned. One left behind (the hub stopped, or a
+/// pin could not be made) is the next sync's to judge, and none is cleaned
+/// up until then ([`Git::clean_up`]).
+const UNPINNED: &str = "pill-unpinned";
+
+/// How long a sync waits for origin to list its tags, asked only when the
+/// cache holds a copy of one.
+const TAG_COPIES_WAIT: Duration = Duration::from_secs(30);
+
 /// Where a commit fetched by its id is held for the call that fetches it
 /// ([`Git::fetch_origin_commit`]), under a name of that call's own.
 const FETCH_PREFIX: &str = "refs/pill/fetch/";
@@ -1420,6 +1436,15 @@ pub fn remove_packs_dir(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
+/// A `git_fetch` copy a sync lets go of ([`Git::stale_copies`]).
+struct StaleCopy {
+    name: String,
+    /// What the ref itself is at (an annotated tag's own object).
+    object: String,
+    /// The commit that is, or leads to: none for a tag on something else.
+    commit: Option<String>,
+}
+
 /// When the pin `name` ([`DROPPED_PREFIX`]) was made, in unix seconds; none
 /// when it does not say.
 fn pinned_at(name: &str) -> Option<u64> {
@@ -1776,9 +1801,10 @@ impl Git {
     /// set, and starts nothing more: for a caller that no longer waits.
     /// Of what it writes to the hub's cache, only these are let finish
     /// ([`Git::uncancelled`]): its making ([`Git::ensure_cache`]), the pins
-    /// a sync keeps of what origin dropped, older pins let go of, origin's
-    /// default branch kept there, and the ref [`Git::fetch_origin_commit`]
-    /// fetched onto let go of. Any other write (a fetch,
+    /// a sync or a fetch by name keeps of what origin dropped, the copies a
+    /// sync lets go of, older pins let go of, origin's default branch kept
+    /// there, and the ref [`Git::fetch_origin_commit`] fetched onto let go
+    /// of. Any other write (a fetch,
     /// [`Git::import_bundle`], [`Git::delete_ref`] called for itself, a
     /// deleted branch forgotten) is ended partway like the rest: let it
     /// finish too before a flow that makes one is given a cancel.
@@ -3602,7 +3628,8 @@ impl Git {
 
     /// Brings the hub's cache up to `remote`'s branches
     /// (`refs/remotes/origin/*`), keeping for a while what none of them has
-    /// any more ([`DROPPED_PIN_TTL`]).
+    /// any more ([`DROPPED_PIN_TTL`]), and lets go of the `git_fetch` copies
+    /// origin no longer stands behind ([`Git::stale_copies`]).
     pub fn sync_cache(&self, cache: &Path, remote: &Remote) -> Result<(), String> {
         self.sync_cache_at(cache, remote, unix_now())
     }
@@ -3610,36 +3637,117 @@ impl Git {
     /// [`Git::sync_cache`], the time being `now` (unix seconds).
     pub fn sync_cache_at(&self, cache: &Path, remote: &Remote, now: u64) -> Result<(), String> {
         self.ensure_cache(cache)?;
-        let before: BTreeSet<String> = self.refs_under(cache, &[ORIGIN_PREFIX])?.into_iter().map(|(sha, _)| sha).collect();
+        // With what an earlier fetch left unpinned.
+        let mut before = self.unpinned(cache)?;
+        before.extend(self.refs_under(cache, &[ORIGIN_PREFIX])?.into_iter().map(|(sha, _)| sha));
+        self.set_unpinned(cache, &before)?;
         let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--prune", "--quiet", "--", &remote.url, "+refs/heads/*:refs/remotes/origin/*"]);
+        // Only by what origin just said: a copy may be newer than a tracking
+        // ref that a failed fetch left as it was.
+        let stale = if ran.as_ref().is_ok_and(|ran| ran.ok) { self.stale_copies(cache, remote) } else { Ok(Vec::new()) };
         // Whatever the fetch came to: one that failed may have moved some.
-        let kept = self.uncancelled().keep_dropped(cache, &before, now);
+        let kept = self.uncancelled().keep_dropped(cache, &before, stale.as_deref().unwrap_or_default(), now).and_then(|()| self.set_unpinned(cache, &BTreeSet::new()));
         let ran = ran?;
         if !ran.ok {
             return Err(format!("the hub could not fetch {}: {}", git_url_without_credentials(&remote.url), said(&ran.stderr)));
         }
         kept?;
+        stale?;
         self.clean_up(cache);
         Ok(())
     }
 
-    /// Of `before`, where origin's branches were, pins what none of them has
-    /// now; and lets go of each pin that is back on one, or past its time.
-    fn keep_dropped(&self, cache: &Path, before: &BTreeSet<String>, now: u64) -> Result<(), String> {
+    /// The commits [`UNPINNED`] lists: none when there is no such file.
+    fn unpinned(&self, cache: &Path) -> Result<BTreeSet<String>, String> {
+        let path = cache.join(UNPINNED);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(text.lines().filter(|sha| check_commit_sha(sha).is_ok()).map(str::to_owned).collect()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Has [`UNPINNED`] list `shas`, whole or not at all; no file for none.
+    fn set_unpinned(&self, cache: &Path, shas: &BTreeSet<String>) -> Result<(), String> {
+        let path = cache.join(UNPINNED);
+        let gone = |path: &Path| match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+            _ => Ok(()),
+        };
+        if shas.is_empty() {
+            return gone(&path);
+        }
+        let new = cache.join(format!("{UNPINNED}.new"));
+        gone(&new)?;
+        write_private(&new, shas.iter().map(|sha| format!("{sha}\n")).collect::<String>().as_bytes(), 0o600)?;
+        std::fs::rename(&new, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The `git_fetch` copies origin no longer stands behind, the cache's
+    /// branches just synced: a branch's that is gone from origin or no longer
+    /// has the copy's commit, and a tag's that is gone or at another object.
+    /// No sync fetches tags, so origin is asked for them, when there is a copy
+    /// of one: could it not be, those copies are left for the next sync.
+    fn stale_copies(&self, cache: &Path, remote: &Remote) -> Result<Vec<StaleCopy>, String> {
+        let git = self.uncancelled();
+        let (copies, live): (Vec<_>, Vec<_>) = git.refs_under(cache, &[HEAD_COPIES_PREFIX, TAG_COPIES_PREFIX, ORIGIN_PREFIX])?.into_iter().partition(|(_, name)| !name.starts_with(ORIGIN_PREFIX));
+        let live: HashMap<&str, &str> = live.iter().filter_map(|(sha, name)| Some((name.strip_prefix(ORIGIN_PREFIX)?, sha.as_str()))).collect();
+        let tags = if copies.iter().any(|(_, name)| name.starts_with(TAG_COPIES_PREFIX)) {
+            self.clone().with_retry_delays(Vec::new()).with_wait_at_most(TAG_COPIES_WAIT).ls_remote(cache, remote, false, true).ok()
+        } else {
+            None
+        };
+        let mut stale = Vec::new();
+        for (object, name) in copies {
+            let gone = if let Some(branch) = name.strip_prefix(HEAD_COPIES_PREFIX) {
+                live.get(branch).is_none_or(|tip| *tip != object && !git.is_ancestor(cache, &object, tip))
+            } else if let (Some(tag), Some(tags)) = (name.strip_prefix(TAG_COPIES_PREFIX), &tags) {
+                tags.get(&format!("refs/tags/{tag}")).is_none_or(|there| there.sha != object)
+            } else {
+                false
+            };
+            if gone {
+                let commit = git.commit_at(cache, &name)?;
+                stale.push(StaleCopy { name, object, commit });
+            }
+        }
+        Ok(stale)
+    }
+
+    /// The commit the cache's ref `name` is at, an annotated tag peeled: none
+    /// when there is no such ref, or it is at no commit. Unlike
+    /// [`Git::resolve`], a git that fails is an error.
+    fn commit_at(&self, cache: &Path, name: &str) -> Result<Option<String>, String> {
+        let peeled = format!("{name}^{{}}");
+        if self.object_kind(cache, &peeled)?.as_deref() != Some("commit") {
+            return Ok(None);
+        }
+        self.resolve(cache, name).map(Some).ok_or_else(|| format!("git could not read `{name}`"))
+    }
+
+    /// Of `before`, where origin's branches were, and of what the `stale`
+    /// copies are at, pins what no branch of origin's has now; lets go of
+    /// those copies, and of each pin that is back on a branch, or past its
+    /// time. All of it is done, or none.
+    fn keep_dropped(&self, cache: &Path, before: &BTreeSet<String>, stale: &[StaleCopy], now: u64) -> Result<(), String> {
         let (live, pins): (Vec<_>, Vec<_>) = self.refs_under(cache, &[ORIGIN_PREFIX, DROPPED_PREFIX])?.into_iter().partition(|(_, name)| name.starts_with(ORIGIN_PREFIX));
         let live: HashSet<&str> = live.iter().map(|(sha, _)| sha.as_str()).collect();
-        let moved: BTreeSet<&str> = before.iter().map(String::as_str).filter(|sha| !live.contains(sha)).collect();
-        if moved.is_empty() && pins.is_empty() {
+        let moved: BTreeSet<&str> = before.iter().map(String::as_str).chain(stale.iter().filter_map(|copy| copy.commit.as_deref())).filter(|sha| !live.contains(sha)).collect();
+        // One the cache has lost since it was listed is past keeping.
+        let moved = self.commits_held(cache, &moved)?;
+        if moved.is_empty() && pins.is_empty() && stale.is_empty() {
             return Ok(());
         }
         let asked: BTreeSet<&str> = moved.iter().copied().chain(pins.iter().map(|(sha, _)| sha.as_str())).collect();
-        let revs: String = asked.iter().map(|sha| format!("{sha}\n")).collect();
-        let ran = self.hub_git_with(cache, &["rev-list", "--stdin", "--not", "--remotes=origin"], Input::Bytes(revs.into_bytes()))?;
-        if !ran.ok {
-            return Err(format!("git rev-list failed: {}", said(&ran.stderr)));
+        let mut dropped: HashSet<&str> = HashSet::new();
+        if !asked.is_empty() {
+            let revs: String = asked.iter().map(|sha| format!("{sha}\n")).collect();
+            let ran = self.hub_git_with(cache, &["rev-list", "--stdin", "--not", "--remotes=origin"], Input::Bytes(revs.into_bytes()))?;
+            if !ran.ok {
+                return Err(format!("git rev-list failed: {}", said(&ran.stderr)));
+            }
+            dropped.extend(ran.text().lines().filter_map(|line| asked.get(line.trim()).copied()));
         }
-        let text = ran.text();
-        let dropped: HashSet<&str> = text.lines().map(str::trim).filter(|sha| asked.contains(sha)).collect();
         let mut edits: BTreeMap<String, String> = BTreeMap::new();
         for (sha, name) in &pins {
             let over = pinned_at(name).is_none_or(|since| now.saturating_sub(since) > DROPPED_PIN_TTL.as_secs());
@@ -3651,6 +3759,9 @@ impl Git {
         for sha in moved.iter().filter(|sha| dropped.contains(*sha)) {
             let name = format!("{DROPPED_PREFIX}{now}-{sha}");
             edits.insert(name.clone(), format!("update {name} {sha}\n"));
+        }
+        for StaleCopy { name, object, .. } in stale {
+            edits.insert(name.clone(), format!("delete {name} {object}\n"));
         }
         if edits.is_empty() {
             return Ok(());
@@ -3672,7 +3783,7 @@ impl Git {
     /// never let go of here, whichever call made it. (Letting go is best
     /// effort: an older pin left is the next sync's to judge.)
     fn pin_dropped(&self, cache: &Path, sha: &str) -> Result<(), String> {
-        if !self.has_commit(cache, sha) {
+        if self.object_kind(cache, sha)?.as_deref() != Some("commit") {
             return Ok(());
         }
         let ran = self.hub_git(cache, &["update-ref", &format!("{DROPPED_PREFIX}{}-{sha}", unix_now()), sha])?;
@@ -3703,11 +3814,13 @@ impl Git {
     /// out of time, or left the cache as due as before) would be begun again
     /// by each sync, holding the cache each time: it is said in git's own
     /// [`UPKEEP_LOG`], which git heeds only in the background, and none is
-    /// begun for [`CLEAN_UP_AGAIN`]. One cancelled is the next sync's to do.
+    /// begun for [`CLEAN_UP_AGAIN`]. One cancelled is the next sync's to do,
+    /// and so is one due while a dropped commit may have no pin yet
+    /// ([`UNPINNED`]).
     fn clean_up(&self, cache: &Path) {
         let log = cache.join(UPKEEP_LOG);
         let lately = std::fs::metadata(&log).is_ok_and(|log| log.len() > 0 && log.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age < CLEAN_UP_AGAIN)));
-        if lately || self.cancelled() {
+        if lately || self.cancelled() || cache.join(UNPINNED).exists() {
             return;
         }
         let before = half_written_packs(cache);
@@ -4413,7 +4526,7 @@ impl Git {
     /// at is pinned first ([`Git::pin_dropped`]): a ref whose commit cannot be
     /// stays, for the next sync to.
     fn forget_branch(&self, cache: &Path, branch: &str, was: &str) {
-        let fetched = format!("refs/pill/origin/heads/{branch}");
+        let fetched = format!("{HEAD_COPIES_PREFIX}{branch}");
         for (name, at) in [(format!("{ORIGIN_PREFIX}{branch}"), Some(was.to_owned())), (fetched.clone(), self.resolve(cache, &fetched))] {
             let Some(at) = at else { continue };
             if self.pin_dropped(cache, &at).is_ok() {
@@ -4493,24 +4606,41 @@ impl Git {
     /// (`+refs/heads/<b>:refs/pill/origin/heads/<b>`,
     /// `+refs/tags/<t>:refs/pill/origin/tags/<t>`), and says the commit it
     /// names. Never another ref, and never into `refs/remotes/origin/*`
-    /// (what [`Git::sync_cache`] keeps).
+    /// (what [`Git::sync_cache`] keeps). The copy stays until a sync finds
+    /// origin no longer stands behind it ([`Git::stale_copies`]).
     pub fn fetch_origin_ref(&self, cache: &Path, remote: &Remote, branch: Option<&str>, tag: Option<&str>) -> Result<FetchedRef, String> {
         let (remote_ref, cache_ref, what) = match (branch, tag) {
             (Some(branch), None) => {
                 let branch = origin_branch(branch)?;
-                (format!("refs/heads/{branch}"), format!("refs/pill/origin/heads/{branch}"), format!("branch `{branch}`"))
+                (format!("refs/heads/{branch}"), format!("{HEAD_COPIES_PREFIX}{branch}"), format!("branch `{branch}`"))
             }
             (None, Some(tag)) => {
                 let tag = named_tag(tag)?;
-                (format!("refs/tags/{tag}"), format!("refs/pill/origin/tags/{tag}"), format!("tag `{tag}`"))
+                (format!("refs/tags/{tag}"), format!("{TAG_COPIES_PREFIX}{tag}"), format!("tag `{tag}`"))
             }
             _ => return Err("name a branch or a tag, one alone".into()),
         };
         check_git_ref_name(&cache_ref)?;
         self.ensure_cache(cache)?;
         let refspec = format!("+{remote_ref}:{cache_ref}");
-        let was = self.resolve(cache, &cache_ref);
-        let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "--", &remote.url, &refspec])?;
+        let was = self.commit_at(cache, &cache_ref)?;
+        let unpinned = self.unpinned(cache)?;
+        if let Some(was) = &was {
+            self.set_unpinned(cache, &unpinned.iter().chain([was]).cloned().collect())?;
+        }
+        let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "--", &remote.url, &refspec]);
+        // Whatever the fetch came to, as a sync's.
+        let git = self.uncancelled();
+        let at = git.resolve(cache, &cache_ref);
+        let kept = was.map_or(Ok(()), |was| {
+            // Moved off it, not on from it: dropped, as far as this ref tells.
+            if !at.as_ref().is_some_and(|at| *at == was || git.is_ancestor(cache, &was, at)) {
+                git.pin_dropped(cache, &was)?;
+            }
+            // (What an earlier fetch left there is still the next sync's.)
+            self.set_unpinned(cache, &unpinned)
+        });
+        let ran = ran?;
         if !ran.ok {
             let why = said(&ran.stderr);
             return Err(if why.contains("couldn't find remote ref") || why.contains("could not find remote ref") {
@@ -4523,11 +4653,8 @@ impl Git {
                 format!("the hub could not fetch {what} from {}: {why}", git_url_without_credentials(&remote.url))
             });
         }
-        let commit = self.resolve(cache, &cache_ref).ok_or_else(|| format!("origin's {what} names no commit"))?;
-        // Moved off it, not on from it: dropped, as far as this ref tells.
-        if let Some(was) = was.filter(|was| *was != commit && !self.is_ancestor(cache, was, &commit)) {
-            self.pin_dropped(cache, &was)?;
-        }
+        kept?;
+        let commit = at.ok_or_else(|| format!("origin's {what} names no commit"))?;
         self.clean_up(cache);
         Ok(FetchedRef { remote_ref, cache_ref, commit })
     }
@@ -4640,7 +4767,7 @@ impl Git {
         if !cache.join("HEAD").is_file() {
             return Ok(None);
         }
-        let fetched = self.resolve(cache, &format!("refs/pill/origin/heads/{branch}"));
+        let fetched = self.resolve(cache, &format!("{HEAD_COPIES_PREFIX}{branch}"));
         let synced = self.resolve(cache, &format!("refs/remotes/origin/{branch}"));
         let commit = match (fetched, synced) {
             (None, None) => return Ok(None),
@@ -4799,7 +4926,7 @@ impl Git {
     /// when given (its own object, or for an annotated tag the commit it
     /// names), else what was just read, so a tag moved meanwhile is refused
     /// by origin. A tag already gone: nothing to do unless `expected` was
-    /// named (refused then).
+    /// named (refused then). The hub's cache forgets the tag too.
     pub fn delete_tag(&self, cache: &Path, remote: &Remote, tag: &str, expected: Option<&str>) -> Result<TagDeleted, String> {
         let tag = named_tag(tag)?;
         if wip::is_protected_tag(&tag) {
@@ -4830,8 +4957,20 @@ impl Git {
                 NotTaken::Failed => format!("the deletion failed: {}", why.trim()),
             });
         }
-        let _ = self.hub_git(cache, &["update-ref", "-d", &format!("refs/pill/origin/tags/{tag}")]);
+        self.forget_tag(cache, &tag, there.commit());
         Ok(TagDeleted { old: Some(there.sha), deleted: true })
+    }
+
+    /// Forgets a tag deleted on origin, where it was at the commit `was`, in
+    /// the hub's cache (best effort): its `git_fetch` copy, wherever that was.
+    /// Both commits are pinned first, as [`Git::forget_branch`] does: a copy
+    /// whose commit cannot be stays, for the next sync to.
+    fn forget_tag(&self, cache: &Path, tag: &str, was: &str) {
+        let _ = self.pin_dropped(cache, was);
+        let copy = format!("{TAG_COPIES_PREFIX}{tag}");
+        if self.commit_at(cache, &copy).and_then(|at| at.map_or(Ok(()), |at| self.pin_dropped(cache, &at))).is_ok() {
+            let _ = self.hub_git(cache, &["update-ref", "-d", &copy]);
+        }
     }
 
     // ------------------------------------------------------------- bridge

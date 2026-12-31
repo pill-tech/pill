@@ -4299,17 +4299,19 @@ fn the_cache_says_origins_default_branch_and_the_newest_commit_it_held_of_a_bran
     git.sync_cache(&cache, &remote).unwrap();
     assert_eq!(git.cached_branch_commit(&cache, "main").unwrap().unwrap().1, b2);
 
-    // Origin rewritten: neither built on the other; the later committed
-    // wins, the git_fetch copy on a tie.
+    // Origin rewritten since the sync: neither built on the other; the later
+    // committed wins, the git_fetch copy on a tie. The next sync lets go of
+    // the copy, and its own wins.
     for (fetched_at, synced_at, wins_fetched) in [(1_800_000_500, 1_800_000_400, true), (1_800_000_600, 1_800_000_700, false), (1_800_000_800, 1_800_000_800, true)] {
-        sh(&dev, &["reset", "-q", "--hard", &b2]);
-        let fetched = commit_at(&dev, "y.txt", &format!("{fetched_at}\n"), "F", fetched_at);
-        sh(&dev, &["push", "-q", "-f", "origin", "main"]);
-        git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap();
         sh(&dev, &["reset", "-q", "--hard", &b2]);
         let synced = commit_at(&dev, "z.txt", &format!("{synced_at}\n"), "S", synced_at);
         sh(&dev, &["push", "-q", "-f", "origin", "main"]);
         git.sync_cache(&cache, &remote).unwrap();
+        assert_eq!(git.cached_branch_commit(&cache, "main").unwrap().unwrap().1, synced);
+        sh(&dev, &["reset", "-q", "--hard", &b2]);
+        let fetched = commit_at(&dev, "y.txt", &format!("{fetched_at}\n"), "F", fetched_at);
+        sh(&dev, &["push", "-q", "-f", "origin", "main"]);
+        git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap();
         assert_eq!(sh(&cache, &["rev-parse", "refs/pill/origin/heads/main"]), fetched);
         assert_eq!(sh(&cache, &["rev-parse", "refs/remotes/origin/main"]), synced);
         let want = if wins_fetched { &fetched } else { &synced };
@@ -6351,6 +6353,24 @@ fn pinned(cache: &Path) -> Vec<String> {
     out
 }
 
+fn pack_files(cache: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(cache.join("objects/pack")).unwrap().map(|entry| entry.unwrap().path()).collect()
+}
+
+/// Has `cache` find a clean-up due, with every pack it holds written long
+/// ago: whatever no ref reaches goes at once.
+fn clean_up_due(cache: &Path) {
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 24 * 60 * 60);
+    for path in pack_files(cache) {
+        let mut open = std::fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        open.set_readonly(false);
+        std::fs::set_permissions(&path, open).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+    }
+    sh(cache, &["config", "gc.autoPackLimit", "1"]);
+}
+
 /// A commit origin dropped is kept in the hub's cache, however long ago the
 /// pack it is in was written and whatever git cleans up, for longer than a
 /// handoff is, and a stack that carries it refused; then it is let go of,
@@ -6381,18 +6401,9 @@ fn what_origin_dropped_is_kept_in_the_cache_for_a_while_then_let_go() {
     }
     assert_eq!(sh(&cache, &["for-each-ref", "refs/pill/"]), "", "nothing kept for branches that only moved on");
 
-    let packs = || std::fs::read_dir(cache.join("objects/pack")).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
-    let count = || packs().iter().filter(|path| path.extension().is_some_and(|ext| ext == "pack")).count();
+    let count = || pack_files(&cache).iter().filter(|path| path.extension().is_some_and(|ext| ext == "pack")).count();
     assert_eq!(count(), 3);
-    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 24 * 60 * 60);
-    for path in packs() {
-        let mut open = std::fs::metadata(&path).unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        open.set_readonly(false);
-        std::fs::set_permissions(&path, open).unwrap();
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
-    }
-    sh(&cache, &["config", "gc.autoPackLimit", "1"]);
+    clean_up_due(&cache);
     sh(&dev, &["push", "-q", "origin", "--delete", "leak"]);
     commit_file(&dev, "other.txt", "B3", "B3");
     sh(&dev, &["push", "-q", "origin", "main"]);
@@ -6601,6 +6612,206 @@ fn what_leaves_the_cache_outside_a_sync_is_kept_too() {
     assert_eq!(pinned(&cache), sorted(vec![one.clone(), two.clone(), seen.clone()]), "and not `wip/merged`, which main has");
     sh(&cache, &["gc", "-q", "--prune=now"]);
     assert!([&one, &two, &seen].iter().all(|sha| git.has_commit(&cache, sha) && !git.is_on_origin(&cache, sha).unwrap()));
+}
+
+/// A cache whose every fetch is a pack of its own.
+fn packed_cache(git: &Git, tmp: &Dir) -> PathBuf {
+    let cache = tmp.at("hub/cache.git");
+    git.ensure_cache(&cache).unwrap();
+    sh(&cache, &["config", "fetch.unpackLimit", "1"]);
+    cache
+}
+
+/// A new commit on `main`'s, on no branch of origin's: its id.
+fn aside(dev: &Path, name: &str) -> String {
+    sh(dev, &["checkout", "-q", "--detach", "main"]);
+    commit_file(dev, &format!("{name}.txt"), "1\n", name)
+}
+
+/// The `git_fetch` copies a cache holds, each by its name alone.
+fn copies(cache: &Path) -> Vec<String> {
+    sh(cache, &["for-each-ref", "--format=%(refname:lstrip=3)", "refs/pill/origin/"]).lines().map(str::to_owned).collect()
+}
+
+/// What `git_fetch` fetched of a branch or tag by name goes at the sync that
+/// finds it deleted or rewritten on origin by someone else, what only it had
+/// kept as long as anything origin dropped and no longer; a copy origin still
+/// stands behind stays.
+#[test]
+fn a_sync_lets_go_of_the_fetched_copies_origin_no_longer_stands_behind() {
+    let tmp = Dir::new("stale-copies");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = packed_cache(&git, &tmp);
+    let push = |spec: &str| sh(&dev, &["push", "-q", "--force", "origin", spec]);
+    let commits: Vec<(&str, String)> = ["gone", "rewritten", "merged", "on", "same", "t-gone", "t-moved", "t-noted", "t-same"].map(|name| (name, aside(&dev, name))).into();
+    let at = |name: &str| commits.iter().find(|(known, _)| *known == name).unwrap().1.clone();
+    for (name, sha) in &commits {
+        if *name == "t-noted" {
+            sh(&dev, &["tag", "-a", "-m", "noted", name, sha]);
+            push(&format!("refs/tags/{name}"));
+        } else {
+            push(&format!("{sha}:refs/{}/{name}", if name.starts_with("t-") { "tags" } else { "heads" }));
+        }
+    }
+    let blob = sh(&dev, &["rev-parse", "main:lib.txt"]);
+    push(&format!("{blob}:refs/tags/t-file"));
+    for (name, _) in &commits {
+        let (branch, tag) = if name.starts_with("t-") { (None, Some(*name)) } else { (Some(*name), None) };
+        git.fetch_origin_ref(&cache, &remote, branch, tag).unwrap();
+    }
+    assert!(git.fetch_origin_ref(&cache, &remote, None, Some("t-file")).unwrap_err().contains("names no commit"));
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(copies(&cache).len(), 10, "all origin's still");
+    assert!(pinned(&cache).is_empty());
+
+    for name in ["heads/gone", "heads/merged", "tags/t-gone", "tags/t-noted", "tags/t-file"] {
+        push(&format!(":refs/{name}"));
+    }
+    push(&format!("{}:refs/heads/main", at("merged")));
+    for name in ["heads/rewritten", "tags/t-moved"] {
+        push(&format!("main:refs/{name}"));
+    }
+    sh(&dev, &["checkout", "-q", "--detach", &at("on")]);
+    commit_file(&dev, "on.txt", "2\n", "further on");
+    push("HEAD:refs/heads/on");
+    let dropped = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let ttl = DROPPED_PIN_TTL.as_secs();
+    clean_up_due(&cache);
+    git.sync_cache_at(&cache, &remote, dropped).unwrap();
+    assert_eq!(copies(&cache), ["heads/on", "heads/same", "tags/t-same"]);
+    let secrets = sorted(["gone", "rewritten", "t-gone", "t-moved", "t-noted"].map(at).into());
+    assert_eq!(pinned(&cache), secrets, "and not `merged`, which main has");
+    git.sync_cache_at(&cache, &remote, dropped + ttl).unwrap();
+    sh(&cache, &["gc", "-q", "--prune=now"]);
+    assert_eq!(pinned(&cache), secrets, "at the end of their time");
+    assert!(secrets.iter().all(|sha| git.has_commit(&cache, sha) && !git.is_on_origin(&cache, sha).unwrap()));
+
+    git.sync_cache_at(&cache, &remote, dropped + ttl + 1).unwrap();
+    sh(&cache, &["gc", "-q", "--prune=now"]);
+    assert!(secrets.iter().all(|sha| !git.has_commit(&cache, sha)), "what was purged is not kept for good");
+    assert!(git.has_commit(&cache, &at("t-same")), "a tag's alone, and origin has it");
+}
+
+/// A copy is judged only by what origin just said: one newer than what the
+/// cache last synced stays when origin cannot be fetched, and a tag's when
+/// its tags cannot be listed; and they are listed only for a copy of one.
+#[test]
+fn a_fetched_copy_stays_while_origin_cannot_say_it_is_stale() {
+    let tmp = Dir::new("stale-copies-away");
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let flaky = FlakyGit::new();
+    let git = flaky.git();
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &remote).unwrap();
+    let (newer, tagged) = (aside(&dev, "newer"), aside(&dev, "tagged"));
+    sh(&dev, &["push", "-q", "origin", &format!("{newer}:refs/heads/feat"), &format!("{tagged}:refs/tags/t")]);
+    git.fetch_origin_ref(&cache, &remote, Some("feat"), None).unwrap();
+    flaky.fail("fetch", 1, FORBIDDEN, false);
+    assert!(git.sync_cache(&cache, &remote).unwrap_err().contains("403"));
+    assert_eq!(copies(&cache), ["heads/feat"]);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(flaky.tries("ls-remote"), 0, "no tag to ask of");
+
+    git.fetch_origin_ref(&cache, &remote, None, Some("t")).unwrap();
+    sh(&dev, &["push", "-q", "origin", ":refs/heads/feat", ":refs/tags/t"]);
+    flaky.fail("ls-remote", 1, BUSY, false);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!((copies(&cache), flaky.tries("ls-remote")), (vec!["tags/t".to_owned()], 1), "asked once, and the sync stands");
+    assert_eq!(pinned(&cache), std::slice::from_ref(&newer));
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(copies(&cache).is_empty());
+    assert_eq!(pinned(&cache), sorted(vec![newer, tagged]));
+}
+
+/// A tag deleted through the hub: what only it had is kept as a branch's is,
+/// though its pack is old and a clean-up due.
+#[test]
+fn a_deleted_tags_commit_is_kept_too() {
+    let tmp = Dir::new("kept-tag");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = packed_cache(&git, &tmp);
+    let (plain, noted, moved, after) = (aside(&dev, "plain"), aside(&dev, "noted"), aside(&dev, "moved"), aside(&dev, "after"));
+    sh(&dev, &["tag", "plain", &plain]);
+    sh(&dev, &["tag", "-a", "-m", "noted", "noted", &noted]);
+    sh(&dev, &["tag", "moved", &moved]);
+    sh(&dev, &["push", "-q", "origin", "--tags"]);
+    for tag in ["plain", "noted", "moved"] {
+        git.fetch_origin_ref(&cache, &remote, None, Some(tag)).unwrap();
+    }
+    // Moved outside: the copy is at what it was.
+    sh(&dev, &["push", "-q", "--force", "origin", &format!("{after}:refs/tags/moved")]);
+    for tag in ["plain", "noted", "moved"] {
+        assert!(git.delete_tag(&cache, &remote, tag, None).unwrap().deleted, "{tag}");
+    }
+    assert!(copies(&cache).is_empty());
+    clean_up_due(&cache);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(pinned(&cache), sorted(vec![plain.clone(), noted.clone(), moved.clone()]));
+    sh(&cache, &["gc", "-q", "--prune=now"]);
+    assert!([&plain, &noted, &moved].iter().all(|sha| git.has_commit(&cache, sha)));
+
+    // One whose commit cannot be pinned stays, for the next sync to.
+    sh(&dev, &["push", "-q", "origin", "refs/tags/plain"]);
+    git.fetch_origin_ref(&cache, &remote, None, Some("plain")).unwrap();
+    let pins_none = update_ref_git(&tmp, "pins-none", "refs/pill/dropped/*", "echo 'fatal: out of luck' >&2; exit 128");
+    assert!(pins_none.delete_tag(&cache, &remote, "plain", None).unwrap().deleted);
+    assert_eq!(copies(&cache), ["tags/plain"]);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(copies(&cache).is_empty() && pinned(&cache).contains(&plain));
+}
+
+/// A commit whose pin could not be made, the ref that held it moved by then,
+/// is not lost: no clean-up is done until the next sync, which pins it. So it
+/// is after a sync, a fetch by name, and one whose fetch itself failed.
+#[test]
+fn a_pin_that_could_not_be_made_is_made_by_the_next_sync() {
+    let tmp = Dir::new("pin-again");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = packed_cache(&git, &tmp);
+    let unpinned = cache.join("pill-unpinned");
+    let push = |spec: &str| sh(&dev, &["push", "-q", "--force", "origin", spec]);
+    let (one, two, three) = (aside(&dev, "one"), aside(&dev, "two"), aside(&dev, "three"));
+    push(&format!("{one}:refs/heads/one"));
+    push(&format!("{three}:refs/heads/three"));
+    git.sync_cache(&cache, &remote).unwrap();
+    push(&format!("{two}:refs/heads/two"));
+    git.fetch_origin_ref(&cache, &remote, Some("two"), None).unwrap();
+    assert!(!unpinned.exists() && pinned(&cache).is_empty());
+    clean_up_due(&cache);
+
+    push(":refs/heads/one");
+    let edits_none = update_ref_git(&tmp, "edits-none", "--stdin", "echo 'fatal: out of luck' >&2; exit 128");
+    assert!(edits_none.sync_cache(&cache, &remote).unwrap_err().contains("out of luck"));
+    assert!(!sh_ok(&cache, &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/one"]) && pinned(&cache).is_empty());
+    push("main:refs/heads/two");
+    let pins_none = update_ref_git(&tmp, "pins-none", "refs/pill/dropped/*", "echo 'fatal: out of luck' >&2; exit 128");
+    assert!(pins_none.fetch_origin_ref(&cache, &remote, Some("two"), None).unwrap_err().contains("out of luck"));
+    // Fetched well, which would clean up.
+    git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap();
+    assert!(unpinned.exists() && git.has_commit(&cache, &one) && git.has_commit(&cache, &two));
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(!unpinned.exists());
+    assert_eq!(pinned(&cache), sorted(vec![one.clone(), two.clone()]));
+
+    // The fetch moves the branch, and then fails: pinned all the same.
+    push(":refs/heads/three");
+    let flaky = FlakyGit::new();
+    flaky.fail("fetch", 1, FORBIDDEN, true);
+    assert!(flaky.git().sync_cache(&cache, &remote).unwrap_err().contains("403"));
+    assert!(!unpinned.exists());
+    assert_eq!(pinned(&cache), sorted(vec![one.clone(), two, three]));
+
+    // One listed that the cache has not, or that is no id, fails no sync.
+    std::fs::write(&unpinned, format!("{}\nnot one\n{one}\n", "1".repeat(40))).unwrap();
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(!unpinned.exists() && pinned(&cache).len() == 3);
 }
 
 // ------------------------------------------------- a bridge of several packs
