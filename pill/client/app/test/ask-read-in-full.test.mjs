@@ -424,6 +424,8 @@ for (const d of CELLS) {
       const its = raiseAsk(hub, { project, thread: helper, title: "Which week did the helper mean", as: null });
       await app.run(`__pill.go(${J({ project, screen: { kind: "needs", ask: its.ask } })})`);
       await app.until(`!!${askView(its.ask)}?.querySelector('.akq')`, 15_000);
+      // The ask left is kept out of sight with its words still picked: what was offered on them is never over this one.
+      assert.equal(await app.run(`!!${SLM}`), false, `${d.name}: the ask before it took its toolbar with it`);
       await pick(`${askView(its.ask)}.querySelector('.akv-b')`, "Friday");
       assert.deepEqual(await app.run(`[...document.querySelectorAll('.slm .slb button')].map((b) => b.textContent.trim())`), ["Add to vocabulary"]);
       await key(app, "Escape");

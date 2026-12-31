@@ -2543,7 +2543,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         </Match>
       </Switch>
       {/* A pinned file's words are noted on in place, by its own Notes. */}
-      <SelectionMenu onCite={target() ? cite : undefined} within={() => bodyEl} except={RQ_OWN_KEYS} />
+      {/* Drawn over the frame, outside this view: gone with it as it is kept out of sight, never over the ask after it. */}
+      <Show when={!parked()}>
+        <SelectionMenu onCite={target() ? cite : undefined} within={() => bodyEl} except={RQ_OWN_KEYS} />
+      </Show>
     </div>
   );
 }
