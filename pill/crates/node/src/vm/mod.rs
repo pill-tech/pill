@@ -813,6 +813,10 @@ impl MicroVmDriver for Chain {
         self.chosen().net_program()
     }
 
+    fn net_program_missing(&self) -> bool {
+        self.chosen().net_program_missing()
+    }
+
     fn tidy(&self) {
         // Whichever is chosen now: another may have run the VM.
         for driver in &self.drivers {
@@ -3541,10 +3545,11 @@ impl VmManager {
             ("PILL_VM_EGRESS".to_owned(), if networked { self.egress_socket(&meta.id).to_string_lossy().into_owned() } else { String::new() }),
             ("PILL_VM_MODE_FILE".to_owned(), vm.dir.join(MODE_FILE).to_string_lossy().into_owned()),
         ]);
-        // It is to have one, and the driver gives none: a refusal says that, and
-        // not that someone turned it off.
+        // It is to have one, and the driver gives none: a refusal says that, or
+        // that its network program is missing, and not that someone turned it off.
         if self.network_of(&meta).on && !networked {
-            env.insert(exec::NO_NET_DRIVER_VAR.to_owned(), "1".to_owned());
+            let why = if self.driver.net_program_missing() { exec::NET_PROGRAM_MISSING } else { "1" };
+            env.insert(exec::NO_NET_DRIVER_VAR.to_owned(), why.to_owned());
         }
         // What the engine starts each harness by: with its VM, in the one map,
         // so no run is told one without the other. (On Windows the node's own

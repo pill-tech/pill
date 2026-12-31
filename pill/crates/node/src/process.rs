@@ -989,13 +989,16 @@ mod tests {
     /// none is a harness that crashed.
     #[test]
     fn an_isolated_vm_that_cannot_run_the_harness_is_no_crash() {
+        let no_network = [crate::vm::exec::NO_NETWORK_DRIVER, crate::vm::exec::NO_NETWORK_PROGRAM]
+            .map(|why| format!("Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: {why}, and an isolated thread's harness never runs on this machine itself"));
         for refused in [
             "harness protocol error: initialize: app-server exited before responding; stderr: pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then send your message again",
             "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 126): pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then …",
             "Antigravity exited unexpectedly (exit code 126): starting\npill: agy cannot run: its Isolated VM's network is off, and it reaches its models through that alone",
             "Codex exited unexpectedly (exit code 127): codex is not installed in the thread's Isolated VM",
             "Codex exited unexpectedly (exit code 126)\nstderr: this machine cannot run an Isolated VM: no KVM",
-            "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: this machine cannot run an Isolated VM with a network (its VM driver provides no network device), and it reaches its models through that alone (a driver with pill-vm-net networking is required), and an isolated thread's harness never runs on this machine itself",
+            &no_network[0],
+            &no_network[1],
             "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 127): pill: agy does not run: the run holds no model credential the VM's proxy can carry (a sign-in stays on the machine), and an isolated thread's harness never runs on this machine itself. Provide an API key, or run it in a thread that is not isolated",
             "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: the VM's proxy cannot carry ANTHROPIC_API_KEY (anthropic: the value cannot be a header), and an isolated thread's harness never runs on this machine itself",
         ] {

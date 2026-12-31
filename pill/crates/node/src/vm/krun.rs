@@ -132,6 +132,10 @@ impl MicroVmDriver for KrunDriver {
         self.net.path()
     }
 
+    fn net_program_missing(&self) -> bool {
+        self.net.path().is_none()
+    }
+
     async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
         let program = self.helper.path().ok_or_else(|| anyhow::anyhow!("{HELPER} is not installed next to pill-node"))?;
         let socket = spec.guest_socket.clone();
@@ -157,6 +161,14 @@ impl MicroVmDriver for KrunDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_program_that_is_not_installed_is_what_its_vms_lack() {
+        let without = KrunDriver::with(None, PathBuf::from("/dev/kvm"));
+        assert!(without.net_program().is_none() && without.net_program_missing());
+        let with = KrunDriver { net: Locate::Fixed(Some("/opt/pill/pill-vm-net".into())), ..without };
+        assert!(with.net_program().is_some() && !with.net_program_missing());
+    }
 
     #[tokio::test]
     async fn a_machine_without_the_helper_or_kvm_says_so_in_plain_words() {

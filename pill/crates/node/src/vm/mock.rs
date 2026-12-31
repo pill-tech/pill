@@ -35,6 +35,8 @@ pub struct MockDriver {
     /// The network program it would give VMs a device through (None: it
     /// gives none). [`MockDriver::new`] names one, which is never run.
     pub net: Option<std::path::PathBuf>,
+    /// With no `net`: it would give one, and its network program is missing.
+    pub net_missing: bool,
     /// Each boot's network device and kernel command line, in order.
     pub networks: Arc<Mutex<Vec<Booted>>>,
     /// The VMs up now, for [`MockDriver::crash`].
@@ -146,6 +148,10 @@ impl MicroVmDriver for MockDriver {
 
     fn net_program(&self) -> Option<std::path::PathBuf> {
         self.net.clone()
+    }
+
+    fn net_program_missing(&self) -> bool {
+        self.net.is_none() && self.net_missing
     }
 
     async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {

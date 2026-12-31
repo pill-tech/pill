@@ -108,6 +108,10 @@ impl MicroVmDriver for DarwinDriver {
         self.net.path()
     }
 
+    fn net_program_missing(&self) -> bool {
+        self.net.path().is_none()
+    }
+
     fn can_save(&self) -> bool {
         // Saving a machine's state needs Apple silicon (and macOS 14, which
         // the helper checks; a failed save boots cold next time).
@@ -269,6 +273,14 @@ mod tests {
         assert_eq!(kernel_for(&named.join("vmlinux"), true).unwrap_err(), INCOMPLETE);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&named);
+    }
+
+    #[test]
+    fn a_network_program_that_is_not_installed_is_what_its_vms_lack() {
+        let without = DarwinDriver::with(None);
+        assert!(without.net_program().is_none() && without.net_program_missing());
+        let with = DarwinDriver { net: Locate::Fixed(Some("/opt/pill/pill-vm-net".into())), ..without };
+        assert!(with.net_program().is_some() && !with.net_program_missing());
     }
 
     #[test]

@@ -602,6 +602,11 @@ pub trait MicroVmDriver: Send + Sync {
     fn net_program(&self) -> Option<PathBuf> {
         None
     }
+    /// Whether that process is all its VMs lack for a network: this driver gives
+    /// them one through it, and it is not installed here.
+    fn net_program_missing(&self) -> bool {
+        false
+    }
     /// Takes back what VMs that ended left on the machine, if anything is
     /// owed: asked every second, VMs on or off, and never waited for.
     fn tidy(&self) {}

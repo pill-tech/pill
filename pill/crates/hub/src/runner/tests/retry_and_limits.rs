@@ -733,9 +733,19 @@ fn an_acp_turn_cut_at_its_token_or_request_cap_is_never_run_again() {
 /// crash, 17 times over. Both errors as reported, verbatim, and every other
 /// refusal an Isolated VM makes until its machine is set up otherwise: none is
 /// a crash, a limit to wait out or a passing fault, wherever in the error it
-/// is said.
+/// is said. The two of a VM that gets no network are pill-node's own words,
+/// held to its source.
 #[test]
 fn an_isolated_vm_that_cannot_run_the_harness_is_never_run_again() {
+    const VM_EXEC: &str = include_str!("../../../../node/src/vm/exec.rs");
+    let no_network = [
+        ("NO_NETWORK_DRIVER", "this machine cannot run an Isolated VM with a network: the virtualization runtime it uses offers none, and the agent reaches its models through the network alone (reinstall Pill on this machine, or use a thread that is not isolated)"),
+        ("NO_NETWORK_PROGRAM", "this machine cannot run an Isolated VM with a network: pill-vm-net, the part of Pill that provides it, is missing, and the agent reaches its models through the network alone (reinstall Pill on this machine to restore it)"),
+    ]
+    .map(|(name, why)| {
+        assert!(VM_EXEC.contains(&format!("const {name}: &str = \"{why}\";")), "pill-node's {name} moved: copy its words here");
+        format!("Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: {why}, and an isolated thread's harness never runs on this machine itself")
+    });
     for said in [
         "harness protocol error: initialize: app-server exited before responding; stderr: pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then send your message again",
         "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 126): pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then …",
@@ -743,7 +753,8 @@ fn an_isolated_vm_that_cannot_run_the_harness_is_never_run_again() {
         "Antigravity exited unexpectedly (exit code 126): starting\npill: agy cannot run: its Isolated VM's network is off, and it reaches its models through that alone (turn the network on for this thread, its project or this machine)",
         "Codex exited unexpectedly (exit code 127): codex is not installed in the thread's Isolated VM",
         "Codex exited unexpectedly (exit code 126)\nstderr: this machine cannot run an Isolated VM: no KVM",
-        "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: this machine cannot run an Isolated VM with a network (its VM driver provides no network device), and it reaches its models through that alone (a driver with pill-vm-net networking is required), and an isolated thread's harness never runs on this machine itself",
+        &no_network[0],
+        &no_network[1],
         "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 127): pill: agy does not run: the run holds no model credential the VM's proxy can carry (a sign-in stays on the machine), and an isolated thread's harness never runs on this machine itself. Provide an API key, or run it in a thread that is not isolated",
         "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: the VM's proxy cannot carry ANTHROPIC_API_KEY (anthropic: the value cannot be a header), and an isolated thread's harness never runs on this machine itself",
     ] {
