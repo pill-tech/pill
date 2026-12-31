@@ -3026,12 +3026,12 @@ async fn a_wedged_virgin_sandbox_is_never_let_go_by_a_members_wake_or_a_dropped_
 
 /// A woken sandbox whose server neither its snapshot nor systemd brought
 /// back is bootstrapped after a brief dial, never after a quarter of the
-/// wake's time (75 s of the default 300 s) of dials into a dead port: the
+/// wake's time (105 s of the default 420 s) of dials into a dead port: the
 /// turn reaches it in seconds, the secret put in again over `exec`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_woken_sandbox_whose_server_did_not_come_back_is_bootstrapped_at_once() {
     let mut m = setup_many("sandbox-woken-cold", &[("Mock Cloud", CLOUD)]).await;
-    assert_eq!(m.config.sandbox_wake_ms, 300_000, "the default wake: its quarter is 75 s");
+    assert_eq!(m.config.sandbox_wake_ms, 420_000, "the default wake: its quarter is 105 s");
     let at = format!("sandbox:{}", m.provs[0].provider.id);
     let links = m.hub.sandbox_links.clone();
     let thread = thread_at(&mut m, "Woken cold", &at);
@@ -3055,7 +3055,7 @@ async fn a_woken_sandbox_whose_server_did_not_come_back_is_bootstrapped_at_once(
     assert_eq!(conn.sandbox, first_box, "the same sandbox, woken");
     assert_eq!(lines(&m.provs[0].here.join("resumes")), vec![first_box.clone()]);
     assert_eq!(lines(&m.provs[0].here.join("execs")), vec![first_box.clone(), first_box.clone()], "bootstrapped again once woken");
-    assert!(took < Duration::from_secs(20), "reached in seconds, not after a 75 s dial: {took:?}");
+    assert!(took < Duration::from_secs(20), "reached in seconds, not after a 105 s dial: {took:?}");
     let (_, last) = conn.run_turn(&thread, "Ran again.").await;
     m.member.at_rest(thread.as_str(), last - 1, WITHIN);
     assert_eq!(links.binding(&thread).unwrap().state, BindingState::Running);

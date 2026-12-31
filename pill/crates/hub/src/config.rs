@@ -99,7 +99,9 @@ pub struct Config {
     /// new) before it is stopped and snapshotted (`PILL_HUB_SANDBOX_IDLE_MS`),
     /// how often idle ones are looked for (`PILL_HUB_SANDBOX_CHECK_MS`), and
     /// how long a turn waits for its sandbox to be made or woken before it
-    /// is called failed (`PILL_HUB_SANDBOX_WAKE_MS`).
+    /// is called failed (`PILL_HUB_SANDBOX_WAKE_MS`, 420 s): longer than all
+    /// the time its repositories may take to be seeded (`sandbox_seed`), so
+    /// that there is time left to make, boot and reach it.
     pub sandbox_idle_ms: u64,
     pub sandbox_check_ms: u64,
     pub sandbox_wake_ms: u64,
@@ -713,7 +715,7 @@ impl Config {
             naming_held_ms: 2_500,
             sandbox_idle_ms: 30 * 60_000,
             sandbox_check_ms: 60_000,
-            sandbox_wake_ms: 300_000,
+            sandbox_wake_ms: 420_000,
             sandbox_wake_retry_ms: 15_000,
             sandbox_revoke_ms: crate::sandbox_links::REVOKE_WITHIN.as_millis() as u64,
             sandbox_list_each_ms: crate::board::LIST_EACH_WITHIN.as_millis() as u64,
@@ -1497,6 +1499,16 @@ mod tests {
         assert_eq!(watched(&config), (0, 15_000, 0, 1), "0 bypasses the stall and the canary; the repeat is a millisecond at least");
         let err = read_runner_watch(&mut config, &numbers(&[("PILL_HUB_RUNNER_STALL_MS", "a minute")])).unwrap_err();
         assert!(err.contains("PILL_HUB_RUNNER_STALL_MS"), "{err}");
+    }
+
+    /// A turn waits for its cloud sandbox longer than its repositories may
+    /// take to be seeded, with two minutes at least to make, boot and reach
+    /// it: a slow seeding of a large one never ends the turn by itself.
+    #[test]
+    fn a_turn_outwaits_its_sandboxs_whole_seeding() {
+        let config = Config::at("/nowhere");
+        let (wake, seeding) = (std::time::Duration::from_millis(config.sandbox_wake_ms), config.sandbox_seed.total);
+        assert!(wake >= seeding + std::time::Duration::from_secs(120), "{wake:?} for a seeding of {seeding:?}");
     }
 
     /// A parked cloud sandbox wake is tried again after 15 s at first,

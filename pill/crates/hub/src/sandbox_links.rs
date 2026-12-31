@@ -1645,6 +1645,10 @@ pub const SERVER_STOPPED: &str = "the sandbox server stopped as it started";
 /// which may connect the port to itself and keep it from the server.
 pub const WOKEN_PROBE: Duration = Duration::from_secs(3);
 
+/// The most a sandbox running all along is dialled before it is
+/// bootstrapped, however long a turn waits for one to be made.
+const RUNNING_PROBE: Duration = Duration::from_secs(75);
+
 /// How [`SandboxLinks::connect`] reaches a sandbox's server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Start {
@@ -1655,7 +1659,8 @@ enum Start {
     Woken,
     /// Running all along (a link dropped, the hub restarted): its server
     /// most likely still runs, maybe mid-turn, and a bootstrap restarts it,
-    /// so it is dialled for a quarter of `ready_within` first.
+    /// so it is dialled for a quarter of `ready_within` first,
+    /// [`RUNNING_PROBE`] at most.
     Running,
     /// Running all along, and reached with no turn for a terminal's shell:
     /// dialled no more once [`WOKEN_PROBE`] has passed (a dial under way then
@@ -8811,7 +8816,7 @@ fn probe_for(start: Start, ready_within: Duration) -> Duration {
     match start {
         Start::Bootstrap => ready_within,
         Start::Woken | Start::Attach => (ready_within / 4).min(WOKEN_PROBE),
-        Start::Running => ready_within / 4,
+        Start::Running => (ready_within / 4).min(RUNNING_PROBE),
     }
 }
 
@@ -9897,12 +9902,12 @@ pub(crate) mod tests {
     }
 
     /// A woken sandbox is dialled briefly before its bootstrap, never for a
-    /// quarter of `ready_within` (75 s of a 300 s wake); one running all
-    /// along (maybe mid-turn) is dialled as long as before; a fresh one,
-    /// bootstrapped first, for all of it.
+    /// quarter of `ready_within`; one running all along (maybe mid-turn) for
+    /// that quarter, 75 s at most; a fresh one, bootstrapped first, for all
+    /// of it.
     #[test]
     fn a_woken_sandbox_is_dialled_briefly_before_its_bootstrap() {
-        let wake = Duration::from_secs(300);
+        let wake = Duration::from_millis(crate::config::Config::at("/nowhere").sandbox_wake_ms);
         assert_eq!(probe_for(Start::Woken, wake), WOKEN_PROBE);
         assert!(WOKEN_PROBE <= Duration::from_secs(3));
         // For a shell alone, tried again and again: never holding a turn up.
@@ -9911,6 +9916,7 @@ pub(crate) mod tests {
         assert_eq!(probe_for(Start::Bootstrap, wake), wake);
         // A short wake (tests, a small config): never longer than a quarter.
         assert_eq!(probe_for(Start::Woken, Duration::from_secs(2)), Duration::from_millis(500));
+        assert_eq!(probe_for(Start::Running, Duration::from_secs(200)), Duration::from_secs(50));
     }
 
     /// A drop is tried only so many times for a turn or a transfer, which
