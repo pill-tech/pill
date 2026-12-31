@@ -7173,7 +7173,7 @@ impl IntegrationManifest {
             }
             for higher in listed.iter().filter(|higher| *higher > tier) {
                 let above = levels.given(*higher).unwrap_or_default();
-                for prefix in prefixes.iter().filter(|prefix| !above.contains(prefix)) {
+                for prefix in prefixes.iter().filter(|prefix| !pill_proto::integrations_exec::allowlisted(above, prefix)) {
                     wrong.push(format!("{field} allows {prefix:?} and runtime.tier_subcommands.{} does not: a higher level may do all a lower one may", higher.as_str()));
                 }
             }
