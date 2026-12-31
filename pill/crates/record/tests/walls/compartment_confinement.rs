@@ -528,14 +528,14 @@ fn a_thread_in_the_cloud_lets_none_go_of_a_machine_to_wait_unweighed() {
             reaches(&mut u.c.w, &theirs, ProjectReach::None, true);
             // Under one that only reads, itself under the one in the cloud.
             let reader = row(&u.c.w, &reading).role;
-            let mut under = |by: &ThreadId, title: &str, target: Option<ExecTarget>| -> ThreadId {
+            let mut under = |by: &ThreadId, title: &str| -> ThreadId {
                 let mut thread = new_thread(None, title);
-                (thread.role, thread.target) = (reader.clone(), target);
+                (thread.role, thread.target) = (reader.clone(), Some(ExecTarget::SandboxAuto));
                 thread.parent = Some(ThreadParent { thread: by.clone(), parent_as: ParentAs::Handoff });
                 made(&u.c.w.ok(World::agent(by), Command::ThreadCreate(thread)))
             };
-            reads = under(&cloud, "Reading too", Some(ExecTarget::SandboxAuto));
-            bound = under(&reads, "Notes", None);
+            reads = under(&cloud, "Reading too");
+            bound = under(&reads, "Notes");
             u.c.w.ok(u.c.w.member(), set_target(&bound, Some(on(&studio))));
             reaches(&mut u.c.w, &theirs, ProjectReach::None, false);
             command = set_target(&bound, None);
