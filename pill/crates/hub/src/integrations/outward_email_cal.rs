@@ -2245,9 +2245,19 @@ impl Settling {
 
     /// Settled as not sent: the server turned the call away before reading
     /// it (its sign-in, or its session, refused).
-    pub async fn not_sent(mut self, why: &str) {
+    pub async fn not_sent(self, why: &str) {
+        self.cancel(why.to_owned()).await;
+    }
+
+    /// Settled as not confirmed, with `why` in the hub's own words: it left,
+    /// and what came of it is not known.
+    pub async fn unconfirmed(self, why: &str) {
+        self.cancel(format!("{UNCONFIRMED}{why}")).await;
+    }
+
+    async fn cancel(mut self, why: String) {
         if let (Some(approved), Some(way)) = (self.approved.take(), self.way.upgrade()) {
-            let _ = settle(&way, &approved, Err(why.to_owned())).await;
+            let _ = settle(&way, &approved, Err(why)).await;
         }
     }
 
