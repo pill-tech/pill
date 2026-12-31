@@ -117,7 +117,8 @@ test("Pill restarts by itself only where that interrupts nothing", () => {
 test("one at a time: the updater's buttons wait for an add, and an update begins by itself neither beside one nor before its restart", () => {
   const updates = source("settings/Updates.tsx");
   assert.match(updates, /const adding = \(\) => appImageMoving\(appImage\(\)\);/);
-  assert.equal(updates.match(/busy=\{ownBusy\(\) \|\| adding\(\)\}/g)?.length, 2, "the section's, and the confirm's");
+  assert.match(updates, /busy=\{ownBusy\(\) \|\| adding\(\) \|\| callingOff\(\)\}/, "the section's, which waits for a countdown being called off too");
+  assert.equal(updates.match(/busy=\{ownBusy\(\) \|\| adding\(\)\}/g)?.length, 1, "the confirm's");
   const update = source("shell/Update.tsx");
   assert.match(update, /!appImageMoving\(appImage\(\)\) && !restartSoon\(\) && d\.phase === "available"/);
   assert.match(source("shell/AppImagePrompt.tsx"), /stops=\{restartStops\([^\n]*, running\.loaded\(\)\)\}/, "nothing said of threads not read yet");
