@@ -492,6 +492,114 @@ async fn a_stop_of_a_first_turn_never_handed_ends_it_and_later_orders_go_out() {
     assert!(matches!(next_for(&mut node, &id, "the stop").await, HubFrame::Interrupt(_)));
 }
 
+/// A thread that ran on its machine once, sent "Plan the month" while that
+/// machine is away: its turn runs in the record and waits for the machine.
+struct WaitsForItsMachine {
+    hub: HubProcess,
+    client: Client,
+    node_id: String,
+    node_key: String,
+    thread: String,
+    id: ThreadId,
+    turn: String,
+    _scratch: Scratch,
+}
+
+async fn waits_for_its_away_machine(name: &str) -> WaitsForItsMachine {
+    let scratch = Scratch::new(name);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NODE_AWAY_MS", "600000")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, node_key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
+    let thread = client.created("thread.create", json!({ "title": "Weekly plan", "harness": "a-harness" }));
+    let id: ThreadId = thread.parse().unwrap();
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the week" }));
+    let first = turn_of(&mut node, &id).await;
+    begun(&mut node, &id, &first, 1).await;
+    node.send(&NodeFrame::Entry(mark_piece(&id, 2, ended(TurnOutcome::Completed)))).await;
+    client.at_rest(&thread, 1, QUICK);
+    node.close().await;
+    wait("the node, away", QUICK, || (client.get("nodes", json!({}))["nodes"][0]["connected"] == false).then_some(()));
+
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the month" }));
+    let turn = wait("the turn, running in the record", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        (row["state"] == "running").then(|| row["turn"].as_str().unwrap_or_default().to_owned())
+    });
+    WaitsForItsMachine { hub, client, node_id, node_key, thread, id, turn, _scratch: scratch }
+}
+
+/// The same for a thread its machine holds already, away as the turn was to
+/// be handed: nothing of the turn is there to be stopped, so it ends at
+/// once, and the machine coming back runs the next message, never it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_of_a_turn_waiting_for_its_away_machine_ends_it_and_it_never_runs() {
+    let WaitsForItsMachine { hub, mut client, node_id, node_key, thread, id, turn, _scratch } = waits_for_its_away_machine("stop-machine-away").await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let row = wait("the turn's end, its machine still away", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        (row["state"] != "running").then_some(row)
+    });
+    assert_eq!((row["last_turn"]["turn"].as_str(), row["last_turn"]["how"].as_str()), (Some(turn.as_str()), Some("interrupted")), "{row}");
+    assert!(queued_texts(&mut client, &thread).is_empty(), "its message left the queue: {row}");
+
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the year" }));
+    let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &node_key, &[]).await;
+    assert_eq!(turn_of(&mut node, &id).await.message.text, "Plan the year");
+}
+
+/// The same with the stop kept on disk as the hub went down, not dealt with:
+/// the hub that starts again, its machine back at once, ends the turn by it.
+/// The machine is never handed the turn, and runs the next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_kept_across_a_restart_ends_a_turn_its_machine_was_never_handed() {
+    let WaitsForItsMachine { mut hub, client, node_id, node_key, thread, id, turn, _scratch } = waits_for_its_away_machine("stop-machine-restart").await;
+    drop(client);
+    hub.stop();
+    let orders = rusqlite::Connection::open(hub.data.join("transcripts.db")).unwrap();
+    orders
+        .execute(
+            "INSERT INTO pending_node_order (frame_id, thread, turn, kind, order_id) VALUES (?1, ?2, ?3, 'interrupt', 'stop-kept')",
+            rusqlite::params![format!("interrupt:{thread}:stop-kept"), thread, turn],
+        )
+        .unwrap();
+    drop(orders);
+    hub.start_again();
+
+    let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &node_key, &[]).await;
+    let mut client = hub.client();
+    let row = wait("the turn's end by the kept stop", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        (row["state"] != "running").then_some(row)
+    });
+    assert_eq!((row["last_turn"]["turn"].as_str(), row["last_turn"]["how"].as_str()), (Some(turn.as_str()), Some("interrupted")), "{row}");
+    assert!(queued_texts(&mut client, &thread).is_empty(), "its message left the queue: {row}");
+
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the year" }));
+    assert_eq!(turn_of(&mut node, &id).await.message.text, "Plan the year", "the stopped turn is never handed out");
+}
+
+/// Its away machine turned off instead: the turn that waits for it ends,
+/// but nobody stopped its message, which stays queued and runs once a
+/// machine may take it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_turned_off_while_a_turn_waits_for_it_keeps_the_turns_message() {
+    let WaitsForItsMachine { hub, mut client, node_id, node_key, thread, id, turn, _scratch } = waits_for_its_away_machine("off-machine-away").await;
+    client.done("node.turn_off", json!({ "node": node_id }));
+    let row = wait("the turn's end, its machine turned off", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        (row["last_turn"]["turn"].as_str() == Some(turn.as_str())).then_some(row)
+    });
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    let waiting = queued_texts(&mut client, &thread);
+    assert_eq!(waiting.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["Plan the month"], "deleted with its machine: {row}");
+
+    client.done("node.resume", json!({ "node": node_id }));
+    let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &node_key, &[]).await;
+    assert_eq!(turn_of(&mut node, &id).await.message.text, "Plan the month");
+}
+
 /// B67 (Review 2, P1-B): a held answer whose turn was cut comes back from
 /// the node only after the turn's carry-on was handed out: it is queued for
 /// the next turn, never added to a carry-on already gone.

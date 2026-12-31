@@ -821,6 +821,45 @@ async fn a_stop_kept_while_a_node_was_away_reaches_a_turn_begun_since_its_hello(
     }
 }
 
+/// The same turn, its machine turned off while it was away and the turn over
+/// there by now: its message was run, so it leaves the queue as the kept stop
+/// settles it, and is never run again once the machine takes work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_run_while_its_node_was_away_and_turned_off_is_never_run_again() {
+    let world = World::start("off-ran-away").await;
+    let (mut old, go) = world.dial_into_the_window(READS).await;
+    world.up(&go).await;
+    world.send().await;
+    old.made_and_handed().await;
+    world.hub.settle().await;
+    let (mut line, go) = world.dial_into_the_window(READS).await;
+    world.command("off", "node.turn_off", json!({ "node": world.node })).await;
+    world.hub.settle().await;
+    line.hears_nothing("the premise: its stop is kept until its `NodeUp` is taken").await;
+    let row = world.row().await;
+    assert!(row.turn.is_some() && row.queued.len() == 1, "the premise: never answered, so still queued: {row:?}");
+    let held = world.hub.pause_runner().await;
+    go.notify_one();
+    line.piece(1, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+    world.shows_open(true).await;
+    line.piece(2, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
+    world.shows_open(false).await;
+    // Said to the runner by now.
+    tokio::time::sleep(A_WHILE).await;
+    drop(held);
+    world.row_is("its turn over", |row| row.last_turn.is_some() && row.turn.is_none()).await;
+    world.hub.settle().await;
+    let row = world.row().await;
+    assert!(row.queued.is_empty(), "its message was run: {:?}", row.queued);
+
+    world.command("on", "node.resume", json!({ "node": world.node })).await;
+    world.hub.settle().await;
+    while let Some(frame) = line.next(A_WHILE).await {
+        assert!(!matches!(frame, HubFrame::StartTurn(_)), "run once: {frame:?}");
+    }
+    world.end().await;
+}
+
 /// The same turn, steered while its node was away: it may be over there by
 /// now, its end on its way, and the node could begin a turn with any other
 /// steer. So it goes only for a turn that runs, to a node that reads that,

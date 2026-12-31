@@ -5423,8 +5423,9 @@ impl Runner {
     /// [`Runner::send_kept`]): the start is let go, its message leaves the
     /// queue (a parked thread's stays), a member's stopped message is said
     /// into its thread (`asked`), and a turn still running ends Interrupted.
-    /// Said twice (a late answer after it was settled), it changes nothing
-    /// of what the hub handed since.
+    /// One whose turn alone was stopped ([`steer::StoppedTake::turn_alone`])
+    /// and never began stays queued. Said twice (a late answer after it was
+    /// settled), it changes nothing of what the hub handed since.
     pub(super) async fn settle_stopped_start(&mut self, thread: &ThreadId, row: Option<&Thread>, frame_turn: Option<&str>, message: &str, again: bool, asked: bool) {
         let state = row.map(|row| row.state);
         self.openings.remove(message);
@@ -5493,7 +5494,12 @@ impl Runner {
             }
             return;
         }
-        if !again {
+        // The turn stopped where it was to run, and not its message (its
+        // machine turned off): nobody stopped that, and it stays queued. One
+        // its node began was run, and is never run twice.
+        let turn = frame_turn.or_else(|| row.and_then(|row| row.turn.as_ref()).map(pill_proto::TurnId::as_str));
+        let left = !began && state != Some(ThreadState::Archived) && turn.is_some_and(|turn| self.stopped_take(thread, turn).is_some_and(|take| take.turn_alone));
+        if !again && !left {
             // Stopped, not archived nor gone: what was sent stays in the
             // thread, though no turn wrote it there.
             if asked && !began && !handed_since && state.is_some_and(|state| state != ThreadState::Archived) {

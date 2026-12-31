@@ -24,7 +24,7 @@ use common::*;
 use futures_util::{SinkExt, StreamExt};
 use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::transcripts::Meta;
-use pill_hub::{Config, Hub, ManualClock};
+use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::sandbox_tunnel::{b64_decode, b64_encode, GatewayHttpReq};
 use pill_proto::wire::{Ack, Applied, Carries, Hello, HubFrame, NodeFrame, StartTurn, TurnOutcome, THREAD_BASES_FEATURE, WIRE_VERSION};
 use pill_proto::command::{Command, TurnWanted};
@@ -2434,6 +2434,168 @@ async fn a_stalled_away_check_ahead_of_the_turns_dispatch_wakes_the_sandbox_rath
     assert_eq!(lines(&m.provs[0].here.join("resumes")).len(), 1, "woken once, its two dispatches together");
     let said = told_of(&mut m.member, &thread);
     assert!(!said.iter().any(|text| text.contains("could not be reached")), "{said:?}");
+}
+
+/// A thread that ran in its sandbox once, put to sleep since: its link
+/// kept, closed.
+async fn asleep_after_a_turn(m: &mut Many, title: &str) -> ThreadId {
+    let at = format!("sandbox:{}", m.provs[0].provider.id);
+    let thread = thread_at(m, title, &at);
+    m.member.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let (_, last) = conn.run_turn(&thread, "Ran first.").await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    m.clock.advance(120_000);
+    assert_eq!(m.hub.sandbox_links.reap_now().await, 1);
+    conn.closed().await;
+    m.clock.advance(1_000);
+    thread
+}
+
+/// `thread`'s turn once it runs in the record, said to wait for its
+/// sandbox's wake.
+async fn waiting_for_the_wake(m: &mut Many, thread: &ThreadId) -> String {
+    wait_for("the turn to wait for the wake", || m.member.thread(thread.as_str()).0["sandbox_status"] == "waking").await;
+    assert_eq!(m.hub.sandbox_links.binding(thread).unwrap().state, BindingState::Waking);
+    assert!(m.hub.transcripts.view(thread).unwrap().runner().is_some(), "its sandbox's link is kept while it sleeps");
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!(row["state"], "running", "{row}");
+    row["turn"].as_str().expect("its turn").to_owned()
+}
+
+/// [`asleep_after_a_turn`], sent `text` while a wake takes `resume_wait`
+/// seconds, and the turn that waits for it ([`waiting_for_the_wake`]).
+async fn asleep_then_sent(m: &mut Many, title: &str, text: &str, resume_wait: &str) -> (ThreadId, String) {
+    let thread = asleep_after_a_turn(m, title).await;
+    std::fs::write(m.provs[0].here.join("resume-wait"), resume_wait).unwrap();
+    m.member.done("thread.send", json!({ "thread": thread, "text": text }));
+    let turn = waiting_for_the_wake(m, &thread).await;
+    (thread, turn)
+}
+
+/// No turn is handed on `conn` for a while.
+async fn hands_no_turn(conn: &mut Conn) {
+    let handed = tokio::time::timeout(Duration::from_millis(2_000), conn.until("a turn", |f| if let HubFrame::StartTurn(t) = f { Some(t.message.text.clone()) } else { None })).await;
+    assert!(handed.is_err(), "the stopped turn was handed to its sandbox: {handed:?}");
+}
+
+/// A turn waiting for its slept sandbox to wake, stopped: nothing of it was
+/// ever handed, so it ends interrupted at once, while the sandbox still
+/// wakes, its message out of the queue. The sandbox coming back runs none
+/// of it, and the thread's next message runs there as any does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_its_sandbox_wakes_ends_the_turn_and_it_never_runs() {
+    let mut m = setup_many("sandbox-stop-waking", &[("Mock Cloud", CLOUD)]).await;
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped mid-wake", "Second", "3").await;
+    m.member.done("thread.interrupt", json!({ "thread": thread }));
+    wait_for("the turn to end", || state_of(&mut m.member, &thread) != "running").await;
+    assert_eq!(m.hub.sandbox_links.binding(&thread).unwrap().state, BindingState::Waking, "ended without waiting for the wake");
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!((row["last_turn"]["turn"].as_str(), row["last_turn"]["how"].as_str()), (Some(turn.as_str()), Some("interrupted")), "{row}");
+    assert!(row["queued"].as_array().is_none_or(Vec::is_empty), "its message left the queue: {row}");
+    assert!(row["sandbox_status"].is_null(), "no longer said to wait for its sandbox: {row}");
+    assert!(kept_on_disk(&m, &thread).is_empty(), "no stop is kept for a turn that is over");
+
+    // Woken all the same: nothing is handed on its link.
+    let mut conn = m.provs[0].sandboxd.next().await;
+    hands_no_turn(&mut conn).await;
+    assert_ne!(state_of(&mut m.member, &thread), "running");
+
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Third" }));
+    let (next, last) = conn.run_turn(&thread, "Ran third.").await;
+    assert_eq!(next.message.text, "Third");
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(m.member.thread(thread.as_str()).0["last_turn"]["how"], "completed");
+}
+
+/// The same stop with a later message waiting behind the stopped one: only
+/// the stopped turn's own message goes. The later one runs, alone, in a
+/// turn of its own once the very same wake is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_its_sandbox_wakes_leaves_the_message_behind_it_to_run() {
+    let mut m = setup_many("sandbox-stop-waking-queued", &[("Mock Cloud", CLOUD)]).await;
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped with one behind", "Second", "3").await;
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Third" }));
+    m.member.done("thread.interrupt", json!({ "thread": thread }));
+    wait_for("the stopped turn to end", || m.member.thread(thread.as_str()).0["last_turn"]["turn"].as_str() == Some(turn.as_str())).await;
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(!row["queued"].to_string().contains("Second"), "{row}");
+
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let (next, last) = conn.run_turn(&thread, "Ran third.").await;
+    assert_eq!(next.message.text, "Third", "the stopped message never runs, nor is it folded into the next");
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(lines(&m.provs[0].here.join("resumes")).len(), 1, "woken once for both");
+}
+
+/// The turn stopped mid-wake was for a notice of the hub's own (a wake that
+/// came due): the notice is never lost to the stop. It stays at the head of
+/// the queue, held: the sandbox coming back runs nothing by itself, and the
+/// member's next message has it told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_its_sandbox_wakes_keeps_a_notice_of_the_hubs_until_the_member_acts() {
+    let mut m = setup_many("sandbox-stop-waking-notice", &[("Mock Cloud", CLOUD)]).await;
+    let thread = asleep_after_a_turn(&mut m, "Stopped with a notice").await;
+    std::fs::write(m.provs[0].here.join("resume-wait"), "3").unwrap();
+    m.member.done("wake.set", json!({ "target": { "kind": "thread", "thread": thread }, "due_at": m.clock.now() + 100 }));
+    m.clock.advance(1_000);
+    let turn = waiting_for_the_wake(&mut m, &thread).await;
+    let (row, _) = m.member.thread(thread.as_str());
+    let notice = row["queued"][0]["id"].as_str().unwrap_or_default().to_owned();
+    assert!(notice.starts_with("wake:"), "the wake's notice heads the queue: {row}");
+
+    m.member.done("thread.interrupt", json!({ "thread": thread }));
+    wait_for("the turn to end", || state_of(&mut m.member, &thread) != "running").await;
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!((row["last_turn"]["turn"].as_str(), row["last_turn"]["how"].as_str()), (Some(turn.as_str()), Some("interrupted")), "{row}");
+    assert_eq!(row["queued"][0]["id"], notice.as_str(), "never lost: {row}");
+
+    let mut conn = m.provs[0].sandboxd.next().await;
+    hands_no_turn(&mut conn).await;
+    assert_eq!(m.member.thread(thread.as_str()).0["queued"][0]["id"], notice.as_str(), "still held");
+
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Carry on" }));
+    let (next, _) = conn.run_turn(&thread, "Told.").await;
+    assert!(next.message.text.contains("Your wake"), "{}", next.message.text);
+}
+
+/// A stop of a turn that waits for its sandbox's wake, kept on disk as the
+/// hub stopped before it was dealt with. The hub that starts again hands
+/// nothing of that turn to the sandbox once it is back: the turn was never
+/// there to be stopped, so it ends as the kept stop is met, and the
+/// thread's next message runs. The stop itself goes from the disk once the
+/// sandbox is linked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_kept_across_a_restart_ends_a_turn_still_waiting_for_its_sandbox() {
+    let mut m = setup_many("sandbox-stop-waking-restart", &[("Mock Cloud", CLOUD)]).await;
+    // The first hub's wake outlives it here, where both run in one process:
+    // it never lands within the test, so the sandbox's only link is the
+    // second hub's. That one wakes it quickly.
+    let (thread, turn) = asleep_then_sent(&mut m, "Stopped as the hub restarts", "Second", "60").await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    std::fs::write(m.provs[0].here.join("resume-wait"), "0.3").unwrap();
+    let orders = rusqlite::Connection::open(m.config.transcripts_path()).unwrap();
+    orders
+        .execute(
+            "INSERT INTO pending_node_order (frame_id, thread, turn, kind, order_id) VALUES (?1, ?2, ?3, 'interrupt', 'stop-kept')",
+            rusqlite::params![format!("interrupt:{thread}:stop-kept"), thread.to_string(), turn],
+        )
+        .unwrap();
+    drop(orders);
+    assert_eq!(kept_on_disk(&m, &thread).len(), 1);
+
+    let mut m = m.restart().await;
+    wait_for("the stopped turn to end", || m.member.thread(thread.as_str()).0["last_turn"]["turn"].as_str() == Some(turn.as_str())).await;
+    let (row, _) = m.member.thread(thread.as_str());
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(row["queued"].as_array().is_none_or(Vec::is_empty), "its message left the queue: {row}");
+
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Third" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let (next, _) = conn.run_turn(&thread, "Ran third.").await;
+    assert_eq!(next.message.text, "Third", "the stopped message never runs, nor is it folded into the next");
+    wait_for("the stop to be done with", || kept_on_disk(&m, &thread).is_empty()).await;
 }
 
 /// Its sandbox let go while asleep (its snapshot gone), so the next turn

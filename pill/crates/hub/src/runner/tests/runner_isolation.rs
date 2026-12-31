@@ -4170,6 +4170,104 @@ async fn a_machine_turned_off_keeps_the_message_of_a_turn_never_sent_to_it() {
     stopped(hub, dir).await;
 }
 
+/// The same as the turn is still being prepared: its stop ends it there, and
+/// its message is still to run once the machine takes work again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_turned_off_as_a_turn_is_prepared_keeps_its_message() {
+    let (hub, owner, dir) = hub_that_runs("node-off-prep").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = node.ran_once(&hub, &owner, "Off as prepared").await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    say(&hub, &owner, &thread, "kept").await;
+    reading(&gate, 1).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    owner_does(&hub, &owner, "node.turn_off", serde_json::json!({ "node": node.node })).await;
+    over_with(&hub, &thread, &turn, &["kept"]).await;
+    gate.release();
+    node.caught_up(&hub).await;
+    assert_eq!(heads(&row_of(&hub, &thread).await), ["kept"]);
+    assert_eq!(node.starts(&thread).len(), 1, "{:?}", node.told(&thread));
+
+    owner_does(&hub, &owner, "node.resume", serde_json::json!({ "node": node.node })).await;
+    node.started(&thread, 2).await;
+    assert_eq!(node.told(&thread).last().map(String::as_str), Some("start kept"));
+    stopped(hub, dir).await;
+}
+
+/// The same with the turn handed to the machine, which says it stopped it
+/// before it began: the message is still to run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_stopped_before_it_began_as_its_machine_is_turned_off_keeps_the_message() {
+    let (hub, owner, dir) = hub_that_runs("node-off-unbegun").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = node.ran_once(&hub, &owner, "Off before it began").await;
+    say(&hub, &owner, &thread, "kept").await;
+    let start = node.started(&thread, 2).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    owner_does(&hub, &owner, "node.turn_off", serde_json::json!({ "node": node.node })).await;
+    let order = node.stop_of(&thread).await;
+    let applied = wire::Applied { id: start, ok: false, error: Some(wire::STOPPED_BEFORE_BEGAN.into()), stopped: true, rotated: false };
+    tell(&hub, Msg::Applied { node: node.node.clone(), applied });
+    node.answers(&hub, &order, None);
+    over_with(&hub, &thread, &turn, &["kept"]).await;
+    node.caught_up(&hub).await;
+    assert_eq!(heads(&row_of(&hub, &thread).await), ["kept"]);
+
+    owner_does(&hub, &owner, "node.resume", serde_json::json!({ "node": node.node })).await;
+    node.started(&thread, 3).await;
+    assert_eq!(node.told(&thread).last().map(String::as_str), Some("start kept"));
+    stopped(hub, dir).await;
+}
+
+/// A new project sealed as its setup turn's preparation is done, before the
+/// runner is told of the stop (it is busy handing another thread's turn):
+/// the opening is not held until someone acts, and runs once within the walls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seal_read_after_a_setup_turn_is_prepared_never_holds_its_opening() {
+    let (hub, owner, dir) = hub_that_runs("prep-done-seal").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let busy = resting_thread(&hub, &owner, "Busy").await;
+    let setup: ThreadId = pill_proto::IdGen::new().id(1);
+    let vault: pill_proto::CompartmentId = pill_proto::IdGen::new().id(2);
+    let project: pill_proto::ProjectId = pill_proto::IdGen::new().id(3);
+    owner_does(&hub, &owner, "compartment.create", serde_json::json!({ "id": vault, "name": "Client", "sealed": true })).await;
+    let gate = dispatch::prep_gate::hold(&setup);
+    owner_does(&hub, &owner, "project.create", serde_json::json!({ "id": project, "name": "Client work", "setup_thread": setup })).await;
+    reading(&gate, 1).await;
+    let turn = turn_of(&row_of(&hub, &setup).await);
+
+    let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    say(&hub, &owner, &busy, "go").await;
+    tokio::time::timeout(SOON, reached.notified()).await.expect("the runner is busy handing another turn");
+    owner_does(&hub, &owner, "project.set_compartment", serde_json::json!({ "project": project, "compartment": vault })).await;
+    gate.release();
+    // The preparation finishes while the runner stands still.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    go.notify_one();
+
+    let ended = || async { (row_of(&hub, &setup).await.last_turn.is_some_and(|last| last.turn.as_str() == turn)).then_some(()) };
+    within("the setup turn ends", ended).await;
+    node.caught_up(&hub).await;
+    let kept = hub.transcripts.view(&setup).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept);
+    assert!(!kept, "the greeting is held until someone acts");
+    assert!(node.starts(&setup).is_empty(), "nothing of it was sent outside the walls");
+
+    // The other thread's turn is over first: a machine's reach is not
+    // narrowed past a turn that runs there.
+    let first = node.started(&busy, 1).await;
+    node.answers(&hub, &first, None);
+    node.caught_up(&hub).await;
+    end_turn(&hub, &busy, HowEnded::Completed).await;
+    node.caught_up(&hub).await;
+    let places = hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
+    let place = places.iter().find(|place| place.node.as_ref() == Some(&node.node)).expect("the machine's place").id.clone();
+    let within_walls = serde_json::json!({ "projects": { "kind": "compartments", "compartments": [vault] }, "threads": { "kind": "none" } });
+    owner_does(&hub, &owner, "reach.set", serde_json::json!({ "target": { "kind": "place", "place": place }, "reach": within_walls, "force": true })).await;
+    node.started(&setup, 1).await;
+    assert_eq!(node.starts(&setup).len(), 1, "greeted once: {:?}", node.told(&setup));
+    stopped(hub, dir).await;
+}
+
 /// A cloud sandbox gone with a stop still to reach it, its turn never begun
 /// there: over as a stopped one, its message with it and no other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
