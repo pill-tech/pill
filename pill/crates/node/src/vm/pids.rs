@@ -348,6 +348,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(at.parent().unwrap());
     }
 
+    /// One that `/proc` does not show, and that a signal still reaches, may be the one
+    /// named: it is waited for and stays named, until no signal reaches it.
+    #[test]
+    fn one_that_is_only_hidden_is_not_taken_to_have_ended() {
+        // `/proc` shows no process 0, and a signal to 0 reaches this process's own group:
+        // so a hidden one looks, for which `/proc` would have to be mounted with `hidepid`.
+        // (Never killed here, for the same reason.)
+        let hidden = Proc { pid: 0, start: 1 };
+        assert!(stat(hidden.pid).is_none() && !hidden.is_seen(), "the premise");
+        assert!(hidden.is_there());
+        assert_eq!(wait(vec![hidden], Duration::ZERO), [hidden]);
+        let mut ended = sleeps();
+        let of = Proc::of(ended.id()).unwrap();
+        ended.kill().unwrap();
+        ended.wait().unwrap();
+        assert!(!of.is_there());
+        let at = at();
+        Record::naming(&at, &[of, hidden], &[hidden, of]).settle();
+        assert_eq!(Record::read(&at).unwrap().unwrap().named(), (vec![hidden], vec![hidden]));
+        let _ = std::fs::remove_dir_all(at.parent().unwrap());
+    }
+
     /// What was kept in another run of the machine names nobody in this one; one that says
     /// nothing is as none, and one that cannot be read is not.
     #[test]
