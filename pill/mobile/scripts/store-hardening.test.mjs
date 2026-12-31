@@ -2527,6 +2527,8 @@ test("fdroidserver runs in a pinned container with no network, and only the rele
   assert.match(script, /--cap-drop ALL --security-opt no-new-privileges /);
   // A password is passed by the variable's name, never its value, which a process list would show.
   assert.match(script, /-e PILL_FDROID_REPO_KEYSTORE_PASS -e PILL_FDROID_REPO_KEY_PASS /);
+  // A stalled download fails the run rather than hanging it.
+  assert.match(script, /^ *curl .*--connect-timeout 30 --max-time 300 .*"\$FDROIDSERVER_URL"/m);
   const b = fdroidRepo(t, { breaks: "another fdroidserver" });
   assert.equal(b.status, 1);
   assert.match(b.output, /fdroidserver 2\.4\.6 is not the file expected \(SHA-256\)/);

@@ -192,7 +192,7 @@ helper prepare "$WORK/build" "$WORK/apks.tsv" "$WORK/options.json" || fail "the 
 if [[ "$local_fdroid" == 1 ]]; then
   (cd "$WORK/build" && fdroid update --pretty) || fail "fdroid update failed"
 else
-  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$WORK/fdroidserver.tar.gz" "$FDROIDSERVER_URL" || fail "fdroidserver $FDROIDSERVER could not be fetched"
+  curl --proto '=https' --tlsv1.2 --connect-timeout 30 --max-time 300 -fsSL --retry 3 -o "$WORK/fdroidserver.tar.gz" "$FDROIDSERVER_URL" || fail "fdroidserver $FDROIDSERVER could not be fetched"
   [[ "$(sha256 "$WORK/fdroidserver.tar.gz")" == "$FDROIDSERVER_SHA256" ]] || fail "fdroidserver $FDROIDSERVER is not the file expected (SHA-256)"
   mkdir "$WORK/fdroidserver" "$WORK/home"
   tar -xzf "$WORK/fdroidserver.tar.gz" -C "$WORK/fdroidserver" --strip-components=1
