@@ -9,7 +9,9 @@
 //   3. a second Back landing before that step back's own hashchange is one more question, and no entry is written over;
 //   4. Backs fired together (in one task, 0, 1 or 4 ms apart), all answered no, write over no entry, whatever the browser
 //      makes of the step back asked between them (#56669);
-//   5. a Compare picked before the answer writes over no other entry, and a yes never steps past the screen behind.
+//   5. a Compare picked before the answer writes over no other entry: a no puts it on the file's own once the browser is
+//      back there, a yes drops it and never steps past the screen behind; one picked right after the no goes the same way;
+//   6. a second Back pressed while the first is still asked, each answered no in its turn, writes over no entry (#54367).
 //
 // The step back a no takes may land before the held Back's own hashchange or after it: a browser promises neither order, so
 // a no is run as the browser has it and again with that hashchange kept until the step back landed (`late`).
@@ -200,6 +202,19 @@ async function answeredMeanwhile({ page, back, settled, length }, { yes = false,
   await between(page, { yes, late });
 }
 
+/** Let go, every other entry is still its own: Back twice, then Forward past the file. */
+async function walks(page, settled) {
+  await page.evaluate(() => window.t.off());
+  const walked = [];
+  for (const by of [-1, -1, 3]) {
+    await page.evaluate((by) => void history.go(by), by);
+    const { address, place } = await settled();
+    assert.equal(place, address, "the screen is the address's");
+    walked.push(address);
+  }
+  assert.deepEqual(walked, ["T", "C", "X"], "the stack is as it was");
+}
+
 for (const surface of SURFACES) {
   for (const late of [false, true]) {
     test(`${surface.name}: Back over a refused save, then Cancel, asks once and leaves the stack whole${late ? ", its hashchange after the step back" : ""}`, async () => {
@@ -311,8 +326,44 @@ for (const surface of SURFACES) {
           R.replacePlace({ ...at.D, screen: { ...at.D.screen, view: "compare" } });
           answer(yes);
         }, yes);
-        assert.deepEqual(await settled(), yes ? { asks: 1, place: "T", address: "T", behind: "C", ahead: "D", length, asking: false } : { asks: 1, place: "D", address: "D", behind: "T", ahead: "X", length, asking: false });
+        const compare = await page.evaluate(() => window.t.R.hashOf({ ...window.t.at.D, screen: { ...window.t.at.D.screen, view: "compare" } }));
+        assert.deepEqual(await settled(), yes ? { asks: 1, place: "T", address: "T", behind: "C", ahead: "D", length, asking: false } : { asks: 1, place: compare, address: compare, behind: "T", ahead: "X", length, asking: false });
+        if (!yes) await walks(page, settled);
       });
     });
   }
+
+  test(`${surface.name}: Compare picked right after a no, the step back still to land`, async () => {
+    await onFile(surface, async ({ page, back, settled, length }) => {
+      await page.evaluate(() => {
+        const { R, at } = window.t;
+        window.t.refuse();
+        // The route's own popstate listener has run: refused, its step back asked and not landed.
+        addEventListener("popstate", () => {
+          window.t.on0 = R.parseHash(location.hash).screen.kind;
+          R.replacePlace({ ...at.D, screen: { ...at.D.screen, view: "compare" } });
+        }, { once: true });
+      });
+      await back();
+      const now = await settled();
+      assert.equal(await page.evaluate(() => window.t.on0), "thread", "picked with the browser on the thread's entry");
+      const compare = await page.evaluate(() => window.t.R.hashOf({ ...window.t.at.D, screen: { ...window.t.at.D.screen, view: "compare" } }));
+      assert.deepEqual(now, { asks: 1, place: compare, address: compare, behind: "T", ahead: "X", length, asking: false });
+      await walks(page, settled);
+    });
+  });
+
+  test(`${surface.name}: a second Back pressed while the first is asked, answered no, writes over no entry`, async () => {
+    await onFile(surface, async ({ page, back, settled, length }) => {
+      await page.evaluate(() => void window.t.hold());
+      await back();
+      await settled();
+      await back();
+      const held = await settled();
+      assert.deepEqual([held.asks, held.asking, held.place, held.address], [1, true, "D", "C"], "one question, the browser two entries back");
+      await page.evaluate(() => window.t.answer(false));
+      assert.deepEqual(await settled(900), { asks: 1, place: "D", address: "D", behind: "T", ahead: "X", length, asking: false });
+      await walks(page, settled);
+    });
+  });
 }

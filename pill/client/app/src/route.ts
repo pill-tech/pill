@@ -1626,9 +1626,13 @@ function applyLocation(pop: boolean, e?: Event): void {
       // A traversal meanwhile: `held` steps back to `was` from wherever it stands; a yes arrives where it went, with
       // the drawn mark of the latest.
       const lastDrawn = strayDrawn;
+      const pick = takePicked();
       strayFrom = null;
       strayDrawn = false;
-      if (!yes) return held(was);
+      if (!yes) {
+        held(was);
+        return pick?.();
+      }
       uaTransition = lastDrawn;
       accepted(was);
     };
@@ -1865,6 +1869,18 @@ function takeStray(): { from: number; drawn: boolean } | null {
   return from !== null && norm(location.hash) !== shown ? { from, drawn } : null;
 }
 
+/**
+ * The latest `replacePlace` asked while a leave check was on its way and the browser stood on another entry: made once
+ * the check is answered no, dropped on a yes (the screen it was for is left).
+ */
+let picked: (() => void) | null = null;
+/** `picked`, taken as the check is answered. */
+function takePicked(): (() => void) | null {
+  const pick = picked;
+  picked = null;
+  return pick;
+}
+
 /** Whether a leave check is on its way (`beforeLeave`): a move asked now is dropped, never asked a second time. */
 export function leaveCheckInFlight(): boolean {
   return asking;
@@ -1924,8 +1940,9 @@ function guarded(next: Place, from: Place, move: () => void): void {
   const answered = (yes: boolean): void => {
     asking = false;
     const stray = takeStray();
+    const pick = takePicked();
     if (!stray) {
-      if (!yes) return;
+      if (!yes) return pick?.();
       // The move is made from where the browser stands, and leaves the screen shown on its own entry all the same.
       if (restoring && cursor !== restoring.home) lapsedOn = restoring.home;
       cameBack();
@@ -1934,7 +1951,10 @@ function guarded(next: Place, from: Place, move: () => void): void {
     // The browser stepped through its history while the guard was asked (its Back during the close steps of the app's
     // own Back): `move` was asked from the entry it left. A no steps the history back to the screen shown; a yes puts up
     // the screen the browser went to, as its own Back would, and drops `move` (the latest action wins).
-    if (!yes) return held(stray.from);
+    if (!yes) {
+      held(stray.from);
+      return pick?.();
+    }
     uaTransition = stray.drawn;
     accepted(stray.from);
   };
@@ -2102,17 +2122,20 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
 /**
  * The address and the place made to say where the screen already is (Files' home resolved to its folder, a node that is
  * gone swapped for the one shown), and nothing else: no drawer closed.
- * Dropped while a leave check is on its way and the browser already stands on another entry (its Back, not yet
- * answered): that entry is not the shown screen's to write over, and a yes would then step from it once more. Once
- * answered no, it waits for the browser to be back on the shown screen's entry (`restoring`), and is dropped if a move
- * that waited before it left that screen. The way back given up, the address is written once the browser is there.
+ * Kept (`picked`, the latest alone) while a leave check is on its way and the browser already stands on another entry
+ * (its Back, not yet answered): that entry is not the shown screen's to write over, and a yes, which drops it, would then
+ * step from it once more. Once answered no, it waits for the browser to be back on the shown screen's entry
+ * (`restoring`), and is dropped if a move that waited before it left that screen. The way back given up, the address is
+ * written once the browser is there.
  * A screen a step has put up says so before the step lands (`stepBy`), with the browser still on the entry it left: the
  * place is changed now, and the address written over the step's own entry as it lands, never over the one left.
  */
 export function replacePlace(to: Place): void {
   const next = moved(to);
+  // The latest wins, one that says the address shown again included.
+  picked = null;
   if (write(next) === shown) return;
-  if (asking && norm(location.hash) !== shown) return;
+  if (asking && norm(location.hash) !== shown) return void (picked = () => replacePlace(to));
   if (returning()) {
     const r = restoring!;
     r.over = shown;

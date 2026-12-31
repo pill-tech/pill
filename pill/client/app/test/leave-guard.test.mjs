@@ -997,7 +997,7 @@ for (const surface of SURFACES) {
     });
   }
 
-  test(`m3 ${surface.name}: Compare or a revision picked while the browser's Back is asked writes over no other entry`, async () => {
+  test(`m3 ${surface.name}: Compare, then a revision picked while the browser's Back is asked: the latest is the file's on a no, and no other entry is written over`, async () => {
     for (const started of ["browser", "app"]) {
       for (const yes of [false, true]) {
         const { R, T, D, g, appBack } = await fileOverThread(surface, { asyncGo: true });
@@ -1008,21 +1008,53 @@ for (const surface of SURFACES) {
         assert.equal(location.hash, R.hashOf(T), "the browser stands on the thread's entry");
         entries.length = 0;
         R.replacePlace({ ...D, screen: { ...D.screen, view: "compare" } });
-        R.replacePlace({ ...D, screen: { ...D.screen, rev: "2" } });
+        const rev = { ...D, screen: { ...D.screen, rev: "2" } };
+        R.replacePlace(rev);
         flush();
         assert.deepEqual(entries, [], "nothing written over the thread's entry");
         assert.deepEqual(R.place(), D);
         g.answers[0](yes);
         await settleAsync();
         assert.equal(g.answers.length, 1);
-        assert.deepEqual(R.place(), yes ? T : D, `${started}, ${yes}: never past the thread`);
-        assert.equal(location.hash, R.hashOf(yes ? T : D));
-        assert.deepEqual(stack.map((e) => e.url), [...toC(R, surface), R.hashOf(T), R.hashOf(D)], "the stack is as it was");
+        assert.deepEqual(R.place(), yes ? T : rev, `${started}, ${yes}: never past the thread`);
+        assert.equal(location.hash, R.hashOf(yes ? T : rev));
+        assert.deepEqual(stack.map((e) => e.url), [...toC(R, surface), R.hashOf(T), R.hashOf(yes ? D : rev)], "every other entry is as it was");
         g.off();
+        // Nothing is kept for a later answer: the next no leaves the file as it is.
+        if (yes) continue;
+        const off = R.beforeLeave(() => false);
+        laterBack(surface.drawn);
+        await settleAsync();
+        off();
+        assert.deepEqual(R.place(), rev);
       }
     }
   });
 }
+
+test("#54367 n2: a pick taken back while the browser's Back is asked, or made again once the browser is on the file, is the one that counts", async () => {
+  const at = (D, extra) => ({ ...D, screen: { ...D.screen, ...extra } });
+  for (const [how, then, want] of [
+    ["taken back", (R, D) => R.replacePlace(D), {}],
+    ["the browser on the file again", async (R, D) => (step(1), await settleAsync(), R.replacePlace(at(D, { rev: "2" }))), { rev: "2" }],
+    ["the browser on the file again, nothing more picked", async () => (step(1), await settleAsync()), { view: "compare" }],
+  ]) for (const started of ["browser", "app"]) {
+    const { R, T, D, g, appBack } = await fileOverThread(SURFACES[0], { asyncGo: true });
+    if (started === "app") assert.equal(appBack(), true);
+    laterBack(false);
+    await settleAsync();
+    R.replacePlace(at(D, { view: "compare" }));
+    await then(R, D);
+    g.answers[0](false);
+    await settleAsync();
+    const said = `${started}, ${how}`;
+    assert.deepEqual(R.place(), at(D, want), said);
+    assert.equal(location.hash, R.hashOf(at(D, want)), said);
+    assert.deepEqual(stack.map((e) => e.url), [...toC(R, SURFACES[0]), R.hashOf(T), R.hashOf(at(D, want))], said);
+    assert.equal(g.answers.length, 1, said);
+    g.off();
+  }
+});
 
 test("m3: Compare while the app's own Back is asked, the browser still on the file, is written in place as ever", async () => {
   const { R, T, D, g, appBack } = await fileOverThread(SURFACES[0], { asyncGo: true });
@@ -1788,6 +1820,8 @@ test("#57752: any run of the browser's traversals and the app's own moves, steps
         return clock.rand() < 0.5 ? word : new Promise((r) => clock.later(() => r(word), clock.upTo(clock.rand() < 0.2 ? 600 : 12)));
       });
       const did = [];
+      let last = D;
+      const pick = (extra) => R.hashOf(R.place()).includes("del_a") && R.replacePlace((last = of(extra)));
       let t = 0;
       for (let i = 3 + clock.upTo(4); i > 0; i--) {
         const [name, move] = [
@@ -1795,8 +1829,8 @@ test("#57752: any run of the browser's traversals and the app's own moves, steps
           ["Back", () => history.back()],
           ["Forward", () => history.forward()],
           ["go", () => R.go(N)],
-          ["Compare", () => R.hashOf(R.place()).includes("del_a") && R.replacePlace(of({ view: "compare" }))],
-          ["revision", () => R.hashOf(R.place()).includes("del_a") && R.replacePlace(of({ rev: "2" }))],
+          ["Compare", () => pick({ view: "compare" })],
+          ["revision", () => pick({ rev: "2" })],
           ["lost", () => void (clock.lost = clock.rand() < 0.5 ? 1 : 4)],
         ][clock.upTo(6)];
         did.push(`${name}@${t}`);
@@ -1814,7 +1848,7 @@ test("#57752: any run of the browser's traversals and the app's own moves, steps
       const said = `${kind}, seed ${seed} (${did.join(" ")})`;
       if (!yes) {
         assert.equal(at, home, `${said}: on the file's entry`);
-        assert.equal(R.place().screen.id, D.screen.id, `${said}: the file stays`);
+        assert.equal(R.hashOf(R.place()), R.hashOf(last), `${said}: the file stays, as last picked`);
         agrees(R, urls.with(home, R.hashOf(R.place())), said);
       } else agrees(R, stack.map((e) => e.url), said);
     });
