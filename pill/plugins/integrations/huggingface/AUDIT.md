@@ -317,7 +317,7 @@ is. The value then goes where it is not kept as a secret:
 | `jobs run`, `jobs uv run`, `jobs scheduled run`, `jobs scheduled uv run` | printed by `hf`, and the job's `environment` |
 | `spaces variables add`, `repos create`, `repos duplicate` | the Space's variables |
 | `endpoints deploy` | the endpoint's `env` |
-| `sandbox create` | the `environment` of the job it runs in |
+| `sandbox create` | the `environment` of the job it runs in; with `--pool` (read, not run), the sandbox's own on a shared host |
 | `sandbox exec`, `sandbox spawn` | the environment of the command in the sandbox |
 
 - **A Space's variables are the worst of these.** Hugging Face documents them
@@ -326,7 +326,12 @@ is. The value then goes where it is not kept as a secret:
 - **A job's environment** is kept by the Hub in clear, where `jobs list` and
   `jobs inspect` print it. `hf jobs` also prints it itself
   (`_print_job_summary`, `cli/jobs.py`): on stdout with `--dry-run`, on stderr
-  before a real job is sent. The other seven commands printed nothing.
+  before a real job is sent.
+- **The other seven** print no environment before they send it, and printed no
+  token when run. Their calls were answered with an error or by a stand-in, so
+  what they print after a real answer was read in the source alone: `endpoints
+  deploy` prints the API's whole answer (`endpoint.raw`), which would show the
+  token if the API sends `env` back.
 
 **How it was run.** On 2.7.0 with a made-up token, never against the Hub. The
 four `jobs` commands printed the token for `-e HF_TOKEN`, `--env HF_TOKEN`,
@@ -359,7 +364,8 @@ so `hf` leaves those flags in place, and they need no such rule.
 What to use: `-e NAME=value` for a plain value, `-s HF_TOKEN` for the token,
 and `-s` or `--secrets-file` for any other secret. For a Space that exists,
 that is `spaces secrets add`. `sandbox exec` and `sandbox spawn` take no `-s`:
-give the token to the sandbox at `sandbox create`.
+give the token to the sandbox at `sandbox create`, where `--pool` refuses `-s`
+and takes `--forward-hf-token`.
 
 What it costs:
 
