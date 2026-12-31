@@ -29,13 +29,13 @@
 //!
 //! Neither touches one that anything could still come back to
 //! (`run::check_in_holds`: an open ask of its own or put to it, an item it
-//! holds, a board watch or schedule, a wake, a job of its own still queued
-//! or running, a question to a peer, a live routine that turns in it), one
-//! a thread it started (a helper, a hand-off, a worker it delegated) of
-//! which is still at work or holds any of those, one a member or another
-//! thread wrote in, nor any thread that is not a hidden hub worker. Each
-//! sweep does at most [`CheckInRetention::at_most`] of each, oldest first,
-//! so a backlog is worked through in short ticks.
+//! holds, a board watch or schedule, a wake, a job of its own or whose end
+//! wakes it still queued or running, a question to a peer, a live routine
+//! that turns in it), one a thread it started (a helper, a hand-off, a
+//! worker it delegated) of which is still at work or holds any of those, one
+//! a member or another thread wrote in, nor any thread that is not a hidden
+//! hub worker. Each sweep does at most [`CheckInRetention::at_most`] of
+//! each, oldest first, so a backlog is worked through in short ticks.
 
 use std::collections::HashSet;
 

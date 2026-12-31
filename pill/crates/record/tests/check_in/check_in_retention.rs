@@ -13,7 +13,7 @@ use common::*;
 use pill_proto::command::*;
 use pill_proto::reads::ThreadsIndexArgs;
 use pill_proto::*;
-use pill_record::{CheckInRetention, CuratedReach, RecordStore, SqliteStore, CHECK_INS_KEPT_FOR, CHECK_IN_IDLE_GRACE, CHECK_IN_LINE, TOLD};
+use pill_record::{CheckInRetention, CuratedReach, RecordStore, SqliteStore, CHECK_INS_KEPT_FOR, CHECK_IN_IDLE_GRACE, CHECK_IN_LINE, JOB_ENDED_MSG, TOLD};
 
 /// A world whose tick sweeps the hub's hidden workers every time, kept as
 /// `keep` says.
@@ -211,8 +211,13 @@ fn heavy_provider(w: &mut World) {
 
 /// A check-in starts a job of its own in a sandbox, as an agent does.
 fn starts_job(w: &mut World, thread: &ThreadId, notify_on_end: Option<bool>) -> JobId {
-    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None, if_allowed: false });
-    made(&w.ok(World::agent(thread), start))
+    starts_job_on(w, thread, thread, notify_on_end)
+}
+
+/// A check-in starts a job on another thread of its project (or its own).
+fn starts_job_on(w: &mut World, by: &ThreadId, on: &ThreadId, notify_on_end: Option<bool>) -> JobId {
+    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: on.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None, if_allowed: false });
+    made(&w.ok(World::agent(by), start))
 }
 
 fn job_is(w: &mut World, job: &JobId, state: JobState) {
@@ -335,8 +340,10 @@ fn a_check_in_that_holds_anything_is_never_archived_or_removed() {
     );
     end(&mut w, &waking, HowEnded::Failed);
 
-    // Its turn failed just after it started a job, still queued: whose end
-    // wakes nothing, so only the sweep can let it go once the job ends.
+    // Its turn failed just after it started a job, still queued, whose end
+    // wakes nothing. Once the job ends, a failed one goes as a fresh
+    // check-in opens (`retire_failed`) or by the sweep: here the sweep
+    // alone, the scheduled check-ins turned off below.
     let jobbing = next_check_in(&mut w, &launch);
     run(&mut w, &jobbing);
     let job = starts_job(&mut w, &jobbing, Some(false));
@@ -382,19 +389,64 @@ fn a_check_in_that_holds_anything_is_never_archived_or_removed() {
     assert!(thread_row(&w, &asked).is_none());
     assert!(w.store.all::<Thread>().unwrap().iter().all(|t| t.id != asked));
 
-    // The job ends: nothing comes back to the one that started it, and it
-    // is archived once idle past its grace; the others still hold.
+    // The job ends: nothing comes back to the one that started it. It has
+    // been idle since its turn failed, days past its grace (a job's end is
+    // no activity of its own), so the next sweep archives it; the others
+    // still hold.
     let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
     assert_eq!(row.state, JobState::Queued, "still queued three days on");
     job_is(&mut w, &job, JobState::Done);
     assert!(thread_row(&w, &jobbing).unwrap().queued.is_empty(), "told nothing");
-    w.pass(CHECK_IN_IDLE_GRACE);
     let events = w.tick();
     assert!(archived_why(&events, &jobbing).is_some_and(|why| why.contains("idle") && why.contains("failed")), "{events:?}");
     assert_eq!(state(&w, &jobbing), ThreadState::Archived);
     for kept in [&holding, &watching, &waking, &written] {
         assert_ne!(state(&w, kept), ThreadState::Archived, "{kept} is kept");
     }
+}
+
+/// (b) A failed check-in whose job runs on another thread of its project
+/// (one it did not start) is kept while the job is open, its end still to
+/// wake it: neither superseded as a fresh check-in opens nor archived by the
+/// sweep, however long it is idle. The end then reaches it, and the turn it
+/// takes, ended cleanly, archives it.
+#[test]
+fn a_failed_check_in_is_kept_until_a_job_on_another_thread_that_wakes_it_ends() {
+    let mut w = world(CheckInRetention::default());
+    heavy_provider(&mut w);
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let other = w.discussion(&launch, "The press kit's build");
+
+    let failed = next_check_in(&mut w, &launch);
+    run(&mut w, &failed);
+    let job = starts_job_on(&mut w, &failed, &other, None);
+    let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+    assert_eq!((&row.thread, row.notify_thread.as_ref()), (&other, Some(&failed)), "the other thread's, its end wakes the check-in");
+    end(&mut w, &failed, HowEnded::Failed);
+
+    // A fresh one opens, and the failed one is not superseded.
+    w.pass(10 * MINUTE);
+    let events = w.tick();
+    let fresh = live_worker(&w, &launch).expect("a check-in is opened").id;
+    assert_ne!(fresh, failed);
+    assert!(archived_why(&events, &failed).is_none(), "{events:?}");
+    assert_eq!(state(&w, &failed), ThreadState::Warm, "not superseded while the job is open");
+    run(&mut w, &fresh);
+    end(&mut w, &fresh, HowEnded::Completed);
+
+    // Only the sweep acts from here: three days idle, it is kept.
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    w.pass(3 * DAY);
+    let events = w.tick();
+    assert!(archived_why(&events, &failed).is_none(), "{events:?}");
+    assert_eq!(state(&w, &failed), ThreadState::Warm, "not swept while the job is open");
+
+    job_is(&mut w, &job, JobState::Done);
+    let told = thread_row(&w, &failed).unwrap();
+    assert!(told.queued.iter().any(|m| m.id.starts_with(JOB_ENDED_MSG)), "{:?}", told.queued);
+    run(&mut w, &failed);
+    let ended = end(&mut w, &failed, HowEnded::Completed);
+    assert_eq!(archived_why(&ended.events, &failed).as_deref(), Some("hidden check-in completed"), "{:?}", ended.events);
 }
 
 /// (c) Archived hidden workers past the newest `kept_most` of their project,

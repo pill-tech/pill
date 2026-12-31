@@ -2640,8 +2640,8 @@ mod tests {
             assert!(read.contains(&format!("INDEX {name}_j0")), "{out}: {read}");
             assert!(full_scans(&conn, &out).is_empty(), "{out}: {read}");
             assert!(!read.contains("TEMP B-TREE"), "{out}: {read}");
-            // A hidden check-in's open jobs, as `run::check_in_holds_own`
-            // counts them at every clean end of its turn: its thread's alone.
+            // A thread's own open jobs, `store::active_jobs_of`'s filter:
+            // its thread's alone.
             let open = format!(
                 "SELECT COUNT(*) FROM {name} WHERE gone = 0 AND ({})",
                 crate::reduce::run::OPEN_JOBS_OF_A_THREAD
@@ -2649,6 +2649,16 @@ mod tests {
             let read = plan(&conn, &open);
             assert!(read.contains(&format!("INDEX {name}_j0 (<expr>=?)")), "{open}: {read}");
             assert!(full_scans(&conn, &open).is_empty(), "{open}: {read}");
+            // The open jobs of a hidden check-in or whose end wakes it, as
+            // `run::check_in_holds_own` counts them at every clean end of
+            // its turn: among the live jobs alone.
+            let holds = format!(
+                "SELECT COUNT(*) FROM {name} WHERE gone = 0 AND ({})",
+                crate::check_in_ops::live_job_of_thread_sql()
+            );
+            let read = plan(&conn, &holds);
+            assert!(read.contains(&format!("SEARCH {name} USING INDEX {name}_j2 (<expr>=?)")), "{holds}: {read}");
+            assert!(full_scans(&conn, &holds).is_empty(), "{holds}: {read}");
         }
     }
 
@@ -4503,6 +4513,7 @@ mod tests {
             ("check_in::long_jobs_sql", list(&crate::check_in::long_jobs_sql()), Some(by_active)),
             ("store::local_active_jobs_sql", crate::store::local_active_jobs_sql(), Some(by_active)),
             ("check_in_ops::live_job_of_thread_sql", list(&crate::check_in_ops::live_job_of_thread_sql()), None),
+            ("its count, as a check-in's hold", format!("SELECT COUNT(*) FROM r_job WHERE gone = 0 AND ({})", crate::check_in_ops::live_job_of_thread_sql()), None),
             ("SqliteStore::all", list("1"), Some("SCAN r_job")),
             ("every live job by id", "SELECT body FROM r_job WHERE gone = 0 ORDER BY id".to_owned(), Some("SCAN r_job")),
             (
@@ -4532,6 +4543,7 @@ mod tests {
             ("run::OPEN_JOBS_OF_A_THREAD", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
             ("its count", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
             ("check_in_ops::live_job_of_thread_sql", by_active),
+            ("its count, as a check-in's hold", by_active),
             ("feed::changes_since", "SEARCH r_job USING INDEX r_job_rev (rev>?)"),
         ];
         on_records_of_jobs(|conn, when| {

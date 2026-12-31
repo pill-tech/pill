@@ -354,8 +354,13 @@ fn heavy_provider(w: &mut World) {
 
 /// A check-in starts a job of its own in a sandbox, as an agent does.
 fn starts_job(w: &mut World, thread: &ThreadId, notify_on_end: Option<bool>) -> JobId {
-    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None, if_allowed: false });
-    made(&w.ok(World::agent(thread), start))
+    starts_job_on(w, thread, thread, notify_on_end)
+}
+
+/// A check-in starts a job on another thread of its project (or its own).
+fn starts_job_on(w: &mut World, by: &ThreadId, on: &ThreadId, notify_on_end: Option<bool>) -> JobId {
+    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: on.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None, if_allowed: false });
+    made(&w.ok(World::agent(by), start))
 }
 
 fn job_is(w: &mut World, job: &JobId, state: JobState) {
@@ -385,7 +390,6 @@ fn a_check_in_with_a_job_of_its_own_open_is_archived_only_once_the_job_ends() {
     assert!(events_of(&ended.events, EventKind::ThreadArchived).is_empty(), "held while its job is queued");
     assert_eq!(thread_row(&w, &check_in).state, ThreadState::Warm);
     job_is(&mut w, &job, JobState::Running);
-    assert_eq!(thread_row(&w, &check_in).state, ThreadState::Warm, "and while it runs");
 
     // Its end comes back to it: a turn of its own, whose clean end
     // archives it, nothing left open.
@@ -425,6 +429,61 @@ fn a_check_in_with_a_job_of_its_own_open_is_archived_only_once_the_job_ends() {
     let why = swept.detail["reason"].as_str().unwrap_or_default();
     assert!(why.starts_with("idle hidden check-in archived: its last turn completed"), "{why}");
     assert_eq!(thread_row(&w, &quiet).state, ThreadState::Archived);
+}
+
+/// A check-in that started a job on another thread of its project (one it
+/// did not start, so that thread's own work never holds it) is held just as
+/// long when the job's end wakes it, queued or running as its turn ends:
+/// archived, that end would wake nobody. The end comes back to it as a turn
+/// of its own, whose clean end archives it. One whose end wakes nobody is
+/// the other thread's alone: the check-in is archived at once.
+#[test]
+fn a_check_in_with_a_job_on_another_thread_is_held_only_while_its_end_wakes_it() {
+    let mut w = World::new();
+    heavy_provider(&mut w);
+    let (launch, _, _) = busy(&mut w, "Spring launch");
+    let other = w.discussion(&launch, "The press kit's build");
+    for at_turn_end in [JobState::Queued, JobState::Running] {
+        w.pass(10 * MINUTE);
+        w.tick();
+        let check_in = check_in_thread(&w, &launch).unwrap().id;
+        run(&mut w, &check_in);
+        let job = starts_job_on(&mut w, &check_in, &other, None);
+        if at_turn_end == JobState::Running {
+            job_is(&mut w, &job, JobState::Running);
+        }
+        let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+        assert_eq!((row.state, &row.thread, row.notify_thread.as_ref()), (at_turn_end, &other, Some(&check_in)), "the other thread's, its end wakes the check-in");
+        let ended = end(&mut w, &check_in, HowEnded::Completed);
+        assert!(events_of(&ended.events, EventKind::ThreadArchived).is_empty(), "held while the job is {at_turn_end:?}: {:?}", ended.events);
+        assert_eq!(thread_row(&w, &check_in).state, ThreadState::Warm);
+
+        job_is(&mut w, &job, JobState::Done);
+        let told = thread_row(&w, &check_in);
+        assert_eq!(told.state, ThreadState::Warm);
+        assert!(told.queued.iter().any(|m| m.id.starts_with(JOB_ENDED_MSG)), "{at_turn_end:?}: {:?}", told.queued);
+        assert!(!thread_row(&w, &other).queued.iter().any(|m| m.id.starts_with(JOB_ENDED_MSG)), "the other thread is told nothing");
+        run(&mut w, &check_in);
+        let ended = end(&mut w, &check_in, HowEnded::Completed);
+        let archived = events_of(&ended.events, EventKind::ThreadArchived);
+        assert_eq!(archived.len(), 1, "{at_turn_end:?}: {:?}", ended.events);
+        assert_eq!(archived[0].row.id, check_in.as_str());
+        assert_eq!(archived[0].detail["reason"], "hidden check-in completed");
+    }
+
+    w.pass(10 * MINUTE);
+    w.tick();
+    let quiet = check_in_thread(&w, &launch).unwrap().id;
+    run(&mut w, &quiet);
+    let job = starts_job_on(&mut w, &quiet, &other, Some(false));
+    let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+    assert_eq!((row.state, &row.thread, row.notify_thread.as_ref()), (JobState::Queued, &other, None), "its end wakes nobody");
+    let ended = end(&mut w, &quiet, HowEnded::Completed);
+    let archived = events_of(&ended.events, EventKind::ThreadArchived);
+    assert_eq!(archived.len(), 1, "not held: {:?}", ended.events);
+    assert_eq!(archived[0].row.id, quiet.as_str());
+    assert_eq!(archived[0].detail["reason"], "hidden check-in completed");
+    assert_eq!(w.store.find::<Job>(job.as_str()).unwrap().unwrap().state, JobState::Queued, "the job goes on, the other thread's");
 }
 
 /// No open work Hive can act on, no check-in: nothing is opened, queued or
