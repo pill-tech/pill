@@ -9032,16 +9032,18 @@ mod tests {
     /// A VM that was stopped, and a process of which outlived that, or may have, is no VM any
     /// more, and no stop fails for it; but its folder stays, with the pidfile that says so,
     /// and its thread is not let out though it is removed: as the node starts again too. Once
-    /// that has ended all of it goes. The thread's harness sessions are its next VM's at once.
+    /// that has ended all of it goes, whatever modes the VMM gave its folder. The thread's
+    /// harness sessions are its next VM's at once.
     #[cfg(target_os = "linux")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 10)]
     async fn a_stopped_vm_stays_while_a_process_of_it_outlives_the_stop() {
         let Some(python) = linux::tests::python() else {
             eprintln!("SKIPPED: python3 is not here");
             return;
         };
-        let stays_while = |keep: bool, name: &'static str, unread: bool, restarted: bool, python: PathBuf| async move {
-            let how = format!("{keep} {name} {unread} {restarted}");
+        let stays_while = |keep: bool, name: &'static str, unread: bool, restarted: bool, mode: u32, python: PathBuf| async move {
+            use std::os::unix::fs::PermissionsExt;
+            let how = format!("{keep} {name} {unread} {restarted} {mode:o}");
             let (w, running) = one_up().await;
             running.lets.notify_one();
             w.vm.keep_in("thr_up").unwrap();
@@ -9060,10 +9062,13 @@ mod tests {
                 },
                 false => None,
             };
+            let modes = || std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            modes();
             let stopped = w.vm.stop_and_remove(UP, keep).await;
             let there = |vm: &VmManager| (vm.by_id(UP).is_some(), dir.join(name).exists(), image::meta_path(vm.data(), UP).exists(), vm.unremoved.left(), vm.owed.vm_ids());
             let after_stop = there(&w.vm);
             let session = w.vm.sessions_at("thr_up").unwrap().join(sessions::CODEX).join("s.jsonl").exists();
+            modes();
             let vm = if restarted { VmManager::new(w.vm.data(), Arc::new(MockDriver::new()), w.clock.clone(), PathBuf::from("pill-node")) } else { w.vm.clone() };
             vm.removed("thr_up");
             vm.remove_leftovers();
@@ -9077,14 +9082,25 @@ mod tests {
             assert_eq!(after_stop, stays, "{how}");
             assert_eq!(session, keep, "{how}");
             assert_eq!(after_removal, (stays, true, vec!["thr_up".to_owned()]), "{how}");
+            modes();
             vm.remove_leftovers();
             assert_eq!(there(&vm), (false, false, false, vec![], vec![]), "{how}");
             assert!(!dir.exists() && !vm.has_mark("thr_up") && vm.owed.threads().is_empty() && !vm.data().join("vm-owed.json").exists(), "{how}");
             assert!(!vm.sessions_at("thr_up").unwrap().exists(), "{how}");
         };
         // (At once: each waits for seconds, and does little else.)
-        let cases = [(true, linux::VMM_PID, false, false), (false, linux::VMM_PID, false, true), (false, linux::FSD_PID, false, false), (false, linux::VMM_PID, true, false), (true, linux::VMM_PID, true, true)];
-        let all: Vec<_> = cases.into_iter().map(|(keep, name, unread, restarted)| tokio::spawn(stays_while(keep, name, unread, restarted, python.clone()))).collect();
+        let cases = [
+            (true, linux::VMM_PID, false, false, 0o700),
+            (false, linux::VMM_PID, false, true, 0o700),
+            (false, linux::FSD_PID, false, false, 0o700),
+            (false, linux::VMM_PID, true, false, 0o700),
+            (true, linux::VMM_PID, true, true, 0o700),
+            (false, linux::VMM_PID, false, false, 0o400),
+            (false, linux::FSD_PID, false, true, 0o500),
+            (false, linux::VMM_PID, false, false, 0o600),
+            (false, linux::VMM_PID, false, true, 0o000),
+        ];
+        let all: Vec<_> = cases.into_iter().map(|(keep, name, unread, restarted, mode)| tokio::spawn(stays_while(keep, name, unread, restarted, mode, python.clone()))).collect();
         for one in all {
             one.await.unwrap();
         }

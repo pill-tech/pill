@@ -127,26 +127,33 @@ fn write_pids(path: &Path, pids: &[u32]) {
 const PIDS_MOST: u64 = 4096;
 
 /// The folder `instance` of a VM, held open: `None` where there is none, or what is there is
-/// a link or no folder. Its modes are the VMM's to change: its owner is let in again first.
+/// a link or no folder. Its modes are the VMM's to change: its owner is let in again first,
+/// one that opens too, for with some no name in it is found, or none can be taken away.
 #[cfg(unix)]
 fn held(instance: &Path) -> std::io::Result<Option<at::Dir>> {
     let (Some(all), Some(name)) = (instance.parent(), instance.file_name()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no folder of a VM's"));
     };
-    let opened = at::open_path(all).and_then(|all| let_in(&all, name, 0o700, || at::open_dir(&all, name)));
+    let opened = at::open_path(all).and_then(|all| let_in(&all, name, at::Kind::Dir, 0o700, || at::open_dir(&all, name)));
     match opened {
-        Ok(dir) => Ok(Some(dir)),
+        Ok(dir) => {
+            if at::fstat(&dir)?.mode & 0o700 != 0o700 {
+                // Where it cannot be, what is asked of the folder next says why.
+                let _ = at::chmod(&dir, 0o700);
+            }
+            Ok(Some(dir))
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound || is_link_or_not_dir(&err) => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-/// What `open` gives of `name` in `dir`; where its modes refuse its owner, once they are
-/// `mode`.
+/// What `open` gives of `name` in `dir`; where its modes refuse its owner, and it is a
+/// `kind`, once they are `mode`. The modes of anything else are left alone.
 #[cfg(unix)]
-fn let_in<T>(dir: &at::Dir, name: &std::ffi::OsStr, mode: u32, open: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+fn let_in<T>(dir: &at::Dir, name: &std::ffi::OsStr, kind: at::Kind, mode: u32, open: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
     match open() {
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => at::chmod_in(dir, name, mode).and_then(|()| open()),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && at::stat(dir, name).is_ok_and(|there| there.kind == kind) => at::chmod_in(dir, name, mode).and_then(|()| open()),
         opened => opened,
     }
 }
@@ -158,10 +165,10 @@ fn let_in<T>(dir: &at::Dir, name: &std::ffi::OsStr, mode: u32, open: impl Fn() -
 #[cfg(unix)]
 fn read_pids(dir: &at::Dir, name: &str) -> std::io::Result<Option<Vec<u32>>> {
     use std::io::Read;
-    let file = match let_in(dir, name.as_ref(), 0o600, || at::open_file(dir, name.as_ref(), at::OpenFile::read().nonblocking())) {
-        Ok(file) => Some(file).filter(|file| !at::fstat(file).is_ok_and(|there| there.kind != at::Kind::File)),
+    let file = match let_in(dir, name.as_ref(), at::Kind::File, 0o600, || at::open_file(dir, name.as_ref(), at::OpenFile::read().nonblocking())) {
+        Ok(file) => (at::fstat(&file)?.kind == at::Kind::File).then_some(file),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        // (A socket does not open.)
+        // (A socket does not open, nor what its modes keep its owner out of.)
         Err(_) if at::stat(dir, name.as_ref()).is_ok_and(|there| there.kind != at::Kind::File) => None,
         Err(err) => return Err(err),
     };
@@ -1366,7 +1373,7 @@ pub(super) mod tests {
         let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         // Stands in for a VMM left running: its command line names the folder.
-        let mut left = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).spawn().unwrap();
+        let mut left = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
         std::fs::write(dir.join(VMM_PID), format!("{}\n", left.id())).unwrap();
         std::fs::write(dir.join(FSD_PID), format!("{}\n", other.id())).unwrap();
@@ -1527,7 +1534,7 @@ pub(super) mod tests {
         let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in [VMM_PID, FSD_PID] {
-            let mut runs = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).spawn().unwrap();
+            let mut runs = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
             let ready = std::time::Instant::now();
             while !ours(runs.id(), &dir) && ready.elapsed() < std::time::Duration::from_secs(10) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1554,27 +1561,62 @@ pub(super) mod tests {
     }
 
     /// The modes of what is in its folder are the VMM's to change, and the folder's own:
-    /// neither hides what a pidfile names, nor keeps the VM from going.
+    /// none hides what a pidfile names, nor keeps the VM from going. (Root is let in by any.)
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pidfile_its_owner_may_not_read_is_read_all_the_same() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
+        for (folder, file) in [(0o000, 0o000), (0o400, 0o000), (0o500, 0o000), (0o600, 0o000), (0o400, 0o600), (0o500, 0o600), (0o600, 0o600), (0o300, 0o200)] {
+            let how = format!("{folder:o} {file:o}");
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut runs = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let ready = std::time::Instant::now();
+            while !ours(runs.id(), &dir) && ready.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            write_pids(&dir.join(VMM_PID), &[runs.id()]);
+            let closed = || {
+                for (path, mode) in [(&dir, 0o700), (&dir.join(VMM_PID), file), (&dir, folder)] {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+                }
+            };
+            closed();
+            let refused = last_run(&dir).await;
+            closed();
+            let reaped = reap_stale(&dir);
+            let _ = runs.kill();
+            let _ = runs.wait();
+            assert!(refused.is_some_and(|why| why.contains(&format!("process {}", runs.id()))), "{how}: it is seen to run");
+            assert_eq!(reaped, Some(Reaped { killed: 1, left: 0 }), "{how}");
+            std::fs::remove_dir(&dir).unwrap_or_else(|err| panic!("{how}: its pidfile is gone: {err}"));
+        }
+    }
+
+    /// What is no plain file in a pidfile's place names nothing, though its modes let nobody
+    /// in, and they stay as they are: it is only taken away.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_pidfile_its_owner_may_not_read_is_read_all_the_same() {
+    fn what_is_no_pidfile_keeps_its_modes() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut runs = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).spawn().unwrap();
-        let ready = std::time::Instant::now();
-        while !ours(runs.id(), &dir) && ready.elapsed() < std::time::Duration::from_secs(10) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        let at = dir.join(VMM_PID);
+        let pipe = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+        for folder in [true, false] {
+            if folder {
+                std::fs::create_dir_all(at.join("in")).unwrap();
+            } else {
+                // SAFETY: mkfifo(3) of a NUL-terminated path.
+                assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+            }
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(pids_in(&dir, VMM_PID), [0; 0], "folder: {folder}");
+            assert_eq!(std::fs::symlink_metadata(&at).unwrap().permissions().mode() & 0o777, 0, "folder: {folder}");
+            assert_eq!(reap_stale(&dir), Some(Reaped::default()), "folder: {folder}");
+            assert!(std::fs::symlink_metadata(&at).is_err(), "folder: {folder}: it is gone");
         }
-        write_pids(&dir.join(VMM_PID), &[runs.id()]);
-        for path in [&dir.join(VMM_PID), &dir] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        }
-        let reaped = reap_stale(&dir);
-        let _ = runs.kill();
-        let _ = runs.wait();
-        assert_eq!(reaped, Some(Reaped { killed: 1, left: 0 }));
-        std::fs::remove_dir(&dir).expect("its pidfile is gone");
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     /// A pidfile is where the VMM may write: a pipe, a link, a folder or a file
@@ -1588,7 +1630,7 @@ pub(super) mod tests {
         std::fs::create_dir_all(&instance).unwrap();
         let at = instance.join(VMM_PID);
         // One of the VM's own, which a link's target names: still not killed.
-        let mut left = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(instance.join("api.sock")).spawn().unwrap();
+        let mut left = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(instance.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let ready = std::time::Instant::now();
         while !ours(left.id(), &instance) && ready.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(5));
