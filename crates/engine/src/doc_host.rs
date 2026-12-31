@@ -12600,6 +12600,13 @@ mod sent_message_tests {
             }
             let held_back = rig.handle.command_drain_lock.lock().await;
             let agents = Rig::agents(run(2000, "c-1", "m-1", "AGENTS"));
+            // Its row comes as its relay runs: no drain in line before finds it.
+            let (rows, row, once) = (rig.handle.clone(), agents.clone(), AtomicBool::new(false));
+            *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                if seam == CancelSeam::Claiming && !once.swap(true, Ordering::AcqRel) {
+                    rows.doc.queue_command(&row).unwrap();
+                }
+            }));
             // One after the other, each in line for the lock before the next.
             let mut relays = Vec::new();
             for entry in [agents.clone(), run(1000, "c-2", "m-1", "THEIRS")] {
@@ -12607,11 +12614,11 @@ mod sent_message_tests {
                 relays.push(tokio::spawn(async move { host.ingest_relayed_command(CHAT, entry).await.unwrap() }));
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
-            rig.send(&agents);
             drop(held_back);
             for relay in relays {
                 assert_eq!(relay.await.unwrap(), "executed", "waits: {waits}");
             }
+            assert!(rig.handle.doc.read_commands().unwrap().iter().any(|c| c.id == "c-1"), "the premise");
             if waits {
                 assert_eq!(rig.handle.doc.read_queue().unwrap().len(), 2, "both wait");
                 rig.core.sessions.interrupt(CHAT).await.unwrap();
