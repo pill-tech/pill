@@ -6707,7 +6707,10 @@ async fn an_edit_owed_as_its_source_is_fetched_live_is_sent_and_then_let_go() {
     let salt = open_source(keys, &id).unwrap().salt.clone();
     edit(&h, &names[1], "mine").await.unwrap();
     adapters().onepassword.put_upstream(&salt, in_vault("LiveOwed", "LiveOwed-Settled", "Settled", "theirs"));
-    sync(&h, &id, "pull").await;
+    // Told by every run until the owner settles it, mirrored or not.
+    for _ in 0..2 {
+        assert_eq!(sync(&h, &id, "pull").await["conflicts"], 1, "the premise");
+    }
     edit(&h, &names[0], "local-edit").await.unwrap();
     let state = |name: &str| keys.provenance(name).unwrap().sync_state;
     let live = |name: &str| crate::vault::is_jit(&keys.try_secret_raw(name).unwrap().unwrap().0);
@@ -6718,7 +6721,7 @@ async fn an_edit_owed_as_its_source_is_fetched_live_is_sent_and_then_let_go() {
     sync(&h, &id, "pull").await;
     assert_eq!((state(&names[0]), live(&names[0])), (SyncState::Pending, false), "a pull alone makes no conflict of it");
     let ran = sync(&h, &id, "both").await;
-    assert_eq!((ran["pushed"].as_u64(), ran["conflicts"].as_u64()), (Some(1), Some(0)), "{ran}");
+    assert_eq!((ran["pushed"].as_u64(), ran["conflicts"].as_u64()), (Some(1), Some(1)), "the standing one alone: {ran}");
     assert_eq!(there_now("LiveOwed-Owed").password, "local-edit");
     assert_eq!((state(&names[0]), live(&names[0])), (SyncState::Synced, true), "sent, it goes");
 
@@ -6728,8 +6731,8 @@ async fn an_edit_owed_as_its_source_is_fetched_live_is_sent_and_then_let_go() {
     assert_eq!(there_now("LiveOwed-Settled").password, "theirs");
 }
 
-/// Locked by the Vault password, a value is let go all the same: sealing over
-/// it opens nothing.
+/// Locked by the Vault password, a value is let go all the same, once the owner
+/// unlocks Settings to make the change: sealing over it opens nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_locked_value_is_let_go_as_its_source_is_fetched_live() {
     let h = Hub::start("live-locked").await;
@@ -6739,7 +6742,11 @@ async fn a_locked_value_is_let_go_as_its_source_is_fetched_live() {
     keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
     assert!(names.iter().all(|name| keys.vault_sealed(name)), "the premise");
     assert!(kept_live(keys, &id, Some(&key)).iter().all(|(_, live)| !live), "the premise");
-    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+    let refused = h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.expect_err("locked");
+    assert_eq!(refused, Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED));
+    assert!(kept_live(keys, &id, Some(&key)).iter().all(|(_, live)| !live), "refused, it lets nothing go");
+    let unlocked = serde_json::to_value(h.owner("vault.settings_unlock", json!({ "password": "a vault password" })).await.unwrap().output).unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata", "settings_token": unlocked["settings_token"] })).await.unwrap();
     assert!(kept_live(keys, &id, Some(&key)).iter().all(|(_, live)| *live));
     assert!(names.iter().all(|name| keys.vault_sealed(name)), "still under the Vault password");
 }
