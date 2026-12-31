@@ -765,16 +765,28 @@ html[data-u-at="phone"] .u-sheet-b > .u-search::after {
 .us-stops {
   margin: 8px 0 0;
 }
-.us-stops-wait {
-  display: grid;
-  gap: 8px;
-  margin-top: 8px;
+/* In a confirm the window's own gaps space it: the check, "Nothing else stops." and the list start and end on their words. */
+html[data-u-at] .pcf > .us-none {
+  padding: 0;
 }
-.us-stops-wait > .u-sk {
-  display: block;
-  height: 16px;
-  border-radius: var(--u-r-hover);
-  background: var(--u-step);
+html[data-u-at] .pcf > .us-rows.us-stops {
+  margin: 0;
+  > li > .us-row {
+    min-height: 0;
+  }
+  > li:first-child > .us-row {
+    padding-top: 0;
+  }
+  > li:last-child > .us-row {
+    padding-bottom: 0;
+  }
+}
+/* Opened while it checks what stops (`Confirm`): centred as it was then, its foot stays there and the answer grows it upwards.
+   A short window opens it a little lower, for an answer up to 96 taller (four long names) and 12 clear over it. */
+.pcf[data-foot-stays] {
+  --_foot: clamp(12px, (var(--app-h, 100dvh) - var(--pcf-was)) / 2, var(--app-h, 100dvh) - var(--pcf-was) - 108px);
+  margin-bottom: var(--_foot);
+  max-height: calc(var(--app-h, 100dvh) - 12px - var(--_foot));
 }
 
 /* ── General before its first answers: the kit's flat bars on the column's own start edge, on every frame ──────── */

@@ -6,7 +6,9 @@
 //! pass: from the oldest of them on a straight run; when a merge sits from
 //! it up, with `--rebase-merges` from where the branch left the nearest of
 //! origin's branches that holds none of them, so what it merged in stays as
-//! it is. The advice is followed as told here, and what comes of it goes up.
+//! it is, and a check after that no file changed, as one does when a merge
+//! edited by hand is made again. The advice is followed as told here, and
+//! what comes of it goes up.
 //! A commit already on origin's `main` (or on the branch pushed to) is
 //! never blamed. Without the setting (the default) nothing more is checked.
 
@@ -246,10 +248,16 @@ fn named(why: &str) -> Vec<(String, Vec<String>)> {
     named
 }
 
+/// The commit [`follow`] puts back with what a merge made again lost.
+const PUT_BACK: &str = "put back what the merge held";
+
 /// Follows the refusal in `dir` as told, in its one rebase: a stop at each
-/// commit it names and no other, amended there once as it says. Returns the
-/// rewritten head.
+/// commit it names and no other, amended there once as it says. Merges kept,
+/// it says to check the files against the old head, and how to put back what
+/// a merge made again lost: done too, so the files are always as they were.
+/// Returns the rewritten head.
 fn follow(dir: &Path, why: &str) -> String {
+    let old = sh(dir, &["rev-parse", "HEAD"]);
     let named = named(why);
     let subjects: Vec<String> = named.iter().map(|(sha, _)| sh(dir, &["log", "-1", "--format=%s", sha])).collect();
     // Marks each named commit `edit`, and puts a `break` after a named merge.
@@ -283,6 +291,14 @@ fn follow(dir: &Path, why: &str) -> String {
         stops += 1;
     }
     assert_eq!(stops, named.len(), "one stop for each named commit: {why}");
+    let (check, restore) = (format!("check that `git diff {} HEAD` is empty", &old[..12]), format!("`git restore --source={} --staged --worktree :/`", &old[..12]));
+    let kept_merges = args[0] == "--rebase-merges";
+    assert_eq!((why.contains(&check), why.contains(&restore), why.contains("git diff")), (kept_merges, kept_merges, kept_merges), "{why}");
+    if kept_merges && !sh(dir, &["diff", &old[..12], "HEAD"]).is_empty() {
+        sh(dir, &["restore", &format!("--source={}", &old[..12]), "--staged", "--worktree", ":/"]);
+        sh(dir, &["commit", "-q", "-m", PUT_BACK]);
+    }
+    assert_eq!(sh(dir, &["rev-parse", "HEAD^{tree}"]), sh(dir, &["rev-parse", &format!("{old}^{{tree}}")]), "no file changed: {why}");
     sh(dir, &["rev-parse", "HEAD"])
 }
 
@@ -351,6 +367,36 @@ fn a_merged_main_above_the_oldest_is_rewritten_from_where_it_left_main_never_rep
     take_from(&w, &stale);
     assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
     assert_eq!(w.on_origin("wip/feat-x").as_deref(), Some(fixed.as_str()));
+}
+
+/// A merge edited by hand with no conflict (a file changed, one added, one
+/// removed) is made again above a rewritten commit without the edit, and the
+/// rebase says nothing: the check it is told to end with finds it, and what
+/// it says to do puts all of it back.
+#[test]
+fn an_edit_made_by_hand_in_a_merge_is_found_missing_and_put_back() {
+    let w = World::new("hand-edited-merge");
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    commit_as(("Claude Code", "x@pill.invalid"), OWNER, &w.dev, "one.txt", "feat: one");
+    commit(&w.dev, "gone.txt", "feat: gone");
+    sh(&w.dev, &["checkout", "-q", "main"]);
+    commit(&w.dev, "theirs.txt", "main: someone else's work");
+    sh(&w.dev, &["push", "-q", "origin", "main"]);
+    sh(&w.dev, &["checkout", "-q", "feat/x"]);
+    sh(&w.dev, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+    std::fs::write(w.dev.join("lib.txt"), "made to fit main by hand").unwrap();
+    std::fs::write(w.dev.join("added.txt"), "added by hand").unwrap();
+    sh(&w.dev, &["rm", "-q", "gone.txt"]);
+    sh(&w.dev, &["add", "--", "lib.txt", "added.txt"]);
+    sh(&w.dev, &["commit", "-q", "-m", "merge main"]);
+    let top = commit(&w.dev, "two.txt", "feat: two");
+    w.sync();
+    w.take("feat/x");
+    let why = w.push(&top, "wip/feat-x").unwrap_err();
+    let (dir, fixed) = followed(&w, &why);
+    assert_eq!(sh(&dir, &["log", "-1", "--format=%s"]), PUT_BACK, "the merge made again had lost it");
+    assert_eq!(sh(&dir, &["show", "--no-renames", "--name-status", "--format=", "HEAD"]), "A\tadded.txt\nD\tgone.txt\nM\tlib.txt");
+    assert_eq!(w.push(&fixed, "wip/feat-x"), Ok(true));
 }
 
 #[test]

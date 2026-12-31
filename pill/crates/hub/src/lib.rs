@@ -328,6 +328,9 @@ pub struct Hub {
     /// and the yeses it was stopped in the middle of
     /// ([`way_in::WayIn::finish_left`]).
     sweeps: Sweeps,
+    /// The Stripe Link denials the start took up again, among `tasks`, to be
+    /// ended before the machines are let go ([`Hub::lets_go`]).
+    resuming: Vec<tokio::task::AbortHandle>,
     /// Updates: the rollout, the relay, the hub's own update.
     pub fleet: Arc<fleet::Fleet>,
     /// Threads that run in a cloud sandbox of their own, and their links.
@@ -884,6 +887,7 @@ impl Hub {
             channels: std::sync::OnceLock::new(),
             stores: std::sync::OnceLock::new(),
             ask_sweeping: std::sync::atomic::AtomicBool::new(false),
+            stopping: std::sync::atomic::AtomicBool::new(false),
             ask_sweep_failed_at: Mutex::default(),
             book: std::sync::OnceLock::new(),
             sending: Mutex::default(),
@@ -1743,8 +1747,13 @@ impl Hub {
         let runs_here = demoted.is_none() && !shadow;
         // A member's no on a Stripe Link spend ask cancels the request at
         // Link from the answer itself, whether a watch follows it or not.
+        let mut denials_left = Default::default();
         if runs_here {
             integrations::stripe_link::listen(&way);
+            // And each no this hub was carrying out as it stopped is taken up
+            // again: found now, before anybody can answer an ask here, and gone
+            // on with once its machine can connect (below).
+            denials_left = integrations::stripe_link::denials_left(&way).await;
             // A web deploy's promotion runs on the owner's yes to the hub's own ask (NI-W1).
             integrations::web_deploy::listen(&way);
             // A lease a member's yes lent is held live from the answer.
@@ -2465,6 +2474,15 @@ impl Hub {
         if !shadow {
             jobs.arm_reattach_deadlines();
         }
+        // The same of the noes found above that this hub was carrying out at
+        // Stripe Link as it stopped (none but where it runs): each waits a while
+        // for the machine that keeps its account. No sweep, which a settle waits
+        // for. Ended before the machines are let go: by a stop or a drain
+        // ([`Hub::lets_go`]), and by a demotion.
+        let resuming = integrations::stripe_link::resume_denials(&way, denials_left);
+        let resuming_ends: Vec<_> = resuming.iter().map(JoinHandle::abort_handle).collect();
+        stop_on_demotion.extend(resuming_ends.iter().cloned());
+        tasks.extend(resuming);
         // A revoke of this node that landed between `local::paired`'s look
         // and the store above cleared the flag before it was set, so it is
         // read again now: a revoke in the record by then is seen here, and
@@ -2627,7 +2645,7 @@ impl Hub {
         stages.healthy();
         tasks.push(phase::beating());
         begun.0 = None;
-        Ok(Hub { config, record, transcripts, keys, tokens, nodes, asker, gateway, usage: usage_store, way, tools, clients, local, places, channels: channel_host, hooks_address, debounce: book.engine(), node_address, runner: tx, runner_health, runner_watch, tasks, sweeps, fleet, sandbox_links, routines, stale_pause })
+        Ok(Hub { config, record, transcripts, keys, tokens, nodes, asker, gateway, usage: usage_store, way, tools, clients, local, places, channels: channel_host, hooks_address, debounce: book.engine(), node_address, runner: tx, runner_health, runner_watch, tasks, sweeps, resuming: resuming_ends, fleet, sandbox_links, routines, stale_pause })
     }
 
     /// What the feed to clients is given, over what this hub holds.
@@ -2731,6 +2749,7 @@ impl Hub {
     pub async fn drain_with(mut self, within: Duration, mode: DrainMode) -> bool {
         // A drain holds the runner up on purpose: no stall is said of it.
         self.runner_watch.stop();
+        self.lets_go();
         if let Some(clients) = &self.clients {
             clients.stop();
         }
@@ -2833,6 +2852,18 @@ impl Hub {
         flushed
     }
 
+    /// Before any machine is let go: a denied payment's cancel that comes to
+    /// nothing for that is not said to be one Link did not confirm, and is left
+    /// for the next start to take up
+    /// ([`integrations::stripe_link::denials_left`]). Those this start took up end
+    /// here.
+    fn lets_go(&self) {
+        self.way.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        for resuming in &self.resuming {
+            resuming.abort();
+        }
+    }
+
     /// Tells the runner this hub is about to stop its own machine's node
     /// (Track C): nothing more is handed to it until it is back, or for a
     /// short while at most ([`Msg::NodeStopping`]). Said before the stop
@@ -2858,6 +2889,7 @@ impl Hub {
         // The runner's watch first: a stop holds the runner up on purpose,
         // and that is no stall.
         self.runner_watch.stop();
+        self.lets_go();
         // This machine's node first, while the hub still takes in the end
         // of every turn the stop cuts; one a restart let go of is left
         // running ([`local::LocalNode::stop`]).

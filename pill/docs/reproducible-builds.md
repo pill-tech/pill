@@ -257,7 +257,8 @@ What makes that hold:
 - **Fixed time and paths.** `SOURCE_DATE_EPOCH` is the commit's time. Cargo builds through a link at one path,
   `/tmp/pill-release-src`, whatever folder the checkout is in. The checkout, `CARGO_HOME` and
   `RUSTUP_HOME` are remapped out of the binaries (to `/build`, `/cargo` and `/rustup`), for Rust and for the
-  C and C++ that build scripts compile; on Linux, the Zig musl toolchain's folder is remapped to `/musl` as
+  C and C++ that build scripts compile; the standard library's files keep rustc's own name for them
+  (`/rustc/<commit>`) whether or not the toolchain has the `rust-src` component; on Linux, the Zig musl toolchain's folder is remapped to `/musl` as
   well (`rebuild` installs Zig into a separate folder to prove the map). One codegen unit, no incremental
   state.
 - **Deterministic packing.** [`pill/scripts/package.sh`](../scripts/package.sh) sorts entries by name, sets
@@ -328,7 +329,17 @@ checkout and in a copy at another path with another Cargo home, and compares the
 
 The Isolated VM's guest images are built twice per architecture by
 [`.github/workflows/vm-image.yml`](../../.github/workflows/vm-image.yml) and refused unless both builds are
-byte for byte the same.
+byte for byte the same. Both run on one runner, so to match a published image on another machine, build the
+release's commit with:
+
+- the same build of `gcc` as the runner, distribution package and all: another build of the same version
+  makes another `vmlinux`;
+- the same `SOURCE_DATE_EPOCH`, the commit's time: it is in the kernel's build time and in every timestamp
+  of `rootfs.img`;
+- the same version of `e2fsprogs`, with the `mke2fs.conf` its distribution gives it: together they choose
+  the features `rootfs.img`'s filesystem has;
+- the release's version, as `--version` to
+  [`build.sh`](../crates/node/vm/image/build.sh): it is in `manifest.json`.
 
 ## What is not byte for byte reproducible
 

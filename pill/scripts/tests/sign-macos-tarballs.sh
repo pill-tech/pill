@@ -82,7 +82,9 @@ ln -s "$BASH" "$fake/bash"
 log="$tmp/log"
 export FAKE_LOG="$log"
 # FAKE_BAD names a file and FAKE_HOW what is wrong with its signature, in
-# FAKE_SLICE's arch alone when that is set. Without -a, arm64's is shown.
+# FAKE_SLICE's arch alone when that is set. Without -a, arm64's is shown. With
+# FAKE_AT=audit its entitlements are right until the audit, which alone asks
+# who signed it with -dvv, has asked: macos-sign.sh reads them back before.
 cat >"$fake/codesign" <<'FAKE'
 #!/bin/bash
 echo "codesign $*" >>"$FAKE_LOG"
@@ -172,21 +174,29 @@ case "$mode" in
     } >&2
     ;;
   ents)
-    # A plist, as the real one's, and nothing at all for none.
-    keys="$(sig | sed -n 's/^ent=//p')" yes="<true/>"
-    if [ "$(basename "$f")" = "${FAKE_BAD:-}" ] && [ "${FAKE_SLICE:-$slice}" = "$slice" ]; then
+    # A plist, as the real one's, each true, and nothing at all for none.
+    held="$(sig | sed -n 's/^ent=//p' | sed 's:$:<true/>:')" end="</plist>"
+    if [ "$(basename "$f")" = "${FAKE_BAD:-}" ] && [ "${FAKE_SLICE:-$slice}" = "$slice" ] \
+      && { [ "${FAKE_AT:-}" != audit ] || grep -qxF "codesign -dvv $f" "$FAKE_LOG"; }; then
       case "$FAKE_HOW" in
-        any-library) keys="$keys<key>com.apple.security.cs.disable-library-validation</key>" ;;
-        one-more) keys="$keys<key>com.apple.security.cs.allow-dyld-environment-variables</key>" ;;
+        any-library) held="$held<key>com.apple.security.cs.disable-library-validation</key><true/>" ;;
+        one-more) held="$held<key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>" ;;
         # Its key and value on lines of their own, as a plist may have them.
-        one-more-apart) keys="$keys<key>
-com.apple.security.cs.allow-jit</key>" ;;
-        none) keys="" ;;
-        false) yes="<false/>" ;;
+        one-more-apart) held="$held<key>
+com.apple.security.cs.allow-jit</key><true/>" ;;
+        none) held="" ;;
+        # The first key's value, or the first key, alone.
+        false) held="$(sed '1s:<true/>:<false/>:' <<<"$held")" ;;
+        ents-one) held="$(sed '1s:<true/>:<integer>1</integer>:' <<<"$held")" ;;
+        ents-string) held="$(sed '1s:<true/>:<string>true</string>:' <<<"$held")" ;;
+        ents-lost) held="$(sed 1d <<<"$held")" ;;
+        ents-comment) held="$(sed '1s:.*:<!-- & -->:' <<<"$held")" ;;
+        ents-cut) end="" ;;
+        ents-unread) echo "$f: this signature cannot be read" >&2; exit 1 ;;
         no-plist) echo "<key>com.apple.security.cs.disable-library-validation</key>"; exit 0 ;;
       esac
     fi
-    [ -z "$keys" ] || printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>%s</dict></plist>\n' "${keys//<\/key>/</key>$yes}"
+    [ -z "$held" ] || printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>%s</dict>%s\n' "$held" "$end"
     ;;
 esac
 exit 0
@@ -547,9 +557,14 @@ for c in "adhoc|pill-hub|pill-hub is ad hoc signed" "team|pill-hub|pill-hub is s
   "no-plist|pill-dictation-worker|pill-dictation-worker has entitlements that are no plist of keys" \
   "broken|pill-hub|pill-hub does not verify" "adhoc|pill-shim|PillNode.app/Contents/MacOS/pill-shim is ad hoc signed" "no-timestamp|libkrun.1.dylib|libkrun.1.dylib has no secure timestamp"; do
   IFS='|' read -r how f text <<<"$c"
-  refused "the audit: $how ($f)" 1 "$text" FAKE_BAD="$f" FAKE_HOW="$how" -- "${common[@]}"
+  refused "the audit: $how ($f)" 1 "$text" FAKE_BAD="$f" FAKE_HOW="$how" FAKE_AT=audit -- "${common[@]}"
+  [ "$f" != pill-dictation-worker ] || lacks "  ... by the audit, not as it was signed" "$tmp/err" "macos-sign.sh: "
   lacks "  ... never sent to Apple" "$log" "notarytool"
 done
+refused "a dictation worker with one entitlement more is refused as it is signed" 1 "has the entitlement com.apple.security.cs.allow-dyld-environment-variables, which is not in " \
+  FAKE_BAD=pill-dictation-worker FAKE_HOW=one-more -- "${common[@]}"
+lacks "  ... before the audit" "$log" "codesign -dvv"
+lacks "  ... never sent to Apple" "$log" "notarytool"
 universal=("${common[@]}" --in "$slim" --arches universal)
 for c in "adhoc|pill-hub (x86_64) is ad hoc signed" "team|pill-hub (x86_64) is signed by another team" "no-runtime|pill-hub (x86_64) has no hardened runtime" "no-timestamp|pill-hub (x86_64) has no secure timestamp"; do
   refused "the audit: ${c%%|*} in a universal program's other arch" 1 "${c#*|}" FAKE_BAD=pill-hub FAKE_SLICE=x86_64 FAKE_HOW="${c%%|*}" -- "${universal[@]}"
@@ -702,7 +717,48 @@ node_app() { env PILL_MACOS_SIGN_ENTITLEMENTS="$1" PATH="$fake:$PATH" PILL_MACOS
 exits "macos-sign.sh: PillNode.app with $worker's plist is refused" 1 node_app "$plist"
 has "  ... saying why" "$tmp/err" "PillNode.app is not signed with $plist: only $worker may do without library validation"
 lacks "  ... and nothing in it is signed" "$log" "--sign"
-exits "  ... with its own it is not" 0 node_app "$here/../crates/node/pill-node.entitlements"
+nodes="$here/../crates/node/pill-node.entitlements" events=com.apple.security.automation.apple-events
+exits "  ... with its own it is not" 0 node_app "$nodes"
+# What the signature holds is read as a plist, not looked through for a key:
+# a program's and PillNode.app's alike.
+read_back() { # <what is wrong> <what is said>
+  macho aarch64 "$tmp/m/pill-node" pill-node
+  exits "macos-sign.sh: pill-node, $1, is refused" 1 env FAKE_BAD=pill-node FAKE_HOW="$1" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-node"
+  has "  ... saying so" "$tmp/err" "$2"
+  lacks "  ... and is not said to be signed" "$tmp/out" "signed $tmp/m/pill-node"
+  exits "macos-sign.sh: PillNode.app, $1, is refused" 1 env FAKE_BAD=PillNode.app FAKE_HOW="$1" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+  has "  ... saying so" "$tmp/err" "$2"
+  lacks "  ... and is not said to be signed" "$tmp/out" "signed $tmp/m/PillNode.app as "
+}
+read_back false "has the entitlement $events, but it is not true"
+read_back ents-one "has the entitlement $events, but it is not true"
+read_back ents-string "has the entitlement $events, but it is not true"
+read_back ents-lost "is missing the entitlement $events"
+read_back ents-comment "is missing the entitlement $events"
+read_back none "is missing the entitlement com.apple.security.device.audio-input"
+read_back any-library "has the entitlement $anylib, which is not in "
+read_back ents-cut "are no plist: ExpatError"
+read_back ents-unread "failed to read entitlements from "
+# Without a python3 that runs, nothing is signed.
+mkdir -p "$tmp/no-python"
+printf '#!/bin/bash\nexit 1\n' >"$tmp/no-python/python3"
+chmod 755 "$tmp/no-python/python3"
+macho aarch64 "$tmp/m/pill-node" pill-node
+macho aarch64 "$tmp/m/pill-hub" pill-hub
+no_python() { env PATH="$tmp/no-python:$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$@"; }
+: >"$log"
+exits "macos-sign.sh: pill-node without python3 is refused" 1 no_python "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-node"
+has "  ... saying why" "$tmp/err" "python3 is needed to read entitlements back"
+lacks "  ... and is not signed" "$log" "--sign"
+exits "macos-sign.sh: pill-hub, then pill-node, without python3 is refused" 1 no_python "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-hub" "$tmp/m/pill-node"
+has "  ... saying why" "$tmp/err" "python3 is needed to read entitlements back"
+lacks "  ... and neither is signed" "$log" "--sign"
+exits "macos-sign.sh: PillNode.app without python3 is refused" 1 no_python "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+has "  ... saying why" "$tmp/err" "python3 is needed to read entitlements back"
+lacks "  ... and nothing in it is signed" "$log" "--sign"
+# What has no entitlements to read back is signed without it.
+exits "macos-sign.sh: pill-hub alone needs no python3" 0 no_python "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-hub"
+exits "macos-sign.sh: nor does PillNode.app told to have no entitlements" 0 no_python PILL_MACOS_SIGN_ENTITLEMENTS=none "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
 
 # ------------------------------------------------------------ release.yml
 job() { awk -v j="  $1:" '$0 == j { f = 1; print; next } f && /^  [^ #]/ { exit } f { print }' "$workflow"; }

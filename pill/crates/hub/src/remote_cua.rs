@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use pill_proto::cua::{ComputerUseStatus, CuaActionStatus, CuaLeaseState};
+use pill_proto::cua::{ask_guidance, ComputerUseStatus, CuaActionStatus, CuaLeaseState};
 use pill_proto::remote_cua::{CuaEntryFrame, CuaRemoteTurnEnded, CuaRpcCancel, CuaRpcOp, CuaRpcReply, CuaRpcReq, CuaTargetInfo, CuaTargets, REMOTE_CUA_FEATURE};
 use pill_proto::targets::{node_reach, Places};
 use pill_proto::transcript::EntryBody;
@@ -208,7 +208,7 @@ fn refusal_of(state: ThreadState, contact: bool, reads_only: Option<bool>, isola
 }
 
 /// Why a thread may not drive any machine's desktop, as the record has it.
-fn thread_refusal(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<String>, pill_record::StoreError> {
+pub(crate) fn thread_refusal(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<String>, pill_record::StoreError> {
     let contact = row.assistant.as_ref().is_some_and(|tag| tag.contact_tier != Tier::Owner);
     let reads_only = crate::runner::reads_only_of(store, row).ok();
     let isolated = crate::file_write::runs_in_vm(store, row)?;
@@ -230,6 +230,9 @@ fn info_of(n: &Node, places: &[Place]) -> CuaTargetInfo {
 }
 
 /// Why `n` takes no remote call now, in a person's words, if it does not.
+/// Where a `computer_use` ask would set it up (it is off, or cannot use its
+/// desktop), the agent is told to raise one about `n`, in the words the
+/// node uses (`pill_proto::cua::ask_guidance`).
 fn target_refusal(n: &Node, online: bool, speaks: bool) -> Option<String> {
     if n.revoked {
         return Some(format!("{} was removed", n.name));
@@ -243,17 +246,60 @@ fn target_refusal(n: &Node, online: bool, speaks: bool) -> Option<String> {
     if !speaks {
         return Some(format!("{} runs a version of pill without remote computer use: update it there", n.name));
     }
+    if !n.cua.enabled && !n.cua.remote_enabled {
+        // An ask would turn it on, never on for other places too.
+        return Some(format!(
+            "Computer use is off on {}, and it doesn't take computer use from other places: turn on computer use and \u{201c}Allow from other places\u{201d} in Places \u{2192} Computer use",
+            n.name
+        ));
+    }
     if !n.cua.enabled {
-        return Some(format!("Computer use is off on {}", n.name));
+        return Some(format!("Computer use is turned off on {}. {}", n.name, ask_guidance(&[], Some(&n.id), false)));
     }
     if !n.cua.remote_enabled {
         return Some(format!("{} doesn't take computer use from other places: turn on \u{201c}Allow from other places\u{201d} in Places \u{2192} Computer use", n.name));
     }
     match &n.computer_use {
         Some(status) if status.available => None,
-        Some(status) => Some(format!("{} cannot use its desktop: {}", n.name, status.last_error.clone().unwrap_or_else(|| "its machine has no computer-use driver".into()))),
+        Some(status) => Some(cannot_use(n, status)),
         None => Some(format!("{} has not said it runs computer use", n.name)),
     }
+}
+
+/// `n` cannot use its desktop: what it said, the permissions it reports
+/// lacking, and the ask that sets it up.
+fn cannot_use(n: &Node, status: &ComputerUseStatus) -> String {
+    // What it said, without its closing stop; nothing said (or blanks): no driver.
+    let why = status.last_error.as_deref().map(|said| said.trim().trim_end_matches('.').trim_end()).filter(|said| !said.is_empty()).unwrap_or("its machine has no computer-use driver");
+    let lacking = status.permissions.lacking();
+    let missing = if lacking.is_empty() { String::new() } else { format!(" Computer use on {} is missing {}.", n.name, lacking.join(", ")) };
+    format!("{} cannot use its desktop: {why}.{missing} {}", n.name, ask_guidance(&lacking, Some(&n.id), false))
+}
+
+/// Whether a `computer_use` ask about `n` would let threads at other
+/// places drive it: it is there and takes calls from them, and its
+/// computer use is off or cannot use its desktop ([`target_refusal`] then
+/// says to raise one).
+fn askable(n: &Node, online: bool, speaks: bool) -> bool {
+    n.is_machine() && online && speaks && n.cua.remote_enabled && (!n.cua.enabled || n.computer_use.as_ref().is_some_and(|status| !status.available))
+}
+
+/// Whether the thread's own machine `n` is off or cannot use its desktop:
+/// a `computer_use` ask about its own, naming none, sets it up.
+fn own_unable(n: &Node) -> bool {
+    !n.cua.enabled || n.computer_use.as_ref().is_some_and(|status| !status.available)
+}
+
+/// Why a thread is not sent to its own machine `n` through the hub, with
+/// the ask about its own where one would set it up ([`own_unable`]).
+fn own_machine(n: &Node) -> String {
+    let guidance = if own_unable(n) {
+        let lacking = n.computer_use.as_ref().map(|status| status.permissions.lacking()).unwrap_or_default();
+        format!(" {}", ask_guidance(&lacking, None, false))
+    } else {
+        String::new()
+    };
+    format!("{} is this thread's own machine, and its computer use is off here.{guidance}", n.name)
 }
 
 /// Whether an entry's key is of the kind its body is: a machine never
@@ -270,20 +316,35 @@ fn key_fits(key: &str, entry: &EntryBody) -> bool {
 /// in any case), or with none named the one machine this thread may drive
 /// from here; for a list of tools (`listing`), any one it may. Only machines
 /// whose place reaches the thread are ever named back, confirmed, or
-/// counted as sharing a name. Why not, in a person's words.
+/// counted as sharing a name. Why not, in a person's words, with the
+/// `computer_use` ask to raise where one would set a machine up
+/// (`askable`).
 fn pick(
     caller: &NodeId,
     asked: Option<&str>,
     listing: bool,
     machines: &[&Node],
     refusal: impl Fn(&Node) -> Option<String>,
+    askable: impl Fn(&Node) -> bool,
     places: &[Place],
 ) -> Result<NodeId, String> {
     let able: Vec<&Node> = machines.iter().copied().filter(|n| &n.id != caller && refusal(n).is_none()).collect();
     let listed = |of: &[&Node]| of.iter().map(|n| format!("{} ({})", n.name, n.id)).collect::<Vec<_>>().join(", ");
     match asked.map(str::trim).filter(|a| !a.is_empty()) {
         None => match able.as_slice() {
-            [] => Err("No machine takes computer use from this place now: turn on \u{201c}Allow from other places\u{201d} for an online machine in Places \u{2192} Computer use.".into()),
+            [] => {
+                const NONE: &str = "No machine takes computer use from this place now";
+                let settable: Vec<&Node> = machines.iter().copied().filter(|n| &n.id != caller && askable(n)).collect();
+                // None to set up elsewhere, and its own off or unable
+                // there: the ask about its own, which names none.
+                let own = machines.iter().copied().find(|n| &n.id == caller).filter(|n| own_unable(n));
+                match (settable.as_slice(), own) {
+                    ([], Some(own)) => Err(format!("{NONE}. {}", own_machine(own))),
+                    ([], None) => Err(format!("{NONE}: turn on \u{201c}Allow from other places\u{201d} for an online machine in Places \u{2192} Computer use.")),
+                    ([one], _) => Err(format!("{NONE}. {}", refusal(one).unwrap_or_default())),
+                    (many, _) => Err(format!("{NONE}: computer use isn't ready on {}. {}", listed(many), ask_guidance(&[], None, true))),
+                }
+            }
             [one, ..] if listing => Ok(one.id.clone()),
             [one] => Ok(one.id.clone()),
             many => Err(format!("Several machines take computer use from here: pass `machine` with one of {}", listed(many))),
@@ -299,7 +360,7 @@ fn pick(
                 many => return Err(format!("Several machines are named `{asked}`: pass its id, one of {}", listed(many))),
             };
             if &n.id == caller {
-                return Err(format!("{} is this thread's own machine, and its computer use is off here", n.name));
+                return Err(own_machine(n));
             }
             match refusal(n) {
                 Some(why) => Err(why),
@@ -534,7 +595,8 @@ impl Inner {
         // Only machines whose place reaches the thread are ever looked at.
         let machines: Vec<&Node> = nodes.iter().filter(|n| n.is_machine() && reaching.covers(&node_reach(&places, &n.id))).collect();
         let refusal = |n: &Node| target_refusal(n, self.remote_cua_online(&n.id), self.remote_cua_speaks(&n.id));
-        let target = pick(caller, req.target.as_deref(), !call, &machines, refusal, &places)?;
+        let settable = |n: &Node| askable(n, self.remote_cua_online(&n.id), self.remote_cua_speaks(&n.id));
+        let target = pick(caller, req.target.as_deref(), !call, &machines, refusal, settable, &places)?;
         let name = nodes.iter().find(|n| n.id == target).map(|n| n.name.clone()).unwrap_or_default();
         let hub_id = format!("rcua-{}", self.remote_cua.next.fetch_add(1, Ordering::Relaxed) + 1);
         {
@@ -902,17 +964,120 @@ mod tests {
         assert!(target_refusal(&n, true, false).unwrap().contains("update it"));
         n.cua.remote_enabled = false;
         assert!(target_refusal(&n, true, true).unwrap().contains("Allow from other places"));
+        assert!(!askable(&n, true, true));
         n.cua.enabled = false;
-        assert!(target_refusal(&n, true, true).unwrap().contains("Computer use is off on Mac"));
-        n.cua.enabled = true;
+        let off_here_only = target_refusal(&n, true, true).unwrap();
+        assert!(off_here_only.contains("Computer use is off on Mac") && off_here_only.contains("Allow from other places"), "{off_here_only}");
+        assert!(!off_here_only.contains("ask_raise") && !askable(&n, true, true), "an ask would not let other places drive it: {off_here_only}");
         n.cua.remote_enabled = true;
+        assert!(askable(&n, true, true) && !askable(&n, false, true) && !askable(&n, true, false));
+        n.cua.enabled = true;
         n.computer_use = Some(ComputerUseStatus { available: false, last_error: Some("no cua-driver".into()), ..Default::default() });
         assert!(target_refusal(&n, true, true).unwrap().contains("no cua-driver"));
+        assert!(askable(&n, true, true));
         n.computer_use = None;
+        assert!(!askable(&n, true, true), "nothing said yet: no ask");
         assert!(target_refusal(&n, true, true).is_some());
         let mut gone = node("nod_01JD0000000000000000000002", "Old");
         gone.revoked = true;
         assert!(target_refusal(&gone, true, true).is_some());
+    }
+
+    /// The `computer_use` part a refusal tells the agent to raise, as it
+    /// says it: one `ask_raise` takes as it is, in the node's own words.
+    fn asked_part(said: &str) -> serde_json::Value {
+        const LEAD: &str = "call ask_raise with a part ";
+        let from = said.find(LEAD).unwrap_or_else(|| panic!("no ask_raise guidance in {said:?}")) + LEAD.len();
+        let to = from + said[from..].find(" so they get a one-click setup card").unwrap_or_else(|| panic!("no card said in {said:?}"));
+        let part: serde_json::Value = serde_json::from_str(&said[from..to]).unwrap_or_else(|err| panic!("{err}: {said:?}"));
+        let raised: pill_proto::ask::NewPart = serde_json::from_value(part.clone()).unwrap();
+        assert!(pill_proto::ask::check_parts(&[raised]).is_empty(), "ask_raise takes it as it is: {part}");
+        assert!(said.contains("Don't give up or tell the person how to fix it") && said.contains("wait for that, then try again"), "{said:?}");
+        assert!(!said.contains("..") && !said.contains(": Don't") && !said.contains(", Don't"), "sentences join cleanly: {said:?}");
+        part
+    }
+
+    /// Off, or unable to use its desktop: the hub's refusal tells the agent
+    /// to raise a `computer_use` ask naming that machine by its id, with
+    /// the permissions it reports lacking, as the node would.
+    #[test]
+    fn a_machine_that_can_be_set_up_is_refused_with_the_ask_to_raise() {
+        use pill_proto::cua::{permission, CuaPermission, CuaPermissionState, CuaPermissions};
+        let mut n = node("nod_01JD0000000000000000000001", "Mac");
+        n.cua.enabled = false;
+        let off = target_refusal(&n, true, true).unwrap();
+        assert!(off.starts_with("Computer use is turned off on Mac. "), "{off}");
+        assert_eq!(asked_part(&off), serde_json::json!({ "kind": "computer_use", "what": pill_proto::cua::ASK_WHAT, "node": n.id.as_str() }));
+        assert_eq!(off, format!("Computer use is turned off on Mac. {}", ask_guidance(&[], Some(&n.id), false)), "the node's words");
+
+        n.cua.enabled = true;
+        let required = |name: &str, state| CuaPermission { required: true, ..CuaPermission::new(name, state) };
+        let permissions = CuaPermissions {
+            items: vec![required(permission::ACCESSIBILITY, CuaPermissionState::Granted), required(permission::SCREEN_RECORDING, CuaPermissionState::Denied)],
+            checked_at: Some(1),
+            ..CuaPermissions::default()
+        };
+        n.computer_use = Some(ComputerUseStatus { available: false, last_error: Some("the driver can't see the screen.".into()), permissions, ..Default::default() });
+        let unable = target_refusal(&n, true, true).unwrap();
+        assert!(unable.starts_with("Mac cannot use its desktop: the driver can't see the screen. Computer use on Mac is missing screen_recording. "), "{unable}");
+        let part = asked_part(&unable);
+        assert_eq!((part["node"].as_str(), &part["permissions"]), (Some(n.id.as_str()), &serde_json::json!(["screen_recording"])));
+        n.computer_use = Some(ComputerUseStatus { available: false, ..Default::default() });
+        let no_driver = target_refusal(&n, true, true).unwrap();
+        assert!(no_driver.starts_with("Mac cannot use its desktop: its machine has no computer-use driver. Don't"), "{no_driver}");
+        assert!(asked_part(&no_driver).get("permissions").is_none());
+        // Nothing said, or only blanks: said as if it had said nothing.
+        for blank in ["", "  ", " . "] {
+            n.computer_use = Some(ComputerUseStatus { available: false, last_error: Some(blank.into()), ..Default::default() });
+            let said = target_refusal(&n, true, true).unwrap();
+            assert!(said.starts_with("Mac cannot use its desktop: its machine has no computer-use driver. Don't") && !said.contains(": ."), "{blank:?}: {said}");
+        }
+    }
+
+    /// With no machine named and none able, the hub points the agent at the
+    /// ask for the one machine an ask would set up, or for each of several;
+    /// naming its own machine, off there, at an ask about its own.
+    #[test]
+    fn no_machine_able_points_at_the_ask_that_sets_one_up() {
+        let caller = NodeId::parse("nod_01JD0000000000000000000009").unwrap();
+        let mut mac = node("nod_01JD0000000000000000000001", "Mac");
+        let mut mini = node("nod_01JD0000000000000000000002", "Mini");
+        mac.cua.enabled = false;
+        let places: Vec<Place> = Vec::new();
+        let refusal = |n: &Node| target_refusal(n, true, true);
+        let settable = |n: &Node| askable(n, true, true);
+        let one = pick(&caller, None, false, &[&mac], refusal, settable, &places).unwrap_err();
+        assert!(one.starts_with("No machine takes computer use from this place now. Computer use is turned off on Mac. "), "{one}");
+        assert_eq!(asked_part(&one)["node"], mac.id.as_str());
+        mini.computer_use = Some(ComputerUseStatus { available: false, ..Default::default() });
+        let both = pick(&caller, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(both.contains(&format!("Mac ({})", mac.id)) && both.contains(&format!("Mini ({})", mini.id)), "{both}");
+        assert!(both.contains("Add `node`: that machine's node id."), "{both}");
+        assert!(asked_part(&both).get("node").is_none());
+        // None an ask would set up: the member's switch, as before.
+        mac.cua.remote_enabled = false;
+        mini.cua.remote_enabled = false;
+        let none = pick(&caller, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(none.contains("Allow from other places") && !none.contains("ask_raise"), "{none}");
+        // Its own machine, off there: an ask about its own, naming none.
+        let own = pick(&mac.id, Some("mac"), false, &[&mac], refusal, settable, &places).unwrap_err();
+        assert!(own.starts_with("Mac is this thread's own machine, and its computer use is off here. "), "{own}");
+        assert!(asked_part(&own).get("node").is_none());
+        // None named, none to set up elsewhere, its own off there (its
+        // tools given through another machine out of reach now): the ask
+        // about its own, naming none.
+        let own = pick(&mac.id, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(own.starts_with("No machine takes computer use from this place now. Mac is this thread's own machine, and its computer use is off here. "), "{own}");
+        assert!(asked_part(&own).get("node").is_none());
+        mac.cua.enabled = true;
+        mac.computer_use = Some(ComputerUseStatus { available: false, ..Default::default() });
+        let own = pick(&mac.id, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(own.contains("Mac is this thread's own machine") && asked_part(&own).get("node").is_none(), "unable there too: {own}");
+        mac.computer_use = None;
+        let own = pick(&mac.id, Some("mac"), false, &[&mac], refusal, settable, &places).unwrap_err();
+        assert!(!own.contains("ask_raise"), "on and able there: no ask would help: {own}");
+        let own = pick(&mac.id, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(own.contains("Allow from other places") && !own.contains("ask_raise"), "on there: the member's switch: {own}");
     }
 
     #[test]
@@ -996,22 +1161,23 @@ mod tests {
         // A place's id names its machine too (`CuaTargetInfo::named_by`).
         let places: Vec<Place> = Vec::new();
         let ok = |_: &Node| None;
+        let none = |_: &Node| false;
         let all = [&mac, &mini, &twin];
-        assert_eq!(pick(&caller, Some("MAC"), false, &all, ok, &places), Ok(mac.id.clone()));
-        assert_eq!(pick(&caller, Some(mini.id.as_str()), false, &all, ok, &places), Ok(mini.id.clone()), "by its id");
-        assert!(pick(&caller, Some("mini"), false, &all, ok, &places).unwrap_err().contains("Several machines are named"));
-        assert!(pick(&caller, None, false, &all, ok, &places).unwrap_err().contains("pass `machine`"));
-        assert_eq!(pick(&caller, None, true, &all, ok, &places), Ok(mac.id.clone()), "any one lists the tools");
+        assert_eq!(pick(&caller, Some("MAC"), false, &all, ok, none, &places), Ok(mac.id.clone()));
+        assert_eq!(pick(&caller, Some(mini.id.as_str()), false, &all, ok, none, &places), Ok(mini.id.clone()), "by its id");
+        assert!(pick(&caller, Some("mini"), false, &all, ok, none, &places).unwrap_err().contains("Several machines are named"));
+        assert!(pick(&caller, None, false, &all, ok, none, &places).unwrap_err().contains("pass `machine`"));
+        assert_eq!(pick(&caller, None, true, &all, ok, none, &places), Ok(mac.id.clone()), "any one lists the tools");
         // A machine out of reach is never among those looked at: its name is
         // never confirmed, and never collides.
         let reachable = [&mac, &mini];
-        assert_eq!(pick(&caller, Some("mini"), false, &reachable, ok, &places), Ok(mini.id.clone()));
-        let refused = pick(&caller, Some("Hidden"), false, &reachable, ok, &places).unwrap_err();
+        assert_eq!(pick(&caller, Some("mini"), false, &reachable, ok, none, &places), Ok(mini.id.clone()));
+        let refused = pick(&caller, Some("Hidden"), false, &reachable, ok, none, &places).unwrap_err();
         assert!(refused.contains("No machine is named") && !refused.contains("Hidden ("), "{refused}");
         // The caller's own machine is never picked.
         let own = [&mac];
-        assert!(pick(&mac.id, None, false, &own, ok, &places).is_err());
-        assert!(pick(&mac.id, Some("mac"), false, &own, ok, &places).unwrap_err().contains("own machine"));
+        assert!(pick(&mac.id, None, false, &own, ok, none, &places).is_err());
+        assert!(pick(&mac.id, Some("mac"), false, &own, ok, none, &places).unwrap_err().contains("own machine"));
     }
 
     #[test]

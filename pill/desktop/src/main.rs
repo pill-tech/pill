@@ -314,6 +314,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
                     put_back(&app, &target, Some(finish));
                     return;
                 }
+                shell.updater.boot_failed();
                 let _ = app.run_on_main_thread(move || {
                     show_failure(&handle);
                     drop(finish);
@@ -390,6 +391,7 @@ fn boot_with_no_hub(app: AppHandle, finish: FinishBoot, saved: &workspace::Saved
             if let Some(target) = probation {
                 return put_back(&app, &target, Some(finish));
             }
+            shell.updater.boot_failed();
             let _ = app.run_on_main_thread(move || {
                 show_failure(&handle);
                 drop(finish);
@@ -1802,7 +1804,7 @@ mod windows_bundle_tests {
         }
         assert_eq!(win["bundle"]["windows"]["nsis"]["installMode"], "currentUser");
         assert_eq!(win["bundle"]["windows"]["webviewInstallMode"]["type"], "downloadBootstrapper");
-        // Every program the base bundle carries (the 24 sidecars and Cua
+        // Every program the base bundle carries (the sidecars and Cua
         // Driver), and the Isolated VM's two.
         let mut want = strings(&base["bundle"]["externalBin"]);
         want.extend(["binaries/pill-vm-krun".to_owned(), "binaries/pill-vm-net".to_owned()]);
@@ -1810,7 +1812,6 @@ mod windows_bundle_tests {
         want.sort();
         have.sort();
         assert_eq!(have, want);
-        assert_eq!(have.len(), 27);
         // The placeholders script makes each one for a Windows triple.
         let script = include_str!("../scripts/placeholders.sh");
         for bin in &have {

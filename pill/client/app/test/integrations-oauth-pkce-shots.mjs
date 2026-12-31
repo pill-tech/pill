@@ -47,6 +47,9 @@ import { openApp } from "./browser.mjs";
 import { studioOf } from "./integrations-setup-wait-lib.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 
+// The sheet where the member brings the address back: every hub catches it itself now, unless told not to.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-oauth_loopback_capture" });
+
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 
 const out = resolve(process.argv[2] ?? process.env.SHOTS_DIR ?? "/tmp/oauth-pkce-shots");

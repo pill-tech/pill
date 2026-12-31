@@ -170,6 +170,16 @@ describe("at a desk", () => {
     await desk.run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
   });
 
+  test("two groups of rows in More have one rule between them, and none before or after", async () => {
+    const drew = await desk.open(lab.base, { surface: "fullpage", state: "ios", menu: "files" });
+    assert.ok(drew.card);
+    assert.equal(await desk.run(`(() => { const b = document.querySelector('.dlv-bar [aria-label="More"]'); if (!b) return false; b.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" })); b.click(); return true; })()`), true);
+    await sleep(150);
+    const drawn = await desk.run(`[...document.querySelectorAll('.dlv-menu :is(.mi, [role="separator"])')].map((m) => (m.matches(".mi") ? m.textContent.trim() : "---"))`);
+    assert.deepEqual(drawn, ["Open in Files", "---", "Copy link"]);
+    await desk.run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  });
+
   test("with nothing to put in More there is no More, dark or light, Expanded or beside a thread", async () => {
     const more = `!!document.querySelector('.dlv-bar [aria-label="More"]')`;
     for (const mode of ["ink", "paper"]) {

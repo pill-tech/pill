@@ -16,6 +16,7 @@ import {
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, entrySearchText, loginPolicyFor, providerOfName, scheduleWords,
   sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
   HEALTH_WORDS, addressFromInput, faultBesideUnread, loginDirection, massHeld, syncedWords, unreadBySource, unreadMayBeOf,
+  loginsWords, lostVaults, withoutVault,
   ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
   SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, policyOf, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "../src/vault.js";
@@ -1023,4 +1024,43 @@ test("those agents made are a filter of their own", () => {
   const mine: VaultEntry = { name: "MINE", kind: "api_key" };
   const theirs: VaultEntry = { name: "ops/key", kind: "api_key", origin: "agent" };
   assert.deepEqual([mine, theirs].filter((e) => entryInFilter(e, "agent")), [theirs]);
+});
+
+test("a source's lost vaults are read as the hub tells them, and each says what lets its logins go", () => {
+  const of = (status: Record<string, unknown>, vaults: string[] = []) =>
+    sourcesOf([{ id: "vs_a", provider: "proton_pass", label: "Proton", locality: "hub", scope: { vaults }, status: { halted: true, last_error_code: "share_not_found", ...status } }])[0]!;
+  const home = { id: "vHome", name: "Home", items: 2 };
+  // An older hub says none; what is no vault is none.
+  assert.deepEqual([of({}).status.lost_vaults, of({ lost_vaults: "x" }).status.lost_vaults, of({ lost_vaults: [null, 3] }).status.lost_vaults], [[], [], []]);
+  assert.deepEqual(of({ lost_vaults: [{ items: -1 }] }).status.lost_vaults, [{ id: "", name: "", items: 0, in_scope: false }]);
+  const lost = { lost_vaults: [home, { id: "vClub", name: "Home", items: 1 }] };
+  assert.deepEqual(lostVaults(of(lost)), [{ name: "Home", ids: ["vHome"], items: 2, by: "sync" }, { name: "Home", ids: ["vClub"], items: 1, by: "sync" }], "two of one name are told apart by id");
+  // An edit, or a new credential, lifts the halt and opens no vault: lost until a sync says otherwise, and never Synced.
+  const edited = of({ ...lost, halted: false, last_pull_at: 5, next_pull_at: 5 });
+  assert.deepEqual(lostVaults(edited), lostVaults(of(lost)));
+  assert.deepEqual([sourceHealth(edited), sourceNeed(edited, 9)?.words, sourceTokens(edited, 9).some((x) => x.key === "halted")], ["halted", "Vault access changed", true]);
+  // Another error is what is wrong then, and one that opens them all leaves none.
+  assert.deepEqual(lostVaults(of({ ...lost, last_error_code: "bad_credential" })), []);
+  assert.equal(sourceHealth(of({ halted: false, last_error_code: undefined, last_pull_at: 5 })), "synced");
+  // Named by the filter: let go by name, every id of it at once, and never where no other name is left.
+  const named = { lost_vaults: [{ ...home, in_scope: true }, { id: "vOld", name: "home", items: 1, in_scope: true }, { id: "", name: "Empty", items: 0, in_scope: true }] };
+  assert.deepEqual(lostVaults(of(named, ["Work", " HOME ", "Empty"])), [{ name: "Home", ids: ["vHome", "vOld"], items: 3, by: "filter" }, { name: "Empty", ids: [], items: 0, by: "filter" }]);
+  assert.deepEqual(lostVaults(of({ lost_vaults: [{ ...home, in_scope: true }] }, ["Home", "home "])).map((v) => v.by), ["none"]);
+  // As the filter is now: with another name in it, or none at all (every vault is synced, so a sync that says it is gone).
+  const alone = { halted: false, lost_vaults: [{ ...home, in_scope: true }, { id: "", name: "Empty", items: 0, in_scope: true }] };
+  assert.deepEqual(lostVaults(of(alone, ["Home", "Work"])).map((v) => [v.name, v.by]), [["Home", "filter"]], "nothing is left of a name taken out with no login kept");
+  assert.deepEqual(lostVaults(of(alone)).map((v) => [v.name, v.ids, v.by]), [["Home", ["vHome"], "sync"]]);
+  assert.equal(sourceHealth(of({ halted: false, last_pull_at: 5, lost_vaults: [alone.lost_vaults[1]] })), "halted", "no row, and still not synced");
+  // Only renamed: it opens still, so its logins are never offered to be let go, nor those of a namesake with it.
+  const renamed = { ...home, in_scope: true, renamed_to: "House" };
+  assert.deepEqual(lostVaults(of({ lost_vaults: [renamed] }, ["Work", "Home"])), [{ name: "Home", ids: ["vHome"], items: 2, by: "none", renamed_to: "House" }]);
+  assert.deepEqual(lostVaults(of({ lost_vaults: [{ id: "vOld", name: "home", items: 1, in_scope: true }, renamed] }, ["Work", "Home"])).map((v) => [v.items, v.by, v.renamed_to]), [[3, "none", "House"]]);
+  assert.deepEqual(lostVaults(of({ halted: false, lost_vaults: [renamed] }, ["Work", "House"])), [], "the filter names it as it is now: only a sync is left");
+  assert.equal(of({ lost_vaults: [{ ...home, renamed_to: 3 }] }).status.lost_vaults[0]!.renamed_to, undefined);
+  // With no id to tell it from another, no sync could be told which is gone.
+  assert.deepEqual(lostVaults(of({ lost_vaults: [{ id: "", name: "Bare", items: 2 }] })), [{ name: "Bare", ids: [], items: 2, by: "access" }]);
+  // One name from another as the hub tells them: ASCII's case alone.
+  assert.deepEqual(withoutVault(["Équipe", "équipe", "ÉQUIPE"], "équipe"), ["Équipe", "ÉQUIPE"]);
+  assert.deepEqual(withoutVault(["Work", " HOME ", "Homes"], "home"), ["Work", "Homes"]);
+  assert.deepEqual([0, 1, 2].map(loginsWords), ["0 logins", "1 login", "2 logins"]);
 });

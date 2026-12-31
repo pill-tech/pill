@@ -1102,7 +1102,7 @@ describe("the Office adapter takes modern OOXML files only", () => {
 
   test("a CAD or mesh file titled without an extension goes by its type (#59269 minors 1 and 2)", () => {
     const ext = (name, media_type) => formats.deliverableExt({ name, media_type });
-    for (const [mime, e] of [["model/step", "step"], ["application/step", "step"], ["model/iges", "iges"], ["image/vnd.dxf", "dxf"], ["image/vnd.dwg", "dwg"]]) {
+    for (const [mime, e] of [["model/step", "step"], ["application/step", "step"], ["model/iges", "iges"], ["image/vnd.dxf", "dxf"], ["image/dxf", "dxf"], ["image/vnd.dwg", "dwg"], ["image/x-dwg", "dwg"], ["image/dwg", "dwg"]]) {
       assert.equal(ext("Mounting bracket", mime), e, mime);
       assert.equal(ext("Bracket.final", mime), e, `${mime}: an unknown suffix gives way to the type`);
       assert.equal(resolveAs(mime, `.${e}`), registry.fallbackAdapter, mime);

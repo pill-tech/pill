@@ -15,8 +15,8 @@
 //! 3. `ssh-keygen` on `PATH`.
 //!
 //! One given by name alone (3, or a bare name in 1) is looked up in the
-//! absolute folders on `PATH` alone, and run by the path found
-//! ([`crate::programs`]).
+//! absolute folders on `PATH` alone, and run by the path found, with those
+//! folders as its own `PATH` ([`crate::programs`]).
 //!
 //! Checking a signature needs none of this: [`crate::sshsig`] checks
 //! YubiKey signatures itself, and any `ssh-keygen -Y verify` checks them

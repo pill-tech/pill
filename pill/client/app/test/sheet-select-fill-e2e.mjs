@@ -160,7 +160,7 @@ function inputFor(page, engine, cell, cdp) {
     async drag(from, to, mid, steps = 10) {
       const SYN = `window.__synEv = (type, x, y, buttons) => new PointerEvent(type, { pointerId: 41, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: type === "pointermove" ? -1 : 0, buttons, width: 20, height: 20, pressure: buttons ? 0.5 : 0, bubbles: true, cancelable: true, composed: true });`;
       const target = await page.evaluate(`(() => { ${SYN} const el = document.elementFromPoint(${from.x}, ${from.y}); window.__synEl = el; el?.dispatchEvent(__synEv("pointerdown", ${from.x}, ${from.y}, 1)); return el ? String(el.className) : null; })()`);
-      if (!/dlv-fill-handle/.test(String(target))) throw new Error(`a finger's press at the handle's centre landed on ${target}`);
+      if (!/dlv-fill-(handle|area)/.test(String(target))) throw new Error(`a finger's press at the handle's centre landed on ${target}`);
       for (let i = 1; i <= steps; i++) {
         const x = lerp(from.x, to.x, i / steps);
         const y = lerp(from.y, to.y, i / steps);

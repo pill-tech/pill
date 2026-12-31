@@ -68,9 +68,10 @@ export const FIRST: readonly string[] = ["workspace", "member", "project", "thre
 /**
  * The names of arguments whose value is a secret (as the record's own list, `SECRET_FIELDS`). A command carrying one
  * is sent from memory and never kept on the device: a tab closed before it was answered loses it, and the member
- * pastes it again.
+ * pastes it again. Two are not in the record's list: `verify_token` (`integration.owner_step`: a token checked against
+ * its vault) and `host_proof` (`integration.extension_pair`: the token of the machine this app is on).
  */
-export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password"];
+export const SECRET_ARGS: readonly string[] = ["secret", "password", "passphrase", "pasted", "caught", "token", "api_key", "refresh_token", "client_secret", "access_token", "id_token", "settings_token", "recovery_key", "current_password", "new_password", "verify_token", "host_proof"];
 
 /** Commands whose `key` argument is a pasted key (other commands' `key` is a plain name). */
 const KEYED: readonly string[] = ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "sandbox_provider.update", "plugin.attach", "pill_router.connect", "pill_router.update"];
@@ -208,7 +209,8 @@ export const ALWAYS_SECRET: readonly string[] = [
 /**
  * Whether a command carries a secret: finishing a sign-in, an integration profile's secret set, an account, an API
  * provider or the workspace's pill-router (added or its key rotated), a transcription or a sandbox provider added with
- * its key, a Git account with its token, a channel with a sign-in's value (added, changed or checked), `secrets` given
+ * its key, a Git account with its token, a sign-in step with the code its page showed, a hosted MCP server's sign-in
+ * with the address the browser came back to, a channel with a sign-in's value (added, changed or checked), `secrets` given
  * by name (any value, an empty one too) or as a list with a pasted `value`, on any command, or any secret argument.
  */
 export function carriesSecret(name: string, args: unknown): boolean {
@@ -221,6 +223,9 @@ export function carriesSecret(name: string, args: unknown): boolean {
   const a = args as Record<string, unknown>;
   if (KEYED.includes(name) && given(a, "key")) return true;
   if ((name === "git_account.add" || name === "git_account.update") && given(a, "token")) return true;
+  // One-time codes: the one a sign-in's page showed, and the one in the address the browser came back to.
+  if (name === "integration.owner_step" && given(a, "code")) return true;
+  if (name === "integration.remote_mcp_oauth_finish" && given(a, "returned_url")) return true;
   // `secrets` as values by name (`{ TOKEN: "..." }`, an integration profile's): kept off the device as soon as it names
   // one, whatever it holds.
   const secrets = a.secrets;

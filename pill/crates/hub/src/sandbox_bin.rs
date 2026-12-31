@@ -1354,7 +1354,7 @@ pub const PUSH_BREAKER_COOLDOWN: Duration = Duration::from_secs(30);
 /// worth of sandboxes all upgraded at once as a release rolls out (each
 /// push a probe, a send and its tries again), and less than the wait a
 /// turn gives its sandbox to be made ready by default
-/// (`PILL_HUB_SANDBOX_WAKE_MS`, 300 s). Only the wait for the turn is
+/// (`PILL_HUB_SANDBOX_WAKE_MS`, 420 s). Only the wait for the turn is
 /// bounded: the probe, the send and its tries again come after it, so a
 /// push that got its turn late may outlast its thread's wait. So may one
 /// still queued where that wait is set shorter. Never capped to it: the

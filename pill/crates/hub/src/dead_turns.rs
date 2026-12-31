@@ -18,8 +18,10 @@ use pill_proto::wire::{EntryFrame, TurnOutcome};
 use pill_proto::{Millis, ThreadId};
 
 /// How many turns alike, in a row and with no tool called, make a
-/// coordinator's run of them worth telling.
-pub const DEAD_TURNS_IN_A_ROW: u32 = 5;
+/// coordinator's run of them worth telling. More than a turn and all its runs
+/// again, so one that spent them is told as that ([`DeadTurns::resumes_spent`]).
+pub const DEAD_TURNS_IN_A_ROW: u32 = 6;
+const _: () = assert!(DEAD_TURNS_IN_A_ROW > super::MAX_TRANSIENT_RESUMES as u32 + 1);
 
 /// The most a completed turn may say and still count as a short reply.
 pub const SHORT_REPLY: usize = 400;

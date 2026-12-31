@@ -177,13 +177,23 @@ fn ending(stat: &str) -> bool {
     flags & EXITING != 0 && (threads > 1 || !matches!(state, "Z" | "X"))
 }
 
+/// What [`reap_stale`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reaped {
+    /// How many it killed.
+    pub killed: usize,
+    /// How many were there still after it waited, killed or already ending: each may yet
+    /// write, and its pidfile is kept.
+    pub left: usize,
+}
+
 /// Kills what an earlier run of the node left running for the VM in
 /// `instance`, and forgets its pidfiles. Before the VM boots or restores
 /// again: never two VMMs on one disk.
 #[cfg(not(unix))]
-pub fn reap_stale(_instance: &Path) -> usize {
+pub fn reap_stale(_instance: &Path) -> Reaped {
     // No VMM was ever started here: nothing an earlier run left.
-    0
+    Reaped::default()
 }
 
 /// How long one that was killed is waited for, as the node starts.
@@ -215,10 +225,10 @@ async fn last_run(instance: &Path) -> Option<(&'static str, u32)> {
 /// again: never two VMMs on one disk. So a pidfile that names one still there
 /// after [`REAP_STALE`], killed or already ending, is kept: [`LinuxDriver`] starts
 /// nothing beside it. (The pidfiles are that driver's: libkrun's helper has none, and
-/// holds the VM's disk by a lock.)
+/// holds the VM's disk by a lock.) It may wait.
 #[cfg(unix)]
-pub fn reap_stale(instance: &Path) -> usize {
-    let mut killed = 0;
+pub fn reap_stale(instance: &Path) -> Reaped {
+    let mut reaped = Reaped::default();
     for name in [VMM_PID, FSD_PID] {
         let path = instance.join(name);
         let pids = match read_pids(&path) {
@@ -238,7 +248,7 @@ pub fn reap_stale(instance: &Path) -> usize {
                     libc::kill(pid as libc::pid_t, libc::SIGKILL);
                 }
                 tracing::warn!(pid, vm = %instance.display(), "a VM process an earlier run left was stopped");
-                killed += 1;
+                reaped.killed += 1;
             }
             left.push(pid);
         }
@@ -253,10 +263,11 @@ pub fn reap_stale(instance: &Path) -> usize {
         if left.is_empty() {
             clear(&path);
         } else {
+            reaped.left += left.len();
             tracing::warn!(pids = ?left, vm = %instance.display(), "a VM process an earlier run left has not ended yet: its pidfile is kept, and no cloud-hypervisor is started beside it");
         }
     }
-    killed
+    reaped
 }
 
 #[cfg(unix)]
@@ -1006,7 +1017,7 @@ impl Running for LinuxVm {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// Whether this kernel can hold a VMM: without it there is no VM here.
@@ -1224,7 +1235,7 @@ mod tests {
         }
         let proc = |pid: u32| [format!("/proc/{pid}/cmdline"), format!("/proc/{pid}/stat")].map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")));
         let before = (proc(left.id()), proc(other.id()));
-        assert_eq!(reap_stale(&dir), 1, "left and other, as they were: {before:?}");
+        assert_eq!(reap_stale(&dir), Reaped { killed: 1, left: 0 }, "left and other, as they were: {before:?}");
         assert!(left.wait().unwrap().code().is_none(), "killed");
         assert!(other.try_wait().unwrap().is_none(), "a process that is not the VM's is left alone");
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
@@ -1250,6 +1261,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn first_thread_ended(pid: u32) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| ending(&stat))
+    }
+
+    /// Stands in for a VM's process that was killed and has not ended: it is ending, for a
+    /// minute, and nothing says whose it is.
+    #[cfg(target_os = "linux")]
+    pub(in crate::vm) fn one_that_is_ending(python: &Path, instance: &Path) -> std::process::Child {
+        let child = std::process::Command::new(python).arg("-c").arg(first_thread_ends()).spawn().unwrap();
+        let ready = std::time::Instant::now();
+        while !ending_unnamed(child.id(), instance) {
+            assert!(ready.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        child
     }
 
     /// A VMM whose first thread has ended runs on, and says its command line no more
@@ -1294,7 +1318,7 @@ mod tests {
         last.wait().unwrap();
         assert!(left.expect("it was held up") && ran_on);
         assert!(made() >= 2000, "no more goes than a save leaves");
-        assert_eq!((stopped, ended), (1, true));
+        assert_eq!((stopped, ended), (Reaped { killed: 1, left: 0 }, true));
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1311,23 +1335,17 @@ mod tests {
         };
         let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Stands in for one: ending, and nothing says whose it is.
-        let mut last = std::process::Command::new(python).arg("-c").arg(first_thread_ends()).spawn().unwrap();
-        let ready = std::time::Instant::now();
-        while !ending_unnamed(last.id(), &dir) {
-            assert!(ready.elapsed() < std::time::Duration::from_secs(10));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let mut last = one_that_is_ending(&python, &dir);
         for name in [VMM_PID, FSD_PID] {
             write_pids(&dir.join(name), &[last.id()]);
         }
-        assert_eq!(reap_stale(&dir), 0, "one not known to be the VM's is not killed");
+        assert_eq!(reap_stale(&dir), Reaped { killed: 0, left: 2 }, "one not known to be the VM's is not killed, and each pidfile names it");
         for name in [VMM_PID, FSD_PID] {
             assert_eq!(read_pids(&dir.join(name)).unwrap(), [last.id()], "{name}");
         }
         last.kill().unwrap();
         last.wait().unwrap();
-        assert_eq!(reap_stale(&dir), 0);
+        assert_eq!(reap_stale(&dir), Reaped::default());
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1359,19 +1377,19 @@ mod tests {
         let pipe = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
         // SAFETY: mkfifo(3) of a NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
-        assert_eq!(reaped(), 0);
+        assert_eq!(reaped(), Reaped::default());
         assert!(std::fs::symlink_metadata(&at).is_err(), "the pipe is gone");
         std::os::unix::fs::symlink(&outside, &at).unwrap();
-        assert_eq!(reaped(), 0);
+        assert_eq!(reaped(), Reaped::default());
         assert!(std::fs::symlink_metadata(&at).is_err(), "the link is gone");
         assert!(outside.exists(), "and not what it led to");
         assert!(left.try_wait().unwrap().is_none(), "what it named there was not killed");
         // Without end: read so far and no further.
         std::fs::File::create(&at).unwrap().set_len(1 << 40).unwrap();
-        assert_eq!(reaped(), 0);
+        assert_eq!(reaped(), Reaped::default());
         assert!(!at.exists());
         std::fs::create_dir_all(at.join("in")).unwrap();
-        assert_eq!(reaped(), 0);
+        assert_eq!(reaped(), Reaped::default());
         assert!(std::fs::symlink_metadata(&at).is_err(), "the folder is gone, with what was in it");
         // No process's number, which kill(2) would take for a group or for all.
         std::fs::write(&at, "0 1 4294967295 2147483648 2147483647 -1 7").unwrap();
@@ -1388,7 +1406,7 @@ mod tests {
         assert!(std::fs::symlink_metadata(&at).unwrap().is_file());
         std::fs::write(&outside, "kept").unwrap();
         assert_eq!(read_pids(&at).unwrap(), [left.id()]);
-        assert_eq!(reaped(), 1, "a pidfile as the node wrote it still stops what it names");
+        assert_eq!(reaped(), Reaped { killed: 1, left: 0 }, "a pidfile as the node wrote it still stops what it names");
         let _ = left.wait();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1634,7 +1652,7 @@ exec sleep 3600
     }
 
     #[cfg(target_os = "linux")]
-    fn python() -> Option<PathBuf> {
+    pub(in crate::vm) fn python() -> Option<PathBuf> {
         find_program("python3", None)
     }
 

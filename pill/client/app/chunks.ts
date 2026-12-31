@@ -71,6 +71,7 @@ const GROUPS = [
       "settings/VaultAdd.tsx",
       "shell/MiniActivityPill.tsx",
       "shell/MobileOtaModal.tsx",
+      "shell/MobilePushPrompt.tsx",
       "shell/MoreSheet.tsx",
       "shell/WhatsNew.tsx",
       "thread/slash/SnippetModal.tsx",
@@ -283,6 +284,7 @@ export const AFTER: readonly string[] = [
   // The `pill.link/secret` form's own page.
   "secret-form/standalone.css",
   "shell/MobileOtaModal.css",
+  "shell/MobilePushPrompt.css",
   "views/icon-choice.css",
 ];
 

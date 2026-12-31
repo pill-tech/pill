@@ -307,6 +307,23 @@ test("fullSuite / stepsFor: the CI's Boat + Chrome suites by what the tree has; 
   assert.ok(!fullSuite(gated, { suite: ["e2e"] }).some((s) => s.name.includes("boot gate")), "--suite e2e: not the app's gate");
   assert.ok(!fullSuite(has(["pill/client/app/package.json", "pill/scripts/tests/app-boot-gate.sh"])).some((s) => s.name.includes("boot gate")), "no build, no dist: no gate");
   assert.equal(slugOf("client/app: boot gate (Chrome)"), "client-app-boot-gate-chrome");
+
+  // The swipe-back suites again in a full Chrome: chrome.sh's headless shell has no overscroll Back of its own to catch.
+  const full = "client/app: swipe-back (full Chrome)";
+  const fullRunner = "pill/client/app/tools/full-chrome-tests.mjs";
+  const swiped = has(["pill/client/app/package.json", "pill/e2e/scripts/offbox-verify.sh", runner, fullRunner]);
+  assert.deepEqual(fullSuite(swiped).map((s) => s.name), ["e2e: build", "client/app: npm test (Chrome)", full, "e2e: pill-e2e --fast (Chrome)"]);
+  const { needs, cwd, cmd, suite } = fullSuite(swiped).find((s) => s.name === full);
+  assert.deepEqual({ needs, cwd, cmd, suite }, { needs: ["e2e: build"], cwd: "pill/client/app", cmd: "npm run test:full-chrome", suite: "app" });
+  assert.deepEqual(stepsFor(fullSuite(swiped), full).map((s) => s.name), ["e2e: build", full], "a bisect probe of it builds first, and runs no other suite");
+  assert.ok(!fullSuite(swiped, { suite: ["e2e"] }).some((s) => s.name === full), "--suite e2e: not the app's");
+  assert.ok(!fullSuite(all).some((s) => s.name === full), "a commit from before the runner: its chrome.sh knows no --full");
+  assert.ok(!fullSuite(has(["pill/client/app/package.json", fullRunner])).some((s) => s.name === full), "no build, no hub: the suites would skip themselves");
+  assert.equal(slugOf(full), "client-app-swipe-back-full-chrome");
+  // The script it names, and the runner that goes by.
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  assert.match(JSON.parse(readFileSync(join(root, "pill/client/app/package.json"), "utf8")).scripts["test:full-chrome"], /node tools\/full-chrome-tests\.mjs$/);
+  assert.ok(existsSync(join(root, fullRunner)));
 });
 
 test("laneOf: the wiki's lanes, heaviest wins", () => {

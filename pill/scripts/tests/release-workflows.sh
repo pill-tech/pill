@@ -795,10 +795,13 @@ PY
 
 # build-release.sh: Cua Driver's provenance is required when asked for, and
 # anything else said is refused rather than read as off.
-mkdir -p "$tmp/web/assets"; echo x >"$tmp/web/index.html"
+mkdir -p "$tmp/web/assets" "$tmp/rustbin"; echo x >"$tmp/web/index.html"
+# The plan asks rustc for its sysroot and commit: no Rust needed.
+printf '#!/bin/sh\n[ "$1" = --print ] && echo /rh/t || echo "commit-hash: c0ffee"\n' >"$tmp/rustbin/rustc"
+chmod +x "$tmp/rustbin/rustc"
 cua_mode() { # <PILL_CUA_SIGSTORE, or - for unset>
   if [ "$1" = - ]; then set -- -u PILL_CUA_SIGSTORE; else set -- PILL_CUA_SIGSTORE="$1"; fi
-  env "$@" SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 bash "$repo/pill/scripts/build-release.sh" 1.2.3 linux "$tmp/web" "$tmp/plan"
+  env "$@" PATH="$tmp/rustbin:$PATH" SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 bash "$repo/pill/scripts/build-release.sh" 1.2.3 linux "$tmp/web" "$tmp/plan"
 }
 for said in "-:--no-sigstore" ":--no-sigstore" "off:--no-sigstore" "0:--no-sigstore" "require:--require-sigstore" "1:--require-sigstore"; do
   exits "build-release.sh: PILL_CUA_SIGSTORE '${said%%:*}'" 0 cua_mode "${said%%:*}"

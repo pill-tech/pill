@@ -1632,7 +1632,7 @@ export async function landed(app, want, view, findings, { ms = want?.ms ?? 10_00
   const end = Date.now() + ms;
   let got = null;
   for (;;) {
-    got = await app.run(expr).catch((e) => (e?.exceptionDetails ? { threw: threwWords(e.exceptionDetails) } : { error: String(e?.message ?? e).slice(0, 200) }));
+    got = await app.run(expr).catch((e) => (e?.exceptionDetails ? { threw: threwWords(e.exceptionDetails) } : { error: String(e?.message ?? e).split("\n")[0].slice(0, 200) }));
     if (got?.route && got?.landmark) return true;
     if (Date.now() >= end) break;
     await sleep(every);
@@ -3648,6 +3648,14 @@ async function mobileOtaViews(app, vp, findings, shot) {
     }
   } else missing("App update, ready", "the window did not come up");
   await app.run(`(window.__pill.showMobileOta(null), true)`);
+  // Beside it, the app's one offer to turn on notifications (shell/MobilePushPrompt.tsx), up by hand the same way.
+  await app.run(`window.__pill.go({ project: null, screen: { kind: "none" } })`);
+  await sleep(250);
+  await app.run(`(window.__pill.showMobilePushPrompt(true), true)`);
+  if (await inTime(`!!document.querySelector('.u-sheet.mpp .mpp-go')`)) await audit("Turn on notifications", "push", { hash: AT.home.hash, el: ".u-sheet.mpp" });
+  else missing("Turn on notifications", "the sheet did not come up");
+  await app.run(`(window.__pill.showMobilePushPrompt(false), true)`);
+  await sleep(250);
   return n;
 }
 

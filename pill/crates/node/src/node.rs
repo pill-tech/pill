@@ -660,6 +660,21 @@ impl Shared {
         }
     }
 
+    /// The worktree the node made for `thread`, by its own store alone; none
+    /// where none is noted, or where that cannot be read (warned of).
+    pub(crate) fn made_worktree(&self, thread: &ThreadId) -> Option<crate::harness_tools::MadeWorktree> {
+        match self.store.worktree(thread) {
+            Ok(noted) => noted.map(|noted| crate::harness_tools::MadeWorktree {
+                tree: self.config.data.join("threads").join(thread.as_str()).join("tree"),
+                repo_root: crate::sessions::expand(&noted.repo_root),
+            }),
+            Err(err) => {
+                tracing::warn!(%thread, error = %err, "where the thread's worktree was made from could not be read");
+                None
+            }
+        }
+    }
+
     /// Vouches to Codex for the git folder of the worktree its run works in,
     /// which is outside that worktree: `git status` there reads it, and is
     /// asked about unless the node says whose it is
@@ -1324,7 +1339,8 @@ impl RunHook for Shared {
         // ([`crate::skill_sync::lay_out`]).
         let folder = own.as_ref().map(|row| std::path::PathBuf::from(&row.folder));
         let owners: Vec<&str> = own.iter().map(|row| row.thread.as_str()).collect();
-        if let Err(why) = crate::harness_tools::clear_legacy_skills(&settings, table, folder.as_deref().map(|folder| (folder, owners.as_slice())), &paths, self.hub_skills()) {
+        let made = own.as_ref().and_then(|row| self.made_worktree(&row.thread));
+        if let Err(why) = crate::harness_tools::clear_legacy_skills(&settings, table, folder.as_deref().map(|folder| (folder, owners.as_slice())), &paths, made.as_ref(), self.hub_skills()) {
             tracing::warn!(harness = %harness, "the node's own skills linked before could not all be taken away: {why}");
         }
         let run = settings::RunValues {
@@ -4058,9 +4074,11 @@ mod tests {
         let at = |row: &crate::store::ThreadRow, folder: &std::path::Path| crate::store::ThreadRow { folder: folder.to_string_lossy().into_owned(), ..row.clone() };
         let own = at(&row, &tree);
         assert_eq!(vouched("codex", &own, false), None, "not noted where it was made from");
+        assert_eq!(shared.made_worktree(&row.thread), None, "nor told of as made");
         let noted = |root: &std::path::Path| crate::store::ThreadWorktree { source: repo.to_string_lossy().into_owned(), repo_root: root.to_string_lossy().into_owned(), branch: None };
         shared.store.set_worktree(&row.thread, &noted(&repo)).unwrap();
         assert_eq!(vouched("codex", &own, false), Some(common.clone()));
+        assert_eq!(shared.made_worktree(&row.thread), Some(crate::harness_tools::MadeWorktree { tree: tree.clone(), repo_root: repo.clone() }));
         assert_eq!(vouched("claude-code", &own, false), None, "Codex's alone");
         assert_eq!(vouched("codex", &own, true), None, "in an Isolated VM");
         assert_eq!(vouched("codex", &at(&row, &dir), false), None, "working elsewhere");

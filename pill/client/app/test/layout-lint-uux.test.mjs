@@ -50,6 +50,7 @@ import {
   uuxProbeVerdict,
   uuxSummary,
 } from "./layout-lint.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const LINT = join(here, "layout-lint.mjs");
@@ -282,12 +283,9 @@ async function page(width = 390, height = 844) {
   const size = (w, h) => send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false }, sessionId);
   await size(width, height);
   await send("Page.enable", {}, sessionId);
-  const run = async (expression) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    // As layout-lint.mjs's run: the page's own exception keeps its details (landed says it threw, not that it was gone).
-    if (r.exceptionDetails) throw Object.assign(new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500)), { exceptionDetails: r.exceptionDetails });
-    return r.result.value;
-  };
+  // As layout-lint.mjs's run: the page's own exception keeps its details (landed says it threw, not that it was gone);
+  // a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(send, sessionId, expression);
   /** A page holding `html` alone, at `hash`, measured by both UUX expressions. */
   const measure = async (html, hash = "#/") => {
     await run(`(() => { document.documentElement.removeAttribute('data-u-dock'); location.hash = ${JSON.stringify(hash)}; document.head.innerHTML = '<style>html,body{margin:0;padding:0;font:13px/16px sans-serif}</style>'; document.body.innerHTML = ${JSON.stringify(html)}; return true; })()`);
@@ -302,7 +300,7 @@ async function page(width = 390, height = 844) {
       ws.close();
       browser.kill("SIGKILL");
       await new Promise((r) => setTimeout(r, 200));
-      await rm(profile, { recursive: true, force: true });
+      await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     },
   };
 }
@@ -1586,16 +1584,18 @@ const fnBody = (text, name) => {
 
 test("browser.mjs's run and a page()'s run keep the page's exceptionDetails on what they throw, as landed reads it", () => {
   const text = readFileSync(join(here, "browser.mjs"), "utf8");
+  // evalInSession's own file, which browser.mjs passes on.
+  const evaluator = readFileSync(join(here, "eval-in-session.mjs"), "utf8");
   // Both evaluators (openApp's run, page()'s runOn) are evalInSession's, whose every throw of the page's exception is
   // pageThrew's, which keeps the details: else the walk's landings say "did not answer" for a throw.
   // (browser-eval.test.mjs holds the behaviour itself, a sync throw and a rejection, against a stand-in page.)
   const PAGE_THREW = "const pageThrew = (exceptionDetails) => Object.assign(new Error(JSON.stringify(exceptionDetails).slice(0, 1500)), { exceptionDetails });";
-  assert.ok(text.includes(PAGE_THREW), "pageThrew keeps exceptionDetails on its error");
+  assert.ok(evaluator.includes(PAGE_THREW), "pageThrew keeps exceptionDetails on its error");
   // Each evaluates the caller's expression through seenOnly, which puts one call before it and leaves it whole, in no
   // try of its own: what it throws is still the reply's exceptionDetails.
   assert.ok(text.includes("const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;"), "seenOnly leaves the expression whole");
   for (const [name, session] of [["run", "sessionId"], ["runOn", "s"]]) {
-    assert.ok(text.includes(`const ${name} = (expression, opts) => evalInSession(send, ${session}, seenOnly(expression), { signal: opts?.signal });`), `const ${name} in browser.mjs is evalInSession's, with nothing after it`);
+    assert.ok(text.includes(`const ${name} = (expression, opts) => evalInSession(send, ${session}, seenOnly(expression), deadlined(opts));`), `const ${name} in browser.mjs is evalInSession's, with nothing after it`);
   }
   // No evaluator there throws the details away: every guard on a reply's exceptionDetails, whatever its name and
   // however its throw is laid out (on its line, the next, or in a block), throws an error that keeps them, or pageThrew's.
@@ -1604,7 +1604,7 @@ test("browser.mjs's run and a page()'s run keep the page's exceptionDetails on w
       const thrown = m[3].replace(/\s+/g, " ");
       return { said: m[0], keeps: /^throw\b/.test(m[3]) && (thrown.includes(`{ exceptionDetails: ${m[1]}.exceptionDetails }`) || thrown === `throw pageThrew(${m[1]}.exceptionDetails);`) };
     });
-  const found = guards(text);
+  const found = guards(`${text}\n${evaluator}`);
   assert.ok(found.length >= 2, `${found.length} exceptionDetails guards found`);
   assert.deepEqual(found.filter((g) => !g.keeps).map((g) => g.said), [], "a guard whose throw drops exceptionDetails");
   // The scanner itself: a throw on its own line, in a block, or of another reply is read whole, and one that drops them is caught.
@@ -1617,6 +1617,190 @@ test("browser.mjs's run and a page()'s run keep the page's exceptionDetails on w
   assert.deepEqual(guards(sample).map((g) => g.keeps), [false, true, false, false]);
   assert.deepEqual(guards("if (r.exceptionDetails)\n  throw Object.assign(new Error('x'), { exceptionDetails: r.exceptionDetails });").map((g) => g.keeps), [true]);
   assert.deepEqual(guards("if (p.exceptionDetails) throw pageThrew(p.exceptionDetails);\nif (p.exceptionDetails) throw pageThrew(q.exceptionDetails);").map((g) => g.keeps), [true, false]);
+});
+
+test("layout-lint.mjs's connectExternal run is evalInSession's too: the page's exception kept, a promise held by the page", () => {
+  const body = fnBody(readFileSync(LINT, "utf8"), "connectExternal");
+  assert.ok(body.includes("const run = (expression, opts) => evalInSession(send, sessionId, expression, "), "connectExternal's run is evalInSession's");
+  assert.equal((body.match(/\bconst run = /g) ?? []).length, 1, "one run, and no other evaluator beside it");
+  assert.doesNotMatch(body, /["']Runtime\.evaluate["']/, "no Runtime.evaluate of its own");
+});
+
+/**
+ * A JavaScript source text with its comments blanked (each character a space, its newlines kept, so lines and columns
+ * stay where they were) and everything else as it is. Strings, templates (their `${}` parts read as code, to any
+ * depth) and regular expressions are read whole first, so a `/*` or `//` inside one (`"image/*"`, `h["/*"]`,
+ * `` `${x}/*` ``, `/["'/*]/`) is not a comment and blanks nothing after it. Whether a `/` opens a regular expression
+ * or divides is told by what came before it, as a reader of the language tells it.
+ */
+const codeOf = (text) => {
+  const n = text.length;
+  const WORDS = new Set(["return", "typeof", "case", "do", "else", "in", "of", "void", "yield", "await", "delete", "instanceof", "new", "throw"]);
+  let out = "";
+  // The last character of code that is not a space ("/x" after a regular expression): whether a `/` next divides.
+  let prev = "";
+  const blank = (s) => s.replace(/[^\n]/g, " ");
+  const regexMayStart = () => {
+    if (prev === "" || "([{,;:=!&|?+-*%<>~^".includes(prev)) return true;
+    const word = /[A-Za-z_$]/.test(prev) && out.match(/([A-Za-z_$][\w$]*)\s*$/);
+    return !!word && WORDS.has(word[1]);
+  };
+  // Code, up to its end or (in a template's `${}`) the `}` closing it; where it stopped.
+  const code = (i, inTemplate) => {
+    let depth = 0;
+    while (i < n) {
+      const c = text[i];
+      const d = text[i + 1];
+      if (c === "/" && d === "/") {
+        const e = text.indexOf("\n", i);
+        const end = e < 0 ? n : e;
+        out += blank(text.slice(i, end));
+        i = end;
+      } else if (c === "/" && d === "*") {
+        const e = text.indexOf("*/", i + 2);
+        const end = e < 0 ? n : e + 2;
+        out += blank(text.slice(i, end));
+        i = end;
+      } else if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (j < n && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+        j = Math.min(j + 1, n);
+        out += text.slice(i, j);
+        i = j;
+        prev = c;
+      } else if (c === "`") {
+        i = template(i);
+        prev = "`";
+      } else if (c === "/" && regexMayStart()) {
+        let j = i + 1;
+        let inClass = false;
+        for (; j < n && text[j] !== "\n"; j++) {
+          if (text[j] === "\\") j++;
+          else if (text[j] === "[") inClass = true;
+          else if (text[j] === "]") inClass = false;
+          else if (text[j] === "/" && !inClass) break;
+        }
+        for (j++; j < n && /[a-z]/i.test(text[j]); j++);
+        out += text.slice(i, j);
+        i = j;
+        prev = "/x";
+      } else {
+        if (c === "{") depth++;
+        else if (c === "}") {
+          if (inTemplate && depth === 0) {
+            out += c;
+            return i + 1;
+          }
+          depth--;
+        }
+        if (!/\s/.test(c)) prev = c;
+        out += c;
+        i++;
+      }
+    }
+    return i;
+  };
+  // A template from its opening backquote, its `${}` parts read as code; where it ended.
+  const template = (i) => {
+    out += "`";
+    for (i++; i < n; ) {
+      const c = text[i];
+      if (c === "\\") {
+        out += text.slice(i, i + 2);
+        i += 2;
+      } else if (c === "`") {
+        out += c;
+        return i + 1;
+      } else if (c === "$" && text[i + 1] === "{") {
+        out += "${";
+        prev = "{";
+        i = code(i + 2, true);
+      } else {
+        out += c;
+        i++;
+      }
+    }
+    return i;
+  };
+  code(0, false);
+  return out;
+};
+
+/** A key asking CDP itself to await a promise, quoted or not, set to `true` or `!0`. */
+const CDP_AWAIT = /(?:["']awaitPromise["']|\bawaitPromise)\s*:\s*(true|!0)\b/;
+/**
+ * The executable calls asking CDP itself to await a promise (`awaitPromise` set to true) in a source text: its comments
+ * left out (codeOf), so a doc saying what evalInSession replaces is not one, while every line of code is read.
+ * Each as `line N: <the line>`.
+ */
+const cdpAwaits = (text) => codeOf(text).split("\n").flatMap((l, i) => (CDP_AWAIT.test(l) ? [`line ${i + 1}: ${l.trim().slice(0, 160)}`] : []));
+/**
+ * The lines of code codeOf blanked whole though they do not read as a comment: a string or pattern taken for one. A line
+ * reads as one by how it starts, or by going on from a block comment that starts its own line, its lines starred or not.
+ */
+const blindLines = (text) => {
+  const code = codeOf(text).split("\n");
+  let open = false;
+  return text.split("\n").flatMap((l, i) => {
+    if (code[i].trim()) open = false;
+    if (!l.trim() || code[i].trim()) return [];
+    const reads = open || /^\s*(\*|\/\*|\/\/)/.test(l);
+    if (/^\s*\/\*/.test(l)) open = true;
+    if (l.replace(/^\s*\/\*/, "").includes("*/")) open = false;
+    return reads ? [] : [i + 1];
+  });
+};
+
+test("no test or shot harness asks CDP to await a promise: each goes through evalInSession, the page holding it", () => {
+  // CDP's `awaitPromise` holds the promise only weakly: a pending one the GC takes fails as "Promise was collected".
+  const files = readdirSync(here).filter((f) => f.endsWith(".mjs"));
+  assert.ok(files.length > 100, `${files.length} .mjs files read`);
+  const texts = new Map(files.map((f) => [f, readFileSync(join(here, f), "utf8")]));
+  const found = files.flatMap((f) => cdpAwaits(texts.get(f)).map((at) => `${f} ${at}`));
+  assert.deepEqual(found, [], "a direct Runtime.evaluate awaiting a promise over CDP");
+  // Every line of every file is read: none is blanked as a comment that does not read as one, and the text keeps its
+  // length and its lines.
+  for (const [f, text] of texts) {
+    assert.equal(codeOf(text).length, text.length, `${f}: codeOf keeps the length`);
+    assert.deepEqual(blindLines(text), [], `${f}: lines of code read as a comment`);
+  }
+  // Its samples made of parts, so this file holds no such call of its own.
+  const key = "await" + "Promise";
+  const yes = `${key}: true`;
+  const call = `const r = await send("Runtime.evaluate", { expression, ${yes}, returnByValue: true });`;
+  // A call where a string-blind scanner once saw none (static-host.test.mjs read from line 91 to 346 as one comment):
+  // one put into that file's code is found there.
+  const host = texts.get("static-host.test.mjs").split("\n");
+  for (const at of [150, 300].filter((n) => n < host.length)) {
+    const put = [...host.slice(0, at - 1), call, ...host.slice(at - 1)].join("\n");
+    assert.deepEqual(cdpAwaits(put).map((x) => x.split(":")[0]), [`line ${at}`], `static-host.test.mjs with a call at line ${at}`);
+  }
+  // The scanner itself: code is caught however it is laid out, after anything a string, a template or a pattern
+  // holds; a comment or a doc saying it is not.
+  const caught = (src) => cdpAwaits(src).length;
+  assert.equal(caught(call), 1);
+  assert.equal(caught(`send("Runtime.evaluate", {\n  expression,\n  ${key} :  true,\n});`), 1);
+  assert.equal(caught(`send("Runtime.evaluate", { expression, ${key}: !0 });`), 1);
+  assert.equal(caught(`send("Runtime.evaluate", { expression, "${key}": true });`), 1, "a quoted key");
+  assert.equal(caught(`send("Runtime.evaluate", { expression, '${key}': !0 });`), 1, "a single-quoted key");
+  assert.equal(caught(`const accept = "image/*";\nconst h = {};\nh["/*"] = 1;\n${call}\nconst end = "*/";`), 1, "after a string holding /*");
+  assert.equal(caught(`const a = "say \\"/*\\" here", b = 'it\\'s /*';\n${call}\n// */`), 1, "after escaped quotes around /*");
+  assert.equal(caught(`const glob = \`\${dir}/*\`;\n${call}\nconst t = \`*/\`;`), 1, "after a template holding /*");
+  assert.equal(caught(`const t = \`a \${\`b /* \${"c"}\`} d\`;\n${call}\n/* */`), 1, "after templates within templates");
+  assert.equal(caught(`const re = /["'/*]/g, half = 4 / 2, url = "http://x";\n${call}\nconst q = '*/';`), 1, "after a pattern, a division and a // in a string");
+  assert.equal(caught(`if (ok) return /\\/*$/.test(p);\n${call}`), 1, "after a pattern starting \\/*");
+  assert.equal(caught(`/**\n * what \`Runtime.evaluate({ ${yes} })\` gives\n */\nconst x = 1;`), 0, "a doc comment");
+  assert.equal(caught(`  // once: { ${yes} }\nconst x = 1;`), 0, "a line comment");
+  assert.equal(caught(`const x = 1; // once: { ${yes} }`), 0, "a comment after code");
+  assert.equal(caught(`const x = 1; /* { ${yes} } */ const y = 2;`), 0, "a block comment within a line");
+  assert.equal(caught(`send("Runtime.evaluate", { expression, ${key}: false });`), 0);
+  assert.equal(caught(`const ok = c.params?.${key} !== true;`), 0);
+  assert.equal(caught(texts.get("eval-in-session.mjs")), 0, "eval-in-session.mjs's doc saying what evalInSession gives in its stead");
+  // A string or pattern taken for a comment is said: the check above would catch the scanner going blind again.
+  assert.deepEqual(blindLines(`const a = "image/*";\nconst b = 1;\n/* */`), []);
+  assert.deepEqual(blindLines(`/** a doc\n    going on unstarred */\nconst b = 1;`), [], "a doc's unstarred lines");
+  assert.deepEqual(blindLines(`const a = 1; /* once\nconst b = 2;\n*/`), [2], "lines blanked from a /* within a line");
+  assert.deepEqual(codeOf("a /* b */ c // d\ne").replace(/ +/g, " "), "a c \ne");
 });
 
 test("the fleet's, What's New's and update-over-offline floors read each view after it landed, through auditView's after", () => {

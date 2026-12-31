@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
-import { HOVER_FLAGS } from "./browser.mjs";
+import { HOVER_FLAGS, evalInSession } from "./browser.mjs";
 
 const DIST = resolve(dirname(fileURLToPath(import.meta.url)), "../dist-secrets");
 const argv = process.argv.slice(2);
@@ -430,7 +430,8 @@ for (const finger of [false, true]) {
     const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await raw("Target.attachToTarget", { targetId, flatten: true });
     const send = (method, params) => raw(method, params, sessionId);
-    const run = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.value;
+    // The page's own exception reads as no value, as it always has here; a promise is held by the page till it settles.
+    const run = (expression) => evalInSession(send, sessionId, expression).catch((e) => (e?.exceptionDetails ? undefined : Promise.reject(e)));
     const until = async (state) => {
       const t0 = Date.now();
       while (!(await run(`!!document.querySelector('[data-state="${state}"]')`))) {

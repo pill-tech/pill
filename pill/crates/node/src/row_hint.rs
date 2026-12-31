@@ -28,7 +28,7 @@ const TARGET_CHARS: usize = 40;
 
 /// The most bytes of an answer read for its count. A longer one says none:
 /// its drawer counts it when it is opened.
-const ANSWER_BYTES: usize = 1024 * 1024;
+pub(crate) const ANSWER_BYTES: usize = 1024 * 1024;
 
 /// How an answer is counted, kept from a call to its return.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,7 +467,7 @@ fn change(before: &str, after: &str) -> Plan {
 /// An answer out of the envelope a tool server puts it in
 /// (`{"content": [{"type": "text", "text": …}]}`), or that list alone. None
 /// for one in none.
-fn unboxed(text: &str) -> Option<String> {
+pub(crate) fn unboxed(text: &str) -> Option<String> {
     if !text.contains("\"text\"") {
         return None;
     }

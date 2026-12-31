@@ -1442,6 +1442,26 @@ pub(crate) fn provider_named(name: &str) -> R<()> {
     pill_proto::places::check_sandbox_provider_name(name.trim()).or_else(invalid)
 }
 
+/// Whether none of `providers` but `provider` itself has `name`, case aside.
+fn provider_name_free<'a>(providers: impl IntoIterator<Item = &'a SandboxProvider>, provider: &SandboxProviderId, name: &str) -> R<()> {
+    if providers.into_iter().any(|p| &p.id != provider && p.name.eq_ignore_ascii_case(name)) {
+        return conflict(format!("a provider is named {name} already"));
+    }
+    Ok(())
+}
+
+/// A provider's new name a thread proposes, checked as the member's yes would
+/// check it, before he is asked (`setting::proposal_checked`): a provider's
+/// name, and no other's. Another's only of the providers the thread's work
+/// reaches (`mine`): a name taken by one it does not is asked about, so no
+/// refusal tells it that provider is there.
+pub(crate) fn provider_rename_checked(ctx: &Ctx, mine: &Reaching, a: &SandboxProviderUpdate) -> R<()> {
+    let Some(name) = a.name.as_deref().map(str::trim) else { return Ok(()) };
+    provider_named(name)?;
+    let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+    provider_name_free(providers.iter().filter(|p| pill_proto::targets::provider_covers(Some(mine), p)), &a.provider, name)
+}
+
 pub(crate) fn sandbox_provider_add(ctx: &mut Ctx, a: &SandboxProviderAdd) -> R<Output> {
     ctx.owner("sandbox_provider.add", "adds a sandbox provider")?;
     let plugin = a.plugin.trim();
@@ -1533,9 +1553,7 @@ pub(crate) fn sandbox_provider_update(ctx: &mut Ctx, a: &SandboxProviderUpdate) 
     let mut changed = Vec::new();
     if let Some(name) = a.name.as_deref().map(str::trim) {
         provider_named(name)?;
-        if row.sandbox_providers.iter().any(|p| p.id != a.provider && p.name.eq_ignore_ascii_case(name)) {
-            return conflict(format!("a provider is named {name} already"));
-        }
+        provider_name_free(&row.sandbox_providers, &a.provider, name)?;
         if row.sandbox_providers[at].name != name {
             row.sandbox_providers[at].name = name.to_owned();
             changed.push("name");

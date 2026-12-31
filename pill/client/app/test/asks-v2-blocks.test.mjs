@@ -17,6 +17,7 @@ import { openApp } from "./browser.mjs";
 import { bareControls } from "./controls.mjs";
 import { ENDS, ROUND } from "./pill-ends.mjs";
 import { load } from "./ts.mjs";
+import { inViewFrames as askViewFrames } from "./view-frames.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -79,6 +80,7 @@ test("media and places in words, as pure functions: what may be shown, what it i
   assert.equal(M.mediaKindOf({ src: "a/b.bin", media_kind: "audio" }), "audio", "as it says first");
   assert.equal(M.mediaKindOf({ src: `sha256:${"ab".repeat(32)}` }), "image");
   assert.equal(M.mediaKindOf({ src: "a/b.bin" }), null);
+  for (const src of ["a/plan.dxf", `sha256:${"ab".repeat(32)}`]) assert.equal(M.mediaKindOf({ src, mime: "image/vnd.dxf" }), null, `a drawing no browser draws: ${src}`);
   assert.equal(M.mediaName({ src: `sha256:${"ab".repeat(32)}` }), "Picture", "never a hash");
   assert.equal(M.mediaName({ src: "pill-att://att_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "Clip"), "Clip", "never an attachment's id");
   assert.equal(M.mediaName({ src: "shots/hero.png" }), "hero.png");
@@ -195,24 +197,9 @@ const fullGeometry = (full) => `(() => {
     inside: !!f.closest('.sheet, .rbk-ci, .akv-a, .rbk-html'), overflowX: document.documentElement.scrollWidth > innerWidth + 1 };
 })()`;
 
-/** Runs `expression` in every sandboxed view page open now: Chrome draws each in a process of its own, a target apart. */
-const viewSessions = new Map();
+/** What every view's frame open now said of `expression`: at least one took it. */
 async function inViewFrames(app, expression) {
-  const out = [];
-  const { targetInfos } = await app.cdp("Target.getTargets", {});
-  for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
-    try {
-      let session = viewSessions.get(t.targetId);
-      if (!session) {
-        ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
-        viewSessions.set(t.targetId, session);
-      }
-      const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-      out.push(r.result?.value);
-    } catch {
-      // A page that has gone since it was listed.
-    }
-  }
+  const out = await askViewFrames(app, expression);
   assert.ok(out.some(Boolean), `no view page took it: ${J(out)}`);
   return out;
 }

@@ -3898,7 +3898,7 @@ async fn whisper_stays_loaded_on_a_private_unix_socket_and_falls_back_when_it_cr
     let scratch = Scratch::new("dictation-resident-whisper");
     let data = scratch.dir.join("hub");
     let (model, dir) = whisper_installed(&data);
-    let pool = Arc::new(ResidentPool::with_times(data.clone(), None, Duration::from_millis(1500), Duration::from_secs(20)));
+    let pool = Arc::new(ResidentPool::with_times(data.clone(), None, Duration::from_millis(1500), Duration::from_millis(1500), Duration::from_secs(20)));
     let backend = RunnerBackend::new(None, Some(data.clone()), |_| None).with_resident(pool.clone());
     assert!(backend.has_resident(LocalRuntime::WhisperGgml) && backend.takes_bytes(LocalRuntime::WhisperGgml, &wav()));
     assert!(!backend.takes_bytes(LocalRuntime::WhisperGgml, AUDIO), "a recording that is not a WAV is written to a file first");
@@ -4105,6 +4105,64 @@ async fn a_recording_given_up_on_part_way_reaps_the_worker_and_never_leaks_its_w
     let why = pool.transcribe(&lying, Input::Samples { rate: 16_000, samples: &[0.0; 5] }, soon()).await.unwrap_err();
     assert!(why.contains("out of step"), "{why}");
     assert!(pool.view().is_none(), "reaped");
+}
+
+/// Parakeet's worker holds what its longest recording took until it ends:
+/// after one over a minute it is kept for the next segment, then reaped soon,
+/// not in five minutes. A mic press meanwhile loads a fresh one, kept as
+/// long as any, but never takes the worker from a recording that has it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_recordings_worker_is_reaped_soon_or_swapped_for_a_fresh_one_as_the_mic_is_pressed() {
+    use pill_hub::dictation_runners::process_alive;
+    let Some(c_api) = fake_sherpa("2.0.3") else { return eprintln!("no C compiler: skipped") };
+    let scratch = Scratch::new("dictation-resident-long");
+    let model = parakeet_model_dir(&scratch.dir.join("model"));
+    let long_ttl = Duration::from_millis(1500);
+    let pool = ResidentPool::with_times(scratch.dir.join("hub"), Some(worker_exe()), Duration::from_secs(300), long_ttl, Duration::from_secs(20));
+    let spec = parakeet_spec(worker_exe(), &c_api, &model);
+    let of = |n: usize| {
+        let (pool, spec) = (&pool, &spec);
+        async move { pool.transcribe(spec, Input::Samples { rate: 16_000, samples: &vec![0.0; n] }, soon()).await.unwrap() }
+    };
+    let (minute, long) = (60 * 16_000, 61 * 16_000);
+    let pid = || pool.view().and_then(|v| v.pid).map(|pid| pid as i32);
+
+    assert!(!of(minute).await.1);
+    let first = pid().expect("kept");
+    tokio::time::sleep(long_ttl * 2).await;
+    assert_eq!(pid(), Some(first), "a minute's recording: kept its whole time");
+
+    // Two segments, one after the other, by the one worker; then it goes.
+    for _ in 0..2 {
+        assert_eq!(of(long).await, (format!("heard {long} samples at 16000"), true));
+        assert_eq!(pid(), Some(first), "kept for the next segment");
+    }
+    until(Duration::from_secs(10), || pool.view().is_none().then_some(())).await.expect("reaped soon after");
+    until(Duration::from_secs(10), || (!process_alive(first)).then_some(())).await.expect("its process, and so its memory, gone");
+    assert!(!pool.failed_recently(&spec.key), "never counted against its model");
+
+    // A mic press before that: a fresh one at once, kept past the short time
+    // though it is not used.
+    assert!(!of(long).await.1, "loaded again");
+    let swollen = pid().expect("kept a moment");
+    assert!(pool.warm(spec.clone()));
+    let fresh = until(Duration::from_secs(20), pid).await.expect("loaded afresh");
+    assert_ne!(fresh, swollen);
+    until(Duration::from_secs(10), || (!process_alive(swollen)).then_some(())).await.expect("the old one gone");
+    tokio::time::sleep(long_ttl * 2).await;
+    assert_eq!(pid(), Some(fresh), "a fresh one is kept as long as any");
+    assert!(pool.warm(spec.clone()));
+    assert_eq!(pid(), Some(fresh), "and a mic press keeps it");
+
+    // Never from under a recording: this one takes 5 s, past the short time.
+    of(long).await;
+    let (said, ()) = tokio::join!(of(4321), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(pool.warm(spec.clone()));
+    });
+    assert_eq!(said, ("heard 4321 samples at 16000".to_owned(), true));
+    until(Duration::from_secs(10), || pool.view().is_none().then_some(())).await.expect("reaped soon after it");
 }
 
 /// A load reaped, or another model asked for, while it runs is dropped

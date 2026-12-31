@@ -2412,9 +2412,13 @@ mod real_git {
             })
             .collect();
         made_of(&own, &["fast-import", "--quiet"], &commits);
+        // (The other commits are of the time it is, and have no `sub/inner`.)
+        let many = good(&own, &["rev-list", "many"]);
+        let many: std::collections::HashSet<&str> = many.lines().collect();
         let mut starts = std::collections::BTreeMap::<String, Vec<String>>::new();
         for line in good(&own, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"]).lines() {
             let (id, kind) = line.split_once(' ').unwrap();
+            let kind = if kind == "commit" && !many.contains(id) { "another commit" } else { kind };
             starts.entry(id[..4].to_owned()).or_default().push(kind.to_owned());
         }
         let shared_with = |other: &str| {

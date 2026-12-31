@@ -1131,8 +1131,12 @@ deploy_linux() { # archive reload
   id=""
   tmp=""
   trap cleanup_box EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  # The ) on a line of its own is for bash 5.2: see interrupts in
+  # pill/scripts/install.sh.
+  trap 'exit 130
+)' INT
+  trap 'exit 143
+)' TERM
   new_tmp
   make_source
   start_box "$src_dir"
@@ -1313,8 +1317,11 @@ case "$cmd" in
       return "$rc"
     }
     trap cleanup_warm EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    # Their ) as in deploy_linux's.
+    trap 'exit 130
+)' INT
+    trap 'exit 143
+)' TERM
     new_tmp
     make_source
     ttl=10800
@@ -1771,8 +1778,11 @@ case "$cmd" in
       [ "$(uname -s)" = Darwin ] || fail "PillNode.app is made, signed and run on macOS"
       tmp=""
       trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
-      trap 'exit 130' INT
-      trap 'exit 143' TERM
+      # Their ) as in deploy_linux's.
+      trap 'exit 130
+)' INT
+      trap 'exit 143
+)' TERM
       new_tmp
       mkdir -p "$app_dir"
       if [ "$use_staged" = 0 ]; then
@@ -1998,8 +2008,11 @@ case "$cmd" in
     fi
     tmp=""
     trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    # Their ) as in deploy_linux's.
+    trap 'exit 130
+)' INT
+    trap 'exit 143
+)' TERM
     new_tmp
     mkdir -p "$(dirname "$bin")"
     if [ "$use_staged" = 0 ]; then

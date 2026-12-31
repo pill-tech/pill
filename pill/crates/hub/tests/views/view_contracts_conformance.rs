@@ -53,8 +53,22 @@ fn plugins_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
 
+/// The manifest of a built-in these suites read by name.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "better-stack" => plugins_dir().join("integrations/better-stack/pill-plugin.json"),
+        "coingecko" => plugins_dir().join("integrations/coingecko/pill-plugin.json"),
+        "github" => plugins_dir().join("integrations/github/pill-plugin.json"),
+        "openscad" => plugins_dir().join("integrations/openscad/pill-plugin.json"),
+        "perplexity" => plugins_dir().join("integrations/perplexity/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn built_in(name: &str) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(plugins_dir().join("integrations").join(name).join("pill-plugin.json")).unwrap()).unwrap()
+    serde_json::from_str(&std::fs::read_to_string(manifest_of(name)).unwrap()).unwrap()
 }
 
 fn entry(id: &str, raw: Value) -> Entry {

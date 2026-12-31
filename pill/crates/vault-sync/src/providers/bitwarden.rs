@@ -141,7 +141,7 @@ impl BitwardenAdapter {
         let names = Names { folders: s.names(&["list", "folders"]).await?, collections: s.names(&["list", "collections"]).await? };
         let list = listed.as_array().ok_or_else(unreadable)?;
         let items = list.iter().filter_map(|v| bw_item(v, &names, &req.secrets.salt)).filter(|item| scope_takes(&req.scope, item)).collect();
-        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None })
     }
 
     async fn push_bw(&self, s: &BwSession<'_>, req: &PushRequest) -> Result<PushOutcome, SyncError> {
@@ -194,7 +194,7 @@ impl BitwardenAdapter {
         let projects = names_of(&projects);
         let list = listed.as_array().ok_or_else(unreadable)?;
         let items = list.iter().filter_map(|v| bws_item(v, &projects, &req.secrets.salt)).filter(|item| scope_takes(&req.scope, item)).collect();
-        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None })
     }
 
     async fn fetch_bws(&self, token: &Zeroizing<String>, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {

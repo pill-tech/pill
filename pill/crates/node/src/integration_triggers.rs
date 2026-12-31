@@ -1455,6 +1455,15 @@ echo "{\"success\":true,\"data\":{\"messages\":$list,\"page\":{\"has_more\":$mor
         }
     }
 
+    /// Changes a file a poll may be reading: written beside it and moved
+    /// into place, so a poll reads the old text or the new, never an empty
+    /// or half-written file.
+    fn put_whole(at: &Path, text: &str) {
+        let beside = at.with_extension("new");
+        std::fs::write(&beside, text).unwrap();
+        std::fs::rename(beside, at).unwrap();
+    }
+
     /// A poll that pages oldest first, 100 at most, after `--since`, over
     /// as many items as `$EX_STATE/total` says (`t0001`, `t0002`...).
     const PAGES: &str = "#!/bin/sh\necho \"$*\" >> \"$EX_STATE/args\"\nsince=0\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"--since\" ]; then since=$(echo \"$2\" | sed 's/^t0*//'); [ -z \"$since\" ] && since=0; shift; fi; shift; done\ntotal=$(cat \"$EX_STATE/total\")\ni=$((since + 1)); n=0\nwhile [ $i -le $total ] && [ $n -lt 100 ]; do printf '{\"id\": %d, \"at\": \"t%04d\"}\\n' $i $i; i=$((i+1)); n=$((n+1)); done\n";
@@ -1482,7 +1491,7 @@ echo "{\"success\":true,\"data\":{\"messages\":$list,\"page\":{\"has_more\":$mor
         assert_eq!(&calls[1..4], ["list --since t0100 --limit 100", "list --since t0200 --limit 100", "list --since t0250 --limit 100"]);
         assert!(frames.lines().is_empty(), "nothing from before it was turned on: {:?}", frames.lines());
         // A new one: passed on, alone.
-        std::fs::write(state.join("total"), "251").unwrap();
+        put_whole(&state.join("total"), "251");
         let lines = frames.wait("the new item", |f| Some(f.lines()).filter(|l| !l.is_empty())).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         let lines_after = frames.lines();
@@ -1538,7 +1547,7 @@ printf '\n  ]\n}\n'
         assert_eq!(calls[2], calls[1], "nothing newer: it stays");
         assert!(frames.lines().is_empty(), "nothing from before it was turned on: {:?}", frames.lines());
         // Three new, in one poll: each passed on once, oldest first.
-        std::fs::write(state.join("total"), "153").unwrap();
+        put_whole(&state.join("total"), "153");
         let lines = frames.wait("the three new events", |f| Some(f.lines()).filter(|l| l.len() >= 3)).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(frames.lines().len(), 3, "each once: {:?}", frames.lines());
@@ -2183,9 +2192,7 @@ echo '],"page":{"has_more":false}}}'
         let calls = |state: &Path| std::fs::read_to_string(state.join("args")).unwrap_or_default().lines().count();
         frames.wait("a few polls", |_| (calls(&state) >= 4).then_some(())).await;
         assert!(frames.lines().is_empty(), "nothing changed: {:?}", frames.lines());
-        // Whole, as a rename is: never read half written.
-        std::fs::write(state.join("next"), "EnRoute").unwrap();
-        std::fs::rename(state.join("next"), state.join("now")).unwrap();
+        put_whole(&state.join("now"), "EnRoute");
         let lines = frames.wait("the change", |f| Some(f.lines()).filter(|l| !l.is_empty())).await;
         let seen = calls(&state);
         frames.wait("a few more polls", |_| (calls(&state) >= seen + 3).then_some(())).await;
@@ -2299,11 +2306,8 @@ done
             served
         }
 
-        /// Written beside and moved into place: never read half written.
         fn put(&self, file: &str, text: &str) {
-            let beside = self.state.join(format!("{file}.new"));
-            std::fs::write(&beside, text).unwrap();
-            std::fs::rename(beside, self.state.join(file)).unwrap();
+            put_whole(&self.state.join(file), text);
         }
 
         /// One chat, its last message `last`, answered as JSON in a text.

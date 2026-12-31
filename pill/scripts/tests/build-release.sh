@@ -11,7 +11,8 @@
 # checkout, Cargo home and rustup home are remapped for rustc and for the
 # C and C++ cc-rs compiles alike (CFLAGS_<target>, CXXFLAGS_<target>,
 # after any already set), and for the host's rustc (proc macros, build
-# scripts) through the RUSTC_WRAPPER it writes, tested here on its own, and
+# scripts) through the RUSTC_WRAPPER it writes, tested here on its own, that
+# std's files keep rustc's own name for them where rust-src is installed, and
 # that cargo is run through the link at one fixed path, under a lock that
 # lets one release build at a time through and stops a build that lost it
 # before it packs. And the Redpill speedup's two: a prebuilt web app
@@ -71,6 +72,19 @@ check() { # <name> <command...>: passes when the command succeeds
 mkdir -p "$tmp/app"
 printf '<!doctype html>' >"$tmp/app/index.html"
 
+# A rustc that says the sysroot and commit it is told to: no Rust needed.
+mkdir -p "$tmp/rustbin"
+cat >"$tmp/rustbin/rustc" <<'RUSTC'
+#!/bin/sh
+case "$*" in
+  "--print sysroot") echo "$STUB_SYSROOT" ;;
+  -vV) echo "rustc 1.2.3"; [ -z "$STUB_COMMIT" ] || echo "commit-hash: $STUB_COMMIT"; echo "host: x" ;;
+  *) echo "stub rustc: $*" >&2; exit 1 ;;
+esac
+RUSTC
+chmod +x "$tmp/rustbin/rustc"
+stub_rust=(PATH="$tmp/rustbin:$PATH" STUB_SYSROOT=/rh/toolchains/t/ STUB_COMMIT=c0ffee)
+
 # The plan alone, with nothing inherited that would change it.
 plan() { # [VAR=value...] -- version os
   local -a vars=()
@@ -83,7 +97,8 @@ plan() { # [VAR=value...] -- version os
     -u CFLAGS_x86_64_unknown_linux_musl -u CXXFLAGS_x86_64_unknown_linux_musl -u CFLAGS_aarch64_unknown_linux_musl -u CXXFLAGS_aarch64_unknown_linux_musl \
     -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS -u CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS -u PILL_EXTRA_RUSTFLAGS \
     -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR -u CL_FLAGS -u PILL_XWIN_CACHE \
-    SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 PILL_MUSL_CACHE_DIR="$tmp/musl-cache" ${vars[@]+"${vars[@]}"} \
+    SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 PILL_MUSL_CACHE_DIR="$tmp/musl-cache" \
+    "${stub_rust[@]}" ${vars[@]+"${vars[@]}"} \
     bash "$script" "$1" "$2" "$tmp/app" "$tmp/out-dir"
 }
 
@@ -174,7 +189,7 @@ says "  ... libkrun's Windows build and net" "$tmp/out" "vm: x86_64=libkrun+net"
 says_text "  ... the C runtime linked in, no PDB named" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix="
 if grep -q '^RUSTFLAGS=' "$tmp/out"; then bad "  ... and no RUSTFLAGS, which would take their place"; else ok "  ... and no RUSTFLAGS, which would take their place"; fi
 says "  ... and the desktop app's installer" "$tmp/out" "desktop installer: pill-desktop-v0.1.1-windows-x86_64.exe"
-exits "windows, a version its programs would not say" 2 env -u PILL_BUILD_VERSION SOURCE_DATE_EPOCH=1700000000 TMPDIR=/nonexistent PILL_RELEASE_PLAN_ONLY=0 bash "$script" 9.8.7 windows "$tmp/app" "$tmp/out-dir"
+exits "windows, a version its programs would not say" 2 env -u PILL_BUILD_VERSION SOURCE_DATE_EPOCH=1700000000 TMPDIR=/nonexistent PILL_RELEASE_PLAN_ONLY=0 "${stub_rust[@]}" bash "$script" 9.8.7 windows "$tmp/app" "$tmp/out-dir"
 if [ "$(uname -s)" = Linux ]; then says_text "  ... said, before anything is built" "$tmp/err" "not 9.8.7: set PILL_BUILD_VERSION=9.8.7; nothing was built"; fi
 check "every program built for windows is held to the version packed" grep -qF -- '--check-versioninfo --expected-version "$version" "$out/bin/x86_64" || exit 1' "$script"
 # The Tauri CLI on Linux packs nothing, for Windows either, where pkg-config
@@ -205,6 +220,7 @@ says_text "  ... rustc's link to it" "$tmp/out" "--remap-path-prefix=/tmp/pill-r
 says "  ... cargo through the link at one fixed path" "$tmp/out" "cargo runs through: /tmp/pill-release-src (a link to the checkout)"
 says_text "  ... rustc's Cargo home" "$tmp/out" "--remap-path-prefix=/ch=/cargo"
 says_text "  ... rustc's rustup home" "$tmp/out" "--remap-path-prefix=/rh=/rustup"
+says_text "  ... and rust-src, inside it, after it" "$tmp/out" "--remap-path-prefix=/rh=/rustup --remap-path-prefix=/rh/toolchains/t/lib/rustlib/src/rust=/rustc/c0ffee "
 for t in aarch64_apple_darwin x86_64_apple_darwin; do
   says "  ... CFLAGS_$t" "$tmp/out" "CFLAGS_$t=$maps"
   says "  ... CXXFLAGS_$t" "$tmp/out" "CXXFLAGS_$t=$maps"
@@ -228,7 +244,7 @@ says "  ... the other target's untouched" "$tmp/out" "CFLAGS_x86_64_apple_darwin
 # that is set, and reads CL_FLAGS, clang-cl's.
 cl_maps="/clang:-ffile-prefix-map=$repo=/build /clang:-ffile-prefix-map=/tmp/pill-release-src=/build /clang:-ffile-prefix-map=/ch=/cargo /clang:-ffile-prefix-map=/rh=/rustup /clang:-ffile-prefix-map=/xw=/xwin"
 exits "windows (MSVC), the paths remapped" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh PILL_XWIN_CACHE=/xw/ -- 0.1.1 windows
-says "  ... rustc's, in the target's own flags" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup"
+says "  ... rustc's, in the target's own flags" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup --remap-path-prefix=/rh/toolchains/t/lib/rustlib/src/rust=/rustc/c0ffee"
 says "  ... clang-cl's, and Microsoft's headers" "$tmp/out" "CL_FLAGS=$cl_maps"
 if grep -q '^C\(XX\)\{0,1\}FLAGS_' "$tmp/out"; then bad "  ... none where cargo-xwin would write over them"; else ok "  ... none where cargo-xwin would write over them"; fi
 says "  ... the host's rustc, through the wrapper" "$tmp/out" "host rustc: the same maps, through RUSTC_WRAPPER (then rustc itself)"
@@ -256,6 +272,68 @@ says_text "  ... rustc's maps without it" "$tmp/out" "--remap-path-prefix=/ch=/c
 says "  ... the C maps too" "$tmp/out" "CFLAGS_$lg=$maps"
 exits "a home that is / itself" 0 plan CARGO_HOME=/ RUSTUP_HOME=/rh -- 0.1.1 linux
 says_text "  ... stays /" "$tmp/out" "--remap-path-prefix=/=/cargo"
+# A rustc that does not say where rust-src would be, or its own name for it.
+exits "no sysroot stops the build" 1 plan STUB_SYSROOT= -- 0.1.1 linux
+says_text "  ... and says so" "$tmp/err" "rustc does not say its sysroot ('') and commit-hash ('c0ffee')"
+exits "no commit-hash stops the build" 1 plan STUB_COMMIT= -- 0.1.1 linux
+says_text "  ... and says so" "$tmp/err" "rustc does not say its sysroot ('/rh/toolchains/t') and commit-hash ('')"
+
+# ------------------------- windows: rustc is asked once its tools are set up
+# check-windows-msvc.sh --setup-only installs Rust on a box with none, and puts
+# the pinned one ahead of a box's own. A copy of build-release.sh, with
+# stand-ins for what it sets up and a link of its own, up to `rustc --version`,
+# whose stand-in says the maps it was given; then no secret stops the build.
+w="$tmp/win"
+mkdir -p "$w/pill/scripts/ci" "$w/pill/crates/node/vm/net" "$w/bin" "$w/llvm" "$w/own" "$w/pinned"
+sed "s|^src_link=/tmp/pill-release-src\$|src_link=$w/src|" "$script" >"$w/pill/scripts/build-release.sh"
+check "the copy builds through a link of its own" grep -qxF "src_link=$w/src" "$w/pill/scripts/build-release.sh"
+echo 'toolchain go1.2.3' >"$w/pill/crates/node/vm/net/go.mod"
+cat >"$w/pill/scripts/ci/check-windows-msvc.sh" <<'SETUP'
+XWIN_VERSION=1
+XWIN_CRT_VERSION=2
+XWIN_SDK_VERSION=3
+echo setup >>"$WIN_LOG"
+mkdir -p "$HOME/.cargo"
+echo "export PATH=\"$WIN_PINNED:\$PATH\"" >"$HOME/.cargo/env"
+SETUP
+for s in apt-install setup-go; do : >"$w/pill/scripts/ci/$s.sh"; done
+for b in jq makensis 7z cargo-tauri cargo-xwin go pkg-config; do printf '#!/bin/sh\n' >"$w/bin/$b"; done
+printf '#!/bin/sh\necho tauri-cli %s\n' "$(sed -n 's/^TAURI_CLI_VERSION=//p' "$script")" >"$w/bin/cargo"
+printf '#!/bin/sh\necho Linux\n' >"$w/bin/uname"
+printf '#!/bin/sh\n' >"$w/llvm/llvm-readobj"
+cat >"$w/pinned/rustc" <<'RUSTC'
+#!/bin/sh
+echo "pinned $*" >>"$WIN_LOG"
+case "$*" in
+  "--print sysroot") echo /rh/toolchains/pinned ;;
+  -vV) echo "commit-hash: $WIN_COMMIT" ;;
+  --version) echo "$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"; echo "RUSTFLAGS ${RUSTFLAGS-unset}"; echo "wrapper $PILL_REMAP_RUST_SRC=$PILL_REMAP_RUST_SRC_AS" ;;
+esac
+RUSTC
+chmod +x "$w"/bin/* "$w/llvm/llvm-readobj" "$w/pinned/rustc"
+win() { # rustc's exit code before the setup (127: none there) [VAR=value...]: the copy, for windows
+  local code="$1"; shift
+  rm -rf "${w:?}/home" "$w/log"; mkdir -p "$w/home"
+  printf '#!/bin/sh\necho "own $*" >>"$WIN_LOG"\n[ %s = 0 ] || exit %s\ncase "$*" in -vV) echo "commit-hash: 0ld" ;; *) echo /own ;; esac\n' "$code" "$code" >"$w/own/rustc"
+  chmod +x "$w/own/rustc"
+  env -u PILL_RELEASE_MODE -u PILL_MACOS_ARCHES -u PILL_MACOS_PART -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR -u PILL_EXTRA_RUSTFLAGS \
+    -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CL_FLAGS -u PILL_XWIN_CACHE -u PILL_RELEASE_PLAN_ONLY \
+    -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_ALLOW_MISSING_PROVIDER_SECRETS -u PILL_PACKAGE_ALLOW_MISSING \
+    SOURCE_DATE_EPOCH=1700000000 PILL_GIT_SHA=t PILL_BUILD_VERSION=0.1.1 HOME="$w/home" CARGO_HOME=/ch RUSTUP_HOME=/rh PILL_LLVM_BIN="$w/llvm" \
+    WIN_LOG="$w/log" WIN_PINNED="$w/pinned" WIN_COMMIT=c0ffee PATH="$w/own:$w/bin:$PATH" "$@" \
+    bash "$w/pill/scripts/build-release.sh" 0.1.1 windows "$tmp/app" "$w/out"
+}
+for own in 127 0; do
+  if [ "$own" = 0 ]; then name="a windows build on a box with a Rust of its own"; else name="a windows build on a box with no Rust"; fi
+  exits "$name gets to the missing secret" 1 win "$own"
+  says_text "  ... that one" "$tmp/err" "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set"
+  says "  ... Windows' tools set up first, and the Rust they leave asked alone" <(tr '\n' ';' <"$w/log"; echo) "setup;pinned --print sysroot;pinned -vV;pinned --version;"
+  says "  ... its rust-src in the target's own flags, after rustup's" "$tmp/out" "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix=$w=/build --remap-path-prefix=$w/src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup --remap-path-prefix=/rh/toolchains/pinned/lib/rustlib/src/rust=/rustc/c0ffee"
+  says "  ... no RUSTFLAGS, which would take their place" "$tmp/out" "RUSTFLAGS unset"
+  says "  ... and the wrapper's" "$tmp/out" "wrapper /rh/toolchains/pinned/lib/rustlib/src/rust=/rustc/c0ffee"
+done
+exits "no commit-hash once they are set up stops it" 1 win 127 WIN_COMMIT=
+says_text "  ... and says so" "$tmp/err" "rustc does not say its sysroot ('/rh/toolchains/pinned') and commit-hash ('')"
 
 # ----------------------------------------------- the rustc wrapper itself
 # Taken out of build-release.sh as it writes it, and run with a stand-in for
@@ -264,7 +342,7 @@ sed -n "/<<'RUSTC_REMAP'\$/,/^RUSTC_REMAP\$/p" "$script" | sed '1d;$d' >"$tmp/ru
 printf '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n' >"$tmp/rustc"
 printf '#!/bin/sh\necho inner; exec "$@"\n' >"$tmp/inner"
 chmod +x "$tmp/rustc-remap" "$tmp/rustc" "$tmp/inner"
-wrap() { env PILL_REMAP_REPO=/r/repo PILL_REMAP_SRC=/tmp/pill-release-src PILL_REMAP_CARGO_HOME="/c h" PILL_REMAP_RUSTUP_HOME=/u "$@"; }
+wrap() { env PILL_REMAP_REPO=/r/repo PILL_REMAP_SRC=/tmp/pill-release-src PILL_REMAP_CARGO_HOME="/c h" PILL_REMAP_RUSTUP_HOME=/u PILL_REMAP_RUST_SRC=/u/t/src/rust PILL_REMAP_RUST_SRC_AS=/rustc/c0ffee "$@"; }
 exits "the wrapper is a shell script" 0 sh -n "$tmp/rustc-remap"
 exits "a compile through the wrapper" 0 wrap "$tmp/rustc-remap" "$tmp/rustc" --crate-name serde_derive --edition=2021 src/lib.rs
 says "  ... keeps rustc's arguments" "$tmp/out" "src/lib.rs"
@@ -272,7 +350,10 @@ says "  ... the checkout" "$tmp/out" "--remap-path-prefix=/r/repo=/build"
 says "  ... the link cargo runs through" "$tmp/out" "--remap-path-prefix=/tmp/pill-release-src=/build"
 says "  ... the Cargo home, a space and all" "$tmp/out" "--remap-path-prefix=/c h=/cargo"
 says "  ... the rustup home" "$tmp/out" "--remap-path-prefix=/u=/rustup"
-says "  ... after rustc's own arguments" <(tail -n 1 "$tmp/out") "--remap-path-prefix=/u=/rustup"
+says "  ... after rustc's own arguments, rust-src after the rustup home it is in" <(tail -n 2 "$tmp/out" | tr '\n' ' ' | sed 's/ $//') "--remap-path-prefix=/u=/rustup --remap-path-prefix=/u/t/src/rust=/rustc/c0ffee"
+check "build-release.sh gives the wrapper both" grep -qF 'export PILL_REMAP_RUST_SRC="$rust_src" PILL_REMAP_RUST_SRC_AS="$rust_src_as"' "$script"
+exits "a compile before rust-src is known (Windows' tools, set up)" 0 wrap PILL_REMAP_RUST_SRC= PILL_REMAP_RUST_SRC_AS= "$tmp/rustc-remap" "$tmp/rustc" --crate-name t lib.rs
+says "  ... has the other maps and no empty one" <(tail -n 1 "$tmp/out") "--remap-path-prefix=/u=/rustup"
 exits "rustc -vV through the wrapper" 0 wrap "$tmp/rustc-remap" "$tmp/rustc" -vV
 if grep -q remap-path-prefix "$tmp/out"; then bad "  ... as it is"; else ok "  ... as it is"; fi
 exits "an inner RUSTC_WRAPPER" 0 wrap PILL_REMAP_INNER_WRAPPER="$tmp/inner" "$tmp/rustc-remap" "$tmp/rustc" --crate-name t lib.rs
@@ -419,7 +500,7 @@ pre() { # [VAR=value...] -- args...: build-release.sh's plan, as given
   while [ "$1" != -- ]; do vars+=("$1"); shift; done
   shift
   env -u PILL_RELEASE_MODE -u PILL_MACOS_ARCHES -u PILL_BUILD_VERSION -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR \
-    SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 ${vars[@]+"${vars[@]}"} bash "$script" "$@"
+    SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 "${stub_rust[@]}" ${vars[@]+"${vars[@]}"} bash "$script" "$@"
 }
 exits "the web app given as <app-dist>, as always" 0 pre -- 0.1.1 linux "$tmp/app" "$tmp/out-dir"
 says "  ... said" "$tmp/out" "app-dist: $tmp/app"
@@ -650,7 +731,7 @@ if grep -q -- '--cache-dir' "$tmp/out"; then bad "  ... and no cache"; else ok "
 
 # ------------------------------------------- Linux: static musl programs
 LT="$(printf '%s' "$lt" | tr '[:lower:]' '[:upper:]')"
-rmaps="--remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup"
+rmaps="--remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup --remap-path-prefix=/rh/toolchains/t/lib/rustlib/src/rust=/rustc/c0ffee"
 rm -rf "$tmp/musl-cache"
 exits "linux, static" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh -- 0.1.1 linux
 says "  ... +crt-static in the musl target's own rustflags, with the maps" "$tmp/out" "CARGO_TARGET_${LT}_RUSTFLAGS=$rmaps -C target-feature=+crt-static -C link-self-contained=no"
@@ -986,6 +1067,32 @@ check "build-release.sh runs it on each macOS tarball, after package.sh" grep -q
 pack_at="$(grep -nF 'bash "$here/package.sh" "$version" "$os" "$a"' "$script" | cut -d: -f1)"
 check_at="$(grep -nF 'packed_node_app "$tarball" ||' "$script" | cut -d: -f1)"
 check "  ... right after it, in the loop that packs" test -n "$pack_at" -a -n "$check_at" -a "$((${check_at:-0} - ${pack_at:-0}))" -gt 0 -a "$((${check_at:-0} - ${pack_at:-0}))" -le 3
+# The loop itself, taken out of build-release.sh as it is, for the systems
+# that share it with macOS: package.sh failing stops the build and leaves no
+# half of a tarball, and nothing else in dist is touched.
+sed -n '/^workers=() unrun=()$/,/^done$/p' "$script" >"$tmp/pack-loop.sh"
+exits "the loop that packs, taken out of build-release.sh, is a shell script" 0 bash -n "$tmp/pack-loop.sh"
+check "  ... whole" grep -qF 'bash "$here/package.sh"' "$tmp/pack-loop.sh"
+mkdir -p "$tmp/pack"
+cat >"$tmp/pack/package.sh" <<'FAKE'
+echo half >"$6/pill-v$1-$2-$3.tar.gz"
+[ -z "${FAKE_PACK_BAD:-}" ] || { echo "package.sh: no space left" >&2; exit 3; }
+FAKE
+pack_loop() { # <os> [VAR=value...]: the loop for it, one arch, in $tmp/pack/out; "went on" past it
+  local pack_os="$1"; shift
+  rm -rf "$tmp/pack/out"; mkdir -p "$tmp/pack/out/dist"; echo other >"$tmp/pack/out/dist/other"
+  env "$@" here="$tmp/pack" out="$tmp/pack/out" os="$pack_os" version=1.2.3 app_dist="$tmp/app" \
+    bash -euo pipefail -c 'arches=(x86_64); . "$1"; echo "went on"' _ "$tmp/pack-loop.sh"
+}
+for o in linux windows; do
+  exits "$o: a tarball packed" 0 pack_loop "$o"
+  says_text "  ... and the build goes on" "$tmp/out" "went on"
+  check "  ... the tarball left" test -f "$tmp/pack/out/dist/pill-v1.2.3-$o-x86_64.tar.gz"
+  exits "$o: package.sh failing stops the build" 1 pack_loop "$o" FAKE_PACK_BAD=1
+  says_text "  ... saying why" "$tmp/err" "package.sh: no space left"
+  ps_not "  ... going no further" "$tmp/out" "went on"
+  check "  ... no half of a tarball left, and nothing else removed" test "$(ls "$tmp/pack/out/dist")" = other
+done
 pn="$tmp/pn"
 mkdir -p "$pn/bin/cua" "$pn/bin/lib" "$pn/scratch"
 stub() { mkdir -p "$(dirname "$1")"; printf '\317\372\355\376stand-in' >"$1"; chmod 755 "$1"; }

@@ -14,20 +14,6 @@ import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
 
-/** The app, its `run` saying which expression failed: an error the protocol gives (such as "Promise was collected") names no line of its own. */
-function traced(app) {
-  const run = app.run;
-  app.run = async (expression) => {
-    try {
-      return await run(expression);
-    } catch (e) {
-      e.message = `${e.message}\n  while running: ${String(expression).replace(/\s+/g, " ").slice(0, 400)}`;
-      throw e;
-    }
-  };
-  return app;
-}
-
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
 const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", hub]).toString());
@@ -336,7 +322,7 @@ async function realClick(app, selector) {
 }
 
 test("threads: the header and its menu, a helper's card, a sidebar row (live, settled, a long swipe, its drag), the queue", async (t) => {
-  const app = traced(await openApp({ rich: true, listen: true, signal: t.signal }));
+  const app = await openApp({ rich: true, listen: true, signal: t.signal });
   try {
     await byTouch(app);
     const threads = rows(app.hub, "thread");
@@ -517,7 +503,7 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
 });
 
 test("a copy that fails says so; with no Clipboard API, a real click copies through the selection", async (t) => {
-  const app = traced(await openApp({ signal: t.signal }));
+  const app = await openApp({ signal: t.signal });
   try {
     const t = rows(app.hub, "thread").find((x) => x.title === "Client address in the dashboard");
     await app.run(stub(true));
@@ -557,7 +543,7 @@ test("a copy that fails says so; with no Clipboard API, a real click copies thro
 });
 
 test("outcomes and tasks by touch: headers, menus, the project page's rows (open, Later, columns), task rows, closed and dropped tasks; no sidebar row copy", async (t) => {
-  const app = traced(await openApp({ signal: t.signal }));
+  const app = await openApp({ signal: t.signal });
   try {
     await byTouch(app);
     const outcome = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1" && !o.parent);
@@ -701,7 +687,7 @@ test("outcomes and tasks by touch: headers, menus, the project page's rows (open
 });
 
 test("an iPad by touch: rows with a copy are 44px and its target stays in its row, the sidebar's outcome rows have none; narrow, an open task's header copies the task", async (t) => {
-  const app = traced(await openApp({ width: 834, height: 1112, signal: t.signal }));
+  const app = await openApp({ width: 834, height: 1112, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     const outcome = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1" && !o.parent);
@@ -931,7 +917,7 @@ function holds(shape, digits, at) {
 }
 
 test("the sidebar's Outcomes on a phone by touch: no row copy, the title keeps only the rank's room, at 1, 2 and 3 digits, Settled too", async (t) => {
-  const app = traced(await openApp({ width: 390, height: 844, signal: t.signal }));
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await byTouch(app);
@@ -953,7 +939,7 @@ test("the sidebar's Outcomes on a phone by touch: no row copy, the title keeps o
 });
 
 test("the sidebar's Outcomes at phone width with a mouse: no row copy, on hover or focus either", async (t) => {
-  const app = traced(await openApp({ width: 390, height: 844, hover: true, signal: t.signal }));
+  const app = await openApp({ width: 390, height: 844, hover: true, signal: t.signal });
   try {
     assert.equal(await app.run(`matchMedia('(any-hover: hover) and (pointer: fine)').matches`), true, "a mouse");
     const project = seedOutcomes(app, 14);
@@ -995,7 +981,7 @@ const headTarget = (sel) => `(() => {
 
 test("the sidebar's Outcomes on an iPad by touch, held both ways: no row copy, the title keeps only its rank's room, at 1, 2 and 3 digits; the Outcome's header copies", async (t) => {
   for (const [width, height] of [[834, 1194], [1366, 1024]]) {
-    const app = traced(await openApp({ width, height, signal: t.signal }));
+    const app = await openApp({ width, height, signal: t.signal });
     try {
       await byTouch(app);
       await app.run(stub());
@@ -1036,7 +1022,7 @@ const TRACKPAD = "--blink-settings=primaryHoverType=1,availableHoverTypes=2,prim
 const seenOf = (li) => `getComputedStyle((${li}).querySelector(':scope > .cpr')).opacity`;
 
 test("the sidebar's Outcomes on a desktop: Copy ID only on hover, keyboard focus or its tick, 4px beside the rank on its line (keyboard focus draws no ring), at 1, 2 and 3 digits, Later and Settled, either direction", async (t) => {
-  const app = traced(await openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   const away = () => app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1400, y: 880 });
   const hover = async (sel) => {
     await app.run(`((${sel}).scrollIntoView({ block: 'center' }), true)`);
@@ -1189,7 +1175,7 @@ test("the sidebar's Outcomes on a desktop: Copy ID only on hover, keyboard focus
 test("the sidebar's Outcomes on an iPad with a Magic Keyboard (a coarse pointer and a trackpad that hovers): Copy ID only on hover, on the 44px row's first line, 4px beside the rank, no room kept; one tap or click opens a row", async (t) => {
   // iPadOS with a trackpad: its main pointer a finger (`pointer:coarse`, `hover:none`), and one that hovers besides.
   // Headless Chrome takes its pointers from Blink's settings, not media emulation (header-drag-grip-shots.mjs).
-  const app = traced(await openApp({ width: 1366, height: 1024, chrome: [TRACKPAD], signal: t.signal }));
+  const app = await openApp({ width: 1366, height: 1024, chrome: [TRACKPAD], signal: t.signal });
   try {
     assert.equal(await app.run(`matchMedia('(pointer: coarse) and (hover: none) and (any-hover: hover)').matches`), true, "an iPad with a trackpad");
     await app.run(stub());
@@ -1270,7 +1256,7 @@ test("the sidebar's Outcomes on an iPad with a Magic Keyboard (a coarse pointer 
 
 test("the queue by touch on a phone and an iPad: two-line rows stay 52px, the counts line up with the times; a copy in its row on an iPad, none on a phone", async (t) => {
   for (const [width, height] of [[390, 844], [834, 1112]]) {
-    const app = traced(await openApp({ width, height, rich: true, signal: t.signal }));
+    const app = await openApp({ width, height, rich: true, signal: t.signal });
     try {
       if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
       await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -1317,7 +1303,7 @@ test("the queue's group headings: a 44px target by touch on a 1024px tablet, 32p
     return { heads: await app.run(queueHeads), width: await app.run(`document.querySelector('.main .qgs').getBoundingClientRect().width`) };
   };
   // A finger at 1024×800: the queue is wide enough for its one-line headings, each a 44px target.
-  const touch = traced(await openApp({ width: 1024, height: 800, rich: true, signal: t.signal }));
+  const touch = await openApp({ width: 1024, height: 800, rich: true, signal: t.signal });
   try {
     await byTouch(touch);
     const { heads, width } = await open(touch);
@@ -1329,7 +1315,7 @@ test("the queue's group headings: a 44px target by touch on a 1024px tablet, 32p
     await touch.close();
   }
   // A mouse: the headings keep the queue's own 32px (--tap), at 1440×900 and 1024×800 alike.
-  const mouse = traced(await openApp({ width: 1440, height: 900, rich: true, hover: true, signal: t.signal }));
+  const mouse = await openApp({ width: 1440, height: 900, rich: true, hover: true, signal: t.signal });
   try {
     for (const [width, height] of [[1440, 900], [1024, 800]]) {
       await mouse.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
@@ -1344,7 +1330,7 @@ test("the queue's group headings: a 44px target by touch on a 1024px tablet, 32p
 });
 
 test("a phone: the thread's header on one line with Copy ID in More, an outcome's and a task's headers copy, 44px targets, no row copy", async (t) => {
-  const app = traced(await openApp({ width: 390, height: 844, signal: t.signal }));
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });

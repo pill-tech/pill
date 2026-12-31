@@ -1,7 +1,9 @@
 // The loopback ports tests are given, and how a port is seen to be free:
 // one rule for the hub's `gateway` unit tests (`src/gateway.rs`, by
-// `include!`), the hub's integration tests (`mod.rs` here) and the node's
-// (`pill/crates/node/tests/common/mod.rs`, by `#[path]`).
+// `include!`), the hub's integration tests (`mod.rs` here), the node's
+// (`pill/crates/node/tests/common/mod.rs`, by `#[path]`) and its
+// `oauth_capture` unit tests (`pill/crates/node/src/oauth_capture.rs`, by
+// `include!`).
 //
 // The standard library, and on Windows `socket2` too, which the hub and the
 // node both depend on; no inner attributes or inner doc comments: `include!`

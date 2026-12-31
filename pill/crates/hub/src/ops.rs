@@ -1026,6 +1026,14 @@ impl HubOps {
     /// A call `call` of `tool` (one of [`TOOLS`]) by `thread`, a `caller`:
     /// what it answers, or why it is refused.
     pub async fn call(&self, thread: &ThreadId, call: &str, tool: &str, caller: &AssistantCaller, arguments: &Value) -> (String, Option<String>) {
+        self.call_since(thread, call, tool, caller, arguments, tokio::time::Instant::now()).await
+    }
+
+    /// [`HubOps::call`] of a call the hub took at `started`: an `op_wait`'s
+    /// `wait_ms` is counted from then, so time the hub spent before the
+    /// wait began (reading whether it may call, attaching) is never waited
+    /// again past what its node waits on the call.
+    pub async fn call_since(&self, thread: &ThreadId, call: &str, tool: &str, caller: &AssistantCaller, arguments: &Value, started: tokio::time::Instant) -> (String, Option<String>) {
         // A contact's conversation is refused both, but a trusted one's that
         // runs tools, as it reads now: its consults' handles alone.
         let refused = match caller {
@@ -1035,7 +1043,7 @@ impl HubOps {
         };
         let done = match (refused, tool) {
             (Some(why), _) => Err(why),
-            (None, WAIT) => self.wait(thread, &self.held(thread, call).await, arguments).await,
+            (None, WAIT) => self.wait(thread, &self.held(thread, call).await, arguments, started).await,
             (None, CANCEL) => self.cancel(thread, &self.held(thread, call).await, arguments).await,
             (None, _) => Err(format!("`{tool}` is not one of this hub's tools")),
         };
@@ -1238,9 +1246,18 @@ impl HubOps {
     /// runs the thread waits on the call ([`Consults::job_wait_cap`]), and
     /// let go as soon as the call is given up.
     pub async fn wait_job(&self, thread: &ThreadId, call: &str, job: &str, wait: Duration) -> Result<Value, String> {
+        self.wait_job_since(thread, call, job, wait, tokio::time::Instant::now()).await
+    }
+
+    /// [`HubOps::wait_job`] of a `job_start` the hub took at `started`: the
+    /// wait runs out `wait` (capped) after then, not after the record took
+    /// the job, so a hub slow to take it never holds the call past its
+    /// node's deadline and loses the job's handle. A wait already spent
+    /// answers how the job stands at once.
+    pub async fn wait_job_since(&self, thread: &ThreadId, call: &str, job: &str, wait: Duration, started: tokio::time::Instant) -> Result<Value, String> {
         let wait = job_wait_capped(wait, self.consults.op_wait_cap(thread), self.consults.job_wait_cap(thread));
         let asked = WaitFor { ids: vec![job.to_owned()], single: true, wait, mode: Mode::Any };
-        self.wait_for(thread, asked, &self.held(thread, call).await).await
+        self.wait_for(thread, asked, &self.held(thread, call).await, started).await
     }
 
     // ------------------------------------------------------- peer questions
@@ -1596,26 +1613,30 @@ impl HubOps {
     /// once on its own, so the same wait called again waits for the rest
     /// (nor one another answer on its way holds, unless it is given back).
     /// Waits on each one's settling alone: no polling.
-    async fn wait(&self, thread: &ThreadId, held: &Held<'_>, arguments: &Value) -> Result<Value, String> {
+    async fn wait(&self, thread: &ThreadId, held: &Held<'_>, arguments: &Value, started: tokio::time::Instant) -> Result<Value, String> {
         let asked = parse_wait(arguments)?;
         // A node older than this waits on a call of a tool it does not
         // know no longer than any: answered first.
         let wait = self.consults.op_wait_cap(thread).map_or(asked.wait, |cap| asked.wait.min(cap));
-        self.wait_for(thread, WaitFor { wait, ..asked }, held).await
+        self.wait_for(thread, WaitFor { wait, ..asked }, held, started).await
     }
 
-    async fn wait_for(&self, thread: &ThreadId, asked: WaitFor, held: &Held<'_>) -> Result<Value, String> {
+    /// Waits as [`HubOps::wait`] says, until `asked.wait` after `started`
+    /// (when the hub took the call, read on its own monotonic clock, never
+    /// the node's): each operation is attached and read once however
+    /// little is left, and a wait spent already answers that at once.
+    async fn wait_for(&self, thread: &ThreadId, asked: WaitFor, held: &Held<'_>, started: tokio::time::Instant) -> Result<Value, String> {
+        let until = started.checked_add(asked.wait).unwrap_or_else(tokio::time::Instant::now);
         let mut handles = Vec::with_capacity(asked.ids.len());
         for id in &asked.ids {
             handles.push(self.attach(thread, id).await?);
         }
-        let until = tokio::time::Instant::now() + asked.wait;
         loop {
             for handle in &mut handles {
                 self.refresh(thread, handle, false).await?;
             }
             none_gone(&handles)?;
-            if handles.iter().all(Handle::settled) || held.given_up() {
+            if handles.iter().all(Handle::settled) || held.given_up() || tokio::time::Instant::now() >= until {
                 break;
             }
             if asked.mode == Mode::Any && self.any_undelivered(thread, &mut handles, held).await? {

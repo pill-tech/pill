@@ -8998,6 +8998,11 @@ impl Tools {
     /// and is checked and done exactly as a direct call of it, once it is
     /// one `tool_run` may run.
     async fn run_call(&self, frame: &ToolCallFrame, via: &Via, start: &CallStart) -> (String, Option<String>) {
+        // When the hub took the call, on its own monotonic clock: a wait
+        // the call asks for (`job_start`'s `wait_ms`, `op_wait`'s) is
+        // counted from here, so time spent before it begins is never
+        // waited again past what the node waits on the call.
+        let received = tokio::time::Instant::now();
         // Who the thread is, and whether it may call anything now, read
         // together from the record as it is at the call: on the short
         // readers, by key ([`caller_if_it_may_call`]), so no call waits
@@ -9077,7 +9082,7 @@ impl Tools {
         // Built on the heap ([`Tools::dispatch_on_heap`]): never in this
         // frame, on the debug build's deepest path (wiki
         // `engineering/hub-debug-stack-headroom`).
-        let (content, error, wrong) = self.dispatch_on_heap(frame, &caller, start).await;
+        let (content, error, wrong) = self.dispatch_on_heap(frame, &caller, start, received).await;
         let Some(why) = error else { return (content, None) };
         if wrong == ArgsWrong::None {
             return (content, Some(why));
@@ -9117,8 +9122,8 @@ impl Tools {
     /// build every future an async fn builds takes a slot of its frame, and
     /// a yes the hub finishes runs `run_call` within a few KB of a tokio
     /// worker's 2 MiB stack (wiki `engineering/hub-debug-stack-headroom`).
-    fn dispatch_on_heap<'a>(&'a self, frame: &'a ToolCallFrame, caller: &'a AssistantCaller, start: &'a CallStart) -> crate::deliverables::OnHeap<'a, (String, Option<String>, ArgsWrong)> {
-        Box::pin(self.dispatch(frame, caller, start))
+    fn dispatch_on_heap<'a>(&'a self, frame: &'a ToolCallFrame, caller: &'a AssistantCaller, start: &'a CallStart, received: tokio::time::Instant) -> crate::deliverables::OnHeap<'a, (String, Option<String>, ArgsWrong)> {
+        Box::pin(self.dispatch(frame, caller, start, received))
     }
 
     /// [`Tools::held_for`] on the heap, for the same reason, where a wrong
@@ -9156,7 +9161,9 @@ impl Tools {
     /// Nothing of it is done before `start` lets it begin ([`begun`]; a
     /// command's by the record's writer, as it takes it): a call its node
     /// gave up on before then is never done.
-    async fn dispatch(&self, frame: &ToolCallFrame, caller: &AssistantCaller, start: &CallStart) -> (String, Option<String>, ArgsWrong) {
+    /// `received`: when the hub took the call, that a wait it asks for is
+    /// counted from.
+    async fn dispatch(&self, frame: &ToolCallFrame, caller: &AssistantCaller, start: &CallStart, received: tokio::time::Instant) -> (String, Option<String>, ArgsWrong) {
         // A tool held from a thread's list is refused when called anyway.
         // A sandbox's own tools are any thread's but a contact's, whatever
         // its tier; every other tool the caller's.
@@ -9268,7 +9275,7 @@ impl Tools {
         // An operation waited on or stopped (`crate::ops`): done by the hub.
         if crate::ops::TOOLS.contains(&frame.tool.as_str()) {
             begun(start).await;
-            let (content, error) = self.ops.call(&frame.thread, &frame.call, &frame.tool, caller, &arguments).await;
+            let (content, error) = self.ops.call_since(&frame.thread, &frame.call, &frame.tool, caller, &arguments, received).await;
             return (content, error, ArgsWrong::None);
         }
         // An integration run on the machine that keeps it, or asked for:
@@ -9654,7 +9661,7 @@ impl Tools {
                             // Asked to wait for its end: how it ended, or how
                             // it stands once the wait ran out. Never stopped.
                             if let Some(wait) = job_wait {
-                                match Box::pin(self.ops.wait_job(&frame.thread, &frame.call, &row.id, wait)).await {
+                                match Box::pin(self.ops.wait_job_since(&frame.thread, &frame.call, &row.id, wait, received)).await {
                                     Ok(Value::Object(said)) => extend_waited(&mut answer, said, deduped),
                                     Ok(_) => {}
                                     Err(why) => answer["wait_error"] = json!(why),
@@ -18266,7 +18273,7 @@ pub(crate) mod tests {
         for (tool, arguments) in calls {
             let refused = async |thread: &ThreadId| {
                 let frame = ToolCallFrame { call: format!("c-{tool}"), thread: thread.clone(), tool: tool.to_owned(), arguments: arguments.clone(), at: 1_900_000_000_000 };
-                let (content, error, _) = hub.tools.dispatch_on_heap(&frame, &AssistantCaller::Owner, &CallStart::default()).await;
+                let (content, error, _) = hub.tools.dispatch_on_heap(&frame, &AssistantCaller::Owner, &CallStart::default(), tokio::time::Instant::now()).await;
                 error.unwrap_or_else(|| panic!("`{tool}` was let through: {content}"))
             };
             let unread = refused(&thread).await;
@@ -18677,7 +18684,7 @@ pub(crate) mod tests {
             let mut said = Vec::new();
             for tool in crate::file_write::AGENT_WRITE_TOOLS {
                 let frame = ToolCallFrame { call: format!("w-{tool}"), thread: thread.clone(), tool: tool.into(), arguments: json!({ "node": "nod_01M97EWDP5QCEZDEZM20FGYDE9", "path": "/tmp/guide.md" }), at: 1_900_000_000_000 };
-                let (_, error, _) = hub.tools.dispatch_on_heap(&frame, &AssistantCaller::Hive, &CallStart::default()).await;
+                let (_, error, _) = hub.tools.dispatch_on_heap(&frame, &AssistantCaller::Hive, &CallStart::default(), tokio::time::Instant::now()).await;
                 said.push(error.unwrap_or_else(|| panic!("{tool}: no such machine")));
             }
             said

@@ -5503,7 +5503,8 @@ pub(crate) fn hive_priority(ctx: &Ctx, thread: &Thread) -> R<Option<u8>> {
         Actor::Member { .. } => None,
         Actor::Thread { .. } => Some(AGENT_CALL),
         Actor::Hub if first.id.starts_with(hub::TOLD) => {
-            // The standing line a reaction ends with says what to do, not
+            // The standing line a reaction (or a question's side worker,
+            // `hub::QUESTION_ONLY_LINE`) ends with says what to do, not
             // what the turn is for, a routine's run's turn's as any other's
             // (`hub::ROUTINE_REACT_LINE`); nor does a micro digest the hub
             // told beside a question (`check_in_ops::ask_raised`), which
@@ -5512,7 +5513,7 @@ pub(crate) fn hive_priority(ctx: &Ctx, thread: &Thread) -> R<Option<u8>> {
                 .text
                 .lines()
                 .filter_map(|line| line.strip_prefix("- "))
-                .filter(|line| *line != hub::REACT_LINE && *line != hub::ROUTINE_REACT_LINE && !crate::check_in_ops::is_micro_digest(line))
+                .filter(|line| ![hub::REACT_LINE, hub::ROUTINE_REACT_LINE, hub::QUESTION_ONLY_LINE, hub::BESIDE_LINE].contains(line) && !crate::check_in_ops::is_micro_digest(line))
                 .peekable();
             let any = lines.peek().is_some();
             let questions = lines.all(|line| line.starts_with(hub::QUESTION_FROM));

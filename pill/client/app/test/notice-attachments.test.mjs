@@ -39,6 +39,26 @@ describe("the one link a notice is for", () => {
     assert.equal(A.noticePrimaryLink(null), null);
   });
 
+  test("the ask a denied payment's notice is about is opened from it, on its page and in its sheet, past or not", () => {
+    const ask = "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    for (const start of ["spend-not-cancelled", "spend-cancel-unconfirmed"]) {
+      assert.equal(A.noticeAsk({ ...told, key: `${start}:${ask}` }), ask);
+      assert.equal(A.noticeAsk({ ...told, key: `${start}:${ask}`, past: true, for_member: undefined }), ask);
+      // Anyone else's is kept under their own name, and is never taken for the hub's.
+      assert.equal(A.noticeAsk({ ...told, key: `@thread:thr_a/${start}:${ask}` }), null);
+      assert.equal(A.noticeAsk({ ...told, key: `${start}:${ask}`, from: { kind: "thread", thread: "thr_a" } }), null);
+      for (const id of ["", "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV", `${ask}/x`, "ask_1"]) assert.equal(A.noticeAsk({ ...told, key: `${start}:${id}` }), null, id);
+    }
+    for (const n of [null, undefined, told, { ...told, key: `stuck:${ask}` }]) assert.equal(A.noticeAsk(n), null);
+    const rows = readFileSync(resolve(SRC, "../../../crates/proto/src/rows.rs"), "utf8");
+    for (const start of ["spend-not-cancelled:", "spend-cancel-unconfirmed:"]) assert.ok(rows.includes(`_NOTICE: &str = "${start}";`), start);
+    assert.match(view, /<Show when=\{noticeAsk\(notice\(\)\)\}>\s*\{\(ask\) => \(\s*<button type="button" class="btn" onClick=\{\(\) => openAsk\(ask\(\), \{ fromList: false \}\)\}>/);
+    assert.match(sheet, /<Show when=\{noticeAsk\(n\(\)\)\}>\s*\{\(ask\) => \(\s*<Btn\s*onClick=\{\(\) => \{\s*const id = ask\(\);\s*props\.onClose\(\);\s*openAsk\(id, \{ fromList: false \}\);/);
+    // In the sheet with a thread or none, and in the place of that thread's own button, never beside it.
+    assert.ok(sheet.indexOf("<Show when={noticeAsk(n())}>") < sheet.indexOf("<Show when={from.opens()}>"), "asks nothing of a thread");
+    assert.match(sheet, /<Show when=\{!noticeAsk\(n\(\)\)\}>\s*<Btn\s*onClick=\{\(\) => \{\s*const thread = x\(\);\s*props\.onClose\(\);\s*openThread\(thread,/);
+  });
+
   test("the sheet and Notice Focus draw it once, as the one filled button; any other notice keeps its card and a filled Dismiss", () => {
     assert.match(sheet, /const links = createMemo\(\(\) => \(primary\(\) \? \[\] : noticeLinks\(n\(\)\)\)\);/);
     assert.match(view, /const links = createMemo\(\(\) => \(primary\(\) \? \[\] : noticeLinks\(notice\(\)\)\)\);/);

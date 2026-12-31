@@ -509,6 +509,11 @@ export interface PlatformBridge {
    * front, and its listener with it, so the page comes up over the app. Closed by the person, the catcher is `cancelled`.
    */
   readonly oauthCaptureOpens?: boolean;
+  /**
+   * Whether the app hands a page to the member's own browser itself, press or no press (the desktop app that can). Left out,
+   * or false, where the browser or the web view opens it, and may hold back one no press asks for.
+   */
+  opensOutside?(): boolean;
   /** Stops it; its port is free once this resolves. False for one that ended already. */
   oauthCaptureCancel(id: string): Promise<{ cancelled: boolean }>;
   onOauthCapture(listener: (event: OauthCaptureEvent) => void): Unlisten;

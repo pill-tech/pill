@@ -19,6 +19,7 @@ import type { PdfEditController, PdfFieldValue, PdfTyping } from "./pdfEditContr
 import { Ic } from "../../ui";
 import { PDF_COLORS, addInkPoint, boxStyle, cssOf, fieldLabel, fieldValues, fillable, fillsInSheet, inkPath, marksAfter, movable, pointRects, rectBetween, redactionPreview, selectionRects, shifted, toPoint, tooSmall } from "./pdfEditModel";
 import { FSHEET_INPUT } from "./PdfFormFieldSheet";
+import { holdToMaxLen } from "./pdfMaxLen";
 import { NOTE_SIZE, PDF_OBJECT_WORDS, TEXT_LEADING, TEXT_PAD, boxOf, canMove, handlesOf, hasWords, objectWord, resized, shownHandles, stampMetrics, translated, typedWords, unsupportedChar, type PdfHandle, type PdfObject } from "./pdfObjects";
 import type { PdfFieldWidget, PdfFormField, PdfLiveOp, PdfOp, PdfStagedOp, Point, Rect, Rgb } from "./pdfTypes";
 import "../../i18n/catalogs/en/deliverables";
@@ -989,6 +990,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                 const ownWords = (el: HTMLInputElement | HTMLTextAreaElement) => {
                   typed = el;
                   el.value = untrack(text);
+                  holdToMaxLen(el, f);
                 };
                 type Box = HTMLInputElement | HTMLTextAreaElement;
                 /**
@@ -1052,9 +1054,9 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                           <For each={choices()}>{(o) => <option value={o.export}>{o.display}</option>}</For>
                         </select>
                       ) : f.multiline ? (
-                        <textarea class="pdfe-field" dir="auto" data-field={f.name} data-refused={refused()} aria-invalid={invalid()} title={why()} data-filled={filled()} aria-label={label} style={style()} ref={ownWords} maxlength={f.max_len ?? undefined} onInput={(e) => typedIn(e.currentTarget)} onBlur={(e) => void stageText(e.currentTarget)} onPointerDown={(e) => e.stopPropagation()} />
+                        <textarea class="pdfe-field" dir="auto" data-field={f.name} data-refused={refused()} aria-invalid={invalid()} title={why()} data-filled={filled()} aria-label={label} style={style()} ref={ownWords} onInput={(e) => typedIn(e.currentTarget)} onBlur={(e) => void stageText(e.currentTarget)} onPointerDown={(e) => e.stopPropagation()} />
                       ) : (
-                        <input class="pdfe-field" dir="auto" data-field={f.name} type="text" data-refused={refused()} aria-invalid={invalid()} title={why()} data-filled={filled()} aria-label={label} style={style()} ref={ownWords} maxlength={f.max_len ?? undefined} onInput={(e) => typedIn(e.currentTarget)} onBlur={(e) => void stageText(e.currentTarget)} onKeyDown={(e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && e.currentTarget.blur()} onPointerDown={(e) => e.stopPropagation()} />
+                        <input class="pdfe-field" dir="auto" data-field={f.name} type="text" data-refused={refused()} aria-invalid={invalid()} title={why()} data-filled={filled()} aria-label={label} style={style()} ref={ownWords} onInput={(e) => typedIn(e.currentTarget)} onBlur={(e) => void stageText(e.currentTarget)} onKeyDown={(e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && e.currentTarget.blur()} onPointerDown={(e) => e.stopPropagation()} />
                       )
                     }
                   >

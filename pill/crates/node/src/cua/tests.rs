@@ -1655,10 +1655,18 @@ async fn turned_off_a_call_is_refused_with_a_computer_use_ask_to_raise() {
     let again = failures_of(&recorded, &thread(1));
     assert_eq!(again.len(), 2);
     assert_eq!(again[1].0, again[0].0, "one step a turn");
+    // Turned on and off again in the same turn: a fresh step, at the
+    // bottom of the list, not the old one said again in its place.
+    runtime.apply_settings(ComputerUseSettings::default()).await;
+    runtime.apply_settings(ComputerUseSettings { enabled: false, ..ComputerUseSettings::default() }).await;
+    runtime.call(&thread(1), json!({ "name": "click" })).await;
+    let toggled = failures_of(&recorded, &thread(1));
+    assert_eq!(toggled.len(), 3);
+    assert_ne!(toggled[2].0, again[0].0, "a fresh step once it was on");
     // A new turn: a step of its own.
     recorded.turns.lock().unwrap().insert(thread(1), 2);
     runtime.call(&thread(1), json!({ "name": "click" })).await;
-    assert_ne!(failures_of(&recorded, &thread(1))[2].0, again[0].0);
+    assert_ne!(failures_of(&recorded, &thread(1))[3].0, toggled[2].0);
 
     let why = "This thread only reads: computer use could change files and apps, so it isn't offered.";
     recorded.refused.lock().unwrap().insert(thread(2), why.to_owned());
@@ -1667,7 +1675,7 @@ async fn turned_off_a_call_is_refused_with_a_computer_use_ask_to_raise() {
     recorded.running.lock().unwrap().remove(&thread(1));
     recorded.turns.lock().unwrap().remove(&thread(1));
     asked_part(&text(&runtime.call(&thread(1), json!({ "name": "click" })).await));
-    assert_eq!(failures_of(&recorded, &thread(1)).len(), 3, "no step for a turn that ended");
+    assert_eq!(failures_of(&recorded, &thread(1)).len(), 4, "no step for a turn that ended");
 }
 
 /// The way a harness calls: turned off (or with no driver) on a machine
@@ -1722,6 +1730,28 @@ async fn a_call_from_elsewhere_names_this_machine_in_the_ask() {
         json!({ "kind": "computer_use", "what": "<what you mean to do on the desktop>", "permissions": ["screen_recording"], "node": "nod_01J0000000000000000000TEST" })
     );
     runtime.turn_ended(&thread(3));
+}
+
+/// A call from another place to a machine whose computer use is off and
+/// which takes none from other places: the member's two switches, as the
+/// hub says it, never an ask (one would turn computer use on, not on for
+/// other places too). Off but taking them: the ask about this machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_from_elsewhere_to_a_machine_off_both_ways_names_the_switches() {
+    use pill_proto::remote_cua::{CuaRpcOp, CuaRpcReq, CuaTargets};
+    let Some(mock) = Mock::new("off-both") else { return };
+    let (runtime, _recorded) = runtime(&mock).await;
+    runtime.set_remote_targets(CuaTargets { targets: vec![], this: Some(this_machine()) });
+    let req = || CuaRpcReq { req_id: "r1".into(), thread: thread(3), target: None, turn_mark: Some(1), op: CuaRpcOp::ListTools };
+    runtime.apply_settings(ComputerUseSettings { enabled: false, remote_enabled: false, ..ComputerUseSettings::default() }).await;
+    let both = runtime.serve_remote(req()).await;
+    let said = both.error.clone().unwrap_or_default();
+    assert!(!both.ok && said.starts_with("Computer use is off on that machine (Studio Mac), and it doesn't take computer use from other places: "), "{said}");
+    assert!(said.contains("\u{201c}Allow from other places\u{201d}") && !said.contains("ask_raise"), "no ask: {said}");
+    runtime.apply_settings(ComputerUseSettings { enabled: false, ..ComputerUseSettings::default() }).await;
+    let off = runtime.serve_remote(req()).await.error.unwrap_or_default();
+    assert!(off.starts_with("Computer use is turned off on that machine (Studio Mac). "), "{off}");
+    assert_eq!(asked_part(&off)["node"], "nod_01J0000000000000000000TEST");
 }
 
 /// A required permission not granted: the driver's own words, then the
@@ -3172,7 +3202,7 @@ async fn the_browser_the_agent_is_in_is_known_as_the_driver_has_it() {
 async fn a_browser_started_again_with_the_same_window_has_frames_again() {
     for (name, said) in [("linux", GONE_ON_LINUX), ("windows", GONE_ON_WINDOWS), ("windows-taken", TAKEN_ON_WINDOWS)] {
         let Some(mock) = Mock::new(&format!("packed-restarted-{name}")) else { return };
-        let (runtime, _) = runtime(&mock).await;
+        let (runtime, recorded) = runtime(&mock).await;
         let isolated = || json!({ "profile": "isolated" });
         let looks = || count(&mock, "apps");
         runtime.set_watched([thread(1)]);
@@ -3192,8 +3222,12 @@ async fn a_browser_started_again_with_the_same_window_has_frames_again() {
         assert_eq!(looks(), before + 1, "{name}: asked once");
         assert!(runtime.take_frame(&thread(1)).await, "{name}");
 
-        // It stays the one followed.
+        // It stays the one followed, and `computer`'s step there names it as
+        // it begins, not only once it ends.
+        let said = recorded.entries.lock().unwrap().len();
         settled(&runtime, "computer", json!({})).await;
+        let steps: Vec<_> = recorded.entries.lock().unwrap()[said..].iter().filter_map(|(_, _, _, entry)| if let EntryBody::CuaAction { action } = entry { Some((action.status, action.app_name.clone())) } else { None }).collect();
+        assert_eq!(steps, [(CuaActionStatus::Running, Some("Chromium".into())), (CuaActionStatus::Completed, Some("Chromium".into()))], "{name}");
         settled(&runtime, "browser", isolated()).await;
         settled(&runtime, "browser", json!({ "steps": [{ "eval": "1" }] })).await;
         assert_eq!(followed(&runtime), (Some((9101, 91)), Some("Chromium".into())), "{name}");

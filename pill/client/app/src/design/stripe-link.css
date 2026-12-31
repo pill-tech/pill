@@ -315,7 +315,7 @@
   align-items: center;
   gap: 8px;
 }
-/* Check status while it checks: the spinner stands where the words were, and they keep the button's width. */
+/* Check status while it checks, and Cancel again while it cancels: the spinner stands where the words were, and they keep the button's width. */
 .spa-check {
   display: inline-grid;
   place-items: center;

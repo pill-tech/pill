@@ -16,7 +16,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from 
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, evalInSession } from "./browser.mjs";
 import { cmd, hubRead, rows } from "./deliverables-seed.mjs";
 import { load } from "./ts.mjs";
 
@@ -102,9 +102,15 @@ async function main() {
         const t = targetInfos.find((x) => x.type === "iframe" && /\/sandbox\/frame\.html/.test(x.url));
         if (!t) return null;
         const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
-        const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-        await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
-        return r?.result?.value ?? null;
+        try {
+          return (await evalInSession(app.cdp, sessionId, expression)) ?? null;
+        } catch (e) {
+          // The page's own exception reads as nothing there, as it always has here; any other failure is said below.
+          if (e?.exceptionDetails) return null;
+          throw e;
+        } finally {
+          await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
+        }
       } catch (e) {
         return { error: String(e?.message ?? e).slice(0, 200) };
       }

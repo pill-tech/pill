@@ -20,6 +20,8 @@ use pill_proto::ThreadId;
 use serde_json::{json, Value};
 
 const QUICK: Duration = Duration::from_secs(10);
+/// The runs again in a row a passing fault is given.
+const MOST: usize = pill_hub::runner::MAX_TRANSIENT_RESUMES as usize;
 /// Fails a turn for good: no run again, no hold.
 const REJECTED: &str = "400: This model requires adaptive thinking. Use output_config.effort to control reasoning.";
 /// Runs a turn again on a fresh process.
@@ -540,11 +542,11 @@ async fn a_message_put_back_is_never_run_twice_though_its_turns_end_was_refused(
     let refuse_env = refuse.display().to_string();
     let mut s = Shown::start_with(&scratch, &[("PILL_HUB_GHOST_TURN_MS", "1500"), ("PILL_HUB_TEST_REFUSE_TURN_END", refuse_env.as_str())]).await;
     s.says("Count the links");
-    // Its first run, and the three a passing fault is given.
-    for run in 0..4 {
+    // Its first run, and those again a passing fault is given.
+    for run in 0..=MOST {
         let turn = s.turn().await;
         assert_eq!(turn.message.text, "Count the links", "run {run}");
-        if run == 3 {
+        if run == MOST {
             std::fs::write(&refuse, b"failed").unwrap();
         }
         s.runs(&turn, failed(PASSING)).await;

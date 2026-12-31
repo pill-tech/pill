@@ -974,7 +974,8 @@ async fn a_stop_the_turns_own_end_beat_leaves_no_failed_spawn_call_at_work() {
 /// The engine reads nothing past a turn's last Done, so what a cut spawn
 /// call came to goes out ahead of it: its child's chip where one is on disk,
 /// else its failure. On an interrupt the cancel ended, one the turn's own
-/// end beat (always its failure), and one the agent exits right after.
+/// end beat (always its failure), and one the agent exits right after (the
+/// exit read first, so the EOF arm ends the turn).
 #[tokio::test]
 async fn an_interrupt_shows_what_a_cut_spawn_call_came_to_before_the_done() {
     for prompt in [
@@ -984,7 +985,9 @@ async fn an_interrupt_shows_what_a_cut_spawn_call_came_to_before_the_done() {
     ] {
         for on_disk in [false, true] {
             let brain = tempfile::tempdir().unwrap();
-            let mut live = holding_a_spawn(&brain, prompt, |h| h).await;
+            let exits = prompt.ends_with("-exit");
+            let mut live =
+                holding_a_spawn(&brain, prompt, |h| if exits { h.with_exit_read_first() } else { h }).await;
             if on_disk {
                 spawned(brain.path());
             }
@@ -1019,6 +1022,55 @@ async fn a_preempt_never_answered_shows_the_cut_spawn_call_before_the_done() {
     let ended = live.turn_events().await;
     assert!(ended.iter().any(spawn_call_failed), "{ended:?}");
     assert!(completed(&ended), "closed clean for the steer to resume: {ended:?}");
+}
+
+/// A preempt's cancel fails the spawn call, and the turn then ends some
+/// other way than on the prompt's answer: the agent exits with it (the exit
+/// read first), goes silent past the turn's bound, or asks to be signed in.
+/// What the call came to is said ahead of the Done each time, a child on
+/// disk settled as the cancel's (`Interrupted`), not as the turn's failure.
+#[tokio::test]
+async fn a_preempted_turn_ending_unanswered_shows_the_cut_spawn_call_before_the_done() {
+    for (ending, status) in [
+        ("exit", DoneStatus::Completed),
+        ("wedge", DoneStatus::Errored),
+        ("signin", DoneStatus::Errored),
+    ] {
+        for on_disk in [false, true] {
+            let brain = tempfile::tempdir().unwrap();
+            let prompt = format!("agy-cancel-hold-spawning-{ending}");
+            let mut live = holding_a_spawn(&brain, &prompt, |h| match ending {
+                "exit" => h.with_exit_read_first(),
+                // The preempt's own deadline stays out of the watchdog's way.
+                "wedge" => h
+                    .with_preempt_timeout(Duration::from_secs(60))
+                    .with_turn_silence(Some(Duration::from_secs(3))),
+                _ => h.with_preempt_timeout(Duration::from_secs(60)),
+            })
+            .await;
+            if on_disk {
+                spawned(brain.path());
+            }
+            live.send("agy-cancel-echo").await;
+            let ended = live.turn_events().await;
+            let case = format!("{ending}, on disk {on_disk}: {ended:?}");
+            let Some(AgentEvent::Done { status: got, error, .. }) = ended.last() else {
+                panic!("{case}");
+            };
+            assert_eq!(*got, status, "{case}");
+            let said = error.as_deref().unwrap_or_default();
+            match ending {
+                "exit" => assert!(error.is_none(), "{case}"),
+                "wedge" => assert!(said.contains("stopped responding"), "the watchdog's end: {case}"),
+                _ => assert!(said.contains("signed in"), "the sign-in's end: {case}"),
+            }
+            assert_eq!(ended.iter().any(child_interrupted), on_disk, "{case}");
+            assert_eq!(ended.iter().filter(|e| child_done(e)).count(), usize::from(on_disk), "{case}");
+            assert_eq!(ended.iter().any(spawn_call_failed), !on_disk, "{case}");
+            let late = live.quiet_for(Duration::from_secs(2)).await;
+            assert!(late.is_empty(), "nothing after the Done: {late:?}");
+        }
+    }
 }
 
 /// What a cut spawn call came to goes out after its turn's message closed,

@@ -16,6 +16,9 @@
 //      (denied, cancelled, expired), two denied that Link has not said it cancelled (one that only waited, one it had
 //      approved), and the notices of the denied one Link did not cancel, in the Inbox and open, and of the one not
 //      confirmed. Last, those two in their thread, and an answered one there.
+//      And what a cancel tried again from there says in passing (this hub's own answer: Link is not reached).
+//   6. Those notices, in the list and open, each with its way to the ask; the one on a page of its own on a phone of 360 too.
+//   7. Inbox History, where one denied and not confirmed as cancelled still says so.
 //
 //   CHROME=… node test/stripe-link-shots.mjs <folder>      (SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper)
 //   SHOTS_ONLY=1-detail-wallet-desktop-dark,…  takes those alone; SHOTS_WEBP=85 writes WebP at that quality, small
@@ -172,8 +175,9 @@ const [WHY, HELD, NOT_CANCELLED, CHANGED, CHANGED_BACK, UNCONFIRMED, WHAT_TO_DO]
   return [
     /"context": "([^"]+)",/.exec(rs)?.[1] ?? "no context",
     { kind: said("CURRENCY_UNREADABLE"), display_message: said("UNREADABLE_SAID"), resolution: said("UNREADABLE_RESOLUTION") },
-    { kind: said("SPEND_NOT_CANCELLED"), display_message: said("NOT_CANCELLED_SAID") },
-    { kind: said("TERMS_CHANGED"), display_message: (/format!\("(Link approved [^"]+)"\)/.exec(rs)?.[1] ?? "no words").replace("{amount}", "270.00 USD").replace("{UNREADABLE_SAID}", said("UNREADABLE_SAID")), resolution: said("UNREADABLE_RESOLUTION") },
+    // Approved for another sum than was asked for, so its notice and its card say for what.
+    { kind: said("SPEND_NOT_CANCELLED"), display_message: `${said("SPEND_APPROVED_SAID")}165.00 USD. ${said("NOT_CANCELLED_SAID")}` },
+    { kind: said("TERMS_CHANGED"), display_message: `${said("SPEND_APPROVED_SAID")}270.00 USD. ${said("UNREADABLE_SAID")}`, resolution: said("UNREADABLE_RESOLUTION") },
     { kind: said("TERMS_CHANGED"), display_message: said("UNREADABLE_SAID"), resolution: said("UNREADABLE_RESOLUTION") },
     said("SPEND_CANCEL_UNCONFIRMED"),
     said("UNREADABLE_SAID"),
@@ -181,8 +185,11 @@ const [WHY, HELD, NOT_CANCELLED, CHANGED, CHANGED_BACK, UNCONFIRMED, WHAT_TO_DO]
 })();
 
 /** Denied, and Link has not said it cancelled them: payee, what for, minor units, request, its picture's name, and the step
- *  its yes was held with before the no (none: it only waited). */
+ *  its yes was held with before the no (none: it only waited). One is denied in words (`IN_WORDS`), as a reply on a
+ *  channel is. */
+const IN_WORDS = { lsrq_5Ef8Example: "Use the other card" };
 const UNSURE = [
+  ["Canal Street Coffee", "Coffee for the crew", 5200, "lsrq_5Ef8Example", "5-inbox-spend-unconfirmed-words", null],
   ["Fernhill Stationery", "Two hundred flyers", 6400, "lsrq_1Ab4Example", "5-inbox-spend-unconfirmed-waited", null],
   ["Orchard Lighting", "Stage lights, two days", 21000, "lsrq_2Bc5Example", "5-inbox-spend-unconfirmed-approved", CHANGED],
 ];
@@ -227,7 +234,7 @@ function seed(app) {
     // Denied here, and then what became of each at Link, as the hub writes it after the no. The hub takes a no to Link itself, and
     // Link is not on this machine: only once it has said so is the rest written, so its own word never comes last.
     const deny = (ask, request, approval_status, next_action) => {
-      tryCmd(hub, `deny ${request}`, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
+      tryCmd(hub, `deny ${request}`, "ask.answer", { ask, part: "spend", value: IN_WORDS[request] ? { kind: "text", text: IN_WORDS[request] } : { kind: "no" }, through: "the app" });
       const until = Date.now() + 30_000;
       const heard = () => rows(hub, "ask").find((a) => a.id === ask)?.parts.some((p) => p.spec.next_action?.resolution === UNCONFIRMED);
       while (!heard()) {
@@ -480,6 +487,13 @@ async function walk(app, tag, w) {
     await app.run(`(location.hash = ${J(`#/inbox/${id}`)}, true)`);
     await shot(app, name, `!!document.querySelector('.main.akv .spa')`, tag);
   }
+  // One of those not confirmed, cancelled again.
+  const waited = w.asks.ended?.find(([name]) => name === "5-inbox-spend-unconfirmed-waited")?.[1];
+  await app.run(`(location.hash = ${J(`#/inbox/${waited}`)}, true)`);
+  await app.until(`document.querySelector('.main.akv .spa')?.dataset.requestId === 'lsrq_1Ab4Example'`, 15_000).catch(() => {});
+  if (await press(app, ".main.akv .spa", "Cancel again")) await shot(app, "5-inbox-cancel-again-toast", `[...document.querySelectorAll('.u-toast-card')].some((t) => t.getClientRects().length && t.textContent.includes('Not confirmed yet'))`, tag);
+  else missed.push(`5-inbox-cancel-again-toast-${tag}: no Cancel again to press`);
+  await app.until(`!document.querySelector('.u-toast-card')`, 15_000).catch(() => {});
   await go(app, { kind: "needs" });
   // The held ask's row is what this picture is for: its group is opened where it starts folded (a tablet), and the picture
   // is taken only once the row's title, and its "Check in Link" where a row draws its answer, are on screen.
@@ -530,8 +544,21 @@ async function walk(app, tag, w) {
     await shot(app, "6-inbox-notice-unconfirmed", `(() => { const r = ${row}?.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`, tag);
     await app.run(`(location.hash = ${J(`#/inbox/notice/${w.asks.unsureNotice}`)}, true)`);
     await shot(app, "6-notice-unconfirmed", `[...document.querySelectorAll('.akn-focus, .mbi-sheet')].some((e) => e.getClientRects().length && e.textContent.includes('Cancellation not confirmed in Link'))`, tag);
+    if (tag.startsWith("phone")) {
+      for (const width of [360, 390]) {
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 0, mobile: true });
+        await app.until(`innerWidth === ${width}`, 5_000);
+        if (width !== 390) await shot(app, `6-notice-unconfirmed-${width}`, null, tag);
+      }
+    }
     await closeSheets(app);
   } else missed.push(`6-notice-unconfirmed-${tag}: no notice was posted`);
+  // What is left of those denied, in Inbox History: once answered they are listed nowhere else.
+  await app.run(`(location.hash = '#/inbox/history', true)`);
+  const past = `[...document.querySelectorAll('.ih-row')].find((r) => r.textContent.includes('Fernhill Stationery'))`;
+  await app.until(`!!${past}`, 15_000).catch(() => {});
+  await app.run(`(() => { const r = ${past}; r?.scrollIntoView({ block: 'center' }); return !!r; })()`);
+  await shot(app, "7-history-unconfirmed", `(() => { const e = ${past}, r = e?.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && e.textContent.includes('Cancellation not confirmed'); })()`, tag);
   if (w.thread) {
     await go(app, { kind: "thread", id: w.thread }, w.threadProject);
     // Each picture waits for its card to be there and still: across the middle of the view, or whole in the thread's own

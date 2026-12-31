@@ -765,7 +765,9 @@ test("Search.tsx wiring: frecency kept out of Search's own file, visits recorded
   assert.match(search, /const wakeSpec = \(\): ListSpec \| null => \(open\(\) \? \{ kind: "wake", where: \{ state: "pending", "target\.kind": "thread" \} \} : null\);[\s\S]*usePicks\(wakeSpec, \["target\.thread"\]\)/);
   assert.match(search, /const askSpec = \(\): ListSpec \| null => \(open\(\) \? \{ kind: "ask", where: \{ state: "open" \} \} : null\);[\s\S]*usePicks\(askSpec, \["thread"\]\)/);
   assert.match(search, /theme: shownTheme\(\),/);
-  assert.match(search, /project: m\.projectOf\(first\) \|\| null/);
+  // The next waiting Ask opens in its own project, read by the one rule Quick review counts by.
+  assert.match(search, /\basks: nextWaitingAsk\(m\),/);
+  assert.match(read("asks/reviewQueuePalette.ts"), /project: read\.projectOf\(first\) \|\| null/);
   // P2-3: an answer after the member moved on opens nothing and says nothing.
   assert.match(search, /\(l\) => \{\s*if \(!still\(\)\) return;/);
   assert.match(search, /\(\) => void \(still\(\) && toast\(/);

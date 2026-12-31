@@ -52,7 +52,9 @@ test("every screen of the main pane keys on and is given shownProject, never pla
   assert.match(source("App.tsx"), /const inboxOf = \(\) => inboxScopeOf\(\{ project: shownProject\(\), screen: shown\(\) \}\) \?\? "__all";/);
   assert.match(source("App.tsx"), /const inboxList = createMemo<string \| null>\(\(\) => \(!inboxOpen\(\) \|\| inboxKept\(\) === inboxOf\(\) \? inboxOf\(\) : null\)\);/);
   assert.match(pane, /\{\(k\) => <ViewRoute project=\{k\.split\("\\u0001"\)\[0\] \|\| null\} /, "a View's project from its key");
-  for (const screen of ["Project", "Board", "RolesScreen", "AgentDiscussions"]) {
+  // A project's page, whichever of the two the hub offers: both given the key.
+  assert.match(pane, /<Show when=\{shownProject\(\)\} keyed>\s*\{\(id\) => \(\s*<Show when=\{overviewOffered\(\)\} fallback=\{<Project id=\{id\} \/>\}>\s*<ProjectOverview project=\{id\} \/>/, "Project and ProjectOverview keyed on shownProject, given its key");
+  for (const screen of ["Board", "RolesScreen", "AgentDiscussions"]) {
     assert.match(pane, new RegExp(`<Show when=\\{shownProject\\(\\)\\} keyed>\\s*\\{\\(id\\) => <${screen}\\b`), `${screen} keyed on shownProject`);
   }
   assert.match(pane, /<Show when=\{shownProject\(\)\} keyed>\s*\{\(id\) => <Wiki scope=\{projectWiki\(id\)\} \/>\}/);
@@ -82,8 +84,10 @@ test("the screens that read their project read the one they are given, never the
   assert.match(oc, /const ScreenKey = createContext<\(\) => string>\(placeKey\);\s*const screenKey = \(\): string => useContext\(ScreenKey\)\(\);/);
   assert.match(oc, /const key = \(\) => \(isOther\(\) \? `\$\{project\(\) \?\? ""\}:\$\{props\.id\}` : props\.id\);\s*(?:\/\/[^\n]*\n\s*)*const kept = keepListScroll\(`outcome \$\{untrack\(key\)\}`\);\s*return \(\s*<ScreenKey value=\{key\}>/);
   assert.match(oc, /<Show when=\{project\(\)\}>\{\(p\) => <CheckIns project=\{p\(\)\}/);
-  // The Inbox reads whose it is from its key once, never the place it is moved to.
-  assert.match(source("asks/NeedsYou.tsx"), /const where = untrack\(\(\) => \(props\.project === undefined \? inboxScopeOf\(place\(\)\) : props\.project\)\);/);
+  // The Inbox and its History read whose they are from their key once, never the place being moved to.
+  for (const rel of ["asks/NeedsYou.tsx", "asks/InboxHistory.tsx"]) {
+    assert.match(source(rel), /const where = untrack\(\(\) => \(props\.project === undefined \? inboxScopeOf\(place\(\)\) : props\.project\)\);/, `${rel} reads its key once`);
+  }
 });
 
 /**

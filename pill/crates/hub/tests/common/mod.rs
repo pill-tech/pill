@@ -516,9 +516,14 @@ impl HubProcess {
         // for chat audio never fetches one from the internet here.
         let no_ffmpeg = self.log.with_file_name("ffmpeg-none.json");
         std::fs::write(&no_ffmpeg, b"[]").expect("an empty ffmpeg catalog");
+        // A run again after a passing provider fault waits half a minute and
+        // more by default: here only the least wait the test set (a second
+        // when it set none), unless it names this wait too.
+        let least = self.env.iter().rev().find(|(name, _)| name == "PILL_HUB_RETRY_LEAST_MS").map_or("1000", |(_, ms)| ms.as_str());
         let started = Instant::now();
         let child = own_group(&mut Self::program())
             .arg("run")
+            .env("PILL_HUB_TRANSIENT_RESUME_MS", least)
             .env("PILL_HUB_FFMPEG_CATALOG", &no_ffmpeg)
             .env("PILL_HUB_DATA", &self.data)
             .env("PILL_HUB_NODES", format!("127.0.0.1:{}", self.port))

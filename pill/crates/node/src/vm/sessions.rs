@@ -17,8 +17,9 @@
 //!   folder is renamed whole, by its name in a folder held open, and one that is
 //!   a link is left where it is.
 //!
-//! They go with the thread, or as it runs on its machine again
-//! (`VmManager::let_out`), and by age as any session does (`crate::retention`).
+//! They go with the thread ([`set_aside`] first, for a guest may have kept a great many),
+//! or as it runs on its machine again (`VmManager::let_out`), and by age as any session does
+//! (`crate::retention`).
 //!
 //! The other harnesses keep theirs in databases, or among what is no session
 //! ([`ON_DISK`]): those stay on the VM's own disk, where a database's locks and
@@ -355,6 +356,33 @@ pub fn remove(at: &Path) -> io::Result<()> {
     at::remove_tree(at)
 }
 
+/// Moves a thread's folder `store` into the folder `going`, made if need be, under a name no
+/// other has: at once, however much is in it, and what the thread keeps from then on is none
+/// of it. That there is none is no error. Both are to be on one disk.
+pub fn set_aside(store: &Path, going: &Path) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (store.parent(), store.file_name()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a folder of the node's"));
+    };
+    let gone = |err: &io::Error| err.kind() == io::ErrorKind::NotFound;
+    let from = match at::open_path(parent) {
+        Err(err) if gone(&err) => return Ok(()),
+        opened => opened?,
+    };
+    match at::stat(&from, name) {
+        Err(err) if gone(&err) => return Ok(()),
+        there => there?,
+    };
+    OsStorage.ensure_dir_private(going)?;
+    let to = open(going)?.ok_or(io::ErrorKind::NotFound)?;
+    at::rename_between(&from, name, &to, uuid::Uuid::new_v4().simple().to_string().as_ref())
+}
+
+/// Removes all that was [`set_aside`] in `going`: one that will not go keeps none of the
+/// others back.
+pub fn remove_set_aside(going: &Path) -> io::Result<()> {
+    open(going)?.map_or(Ok(()), |going| at::empty_in(&going))
+}
+
 /// A folder of the node's own, held open: `None` where there is none. Never
 /// through a link in its own place, but the way there is the node's and may lead
 /// through one: the node's folder may be a link to where it is kept.
@@ -449,6 +477,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(next.join(CLAUDE).join("-w/s.jsonl")).unwrap(), "one");
         assert_eq!(std::fs::read_to_string(next.join(CODEX).join("2026/12/24/r.jsonl")).unwrap(), "two");
         assert_eq!(give(&store, &next).unwrap(), 0);
+    }
+
+    /// Set aside whole, under a name of its own each time, and gone after with what leads out
+    /// of it left where it is: neither goes through a link.
+    #[test]
+    fn a_threads_sessions_are_set_aside_and_go_after() {
+        let (scratch, _, store) = scratch();
+        let going = scratch.0.join("going");
+        set_aside(&store, &going).unwrap();
+        remove_set_aside(&going).unwrap();
+        assert!(!going.exists(), "there is none");
+        for said in ["one", "two"] {
+            write(store.join(CLAUDE).join("s.jsonl"), said);
+            set_aside(&store, &going).unwrap();
+            assert!(!store.exists());
+        }
+        let mut said: Vec<String> = names(&going).iter().map(|name| std::fs::read_to_string(going.join(name).join(CLAUDE).join("s.jsonl")).unwrap()).collect();
+        said.sort();
+        assert_eq!(said, ["one", "two"]);
+        write(scratch.0.join("outside/s.jsonl"), "the host's");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(scratch.0.join("outside"), going.join("out")).unwrap();
+        remove_set_aside(&going).unwrap();
+        assert!(names(&going).is_empty());
+        #[cfg(unix)]
+        {
+            let link = scratch.0.join("link");
+            std::os::unix::fs::symlink(scratch.0.join("outside"), &link).unwrap();
+            write(store.join(CLAUDE).join("s.jsonl"), "three");
+            assert!(set_aside(&store, &link).is_err() && remove_set_aside(&link).is_err());
+            assert_eq!(names(&store), [CLAUDE]);
+        }
+        assert_eq!(names(&scratch.0.join("outside")), ["s.jsonl"]);
     }
 
     /// Kept twice with no VM given them between: the later VM's are the thread's,

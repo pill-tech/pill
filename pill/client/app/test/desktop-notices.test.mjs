@@ -102,7 +102,8 @@ test("one notice sheet for every Inbox: wide on the desktop and the tablet, its 
   assert.match(sheet, /class=\{!body\(\) && links\(\)\.length === 0 && \(replies\(\) \|\| !\(comment\.open\(\) && from\.opens\(\)\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
   assert.match(sheet, /<Show when=\{!replies\(\) && comment\.open\(\) && from\.opens\(\)\}>/, "the comment box shows on the same test that lifts mbi-solo");
   assert.match(sheet, /<Words text=\{body\(\)\} id=\{`mbi-n-\$\{str\(n\(\)\?\.id\)\}`\} class="mbi-words" hubImages project=\{props\.project \|\| undefined\} noteTo=\{picturesNoteTo\(\)\} \/>/);
-  assert.match(sheet, />\s*Open thread\s*</);
+  assert.match(sheet, /<Show when=\{noticeAsk\(n\(\)\)\}>[\s\S]*?openAsk\(id, \{ fromList: false \}\);[\s\S]*?>\s*(?:\{"Open ask"\}|Open ask)\s*<\/Btn>[\s\S]*?<Show when=\{from\.opens\(\)\}>/, "a notice about an ask opens that one, with a thread or none");
+  assert.match(sheet, /<Show when=\{!noticeAsk\(n\(\)\)\}>\s*<Btn[\s\S]*?>\s*(?:\{"Open thread"\}|Open thread)\s*<\/Btn>\s*<\/Show>/, "any other its thread");
   // Dismiss while the notice is active and the list can dismiss it; a past one (Inbox History) reads only, with Close.
   assert.match(sheet, /<Show when=\{!past\(\) && props\.onDismiss\} fallback=\{<Btn onClick=\{props\.onClose\}>Close<\/Btn>\}>/);
   // The main button, except beside the one link a notice of Pill's is for (`noticePrimaryLink`), which then is, and while

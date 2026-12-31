@@ -12,20 +12,6 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 
-/** The app, its `run` saying which expression failed: an error the protocol gives (such as "Promise was collected") names no line of its own. */
-function traced(app) {
-  const run = app.run;
-  app.run = async (expression) => {
-    try {
-      return await run(expression);
-    } catch (e) {
-      e.message = `${e.message}\n  while running: ${String(expression).replace(/\s+/g, " ").slice(0, 400)}`;
-      throw e;
-    }
-  };
-  return app;
-}
-
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
 const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", hub]).toString());
@@ -467,7 +453,7 @@ async function check(app, w, { phone = false } = {}) {
 }
 
 test("long and many-lined outcomes and tasks on a wide screen (1440)", async (t) => {
-  const app = traced(await openApp({ width: 1440, height: 900, signal: t.signal }));
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     await check(app, 1440);
   } finally {
@@ -476,7 +462,7 @@ test("long and many-lined outcomes and tasks on a wide screen (1440)", async (t)
 });
 
 test("long and many-lined outcomes and tasks on an iPad split view (768, touch)", async (t) => {
-  const app = traced(await openApp({ width: 768, height: 1024, signal: t.signal }));
+  const app = await openApp({ width: 768, height: 1024, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await check(app, 768);
@@ -486,7 +472,7 @@ test("long and many-lined outcomes and tasks on an iPad split view (768, touch)"
 });
 
 test("long and many-lined outcomes and tasks on an iPad in portrait (834, touch)", async (t) => {
-  const app = traced(await openApp({ width: 834, height: 1194, signal: t.signal }));
+  const app = await openApp({ width: 834, height: 1194, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await check(app, 834);
@@ -496,7 +482,7 @@ test("long and many-lined outcomes and tasks on an iPad in portrait (834, touch)
 });
 
 test("long and many-lined outcomes and tasks on a phone (390, touch)", async (t) => {
-  const app = traced(await openApp({ width: 390, height: 844, signal: t.signal }));
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });

@@ -445,6 +445,86 @@ describe("the More menu of a file the hub keeps no deliverable of", () => {
   });
 });
 
+describe("the More menu's rows and what says it has any", () => {
+  const SURFACE = readFileSync(resolve(SRC, "deliverables/DeliverableSurface.tsx"), "utf8");
+  const GROUPS = ["moreHasKind", "moreHasFile", "moreHasOut"];
+
+  /** The menu as it is written: each group's guards between the rules, each rule's guard, and each predicate's terms. */
+  const menuOf = (text) => {
+    const file = ts.createSourceFile("DeliverableSurface.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const consts = new Map();
+    const menus = [];
+    const named = (n) => n.tagName.getText(file);
+    const visit = (n) => {
+      if (ts.isVariableDeclaration(n) && GROUPS.concat("offersMore").includes(n.name.getText(file))) consts.set(n.name.getText(file), n.initializer.body);
+      if (ts.isJsxElement(n) && named(n.openingElement) === "MenuContent" && n.openingElement.attributes.properties.some((a) => a.name?.getText(file) === "class" && a.initializer?.text === "pop upop dlv-menu")) menus.push(n);
+      ts.forEachChild(n, visit);
+    };
+    visit(file);
+    assert.equal(menus.length, 1, "one More menu");
+    const bare = (n) => {
+      while (ts.isParenthesizedExpression(n) || (ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken && ts.isPrefixUnaryExpression(n.operand))) n = ts.isParenthesizedExpression(n) ? n.expression : n.operand.operand;
+      return n;
+    };
+    const terms = (n) => {
+      n = bare(n);
+      return ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.BarBarToken ? [...terms(n.left), ...terms(n.right)] : [n.getText(file).replace(/\s+/g, " ")];
+    };
+    const groups = [[]];
+    const rules = [];
+    for (const child of menus[0].children) {
+      if (ts.isJsxText(child) && !child.text.trim()) continue;
+      if (ts.isJsxExpression(child) && !child.expression) continue;
+      const said = child.getText(file).slice(0, 80);
+      const tag = ts.isJsxElement(child) ? named(child.openingElement) : "";
+      assert.ok(tag === "Show" || tag === "For", `every row in More stands in a Show or a For of its own: ${said}`);
+      const attrs = child.openingElement.attributes.properties;
+      assert.deepEqual(attrs.map((a) => a.name?.getText(file)), [tag === "Show" ? "when" : "each"], `with its guard and nothing else: ${said}`);
+      const guard = attrs[0].initializer.expression;
+      const inside = [];
+      const look = (n) => {
+        const t = ts.isJsxElement(n) ? named(n.openingElement) : ts.isJsxSelfClosingElement(n) ? named(n) : "";
+        if (/^Menu.*(Item|Separator)$/.test(t)) return void inside.push(t);
+        assert.ok(!["Show", "For", "Switch"].includes(t), `a row has one guard, the one that is counted: ${said}`);
+        ts.forEachChild(n, look);
+      };
+      child.children.forEach(look);
+      assert.equal(inside.length, 1, `one row, or one rule, to a guard: ${said}`);
+      if (inside[0] === "MenuSeparator") {
+        rules.push(guard.getText(file));
+        groups.push([]);
+      } else groups.at(-1).push(tag === "For" ? `${guard.getText(file)}.length > 0` : bare(guard).getText(file).replace(/\s+/g, " "));
+    }
+    return { groups, rules, counted: GROUPS.map((g) => terms(consts.get(g))), offers: consts.get("offersMore").getText(file) };
+  };
+  const complete = (text) => {
+    const { groups, counted } = menuOf(text);
+    assert.equal(groups.length, GROUPS.length, "a group for each predicate");
+    GROUPS.forEach((name, i) => assert.deepEqual([...groups[i]].sort(), [...counted[i]].sort(), `${name} counts the rows of its group, each by its own guard`));
+  };
+
+  test("every row is counted by its group's predicate, and nothing else is", () => {
+    complete(SURFACE);
+    const { rules, offers } = menuOf(SURFACE);
+    assert.deepEqual(rules, ["moreHasKind() && moreHasFile()", "(moreHasKind() || moreHasFile()) && moreHasOut()"], "a rule only between two groups that have rows");
+    assert.equal(offers, 'chrome().right.includes("overflow") && (moreHasKind() || moreHasFile() || moreHasOut())');
+  });
+
+  test("a row added to the menu alone, or counted with no row, or with no guard, is caught", () => {
+    const put = (at, row) => {
+      assert.equal(SURFACE.split(at).length, 2, `once: ${at}`);
+      return SURFACE.replace(at, () => row);
+    };
+    const COPY = "<Show when={offersCopyPath()}>";
+    const row = (guard) => `<Show when={${guard}}><MenuItem class="mi" value="new">New</MenuItem></Show>`;
+    assert.throws(() => complete(put(COPY, `${row("offersNew()")}${COPY}`)), /moreHasOut counts/);
+    assert.throws(() => complete(put("    offersCompareRow() ||\n", "")), /moreHasFile counts/);
+    assert.throws(() => complete(put("    offersCompareRow() ||\n", "    offersCompareRow() ||\n    offersNew() ||\n")), /moreHasFile counts/);
+    assert.throws(() => complete(put(COPY, `<MenuItem class="mi" value="new">New</MenuItem>${COPY}`)), /every row in More stands in/);
+    assert.throws(() => complete(put(COPY, `<Show when={offersCopyPath()}>${row("offersNew()")}</Show>${COPY}`)), /one guard, the one that is counted/);
+  });
+});
+
 describe("Files: what went wrong, said, with Try again", () => {
   test("each trouble in its own words", () => {
     assert.deepEqual(explorer.readerTrouble("/w/a.txt: No such file or directory"), { title: "File not found", text: "It may have been moved or removed.", gone: true });

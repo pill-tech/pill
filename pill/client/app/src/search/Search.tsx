@@ -46,8 +46,8 @@ import { settleIdleSaid } from "../shell/settle";
 import { isApplePlatform } from "../shell/newShortcut";
 import { jobWaiters } from "../shell/grouping";
 import { draftedThreads, hasDraft } from "../drafts";
-import { groupsOf, queueIds } from "../asks/focusQueue";
 import { inboxScopeOf, isHomeScope } from "../asks/inboxScope";
+import { nextWaitingAsk } from "../asks/reviewQueuePalette";
 import { besideOf, leaveBeside, openBeside } from "../thread/besideStore";
 import type { Beside } from "../thread/besideStore";
 import { openDeliverable } from "../thread/DeliverableCard";
@@ -804,9 +804,6 @@ export function Search(): JSX.Element {
     const p = place();
     const tid = shownThread();
     const row = threadRow();
-    const asks = m.asks();
-    const order = queueIds(groupsOf(asks));
-    const first = order[0] ? asks.find((a) => str(a.id) === order[0]) : undefined;
     const picks = hits.threads();
     return {
       project: p.project,
@@ -817,7 +814,7 @@ export function Search(): JSX.Element {
       thread: tid ? { id: tid, title: str(row?.title), project: row ? str(row.project) || null : p.project, pinned: row?.pinned === true, movable: !str(((row?.assistant ?? {}) as Row).contact_id) } : null,
       theme: shownTheme(),
       shown: mode() === "paper" ? "light" : "dark",
-      asks: { count: order.length, first: first ? { id: str(first.id), project: m.projectOf(first) || null } : null },
+      asks: nextWaitingAsk(m),
       deliverable: { beside: !!tid && !!besideOf(tid), screen: p.screen.kind === "deliverable" },
       idle: open() && safetyReady() && hits.roles() && status()?.caughtUp ? idleThreads(picks.keys, picks.picked, { project: p.project, current: tid, roles: hits.roles(), claimed: hits.claimedThreads(), asked: askedThreads(), jobThreads: jobThreads(), wakeThreads: wakeThreads(), drafted: hasDraft, at: now() }) : [],
       apple,

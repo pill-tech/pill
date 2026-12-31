@@ -26,6 +26,7 @@ use std::time::Instant;
 use pill_proto::node_files::{host_link_unsure, host_never_read, host_read, is_public_key_name, is_ssh_folder, HostRead};
 use pill_proto::wire::{FileKind, FileMatch, FilePiece, FolderEntry, FolderPage, ListFolder, ReadFile, SearchEnd, SearchFiles, SearchWhat};
 
+pub mod app_bundle;
 pub mod glob;
 pub mod goto;
 pub mod index;

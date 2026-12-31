@@ -162,6 +162,7 @@ struct FieldOut {
     choices: Vec<ChoiceOut>,
     read_only: bool,
     multiline: bool,
+    password: bool,
     max_len: Option<i32>,
     widgets: Vec<WidgetOut>,
 }
@@ -357,6 +358,7 @@ pub fn inspect_pdf_json(bytes: &[u8]) -> Result<String, String> {
                     .collect(),
                 read_only: f.read_only,
                 multiline: f.multiline,
+                password: f.password,
                 max_len: f.max_len,
             })
             .collect();

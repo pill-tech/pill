@@ -124,13 +124,14 @@ const DeliverableOverlayHost = host(() => import("./deliverables/DeliverableOver
 const SharedSurfaceHost = host(() => import("./deliverables/sharedSurface"), "SharedSurfaceHost");
 const WhatsNewHost = host(() => import("./shell/WhatsNew"), "WhatsNewHost");
 const MobileOtaHost = host(() => import("./shell/MobileOtaModal"), "MobileOtaHost");
+const MobilePushPromptHost = host(() => import("./shell/MobilePushPrompt"), "MobilePushPromptHost");
 const SplitWorkspace = host(() => import("./shell/SplitWorkspace"), "SplitWorkspace");
 const MiniActivityPill = host(() => import("./shell/MiniActivityPill"), "MiniActivityPill");
 const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [composerSyncFirst, ProjectOverview, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [composerSyncFirst, ProjectOverview, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, MobilePushPromptHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.
@@ -972,6 +973,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
             <AppImageSaid />
             <WhatsNewHost />
             <MobileOtaHost paused={() => sync().gate || appLocked()} />
+            <MobilePushPromptHost />
           </Show>
           <UpdatingHub />
           <CopyToast />

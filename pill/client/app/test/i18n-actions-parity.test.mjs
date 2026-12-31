@@ -122,6 +122,7 @@ const NODE_LINES = (() => {
   const pairs = (src) => [...src.matchAll(/"([A-Z][^"{}]*ing\b[^"{}]*)"(?:\.to_owned\(\))?,\s*"([A-Z][^"{}]*)"/g)].map((m) => [m[1], m[2]]);
   return {
     pairs: [...pairs(label.slice(0, label.indexOf("mod tests {"))), ...pairs(cut(engine, "pub fn own_tool_action", "\n}\n"))],
+    unsent: [...cut(label, "const OUTWARD:", "\n];").matchAll(/"([A-Z][^"]*)"/g)].map((m) => m[1]),
     screen: [...cut(cua, "pub fn summary(", "/// Whether a `computer` call lets go").matchAll(/"([A-Z][a-z][^"{}]*)"/g)].map((m) => m[1]),
   };
 })();
@@ -133,6 +134,7 @@ const LEADS = new Set(
 
 test("every whole line the node writes is said in every language, in both tenses", () => {
   assert.ok(NODE_LINES.pairs.length > 300 && NODE_LINES.screen.length > 20, `${NODE_LINES.pairs.length}, ${NODE_LINES.screen.length} read`);
+  assert.equal(NODE_LINES.unsent.length, 12, "what a channel's tools are said as where nothing went out");
   const missing = new Set();
   for (const l of LOCALES) inLocale(l, () => {
     for (const [active, done] of NODE_LINES.pairs) {
@@ -141,6 +143,8 @@ test("every whole line the node writes is said in every language, in both tenses
       const [live, past] = [A.saidLabel(act(active, { category: "other" })), A.saidLabel(act(done, { category: "other" }))];
       if (!/^正在.*…$/.test(live) || !/^已/.test(past) || !HAN.test(past)) missing.add(done);
     }
+    // A message that did not go out is never said sent, as its tool's own words would say it (`已发送消息`).
+    for (const done of NODE_LINES.unsent) if (!/^已(?:起草|尝试|跳过|草擬|嘗試|略過)/.test(A.saidLabel(act(done, { category: "message", toolId: "channel_send" })))) missing.add(done);
     for (const done of NODE_LINES.screen) if (!/^已/.test(A.saidLabel(act(done, { category: "browser" })))) missing.add(done);
   });
   assert.deepEqual([...missing], []);

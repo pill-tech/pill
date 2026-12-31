@@ -4422,11 +4422,11 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         }
         Command::PluginRemove(a) => super::channel::plugin_id_plain(&a.plugin),
         // The name first: it is the thread's own words, and says nothing of
-        // the provider. Then a size its provider does not have, or a number
+        // the provider, nor of another that has it past its reach. Then a size its provider does not have, or a number
         // past its own: only of a provider the thread reaches, never told of
         // another.
         Command::SandboxProviderUpdate(a) => {
-            a.name.as_deref().map_or(Ok(()), super::places::provider_named)?;
+            super::places::provider_rename_checked(ctx, mine, a)?;
             super::places::routing_asked(a)?;
             super::places::linux_sizing_checked(ctx, mine, a)
         }
@@ -8839,6 +8839,43 @@ mod tests {
                 assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
             }
         }
+    }
+
+    /// A new name another provider has already, case aside, is refused as a
+    /// thread proposes it, never asked, where its work reaches that other.
+    /// One past its reach is asked about as a free name is, and a provider it
+    /// does not reach is refused a taken name as one not there is.
+    #[test]
+    fn a_taken_provider_name_is_refused_to_a_thread_that_reaches_who_has_it() {
+        let mut s = Sizing::new();
+        let (outside, walled, office) = (s.outside.clone(), s.provider.clone(), s.office.clone());
+        let mut of_the_office = |plugin: &str, name: &str| {
+            s.set("sandbox_provider.add", json!({ "kind": "integrated", "plugin": plugin, "name": name }));
+            let all = s.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+            let id = all.into_iter().find(|p| p.name == name).expect("added").id.to_string();
+            s.set("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": id }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+            id
+        };
+        let lab = of_the_office("boat.dev", "Lab");
+        of_the_office("e2b.dev", "Bench");
+        let asks = |s: &Sizing| s.store.all::<Ask>().unwrap().len();
+
+        let mut refused = |provider: &str| match s.update(&outside, provider, &json!({ "name": " bENCH " })) {
+            Err(why @ Rejected::Conflict { .. }) => format!("{why:?}"),
+            other => panic!("{provider}: {other:?}"),
+        };
+        let why = refused(&lab);
+        assert!(why.contains("a provider is named bENCH already"), "{why}");
+        assert_eq!((refused(&walled), refused(NO_PROVIDER)), (why.clone(), why), "told apart");
+        assert_eq!(asks(&s), 0, "none raised");
+
+        // Its own name in other letters, and one only a provider past the
+        // wall has: asked.
+        for name in ["LAB", "Secret Builds"] {
+            let ask = s.asks(&outside, &lab, json!({ "name": name }));
+            assert!(!format!("{ask:?}").contains("already"), "{name}: {ask:?}");
+        }
+        assert_eq!(asks(&s), 2);
     }
 
     /// A channel plugin's name is held to the same as a thread proposes to

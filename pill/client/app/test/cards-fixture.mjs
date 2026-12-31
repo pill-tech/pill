@@ -23,7 +23,7 @@ const kit = (f) => readFileSync(resolve(dirname(fileURLToPath(import.meta.url)),
 export const KIT = `<style>${kit("kit.css")}</style><script>${kit("kit.js")}</script>`;
 /** An agent's own page as the hub hands it to the app when it was made with `kit: 1` (`cards::app::with_bridge`). */
 export const withKit = (own, before = "") => `<!doctype html>${POLICY}${BRIDGE}${before}${KIT}${own}`;
-export const POLL = `<!doctype html><html><head>${POLICY}${BRIDGE}<meta name="color-scheme" content="light dark"><style>
+export const POLL = `<!doctype html>${POLICY}${BRIDGE}<html><head><meta name="color-scheme" content="light dark"><style>
 :root{color-scheme:light dark;--ink:#16160f;--soft:#5a5c54;--well:#efefea;--on:#16160f;--on-ink:#fff}
 @media (prefers-color-scheme:dark){:root{--ink:#f4f4f1;--soft:#9fa197;--well:#2a2b27;--on:#f4f4f1;--on-ink:#121311}}
 *{box-sizing:border-box;margin:0}body{font:15px/20px -apple-system,system-ui,sans-serif;color:var(--ink);background:transparent;padding:14px}

@@ -342,7 +342,7 @@ const SHOTS = [
       await open(app, mode, HASH, {}, {});
       await card(app);
       await app.run(`(__up.move({ phase: "ready", version: "1.0.2" }), true)`);
-      await app.until(`[...document.querySelectorAll('.u-toast-card')].some((c) => c.textContent.includes('1.0.2 ready to install'))`, 10_000);
+      await app.until(`[...document.querySelectorAll('.u-toast-card')].some((c) => c.textContent.includes('1.0.2 ready'))`, 10_000);
     },
     more: prompt("Moves to ~/.local/bin and restarts Pill"),
   },
@@ -514,7 +514,7 @@ async function checks(app, busyApp) {
   await open(app, "ink", HASH, {}, {});
   await card(app);
   await app.run(`(__up.move({ phase: "ready", version: "1.0.2" }), true)`);
-  const TOASTED = `[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].find((c) => c.textContent.includes('1.0.2 ready to install'))`;
+  const TOASTED = `[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].find((c) => c.textContent.includes('1.0.2 ready'))`;
   await app.until(`!!${TOASTED}`, 10_000);
   const restartOff = `[...(${TOASTED}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Restart')?.disabled`;
   const offBefore = await app.run(restartOff);

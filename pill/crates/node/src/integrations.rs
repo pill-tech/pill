@@ -1966,6 +1966,13 @@ impl Runner {
             }
             InstallStep::Download { assets, max_download_bytes, max_unpacked_bytes } => {
                 let (download_most, unpack_caps) = release_caps(*max_download_bytes, *max_unpacked_bytes);
+                // `version` is the folder's key ([`InstallOrder::version`]),
+                // reported below as the version installed. That holds while
+                // only a `uv` install pins a git commit (`<version>+<rev12>`,
+                // whose `Command` step reports `expected_version` instead):
+                // should a release download ever take a commit pin, report
+                // its release version here, never the `+<rev12>` key
+                // (`#24868` note 4).
                 let version = order.version.as_deref().ok_or("the install names no version")?;
                 let program = order.program.as_deref().ok_or("the manifest names no program to install")?;
                 let platform = pill_proto::integrations_exec::current_platform().ok_or("this machine's platform has no release of it")?;
@@ -8835,7 +8842,7 @@ struct Scope {
 /// Whether what a run said is `systemd-run` failing to start its scope
 /// (no user manager, a bus it cannot reach, a cgroup it may not move to),
 /// rather than the program itself failing.
-fn scope_failed(stderr: &str) -> bool {
+pub(crate) fn scope_failed(stderr: &str) -> bool {
     stderr.lines().any(|line| line.starts_with("Failed to") && ["bus", "scope", "unit", "cgroup"].iter().any(|word| line.contains(word)))
 }
 
@@ -11585,8 +11592,8 @@ esac
     /// `#19298` Review 2 m2/m3 and `#25091` Step 4: the node refuses again,
     /// before any sandbox is set up, what every proxied call is held to
     /// (`..:`, `${UNSET:-/x}`, `./..${HOME}`, `%NAME%\\x`, a rooted drive),
-    /// a coder path where the run carries `block_coder_paths`, and a bare
-    /// `$HOME` where it carries `block_bare_env_vars`; a drive-relative
+    /// a coder path or a percent-encoded one where the run carries
+    /// `block_coder_paths`, and a bare `$HOME` where it carries `block_bare_env_vars`; a drive-relative
     /// `X:100-200` or a bare `%NAME%` only on a Windows host. The host's own run is never held
     /// to any of it.
     #[tokio::test]
@@ -11598,7 +11605,7 @@ esac
         let mut run = spec("ex-tool", &[]);
         run.proxied = true;
         let always = ["..:/host", "${UNSET:-/etc/passwd}", "./..${HOME}", "custom://..%USERPROFILE%\\x", "${TMPDIR}x", "%USERPROFILE%\\x", "C:\\Windows"];
-        let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:/a|/b", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd"];
+        let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:/a|/b", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "%2Fetc%2Fpasswd", "%2e%2e%2fx", "--template=%2E%2E/x", "-H%2Fetc%2Fpasswd", "%252Fetc%252Fpasswd"];
         let bare = ["$HOME", "--in=$AWS_CONFIG_FILE", "--dir=$HOME", "-d$HOME", "$HOME.bak", "$TMPDIR"];
         for (bare_on, coder_on) in [(false, false), (true, false), (false, true), (true, true)] {
             for word in always.iter().chain(&coder).chain(&bare) {
@@ -11634,8 +11641,8 @@ esac
             assert!(ran(&runner, off).await.stdout.contains("args=export $HOME path:/src X:100-200"), "neither switch: a search's words run");
             let mut on = run.clone();
             (on.block_bare_env_vars, on.block_coder_paths) = (true, true);
-            on.argv = vec!["export".into(), "$50".into(), "-c:a:0".into(), "-c:V:0".into(), "concat:a.ts|b.ts".into(), "00:00:05".into(), "owner:feat/branch".into()];
-            assert!(ran(&runner, on).await.stdout.contains("args=export $50 -c:a:0 -c:V:0 concat:a.ts|b.ts 00:00:05 owner:feat/branch"));
+            on.argv = vec!["export".into(), "$50".into(), "-c:a:0".into(), "-c:V:0".into(), "concat:a.ts|b.ts".into(), "00:00:05".into(), "owner:feat/branch".into(), "a%2Fb".into(), "%2d/x.png".into()];
+            assert!(ran(&runner, on).await.stdout.contains("args=export $50 -c:a:0 -c:V:0 concat:a.ts|b.ts 00:00:05 owner:feat/branch a%2Fb %2d/x.png"));
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -15624,6 +15631,14 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         let mut escaping = order("1.2.3");
         escaping.plugin_id = "../x".into();
         assert!(matches!(runner.answer(IntegrationOp::Install { install: escaping }).await, IntegrationResult::Installed { installed: false, .. }));
+        // `#24868` Minor 2: the hub keys a git-pinned uv install's folder
+        // `<version>+<rev12>` (`pill_plugin::installer::install_key`): a plain
+        // name here, `+` and all, never refused as another folder's.
+        let pinned = runner.install_dir("dev.pill.telegram", "3.5.33+36a598f5abd1").unwrap();
+        assert!(pinned.ends_with("installs/dev.pill.telegram/3.5.33+36a598f5abd1"), "{pinned:?}");
+        for bad in ["..+x", "3.5.33+../x", "3.5.33+a/b", "+../x"] {
+            assert!(runner.install_dir("dev.pill.telegram", bad).is_err(), "{bad}");
+        }
         // A hosted server needs nothing; a program already on the machine is
         // only looked for.
         let remote = InstallOrder { integration_id: "example".into(), plugin_id: "dev.pill.example".into(), step: InstallStep::Remote, ..InstallOrder::default() };

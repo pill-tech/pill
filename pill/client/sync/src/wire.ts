@@ -11,7 +11,7 @@ import { Inflate, deflateSync } from "fflate";
 
 import { SECRET_ARGS, carriesSecret, keptOffDevice } from "./disk.js";
 import { FLAG_BINARY, FLAG_DEFLATE, VERSION, readHub, writeFrame } from "./frames.js";
-import type { ClientFrame, HubFrame, Json } from "./frames.js";
+import type { ClientFrame, Get, HubFrame, Json } from "./frames.js";
 
 /** How far a message from the hub may inflate (`sync.md`, "The line"). */
 export const MAX_INFLATED = 16 * 1024 * 1024;
@@ -70,8 +70,11 @@ const DEFLATED_READS: ReadonlySet<string> = new Set(["read", "board_read", "thre
 /** Reads by name that may carry Settings' unlock (`pill_proto::vault::guarded_read`). */
 const GUARDED_READS: readonly string[] = ["secrets.list", "secret.history"];
 
+/** Whether a name is one of the vault's own, one not known here yet included. */
+const ofVault = (name: string) => name.startsWith("vault.") || name.startsWith("secret.");
+
 /** Whether a command is one of the vault's, or answers an ask (`pill_proto::vault::guarded_command`). */
-const guardedCommand = (name: string) => name.startsWith("vault.") || name.startsWith("secret.") || name === "ask.answer" || name === "ask.answer_many";
+const guardedCommand = (name: string) => ofVault(name) || name === "ask.answer" || name === "ask.answer_many";
 
 /** Fields that hold a secret wherever they are in a frame: every secret argument, and what holds others' by name. */
 const SECRET_FIELDS: ReadonlySet<string> = new Set([...SECRET_ARGS, "secrets", "env", "headers", "authorization", "extra_headers", "credential", "cookie", "cookies"]);
@@ -89,6 +92,26 @@ function holdsSecretField(value: unknown): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Whether a command waits for its line's welcome (`Engine.hubSeen`): one of the vault's, one that carries a secret
+ * (`carriesSecret`), and one with a field, at any depth, that a secret goes in. Any other goes with the hello.
+ */
+export function cmdWaitsForWelcome(name: string, args: unknown): boolean {
+  return ofVault(name) || carriesSecret(name, args) || holdsSecretField(args);
+}
+
+/**
+ * Whether a read waits for its line's welcome: what is typed into a terminal may be a password, and all else asked of
+ * that one terminal waits with it, in order (a hub that answered `terminal_subscribe` would be typed to); a read the
+ * hub guards; and one with a field, at any depth, that a secret goes in. A View's sign-in is refused instead
+ * (`givesSignIn`).
+ */
+export function readWaitsForWelcome(frame: Get): boolean {
+  if (frame.what === "terminal_input" || typeof (frame as { terminal_id?: unknown }).terminal_id === "string") return true;
+  if (frame.what === "read" && (GUARDED_READS.includes(frame.name) || ofVault(frame.name))) return true;
+  return holdsSecretField(frame);
 }
 
 /**

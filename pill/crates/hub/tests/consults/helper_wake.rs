@@ -1013,7 +1013,7 @@ async fn a_stopped_helpers_kept_words_let_its_parent_go() {
     shown_writing(&mut node, &wid, 4, failed_with(INVALID)).await;
     wait("the second run again, waiting", QUICK, || {
         let events = client.events();
-        events_of(&events, "thread.turn_ended", &worker).iter().any(|end| end.to_string().contains("2 of 3")).then_some(())
+        events_of(&events, "thread.turn_ended", &worker).iter().any(|end| end.to_string().contains(&format!("2 of {}", pill_hub::runner::MAX_TRANSIENT_RESUMES))).then_some(())
     });
     client.done("thread.steer", json!({ "thread": worker, "text": "Skip the docs" }));
     tokio::time::sleep(Duration::from_millis(300)).await;

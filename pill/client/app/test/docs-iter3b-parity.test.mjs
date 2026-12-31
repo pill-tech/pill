@@ -860,7 +860,7 @@ describe("Iter 3B · Find and Replace on the real engine through the edit sessio
     assert.equal(doc().blocks[1].text, "Gulf revenue grew; the Oman office led 😀 Gulf spend.");
   });
 
-  test("a link and a bold label in a cell, as the drawing shows them: Replace all writes the plain ones, the label in its own bold run, and counts the link kept; blind to the drawing, one link refuses it all", async () => {
+  test("a link and a bold label in a cell, as the drawing shows them: Replace all writes the plain ones, the label in its own bold run, and counts the link kept; blind to the drawing, one match across a link's edge refuses it all", async () => {
     const { glue, engine: e } = await engine();
     const { session } = await S.OfficeEditSession.open(markedDoc(glue), e, new JR.OpJournal({ ...KEY, deliverableId: "marked" }, memoryStorage()));
     const doc = () => session.view.inspection.document;
@@ -877,11 +877,11 @@ describe("Iter 3B · Find and Replace on the real engine through the edit sessio
     const before = docXml(session.view.bytes);
     const linkXml = /<w:hyperlink[^>]*>.*?<\/w:hyperlink>/s.exec(before)[0];
 
-    // Blind to the drawing: the linked match is staged with the rest, and the engine refuses the step.
-    const blind = D.replaceOps(D.findInDocument(doc().blocks, tables(), "gulf"), doc().blocks, tables(), "Maghreb");
+    // Blind to the drawing: a match that ends in a link is staged with the rest, and the engine refuses the step.
+    const blind = D.replaceOps(D.findInDocument(doc().blocks, tables(), "see gulf"), doc().blocks, tables(), "Maghreb");
     assert.equal(blind.skipped, 0);
     const refused = await session.stage({ label: "Replace all", ops: blind.ops });
-    assert.equal(refused.ok, false, "one link refuses the whole Replace all");
+    assert.equal(refused.ok, false, "it refuses the whole Replace all");
     assert.equal(session.state.staged, 0);
 
     const found = D.findInDocument(doc().blocks, tables(), "gulf", { drawn: (i) => drawn.get(i) });

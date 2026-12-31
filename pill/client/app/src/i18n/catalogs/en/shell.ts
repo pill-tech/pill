@@ -53,7 +53,6 @@ export const shell = english("shell", {
   // Updates: the offer in a toast, the desktop app's own (`desktopUpdater.ts`), the hub's while it restarts (`Updating.tsx`).
   "update.available": "{version} is available",
   "update.anAvailable": "An update is available",
-  "update.readyToInstall": "{version} ready to install",
   "update.notInstalledVersion": "{version} not installed",
   "update.notDownloadedVersion": "{version} not downloaded",
   "update.ready": "Update ready",

@@ -21,6 +21,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HTML, MANIFEST, publish, publishWithActions, putAway, seedPullRequests } from "../demo/pull-requests.mjs";
 import { cmd, HUB } from "./deliverables-seed.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -77,9 +78,10 @@ export function frameOf(app) {
   };
   const run = async (expression) => {
     const session = await attach();
-    const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true, userGesture: true }, session);
-    if (r.exceptionDetails) throw new Error(`in the View: ${J(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text).slice(0, 600)}`);
-    return r.result?.value;
+    return evalInSession(app.cdp, session, expression, { userGesture: true }).catch((e) => {
+      const d = e?.exceptionDetails;
+      throw d ? Object.assign(new Error(`in the View: ${J(d.exception?.description ?? d.text).slice(0, 600)}`), { exceptionDetails: d }) : e;
+    });
   };
   const until = async (expression, ms = 15_000) => {
     for (const end = Date.now() + ms; ; await sleep(40)) {

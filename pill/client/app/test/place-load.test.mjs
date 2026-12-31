@@ -1,7 +1,7 @@
 // A place's load as the record counts it against `at_once` (`running_on_place`): a top-level assistant main thread
 // (`is_assistant_main_thread`) never takes a slot, so no page reads "Full" or "76 of 75" while the record still admits
-// regular threads. Pure: `queue/placeLoad.ts` and `queue/waits.ts` read with no page; the place page and the picker,
-// which count in their own components, read as text for the shared predicate.
+// regular threads, and a cloud sandbox's run, at no place, never fills a machine. Pure: `queue/placeLoad.ts` and
+// `queue/waits.ts` read with no page; the place page and the picker read as text for the shared count.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // Compiled together: one copy of placeLoad, which waits re-exports.
-const [{ isAssistantMainThread, takesPlaceRoom, runningOnPlace }, waits] = await loadMany(["queue/placeLoad", "queue/waits"]);
+const [{ isAssistantMainThread, takesPlaceRoom, runningOnPlace, waitingOnPlace }, waits] = await loadMany(["queue/placeLoad", "queue/waits"]);
 
 const OWN = "thr_own_assistant";
 const MAC = "plc_mac";
@@ -75,14 +75,44 @@ test("the Queue never says a place is fuller than the record counts it", () => {
   assert.equal(g.threads.length, 3, "every thread running there is still listed");
 });
 
-test("a place's page and the picker's room count with the same predicate", () => {
+test("one machine: cloud sandbox runs, at no place, take none of its room", () => {
+  const own = run({ place: null, target: "sandbox:auto" });
+  const pool = run({ place: null, target: "sandbox:sbx_boat", sandbox_provider: "sbx_boat" });
+  const onNode = run({ place: null, node: "nod_sandbox" });
+  const { place: _, ...unset } = run({ target: "sandbox:auto" });
+  const sandboxes = [own, pool, onNode, unset];
+  assert.equal(runningOnPlace(sandboxes, MAC, OWN), 0, "none of them is on the only machine");
+  assert.equal(runningOnPlace([run(), ...sandboxes], MAC, OWN), 1, "its own run alone");
+
+  const mac = { id: MAC, name: "This Mac", kind: "node", where: "here", at_once: 2 };
+  assert.ok(runningOnPlace([run(), ...sandboxes], MAC, OWN) < mac.at_once, "1 of 2 with four sandboxes awake: not Full, 1 free");
+  assert.equal(runningOnPlace([run(), run(), ...sandboxes], MAC, OWN), mac.at_once, "Full by its own two runs");
+});
+
+test("what waits for a place is what the queue says waits for it", () => {
+  const entry = (waits_for) => ({ id: `qe_${++n}`, who: { kind: "thread", thread: `thr_${n}` }, waits_for });
+  const entries = [
+    entry({ kind: "place", place: MAC }),
+    entry({ kind: "place", place: MAC }),
+    entry({ kind: "place", place: "plc_vm" }),
+    entry({ kind: "sandbox", provider: "sbx_boat" }),
+    entry({ kind: "sandbox" }),
+    entry({ kind: "role", role: "rol_1" }),
+    { id: "qe_none", who: { kind: "thread", thread: "thr_none" } },
+  ];
+  assert.equal(waitingOnPlace(entries, MAC), 2, "never a wait for a cloud sandbox, a role or another machine");
+  assert.equal(waitingOnPlace([], MAC), 0);
+});
+
+test("a place's page and the picker's room read the shared count", () => {
   const places = asEnglish(readFileSync(resolve(SRC, "settings/Places.tsx"), "utf8"));
-  assert.match(places, /import \{ runningOnPlace, takesPlaceRoom \} from "\.\.\/queue\/placeLoad";/);
+  assert.match(places, /import \{ runningOnPlace, waitingOnPlace \} from "\.\.\/queue\/placeLoad";/);
   assert.match(places, /return pl \? runningOnPlace\(running\(\), str\(pl\.id\), str\(ws\(\)\?\.assistant_thread\) \|\| null\) : busyOn\(n\(\)\);/, "a machine's row: its place's N of M reads the record's count");
   assert.doesNotMatch(places, /running\(\)\.filter\(\(t\) => t\.place === pl\.id\)\.length/, "no raw count of a place's running threads");
-  assert.match(places, /const runningOn = \(p: Row\) => \{[\s\S]{0,200}running\(\)\.filter\(\(t\) => takesPlaceRoom\(t, own\)\)/, "Full and N of M on a place read the record's count");
+  assert.match(places, /const runningOn = \(p: Row\) => runningOnPlace\(running\(\), str\(p\.id\), str\(m\.workspace\(\)\?\.assistant_thread\) \|\| null\);/, "Full and N of M on a place read the record's count");
+  assert.match(places, /const queuedOn = \(p: Row\) => waitingOnPlace\(waiting\(\), str\(p\.id\)\);/, "N queued on a place reads the queue's waits for it");
   const picker = asEnglish(readFileSync(resolve(SRC, "thread/Picker.tsx"), "utf8"));
-  assert.match(picker, /import \{ takesPlaceRoom \} from "\.\.\/queue\/placeLoad";/);
-  assert.match(picker, /const busy = running\(\)\.filter\(\(t\) => [^\n]*takesPlaceRoom\(t, own\)\)\.length;/, "N free reads the record's count");
-  for (const [name, src] of [["Places.tsx", places], ["Picker.tsx", picker]]) assert.match(src, /str\(m\.workspace\(\)\?\.assistant_thread\) \|\| null/, `${name} names the owner's assistant`);
+  assert.match(picker, /import \{ runningOnPlace \} from "\.\.\/queue\/placeLoad";/);
+  assert.match(picker, /const busy = runningOnPlace\(running\(\), str\(p\.id\), str\(m\.workspace\(\)\?\.assistant_thread\) \|\| null\);/, "N free reads the record's count");
+  for (const [name, src] of [["Places.tsx", places], ["Picker.tsx", picker]]) assert.doesNotMatch(src, /!t\.place\b/, `${name} charges no run at no place to a machine`);
 });

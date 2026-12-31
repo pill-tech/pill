@@ -684,6 +684,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   const me = useRow("member", () => status()?.member ?? null);
   const threads = useRowsLoaded("thread", () => ({ kind: "thread", where: { state: "running" } }));
   const runningThreads = threads.rows;
+  /** What an update or a restart asked for now stops: being checked until the threads are read, never "Nothing else stops." before. */
+  const stopsNow = (): Stops => ({ ...updateStops(runningThreads().map((runningThread) => str(runningThread.title) || t("settingsInline.updates.untitled"))), busy: !threads.loaded() });
   // The node list and what the hub says now, read while it matters (below).
   const [st, setSt] = createSignal<FleetStatus | null>(null, { ownedWrite: true });
   // The workspace row's offer a status read began against (`offerKey`): the read is trusted over the row only while
@@ -1537,7 +1539,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         title={startTitle(available())}
         lead={startLead(available()?.updates_nodes, reached(), available()?.updates_hub)}
         ok={t("settings.updates.update3")}
-        stops={updateStops(runningThreads().map((runningThread) => str(runningThread.title) || t("settingsInline.updates.untitled")))}
+        stops={stopsNow()}
         busy={busy()}
         why={why()}
         onOk={() => void start()}
@@ -1548,7 +1550,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         title={startTitle(fleetOffer())}
         lead={startLead(true, reached(), false)}
         ok={t("settings.updates.update3")}
-        stops={updateStops(runningThreads().map((runningThread) => str(runningThread.title) || t("settingsInline.updates.untitled")))}
+        stops={stopsNow()}
         busy={busy()}
         why={why()}
         onOk={() => void startMachines()}
@@ -1559,7 +1561,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         title={t("settings.updates.restartUpdate")}
         lead={t("settings.updates.pillReopens", { plainVersion: plainVersion(own()?.version) })}
         ok={t("settings.updates.restart")}
-        stops={updateStops(runningThreads().map((runningThread) => str(runningThread.title) || t("settingsInline.updates.untitled")))}
+        stops={stopsNow()}
         busy={ownBusy() || adding()}
         onOk={() => void restartOwn()}
         onCancel={() => setAsking("")}

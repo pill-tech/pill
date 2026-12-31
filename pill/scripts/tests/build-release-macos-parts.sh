@@ -19,8 +19,9 @@
 #     libkrun too, hardened, timestamped, with their own entitlements; and
 #     check-macos-signatures.sh stops a build whose packed tarball holds one
 #     that is not, inside PillNode.app or out;
-#   - a tarball that fails a check of it is removed, and with it every one
-#     whose dictation worker that run was for, or was still to be run;
+#   - a tarball that package.sh fails on, or that fails a check of it, is
+#     removed, and with it every one whose dictation worker that run was for,
+#     or was still to be run;
 #   - an identity or a timestamp for the VM's helpers that the check would
 #     refuse stops the build before anything is compiled;
 #   - a tool whose --version or -v goes on long past the line looked for is
@@ -160,7 +161,11 @@ for b in $bins; do
   macho "$where/target/$t/release/$b" "$b for $t, cgu $CARGO_PROFILE_RELEASE_CODEGEN_UNITS, ${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-none} ${PILL_TELEGRAM_API_ID-none}"
 done
 FAKE
-printf '#!/bin/bash\necho "rustc $*" >>"$CALLS"\necho "rustc 0.0.0"\n' >"$fake/rustc"
+cat >"$fake/rustc" <<'FAKE'
+#!/bin/bash
+echo "rustc $*" >>"$CALLS"
+if [ "$*" = "--print sysroot" ]; then echo /rh/toolchains/t; else echo "rustc 0.0.0"; echo "commit-hash: c0ffee"; fi
+FAKE
 printf '#!/bin/bash\nexit 0\n' >"$fake/rustup"
 # This Mac's archs; FAKE_NO_ARCH names one it cannot run.
 printf '#!/bin/bash\n[ "${FAKE_NO_ARCH:-}" != "$1" ] || exit 1\nshift; exec "$@"\n' >"$fake/arch"
@@ -337,6 +342,14 @@ checkout "$tmp/mispacked"
 exits "a tarball that packs PillNode.app wrong stops the build" 1 br mispacked "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-mispacked"
 has "  ... saying which" "$tmp/err" "pill-v$version-macos-x86_64.tar.gz packs PillNode.app wrong"
 is "  ... and neither it nor the one before it is left" "$(packed "$tmp/o-mispacked")" ""
+# (In a checkout of its own, whose package.sh stops halfway through x86_64's.)
+checkout "$tmp/unpacked"
+{ printf 'if [ "$3" = x86_64 ]; then echo half >"$6/pill-v$1-$2-$3.tar.gz"; echo "package.sh: no space left" >&2; exit 3; fi\n'; cat "$here/package.sh"; } >"$tmp/unpacked/pill/scripts/package.sh"
+exits "a tarball that package.sh fails on stops the build" 1 br unpacked "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-unpacked"
+has "  ... the one before it had passed" "$tmp/out" "check-macos-signatures.sh: pill-v$version-macos-aarch64: "
+has "  ... saying why" "$tmp/err" "package.sh: no space left"
+is "  ... before any dictation worker is run" "$(worked)" ""
+is "  ... and neither the half of it nor the one before it is left" "$(packed "$tmp/o-unpacked")" ""
 # One arch's Redpill build: its dictation worker is held to that arch alone.
 for a in aarch64 x86_64; do
   fast=(PILL_RELEASE_MODE=fast PILL_MACOS_ARCHES=$a)
@@ -383,11 +396,13 @@ is "  ... but its own" "$(sig_of "$tmp/o-devid/bin/aarch64/pill-vm-darwin")" "id
 
 # What the check would refuse at the end stops the build at the start.
 early() { # <name> <text> [VAR=value...]
-  local name="$1" text="$2"; shift 2
+  local name="$1" text="$2" calls; shift 2
   rm -rf "$tmp/o-early"
   exits "$name" 2 br whole "${secrets[@]}" "$@" -- "$version" macos "$tmp/app" "$tmp/o-early"
   has "  ... saying why" "$tmp/err" "$text"
-  if [ -s "$CALLS" ] || [ -e "$tmp/o-early/bin" ]; then bad "  ... before anything is built: $(cat "$CALLS")"; else ok "  ... before anything is built"; fi
+  # Asking rustc which it is (for the path maps) builds nothing.
+  calls="$(grep -vxE 'rustc (--print sysroot|-vV)' "$CALLS" || true)"
+  if [ -n "$calls" ] || [ -e "$tmp/o-early/bin" ]; then bad "  ... before anything is built: $calls"; else ok "  ... before anything is built"; fi
 }
 early "another identity for the VM's helpers" "PILL_VM_SIGN_IDENTITY ($other) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY="$other"
 early "the VM's helpers ad hoc beside a Developer ID" "PILL_VM_SIGN_IDENTITY (-) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY=-

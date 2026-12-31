@@ -17,6 +17,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // A screen of Settings is read as the English it says; the shell is read with its keys.
 const source = (path) => ((text) => (path.startsWith("settings/") ? asEnglish(text) : text))(readFileSync(resolve(SRC, path), "utf8"));
 const [rt, model, qr] = await loadMany(["platform/bridgeRuntime", "settings/notificationsModel", "platform/quickReply"]);
+const offer = await load("shell/mobilePushPromptLogic");
 const foreground = await load("platform/foreground", { "../platform": "const getPlatform = () => null;" });
 const chat = await load("chat/inApp", { "../times": "const hm = () => '';" });
 const [{ shell: SHELL_WORDS }] = await loadMany(["i18n/catalogs/en/shell"]);
@@ -1389,11 +1390,10 @@ test("push ids: waited for only by a pairing without one, until the workspace ro
   assert.equal(rt.pushIdsPending(RELAY_PAIRED, undefined), false);
 });
 
-/** The shell's own `ids`, `pushWanted` and its watch of the workspace row (`shell/BridgeRuntime.tsx`), over the pairing and rows here. */
+/** The shell's own `pushIds` and `pushWanted` (`shell/pushRegistration.ts`) and its watch of the workspace row (`shell/BridgeRuntime.tsx`), over the pairing and rows here. */
 function shellPush(s, { held = DIRECT_PAIRED, rows = {} } = {}) {
-  const src = source("shell/BridgeRuntime.tsx");
-  const reads = src.match(/\n(const workspaceRow = [^]*?\nfunction pushWanted\(\)[^]*?\n\}\n)/)?.[1];
-  const watch = src.match(/\n( {4}let offWorkspace = [^]*?\n {4}\}\n)/)?.[1];
+  const reads = source("shell/pushRegistration.ts").match(/\n(const workspaceRow = [^]*?\nexport function pushWanted\(\)[^]*?\n\}\n)/)?.[1]?.replace(/^export /gm, "");
+  const watch = source("shell/BridgeRuntime.tsx").match(/\n( {4}let offWorkspace = [^]*?\n {4}\}\n)/)?.[1];
   assert.ok(reads && watch, "the shell's lines are found");
   const watched = new Map();
   const at = { held, rows: { "member/mem_1": {}, "device/dev_1": {}, ...rows }, heldReads: 0 };
@@ -1409,14 +1409,15 @@ function shellPush(s, { held = DIRECT_PAIRED, rows = {} } = {}) {
   };
   const js = ts.transpileModule(`${reads}\nfunction follow(platform, p, runtime) {\n${watch}\nreturn () => offWorkspace();\n}`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
   const names = { the: () => p, heldHub: () => (at.heldReads++, at.held), selfDevice: () => "dev_1", status: () => ({ member: "mem_1" }), mobileKind: (k) => k === "ios" || k === "android", pushIdsFrom: rt.pushIdsFrom, pushIdsPending: rt.pushIdsPending, pushWantedFrom: rt.pushWantedFrom };
-  const shell = new Function(...Object.keys(names), `${js}\nreturn { ids, pushWanted, follow };`)(...Object.values(names));
-  Object.assign(s.deps, { ids: shell.ids, pushWanted: shell.pushWanted });
+  const shell = new Function(...Object.keys(names), `${js}\nreturn { pushIds, pushWanted, follow };`)(...Object.values(names));
+  Object.assign(s.deps, { ids: shell.pushIds, pushWanted: shell.pushWanted });
   const r = rt.startBridgeRuntime(s.deps);
   const off = shell.follow(s.deps.platform, p, r);
   return {
     r,
     at,
     off,
+    shell,
     watching: () => watched.has("workspace/workspace"),
     /** The workspace row as the copy says it now (null: not held yet). */
     async come(row) {
@@ -1468,6 +1469,20 @@ test("push: signed out, a device paired directly is let go of though the workspa
   assert.deepEqual([s.said.unregister, s.said.unregisteredDevice, sh.r.registered()], [1, 1, false]);
   await sh.come(workspaceOf(HUB));
   assert.equal(s.said.register.length, 1, "nor registered again by the row");
+});
+
+test("the phone's one offer waits for the hub's id: a workspace row still coming, or one that says none, offers nothing", async () => {
+  const s = standIn("ios");
+  const sh = shellPush(s);
+  const may = () => offer.mayOffer({ settled: () => true, guideDecided: () => true, onboarding: () => false, wanted: sh.shell.pushWanted, registers: () => sh.shell.pushIds() !== null });
+  await settle();
+  assert.deepEqual([sh.shell.pushWanted(), may()], [null, false], "not come yet");
+  await sh.come(workspaceOf(undefined));
+  assert.deepEqual([sh.shell.pushWanted(), may()], [true, false], "come, and it says none");
+  await sh.come(workspaceOf(HUB));
+  assert.equal(may(), true);
+  sh.at.rows["member/mem_1"] = { notification_prefs: { enabled: false } };
+  assert.equal(may(), false, "notifications off");
 });
 
 test("push: a pill.link pairing registers with its own id at once, the workspace row not come", async () => {

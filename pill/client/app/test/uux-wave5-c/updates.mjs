@@ -351,7 +351,12 @@ test("the exports other screens use stay", () => {
 test("P2-5: the Update confirm lists what stops, the running threads, which resume after the update", () => {
   assert.deepEqual(upd.updateStops(["Fix the login", "Draft the notes"]), { groups: [{ name: "Running threads", items: ["Fix the login", "Draft the notes"], n: 2, note: "Resume after the update" }] });
   assert.deepEqual(upd.updateStops([]).groups[0].n, 0);
-  assert.match(S, /lead=\{startLead\(available\(\)\?\.updates_nodes, reached\(\), available\(\)\?\.updates_hub\)\}\s+ok="Update"\s+stops=\{updateStops\(runningThreads\(\)\.map\(\(runningThread\) => str\(runningThread\.title\) \|\| "Untitled"\)\)\}/);
+  assert.match(S, /lead=\{startLead\(available\(\)\?\.updates_nodes, reached\(\), available\(\)\?\.updates_hub\)\}\s+ok="Update"\s+stops=\{stopsNow\(\)\}/);
+  // What stops is one list for every confirm that stops threads (the hub's, the machines' and the app's own), and none
+  // says it before the running threads are read.
+  assert.match(S, /const stopsNow = \(\): Stops => \(\{ \.\.\.updateStops\(runningThreads\(\)\.map\(\(runningThread\) => str\(runningThread\.title\) \|\| "Untitled"\)\), busy: !threads\.loaded\(\) \}\);/);
+  assert.equal((S.match(/stops=\{stopsNow\(\)\}/g) ?? []).length, 3);
+  assert.equal((S.match(/\bstops=\{/g) ?? []).length, 3, "no confirm here lists what stops by itself");
   assert.doesNotMatch(S, /Running threads stop, and resume after the update\./, "said once, as the confirm's list");
 });
 
@@ -672,10 +677,10 @@ test("the desktop app's own update: taken from the shell alone, never by a rollo
   // running, it goes at once.
   assert.match(S, /const threads = useRowsLoaded\("thread", \(\) => \(\{ kind: "thread", where: \{ state: "running" \} \}\)\);/);
   assert.match(S, /const askRestart = \(\) => \(ownHub\(\) && \(!threads\.loaded\(\) \|\| runningThreads\(\)\.length > 0\) \? \(setWhy\(""\), setAsking\("restart"\)\) : void restartOwn\(\)\);/);
-  assert.match(S, /open=\{asking\(\) === "restart"\}[\s\S]{0,260}ok="Restart"\s+stops=\{updateStops\(/);
+  assert.match(S, /open=\{asking\(\) === "restart"\}[\s\S]{0,260}ok="Restart"\s+stops=\{stopsNow\(\)\}/, "nothing said of threads not read yet");
   // The toast: staged, said once, and never over Updates (the one card's rules).
   const banner = source("shell/Update.tsx");
-  assert.match(banner, /`\$\{plainVersion\(version\)\} ready to install`/);
+  assert.match(banner, /`\$\{plainVersion\(version\)\} ready`/);
   assert.match(banner, /action: \{ label: "Restart", primary: true, keepOpen: true, disabled: wait, run: \(\) => void restart\(\) \}/);
   // The app's file is moved into Applications or updated, never both: Update, Retry and Restart wait, here and there.
   assert.match(S, /const adding = \(\) => appImageMoving\(appImage\(\)\);/);

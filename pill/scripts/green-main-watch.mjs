@@ -97,8 +97,11 @@
 // clients, via pill/e2e/scripts/offbox-verify.sh), `app` the boot gate's tests
 // on the built client/app/dist
 // (pill/scripts/tests/app-boot-gate.sh, Chrome required:
-// its negative controls and the real app) and pill/client/app `npm test`
-// (Chrome tests included; both need the build), `e2e` pill-e2e --fast. --suite
+// its negative controls and the real app), pill/client/app `npm test`
+// (Chrome tests included) and its swipe-back browser tests again in a full
+// Chrome (`npm run test:full-chrome`: chrome.sh's headless shell has no
+// overscroll Back of its own to catch; always chrome.sh --full's, whatever
+// CHROME names), all three on the build, `e2e` pill-e2e --fast. --suite
 // picks some, --step adds one, --verify-cmd replaces them all. Also as CI:
 // the hub's gateway end-to-end test with the real pill-gateway (rust-pill)
 // and pill-node's doc tests (rust-node). A custom step whose name is not its
@@ -362,6 +365,10 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
     const built = e2eBuild && fs.exists("pill/client/app/tools/run-tests.mjs");
     const app = { name: "client/app: npm test (Chrome)", suite: "app", cwd: "pill/client/app", cmd: `${APP_CHROME} && ${built ? "npm run test:built" : "npm test"}` };
     steps.push(e2eBuild ? { ...app, needs: ["e2e: build"] } : { ...app, pkg: "pill/client/app" });
+    // By the runner itself: a commit from before it has a chrome.sh that knows no --full.
+    if (e2eBuild && fs.exists("pill/client/app/tools/full-chrome-tests.mjs")) {
+      steps.push({ name: "client/app: swipe-back (full Chrome)", suite: "app", cwd: "pill/client/app", cmd: "npm run test:full-chrome", needs: ["e2e: build"] });
+    }
   }
   if (want("e2e") && e2eBuild) {
     steps.push({ name: "e2e: pill-e2e --fast (Chrome)", suite: "e2e", cwd: ".", cmd: "bash pill/e2e/scripts/offbox-verify.sh fast", needs: ["e2e: build"] });
@@ -625,6 +632,7 @@ export const BUILTIN_STEPS = Object.freeze([
   "e2e: build",
   "client/app: boot gate (Chrome)",
   "client/app: npm test (Chrome)",
+  "client/app: swipe-back (full Chrome)",
   "e2e: pill-e2e --fast (Chrome)",
   "verify-cmd",
 ]);

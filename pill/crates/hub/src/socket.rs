@@ -1553,8 +1553,9 @@ impl Socket {
             Command::HubAskSpendStatus(said) => {
                 let id = said.ask.clone();
                 let ask = self.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.ok().flatten();
+                // Their no in words too, as the hub takes it: any answer of theirs but a yes.
                 let denied = ask.as_ref().filter(|ask| ask.provider_spend()).is_some_and(|ask| {
-                    ask.parts.iter().filter(|part| matches!(part.spec, pill_proto::PartSpec::Spend { .. })).all(|part| part.answer.as_ref().is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::No) && given.by.is_some()))
+                    ask.parts.iter().filter(|part| matches!(part.spec, pill_proto::PartSpec::Spend { .. })).all(|part| part.answer.as_ref().is_some_and(|given| given.value != pill_proto::AnswerValue::Yes && given.through != pill_proto::SPEND_PROVIDER_THROUGH && given.by.is_some()))
                 });
                 if !denied || pill_proto::spend_settles(&said.approval_status) == Some(true) {
                     return Err(Rejected::not_allowed("the hub's seat says only what became of a payment the member said no to, never that it was approved"));

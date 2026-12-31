@@ -1705,7 +1705,9 @@ pub struct IntegrationRuntime {
     /// (FFmpeg's protocols, ImageMagick's coders). Proxied runs alone, on
     /// the hub and the node; elsewhere a search's `path:/src` passes. Left
     /// out: `false`. Any `:` or quote before a host path is refused too
-    /// (`subfile,|start|0||:/x`, `filename='/x'`). Never with `triggers`
+    /// (`subfile,|start|0||:/x`, `filename='/x'`), and so is a host path
+    /// spelled with percent-escapes (`%2Fetc%2Fpasswd`, `%2E%2E/x`: Pandoc
+    /// decodes a file's name before it opens it). Never with `triggers`
     /// ([`TRIGGERS_WITH_CODER_PATHS`]). See
     /// [`pill_proto::integrations_exec::escapes_with`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4952,6 +4954,24 @@ pub struct PlaceCapabilities {
     /// v1.4: it takes `endpoint-revoke`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub endpoint_revoke: bool,
+    /// v1.5: `resume` moves a running sandbox's end on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub renew: bool,
+    /// v1.6: its sandboxes have a screen pill may show and drive.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen: bool,
+    /// v1.6: it takes `screen-stream`; nothing without `screen`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_stream: bool,
+    /// v1.6: it takes `screen-vnc`; nothing without `screen`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_vnc: bool,
+    /// v1.7: it takes `daemon`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub daemon: bool,
+    /// v1.7: it takes `upload-tar`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub upload_tar: bool,
 }
 
 /// How a place's sign-in field is kept. No webhook secret.
@@ -11566,14 +11586,30 @@ impl IntegrationManifest {
     }
 }
 
+/// The manifest of a built-in the tests below name.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+#[cfg(test)]
+fn shipped_manifest(id: &str) -> std::path::PathBuf {
+    match id {
+        "alpha-vantage" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/alpha-vantage/pill-plugin.json"),
+        "buildkite" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/buildkite/pill-plugin.json"),
+        "docker" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/docker/pill-plugin.json"),
+        "github" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/github/pill-plugin.json"),
+        "linear" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/linear/pill-plugin.json"),
+        "sentry" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/sentry/pill-plugin.json"),
+        "trivy" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/trivy/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 #[cfg(test)]
 mod non_path_flag_tests {
     use super::*;
     use serde_json::json;
 
     fn read(folder: &str) -> Value {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(&std::fs::read_to_string(shipped_manifest(folder)).unwrap()).unwrap()
     }
 
     fn wrong(value: Value) -> Vec<String> {
@@ -11669,8 +11705,7 @@ mod non_path_positional_tests {
     use serde_json::json;
 
     fn read(folder: &str) -> Value {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(&std::fs::read_to_string(shipped_manifest(folder)).unwrap()).unwrap()
     }
 
     fn words(line: &str) -> Vec<String> {
@@ -12027,8 +12062,7 @@ mod adapter_tests {
     /// A provider's manifest as written: a [`fixture`], else a built-in's.
     fn raw(name: &str) -> Value {
         fixture(name).unwrap_or_else(|| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(name).join("pill-plugin.json");
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+            serde_json::from_str(&std::fs::read_to_string(shipped_manifest(name)).unwrap()).unwrap()
         })
     }
 

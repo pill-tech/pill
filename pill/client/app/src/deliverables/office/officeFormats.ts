@@ -88,8 +88,11 @@ const EXT_BY_MIME: Readonly<Record<string, string>> = {
   "application/iges": "iges",
   "image/vnd.dxf": "dxf",
   "image/x-dxf": "dxf",
+  "image/dxf": "dxf",
   "application/dxf": "dxf",
   "image/vnd.dwg": "dwg",
+  "image/x-dwg": "dwg",
+  "image/dwg": "dwg",
   "text/x-diff": "diff",
   "text/x-patch": "patch",
 };

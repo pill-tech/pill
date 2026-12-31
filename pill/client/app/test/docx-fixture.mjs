@@ -57,13 +57,35 @@ export const words = (t) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
 /** A symbol as Word's Insert Symbol writes it: a character of a symbol font by its code, in a run of its own, no text. */
 export const symbol = (font, char, props = "") => `<w:r>${props && `<w:rPr>${props}</w:rPr>`}<w:sym w:font="${font}" w:char="${char}"/></w:r>`;
 
-/** A `.docx` of `body` (its last `w:sectPr` with it), whose `rId1` is the PNG `png`. */
-export function docxOf(body, png) {
+/** Words in a link to the file's `rId2` (`docxOf`), looking as Word's do. */
+export const link = (t, props = "") => `<w:hyperlink r:id="rId2" w:history="1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/>${props}</w:rPr><w:t xml:space="preserve">${t}</w:t></w:r></w:hyperlink>`;
+/** The mark of footnote 1 (`docxOf`) in the words, in a run of its own. */
+export const footnote = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>';
+/** The mark of endnote 1. */
+export const endnote = footnote.replace("FootnoteReference", "EndnoteReference").replace("footnoteReference", "endnoteReference");
+/** Words comment 1 (`docxOf`) is on. */
+export const commented = (inner) => `<w:commentRangeStart w:id="1"/>${inner}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>`;
+
+const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/** What `rich` adds to a file: a link's address, and a footnote, an endnote and a comment, each numbered 1. */
+const RICH = {
+  footnotes: `<w:footnotes ${NS}><w:footnote w:id="1">${para(words("Before tax."))}</w:footnote></w:footnotes>`,
+  endnotes: `<w:endnotes ${NS}><w:endnote w:id="1">${para(words("As agreed."))}</w:endnote></w:endnotes>`,
+  comments: `<w:comments ${NS}><w:comment w:id="1" w:author="Maya" w:date="2026-12-01T00:00:00Z">${para(words("Which one?"))}</w:comment></w:comments>`,
+};
+
+/**
+ * A `.docx` of `body` (its last `w:sectPr` with it), whose `rId1` is the PNG `png`. `rich`: with what `link`, `footnote`,
+ * `endnote` and `commented` point at.
+ */
+export function docxOf(body, png, rich = false) {
+  const more = rich ? Object.entries(RICH) : [];
   return zipOf({
-    "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="emf" ContentType="image/x-emf"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="emf" ContentType="image/x-emf"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>${more.map(([k]) => `<Override PartName="/word/${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${k}+xml"/>`).join("")}</Types>`,
     "_rels/.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
     "word/document.xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NS}><w:body>${body}</w:body></w:document>`,
-    "word/_rels/document.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>`,
+    "word/_rels/document.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>${rich ? `<Relationship Id="rId2" Type="${REL}/hyperlink" Target="https://pill.dev/plan" TargetMode="External"/>` : ""}${more.map(([k], i) => `<Relationship Id="rId${i + 3}" Type="${REL}/${k}" Target="${k}.xml"/>`).join("")}</Relationships>`,
     "word/media/image1.png": png,
+    ...Object.fromEntries(more.map(([k, xml]) => [`word/${k}.xml`, xml])),
   });
 }

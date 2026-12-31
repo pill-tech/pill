@@ -85,7 +85,8 @@
 # Cargo.lock is --locked, SOURCE_DATE_EPOCH is the commit's time, the
 # checkout, CARGO_HOME and RUSTUP_HOME paths are remapped out of the
 # binaries (rustc's, for the host's proc macros too, and the C and C++
-# compilers'), cargo builds through a link at one fixed path
+# compilers'), std's files are named as rustc names them whether or not the
+# rust-src component is installed, cargo builds through a link at one fixed path
 # (/tmp/pill-release-src), one codegen unit, no incremental state. The same for
 # every os, Windows' desktop app too; its installer is packed by Tauri, whose
 # bytes differ from one run to the next around the same files.
@@ -134,7 +135,9 @@
 # Isolated VM helpers, the path maps rustc and the C and C++ compilers are
 # given, on Linux the node's musl compilers and rustflags and the programs
 # checked static, the node app, the web app and the libkrun cache) and
-# stops before building anything; it installs nothing.
+# stops before building anything; it installs nothing. The maps name rustc's
+# sysroot and commit, so a plan needs the pinned Rust installed, for windows
+# too (PILL_MACOS_PART=join's alone needs none).
 set -euo pipefail
 export LC_ALL=C
 
@@ -285,6 +288,33 @@ trim_slash() { local p="$1"; while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
 repo="$(trim_slash "$repo")"
 cargo_home="$(trim_slash "${CARGO_HOME:-$HOME/.cargo}")"
 rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
+# std's files are /rustc/<commit>/... to rustc, but where they are on disk
+# when the optional rust-src component is installed (rust-analyzer's), which
+# rustup's map would then name /rustup/toolchains/...: named the first way
+# again, so a machine with it makes the bytes of one without. rustc takes the
+# last map that matches, so this one goes after rustup's, here and in the
+# wrapper below. Asked in $pill, as cargo is run, for the same toolchain; and
+# not at all to join parts, which needs no Rust. A plan has rustup install
+# none. A windows build asks once Windows' tools are set up, below: that can
+# install Rust, or put the pinned one in place of the box's own.
+rust_src="" rust_src_as=""
+ask_rust_src() {
+  local sysroot rustc_commit
+  sysroot="$(cd "$pill" && rustc --print sysroot || true)"
+  sysroot="$(trim_slash "$sysroot")"
+  rustc_commit="$(cd "$pill" && rustc -vV | sed -n 's/^commit-hash: //p' || true)"
+  if [ -z "$sysroot" ] || [ -z "$rustc_commit" ]; then
+    echo "build-release.sh: rustc does not say its sysroot ('$sysroot') and commit-hash ('$rustc_commit')" >&2
+    exit 1
+  fi
+  rust_src="$sysroot/lib/rustlib/src/rust" rust_src_as="/rustc/$rustc_commit"
+}
+if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
+  export RUSTUP_AUTO_INSTALL=0
+  [ "$mac_part" = join ] || ask_rust_src
+elif [ "$mac_part" != join ] && [ "$os" != windows ]; then
+  ask_rust_src
+fi
 # Cargo hashes a path dependency (its -C metadata, so every symbol name it
 # has) by its path relative to the workspace root when the crate is under
 # that root, and by its absolute path when it is not. pill-node's workspace
@@ -307,8 +337,11 @@ if [ "$os" = macos ]; then
   export ZERO_AR_DATE=1
   macos_ld_flags="-C link-arg=-Wl,-S -C link-arg=-Wl,-reproducible"
 fi
-RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
-export RUSTFLAGS
+set_rustflags() { # with rust-src's map once ask_rust_src has it
+  RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup${rust_src:+ --remap-path-prefix=$(native "$rust_src")=$rust_src_as} ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
+  export RUSTFLAGS
+}
+set_rustflags
 
 case "$os" in
   windows) [ "$(uname -s)" = Linux ] || [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ] || { echo "build-release.sh: windows is cross-built on Linux (cargo-xwin), not on $(uname -s)" >&2; exit 2; } ;;
@@ -408,10 +441,11 @@ fi
 # Windows: the C runtime linked in, and no PDB named in what is shipped. In
 # the target's own flags, which cargo-xwin adds its linker's to: RUSTFLAGS
 # would take their place, so it is not set.
-if [ "$os" = windows ]; then
+windows_rustflags() { # takes RUSTFLAGS, as set_rustflags leaves it
   export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/DEBUG:NONE ${RUSTFLAGS% }"
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-fi
+}
+[ "$os" != windows ] || windows_rustflags
 
 # GNU tar, as package.sh finds it (gtar on macOS): a part's.
 gnu_tar() {
@@ -611,7 +645,7 @@ fi
 # then hashes differently at each path, its hash goes into the metadata of
 # every crate that uses it, and pill-node (thin LTO) came out laid out
 # differently from one checkout to another. So every rustc that cargo runs,
-# the host's and the targets' alike, is given the three maps by a wrapper,
+# the host's and the targets' alike, is given the same maps by a wrapper,
 # which hands on to a RUSTC_WRAPPER (or CARGO_BUILD_RUSTC_WRAPPER) already
 # set (sccache). Joining parts runs no rustc.
 if [ "$mac_part" != join ]; then
@@ -710,14 +744,19 @@ if [ "$mac_part" != join ]; then
 #!/bin/sh
 # build-release.sh's RUSTC_WRAPPER: "$1" is rustc. Every run that names a
 # crate (--crate-name: each compile, and cargo's --print query) gets the
-# checkout (and the link cargo runs through), Cargo home and rustup home
-# remapped; rustc -vV goes through as it is.
+# checkout (and the link cargo runs through), Cargo home, rustup home and
+# rust-src remapped, rust-src last as it is inside rustup's; rustc
+# -vV goes through as it is. While Windows' tools are set up rust-src is not
+# known yet, and has no map: nothing built then is shipped.
 case " $* " in
   *" --crate-name "*)
     set -- "$@" "--remap-path-prefix=$PILL_REMAP_REPO=/build" \
       "--remap-path-prefix=$PILL_REMAP_SRC=/build" \
       "--remap-path-prefix=$PILL_REMAP_CARGO_HOME=/cargo" \
       "--remap-path-prefix=$PILL_REMAP_RUSTUP_HOME=/rustup"
+    if [ -n "$PILL_REMAP_RUST_SRC" ]; then
+      set -- "$@" "--remap-path-prefix=$PILL_REMAP_RUST_SRC=$PILL_REMAP_RUST_SRC_AS"
+    fi
     ;;
 esac
 if [ -n "${PILL_REMAP_INNER_WRAPPER:-}" ]; then exec "$PILL_REMAP_INNER_WRAPPER" "$@"; fi
@@ -725,6 +764,7 @@ exec "$@"
 RUSTC_REMAP
   chmod +x "$remap_dir/rustc-remap"
   export PILL_REMAP_REPO="$repo" PILL_REMAP_SRC="$src_link" PILL_REMAP_CARGO_HOME="$cargo_home" PILL_REMAP_RUSTUP_HOME="$rustup_home"
+  export PILL_REMAP_RUST_SRC="$rust_src" PILL_REMAP_RUST_SRC_AS="$rust_src_as"
   export PILL_REMAP_INNER_WRAPPER="${RUSTC_WRAPPER:-${CARGO_BUILD_RUSTC_WRAPPER:-}}"
   export RUSTC_WRAPPER="$remap_dir/rustc-remap" CARGO_BUILD_RUSTC_WRAPPER="$remap_dir/rustc-remap"
   take_src_link || exit 1
@@ -785,6 +825,11 @@ if [ "$os" = windows ]; then
     command -v "$tool" >/dev/null 2>&1 || { echo "build-release.sh: $tool is not on PATH once Windows' tools are set up" >&2; exit 1; }
   done
   pkg-config --exists ayatana-appindicator3-0.1 || { echo "build-release.sh: pkg-config finds no ayatana-appindicator3-0.1, which the Tauri CLI does not pack without on Linux" >&2; exit 1; }
+  # The Rust that builds is the one on PATH from here on: its maps, now.
+  ask_rust_src
+  set_rustflags
+  windows_rustflags
+  export PILL_REMAP_RUST_SRC="$rust_src" PILL_REMAP_RUST_SRC_AS="$rust_src_as"
 fi
 if [ "$mac_part" != join ]; then
   rustc --version
@@ -1173,7 +1218,8 @@ packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why 
   return "$rc"
 }
 
-# A macOS tarball that fails a check is removed, so no later
+# A tarball that package.sh fails on (it writes straight to the final name, so
+# half of one may be there) or that fails a check is removed, so no later
 # `pill-redpill-release --dist` takes it; and with it those packed before it
 # whose dictation workers are still to be run (below), as they never will be.
 workers=() unrun=()
@@ -1183,7 +1229,7 @@ refuse_tarballs() { # <tarball>...: removed, with those in unrun, and the build 
 }
 for a in "${arches[@]}"; do
   tarball="$out/dist/pill-v$version-$os-$a.tar.gz"
-  bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
+  bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist" || refuse_tarballs "$tarball"
   if [ "$os" = macos ] && [ -d "$out/bin/$a/PillNode.app" ]; then
     packed_node_app "$tarball" || refuse_tarballs "$tarball"
   fi

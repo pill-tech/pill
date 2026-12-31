@@ -14,6 +14,7 @@ import { readKept, readStart, readWhole, readWholeBlob, nodeFor, extOf, PICTURE,
 import { SVG, SVG_MOST, blobUrl, dropUrl, fileUrl, pictureType } from "../md/imageRef";
 import { blobOfDataUrl } from "../deliverables/overlayStore";
 import { pictureSize } from "../deliverables/library/pictureSize";
+import { isCadImage, isPictureType } from "../deliverables/adapters/routing";
 import { aborted, isStop, throttled, untilAborted } from "../files/progress";
 import type { OnProgress, StreamProgress } from "../files/progress";
 import { HELD_OVER, HELD_PROBE, HeldBack, askedLoad } from "../lowBandwidth";
@@ -36,11 +37,15 @@ const AUDIO = new Set(["mp3", "wav", "m4a", "ogg", "oga", "opus", "flac", "aac",
 const VIDEO = new Set(["mp4", "webm", "mov", "m4v"]);
 const IMAGE = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"]);
 
-/** What a block's media is: as it says, else by its type, else by its name's ending (as the hub tells it). */
+/**
+ * What a block's media is: as it says, else by its type, else by its name's ending (as the hub tells it). None for a CAD
+ * drawing typed as a picture: no browser draws one.
+ */
 export function mediaKindOf(m: { src?: unknown; media_kind?: unknown; mime?: unknown }): MediaKind | null {
   const said = typeof m.media_kind === "string" ? m.media_kind : "";
   if (said === "image" || said === "video" || said === "pdf" || said === "audio") return said;
   const mime = typeof m.mime === "string" ? m.mime.toLowerCase() : "";
+  if (isCadImage(mime)) return null;
   if (mime.startsWith("image/")) return "image";
   if (mime.startsWith("video/")) return "video";
   if (mime.startsWith("audio/")) return "audio";
@@ -61,7 +66,7 @@ export function mediaKindOf(m: { src?: unknown; media_kind?: unknown; mime?: unk
  */
 export function mediaKindFromMime(mime: string | null | undefined): MediaKind | null {
   const t = (mime ?? "").toLowerCase().split(";")[0]!.trim();
-  if (t.startsWith("image/")) return "image";
+  if (isPictureType(t)) return "image";
   if (t.startsWith("video/")) return "video";
   if (t.startsWith("audio/")) return "audio";
   if (t === "application/pdf") return "pdf";
@@ -914,7 +919,7 @@ const PICTURE_HEAD = 512;
  */
 export function keptPictureShown(mime: string, size: number | null): boolean {
   const m = mime.trim().toLowerCase();
-  if (!m.startsWith("image/") || m === SVG || /^image\/hei[cf]/.test(m)) return false;
+  if (!isPictureType(m) || m === SVG || /^image\/hei[cf]/.test(m)) return false;
   return size === null || size <= KEPT_PICTURE_MOST;
 }
 

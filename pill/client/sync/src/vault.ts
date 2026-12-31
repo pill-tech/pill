@@ -771,6 +771,20 @@ export interface VaultSourceStatus {
   halted: boolean;
   /** Something of it kept here cannot be read, whatever `last_error_code` tells. False of an older hub's, which says it by that code alone. */
   unread: boolean;
+  /** The vaults its last pull could not open, or not by the name its filter has: until its next sync says otherwise, whatever is edited meanwhile. None of an older hub's, which does not say which. */
+  lost_vaults: LostVault[];
+}
+/** A manager's vault a source synced and can open no more. `in_scope`: its filter names it, and nothing is pulled while it does. */
+export interface LostVault {
+  /** The manager's own id of it: "" where none is known, and then no sync can be told it is gone. */
+  id: string;
+  /** "" where none is known. */
+  name: string;
+  /** How many of its logins are kept here. */
+  items: number;
+  in_scope: boolean;
+  /** Lost by that name alone: it opens still, as this. */
+  renamed_to?: string;
 }
 
 /** One password manager the workspace syncs from, as the workspace row holds it. */
@@ -830,6 +844,9 @@ export function sourceStatusOf(raw: unknown): VaultSourceStatus {
     consecutive_failures: num(o.consecutive_failures),
     halted: o.halted === true,
     unread: o.unread === true,
+    lost_vaults: (Array.isArray(o.lost_vaults) ? o.lost_vaults : [])
+      .filter((v): v is Record<string, unknown> => !!v && typeof v === "object")
+      .map((v) => ({ id: typeof v.id === "string" ? v.id : "", name: typeof v.name === "string" ? v.name : "", items: num(v.items), in_scope: v.in_scope === true, ...(typeof v.renamed_to === "string" && v.renamed_to ? { renamed_to: v.renamed_to } : {}) })),
   };
 }
 
@@ -878,6 +895,57 @@ export type SourceHealth = "synced" | "never" | "behind" | "halted" | "held" | "
  * failures (`vault_sync.rs`), and the next sync that is told to goes through with it.
  */
 export const massHeld = (s: Pick<VaultSource, "status">): boolean => s.status.last_error_code === "mass_tombstone_guard";
+/** A lost vault as the source's page settles it: `ids`, every one of its name where the source's filter names it, as that is let go whole. */
+export interface LostVaultRow {
+  name: string;
+  ids: string[];
+  items: number;
+  /**
+   * What lets its logins go: a sync that says it is gone, or its name taken out of the filter first. `none` where only the
+   * filter's own field settles it: no other name would be left there (with none, every vault is synced), or it is there by
+   * another name. `access` where its access given back alone does: no id tells it from another.
+   */
+  by: "sync" | "filter" | "none" | "access";
+  /** What it is called now, where it opens still: never one to let go. */
+  renamed_to?: string;
+}
+/**
+ * Whether source `s` lost vaults and no sync has said otherwise since. An edit, or a new credential, lifts its hold and
+ * opens nothing by itself: it is as it was until it syncs, never `Synced`.
+ */
+export const lostTold = (s: Pick<VaultSource, "status">): boolean => s.status.last_error_code === "share_not_found" && s.status.lost_vaults.length > 0;
+/** The vaults the hub says source `s` lost, each to be settled by its owner, as its filter is now; none once anything else is what is wrong. */
+export function lostVaults(s: Pick<VaultSource, "status" | "scope">): LostVaultRow[] {
+  if (!lostTold(s)) return [];
+  const rows: LostVaultRow[] = [];
+  // By name, those the filter named: let go whole, by the one name.
+  const named = new Map<string, LostVaultRow>();
+  for (const v of s.status.lost_vaults) {
+    const others = withoutVault(s.scope.vaults, v.name);
+    // Its name taken out since, one renamed or with nothing kept has nothing left to settle.
+    if (v.in_scope && others.length === s.scope.vaults.length && (v.renamed_to || !v.items)) continue;
+    const ids = v.id ? [v.id] : [];
+    const same = v.in_scope ? named.get(vaultKey(v.name)) : undefined;
+    if (same) {
+      same.ids.push(...ids);
+      same.items += v.items;
+      if (v.renamed_to && !same.renamed_to) Object.assign(same, { by: "none", renamed_to: v.renamed_to });
+      continue;
+    }
+    const by = v.renamed_to ? "none" : !v.in_scope || !s.scope.vaults.length ? (v.id ? "sync" : "access") : others.length ? "filter" : "none";
+    const row: LostVaultRow = { name: v.name, ids, items: v.items, by, ...(v.renamed_to ? { renamed_to: v.renamed_to } : {}) };
+    rows.push(row);
+    if (v.in_scope) named.set(vaultKey(v.name), row);
+  }
+  return rows;
+}
+/** As the hub tells one name of a vault from another: ASCII's case and the spaces around it aside, and no other letter's (`Équipe` is not `équipe`). */
+const vaultKey = (name: string): string => name.trim().replace(/[A-Z]/g, (c) => c.toLowerCase());
+const sameVault = (a: string, b: string): boolean => vaultKey(a) === vaultKey(b);
+/** A filter's names without `name`, however it is written there. */
+export const withoutVault = (names: readonly string[], name: string): string[] => names.filter((n) => !sameVault(n, name));
+/** `1 login`, `12 logins`. */
+export const loginsWords = (n: number): string => `${n} ${n === 1 ? "login" : "logins"}`;
 /**
  * Whether the hub could not read or keep something of the source's here: a login's sync, a change owed, or the vault. A pull
  * that ran past a login it could not read says so until one reads it: by this code, or beside another's, as a change its
@@ -906,7 +974,7 @@ const unproven = (s: Pick<VaultSource, "status">): boolean =>
 export function sourceHealth(s: VaultSource): SourceHealth {
   if (s.paused) return "paused";
   if (massHeld(s)) return "held";
-  if (s.status.halted || misplacedTo(s)) return "halted";
+  if (s.status.halted || misplacedTo(s) || lostTold(s)) return "halted";
   if (storeFailed(s)) return "unread";
   if (s.status.pull_behind_since || s.status.due_when_online) return "behind";
   if (s.status.consecutive_failures > 0 || s.status.failed_writebacks > 0) return "failing";
@@ -962,9 +1030,9 @@ export interface SourceToken {
 export function sourceTokens(s: VaultSource, now: number): SourceToken[] {
   const st = s.status;
   const out: SourceToken[] = [];
-  out.push({ key: "items", words: `${st.item_count} ${st.item_count === 1 ? "login" : "logins"}` });
+  out.push({ key: "items", words: loginsWords(st.item_count) });
   if (s.paused) out.push({ key: "paused", words: "Paused", tone: "quiet" });
-  if (st.halted) out.push({ key: "halted", words: "Action needed", tone: "fault" });
+  if (st.halted || lostTold(s)) out.push({ key: "halted", words: "Action needed", tone: "fault" });
   const behind = st.pull_behind_since;
   if (behind && !s.paused) out.push({ key: "behind", words: `Behind ${spanShort(now - behind)}`, tone: "fault" });
   else if (st.due_when_online && !s.paused) out.push({ key: "behind", words: "Due when online", tone: "fault" });
@@ -1434,7 +1502,7 @@ export function sourceNeed(s: VaultSource, now: number, unread: number | null = 
   // The hub never halts for it (the pull went well), so it is read by its code: else the source would read Synced.
   if (massHeld(s)) return { source: s, words: said, act: "review" };
   if (misplacedTo(s)) return { source: s, words: said, act: "move" };
-  if (st.halted) return { source: s, words: said || HEALTH_WORDS.halted, act: credentialFixes(s) ? "credential" : "review" };
+  if (st.halted || lostTold(s)) return { source: s, words: said || HEALTH_WORDS.halted, act: credentialFixes(s) ? "credential" : "review" };
   // Before a conflict, as its page lists those, and nothing there would say this.
   if (storeFailed(s)) return { source: s, words: said, act: "review" };
   if (st.conflict_count > 0) return { source: s, words: `${st.conflict_count} ${st.conflict_count === 1 ? "conflict" : "conflicts"}`, act: "conflicts" };
@@ -1451,7 +1519,7 @@ export const sourceNeeds = (sources: readonly VaultSource[], now: number, unread
     .map((s) => sourceNeed(s, now, unread === null ? null : unread?.get(s.id)))
     .filter((n): n is SourceNeed => !!n)
     .sort((a, b) => Number(held(b.source)) - Number(held(a.source)));
-const held = (s: VaultSource) => s.status.halted || massHeld(s) || !!misplacedTo(s);
+const held = (s: VaultSource) => s.status.halted || lostTold(s) || massHeld(s) || !!misplacedTo(s);
 /** Whether a new credential is what lets a held source go on. */
 export const credentialFixes = (s: VaultSource): boolean => wayHasCredential(wayOfSource(s)) && ["bad_credential", "source_key_missing", "credential_missing", "credential_incomplete"].includes(s.status.last_error_code ?? "");
 

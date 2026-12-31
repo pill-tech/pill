@@ -834,6 +834,43 @@ fn without_snapshots(store: &pill_record::SqliteStore, provider: &pill_proto::Sa
     Ok(off)
 }
 
+/// Which of a provider's listed sandboxes (`items`) a project's thread may
+/// be told the job of: of the ledger's (`leased`), those the provider lists
+/// now; and, by id, the sandboxes listed under one of the thread's project
+/// labels (`labels`, its name or id) the ledger notes no job in, for
+/// [`kept_leases`] to look up. Never a sandbox a thread has as its own
+/// (`own`, read once from the provider's bindings): its binding says whose
+/// it is.
+pub(crate) fn thread_job_candidates(mut leased: Vec<crate::sandboxes::Leased>, items: &[Value], own: &HashSet<String>, labels: &[String]) -> (Vec<crate::sandboxes::Leased>, Vec<String>) {
+    leased.retain(|l| !own.contains(&l.sandbox) && items.iter().any(|i| i["id"].as_str() == Some(l.sandbox.as_str())));
+    let unleased = items
+        .iter()
+        .filter(|i| i["project"].as_str().is_some_and(|p| !p.is_empty() && labels.iter().any(|l| l == p)))
+        .filter_map(|i| i["id"].as_str().filter(|id| !id.is_empty()))
+        .filter(|id| !own.contains(*id) && !leased.iter().any(|l| l.sandbox == *id))
+        .map(str::to_owned)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    (leased, unleased)
+}
+
+/// Each of `sandboxes` (listed by `provider`, its job not in the ledger)
+/// as the newest job that made and keeps it there and has not destroyed it
+/// says (`Job::keeps_sandbox`): a `job_start` with `keep` whose answer was
+/// lost is found again by its sandbox once its job has ended. One no such
+/// job keeps is left out; [`agent_jobs`] decides who may be told it.
+pub(crate) fn kept_leases(store: &pill_record::SqliteStore, provider: &pill_proto::SandboxProviderId, sandboxes: Vec<String>) -> Result<Vec<crate::sandboxes::Leased>, pill_record::StoreError> {
+    let mut leased = Vec::new();
+    for sandbox in sandboxes {
+        let newest = store.kept_sandbox_jobs(&sandbox)?.into_iter().filter(|j| j.keeps_sandbox(provider, &sandbox)).max_by_key(|j| (j.at, j.id.to_string()));
+        if let Some(job) = newest {
+            leased.push(crate::sandboxes::Leased { provider: provider.to_string(), sandbox, job: job.id.to_string(), doomed: false, kept: true });
+        }
+    }
+    Ok(leased)
+}
+
 /// The job sandboxes of `leased` a project's thread (`caller`, in
 /// `project`) is told whose they are: each whose job the record has, run
 /// for a thread of `project` that the caller sees (as `may_read_job` lets a
@@ -868,7 +905,8 @@ pub(crate) fn agent_jobs(store: &pill_record::SqliteStore, caller: &ThreadId, pr
         .map(|(l, job, row)| crate::sandboxes::BoundJob {
             sandbox: l.sandbox,
             job: l.job,
-            job_name: Some(crate::sandboxes::job_name_from_command(&job.command)).filter(|n| !n.is_empty()),
+            // Secrets in it (a URL's credentials) never told to a peer.
+            job_name: Some(crate::sandboxes::job_name_from_command(&pill_proto::userinfo::redact(&job.command))).filter(|n| !n.is_empty()),
             thread: Some(row.id.to_string()),
             thread_title: Some(row.title.trim().to_owned()).filter(|t| !t.is_empty()),
             project: None,
@@ -1037,16 +1075,19 @@ fn lists_none(provider: &pill_proto::SandboxProvider, bindings: &crate::sandboxe
     !provider.fields.live_sandboxes && !provider.supports_threads() && bindings.threads.is_empty()
 }
 
-/// Reads [`ThreadLive`] of `provider` for `caller`, a thread of `project`.
-async fn thread_live(record: &Record, places: &crate::places::Places, provider: &pill_proto::SandboxProvider, caller: &ThreadId, project: &ProjectId, within: Option<std::time::Duration>) -> Result<ThreadLive, String> {
+/// Reads [`ThreadLive`] of `provider` for `caller`, a thread of `project`,
+/// which the provider's items name by any of `labels` (its name or its id).
+async fn thread_live(record: &Record, places: &crate::places::Places, provider: &pill_proto::SandboxProvider, caller: &ThreadId, project: &ProjectId, labels: &[String], within: Option<std::time::Duration>) -> Result<ThreadLive, String> {
     let (items, capped) = provider_items(places, provider, within).await?;
     // Its own project's job sandboxes, told whose they are where the
     // thread may read that job (never across a sealed wall), before
     // the list is searched and paged.
     let ledger = crate::sandboxes::Ledger::new(places.config.data.join("sandbox-jobs.json"));
     // Only those the provider lists now: no other is bound to any item.
-    let mut leased = leased_for(&ledger, &provider.id);
-    leased.retain(|l| items.iter().any(|i| i["id"].as_str() == Some(l.sandbox.as_str())));
+    // Never a thread's own sandbox; one of its project the ledger notes no
+    // job in is looked up as a job kept it.
+    let own: HashSet<String> = places.sandbox_links()?.map(|l| l.list_bindings(&provider.id).into_iter().map(|b| b.sandbox_id).collect()).unwrap_or_default();
+    let (leased, unleased) = thread_job_candidates(leased_for(&ledger, &provider.id), &items, &own, labels);
     // Each thread the provider names (its `thread`, or a `thr_` /
     // `thr-` in its `id`, `name` or `image`: boat.dev's `pill-thr_…`,
     // Instabox's and Blaxel's `pill-thr-…`) is kept on the page only
@@ -1054,12 +1095,16 @@ async fn thread_live(record: &Record, places: &crate::places::Places, provider: 
     // of one it does not, an item whose `id` names one dropped; never
     // one across a sealed wall, never by `q` ([`agent_seen_threads`]).
     let named: Vec<ThreadId> = items.iter().flat_map(crate::sandboxes::threads_named).collect();
-    let (jobs, seen) = if leased.is_empty() && named.is_empty() {
+    let (jobs, seen) = if leased.is_empty() && unleased.is_empty() && named.is_empty() {
         (Vec::new(), HashSet::new())
     } else {
-        let (caller, of) = (caller.clone(), project.clone());
+        let (caller, of, at) = (caller.clone(), project.clone(), provider.id.clone());
         record
             .read(move |store| {
+                let mut leased = leased;
+                if !unleased.is_empty() {
+                    leased.extend(kept_leases(store, &at, unleased)?);
+                }
                 let jobs = if leased.is_empty() { Vec::new() } else { agent_jobs(store, &caller, &of, leased)? };
                 Ok((jobs, agent_seen_threads(store, &caller, &of, named)?))
             })
@@ -1119,7 +1164,7 @@ async fn list_several(record: &Record, places: &crate::places::Places, actor: &A
                 if !p.fields.live_sandboxes {
                     return (p, Err(format!("{} reports a count of its sandboxes, not a list", p.name)));
                 }
-                let got = thread_live(record, places, p, thread, project, within).await;
+                let got = thread_live(record, places, p, thread, project, labels, within).await;
                 (p, got.map(|l| (crate::sandboxes::of_project(crate::sandboxes::thread_items(l.items, &l.jobs, &l.seen), labels), l.capped)))
             }))
             .await;
@@ -2478,10 +2523,11 @@ async fn answer_sandboxes_list(record: &Record, with: &crate::registry::ReadWith
     if !provider.fields.live_sandboxes {
         return places.sandboxes.list(provider, &asked).await;
     }
-    let ThreadLive { items, capped, jobs, seen } = thread_live(record, places, provider, caller, &project, None).await?;
+    let labels = [name, project.to_string()];
+    let ThreadLive { items, capped, jobs, seen } = thread_live(record, places, provider, caller, &project, &labels, None).await?;
     // Its own project's alone, by whichever words the provider has
     // for it: `projects` says those, or its id where there is none.
-    let items = crate::sandboxes::of_project(items, &[name, project.to_string()]);
+    let items = crate::sandboxes::of_project(items, &labels);
     asked.project = None;
     let mut answer = crate::sandboxes::thread_page(items, &jobs, &seen, &asked, capped);
     if answer["projects"].as_array().is_none_or(Vec::is_empty) {
@@ -3401,8 +3447,10 @@ fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provide
 
 /// Why the sandbox `sandbox` that `job` kept is never offered to preview
 /// at `now` (the record's clock), if it is not: destroyed or being
-/// destroyed, or past the time to live its job kept it for, when its provider ended it whatever the
-/// record was told.
+/// destroyed, or past the time to live its job kept it for. Its provider
+/// may not have ended it yet then (a later job's keep-alive or a member's
+/// wake moves its end, which the record is not told), so the words do not
+/// say it has: a destroy still works ([`kept_destroy_refusal`]).
 pub(crate) fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pill_proto::Millis) -> Option<String> {
     let sandbox = escape_unseen(sandbox);
     if job.sandbox_destroyed {
@@ -3412,7 +3460,7 @@ pub(crate) fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pi
         return Some(format!("the sandbox `{sandbox}` is being destroyed (`sandbox_destroy`)"));
     }
     if job.sandbox_lapsed(now) {
-        return Some(format!("the sandbox `{sandbox}` reached the time to live its job kept it for, and its provider ended it: run the job in a new sandbox"));
+        return Some(format!("the sandbox `{sandbox}` reached the time to live its job kept it for, and its provider may have ended it: run the job in a new sandbox, or destroy this one (`sandbox_destroy`) to be sure it is gone"));
     }
     None
 }
@@ -3834,7 +3882,7 @@ mod tests {
         let expires = row.started.unwrap() + 7_200_000;
         assert_eq!(kept_preview_refusal(&row, "sb-1", expires - 1), None, "a millisecond left: offered");
         let why = kept_preview_refusal(&row, "sb-1", expires).expect("refused once its time ran out");
-        assert!(why.contains("time to live") && why.contains("ended it"), "{why}");
+        assert!(why.contains("time to live") && why.contains("may have ended it") && why.contains("`sandbox_destroy`"), "{why}");
         apply(&mut store, &Actor::Hub, said(true), now);
         let row = store.find::<pill_proto::Job>(job.as_str()).unwrap().unwrap();
         assert_eq!(kept_preview_refusal(&row, "sb-1", now).as_deref(), Some("the sandbox `sb-1` was destroyed"));
@@ -6849,5 +6897,203 @@ mod tests {
         assert_eq!(read["deliverables"], json!([]));
         drop((record, transcripts));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod thread_job_tests {
+    //! #29213: a project's thread's `sandboxes_list(list: "live")` names
+    //! each of its project's sandboxes by the job it may read that runs
+    //! there (the hub's ledger) or made and kept it (the record), its
+    //! command redacted; never a job of another project, a contact's
+    //! conversation, or one the record no longer has, nor a destroyed kept
+    //! sandbox, a thread's own sandbox, or one the provider does not list.
+
+    use super::*;
+    use pill_proto::{Command, Envelope};
+
+    const PROVIDER: &str = "sbx_01JD0000000000000000000001";
+
+    struct World {
+        dir: std::path::PathBuf,
+        record: Record,
+        _transcripts: crate::transcripts::Transcripts,
+        me: Actor,
+        made: u32,
+    }
+
+    impl World {
+        fn start(name: &str) -> World {
+            let dir = std::env::temp_dir().join(format!("pill-hub-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+            let path = dir.join("record.db");
+            let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+            let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+            let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+            World { dir, record, _transcripts: transcripts, me: Actor::Member { member: owner }, made: 0 }
+        }
+
+        async fn member(&mut self, name: &str, args: Value) -> String {
+            self.made += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let applied = self.record.apply(Envelope::new(format!("jobs-{}", self.made), self.me.clone(), command)).await.unwrap_or_else(|why| panic!("{name} was refused: {why:?}"));
+            match applied.output {
+                pill_proto::Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        }
+
+        /// A job of `thread` running `command`.
+        async fn job(&mut self, thread: &str, command: &str) -> String {
+            let job = self.member("job.start", json!({ "thread": thread, "command": command })).await;
+            assert!(job.starts_with("job_"), "a job was made: {job}");
+            job
+        }
+
+        fn raw(&self) -> rusqlite::Connection {
+            let raw = rusqlite::Connection::open(self.dir.join("record.db")).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            raw
+        }
+
+        /// As the hub keeps a job that made and kept `sandbox` at the
+        /// provider: `sandbox.keep`, its placement, and the sandbox's id.
+        fn kept(&self, job: &str, sandbox: &str, destroyed: bool) {
+            let changed = self
+                .raw()
+                .execute(
+                    "UPDATE r_job SET body = json_set(body, '$.sandbox', json(?2), '$.placement', json(?3), '$.sandbox_id', ?4, '$.sandbox_destroyed', json(?5)) WHERE id = ?1",
+                    rusqlite::params![
+                        job,
+                        json!({ "provider": PROVIDER, "keep": true }).to_string(),
+                        json!({ "provider": PROVIDER, "reason": "pinned" }).to_string(),
+                        sandbox,
+                        if destroyed { "true" } else { "false" },
+                    ],
+                )
+                .unwrap();
+            assert_eq!(changed, 1, "{job} is kept");
+        }
+
+        /// Tags `thread` a contact's own conversation (the Assistant talking
+        /// with someone not of the owner's tier), as `reads`'s tests do.
+        fn contacts(&self, thread: &str) {
+            let tag = json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD0000000000000000000009", "contact_name": "Dana", "contact_tier": "trusted", "line": "iMessage" });
+            let changed = self.raw().execute("UPDATE r_thread SET body = json_set(body, '$.assistant', json(?2)) WHERE id = ?1", rusqlite::params![thread, tag.to_string()]).unwrap();
+            assert_eq!(changed, 1, "{thread} is tagged");
+        }
+
+        fn finish(self) {
+            let dir = self.dir.clone();
+            drop(self);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_is_told_the_jobs_of_its_projects_sandboxes_it_may_read_and_no_other() {
+        let mut w = World::start("thread-job-candidates");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let books = w.member("project.create", json!({ "name": "Client books" })).await;
+        let me = w.member("thread.create", json!({ "project": launch, "title": "Release" })).await;
+        let peer = w.member("thread.create", json!({ "project": launch, "title": "Build" })).await;
+        let theirs = w.member("thread.create", json!({ "project": books, "title": "Ledger" })).await;
+        // Of its own project, but a contact's conversation: held from work.
+        let dana = w.member("thread.create", json!({ "project": launch, "title": "Dana's questions" })).await;
+        w.contacts(&dana);
+
+        let running = w.job(&peer, "git clone https://bot:hunter2@github.com/acme/site && cargo test").await;
+        let kept = w.job(&me, "cargo build --release").await;
+        w.kept(&kept, "bx_kept", false);
+        let destroyed = w.job(&me, "make destroyed").await;
+        w.kept(&destroyed, "bx_destroyed", true);
+        let other = w.job(&theirs, "./deploy-books.sh").await;
+        let contact_running = w.job(&dana, "./dana-private-figures.sh").await;
+        let contact_kept = w.job(&dana, "./dana-kept-report.sh").await;
+        w.kept(&contact_kept, "bx_contact_kept", false);
+        let owned = w.job(&me, "on its own sandbox").await;
+        let unlisted = w.job(&peer, "never listed").await;
+
+        let lease = |sandbox: &str, job: &str| crate::sandboxes::Leased { provider: PROVIDER.into(), sandbox: sandbox.into(), job: job.into(), doomed: false, kept: false };
+        let ledger = vec![
+            lease("bx_vas8p4y5", &running),
+            lease("bx_theirs", &other),
+            lease("bx_contact", &contact_running),
+            lease("bx_orphan", "job_01JD0000000000000000000099"),
+            lease("bx_own", &owned),
+            lease("bx_unlisted", &unlisted),
+            lease("bx_elsewhere", &running),
+        ];
+        let item = |id: &str, project: &str| json!({ "id": id, "project": project });
+        let items = vec![
+            item("bx_vas8p4y5", &launch),
+            item("bx_kept", &launch),
+            item("bx_destroyed", &launch),
+            item("bx_theirs", &launch),
+            item("bx_contact", &launch),
+            item("bx_contact_kept", &launch),
+            item("bx_orphan", &launch),
+            item("bx_own", &launch),
+            // Listed under another project: never looked up as kept.
+            item("bx_elsewhere", &books),
+        ];
+        let own: HashSet<String> = ["bx_own".to_owned()].into();
+        let labels = vec!["Spring launch".to_owned(), launch.clone()];
+        let (leased, mut unleased) = thread_job_candidates(ledger, &items, &own, &labels);
+        unleased.sort();
+        let mut ledgered: Vec<&str> = leased.iter().map(|l| l.sandbox.as_str()).collect();
+        ledgered.sort_unstable();
+        assert_eq!(ledgered, ["bx_contact", "bx_elsewhere", "bx_orphan", "bx_theirs", "bx_vas8p4y5"], "listed, never its own");
+        assert_eq!(unleased, ["bx_contact_kept", "bx_destroyed", "bx_kept"], "its project's listed sandboxes the ledger names no job in");
+
+        let provider = pill_proto::SandboxProviderId::parse(PROVIDER).unwrap();
+        let caller = ThreadId::parse(&me).unwrap();
+        let project: ProjectId = launch.parse().unwrap();
+        let jobs = w
+            .record
+            .read(move |store| {
+                let mut leased = leased;
+                leased.extend(kept_leases(store, &provider, unleased)?);
+                agent_jobs(store, &caller, &project, leased)
+            })
+            .await
+            .unwrap();
+
+        let by: HashMap<&str, &crate::sandboxes::BoundJob> = jobs.iter().map(|j| (j.sandbox.as_str(), j)).collect();
+        let bound = by.get("bx_vas8p4y5").expect("a peer's running job, from the ledger");
+        assert_eq!(bound.job, running);
+        let name = bound.job_name.as_deref().expect("its command, in a few words");
+        assert!(name.contains("cargo test") && !name.contains("hunter2"), "redacted: {name}");
+        assert_eq!(by.get("bx_kept").map(|j| j.job.as_str()), Some(kept.as_str()), "a kept sandbox, from the record");
+        // Another project's job, a contact's (running or kept), a job the
+        // record no longer has, a destroyed kept sandbox, the thread's own:
+        // never named. One the provider lists under another project, of a
+        // peer's job, is bound but never on this thread's page (below).
+        let mut named: Vec<&str> = by.keys().copied().collect();
+        named.sort_unstable();
+        assert_eq!(named, ["bx_elsewhere", "bx_kept", "bx_vas8p4y5"], "{jobs:?}");
+
+        // As the list says it: found by its job's id; nothing else told.
+        let asked = |q: Option<&str>| pill_proto::reads::SandboxesList { provider: None, list: pill_proto::reads::SandboxList::Live, q: q.map(str::to_owned), project: None, page: 1, per_page: None };
+        let items = crate::sandboxes::of_project(items, &labels);
+        let page = crate::sandboxes::thread_page(items.clone(), &jobs, &HashSet::new(), &asked(None), false);
+        assert!(page["items"].as_array().unwrap().iter().all(|i| i["id"] != "bx_elsewhere"), "another project's listing is never on the page: {page}");
+        let said = page.to_string();
+        for leak in [&other, &contact_running, &contact_kept, &owned, &destroyed, &dana] {
+            assert!(!said.contains(leak.as_str()), "{leak} told: {said}");
+        }
+        for leak in ["deploy-books", "dana-private-figures", "dana-kept-report", "Dana's questions", "hunter2"] {
+            assert!(!said.contains(leak), "{leak} told: {said}");
+        }
+        let found = crate::sandboxes::thread_page(items.clone(), &jobs, &HashSet::new(), &asked(Some(&running)), false);
+        assert_eq!((found["total"].as_u64(), found["items"][0]["id"].as_str(), found["items"][0]["kind"].as_str()), (Some(1), Some("bx_vas8p4y5"), Some("job")), "{found}");
+        for hidden in [&contact_running, &contact_kept] {
+            assert_eq!(crate::sandboxes::thread_page(items.clone(), &jobs, &HashSet::new(), &asked(Some(hidden)), false)["total"].as_u64(), Some(0), "never found by a contact's job");
+        }
+        w.finish();
     }
 }

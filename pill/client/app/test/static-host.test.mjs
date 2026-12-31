@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { openAppWithRoom as openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp, evalInSession } from "./browser.mjs";
 import { parseHeaders, servedHeaders } from "../demo/pagesHeaders.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 
@@ -46,9 +46,7 @@ async function inFrame(app, channel, expression) {
   }
   assert.ok(target, `no frame on ${channel} in ${q(seen)}`);
   const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: target.targetId, flatten: true });
-  const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-  if (r.exceptionDetails) throw new Error(q(r.exceptionDetails).slice(0, 800));
-  return r.result.value;
+  return evalInSession(app.cdp, sessionId, expression);
 }
 
 /** dist/_headers as Pages reads it: {pattern: {lowercased name: value}}; a pattern named again replaces its rule. */

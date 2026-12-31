@@ -10,9 +10,9 @@ import { inflateRawSync } from "node:zlib";
 
 import { ALWAYS_SECRET, SECRET_ARGS, keptOffDevice } from "../src/disk.js";
 import { FLAG_BINARY, FLAG_DEFLATE, VERSION, writeFrame } from "../src/frames.js";
-import type { ClientFrame, Row } from "../src/frames.js";
+import type { ClientFrame, Get, Row } from "../src/frames.js";
 import { startLocal } from "../src/local.js";
-import { DEFLATE_MOST, DEFLATE_OVER, encode, inflate, mayDeflate } from "../src/wire.js";
+import { DEFLATE_MOST, DEFLATE_OVER, cmdWaitsForWelcome, encode, inflate, mayDeflate, readWaitsForWelcome } from "../src/wire.js";
 import { PILL, StandIn, until } from "./hub.js";
 
 const decoder = new TextDecoder();
@@ -89,6 +89,8 @@ test("a frame that may carry a secret is never deflated, however long", () => {
   // Commands whose `key` is a pasted key, and an integration's sign-in steps, which carry codes.
   for (const name of ["account.add", "api_provider.add", "api_provider.update", "dictation.set_transcription", "sandbox_provider.add", "plugin.attach"]) frames.push([name, cmd(name, { note: LONG, key: "sk-1" })]);
   for (const name of ["integration.owner_step", "integration.owner_step_input", "integration.owner_step_start"]) frames.push([name, cmd(name, { note: LONG })]);
+  frames.push(["a machine's own proof", cmd("integration.extension_pair", { note: LONG, step: "start", host_proof: "f" })]);
+  frames.push(["a vault's token", cmd("integration.owner_step", { note: LONG, step: "probe", verify_token: "s.x" })]);
   frames.push(["channel.add", cmd("channel.add", { note: LONG, secrets: [{ name: "TOKEN", value: "x" }] })]);
   // A View's sign-in, whatever it is of; what is typed into a terminal; and a read not known here.
   const connect = (bundle: Record<string, unknown>) => ({ t: "get", req: 1, what: "sidebar_page_auth", provider: "p", action: { op: "connect", bundle } });
@@ -118,9 +120,54 @@ test("the names guarded here are the hub's own (`pill_proto::vault`)", () => {
   const commands = said(body("guarded_command"));
   assert.ok(commands.includes("vault.") && commands.includes("ask.answer"), commands.join());
   for (const name of commands) assert.equal(mayDeflate(cmd(name.endsWith(".") ? `${name}x` : name, { note: LONG })), false, name);
+  // The vault's own, whatever they carry, wait for a line's welcome; an answer to an ask only with a secret in it.
+  for (const name of commands) assert.equal(cmdWaitsForWelcome(name.endsWith(".") ? `${name}x` : name, {}), name.endsWith("."), name);
   const history = /SECRET_HISTORY_READ: &str = "([^"]+)"/.exec(reads)?.[1];
   assert.ok(history && body("guarded_read").includes("SECRET_HISTORY_READ"));
-  for (const name of [...said(body("guarded_read")), history]) assert.equal(mayDeflate(read(name, { note: LONG })), false, name);
+  for (const name of [...said(body("guarded_read")), history]) {
+    assert.equal(mayDeflate(read(name, { note: LONG })), false, name);
+    assert.equal(readWaitsForWelcome(read(name, {}) as Get), true, name);
+  }
+});
+
+test("what waits for a line's welcome: a command or a read that may carry a secret, and all asked of one terminal", () => {
+  for (const name of [...ALWAYS_SECRET, "vault.anything_new", "secret.anything_new"]) assert.equal(cmdWaitsForWelcome(name, {}), true, name);
+  const waits: Array<[string, Record<string, unknown>]> = [
+    ["account.add", { kind: "key", key: "sk-1" }],
+    ["git_account.add", { forge: "github", token: "t" }],
+    ["channel.add", { secrets: [{ name: "TOKEN", value: "x" }] }],
+    ["integration.owner_step", { step: "login_complete", code: "4/0" }],
+    ["integration.owner_step", { step: "probe", verify_token: "s.x" }],
+    ["integration.extension_pair", { integration: "your-browser", step: "start", host_proof: "f" }],
+    ["integration.remote_mcp_oauth_finish", { session_id: "s", returned_url: "https://a.example/?code=1" }],
+    ["ask.answer", { ask: "ask_1", value: { kind: "given", secret: "x" } }],
+    ["ask.answer_many", { answers: [{ ask: "ask_1", value: { kind: "given", saved: "x" } }] }],
+  ];
+  for (const key of [...SECRET_ARGS, "secrets", "env", "headers", "Authorization", "extra_headers", "credential", "cookie", "cookies"]) {
+    waits.push(["some.command", { [key]: { A: "x" } }], ["some.command", { list: [{ of: { [key]: "x" } }] }]);
+    assert.equal(readWaitsForWelcome(read("some.read", { of: [{ [key]: "x" }] }) as Get), true, `${key} of a read`);
+  }
+  for (const [name, args] of waits) assert.equal(cmdWaitsForWelcome(name, args), true, `${name} ${JSON.stringify(args)}`);
+  const goes: Array<[string, unknown]> = [
+    ["ask.answer", { ask: "ask_1", value: { kind: "yes" } }],
+    ["thread.send", { thread: "thr_1", text: "the password is in the vault", key: "k1" }],
+    ["item.close", { item: "itm_1" }],
+    ["seen.mark", { thread: "thr_1", seq: 4 }],
+    ["wiki.write", { slug: "vault.notes", body: "b", token: null, secret: "" }],
+    ["attachment.upload", { upload_id: "ul_1", offset: 0, data: new Uint8Array(8) }],
+    ["integration.owner_step", { integration_id: "github", session_id: "ostep_1" }],
+    ["integration.extension_pair", { integration: "your-browser", step: "poll", host_proof: "" }],
+    ["some.command", null],
+  ];
+  for (const [name, args] of goes) assert.equal(cmdWaitsForWelcome(name, args), false, name);
+
+  const get = (what: string, more: Record<string, unknown> = {}) => ({ t: "get", req: 1, what, ...more }) as unknown as Get;
+  for (const what of ["subscribe", "unsubscribe", "input", "resize", "close", "status"]) assert.equal(readWaitsForWelcome(get(`terminal_${what}`, { node: "nod_1", terminal_id: "pty-1" })), true, what);
+  for (const name of ["secrets.list", "secret.history", "vault.anything_new", "secret.anything_new"]) assert.equal(readWaitsForWelcome(read(name, {}) as Get), true, name);
+  for (const frame of [
+    get("terminal_open", { node: "nod_1", cols: 80, rows: 24 }), get("terminal_list"), get("threads", { threads: ["thr_1"] }), get("threads_page", { search_kind: "text", query: "secret" }),
+    get("board_read", { name: "board.read", args: { channel: "a" } }), get("file", { path: "/a/.env" }), get("settings"), get("sidebar_page_auth", { provider: "p", action: { op: "status" } }), read("recall.ask", { question: "token" }),
+  ] as Get[]) assert.equal(readWaitsForWelcome(frame), false, JSON.stringify(frame));
 });
 
 /** The source of a crate's file. */

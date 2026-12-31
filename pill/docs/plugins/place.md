@@ -138,8 +138,12 @@ The shared form, with what it declares before it runs:
   `closed_inbound` is its most closed inbound mode; naming one means
   `create` takes `inbound`. `bind_all_interfaces` (v1.2) says its edge
   reaches only a server that listens on every interface, and
-  `endpoint_revoke` (v1.4) that it takes `endpoint-revoke`. `describe` stays
-  the truth at run time.
+  `endpoint_revoke` (v1.4) that it takes `endpoint-revoke`. `renew` (v1.5)
+  says `resume` moves a running sandbox's end on, `screen` (v1.6) that its
+  sandboxes have a screen, with `screen_stream` and `screen_vnc` for how it
+  is watched (neither says anything without `screen`), and `daemon` and
+  `upload_tar` (v1.7) that it takes those commands. `describe` stays the
+  truth at run time.
 - **auth** (shared form, optional): named fields of kind `secret`, `oauth`
   or `pairing`, as a channel's. Never a webhook secret, and never `verify`.
 - **permissions**: `network` (the hosts it reaches) and `files` (outside

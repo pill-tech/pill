@@ -7,8 +7,8 @@ use crate::docx::{self, is_history, revision_kind, RevisionKind, MAX_OPEN_MOVES}
 use crate::xml::{escape_attr, Document, Element, Splice};
 
 use super::docx_ops::{
-    affected_range, check_range, field_depth_before, pieces, run_content, run_xml, w_prefix, Piece,
-    PieceKind, MARKERS, PPR_ORDER, RPR_ORDER,
+    affected_range, check_range, field_depth_before, link_holding, pieces, run_content, run_xml,
+    w_prefix, Piece, PieceKind, MARKERS, PPR_ORDER, RPR_ORDER,
 };
 use super::docx_table_ops::grid_cells;
 use super::util::{rebuild_children, rel_base_of};
@@ -146,6 +146,7 @@ pub(super) fn check_date(i: usize, date: &str) -> Result<(), PatchError> {
 /// Writes revisions by one author.
 pub(super) struct Track {
     w: String,
+    author: String,
     who: String,
     ids: Ids,
 }
@@ -172,6 +173,11 @@ impl Track {
 
     pub(super) fn insert(&mut self, runs: &str) -> String {
         self.wrap("ins", runs)
+    }
+
+    /// Whether revision `e` is by the same author.
+    fn made(&self, e: &Element) -> bool {
+        e.attr_prefixed("author") == Some(self.author.as_str())
     }
 }
 
@@ -227,11 +233,153 @@ fn paragraph_splices(p: &Element, ppr: Option<String>, text: TextEdit) -> Vec<Sp
     out
 }
 
+/// Where text typed at `at` goes when its author struck words there, in a
+/// link or at one's edge, so that a replacement withdrawn and typed again
+/// lands where it was: after the paragraph's own words struck there, else in
+/// the link, after its own. With the look of the first run struck. What
+/// someone else struck says nothing of it: a link they took out stays out.
+fn beside_struck(
+    doc: &Document,
+    ps: &[Piece],
+    at: usize,
+    track: &Track,
+) -> Option<(usize, String)> {
+    let struck = |ps: &[Piece], at: usize| {
+        let d = ps
+            .iter()
+            .rfind(|d| d.start == at && d.el.local_name() == "del" && track.made(d.el))?;
+        let rpr = d.el.child("r").and_then(|r| r.child("rPr"));
+        let look = rpr.map(|r| super::outer_without(r, &doc.src, &["rPrChange"]));
+        Some((d.el.end, look.unwrap_or_default()))
+    };
+    let mut links = ps
+        .iter()
+        .filter(|x| x.el.local_name() == "hyperlink" && !x.opened)
+        .filter(|x| x.start <= at && at <= x.end())
+        .peekable();
+    links.peek()?;
+    struck(ps, at).or_else(|| {
+        links.find_map(|x| {
+            let inner = pieces(x.el, field_depth_before(doc, x.el));
+            struck(&inner, at - x.start)
+        })
+    })
+}
+
+/// Words being struck: what is written so far, each unbroken stretch of runs
+/// one deletion.
+#[derive(Default)]
+struct Striking<'d> {
+    out: String,
+    open: String,
+    /// The first run of the stretch open now.
+    first: Option<&'d Element>,
+    /// Where the last stretch closed ends in `out`, and its first run.
+    last: Option<(usize, &'d Element)>,
+}
+
+impl<'d> Striking<'d> {
+    /// Strike the characters `lo..hi` of run `x`, keeping those before; what
+    /// is left after them.
+    fn run(&mut self, x: &Piece<'d>, (lo, hi): (usize, usize), src: &str, w: &str) -> String {
+        let look = x.el.child("rPr").map_or("", |r| r.outer(src));
+        let part = |t: &str, from: usize, to: usize| {
+            run_xml(
+                x.el,
+                w,
+                t,
+                look,
+                &x.text[from..to].iter().collect::<String>(),
+            )
+        };
+        self.out.push_str(&part("t", 0, lo));
+        self.open.push_str(&part("delText", lo, hi));
+        self.first.get_or_insert(x.el);
+        part("t", hi, x.text.len())
+    }
+
+    fn close(&mut self, track: &mut Track) {
+        if let Some(first) = self.first.take() {
+            let struck = std::mem::take(&mut self.open);
+            self.out.push_str(&track.wrap("del", &struck));
+            self.last = Some((self.out.len(), first));
+        }
+    }
+
+    fn keep(&mut self, xml: &str, track: &mut Track) {
+        self.close(track);
+        self.out.push_str(xml);
+    }
+
+    /// `text` put in after the last words struck, with their look.
+    fn put(&mut self, text: &str, src: &str, track: &mut Track) {
+        self.close(track);
+        if let Some((at, like)) = self.last {
+            let look = like.child("rPr").map_or("", |r| r.outer(src));
+            let run = run_xml(like, &track.w, "t", look, text);
+            self.out.insert_str(at, &track.insert(&run));
+        }
+    }
+}
+
+/// Link `x` with its characters `start..end` struck, and `put` after them.
+fn struck_link(
+    i: usize,
+    what: &str,
+    doc: &Document,
+    x: &Piece,
+    (start, end): (usize, usize),
+    put: &str,
+    track: &mut Track,
+) -> Result<String, PatchError> {
+    let src = doc.src.as_str();
+    let w = track.w.clone();
+    let mut to = Striking::default();
+    for y in &pieces(x.el, field_depth_before(doc, x.el)) {
+        if y.end() <= start || end <= y.start {
+            to.keep(y.el.outer(src), track);
+        } else if y.kind == PieceKind::Run && !y.text.is_empty() {
+            let lo = start.saturating_sub(y.start);
+            let hi = (end - y.start).min(y.text.len());
+            let rest = to.run(y, (lo, hi), src, &w);
+            if !rest.is_empty() {
+                to.keep(&rest, track);
+            }
+        } else if y.text.is_empty() && !MARK_REVISIONS.contains(&y.el.local_name()) {
+            to.keep(y.el.outer(src), track);
+        } else {
+            return Err(held(i, what, y));
+        }
+    }
+    to.put(put, src, track);
+    Ok(format!(
+        "{}{}{}",
+        &src[x.el.start..x.el.open_end],
+        to.out,
+        &src[x.el.close_start..x.el.end]
+    ))
+}
+
+/// Why a range that takes in `x` is refused.
+fn held(i: usize, what: &str, x: &Piece) -> PatchError {
+    unsupported(
+        i,
+        format!(
+            "{what} holds {} in that range; edit it in the full editor",
+            x.el.name
+        ),
+    )
+}
+
 /// Replace characters `start..end` of `p` by tracked revisions: the old text
 /// struck run by run (each keeping its formatting), then the new text,
 /// formatted like the first run struck. Everything else in the range that
 /// has no text (markers, comment references, pictures) stays; text that is
 /// not in plain runs, other revisions among it, is refused.
+///
+/// `p` may be a link in a paragraph: an edit within one is made there. An
+/// edit across a link strikes the words it takes of it, and the new text
+/// goes after the paragraph's own words struck last.
 #[allow(clippy::too_many_arguments)]
 fn tracked_range(
     i: usize,
@@ -250,6 +398,34 @@ fn tracked_range(
     let mut edit = TextEdit::default();
     if expect_text == new_text {
         return Ok(edit);
+    }
+    if start == end {
+        if let Some((at, look)) = beside_struck(doc, &ps, start, track) {
+            let run = format!("<{w}:r>{look}{}</{w}:r>", run_content(&w, "t", new_text));
+            edit.splice = Some(Splice::insert(at, track.insert(&run)));
+            return Ok(edit);
+        }
+    }
+    // Text put at a link's end goes in it only to carry on a word some of
+    // which was put in there: withdrawn and typed again, nothing else would
+    // say on which side of the edge it stood.
+    let carried_on = |x: &&Piece| {
+        let inner = pieces(x.el, field_depth_before(doc, x.el));
+        let mut worded = inner.iter().filter(|y| !y.text.is_empty());
+        // The first piece from the end that was put in, or starts the word.
+        let last = worded.clone().next_back();
+        last.is_some_and(|y| !y.opened)
+            && worded
+                .rfind(|y| {
+                    y.el.local_name() == "ins" || !y.text.iter().all(|c| c.is_alphanumeric())
+                })
+                .is_some_and(|y| y.el.local_name() == "ins")
+    };
+    let within = link_holding(&ps, (start, end), new_text)
+        .filter(|x| start < end || start < x.end() || carried_on(x));
+    if let Some(x) = within {
+        let range = (start - x.start, end - x.start);
+        return tracked_range(i, what, doc, x.el, range, expect_text, new_text, track);
     }
     let rpr = |e: &Element| {
         e.child("rPr")
@@ -323,32 +499,39 @@ fn tracked_range(
     }
     let (a, b) = affected_range(&ps, start, end)
         .ok_or_else(|| precondition(i, format!("{what} has no text at {start}..{end}")))?;
-    let (mut out, mut struck, mut tail) = (String::new(), String::new(), String::new());
-    for x in &ps[a..=b] {
-        let revision = MARK_REVISIONS.contains(&x.el.local_name());
-        if x.kind == PieceKind::Run && !x.text.is_empty() {
-            let keep = rpr(x.el);
-            let lo = start.saturating_sub(x.start);
-            let hi = (end - x.start).min(x.text.len());
-            out.push_str(&run_xml(x.el, &w, "t", &keep, &part(x, 0, lo)));
-            struck.push_str(&run_xml(x.el, &w, "delText", &keep, &part(x, lo, hi)));
-            tail = run_xml(x.el, &w, "t", &keep, &part(x, hi, x.text.len()));
-        } else if x.text.is_empty() && !revision {
-            out.push_str(&track.wrap("del", &std::mem::take(&mut struck)));
-            out.push_str(x.el.outer(src));
+    let range = &ps[a..=b];
+    let links = range.iter().any(Piece::is_link);
+    // New text goes in a link only where the edit is of links alone.
+    let words = |x: &Piece| x.kind == PieceKind::Run && !x.text.is_empty();
+    let mut in_link = if range.iter().any(words) {
+        ""
+    } else {
+        new_text
+    };
+    let (mut to, mut tail) = (Striking::default(), String::new());
+    for x in range {
+        let lo = start.saturating_sub(x.start);
+        let hi = (end - x.start).min(x.text.len());
+        if words(x) {
+            tail = to.run(x, (lo, hi), src, &w);
+        } else if x.text.is_empty() && !MARK_REVISIONS.contains(&x.el.local_name()) {
+            to.keep(x.el.outer(src), track);
+        } else if x.is_link() {
+            let put = std::mem::take(&mut in_link);
+            to.keep(&struck_link(i, what, doc, x, (lo, hi), put, track)?, track);
         } else {
-            return Err(unsupported(
-                i,
-                format!(
-                    "{what} holds {} in that range; edit it in the full editor",
-                    x.el.name
-                ),
-            ));
+            return Err(held(i, what, x));
         }
     }
-    out.push_str(&track.wrap("del", &struck));
     let first = ps[a].el;
-    out.push_str(&track.insert(&run_xml(first, &w, "t", &rpr(first), new_text)));
+    if !links {
+        to.close(track);
+        let new = run_xml(first, &w, "t", &rpr(first), new_text);
+        to.out.push_str(&track.insert(&new));
+    } else if range.iter().any(words) {
+        to.put(new_text, src, track);
+    }
+    let mut out = to.out;
     out.push_str(&tail);
     edit.splice = Some(Splice::replace(first.start, ps[b].el.end, out));
     Ok(edit)
@@ -444,6 +627,7 @@ impl Patcher {
             .flatten();
         Ok(Some(Track {
             w,
+            author: author.to_string(),
             who,
             ids: Ids::of(std::iter::once(doc).chain(&comments)),
         }))

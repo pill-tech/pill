@@ -300,8 +300,10 @@ test("the page's stylesheet: what goes by a theme's ground is said only where th
   for (const ground of ["ink", "paper"]) assert.match(of(ground, ".s10h"), /--shade: ?var\(--u-shade\)/, ground);
 });
 
-test("a mini-app's frame takes the scheme of the page round it, never one by the mode's name", () => {
+test("a mini-app's frame says its scheme outright, by the ground's tone and never by the mode's name over it", () => {
   const css = readFileSync(new URL("../src/design/cards.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const said = [...css.matchAll(/([^{};]+)\{([^{}]*color-scheme:[^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), /color-scheme:\s*([^;]+);/.exec(body)[1]]);
-  assert.deepEqual(said, [[".iac-frame iframe", "inherit"]]);
+  // Never `inherit`: WebKit answers such a frame with the device's mode (scripts/card-kit-frame-check.mjs draws it).
+  const light = 'html[data-ground="paper"] .iac-frame iframe,\nhtml[data-mode="paper"]:not([data-ground="ink"]) .iac-frame iframe';
+  assert.deepEqual(said, [[".iac-frame iframe", "dark"], [light, "light"]]);
 });

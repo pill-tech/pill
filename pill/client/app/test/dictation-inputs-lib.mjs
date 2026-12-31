@@ -9,6 +9,7 @@
 import { cmd, rows } from "./deliverables-seed.mjs";
 
 export { cmd, rows };
+export { inViewFrames } from "./view-frames.mjs";
 export const J = JSON.stringify;
 export const SIG = "[Sent with dictation — transcribed from speech; infer obvious speech-to-text typos or homophones from context and clarify anything ambiguous.]";
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -41,27 +42,6 @@ export async function hover(app, el) {
   const at = await app.run(`(() => { const r = ${el}.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
   await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
   return at;
-}
-
-/** Runs `expression` in every sandboxed view page open now: Chrome draws each in a process of its own, a target apart. */
-const viewSessions = new Map();
-export async function inViewFrames(app, expression) {
-  const out = [];
-  const { targetInfos } = await app.cdp("Target.getTargets", {});
-  for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
-    try {
-      let session = viewSessions.get(t.targetId);
-      if (!session) {
-        ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
-        viewSessions.set(t.targetId, session);
-      }
-      const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-      out.push(r.result?.value);
-    } catch {
-      // A page that has gone since it was listed.
-    }
-  }
-  return out;
 }
 
 /** A finger: touch, no hover, a coarse pointer, as a tablet or a phone. */

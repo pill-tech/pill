@@ -55,9 +55,9 @@
 //!   history of what each save replaced.
 //! - `coalition`: on macOS, agents started by launchd workers in coalitions
 //!   of their own (`pill-node coalition-worker`), not in the node's.
-//! - `systemd_scope`: on Linux, a thread's run started in a systemd scope of
-//!   its own where the node runs as a service, so what it leaves running
-//!   outlives a restart of the node's unit.
+//! - `systemd_scope`: on Linux, a thread's run, and a job, started in a
+//!   systemd scope of its own where the node runs as a service, so what it
+//!   leaves running outlives a restart of the node's unit.
 
 pub mod action_label;
 pub mod antigravity_ccpa_proxy;

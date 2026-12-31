@@ -223,21 +223,24 @@ const ENDINGS: ReadonlySet<string> = new Set([...[PICTURE, MEDIA, HEIF, MORE_TYP
 
 /**
  * Types whose files go by many endings: any a name carries is its own. Text is code too, a zip is an `.apk` or a `.jar`,
- * a 7z a `.cb7`, a RAR's volumes `.r00` on; and the hub tells a kept file's type by its first bytes (`sniff.rs`), so a
- * camera's raw is a TIFF or an MP4 (`DSC_0001.NEF`, `IMG_0001.CR3`) and a UTF-16 `out.log` may be an MP3.
+ * a 7z a `.cb7`, a RAR's volumes `.r00` on, a camera's HEIC an `.HIF`; and the hub tells a kept file's type by its first
+ * bytes (`sniff.rs`), so a camera's raw is a TIFF or an MP4 (`DSC_0001.NEF`, `IMG_0001.CR3`) and a UTF-16 `out.log` may
+ * be an MP3.
  */
-const ANY_ENDING = /^(?:text\/.+|audio\/.+|video\/.+|image\/(?:jpeg|tiff)|application\/(?:json|xml|zip|gzip|x-tar|x-7z-compressed|vnd\.rar))$/;
+const ANY_ENDING = /^(?:text\/.+|audio\/.+|video\/.+|image\/(?:jpeg|tiff|hei[cf])|application\/(?:json|xml|zip|gzip|x-tar|x-7z-compressed|vnd\.rar))$/;
 
 /** An archive's type, by its name or its first bytes (`sniff.rs`). */
 const ARCHIVE = /^application\/(?:zip|gzip|x-tar|x-7z-compressed|vnd\.rar)$/;
+/** The endings an archive is split under. */
+const ARCHIVE_ENDINGS: ReadonlySet<string> = new Set(["7z", "zip", "rar", "tar", "gz", "tgz"]);
 /**
- * A split archive's part (`photos.001`, `photos.zip.002`), which joins the others by its number. From `.100` up (7-Zip
- * goes on to `.1000`) only after a file's own ending (`photos.7z.120`): else it is a version or a title's number
- * (`Build 4.120`, `Fig.120`, `Report No.123`).
+ * A split archive's part (`photos.001`, `photos.zip.002`), which joins the others by its number. From `.100` up, or of
+ * more digits (`photos.7z.0001`, `photos.7z.1000`), only after an archive's own ending: else it is a version, a year or
+ * a title's number (`Build 4.120`, `Results.csv.2026`, `Report No.123`).
  */
 function isPart(name: string, type: string): boolean {
   const m = ARCHIVE.test(type) ? /^(.+)\.(\d{3,5})$/.exec(name) : null;
-  return !!m && (/^0\d\d$/.test(m[2]!) || (/^[1-9]/.test(m[2]!) && ENDINGS.has(extOf(m[1]!))));
+  return !!m && (/^0\d\d$/.test(m[2]!) || ARCHIVE_ENDINGS.has(extOf(m[1]!)));
 }
 
 /**
@@ -261,7 +264,7 @@ function nameFor(name: string, mime: string): string {
   if (given === GENERIC || given === "text/plain") return name;
   const base = Object.hasOwn(CAD_TYPES, given) ? CAD_TYPES[given]! : given;
   if (hasEnding(name, base)) return name;
-  for (const table of [PICTURE, MORE_TYPES]) for (const [ext, type] of Object.entries(table)) if (type === base) return `${name}.${ext}`;
+  for (const table of [PICTURE, HEIF, MORE_TYPES]) for (const [ext, type] of Object.entries(table)) if (type === base) return `${name}.${ext}`;
   for (const [ext, m] of Object.entries(MEDIA)) if (m.mime === base) return `${name}.${ext}`;
   return name;
 }

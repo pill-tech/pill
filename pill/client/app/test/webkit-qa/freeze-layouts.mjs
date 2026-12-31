@@ -463,9 +463,11 @@ async function readRings(page, id, o, freeze) {
       for (const s of sides) {
         if (s.edge < (s.side === "l" || s.side === "r" ? ox : oy) + 4 || s.edge > (s.side === "l" || s.side === "r" ? ox + 466 : oy + 368)) continue;
         if (!s.on) {
-          // Clear of the ring's own ends.
-          const mid = Math.floor((s.hi - s.lo) / 2);
-          if (s.seen[mid] && !across(s, s.lo + mid + 0.5).wide) note("active", `${s.cell} ${s.side} [${s.ring}]`);
+          // Clear of the ring's own ends; but a merge scrolled half under the panes has them half way down it: the range's
+          // white line crosses this one there, a px of it (random-82-2, 1x at 90%). Drawn where it is in sight 3px on, it is whole.
+          const mid = Math.floor((s.hi - s.lo) / 2), drawn = (i) => across(s, s.lo + i + 0.5).wide > 0;
+          const by = [mid - 3, mid + 3].filter((i) => s.seen[i]);
+          if (s.seen[mid] && !drawn(mid) && !(by.length && by.every(drawn))) note("active", `${s.cell} ${s.side} [${s.ring}]`);
           continue;
         }
         const run = runs.get(s.side) ?? runs.set(s.side, []).get(s.side);
