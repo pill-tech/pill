@@ -168,6 +168,7 @@ pub(crate) fn source_add(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceAdd) -
 
 /// `vault.source_update`: each field given replaces the one kept.
 pub(crate) fn source_update(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceUpdate) -> R<Output> {
+    use pill_proto::vault::{SyncSchedule, retry_backoff_ms};
     sources_owner_only(ctx)?;
     let mut row: Workspace = ctx.need(WORKSPACE_KEY)?;
     let Some(at) = row.vault_sources.iter().position(|kept| kept.id == a.id.trim()) else {
@@ -186,7 +187,6 @@ pub(crate) fn source_update(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceUpd
     }
     if let Some(schedule) = a.schedule {
         source.schedule = schedule;
-        source.status.next_pull_at = schedule.next_after(source.status.last_pull_at, ctx.now);
     }
     if let Some(locality) = a.locality {
         source.locality = locality;
@@ -218,7 +218,7 @@ pub(crate) fn source_update(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceUpd
     // Its name, schedule, default policy, pause or direction mends nothing: a
     // pull is what halts it, whichever way its edits go, and the hub sets the
     // direction itself beside a rename.
-    let mends = a.has_credential.is_some()
+    let mends = a.has_credential == Some(true)
         || source.mode != before.mode
         || source.locality != before.locality
         || source.machine_pool != before.machine_pool
@@ -229,6 +229,12 @@ pub(crate) fn source_update(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceUpd
         source.status.halted = false;
         source.status.consecutive_failures = 0;
         source.status.next_pull_at = source.schedule.next_after(None, ctx.now);
+    } else if source.schedule != before.schedule {
+        // One backing off is tried again as that ends, whatever its schedule;
+        // a manual one never by itself.
+        let status = &source.status;
+        let retry = status.last_error_at.filter(|_| status.consecutive_failures > 0 && source.schedule != SyncSchedule::Manual).map(|at| at + retry_backoff_ms(status.consecutive_failures));
+        source.status.next_pull_at = retry.or_else(|| source.schedule.next_after(status.last_pull_at, ctx.now));
     }
     source.check().or_else(|why| no(Rejected::invalid(why)))?;
     if a.machine_pool.is_some() {

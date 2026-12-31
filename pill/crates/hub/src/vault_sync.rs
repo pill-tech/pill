@@ -2815,7 +2815,7 @@ impl WayIn {
             self.note_status(&source, |status| {
                 // Told of what was not read, which is let go now with nothing
                 // else unread; a pull that failed so says it still.
-                let mended = !owed.unread.is_empty() && !unread && status.consecutive_failures == 0 && status.last_error_code.as_deref() == Some(STORE_FAILED);
+                let mended = !owed.unread.is_empty() && !unread && !status.halted && status.consecutive_failures == 0 && status.last_error_code.as_deref() == Some(STORE_FAILED);
                 if mended || writeback_told(status, &told, unread) {
                     // What still cannot be read is told in its place.
                     told_or_cleared(status, unread.then(|| STORE_FAILED.into()), now);
@@ -3074,6 +3074,7 @@ impl WayIn {
                     }
                     // A delete of what is gone upstream already is done.
                     Err(NotRun("not_found", _)) if op == WritebackOp::Delete => {
+                        pushed_any = true;
                         report.pushed += 1;
                         let _ = self.keys.writeback_done(&source.id, &queued.name);
                         if self.keys.drop_secret(&queued.name).unwrap_or(false) {
@@ -3149,14 +3150,14 @@ impl WayIn {
         // As the run ends: a long one's backoff is not over before it is.
         let ended = self.clock.now();
         self.note_status(source, |status| {
-            // A vault its pull did not find is no nearer for a write-back to
-            // another: the next pull tells.
-            let lost_vault = status.halted && status.last_error_code.as_deref() == Some(SHARE_NOT_FOUND);
+            // What its pull met (a vault it did not find, say) is no nearer
+            // for a write-back: the next pull tells.
+            let unproven = pull_unproven(status, &told);
             // Told beside a write-back's error, which takes the one code.
             status.unread |= unread;
             if pushed_any {
                 status.last_push_at = Some(now);
-                if mended && !lost_vault {
+                if mended && !unproven {
                     // What halted it is mended: a write-back went through.
                     status.halted = false;
                 }
@@ -3168,14 +3169,18 @@ impl WayIn {
             if let Some(code) = error {
                 // Nor is what halted it forgotten for one that would not: the
                 // next write-back to go through would lift the halt.
-                if !lost_vault || v::error_halts(&code) {
+                if !unproven || v::error_halts(&code) {
                     // One not read hides none given up on before.
                     let code = if unread && code == STORE_FAILED { unwritten.unwrap_or(code) } else { code };
                     told_or_cleared(status, Some(code), ended);
                     // Its backoff runs from this one ([`push_due`]).
                     status.last_error_at = Some(ended);
+                } else if !status.halted {
+                    // Its halt lifted, it is sent again by itself: backed off
+                    // from this one all the same.
+                    status.last_error_at = Some(ended);
                 }
-            } else if !lost_vault && (pushed_any && writeback_told(status, &told, unread) || unread && status.last_error_code.is_none()) {
+            } else if !unproven && (pushed_any && writeback_told(status, &told, unread) || unread && status.last_error_code.is_none()) {
                 // Over once one goes through with none left failed (VS-1R M4),
                 // nor any that cannot be read: that is told in its place.
                 told_or_cleared(status, told_beside(unwritten, unread), ended);
@@ -3572,18 +3577,27 @@ fn may_be_writebacks(status: &VaultSourceStatus) -> bool {
     status.last_error_code.as_deref().is_some_and(|code| !matches!(code, "machine_away" | "mass_tombstone_guard" | LOCALITY_MISMATCH))
 }
 
-/// Whether the error `status` tells is a write-back's, of those a write-back
-/// was refused with (`told`: [`told_by_writebacks`]): while its last pull
-/// failed too, no other is taken for one; nor is [`STORE_FAILED`] ever, which
-/// a pull that ran tells of an item it could not read, and which is that
-/// pull's whatever a write-back met while one is `unread` ([`tells_unread`]).
+/// Whether the error `status` tells is a write-back's: one a write-back was
+/// refused with (`told`: [`told_by_writebacks`]), and not what halted the
+/// source, which is a pull's. Any other is taken for a pull's, which alone
+/// clears it, though its failures be forgotten as the owner changed the source,
+/// or a restart forgot whose it was. Nor is it [`STORE_FAILED`] while one is
+/// `unread` ([`tells_unread`]): that is of the pull that could not read it,
+/// whatever a write-back met.
 fn writeback_told(status: &VaultSourceStatus, told: &BTreeSet<String>, unread: bool) -> bool {
-    if tells_unread(status, unread) {
-        return false;
+    !status.halted && !tells_unread(status, unread) && may_be_writebacks(status) && status.last_error_code.as_deref().is_some_and(|code| told.contains(code))
+}
+
+/// Whether the error `status` tells is a pull's that a write-back neither ends
+/// nor stands in for: a vault not found, or one left as the owner's change
+/// lifted its halt or its failures. Told over by a write-back's own, it would
+/// go with that one, and the source read well with no pull made since.
+fn pull_unproven(status: &VaultSourceStatus, told: &BTreeSet<String>) -> bool {
+    let Some(code) = status.last_error_code.as_deref() else { return false };
+    if code == SHARE_NOT_FOUND {
+        return status.halted || !told.contains(code);
     }
-    let code = status.last_error_code.as_deref();
-    let of_pull = status.consecutive_failures > 0 || code == Some(STORE_FAILED);
-    may_be_writebacks(status) && (!of_pull || code.is_some_and(|code| told.contains(code)))
+    !status.halted && status.consecutive_failures == 0 && code != STORE_FAILED && may_be_writebacks(status) && !told.contains(code)
 }
 
 /// Whether `status` tells of an item that could not be read, and still cannot

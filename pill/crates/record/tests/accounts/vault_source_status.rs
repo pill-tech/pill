@@ -111,6 +111,44 @@ fn a_rename_leaves_a_failing_source_to_its_backoff() {
     assert_eq!(source(&w).status, status);
 }
 
+/// Nor does its schedule: a source that is backing off is tried again as that
+/// ends, a manual one never by itself. One that is well goes by its schedule.
+#[test]
+fn a_schedule_leaves_a_failing_source_to_its_backoff() {
+    const HOUR: Millis = 3600 * 1000;
+    let failing = |schedule: serde_json::Value, failures: u32| {
+        let mut w = world();
+        update(&mut w, serde_json::json!({ "schedule": schedule }));
+        let at = w.now;
+        let next = Some(at + retry_backoff_ms(failures));
+        let status = VaultSourceStatus { consecutive_failures: failures, last_error_code: Some("provider_locked".into()), last_error_at: Some(at), last_pull_at: Some(at - 7 * HOUR), next_pull_at: next, ..Default::default() };
+        w.hub(Command::HubVaultSourceStatus(VaultSourceStatusSet { id: "vs_keeper".into(), status: status.clone(), if_locality: None })).unwrap();
+        (w, status)
+    };
+    let (six, daily, at_nine, manual) = (serde_json::json!({ "every": "6h" }), serde_json::json!({ "every": "daily" }), serde_json::json!({ "every": "daily", "hour_utc": 9 }), serde_json::json!({ "every": "manual" }));
+    for failures in [1, 4] {
+        for (from, to) in [(&six, &six), (&daily, &daily), (&daily, &six), (&six, &daily), (&six, &at_nine)] {
+            let (mut w, status) = failing(from.clone(), failures);
+            update(&mut w, serde_json::json!({ "label": "Work", "schedule": to }));
+            assert_eq!(source(&w).status, status, "{failures}: {from} to {to}");
+        }
+        let (mut w, status) = failing(six.clone(), failures);
+        update(&mut w, serde_json::json!({ "schedule": manual }));
+        assert_eq!(source(&w).status, VaultSourceStatus { next_pull_at: None, ..status.clone() }, "{failures}: manual");
+        update(&mut w, serde_json::json!({ "schedule": daily }));
+        assert_eq!(source(&w).status, status, "{failures}: and back");
+    }
+
+    let mut w = world();
+    let pulled = w.now;
+    let well = VaultSourceStatus { last_pull_at: Some(pulled), next_pull_at: Some(9), ..Default::default() };
+    w.hub(Command::HubVaultSourceStatus(VaultSourceStatusSet { id: "vs_keeper".into(), status: well, if_locality: None })).unwrap();
+    update(&mut w, serde_json::json!({ "label": "Work", "schedule": six }));
+    assert_eq!(source(&w).status.next_pull_at, Some(9), "sent again as it is");
+    update(&mut w, serde_json::json!({ "schedule": daily }));
+    assert_eq!(source(&w).status.next_pull_at, Some(pulled + 24 * HOUR));
+}
+
 /// What may mend it has it tried again, and why it failed is still told: only
 /// a sync says it is over.
 #[test]
