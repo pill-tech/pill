@@ -1363,10 +1363,13 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
           // What the menu does is for all four, and for no cell more.
           const four = range.split(" "), was = await valuesOf([...four, "4:3"]);
           assert.ok(was.every(Boolean), `${at} ${why}: each has a value: ${J(was)}`);
+          await p.run(`(${WRAP}.querySelector('.dlv-fill-area').wasHere = true)`);
           await p.page.locator(".dlv-ctx-pop [role^=menuitem]", { hasText: "Clear values" }).click({ timeout: 5000 });
           await p.until(`${J(four)}.every((rc) => !${WRAP}.querySelector('td[data-cell="' + rc + '"] .dlv-cell-v')?.textContent)`, 8000).catch(() => {});
           const now = await valuesOf([...four, "4:3"]);
           if (J(now) !== J(["", "", "", "", was[4]])) wrong.push(`${why}, Clear values: ${J(was)} are ${J(now)}`);
+          // Taken out and put back beside the grid, the area had every cell styled and laid out again at each edit.
+          if (!(await p.run(`${WRAP}.querySelector('.dlv-fill-area')?.wasHere === true`))) wrong.push(`${why}, Clear values: the handle's area is not the one there before the edit`);
         }
       }
     }

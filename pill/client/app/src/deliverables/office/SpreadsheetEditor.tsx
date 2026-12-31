@@ -5959,8 +5959,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               </For>
             </tbody>
           </table>
-          {/* A finger's hold on the fill handle (`placeFillArea`). A drag on it is its own, never the swipe back's. */}
-          <Show when={editable()}>
+          {/* A finger's hold on the fill handle (`placeFillArea`). A drag on it is its own, never the swipe back's.
+              It stays through an edit's save, hidden while no cell can be edited: taken out and put back beside the grid, it
+              had the browser style and lay out every cell again, twice an edit. */}
+          <Show when={tooled()}>
             <div class="dlv-fill-area" hidden aria-hidden="true" data-no-swipe-back ref={(el: HTMLElement) => {
               fillArea = el;
               nativePress(el, startFill);
