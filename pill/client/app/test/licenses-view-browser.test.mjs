@@ -97,6 +97,7 @@ test("a text that does not load says so, and loads when asked again", async (t) 
     assert.equal(await app.run(`document.querySelector('.us-page .us-sec-a').disabled`), true, "nothing to copy");
     await app.run(`(window.__away = false, document.querySelector('.us-page .u-fail button').click(), true)`);
     await app.until(`document.querySelector('.lic-doc .lic-text')?.textContent.startsWith('Copyright 2020 The Inter Project Authors')`, 10_000);
+    assert.equal(await app.run(`getComputedStyle(document.querySelector('.lic-text > p:not(:first-child):not([data-head])')).marginTop`), "16px", "a gap between paragraphs");
     assert.equal(await app.run(`document.querySelector('.us-page .us-sec-a').disabled`), false);
     // From a page that is not at the root, as after a pairing link, a text is still the app's own.
     await app.run(`(history.replaceState(null, '', '/pair/hub#/settings/general/licenses/ofl-newsreader'), dispatchEvent(new HashChangeEvent('hashchange')), true)`);
