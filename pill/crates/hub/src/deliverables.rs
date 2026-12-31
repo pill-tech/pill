@@ -8794,34 +8794,40 @@ mod commit_waits {
         }
     }
 
+    /// `late` tells a call made nine minutes ago of the clock, and that an
+    /// earlier try may have written the file only if it `writes` one.
+    fn told_of_the_clock(late: &Value, writes: bool) {
+        let why = late["message"].as_str().unwrap();
+        assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
+        assert!(why.contains("reached the hub 9 minutes after it was made") && why.contains("that machine's clock is behind"), "{why}");
+        assert_eq!(why.contains("an earlier try may have written the file"), writes, "{why}");
+    }
+
     /// A proposal that came so is told of the clock alone: no try of it
-    /// writes the file. A commit that finds no room is told of it too, not
-    /// that the hub is busy.
+    /// writes the file.
     #[tokio::test]
-    async fn a_call_with_no_time_left_is_told_of_the_clock_whatever_it_waits_for() {
-        let nine = Duration::from_secs(540);
-        let told = |late: &Value, checks: bool| {
-            let why = late["message"].as_str().unwrap();
-            assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
-            assert!(why.contains("reached the hub 9 minutes after it was made") && why.contains("that machine's clock is behind"), "{why}");
-            assert_eq!(why.contains("an earlier try may have written the file"), checks, "{why}");
-        };
+    async fn a_proposal_that_came_with_no_time_left_is_told_of_the_clock_alone() {
         let w = World::new("spent-proposal").await;
         let (plan, head) = w.plan_with_head().await;
         *w.slow.lock().unwrap() = Slow { on: true, ..Slow::default() };
         let patches = json!([{ "op": "xlsx_set_cell", "sheet": { "name": "Sales" }, "cell": "B2", "value": { "type": "number", "value": 5.0 } }]);
-        let proposal = w.call_made(nine, "propose", PROPOSE, json!({ "deliverable": plan, "base_revision": head, "patches": patches, "summary": "Five" }));
+        let proposal = w.call_made(Duration::from_secs(540), "propose", PROPOSE, json!({ "deliverable": plan, "base_revision": head, "patches": patches, "summary": "Five" }));
         w.is_sent("read").await;
         tokio::time::advance(MOMENT * 2).await;
-        told(&ended("the call gives up", proposal).await.expect_err("proposed past its time"), false);
+        told_of_the_clock(&ended("the call gives up", proposal).await.expect_err("proposed past its time"), false);
+    }
 
+    /// A commit that came so and finds no room is told of the clock too, not
+    /// that the hub is busy.
+    #[tokio::test]
+    async fn a_commit_that_came_with_no_time_left_and_finds_no_room_is_told_of_the_clock() {
         let w = World::new("spent-room").await;
         let plan = w.plan().await;
         let all = w.all_of(false);
-        let commit = w.call_made(nine, "room", COMMIT, json!({ "deliverable": plan, "text": "new", "summary": "The next plan" }));
+        let commit = w.call_made(Duration::from_secs(540), "room", COMMIT, json!({ "deliverable": plan, "text": "new", "summary": "The next plan" }));
         until("it asks for room", || w.at(false) == 2 || commit.is_finished()).await;
         tokio::time::advance(MOMENT * 2).await;
-        told(&ended("the call gives up", commit).await.expect_err("let in past the most"), true);
+        told_of_the_clock(&ended("the call gives up", commit).await.expect_err("let in past the most"), true);
         drop(all);
         w.nothing_held();
     }
