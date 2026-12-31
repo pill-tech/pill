@@ -76,11 +76,19 @@
 //!   `text` or `tel` inputs, which paint what they hold. Such a field is
 //!   drawn as dots (`-webkit-text-security`, `mask!`) in the same turn of
 //!   its document as the value goes in, before it does and again after the
-//!   page's handlers ran, so no frame is painted, nor screenshot taken, with
-//!   it readable. Its `type` is never changed: formatting, `inputmode` and
-//!   the caret of the page's own field depend on it. The cardholder's name
-//!   and a list are left as they are. Residual: a page that copies the value
-//!   elsewhere, or puts another field in its place, paints that itself.
+//!   page's handlers ran, and watched from then on: a page that draws its
+//!   form again and takes the mark and style off has them put back before
+//!   its next frame is painted, long after the fill is answered. Its `type`
+//!   is never changed: formatting, `inputmode` and the caret of the page's
+//!   own field depend on it. The cardholder's name and a list are left as
+//!   they are. A field emptied and refused (`not_taken`) stays drawn as
+//!   dots, whatever is put in it next. Residual: a page that copies the
+//!   value elsewhere, or puts another field in its place, paints that
+//!   itself; one that takes the mark off each time it is put back, from an
+//!   observer of its own, is given up on after 64 in a row (else neither
+//!   would let the page go on) and ends with it readable; and one that
+//!   resets the field's style, then drops the adopted sheet, changes nothing
+//!   of the field's that is watched.
 //! - **A list** (`<select>`, as expiry months and years often are): its
 //!   choices are read and matched here ([`pick_choice`]: `01`, `1`,
 //!   `01 - January`, `Jan`; `2028` or `28`; a zero-based month list), and
@@ -778,35 +786,71 @@ macro_rules! here {
 }
 
 /// Draws a field as dots, for the functions that put a value in it: `mask()`,
-/// over their `el`. Said three ways, as a page may undo any: on the field's
-/// own style (its handlers may reset it), by a `<style>` and by an adopted
-/// sheet (a page's content policy refuses the first, never the second), each
-/// in the field's shadow root, if in one, and its document. What is there
-/// already is not added again. It may run the page's own code (an element
-/// that watches its attributes): look [`here`] again after it.
+/// over their `el`. On the field's own style, which its handlers may reset,
+/// and by a sheet adopted in its shadow root, if in one, and its document;
+/// only where none can be adopted by a `<style>`, which a page's content
+/// policy refuses and reports. What is there already is not added again.
+/// `keep()` puts it back whenever the page takes it off (one observer to a
+/// field in this world; each fill has a world of its own, and one that finds
+/// dots does nothing): 64 times without letting the page go on, then never.
+/// It never throws, whatever the page made of its document. It may run the
+/// page's own code (an element that watches its attributes): look [`here`]
+/// again after it.
 macro_rules! mask {
     () => {
         r#"
+  const mark = 'data-pill-vault-masked';
+  const dots = () => el.getAttribute(mark) === '1' && (el.isConnected ? getComputedStyle(el) : el.style).webkitTextSecurity === 'disc';
+  const keep = () => {
+    const kept = globalThis.pillVaultKept || (globalThis.pillVaultKept = new WeakSet());
+    if (kept.has(el)) return;
+    kept.add(el);
+    let left = 64;
+    const watch = new MutationObserver(() => {
+      if (dots()) return;
+      if (left === 0) return watch.disconnect();
+      if (left === 64) setTimeout(() => { if (left > 0) left = 64; }, 0);
+      left -= 1;
+      mask();
+      watch.takeRecords();
+    });
+    watch.observe(el, { attributes: true, attributeFilter: ['style', mark] });
+  };
   const mask = () => {
-    const marked = '[data-pill-vault-masked="1"]';
+    const marked = '[' + mark + '="1"]';
     const rule = marked + ' { -webkit-text-security: disc !important; text-security: disc !important; }';
-    el.setAttribute('data-pill-vault-masked', '1');
-    el.style.setProperty('-webkit-text-security', 'disc', 'important');
-    el.style.setProperty('text-security', 'disc', 'important');
+    const ours = (sheet) => {
+      try {
+        const said = sheet.cssRules.length === 1 && !sheet.disabled && sheet.cssRules[0];
+        return !!said && said.selectorText === marked && said.style.getPropertyValue('-webkit-text-security') === 'disc'
+          && said.style.getPropertyPriority('-webkit-text-security') === 'important';
+      } catch (e) { return false; }
+    };
+    // Looked up first: marking it may have the page move it elsewhere.
     const doc = el.ownerDocument;
     const root = el.getRootNode();
+    try { keep(); } catch (e) {}
+    try {
+      el.setAttribute(mark, '1');
+      el.style.setProperty('-webkit-text-security', 'disc', 'important');
+      el.style.setProperty('text-security', 'disc', 'important');
+    } catch (e) {}
     for (const scope of root !== doc && root.host ? [root, doc] : [doc]) {
-      if (!Array.from(scope.querySelectorAll('style[data-pill-vault-mask="1"]')).some((s) => s.textContent === rule)) {
-        const style = doc.createElement('style');
-        style.setAttribute('data-pill-vault-mask', '1');
-        style.textContent = rule;
-        (scope === doc ? doc.head || doc.documentElement : scope).appendChild(style);
-      }
       try {
-        if (!scope.adoptedStyleSheets.some((s) => s.cssRules.length === 1 && s.cssRules[0].selectorText === marked)) {
+        if (!scope.adoptedStyleSheets.some(ours)) {
           const sheet = new CSSStyleSheet();
           sheet.replaceSync(rule);
           scope.adoptedStyleSheets = [...scope.adoptedStyleSheets, sheet];
+        }
+        continue;
+      } catch (e) {}
+      try {
+        const into = scope === doc ? doc.head || doc.documentElement : scope;
+        if (into && !Array.from(scope.querySelectorAll('style[data-pill-vault-mask="1"]')).some((s) => s.textContent === rule)) {
+          const style = doc.createElement('style');
+          style.setAttribute('data-pill-vault-mask', '1');
+          style.textContent = rule;
+          into.appendChild(style);
         }
       } catch (e) {}
     }
@@ -819,11 +863,13 @@ macro_rules! mask {
 /// the document's own: it is still the one checked ([`here`]), and the field
 /// is what it has focused, or nothing is typed. `focus()` and `select()` run the
 /// page's own handlers, so the focus is looked at after them. `masked`: drawn
-/// as dots (`mask!`) before it is typed, and again after its handlers.
+/// as dots (`mask!`) before it is typed, and again after its handlers; only
+/// in the document checked, so looked at before that as well as after.
 const TYPE: &str = concat!(r#"function(text, url, masked) { /*pill:type*/
   const el = this;"#, here!(), mask!(), r#"  if (!here()) return 'moved';
   try { el.focus(); } catch (e) {}
   try { el.select(); } catch (e) {}
+  if (!here()) return 'moved';
   if (masked) mask();
   let active = document.activeElement;
   while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
@@ -849,6 +895,7 @@ const SET: &str = concat!(r#"function(text, url, masked) { /*pill:set*/
   const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const set = Object.getOwnPropertyDescriptor(proto, 'value').set;
   try { el.focus(); } catch (e) {}
+  if (!here()) return false;
   if (masked) mask();
   if (!here()) return false;
   set.call(el, text);
