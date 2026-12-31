@@ -81,7 +81,7 @@ test("a curated tool's line is said in the app's language, running and done, by 
 test("each kind of action is summed up in every language, one 已 in front, joined by ，", () => {
   const listed = [...rust("proto/src/transcript.rs").match(/pub enum ActionCategory \{([\s\S]*?)\n\}/)[1].matchAll(/^ {4}([A-Z][a-z]+),$/gm)].map((m) => m[1].toLowerCase());
   assert.deepEqual([...A.ACTION_CATEGORIES].sort(), listed.sort(), "the kinds are the wire's");
-  for (const c of [...listed, "tests", "rest"]) for (const [l, words] of [["en", EN], ...Object.entries(ZH)]) assert.ok(words[`rollup.${c}`]?.trim(), `${l} rollup.${c}`);
+  for (const c of [...listed, "tests", "drafted", "tried", "unsent", "rest"]) for (const [l, words] of [["en", EN], ...Object.entries(ZH)]) assert.ok(words[`rollup.${c}`]?.trim(), `${l} rollup.${c}`);
   for (const c of listed) {
     assert.match(A.summarizeActions([act("x", { category: c })]), /^[A-Z]/, `en ${c}`);
     for (const l of LOCALES) {
@@ -148,6 +148,17 @@ test("every whole line the node writes is said in every language, in both tenses
     for (const done of NODE_LINES.screen) if (!/^已/.test(A.saidLabel(act(done, { category: "browser" })))) missing.add(done);
   });
   assert.deepEqual([...missing], []);
+});
+
+test("a run's line counts none of the node's words for a message that did not go out as one sent", () => {
+  for (const done of NODE_LINES.unsent) {
+    const one = [act(done, { category: "message", toolId: "channel_send" })];
+    assert.match(A.summarizeActions(one), /^(?:Drafted a message for approval|Tried to send a message|Did not send a message)$/, done);
+    for (const l of LOCALES) assert.match(inLocale(l, () => A.summarizeActions(one)), /^已(?:起草|尝试|跳过|草擬|嘗試|略過)/, `${l} ${done}`);
+  }
+  const run = [act("Read a.ts", { category: "read" }), act("Drafted a message for approval", { category: "message" }), act("Sent a message", { category: "message" })];
+  assert.equal(inLocale("zh-CN", () => A.summarizeActions(run)), "已读取 1 个文件，起草 1 条待批准的消息，发送 1 条消息");
+  assert.equal(inLocale("zh-TW", () => A.summarizeActions(run)), "已讀取 1 個檔案，草擬 1 則待核准的訊息，傳送 1 則訊息");
 });
 
 test("a line with something of its own in it keeps it, in the words round it", () => {

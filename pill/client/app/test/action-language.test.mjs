@@ -131,6 +131,24 @@ test("every kind's phrase, one and many", () => {
   for (const c of A.ACTION_CATEGORIES) for (const line of [one(c), two(c)]) assert.ok(!/\b(page|item|node)s?\b/i.test(line), line);
 });
 
+test("a message that did not go out is never counted as sent in a run's line", () => {
+  const msg = (text, toolId = "channel_send") => item(text, { category: "message", toolId });
+  const read = item("Read a.ts", { category: "read" });
+  const [sent, held, tried, skipped] = ["Sent a message", "Drafted a message for approval", "Tried to send a message", "Did not send a message"].map((t) => msg(t));
+  const line = (...items) => B.summary(items).line;
+  assert.equal(line(read, held), "Read a file, drafted a message for approval");
+  assert.equal(line(read, tried), "Read a file, tried to send a message");
+  assert.equal(line(read, skipped), "Read a file, did not send a message");
+  assert.equal(line(read, sent, held, sent), "Read a file, sent 2 messages, drafted a message for approval");
+  assert.equal(line(held, msg("Drafted a reaction for approval", "channel_react")), "Drafted 2 messages for approval");
+  assert.equal(line(read, sent, held, skipped, skipped), "Read a file, sent a message, drafted a message for approval, and 2 more");
+  // The words alone make no message of another kind of step.
+  assert.equal(line(item("Tried to send a message", { category: "run" })), "Ran a command");
+  // A sub-agent's steps are summed up the same way.
+  const rows = [read, held].map((i) => ({ kind: "call", label: i.text, category: i.category, tool: i.toolId }));
+  assert.equal(A.summarizeTraceSteps(rows), "Read a file, drafted a message for approval");
+});
+
 test("past three kinds, the rest are counted; a thought alone says Thought; plumbing alone says its steps", () => {
   const line = A.summarizeActions([
     { text: "a", category: "read" },

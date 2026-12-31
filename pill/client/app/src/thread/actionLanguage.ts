@@ -224,8 +224,25 @@ function filesSaid(label: string): number {
 
 const counted = (n: number, one: string, many: (n: number) => string): string => (n === 1 ? one : many(n));
 
+/** What a run counts an action as: its kind, or, for a message that did not go out, what became of it. */
+type RollupKind = ActionCategory | "drafted" | "tried" | "unsent";
+
+/**
+ * How the node says a message that did not go out (`action_label.rs` `OUTWARD`): it waits for a yes, it ended with an
+ * error of its own, or there was nothing to do. Such a one is never counted among those sent.
+ */
+const NOT_SENT: ReadonlyArray<readonly [RegExp, RollupKind]> = [
+  [/^Drafted .+ for approval$/, "drafted"],
+  [/^Tried to /, "tried"],
+  [/^Did not /, "unsent"],
+];
+function rollupKind(a: ActionFacts): RollupKind {
+  const c = effectiveCategory(a);
+  return (c === "message" && NOT_SENT.find(([said]) => said.test(a.text))?.[1]) || c;
+}
+
 /** One kind's phrase, in the past tense, for `n` actions of it (`labels`: theirs, for what tests and files they say). */
-function phrase(category: ActionCategory, n: number, labels: string[]): string {
+function phrase(category: RollupKind, n: number, labels: string[]): string {
   switch (category) {
     case "read": {
       const files = labels.reduce((sum, l) => sum + filesSaid(l), 0);
@@ -253,6 +270,12 @@ function phrase(category: ActionCategory, n: number, labels: string[]): string {
       return counted(n, "checked a thread", (k) => `checked ${k} threads`);
     case "message":
       return counted(n, "sent a message", (k) => `sent ${k} messages`);
+    case "drafted":
+      return counted(n, "drafted a message for approval", (k) => `drafted ${k} messages for approval`);
+    case "tried":
+      return counted(n, "tried to send a message", (k) => `tried to send ${k} messages`);
+    case "unsent":
+      return counted(n, "did not send a message", (k) => `did not send ${k} messages`);
     case "memory":
       return "checked Memory";
     case "media":
@@ -267,7 +290,7 @@ function phrase(category: ActionCategory, n: number, labels: string[]): string {
 }
 
 /** What a kind's phrase counts, for the app's own language: files where its labels say files, tests where all of them ran some. */
-function counts(category: ActionCategory, labels: string[]): { kind: string; n: number } {
+function counts(category: RollupKind, labels: string[]): { kind: string; n: number } {
   if (category === "read" || category === "edit") return { kind: category, n: labels.reduce((sum, l) => sum + filesSaid(l), 0) };
   if (category === "run" && labels.length > 0 && labels.every(isTestRun)) return { kind: "tests", n: labels.length };
   return { kind: category, n: labels.length };
@@ -279,19 +302,20 @@ export const PHRASES_MOST = 3;
 /**
  * What a run of actions did, in a line: each kind once, in the order it first came, in the past tense, joined by
  * commas ("Read 4 files, edited 2 files, ran tests"), the actions past the first `PHRASES_MOST` kinds counted
- * (", and 3 more"), with those a line only counts (`more`). Never says a failure, never a mid-dot. "" for no actions.
+ * (", and 3 more"), with those a line only counts (`more`). A message that did not go out is a kind of its own, never
+ * one sent (`NOT_SENT`). Never says a failed call, never a mid-dot. "" for no actions.
  * In Chinese one 已 stands in front of them all (`已读取 4 个文件，编辑 2 个文件，运行测试`).
  */
 export function summarizeActions(actions: readonly ActionFacts[]): string {
-  const order: ActionCategory[] = [];
-  const by = new Map<ActionCategory, string[]>();
+  const order: RollupKind[] = [];
+  const by = new Map<RollupKind, string[]>();
   let past = 0;
   for (const a of actions) {
     if (a.more !== undefined) {
       past += a.more;
       continue;
     }
-    const c = effectiveCategory(a);
+    const c = rollupKind(a);
     if (!by.has(c)) (order.push(c), by.set(c, []));
     by.get(c)!.push(a.text);
   }

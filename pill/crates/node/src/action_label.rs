@@ -2060,6 +2060,12 @@ const OUTWARD: &[(&str, &str, &str, &str)] = &[
     ("channel_location_request", "Drafted a location request for approval", "Tried to request a location", "Did not request a location"),
 ];
 
+/// Whether `tool_id` writes to someone on a channel: what it is said as waits
+/// for its answer ([`unsent`]).
+pub fn writes_out(tool_id: &str) -> bool {
+    OUTWARD.iter().any(|(tool, ..)| *tool == tool_id)
+}
+
 /// What a call of `tool_id` that returned well is said as when its answer
 /// says nothing went out to anyone: never `Sent a message` beside `Waiting
 /// for approval`. The hub answers `{"output": {"kind": …}}`: `raised` with the
