@@ -28,7 +28,8 @@ import { COMPOSER, HARNESS, MODES, SETUP, VIEW, VIEWS, media, openView, OPEN_DIS
 import { ROUTES, seed } from "./input-counter-sizing.mjs";
 import * as keyboard from "./high-contrast-keyboard-shots.mjs";
 import { LOCKUPS, STOP, openPr, places } from "./high-contrast-keyboard-shots.mjs";
-import { seedLongThread } from "./thread-ergonomics-shots.mjs";
+import { registerKept } from "./deliverables-seed.mjs";
+import { SHORT_ASK, newThread, told as answered } from "./deliverables-inline-seed.mjs";
 import { askOf, cmd, madeId, seedAsks } from "./asks-interactive-world.mjs";
 import { HC, contrast as ratio, near, pixels, rgb, typed } from "./forced-colors-pixels.mjs";
 import * as wave3 from "./high-contrast-wave3-shots.mjs";
@@ -56,6 +57,20 @@ process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const J = JSON.stringify;
 const live = !!process.env.CHROME;
+/**
+ * `npm test` stops a test at 180 s (tools/run-tests.mjs), and a walk of many screens in both of Pill's modes is longer. So
+ * each of `sizes` is walked in one mode a test (what a walk remembers, it keeps by mode), and a longer one in `parts`.
+ */
+const apart = (sizes, parts = 1, modes = MODES) =>
+  sizes.flatMap((v) => modes.flatMap((mode) => Array.from({ length: parts }, (_, part) => ({
+    v, part, modes: [mode], name: [v.view, mode && `Pill ${mode === "ink" ? "dark" : "light"}`, parts > 1 && `part ${part + 1} of ${parts}`].filter(Boolean).join(", "),
+  }))));
+/** Every `parts`th of `places`, from the `part`th: together, all of them. */
+const dealt = (places, part, parts) => {
+  const mine = places.filter((_, i) => i % parts === part);
+  assert.ok(mine.length, `part ${part + 1} of ${parts} has places of its own`);
+  return mine;
+};
 /** A sheet's `@media (forced-colors: active)` blocks that name `own`, and the sheet without any such block. The kit's one
     that shows where the keyboard is, the only outline of them, is no-focus-outline-static.test.mjs's to read. */
 function sheet(file, own) {
@@ -1132,15 +1147,15 @@ const SHEET = ".u-sheet-in";
 /** In the page: the sheet, its grab and a word in it. */
 const EDGE = `(() => { const e = [...document.querySelectorAll('${SHEET}')].filter((x) => x.getClientRects().length).at(-1), s = getComputedStyle(e), g = e.querySelector(':scope > .u-grab'); return { borders: ['Top', 'Right', 'Bottom', 'Left'].map((x) => parseFloat(s['border' + x + 'Width'])), edge: s.borderTopColor, adjust: s.forcedColorAdjust, inside: getComputedStyle(e.querySelector('h2')).forcedColorAdjust, grab: g && g.getClientRects().length ? getComputedStyle(g).backgroundColor : null, past: e.scrollWidth - e.clientWidth, box: [Math.round(e.getBoundingClientRect().width), Math.round(e.getBoundingClientRect().height)] }; })()`;
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: High Contrast shows where one is, each field's edge once and a sheet's edge; without it nothing is drawn`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes } of apart(VIEWS))
+  test(`in the app, ${name}: High Contrast shows where one is, each field's edge once and a sheet's edge; without it nothing is drawn`, { skip: !live && "CHROME is not set" }, async (t) => {
     const phone = v.view === "phone";
     const app = await openApp({ width: v.width, height: v.height, plugins: true, hover: !v.finger, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const all = Object.fromEntries(Object.entries(scenes(seedScenes(app))).map(([k, f]) => [k, f(phone, v.finger)]));
       const seen = {};
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true]) {
           const tag = `${v.view} ${mode} ${forced ? "forced" : "normal"}`;
           const to = async (scene) => (await atScene(app, { ...v, mode, forced }, scene), app.run(PROBE));
@@ -1428,8 +1443,13 @@ const poppedOut = (tabs, phone) => ({ ...tabs, name: "assistant-popout", hash: "
 /** Pre-approve where the Assistant shows one thing at a time: its plus alone, at the bar's end. */
 const PLUS = ".asx.astk .amh>button.ib.apreb";
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: High Contrast shows where the keyboard is, at every stop, and nowhere a mouse or a finger pressed; without it nothing does`, { skip: !live && "CHROME is not set" }, async (t) => {
+const PRESSES = "High Contrast shows where the keyboard is, and nowhere a mouse or a finger pressed";
+const WALK = "High Contrast shows where the keyboard is at every stop of a walk, whole";
+for (const { v, name, modes, what } of [
+  ...apart(VIEWS).flatMap((x) => [{ ...x, what: PRESSES }, { ...x, what: WALK }]),
+  ...VIEWS.map((v) => ({ v, name: v.view, modes: [], what: "without High Contrast nothing shows where the keyboard is, at any stop or after a press" })),
+])
+  test(`in the app, ${name}: ${what}`, { skip: !live && "CHROME is not set" }, async (t) => {
     const phone = v.view === "phone";
     const app = await openApp({ width: v.width, height: v.height, plugins: true, hover: !v.finger, signal: t.signal });
     try {
@@ -1437,10 +1457,35 @@ for (const v of VIEWS)
       const ids = seedScenes(app);
       const all = Object.fromEntries(Object.entries({ ...scenes(ids), ...places(ids) }).map(([k, f]) => [k, f(phone, v.finger)]));
       const popped = poppedOut(all.tabs, phone);
-      for (const mode of MODES) {
+      for (const mode of modes) {
         const o = { ...v, mode, forced: true };
         const tag = `${v.view} ${mode}`;
         const to = async (scene) => (await atScene(app, o, scene), app.run(`(document.activeElement?.blur(), true)`), app.run(PROBE));
+        if (what === WALK) {
+          // A real walk: every stop has its mark, whole (no list or strip cuts it), in an ink told from what it is on.
+          const bad = [], met = {};
+          let atCrumb = null, atMain = null;
+          for (const scene of [HARNESS, all.nav, all.project, all.assistant, all.tabs, all.access, all.preapprove, all.search, all.provider, all.role, all.roles, all.machine, all.wiki, all.dockMore, all.filters, popped].concat(all.chat, { ...COMPOSER, act: compose }).filter(Boolean)) {
+            await to(scene);
+            for (let i = 0; i < 45; i++) {
+              await key(app, "Tab");
+              await wait(20);
+              let s = await app.run(STOP);
+              // Read again once whatever moved under it (a list scrolled to it, a picture come in) stands still.
+              if (s?.fault) (await wait(400), (s = await app.run(STOP)));
+              if (!s) continue;
+              met[s.by] = (met[s.by] ?? 0) + 1;
+              if (scene === popped && (await app.run(`document.activeElement.matches(${J(ROOT_CRUMB)})`))) atCrumb ??= s;
+              if (scene === popped && (await app.run(`document.activeElement.matches(${J(OPEN_IN_MAIN)})`))) atMain ??= s;
+              if (s.fault) bad.push(`${scene.name}: ${J(s)}`);
+            }
+          }
+          assert.deepEqual([atMain?.by, atMain?.ring, atMain?.fault], ["ring", { w: 2, off: -2, c: "CT" }, null], `${tag}: the walk stops at the pop-out's Open in main: ${J(atMain)}`);
+          if (phone) assert.deepEqual([atCrumb?.by, atCrumb?.ring, atCrumb?.fault], ["ring", { w: 2, off: 2, c: "CT" }, null], `${tag}: the walk stops at the pop-out's crumb: ${J(atCrumb)}`);
+          assert.ok(met.ring >= 100 && met.line >= 5, `${tag}: the walk's stops: ${J(met)}`);
+          assert.deepEqual([...new Set(bad)].slice(0, 20), [], `${tag}: a stop with no mark, a cut one or one that cannot be told`);
+          continue;
+        }
         /** Each kind by name: `[selector, the ring's colour, how far out, what has the ring where it is not its own]`, focused by the keyboard; then pressed: nothing. */
         const rings = async (scene, list) => {
           const sys = await to(scene);
@@ -1608,30 +1653,8 @@ for (const v of VIEWS)
         await key(app, "Tab");
         const sheetRing = await app.run(`(() => { const e = [...document.querySelectorAll('${SHEET}')].at(-1); e.tabIndex = -1; e.focus({ focusVisible: true }); return [document.activeElement === e, e.matches(':focus-visible'), getComputedStyle(e).outlineStyle]; })()`);
         assert.deepEqual(sheetRing, [true, true, "none"], `${tag}: a sheet`);
-
-        // A real walk: every stop has its mark, whole (no list or strip cuts it), in an ink told from what it is on.
-        const bad = [], met = {};
-        let atCrumb = null, atMain = null;
-        for (const scene of [HARNESS, all.nav, all.project, all.assistant, all.tabs, all.access, all.preapprove, all.search, all.provider, all.role, all.roles, all.machine, all.wiki, all.dockMore, all.filters, popped].concat(all.chat, { ...COMPOSER, act: compose }).filter(Boolean)) {
-          await to(scene);
-          for (let i = 0; i < 45; i++) {
-            await key(app, "Tab");
-            await wait(20);
-            let s = await app.run(STOP);
-            // Read again once whatever moved under it (a list scrolled to it, a picture come in) stands still.
-            if (s?.fault) (await wait(400), (s = await app.run(STOP)));
-            if (!s) continue;
-            met[s.by] = (met[s.by] ?? 0) + 1;
-            if (scene === popped && (await app.run(`document.activeElement.matches(${J(ROOT_CRUMB)})`))) atCrumb ??= s;
-            if (scene === popped && (await app.run(`document.activeElement.matches(${J(OPEN_IN_MAIN)})`))) atMain ??= s;
-            if (s.fault) bad.push(`${scene.name}: ${J(s)}`);
-          }
-        }
-        assert.deepEqual([atMain?.by, atMain?.ring, atMain?.fault], ["ring", { w: 2, off: -2, c: "CT" }, null], `${tag}: the walk stops at the pop-out's Open in main: ${J(atMain)}`);
-        if (phone) assert.deepEqual([atCrumb?.by, atCrumb?.ring, atCrumb?.fault], ["ring", { w: 2, off: 2, c: "CT" }, null], `${tag}: the walk stops at the pop-out's crumb: ${J(atCrumb)}`);
-        assert.ok(met.ring >= 100 && met.line >= 5, `${tag}: the walk's stops: ${J(met)}`);
-        assert.deepEqual([...new Set(bad)].slice(0, 20), [], `${tag}: a stop with no mark, a cut one or one that cannot be told`);
       }
+      if (modes.length) return;
       // Without High Contrast the same walk meets no ring, no thicker line and no system colour.
       for (const scene of [HARNESS, all.nav, all.tabs, all.search, all.roles, popped]) {
         await atScene(app, { ...v, mode: "ink", forced: false }, scene);
@@ -1713,15 +1736,15 @@ const fadesOver = (app, ms) => wait(ms).then(() => still(app));
 /** In the page: how one control is painted, its border as drawn and the words it says as the browser paints them. */
 const DRAWN = (sel) => `(() => { const e = [...document.querySelectorAll(${J(sel)})].find((x) => x.getClientRects().length); if (!e) return null; const s = getComputedStyle(e); return { ...__hc(e), sides: [s.borderTopColor, s.borderRightColor, s.borderBottomColor, s.borderLeftColor], fill: s.webkitTextFillColor }; })()`;
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: High Contrast tells the older controls, the Assistant's choices, the wiki's open doc and the dock's New and More; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes } of apart(VIEWS))
+  test(`in the app, ${name}: High Contrast tells the older controls, the Assistant's choices, the wiki's open doc and the dock's New and More; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
     const phone = v.view === "phone";
     const app = await openApp({ width: v.width, height: v.height, plugins: true, hover: !v.finger, signal: t.signal });
     try {
       const ids = seedScenes(app);
       const all = Object.fromEntries(Object.entries({ ...scenes(ids), ...places(ids) }).map(([k, f]) => [k, f(phone, v.finger)]));
       const was = {};
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true]) {
           const tag = `${v.view} ${mode} ${forced ? "forced" : "normal"}`;
           let sys;
@@ -1908,8 +1931,8 @@ const LEAKS = `(() => {
   return { seen: all.length, bad };
 })()`;
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: no screen's own tone is left on an older button, dropdown or stepper in High Contrast, Pill's mode against the system's`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes } of apart(VIEWS))
+  test(`in the app, ${name}: no screen's own tone is left on an older button, dropdown or stepper in High Contrast, Pill's mode against the system's`, { skip: !live && "CHROME is not set" }, async (t) => {
     const phone = v.view === "phone";
     const app = await openApp({ width: v.width, height: v.height, plugins: true, hover: !v.finger, signal: t.signal });
     try {
@@ -1929,7 +1952,7 @@ for (const v of VIEWS)
         ...Object.fromEntries(["general", "notifications", "models", "skills", "integrations", "memory", "vault", "voice", "places", "devices", "updates"].map((a) => [`settings ${a}`, area(a)])),
         "project settings": area("projects", [project]),
       };
-      for (const [mode, scheme] of [["ink", "paper"], ["paper", "ink"]]) {
+      for (const [mode, scheme] of [["ink", "paper"], ["paper", "ink"]].filter(([mode]) => modes.includes(mode))) {
         const o = { ...v, mode, scheme, forced: true };
         const seen = {}, bad = [];
         const look = async (where) => {
@@ -1992,24 +2015,34 @@ test("an older field's words, what is selected in them and its caret are seen in
 
 // itm_01MAS1Z9P6FXE9C5AFSPSSJ0F9: the kit's own fields the same, and an accent, whose own caret and selection are
 // `!important`, over every kind of field: the older pill's, the drawer's and the kit's.
-test("a kit field's words, what is selected in them and its caret are seen in either palette, whatever Pill's theme; so with an accent, in any field", { skip: !live && "CHROME is not set" }, async (t) => {
-  const [desktop] = VIEWS;
-  const app = await openFollowup({ accents: true, width: desktop.width, height: desktop.height, hover: true, signal: t.signal });
-  try {
-    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    const all = scenes(app.ids), f = await seedLongThread(app.hub, app.world.projects[0]);
-    const drawer = {
-      ...HOME, name: "drawer", open: `__pill.go(${J({ project: f.project, screen: { kind: "thread", id: f.thread } })})`, opened: `!!document.querySelector('.thh .te-ab')`,
-      act: async (a) => (await wait(900), await a.run(`(document.querySelector('.thh .te-ab').click(), true)`), await a.until(`!!document.querySelector('.th > .te-assets .te-q')`, 10_000), await fadesOver(a, 500)),
-    };
-    const kit = [["Settings' search", all.search(false), ".us-side .u-search > .u-search-in, .u-search > .u-search-in"], ["a role's sheet", all.role(), ".rl-sh input.u-input"]];
-    const rest = [["a sandbox provider's search", all.provider(false), ".us-page .sbxf .fld.srch input"], ["the drawer's search", drawer, ".th > .te-assets .te-q"]];
-    // None, a named one, and a pale one of the member's own.
-    for (const hue of [null, "indigo", "#F2EBC8"]) {
-      await at(app, { ...desktop, mode: "ink", forced: false, ...HOME });
-      await accent(app, hue);
-      for (const [what, scene, field] of hue ? [...kit, ...rest] : kit) {
-        for (const mode of MODES)
+/** A discussion with files enough for the drawer that lists them to have its search. */
+async function seedFiles(hub, project) {
+  const thread = await newThread(hub, project, "Harbor files");
+  await answered(hub, thread, SHORT_ASK);
+  for (let i = 1; i <= 8; i++) registerKept(hub, { project, thread, name: `Harbor notes ${i}.md`, mime: "text/markdown", bytes: Buffer.from(`# Harbor notes ${i}\n\n- Doors at 09:30\n`, "utf8") });
+  return { project, thread };
+}
+// None, a named one, and a pale one of the member's own; past the kit's, a field is told by an accent alone.
+for (const [whose, hues] of [["the kit's", [null, "indigo", "#F2EBC8"]], ["a provider's", ["indigo", "#F2EBC8"]], ["the drawer's", ["indigo", "#F2EBC8"]]])
+  for (const [hue, mode] of hues.flatMap((hue) => MODES.map((mode) => [hue, mode])))
+    test(`a kit field's words, what is selected in them and its caret are seen in either palette, whatever Pill's theme; so with an accent, in any field: ${whose}, accent ${hue ?? "none"}, Pill ${mode === "ink" ? "dark" : "light"}`, { skip: !live && "CHROME is not set" }, async (t) => {
+      const [desktop] = VIEWS;
+      const app = await openFollowup({ accents: true, width: desktop.width, height: desktop.height, hover: true, signal: t.signal });
+      try {
+        await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+        const all = scenes(app.ids);
+        const drawer = (f) => ({
+          ...HOME, name: "drawer", open: `__pill.go(${J({ project: f.project, screen: { kind: "thread", id: f.thread } })})`, opened: `!!document.querySelector('.thh .te-ab')`,
+          act: async (a) => (await wait(900), await a.run(`(document.querySelector('.thh .te-ab').click(), true)`), await a.until(`!!document.querySelector('.th > .te-assets .te-q')`, 10_000), await fadesOver(a, 500)),
+        });
+        const fields = {
+          "the kit's": () => [["Settings' search", all.search(false), ".us-side .u-search > .u-search-in, .u-search > .u-search-in"], ["a role's sheet", all.role(), ".rl-sh input.u-input"]],
+          "a provider's": () => [["a sandbox provider's search", all.provider(false), ".us-page .sbxf .fld.srch input"]],
+          "the drawer's": async () => [["the drawer's search", drawer(await seedFiles(app.hub, app.world.projects[0])), ".th > .te-assets .te-q"]],
+        };
+        await at(app, { ...desktop, mode: "ink", forced: false, ...HOME });
+        await accent(app, hue);
+        for (const [what, scene, field] of await fields[whose]()) {
           for (const scheme of MODES) {
             await atScene(app, { ...desktop, mode, scheme, forced: true }, scene);
             await app.until(`document.documentElement.hasAttribute('data-u-accent') === ${!!hue}`, 10_000);
@@ -2017,17 +2050,16 @@ test("a kit field's words, what is selected in them and its caret are seen in ei
             await fadesOver(app, 300);
             await typed(app, field, `${what}, accent ${hue ?? "none"}, Pill's theme ${mode === "ink" ? "dark" : "light"}, the ${scheme === "ink" ? "dark" : "light"} palette`);
           }
-        // Without it both are the accent's, as they were.
-        await atScene(app, { ...desktop, mode: "ink", forced: false }, scene);
-        const own = await app.run(`(() => { const e = document.querySelector(${J(field)}), of = (c) => { const i = document.createElement('i'); i.style.color = c; e.parentElement.append(i); const v = getComputedStyle(i).color; i.remove(); return v; }; return { caret: getComputedStyle(e).caretColor, accent: of('var(--u-caret)'), select: of('var(--u-select)'), selected: getComputedStyle(e, '::selection').backgroundColor }; })()`);
-        assert.equal(own.caret, own.accent, `${what}, accent ${hue}: its caret`);
-        if (hue) assert.equal(own.selected, own.select, `${what}, accent ${hue}: its selection`);
+          // Without it both are the accent's, as they were.
+          await atScene(app, { ...desktop, mode: "ink", forced: false }, scene);
+          const own = await app.run(`(() => { const e = document.querySelector(${J(field)}), of = (c) => { const i = document.createElement('i'); i.style.color = c; e.parentElement.append(i); const v = getComputedStyle(i).color; i.remove(); return v; }; return { caret: getComputedStyle(e).caretColor, accent: of('var(--u-caret)'), select: of('var(--u-select)'), selected: getComputedStyle(e, '::selection').backgroundColor }; })()`);
+          assert.equal(own.caret, own.accent, `${what}, accent ${hue}: its caret`);
+          if (hue) assert.equal(own.selected, own.select, `${what}, accent ${hue}: its selection`);
+        }
+      } finally {
+        await app.close();
       }
-    }
-  } finally {
-    await app.close();
-  }
-});
+    });
 
 /** `sides`' corners of a box that is round at both ends. */
 const CAPSULE = 99;
@@ -2080,8 +2112,8 @@ async function tones(app, b) {
 /** Every icon button of a head: its size, and each side of a finger's clear edge as the browser draws it. */
 const HEAD = (sel) => `[...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).map((e) => { const s = getComputedStyle(e), b = e.getBoundingClientRect(), S = ['Top', 'Right', 'Bottom', 'Left']; return { is: e.className, box: [b.width, b.height, b.left, b.top].map((n) => Math.round(n * 10) / 10), wide: S.map((k) => parseFloat(s['border' + k + 'Width'])), drawn: S.map((k) => s['border' + k + 'Color']), ink: s.color, opted: s.forcedColorAdjust, at: [b.left, b.top, b.right, b.bottom] }; })`;
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: High Contrast draws Find's bar, switches and matches, the screenshots, and a head's icon buttons; without it nothing is drawn, and nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes, part } of apart(VIEWS, 2))
+  test(`in the app, ${name}: High Contrast draws Find's bar, switches and matches, the screenshots, and a head's icon buttons; without it nothing is drawn, and nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
     const phone = v.view === "phone";
     const app = await openFollowup({ width: v.width, height: v.height, hover: !v.finger, signal: t.signal });
     try {
@@ -2095,7 +2127,7 @@ for (const v of VIEWS)
         if (!forced) was[key] = now;
         else assert.deepEqual(now, was[key], `${key}: nothing moves`);
       };
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true]) {
           const tag = `${v.view} ${mode} ${forced ? "forced" : "normal"}`;
           let sys;
@@ -2120,89 +2152,92 @@ for (const v of VIEWS)
             for (const side of ["top", "end", "foot", "start"].filter((k) => !open.includes(k))) assert.ok(line[side] === 1 && clear[side] >= 0.95, `${tag}: ${what}'s ${side}: ${J({ line, clear })}`);
           };
 
-          // Find in the thread: the bar, a switch on and one off, the match stepped onto and another.
-          await to(mine.find());
-          await still_(`find ${mode}`, [".tf-bar .tf-ic", ".tf-bar .tf-b", ".tf-opts > .tf-t", ".tf-bar"], forced);
-          const [on, off] = [await read(app, '.tf-t[aria-pressed="true"]'), await read(app, '.tf-t[aria-pressed="false"]')];
-          if (!forced) assert.deepEqual([on.shadow, off.shadow, off.bg, await app.run(`getComputedStyle(document.querySelector('.tf-bar')).borderTopWidth`)], ["none", "none", CLEAR, "0px"], `${tag}: flat`);
-          else {
-            const [cur, other] = [await lit(app, "pill-find-current"), await lit(app, "pill-find", undefined, "pill-find-current")];
-            const say = { current: cur, other, read: [ratio(cur.ink, cur.fill), ratio(other.ink, other.fill)], apart: ratio(cur.fill, other.fill), page: [ratio(cur.fill, rgb(sys.Canvas)), ratio(other.fill, rgb(sys.Canvas))] };
-            console.log(`matches, ${tag}: ${J(say)}`);
-            assert.ok(near(other.fill, rgb(sys.Highlight, sys.Canvas)) && near(cur.fill, rgb(sys.Mark)), `${tag}: the system's selection, and its mark for the one stepped onto: ${J(say)}`);
-            assert.ok((await app.run(CURRENT)).marked, `${tag}: the words it is in are marked`);
-            assert.equal((await read(app, ".tf-ic")).ink, sys.CanvasText, `${tag}: the bar's glass`);
-            assert.ok(say.read.every((n) => n >= 4.5) && say.page[1] >= 3, `${tag}: both read, and the others seen on the page: ${J(say)}`);
-            assert.ok(cur.line >= 0.7 && other.line < 0.6, `${tag}: the one stepped onto alone has a line under it, but for its letters' tails: ${J(say)}`);
-            await framed("Find's bar", ".tf-bar", 13);
-            assert.deepEqual([paint(on), paint(off)], [{ bg: sys.Highlight, ink: sys.HighlightText, shadow: "none" }, { bg: sys.ButtonFace, ink: sys.ButtonText, shadow: HAIR(sys.ButtonBorder) }], `${tag}: a switch on, and off`);
-            const dead = await app.run(`(() => { const b = document.querySelector('.tf-t[aria-pressed="false"]'), c = b.cloneNode(true); c.disabled = true; b.after(c); const r = __hc(c); c.remove(); return r; })()`);
-            assert.deepEqual([dead.ink, dead.shadow, dead.opacity], [sys.GrayText, HAIR(sys.GrayText), "1"], `${tag}: one that cannot be pressed`);
-            if (!v.finger)
-              for (const [sel, bg, ink] of [['.tf-t[aria-pressed="true"]', sys.Highlight, sys.HighlightText], ['.tf-t[aria-pressed="false"]', sys.ButtonFace, sys.ButtonText]]) {
-                await hover(app, sel);
-                const e = await read(app, sel);
-                assert.deepEqual([e.bg, e.ink], [bg, ink], `${tag}: ${sel} under a mouse`);
+          if (part === 0) {
+            // Find in the thread: the bar, a switch on and one off, the match stepped onto and another.
+            await to(mine.find());
+            await still_(`find ${mode}`, [".tf-bar .tf-ic", ".tf-bar .tf-b", ".tf-opts > .tf-t", ".tf-bar"], forced);
+            const [on, off] = [await read(app, '.tf-t[aria-pressed="true"]'), await read(app, '.tf-t[aria-pressed="false"]')];
+            if (!forced) assert.deepEqual([on.shadow, off.shadow, off.bg, await app.run(`getComputedStyle(document.querySelector('.tf-bar')).borderTopWidth`)], ["none", "none", CLEAR, "0px"], `${tag}: flat`);
+            else {
+              const [cur, other] = [await lit(app, "pill-find-current"), await lit(app, "pill-find", undefined, "pill-find-current")];
+              const say = { current: cur, other, read: [ratio(cur.ink, cur.fill), ratio(other.ink, other.fill)], apart: ratio(cur.fill, other.fill), page: [ratio(cur.fill, rgb(sys.Canvas)), ratio(other.fill, rgb(sys.Canvas))] };
+              console.log(`matches, ${tag}: ${J(say)}`);
+              assert.ok(near(other.fill, rgb(sys.Highlight, sys.Canvas)) && near(cur.fill, rgb(sys.Mark)), `${tag}: the system's selection, and its mark for the one stepped onto: ${J(say)}`);
+              assert.ok((await app.run(CURRENT)).marked, `${tag}: the words it is in are marked`);
+              assert.equal((await read(app, ".tf-ic")).ink, sys.CanvasText, `${tag}: the bar's glass`);
+              assert.ok(say.read.every((n) => n >= 4.5) && say.page[1] >= 3, `${tag}: both read, and the others seen on the page: ${J(say)}`);
+              assert.ok(cur.line >= 0.7 && other.line < 0.6, `${tag}: the one stepped onto alone has a line under it, but for its letters' tails: ${J(say)}`);
+              await framed("Find's bar", ".tf-bar", 13);
+              assert.deepEqual([paint(on), paint(off)], [{ bg: sys.Highlight, ink: sys.HighlightText, shadow: "none" }, { bg: sys.ButtonFace, ink: sys.ButtonText, shadow: HAIR(sys.ButtonBorder) }], `${tag}: a switch on, and off`);
+              const dead = await app.run(`(() => { const b = document.querySelector('.tf-t[aria-pressed="false"]'), c = b.cloneNode(true); c.disabled = true; b.after(c); const r = __hc(c); c.remove(); return r; })()`);
+              assert.deepEqual([dead.ink, dead.shadow, dead.opacity], [sys.GrayText, HAIR(sys.GrayText), "1"], `${tag}: one that cannot be pressed`);
+              if (!v.finger)
+                for (const [sel, bg, ink] of [['.tf-t[aria-pressed="true"]', sys.Highlight, sys.HighlightText], ['.tf-t[aria-pressed="false"]', sys.ButtonFace, sys.ButtonText]]) {
+                  await hover(app, sel);
+                  const e = await read(app, sel);
+                  assert.deepEqual([e.bg, e.ink], [bg, ink], `${tag}: ${sel} under a mouse`);
+                }
+              for (const [sel, colour, out] of [['.tf-t[aria-pressed="true"]', "HighlightText", -4], ['.tf-t[aria-pressed="false"]', "CanvasText", -2], [".tf-bar .tf-b:not(:disabled)", "CanvasText", -2]]) {
+                await keyTo(app, sel);
+                const r = await ring(app, sel), stop = await app.run(STOP);
+                assert.deepEqual([r.on, r.style, r.width, r.colour, r.off, stop.fault], [true, "solid", 2, sys[colour], out, null], `${tag}: ${sel} focused: ${J(stop)}`);
               }
-            for (const [sel, colour, out] of [['.tf-t[aria-pressed="true"]', "HighlightText", -4], ['.tf-t[aria-pressed="false"]', "CanvasText", -2], [".tf-bar .tf-b:not(:disabled)", "CanvasText", -2]]) {
-              await keyTo(app, sel);
-              const r = await ring(app, sel), stop = await app.run(STOP);
-              assert.deepEqual([r.on, r.style, r.width, r.colour, r.off, stop.fault], [true, "solid", 2, sys[colour], out, null], `${tag}: ${sel} focused: ${J(stop)}`);
             }
-          }
 
-          // Away from the live end: the way back; and Find in a task's own flow.
-          await to(mine.jump());
-          await still_(`jump ${mode}`, [".tf-jump-d", ".tf-jump-b", ".tf-jump"], forced);
-          if (forced) {
-            await framed("the way back", ".tf-jump", CAPSULE);
-            // A day that makes it an odd number of pixels wide, and an even one: its line is as sharp.
-            for (const odd of [true, false]) console.log(`${tag}: the way back, ${await day(app, odd)} wide`), await framed(`the way back, ${odd ? "odd" : "even"}`, ".tf-jump", CAPSULE);
-            await keyTo(app, ".tf-jump-b");
-            const r = await ring(app, ".tf-jump-b");
-            assert.deepEqual([r.on, r.style, r.width, r.colour, r.off], [true, "solid", 2, sys.CanvasText, -2], `${tag}: the way back focused, clear of that line`);
-          }
-
-          // Small words, in a thread; then each kind of words in a doc, whose Find is painted by the same names.
-          await to(mine.small());
-          const small = await app.run(CURRENT);
-          assert.ok(small.size <= 13 && small.marked, `${tag}: ${J(small)}`);
-          if (forced) {
-            const [cur, other] = [await lit(app, "pill-find-current"), await lit(app, "pill-find", undefined, "pill-find-current")];
-            console.log(`a small match, ${tag}: ${J({ ...small, cur, other })}`);
-            assert.ok(near(cur.fill, rgb(sys.Mark)) && ratio(cur.ink, cur.fill) >= 4.5 && near(other.fill, rgb(sys.Highlight, sys.Canvas)), `${tag}: in small words: ${J([cur, other])}`);
-          }
-          await to(mine.wiki());
-          const stood = [];
-          for (const words of ["harbor", "the harbor"]) {
-            await wikiFind(app, words);
-            const n = Number(await app.run(`document.querySelector('.wk .wk-find-n').textContent.split('/')[1]`));
-            for (let i = 0; i < n; i++, await wikiStep(app)) {
-              const at = await app.run(CURRENT);
-              assert.ok(at?.marked, `${tag}: ${words}, ${i + 1} of ${n}: marked where it is, and only there: ${J(at)}`);
-              stood.push(at.in.join("+"));
-              if (!forced) {
-                // Marked or not, drawn the same.
-                const same = await app.run(`(() => { const say = (e) => { const s = getComputedStyle(e); return [s.color, s.background, s.border, s.boxShadow, s.forcedColorAdjust].join(); }; return [...document.querySelectorAll('[data-tf-current]')].every((e) => { const a = say(e); e.removeAttribute('data-tf-current'); const b = say(e); e.setAttribute('data-tf-current', ''); return a === b; }); })()`);
-                assert.ok(same, `${tag}: ${words}, ${i + 1}: the mark draws nothing`);
-                continue;
-              }
-              for (const box of at.boxes) {
-                const t = await tones(app, box);
-                assert.ok(near(t.fill, rgb(sys.Mark)) && ratio(t.ink, t.fill) >= 4.5, `${tag}: ${words}, in ${at.in}, ${at.size}px: ${J({ at, t })}`);
-              }
-              console.log(`a doc's match, ${tag}: ${J([words, at.in, at.size, at.boxes.length])}`);
-              const left = await app.run(`[...document.querySelectorAll('[data-tf-current]')].map((e) => { const s = getComputedStyle(e); return [e.matches('a'), s.color, s.borderBottomWidth === '0px' ? null : s.borderBottomColor]; })`);
-              for (const [link, ink, line] of left) assert.ok(ink === (link ? await app.run(`(() => { const i = document.createElement('i'); i.style.cssText = 'forced-color-adjust:none;color:LinkText'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })()`) : sys.CanvasText) && (line === null || line === sys.CanvasText), `${tag}: its other words, and a line under them: ${J(left)}`);
+            // Away from the live end: the way back; and Find in a task's own flow.
+            await to(mine.jump());
+            await still_(`jump ${mode}`, [".tf-jump-d", ".tf-jump-b", ".tf-jump"], forced);
+            if (forced) {
+              await framed("the way back", ".tf-jump", CAPSULE);
+              // A day that makes it an odd number of pixels wide, and an even one: its line is as sharp.
+              for (const odd of [true, false]) console.log(`${tag}: the way back, ${await day(app, odd)} wide`), await framed(`the way back, ${odd ? "odd" : "even"}`, ".tf-jump", CAPSULE);
+              await keyTo(app, ".tf-jump-b");
+              const r = await ring(app, ".tf-jump-b");
+              assert.deepEqual([r.on, r.style, r.width, r.colour, r.off], [true, "solid", 2, sys.CanvasText, -2], `${tag}: the way back focused, clear of that line`);
             }
+
+            // Small words, in a thread; then each kind of words in a doc, whose Find is painted by the same names.
+            await to(mine.small());
+            const small = await app.run(CURRENT);
+            assert.ok(small.size <= 13 && small.marked, `${tag}: ${J(small)}`);
+            if (forced) {
+              const [cur, other] = [await lit(app, "pill-find-current"), await lit(app, "pill-find", undefined, "pill-find-current")];
+              console.log(`a small match, ${tag}: ${J({ ...small, cur, other })}`);
+              assert.ok(near(cur.fill, rgb(sys.Mark)) && ratio(cur.ink, cur.fill) >= 4.5 && near(other.fill, rgb(sys.Highlight, sys.Canvas)), `${tag}: in small words: ${J([cur, other])}`);
+            }
+            await to(mine.wiki());
+            const stood = [];
+            for (const words of ["harbor", "the harbor"]) {
+              await wikiFind(app, words);
+              const n = Number(await app.run(`document.querySelector('.wk .wk-find-n').textContent.split('/')[1]`));
+              for (let i = 0; i < n; i++, await wikiStep(app)) {
+                const at = await app.run(CURRENT);
+                assert.ok(at?.marked, `${tag}: ${words}, ${i + 1} of ${n}: marked where it is, and only there: ${J(at)}`);
+                stood.push(at.in.join("+"));
+                if (!forced) {
+                  // Marked or not, drawn the same.
+                  const same = await app.run(`(() => { const say = (e) => { const s = getComputedStyle(e); return [s.color, s.background, s.border, s.boxShadow, s.forcedColorAdjust].join(); }; return [...document.querySelectorAll('[data-tf-current]')].every((e) => { const a = say(e); e.removeAttribute('data-tf-current'); const b = say(e); e.setAttribute('data-tf-current', ''); return a === b; }); })()`);
+                  assert.ok(same, `${tag}: ${words}, ${i + 1}: the mark draws nothing`);
+                  continue;
+                }
+                for (const box of at.boxes) {
+                  const t = await tones(app, box);
+                  assert.ok(near(t.fill, rgb(sys.Mark)) && ratio(t.ink, t.fill) >= 4.5, `${tag}: ${words}, in ${at.in}, ${at.size}px: ${J({ at, t })}`);
+                }
+                console.log(`a doc's match, ${tag}: ${J([words, at.in, at.size, at.boxes.length])}`);
+                const left = await app.run(`[...document.querySelectorAll('[data-tf-current]')].map((e) => { const s = getComputedStyle(e); return [e.matches('a'), s.color, s.borderBottomWidth === '0px' ? null : s.borderBottomColor]; })`);
+                for (const [link, ink, line] of left) assert.ok(ink === (link ? await app.run(`(() => { const i = document.createElement('i'); i.style.cssText = 'forced-color-adjust:none;color:LinkText'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })()`) : sys.CanvasText) && (line === null || line === sys.CanvasText), `${tag}: its other words, and a line under them: ${J(left)}`);
+              }
+            }
+            for (const k of [/^a$/, /^code$/, /^th$/, /^td$/, /\+/]) assert.ok(stood.some((x) => k.test(x)), `${tag}: a match ${k}: ${J(stood)}`);
+            await app.run(`(document.querySelector('.wk .wk-find-in').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true)`);
+            await fadesOver(app, 400);
+            assert.equal(await app.run(`document.querySelectorAll('[data-tf-current]').length`), 0, `${tag}: Find closed, nothing is left marked`);
+            await to(mine.taskFind());
+            await still_(`task find ${mode}`, [".tf-inline .tf-ic", ".tf-inline .tf-b", ".tf-inline .tf-bar"], forced);
+            if (forced) await framed("Find in a task", ".tf-inline .tf-bar", 13);
+            continue;
           }
-          for (const k of [/^a$/, /^code$/, /^th$/, /^td$/, /\+/]) assert.ok(stood.some((x) => k.test(x)), `${tag}: a match ${k}: ${J(stood)}`);
-          await app.run(`(document.querySelector('.wk .wk-find-in').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true)`);
-          await fadesOver(app, 400);
-          assert.equal(await app.run(`document.querySelectorAll('[data-tf-current]').length`), 0, `${tag}: Find closed, nothing is left marked`);
-          await to(mine.taskFind());
-          await still_(`task find ${mode}`, [".tf-inline .tf-ic", ".tf-inline .tf-b", ".tf-inline .tf-bar"], forced);
-          if (forced) await framed("Find in a task", ".tf-inline .tf-bar", 13);
 
           // The screenshots: the frame shown, a phone's sheet and its scroll bar's room, the enlarged one.
           await to(mine.screenshots());
@@ -2338,14 +2373,14 @@ async function inlaid(app, sel, sys, said) {
   assert.ok(line >= 0.95 && fill >= 0.95, `${said}: its ring on the screen: ${J({ line, fill, at: r.at })}`);
 }
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: High Contrast leaves a finger's clear borders clear, on code, the composer and a task's Holder, and tells each state; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes, part } of apart(VIEWS, 2))
+  test(`in the app, ${name}: High Contrast leaves a finger's clear borders clear, on code, the composer and a task's Holder, and tells each state; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
     const phone = v.view === "phone";
     const app = await openFollowup({ width: v.width, height: v.height, hover: !v.finger, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const mine = followups(app), was = {};
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true]) {
           const tag = `${v.view} ${mode} ${forced ? "forced" : "normal"}`;
           let sys;
@@ -2404,7 +2439,7 @@ for (const v of VIEWS)
           };
 
           // A code block in a reply and in a doc (on the page, and in a callout), and a command to run: Wrap off and on, and Copy.
-          for (const [what, scene, head] of [["a reply's code", mine.code, BLOCK.code], ["a doc's code", mine.codeDoc, BLOCK.doc], ["a command", mine.shell, BLOCK.shell]]) {
+          for (const [what, scene, head] of part === 0 ? [["a reply's code", mine.code, BLOCK.code], ["a doc's code", mine.codeDoc, BLOCK.doc], ["a command", mine.shell, BLOCK.shell]] : []) {
             const [WRAP, COPY] = ["wrap", "copy"].map((k) => `${head} button.u-${k}`);
             await to(scene(false));
             await clear(what, { [WRAP]: BARE(), [COPY]: BARE() });
@@ -2433,6 +2468,8 @@ for (const v of VIEWS)
             }
             await app.run(`([...document.querySelectorAll(${J(`${head} button.u-wrap[aria-pressed="true"]`)})].forEach((b) => b.click()), true)`);
           }
+
+          if (part === 0) continue;
 
           // The composer: Send at rest and with words; Stop alone, then beside Queue and Steer; on the narrowest phone too.
           const [SEND, STOP_, QUEUE, STEER] = [".sendc > .ib.tn.snd:not(.snd-st)", ".sendc > .ib.tn.stp", ".sendc > .btn.snd-w", ".sendc > .ib.tn.snd-st"];
@@ -2518,13 +2555,13 @@ for (const v of VIEWS)
     }
   });
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: High Contrast tells the match Find stands on inside a file, a diff and a Word document; without it the mark draws nothing`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes } of apart(VIEWS))
+  test(`in the app, ${name}: High Contrast tells the match Find stands on inside a file, a diff and a Word document; without it the mark draws nothing`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFollowup({ width: v.width, height: v.height, hover: !v.finger, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const mine = followups(app);
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true]) {
           const tag = `${v.view} ${mode} ${forced ? "forced" : "normal"}`;
           for (const [which, all, on, attr, least] of [["notes", "dlv-find", "dlv-find-current", "data-dlv-find-current", 6], ["diff", "dlv-find", "dlv-find-current", "data-dlv-find-current", 3], ["office", "dlv-docfind", "dlv-docfind-on", "data-dlv-docfind-current", 4]]) {
@@ -2666,11 +2703,11 @@ test("in the app: a link's line is its own ink while Find stands in it, whatever
   }
 });
 
-test("in the app, tablet: a head's icon buttons take an edge under a trackpad beside a finger, their clear border still clear", { skip: !live && "CHROME is not set" }, async (t) => {
-  const v = VIEWS[1], met = { trackpad: new Set(), finger: new Set() };
-  // An iPad's keyboard case, or a Surface's: the first pointer is still a finger, one that hovers is there too. Chrome
-  // takes that at its start alone, so each has its own.
-  for (const pointer of ["trackpad", "finger"]) {
+// An iPad's keyboard case, or a Surface's: the first pointer is still a finger, one that hovers is there too. Chrome
+// takes that at its start alone, so each has its own.
+for (const pointer of ["trackpad", "finger"])
+  test(`in the app, tablet, a ${pointer}: a head's icon buttons take an edge under a trackpad beside a finger, their clear border still clear`, { skip: !live && "CHROME is not set" }, async (t) => {
+    const v = VIEWS[1], met = new Set();
     const app = await openFollowup({ width: v.width, height: v.height, chrome: pointer === "trackpad" ? ["--blink-settings=primaryHoverType=1,availableHoverTypes=2,primaryPointerType=2,availablePointerTypes=6"] : [], signal: t.signal });
     try {
       const mine = followups(app);
@@ -2684,7 +2721,7 @@ test("in the app, tablet: a head's icon buttons take an edge under a trackpad be
             for (const k of ["omc", "cpi", "tf-open", "xb"]) {
               const sel = `.s10e :is(.tkbar > .xb, .mh.omh > .omc, .tkd > .ih > :is(.cpi, .tf-open)).${k}`;
               if (!(await app.run(`[...document.querySelectorAll(${J(sel)})].some((e) => e.getClientRects().length)`))) continue;
-              met[pointer].add(`${k} ${mode}`);
+              met.add(`${k} ${mode}`);
               const one = await pin(app, sel, "head"), tag = `${mode}, ${scene.name}, .${k}, a ${pointer}`;
               await settled(app, one);
               const [rest, over] = [(await app.run(EDGED(one)))[0], await held(app, one, ["hover"], async () => (await app.run(EDGED(one)))[0])];
@@ -2700,9 +2737,8 @@ test("in the app, tablet: a head's icon buttons take an edge under a trackpad be
     } finally {
       await app.close();
     }
-    assert.deepEqual(MODES.flatMap((m) => ["omc", "cpi", "tf-open", "xb"].map((k) => `${k} ${m}`)).filter((k) => !met[pointer].has(k)), [], `every one of them was read under a ${pointer}`);
-  }
-});
+    assert.deepEqual(MODES.flatMap((m) => ["omc", "cpi", "tf-open", "xb"].map((k) => `${k} ${m}`)).filter((k) => !met.has(k)), [], `every one of them was read under a ${pointer}`);
+  });
 
 /** The filmstrip and the frame shown in it, by the browser's own boxes: how far the row, and all it says, stand out of the strip or the row (0 or less: inside). */
 const FILM = `(() => { const f = document.querySelector('.th > .ssp .ssp-film'), s = f.querySelector('.ssp-f[aria-selected="true"]'), a = f.getBoundingClientRect(), b = s.getBoundingClientRect(), one = (e, z) => { const r = e.getBoundingClientRect(); return Math.max(z.top - r.top, r.bottom - z.bottom); }, rows = [...f.children]; return { mode: f.closest('.ssp').dataset.mode, n: rows.length, at: rows.indexOf(s), out: Math.max(a.top - b.top, b.bottom - a.bottom), foot: Math.max(...rows.map((r) => Math.max(...[...r.querySelectorAll('.ssp-th, .ssp-fn, .ssp-fl, .ssp-fa')].map((e) => one(e, r.getBoundingClientRect()))))), tall: [...new Set(rows.map((r) => r.offsetHeight))], tap: matchMedia('(pointer: coarse)').matches ? 44 : 32, scrolls: f.scrollHeight > f.clientHeight }; })()`;
@@ -2755,10 +2791,10 @@ const VIEWER = [".dlv-btn", ".dlv-tool", ".dlv-icon-btn", ".dlv-tab", ".dlv-tab-
 const CROSSED = MODES.map((mode) => ({ mode, scheme: MODES.find((m) => m !== mode), forced: true }));
 
 /** Every place of `scenes`, in either of Pill's modes on the system's other palette: what of its controls has a thick ring, by its style and on the screen, and which of the viewer's buttons are not the system's. */
-async function sweep(app, v, scenes, { within = MAIN, buttons: BUTTONS_OF = VIEWER } = {}) {
+async function sweep(app, v, scenes, { within = MAIN, buttons: BUTTONS_OF = VIEWER, modes = MODES } = {}) {
   const wrong = [];
   let read = 0, buttons = 0;
-  for (const o of CROSSED)
+  for (const o of CROSSED.filter((x) => modes.includes(x.mode)))
     for (const scene of scenes) {
       const tag = `${v.view}, ${o.mode} on the other palette, ${scene.name}`;
       // A place that doesn't open is one of what is wrong; the rest are read all the same.
@@ -2796,15 +2832,15 @@ const third = (w, v) => [...KINDS.map((k) => w.file(k)), w.older(), w.proposal()
 /** The fourth wave's places, those a size has: a form's field is typed in place where it is as tall as a press, and what stands on a page is drawn on one tall enough to press. */
 const fourth = (f, v) => [f.pdfDraw(), f.pdfText(), f.pdfStamp(), f.pdfFind(), f.csvFind(), f.page(), f.pageInline(), f.pageFull(), f.noted(), f.replying(), f.archive(), f.archiveFile(), f.slideText(), f.newSlide(), f.filter(), f.addSheet(), f.picture(), f.marked(), ...(v.view === "landscape" ? [] : [f.pdfRedact(), f.pdfMark(), f.pdfWords(), f.pdfPages(), f.pdfSign(), ...(v.view === "phone" ? [f.pdfForm()] : [])])];
 
-for (const v of SIZES)
+for (const { v, name, modes, part } of apart(SIZES, 2))
   for (const [what, open, places] of [["any kind of file", openWave, (app) => third(waves(app), v)], ["a PDF's editor, notes, an archive, a web page, or an Office file's own", openFour, (app) => fourth(fours(app), v)]])
-    test(`in the app, ${v.view}: no control of ${what} has a ring 2px thick or more in High Contrast, and each button of the viewer's is in the system's colours`, { skip: !live && "CHROME is not set" }, async (t) => {
+    test(`in the app, ${name}: no control of ${what} has a ring 2px thick or more in High Contrast, and each button of the viewer's is in the system's colours`, { skip: !live && "CHROME is not set" }, async (t) => {
       // A model is drawn in 3D, which this Chrome does only when asked.
       const app = await open({ ...v, webgl: true, signal: t.signal });
       try {
         await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
         assert.deepEqual(NEXT, [], "nothing is left out");
-        assert.deepEqual(await sweep(app, v, places(app)), []);
+        assert.deepEqual(await sweep(app, v, dealt(places(app), part, 2), { modes }), []);
       } finally {
         await app.close();
       }
@@ -2983,17 +3019,17 @@ const TYPED = (f, v) => [
 ];
 const center = (app, sel) => app.run(`([...document.querySelectorAll(${J(sel)})].find((e) => e.getClientRects().length)?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' }), true)`);
 
-for (const v of [...VIEWS, SIZES.find((x) => x.side)])
-  test(`in the app, ${v.view}: a PDF's editor, notes, an archive, a web page and an Office file's own buttons are the system's, their clear borders clear and their rings where nothing cuts them; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes, part } of apart([...VIEWS, SIZES.find((x) => x.side)], 3))
+  test(`in the app, ${name}: a PDF's editor, notes, an archive, a web page and an Office file's own buttons are the system's, their clear borders clear and their rings where nothing cuts them; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFour({ ...v, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const was = {}, wrong = [];
       // A phone on its side: what only it lays out its own way.
       const only = v.side ? /^(?:pptx-new|page-tools|pdf-draw|archive-list|xlsx-tabs)$/ : /./;
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true])
-          for (const [scene, buttons] of BUTTONS(fours(app), v).filter(([s]) => only.test(s.name))) {
+          for (const [scene, buttons] of dealt(BUTTONS(fours(app), v).filter(([s]) => only.test(s.name)), part, 3)) {
             await stand(app, { ...v, mode, forced }, scene);
             for (const [name, sel, look, [finger, fine], more] of buttons) {
               const said = `${v.view} ${mode} ${forced ? "forced" : "normal"}: ${name}`;
@@ -3079,14 +3115,14 @@ for (const v of [...VIEWS, { ...VIEWS[0], density: "compact" }])
     }
   });
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: a PDF's, a slide's, an archive's and a table's fields have an edge, and say the keyboard is in them; a search's glyph is the field's ink; a PDF's colours are themselves`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes } of apart(VIEWS))
+  test(`in the app, ${name}: a PDF's, a slide's, an archive's and a table's fields have an edge, and say the keyboard is in them; a search's glyph is the field's ink; a PDF's colours are themselves`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFour({ ...v, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const wrong = [], colours = {};
       const check = async (said, body) => body().catch((e) => wrong.push(`${said}: ${e.message}`));
-      for (const mode of MODES) {
+      for (const mode of modes) {
         for (const [scene, name, sel, glyph] of TYPED(fours(app), v)) {
           const said = `${v.view} ${mode}: ${name}`;
           await check(said, async () => {
@@ -3205,16 +3241,16 @@ const FRAMED = (f, v, sys) => {
   ];
 };
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: what floats over a file has a frame, paper an edge, a note being written a field's, and the page or slide in view the selection's; without High Contrast none has`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes, part } of apart(VIEWS, 2))
+  test(`in the app, ${name}: what floats over a file has a frame, paper an edge, a note being written a field's, and the page or slide in view the selection's; without High Contrast none has`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFive({ ...v, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const wrong = [];
       let framed = 0;
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true])
-          for (const i of FRAMED(fives(app), v, {}).keys()) {
+          for (const i of dealt([...FRAMED(fives(app), v, {}).keys()], part, 2)) {
             const [scene] = FRAMED(fives(app), v, {})[i], tag = `${v.view} ${mode} ${forced ? "forced" : "normal"}: `;
             const check = async (said, body) => body().catch((e) => wrong.push(`${tag}${said}: ${e.message}`));
             await check(scene.name, async () => {
@@ -3336,13 +3372,13 @@ for (const v of VIEWS)
     }
   });
 
-for (const v of [...VIEWS, SIZES.find((x) => x.side)])
-  test(`in the app, ${v.view}: High Contrast turned on with a file open, its page is still drawn`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, part } of apart([...VIEWS, SIZES.find((x) => x.side)], 2, [null]))
+  test(`in the app, ${name}: High Contrast turned on with a file open, its page is still drawn`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFour({ ...v, signal: t.signal });
     try {
       const lost = [], only = v.side ? /^(?:pptx-new|page-tools|pdf-draw|archive-list|xlsx-tabs)$/ : /./;
       const tell = async (forced) => (await app.send("Emulation.setEmulatedMedia", { features: media({ ...v, mode: "ink", forced }) }), await fadesOver(app, 200));
-      for (const [scene] of BUTTONS(fours(app), v).filter(([s]) => only.test(s.name))) {
+      for (const [scene] of dealt(BUTTONS(fours(app), v).filter(([s]) => only.test(s.name)), part, 2)) {
         await stand(app, { ...v, mode: "ink", forced: false }, scene);
         assert.equal(await app.run(GONE), false, `${v.view}: ${scene.name}: drawn to begin with`);
         for (let i = 1; i <= 3; i++) {
@@ -3466,13 +3502,13 @@ for (const v of VIEWS)
     }
   });
 
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: a recording's Done is the system's selection wherever something is spoken, and tells when it waits, when a finger would send, and the keyboard`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes } of apart(VIEWS))
+  test(`in the app, ${name}: a recording's Done is the system's selection wherever something is spoken, and tells when it waits, when a finger would send, and the keyboard`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openWave({ ...v, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const was = {};
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true]) {
           await at(app, { ...v, mode, forced, ...HOME });
           for (const r of RECORDERS) {
@@ -3527,12 +3563,12 @@ const fifth = (f, v) => [
   f.inbox(), f.history(), f.home(), f.side(), f.search(), f.vault(), f.vaultPicked(), f.pickerOpen(), f.model(false), f.model(true), f.themes(), f.models(), f.advanced(), f.roleAdvanced(), f.guide(), f.browsers(), f.icons(), f.wikiEdit(), f.wikiFind(), f.board(), f.boardThread(), f.boardFilter(), f.messages(), f.outcomeHead(),
   ...(v.view === "desktop" ? [f.split()] : []), ...(v.finger ? [f.swipedOff(), f.swipedOn()] : [f.openRow()]),
 ];
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: no control of any other screen has a ring 2px thick or more in High Contrast, and each button, chip and tab is in the system's colours`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes, part } of apart(VIEWS, 2))
+  test(`in the app, ${name}: no control of any other screen has a ring 2px thick or more in High Contrast, and each button, chip and tab is in the system's colours`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFive({ ...v, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-      assert.deepEqual(await sweep(app, v, fifth(fives(app), v), { within: "body", buttons: PRESSED }), []);
+      assert.deepEqual(await sweep(app, v, dealt(fifth(fives(app), v), part, 2), { within: "body", buttons: PRESSED, modes }), []);
     } finally {
       await app.close();
     }
@@ -3584,13 +3620,13 @@ async function told(app, it, sys, faced, said) {
   }
   await wear({});
 }
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: a button, a chip, a tab and a cell each say rest, open, chosen and off in the system's colours, and where the keyboard is by one ring; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes } of apart(VIEWS))
+  test(`in the app, ${name}: a button, a chip, a tab and a cell each say rest, open, chosen and off in the system's colours, and where the keyboard is by one ring; nothing moves`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFive({ ...v, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const wrong = [];
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const [scene, kinds] of KINDS_OF(fives(app), v)) {
           const lost = await stand(app, { ...v, mode, forced: true }, scene).then(() => null, (e) => e);
           if (lost) { wrong.push(`${v.view} ${mode}: ${scene.name}: not opened: ${lost.message}`); continue; }
@@ -3650,13 +3686,13 @@ const FLOATS = (f, v) => [
   // A board's thread is a drawer over it but where there is room for both.
   ...(v.view === "tablet" ? [[f.boardThread(), ".s10m .ab-insp.open"]] : []),
 ];
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: what floats over the page has an edge of 1px in the page's ink, and none without High Contrast`, { skip: !live && "CHROME is not set" }, async (t) => {
+for (const { v, name, modes } of apart(VIEWS))
+  test(`in the app, ${name}: what floats over the page has an edge of 1px in the page's ink, and none without High Contrast`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFive({ ...v, signal: t.signal });
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const wrong = [];
-      for (const mode of MODES)
+      for (const mode of modes)
         for (const forced of [false, true])
           for (const [scene, sel] of FLOATS(fives(app), v)) {
             const said = `${v.view} ${mode} ${forced ? "forced" : "normal"}: ${scene.name}`;
