@@ -223,7 +223,7 @@ test("on a phone the first sync's capsule comes under its words", { timeout: 120
 
 /** The iOS app as the page sees it: Capacitor's global, and a Face ID that says yes once `__owner` is set. */
 const IOS = `(() => {
-  const plugin = { biometricsAvailable: async () => ({ kind: "face", secure: true }), biometricsAuthenticate: async () => ({ ok: globalThis.__owner === true }), pushPermission: async () => ({ state: "prompt" }), qrScan: async () => ({ text: null }), keyboardInset: async () => ({ height: 0 }), appUrlOpen: async () => ({ url: null }), quickAnswersTake: async () => ({ answers: [] }), getPendingShare: async () => ({ share: null }), addListener: () => ({ remove() {} }) };
+  const plugin = { biometricsAvailable: async () => ({ kind: "face", secure: true }), biometricsAuthenticate: async () => ({ ok: globalThis.__owner === true }), pushPermission: async () => ({ state: "denied" }), qrScan: async () => ({ text: null }), keyboardInset: async () => ({ height: 0 }), appUrlOpen: async () => ({ url: null }), quickAnswersTake: async () => ({ answers: [] }), getPendingShare: async () => ({ share: null }), addListener: () => ({ remove() {} }) };
   globalThis.Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios", registerPlugin: () => plugin };
 })()`;
 
