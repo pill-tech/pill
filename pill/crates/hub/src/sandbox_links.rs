@@ -5530,7 +5530,7 @@ impl SandboxLinks {
                         }
                     };
                     if let Some((release, scope)) = on.filter(|_| renew) {
-                        self.make_repo_base(thread, provider, opts, release, scope, repos);
+                        self.make_repo_base(thread, provider, opts, release, scope, repos, false);
                     }
                     return Ok(link);
                 }
@@ -5561,7 +5561,7 @@ impl SandboxLinks {
                     // their size and the line maybe: a base with them is what
                     // spares the next that, though no thread got through.
                     if let Some(scope) = scope.as_ref().filter(|_| making.unseeded.load(Ordering::Relaxed)) {
-                        self.make_repo_base(thread, provider, opts, &release, scope, None);
+                        self.make_repo_base(thread, provider, opts, &release, scope, None, true);
                     }
                     return Err(unmade);
                 }
@@ -5587,7 +5587,10 @@ impl SandboxLinks {
     /// there was none ([`crate::sandbox_warm::Warm::ensure_repos_in_background`]).
     /// They are planned and their keys asked for afresh as it is made, as for
     /// `thread`, which had them; where they are others by then, it is not made.
-    fn make_repo_base(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, release: &str, scope: &crate::sandbox_git::RepoScope, instead_of: Option<String>) {
+    /// Nor where no thread has a sandbox there by then, but for one that was
+    /// `unseeded`: its own was let go, and it is the one that needs the base.
+    #[allow(clippy::too_many_arguments)]
+    fn make_repo_base(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, release: &str, scope: &crate::sandbox_git::RepoScope, instead_of: Option<String>, unseeded: bool) {
         use futures_util::FutureExt;
         let (links, id) = (Arc::downgrade(self), provider.id.clone());
         let look = move || {
@@ -5595,7 +5598,7 @@ impl SandboxLinks {
             async move {
                 let links = links.upgrade()?;
                 let workspace = links.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.ok().flatten()?;
-                workspace.sandbox_providers.into_iter().find(|p| p.id == id).filter(|p| links.warmed_ahead(p))
+                workspace.sandbox_providers.into_iter().find(|p| p.id == id).filter(|p| if unseeded { links.may_warm(p) } else { links.warmed_ahead(p) })
             }
             .boxed()
         };

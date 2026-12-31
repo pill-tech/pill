@@ -2037,10 +2037,13 @@ impl KeySlot {
 
     /// Notes what a refresh came to, in place of the one before it.
     fn landed(&self, landed: &Landed) {
-        let last = match (&landed.got, landed.outcome) {
-            (Ok(cloned), Some(SlotOutcome::Verified { probe_started })) => Some(Last { cloned: std::sync::Arc::downgrade(cloned), probe_started }),
-            _ => None,
+        let read = match landed.outcome {
+            Some(SlotOutcome::Verified { probe_started }) => Some(probe_started),
+            Some(SlotOutcome::ForgeFailing | SlotOutcome::Refused | SlotOutcome::KeyAway) => None,
+            // Cloned just now, and not cached: an empty repository, say.
+            None => Some(landed.started),
         };
+        let last = landed.got.as_ref().ok().zip(read).map(|(cloned, probe_started)| Last { cloned: std::sync::Arc::downgrade(cloned), probe_started });
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = last;
     }
 
@@ -3100,7 +3103,8 @@ pub struct Ahead {
 /// seconds, most of what a sandbox that has nearly everything already waits
 /// for. The seeding with these `limits` ([`SeedLimits::since`]) then takes
 /// what this found, or joins it where it is not done. One that fails is left
-/// for the seeding to try, and to say. Nothing is done where nothing is cached.
+/// for the seeding to try, and to say. Nothing is done where nothing is cached,
+/// nor once the seeding has no time left ([`SeedLimits::total`]).
 pub async fn fetch_ahead(seeds: &[Seed], limits: &SeedLimits) -> Ahead {
     use futures_util::StreamExt;
     let each: Vec<_> = seeds
@@ -3108,7 +3112,7 @@ pub async fn fetch_ahead(seeds: &[Seed], limits: &SeedLimits) -> Ahead {
         .map(|seed| async move {
             let cache = CacheEntry::of(limits, seed)?;
             let slot = cache_slot(&cache.dir, &cache.key);
-            let cloned = clone_on_hub(seed, limits, limits.clone).await.ok()?;
+            let cloned = clone_on_hub(seed, limits, limits.clone.min(limits.total)).await.ok()?;
             Some((slot, cloned))
         })
         .collect();
