@@ -432,11 +432,13 @@ export function NoticeView(props: { id: string }): JSX.Element {
   });
   /**
    * The project the notice came from, as the Inbox files it (`noticeProjectOf`, noticeProject.ts): the one it names, else
-   * that of its thread (who posted it, else the one it is about). Null for a notice of Home.
+   * that of its thread (who posted it, else the one it is about), never a file's thread's. Null for a notice of Home.
    */
-  const originProject = () => str(notice()?.project) || str(thread()?.project) || null;
+  const originProject = () => str(notice()?.project) || str(noticeThreadRow()?.project) || null;
+  /** Where Open thread goes: the notice's project, else that of the thread it opens (its one file's, when it names none). */
+  const threadPlace = () => originProject() || str(thread()?.project) || place().project;
   /** The thread the notice came from, in the notice's own project (from Home's Inbox too), as its sheet opens it. */
-  const openThread = (t: string) => go({ project: originProject() || place().project, screen: { kind: "thread", id: t } }, { via: "jump" });
+  const openThread = (t: string) => go({ project: threadPlace(), screen: { kind: "thread", id: t } }, { via: "jump" });
   const openInFiles = (f: { node: string; path: string }) => go({ project: null, screen: { kind: "files", node: f.node, path: f.path } }, { via: "jump" });
   // Pin to sidebar (Sidebar Pages S4): on the sidebar of the project the notice came from, wherever it was opened (Home's
   // Inbox too), whatever project the file itself names; a notice of no project pins to the file's own, else Home's.
@@ -886,7 +888,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                     <p class="q akv-from ask-from">
                       <ProjectTag project={originProject()} />
                       <Show when={fromThread()}>
-                        {(x) => <To to={{ project: originProject() || place().project, screen: { kind: "thread", id: x() } }}>{str(thread()?.title) || t("asks.w.thread")}</To>}
+                        {(x) => <To to={{ project: threadPlace(), screen: { kind: "thread", id: x() } }}>{str(thread()?.title) || t("asks.w.thread")}</To>}
                       </Show>
                     </p>
                   </Show>

@@ -54,7 +54,7 @@ describe("Notice Focus's head (source)", () => {
 
   test("pinned to the notice's own project first (as the Inbox files it), the file's next, else Home", () => {
     // NeedsYou.tsx's `noticeProject` (shared with an overview's Notices, `noticeProject.ts`): the project the notice
-    // names, else its thread's: who posted it, else the one it is about, as `fromThread` reads it here.
+    // names, else its thread's: who posted it, else the one it is about, as `noticeThread` reads it here, never a file's.
     assert.match(code(read("asks/NeedsYou.tsx")), /const \{ projectOf: noticeProject, postersIn: postersHeld \} = useNoticeProject\(noticeRows\);/);
     assert.match(code(read("asks/noticeProject.ts")), /return text\(n\.project\) \|\| threadProject\.get\(noticeThreadOf\(n\)\) \|\| "";/);
     // `noticeThreadOf`: who posted it, else the one it is about. Where a chip of a notice opens reads it too (`attach/entities.ts`).
@@ -63,7 +63,9 @@ describe("Notice Focus's head (source)", () => {
     assert.match(code(read("attach/entities.ts")), /const thread = row \? noticeThreadOf\(row\) : "";/);
     assert.match(view, /const thread = useRow\("thread", fromThread\);/);
     assert.match(view, /const fromThread = \(\) => str\(\(notice\(\)\?\.from as \{ thread\?: unknown \} \| undefined\)\?\.thread\) \|\|/);
-    assert.match(view, /const originProject = \(\) => str\(notice\(\)\?\.project\) \|\| str\(thread\(\)\?\.project\) \|\| null;/);
+    assert.match(view, /const noticeThread = \(\) => str\(\(notice\(\)\?\.from as \{ thread\?: unknown \} \| undefined\)\?\.thread\) \|\| str\(notice\(\)\?\.thread\) \|\| null;/);
+    assert.match(view, /const noticeThreadRow = useRow\("thread", noticeThread\);/);
+    assert.match(view, /const originProject = \(\) => str\(notice\(\)\?\.project\) \|\| str\(noticeThreadRow\(\)\?\.project\) \|\| null;/);
     assert.match(view, /const pinScope = \(id: string\) => originProject\(\) \|\| loadedOf\(id\)\?\.deliverable\.project \|\| null;/);
     assert.doesNotMatch(view, /pinScope = \([^)]*\) => [^;]*place\(\)/, "never where the Inbox was opened");
     assert.match(view, /pinOf\(views\(\), id, pinScope\(id\)\)/);
@@ -80,7 +82,10 @@ describe("Notice Focus's head (source)", () => {
   });
 
   test("Open thread goes into the notice's project, from Home's Inbox too (as its sheet does)", () => {
-    assert.match(view, /const openThread = \(t: string\) => go\(\{ project: originProject\(\) \|\| place\(\)\.project, screen: \{ kind: "thread", id: t \} \}, \{ via: "jump" \}\);/);
+    assert.match(view, /const openThread = \(t: string\) => go\(\{ project: threadPlace\(\), screen: \{ kind: "thread", id: t \} \}, \{ via: "jump" \}\);/);
+    // The thread of its one file, when the notice names none: opened in that thread's own project, never where the Inbox is.
+    assert.match(view, /const threadPlace = \(\) => originProject\(\) \|\| str\(thread\(\)\?\.project\) \|\| place\(\)\.project;/);
+    assert.match(view, /<To to=\{\{ project: threadPlace\(\), screen: \{ kind: "thread", id: x\(\) \} \}\}>/);
     assert.match(view, /onOpenThread=\{fromThread\(\) \? \(\) => openThread\(fromThread\(\)!\) : undefined\}/);
     assert.doesNotMatch(view, /go\(\{ project: place\(\)\.project, screen: \{ kind: "thread"/);
   });

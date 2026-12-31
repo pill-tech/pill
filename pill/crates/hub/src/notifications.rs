@@ -1359,12 +1359,13 @@ impl Notifications {
         notification
     }
 
-    /// The projects a notice is of: the one it names, its thread's, and
-    /// that of the thread that posted it, each once. First the one it goes
+    /// The projects a notice is of: the one it names, that of the thread
+    /// that posted it, and that of the one it is about, each once and in
+    /// the order the Inbox files it by. First the one it goes
     /// as: the first sealed one among them if any is (a notice naming none,
     /// or another, may still be a sealed project's), else the first.
     async fn notice_projects(&self, notice: &Notice) -> Vec<ProjectId> {
-        let threads: Vec<ThreadId> = notice.thread.iter().chain(notice.from.thread()).cloned().collect();
+        let threads: Vec<ThreadId> = notice.from.thread().into_iter().chain(&notice.thread).cloned().collect();
         let mut projects: Vec<ProjectId> = notice.project.iter().cloned().collect();
         let of_threads = self.record.read(move |s| threads.iter().map(|t| s.find::<Thread>(t.as_str()).map(|row| row.and_then(|row| row.project))).collect::<Result<Vec<_>, _>>()).await.unwrap_or_default();
         for project in of_threads.into_iter().flatten() {

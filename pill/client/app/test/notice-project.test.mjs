@@ -25,9 +25,19 @@ const tell = (id, row, pending = false) => {
   Object.assign(w, { row, has: true, pending });
   for (const f of [...w.fns]) f(row, pending);
 };
+/** The threads the hub holds, and each ask by id sent for them. */
+let onStatus = () => {};
+const atHub = new Map();
+const asked = [];
 const copy = {
   status: { line: "open", caughtUp: true },
-  onStatus() {},
+  fetchThreads: async (ids) => {
+    asked.push([...ids]);
+    const rows = ids.flatMap((id) => atHub.get(id) ?? []);
+    for (const row of rows) tell(row.id, row);
+    return rows;
+  },
+  onStatus: (fn) => void (onStatus = fn),
   onLineOpen() {},
   watchOtherItemCounts() {},
   onCaughtUp() {},
@@ -107,6 +117,59 @@ test("the posters are in once the copy has answered for each: one deleted is ans
   assert.equal(use.postersIn(), true, "none to ask");
   dispose();
   assert.equal(watched.size, 0, "every watch let go");
+});
+
+test("a thread the working set lacks is asked for by id, once the copy says so: its notice is then its project's", async () => {
+  const [HERE, REST, GONE] = ["1", "2", "3"].map((n) => `thr_01ARZ3NDEKTSV4RRFFQ69G5FA${n}`);
+  copy.status = { line: "open", caughtUp: true, workingSetActive: true, sync: { phase: "ready" } };
+  onStatus(copy.status);
+  await settle();
+  atHub.set(REST, { id: REST, project: "prj_b" });
+  const [notices, setNotices] = createSignal([{ id: "ntc_1", from: { kind: "thread", thread: HERE } }]);
+  let use;
+  const dispose = createRoot((d) => ((use = N.useNoticeProject(notices)), d));
+  await settle();
+  const batch = () => new Promise((r) => setTimeout(r, 60)).then(settle);
+  await batch();
+  assert.deepEqual(asked, [], "nothing asked before the copy has answered");
+  tell(HERE, { id: HERE, project: "prj_a" });
+  await batch();
+  assert.deepEqual(asked, [], "one it holds is never asked for");
+  // In live: the hub's, for the member, about a thread at rest; and one about a thread removed since.
+  setNotices((l) => [...l, { id: "ntc_2", from: { kind: "hub" }, for_member: true, thread: REST }, { id: "ntc_3", from: { kind: "member", member: "mem_1" }, thread: GONE }]);
+  await settle();
+  tell(REST, null);
+  tell(GONE, null);
+  await settle();
+  assert.deepEqual([use.postersIn(), use.projectOf(notices()[1])], [true, ""], "Home's until it comes, and nothing waits on it");
+  await batch();
+  assert.deepEqual(asked, [[REST, GONE]], "both in one ask");
+  assert.deepEqual(notices().map(use.projectOf), ["prj_a", "prj_b", ""], "the one at rest is its project's, the one removed Home's");
+  setNotices((l) => [...l]);
+  tell(HERE, { id: HERE, project: "prj_a", title: "Busy" });
+  await batch();
+  assert.equal(asked.length, 1, "one the hub says is gone is not asked for again");
+  dispose();
+});
+
+test("the hub's own alerts, never listed, hold nothing up and ask for no thread", async () => {
+  const SWEPT = "thr_01ARZ3NDEKTSV4RRFFQ69G5FA4";
+  const before = asked.length;
+  const [notices, setNotices] = createSignal([
+    { id: "ntc_1", from: { kind: "hub" }, thread: SWEPT },
+    { id: "ntc_2", past: true, from: { kind: "thread", thread: SWEPT } },
+  ]);
+  let use;
+  const dispose = createRoot((d) => ((use = N.useNoticeProject(notices)), d));
+  await settle();
+  assert.equal(use.postersIn(), true, "an alert's thread is not waited for");
+  assert.equal(watched.size, 0, "nor watched");
+  // The same words from the hub for the member are listed: its thread counts.
+  setNotices([{ id: "ntc_3", from: { kind: "hub" }, for_member: true, thread: SWEPT }]);
+  await settle();
+  assert.deepEqual([use.postersIn(), [...watched.keys()]], [false, [SWEPT]]);
+  dispose();
+  assert.equal(asked.length, before);
 });
 
 test("the Inbox and the overview both file notices by it", () => {
