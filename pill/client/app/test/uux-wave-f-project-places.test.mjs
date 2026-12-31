@@ -291,7 +291,7 @@ for (const view of VIEWS) {
         assert.ok(m.rows.length > 0, "places to measure");
         const from = m.order.indexOf("Integrations");
         assert.ok(from > 0, `the page's order: ${J(m.order)}`);
-        assert.deepEqual(m.order.slice(from).map((h) => h.replace(/^Places for .+/, "Places")), ["Integrations", "Places", "Folders", "life"], `the page's order: ${J(m.order)}`);
+        assert.deepEqual(m.order.slice(from).map((h) => h.replace(/^Places for .+/, "Places for <project>")), ["Integrations", "Places for <project>", "Folders", "life"], `the page's order: ${J(m.order)}`);
         const said = faults(m, view).map((f) => `[${view.name} ${look}] ${f}`);
         bad.push(...said);
         await app.run(scrollTo("end"));
@@ -303,6 +303,8 @@ for (const view of VIEWS) {
         // Folders stands between the places and Pause, Stop and Archive: the phone's window no longer reaches from
         // Integrations to the page's end, so Integrations and the places under it are a picture of their own there.
         const files = [file];
+        // What each picture has in view, by its file.
+        const inViews = { [file]: inView };
         if (view.width > 600) assert.ok(inView.integrations, `[${view.name} ${look}] Integrations in the same picture: ${J(inView)}`);
         else {
           await app.run(scrollTo("integrations"));
@@ -311,6 +313,7 @@ for (const view of VIEWS) {
           await app.shot(join(OUT, own));
           files.push(own);
           const there = await app.run(IN_VIEW);
+          inViews[own] = there;
           assert.ok(there.integrations && there.places, `[${view.name} ${look}] Integrations and the places under it in a picture: ${J(there)}`);
         }
         assert.ok(await app.run(scrollTo("top")), `[${view.name} ${look}] the page's top: its title and first section in the window`);
@@ -318,7 +321,7 @@ for (const view of VIEWS) {
         const top = `project-settings-top-${view.name}-${look}.png`;
         await app.shot(join(OUT, top));
         const kept = await keptRow(app, view, look);
-        notes.shots.push({ view: view.name, viewport: `${view.width}x${view.height}`, pointer: view.finger ? "coarse" : "fine", mode, look, files: [...files, top, kept.file], inView, faults: said, metrics: m, kept });
+        notes.shots.push({ view: view.name, viewport: `${view.width}x${view.height}`, pointer: view.finger ? "coarse" : "fine", mode, look, files: [...files, top, kept.file], inViews, faults: said, metrics: m, kept });
       }
       assert.deepEqual(bad, [], bad.join("\n"));
 
