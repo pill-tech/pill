@@ -376,7 +376,8 @@ struct Limits {
     /// Those before one entry's own: its header, and the names too long for
     /// it, which are read into memory whole.
     heading: u64,
-    /// The names held of it, and their bytes.
+    /// The names held of it, and their bytes, with those of where its links
+    /// lead where these are held too.
     files: usize,
     names: usize,
 }
@@ -385,10 +386,18 @@ impl Limits {
     /// Takes the room a name held takes.
     fn hold(&mut self, name: &[u8]) -> Result<(), String> {
         let left = self.files.checked_sub(1).zip(self.names.checked_sub(name.len()));
-        (self.files, self.names) = left.ok_or("it names more files than are put together")?;
+        (self.files, self.names) = left.ok_or(TOO_MANY_NAMES)?;
+        Ok(())
+    }
+
+    /// Takes the room where a link held leads takes, beside its name's.
+    fn hold_target(&mut self, target: &[u8]) -> Result<(), String> {
+        self.names = self.names.checked_sub(target.len()).ok_or(TOO_MANY_NAMES)?;
         Ok(())
     }
 }
+
+const TOO_MANY_NAMES: &str = "it names more files than are put together";
 
 /// What is unpacked, `left` of it at most (all of it, and until its next
 /// entry): past either, it fails.
@@ -474,6 +483,12 @@ pub(crate) struct Told {
 /// bytes, and gives the tar back read to its end. One that holds anything
 /// else, or that another `tar` might unpack as other files than these
 /// ([`is_plainly_told`]), fails; so does one past [`LIMITS`]. It is read once.
+///
+/// Some also differ in what they make of a name or target too long for its
+/// header that no NUL ends (GNU `tar` reads on into what fills its last
+/// block), of a file that says where it leads (busybox makes an empty one a
+/// hard link), and of a link whose own header does not, whatever the entry
+/// before it says (bsdtar makes it a file).
 pub(crate) fn each_told<R: Read>(from: R, of: impl FnMut(Told, &mut dyn Read) -> Result<(), String>) -> Result<R, String> {
     each_told_within(from, &LIMITS, of)
 }
@@ -500,12 +515,16 @@ fn each_told_within<R: Read>(from: R, limits: &Limits, mut of: impl FnMut(Told, 
                     return Err(NOT_PLAIN.into());
                 }
                 room.hold(plain)?;
+                let own = &entry.header().as_old().linkname;
                 let target = match (kind, long_target.take()) {
-                    (EntryType::Symlink, Some(target)) => Some(whole_target(target, entry.size())?),
+                    (EntryType::Symlink, Some(target)) if own[0] != 0 => Some(whole_target(target, entry.size())?),
                     (EntryType::Symlink, None) => Some(target_of(entry)?),
-                    (_, None) => None,
-                    (_, Some(_)) => return Err(NOT_PLAIN.into()),
+                    (EntryType::Regular, None) if own.iter().all(|b| *b == 0) => None,
+                    _ => return Err(NOT_PLAIN.into()),
                 };
+                if let Some(target) = &target {
+                    room.hold_target(target)?;
+                }
                 return of(Told { name: plain.to_vec(), mode: entry.header().mode().map_err(unread)?, target }, entry);
             }
             _ => return Err(NOT_PLAIN.into()),
@@ -515,8 +534,8 @@ fn each_told_within<R: Read>(from: R, limits: &Limits, mut of: impl FnMut(Told, 
         }
         let mut text = Vec::new();
         entry.read_to_end(&mut text).map_err(unread)?;
-        if text.last() == Some(&0) {
-            text.pop();
+        if text.pop() != Some(0) {
+            return Err(NOT_PLAIN.into());
         }
         long.replace(text).map_or(Ok(()), |_| Err(NOT_PLAIN.into()))
     })?;
@@ -1203,10 +1222,20 @@ mod tests {
     /// Nor is what a receipt's tree is told by, in names, bytes or number.
     #[test]
     fn what_is_told_of_an_archive_is_held_to_the_same_bounds() {
-        let tar = |entries: &[(&[u8], tar::EntryType, u64)]| {
+        use tar::EntryType;
+        let tar = |entries: &[(&[u8], EntryType, u64)]| {
             let mut out = tar::Builder::new(Vec::new());
             for (name, kind, size) in entries {
-                out.append(&header(name, *kind, *size), io::repeat(b'n').take(*size)).unwrap();
+                let mut header = header(name, *kind, *size);
+                match kind {
+                    EntryType::Symlink => {
+                        header.as_old_mut().linkname[..2].copy_from_slice(b"to");
+                        header.set_cksum();
+                        out.append(&header, io::empty()).unwrap();
+                    }
+                    EntryType::GNULongName | EntryType::GNULongLink => out.append(&header, io::repeat(b'n').take(*size - 1).chain(&b"\0"[..])).unwrap(),
+                    _ => out.append(&header, io::repeat(b'n').take(*size)).unwrap(),
+                }
             }
             out.into_inner().unwrap()
         };
@@ -1218,7 +1247,7 @@ mod tests {
             })
             .map(|_| names)
         };
-        let files = tar(&[(b"a", tar::EntryType::Regular, 3), (b"./bb", tar::EntryType::Regular, 0), (b"cc", tar::EntryType::Regular, 0)]);
+        let files = tar(&[(b"a", EntryType::Regular, 3), (b"./bb", EntryType::Regular, 0), (b"cc", EntryType::Regular, 0)]);
         assert_eq!(told(&files, &Limits { files: 3, names: 5, ..LIMITS }).unwrap(), [&b"a"[..], b"bb", b"cc"]);
         for limits in [Limits { files: 2, ..LIMITS }, Limits { names: 4, ..LIMITS }] {
             assert_eq!(told(&files, &limits).unwrap_err(), "it names more files than are put together");
@@ -1226,10 +1255,24 @@ mod tests {
         assert_eq!(told(&files, &Limits { read: files.len() as u64, ..LIMITS }).unwrap().len(), 3);
         assert!(told(&files, &Limits { read: files.len() as u64 - 1, ..LIMITS }).unwrap_err().contains("it unpacks to more than a folder may"));
         // A long name is read into memory: never one past the most.
-        for long in [tar::EntryType::GNULongName, tar::EntryType::GNULongLink] {
-            let sent = tar(&[(b"././@LongLink", long, 4096), (b"a", if long == tar::EntryType::GNULongName { tar::EntryType::Regular } else { tar::EntryType::Symlink }, 0)]);
+        for (long, kind) in [(EntryType::GNULongName, EntryType::Regular), (EntryType::GNULongLink, EntryType::Symlink)] {
+            let sent = tar(&[(b"././@LongLink", long, 4096), (b"a", kind, 0)]);
             assert_eq!(told(&sent, &Limits { heading: 4096, ..LIMITS }).unwrap().len(), 1);
             assert_eq!(told(&sent, &Limits { heading: 4095, ..LIMITS }).unwrap_err(), "a name in an archive is too long");
+        }
+        // Where its links lead is held with their names, and counts with them:
+        // one in its own header, and those too long for it, all together.
+        let links = tar(&[
+            (b"a", EntryType::Symlink, 0),
+            (b"././@LongLink", EntryType::GNULongLink, 4097),
+            (b"b", EntryType::Symlink, 0),
+            (b"././@LongLink", EntryType::GNULongLink, 4097),
+            (b"c", EntryType::Symlink, 0),
+        ]);
+        let most = 3 + 2 + 2 * 4096;
+        assert_eq!(told(&links, &Limits { files: 3, names: most, ..LIMITS }).unwrap(), [b"a", b"b", b"c"]);
+        for names in [most - 1, most - 4096, 3, 2] {
+            assert_eq!(told(&links, &Limits { names, ..LIMITS }).unwrap_err(), TOO_MANY_NAMES, "{names}");
         }
     }
 

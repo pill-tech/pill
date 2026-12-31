@@ -289,8 +289,7 @@ fn fingerprinted<R: Read>(reader: R) -> Result<(String, R), String> {
         }
         Ok(())
     })?;
-    let below_another = |path: &[u8]| path.iter().enumerate().any(|(at, b)| *b == b'/' && entries.contains_key(&path[..at]));
-    if entries.keys().any(|path| below_another(path)) {
+    if any_below_another(entries.keys().map(Vec::as_slice)) {
         return Err(NOT_PLAIN.into());
     }
     let mut hash = Sha256::new();
@@ -302,6 +301,27 @@ fn fingerprinted<R: Read>(reader: R) -> Result<(String, R), String> {
         hash.update(record);
     }
     Ok((format!("t1-{}", crate::keys::hex(&hash.finalize())), reader))
+}
+
+/// Whether one of `paths`, sorted, is of a file below another of them. Each is
+/// looked at once beside those it starts with, so it takes as long as they
+/// are, however many folders deep: a machine names them.
+fn any_below_another<'a>(paths: impl Iterator<Item = &'a [u8]>) -> bool {
+    // Those the last one starts with, each the start of the next. One stays
+    // until a path does not start with it, and no later one does: between `d`
+    // and `d/x` there may be `d-`, but nothing that does not start with `d`.
+    let mut starts: Vec<&[u8]> = Vec::new();
+    for path in paths {
+        while starts.last().is_some_and(|start| !path.starts_with(start)) {
+            starts.pop();
+        }
+        // Were it below one further up, so would the last be, found before it.
+        if starts.last().is_some_and(|start| path.get(start.len()) == Some(&b'/')) {
+            return true;
+        }
+        starts.push(path);
+    }
+    false
 }
 
 impl JobOutputStore {
@@ -701,6 +721,99 @@ mod tests {
         assert!(fp_raw(&[link(b"l", b"")]).is_err());
         assert!(fp_raw(&[raw(EntryType::Symlink, b"l", b"bytes", |header| header.as_old_mut().linkname[0] = b'a')]).is_err());
         assert!(fp_raw(&[raw(EntryType::GNULongLink, b"././@LongLink", b"a\0b\0", |_| {}), link(b"l", b"a")]).is_err());
+    }
+
+    /// GNU `tar` reads a name or target too long for its header on to a NUL,
+    /// past its own end into what fills its block: one with none at its end
+    /// may be another there, and the tree told here never unpacked.
+    #[test]
+    fn a_long_name_or_target_that_no_nul_ends_has_no_fingerprint() {
+        use tar::EntryType;
+        let not_plain = Err(NOT_PLAIN.to_owned());
+        // `text`, and `filler` in its last block after it.
+        let long = |kind, text: &[u8], filler: &[u8]| {
+            let mut entry = raw(kind, b"././@LongLink", text, |_| {});
+            entry[512 + text.len()..][..filler.len()].copy_from_slice(filler);
+            entry
+        };
+        let names = |text: &[u8], filler: &[u8]| fp_raw(&[file(b"check.sh", b"exit 0"), long(EntryType::GNULongName, text, filler), file(b"stand-in", b"exit 1"), file(b"z", b"z")]);
+        let targets = |text: &[u8], filler: &[u8]| fp_raw(&[long(EntryType::GNULongLink, text, filler), link(b"cur", b"stand-in"), file(b"z", b"z")]);
+        assert_eq!(names(b"check.sh\0", b""), fp_raw(&[file(b"check.sh", b"exit 1"), file(b"z", b"z")]));
+        assert_eq!(targets(b"a\0", b""), fp_raw(&[link(b"cur", b"a"), file(b"z", b"z")]));
+        // What fills the block after its NUL is read by none.
+        assert_eq!(targets(b"a\0", b"b\0"), targets(b"a\0", b""));
+        for filler in [&b".orig\0"[..], b"\0", b""] {
+            assert_eq!(names(b"check.sh", filler), not_plain, "{filler:?}");
+            assert_eq!(targets(b"a", filler), not_plain, "{filler:?}");
+        }
+        // One that fills its block whole, and one of nothing.
+        for text in [&[b'n'; 512][..], b""] {
+            assert_eq!(names(text, b""), not_plain, "{}", text.len());
+            assert_eq!(targets(text, b""), not_plain, "{}", text.len());
+        }
+    }
+
+    /// Where a header says it leads is read by some whatever it is: busybox
+    /// makes an empty file that says so a hard link, and bsdtar makes a link
+    /// that does not a file, though the entry before it says where.
+    #[test]
+    fn a_file_that_leads_somewhere_or_a_link_that_does_not_has_no_fingerprint() {
+        use tar::EntryType;
+        let not_plain = Err(NOT_PLAIN.to_owned());
+        for data in [&b""[..], b"bytes"] {
+            // Its first byte alone is what one looks at; no `tar` writes others.
+            for at in [0, 1, 99] {
+                let leads = raw(EntryType::Regular, b"b", data, |header| header.as_old_mut().linkname[at] = b'a');
+                assert_eq!(fp_raw(&[file(b"a", b"a"), leads]), not_plain, "{data:?} {at}");
+            }
+        }
+        let target = || raw(EntryType::GNULongLink, b"././@LongLink", b"a\0", |_| {});
+        assert_eq!(fp_raw(&[target(), link(b"cur", b"stand-in")]), fp_raw(&[link(b"cur", b"a")]));
+        assert_eq!(fp_raw(&[target(), link(b"cur", b"")]), not_plain);
+        assert_eq!(fp_raw(&[target(), link(b"cur", b"\0a")]), not_plain);
+    }
+
+    /// Whether a file is below another is told whatever sorts between them,
+    /// and in one look at each name, however deep: a small archive may hold
+    /// many that part only at their ends.
+    #[test]
+    fn files_below_others_are_found_in_one_pass() {
+        let below = |paths: &[&str]| {
+            let sorted: std::collections::BTreeSet<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
+            let slow = sorted.iter().any(|path| path.iter().enumerate().any(|(at, b)| *b == b'/' && sorted.contains(&path[..at])));
+            assert_eq!(any_below_another(sorted.into_iter()), slow, "{paths:?}");
+            slow
+        };
+        // `!`, `-` and `.` sort before `/`, `0` after it.
+        for paths in [&["d", "d!", "d-", "d.", "d/x"][..], &["d", "d!", "d!a", "d-/y", "d.x/y", "d/x"], &["a", "a!", "a!b", "a!b/c"], &["d/e", "d/e-", "d/e/f/g"], &["d", "d/x"]] {
+            assert!(below(paths), "{paths:?}");
+        }
+        for paths in [&["d", "d!", "d-", "d.", "d0", "dd"][..], &["d", "d!/x", "d-/x", "d./x", "d0/x"], &["d-", "d/x", "d/y"], &["d/x", "d/x-", "d/x.y/z", "d0"], &["a/d", "d/x"], &["d"], &[]] {
+            assert!(!below(paths), "{paths:?}");
+        }
+        // Every tree of up to four of these.
+        let names = ["d", "d!", "d-/x", "d.", "d/", "d/x", "d/x-", "d/x/y", "d0", "e/d"];
+        for of in 0..1usize << names.len() {
+            if of.count_ones() <= 4 {
+                let some: Vec<&str> = names.iter().enumerate().filter(|(at, _)| of >> at & 1 == 1).map(|(_, name)| *name).collect();
+                below(&some);
+            }
+        }
+        // As many bytes of names as an archive may hold, each 125,000 folders
+        // deep. Looking for each folder of each took minutes.
+        let deep = "a/".repeat(125_000);
+        let mut paths: Vec<Vec<u8>> = (0..128).map(|n| format!("{deep}{n:03}").into_bytes()).collect();
+        let began = std::time::Instant::now();
+        assert!(!any_below_another(paths.iter().map(Vec::as_slice)));
+        paths.push(format!("{deep}127/x").into_bytes());
+        assert!(any_below_another(paths.iter().map(Vec::as_slice)));
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "{:?}", began.elapsed());
+        // And so told of an archive.
+        let long = |path: &[u8]| [raw(tar::EntryType::GNULongName, b"././@LongLink", &[path, b"\0"].concat(), |_| {}), file(b"stand-in", b"")].concat();
+        let entries: Vec<Vec<u8>> = paths.iter().map(|path| long(path)).collect();
+        fp_raw(&entries[..128]).unwrap();
+        assert_eq!(fp_raw(&entries), Err(NOT_PLAIN.to_owned()));
+        assert!(began.elapsed() < std::time::Duration::from_secs(30), "{:?}", began.elapsed());
     }
 
     /// A tree is told by its names alone only where they name one tree,
