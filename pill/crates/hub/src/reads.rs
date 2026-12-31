@@ -2695,8 +2695,8 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
 /// why a claim's thread failed: the comments there), whichever thread or
 /// member reads it. Never held to [`THREAD_PAGE_CAP`]: this is what a state
 /// cut to it is read on with. Each section is bounded by the record's own
-/// caps: the ledger's rows as it keeps them, 15 items to recover, 25 claims
-/// and 10 stuck items, a page of at most 50 ready items (`role`,
+/// caps: the ledger's rows as it keeps them, 15 items to recover, 25 stalled
+/// claims, 10 a long job holds and 10 stuck items, a page of at most 50 ready items (`role`,
 /// `actionable_only`, `ready_limit` and `ready_offset` page that section
 /// alone and mean nothing to another), the project's roles and lanes.
 async fn answer_check_in_section(
@@ -9123,7 +9123,7 @@ fn drop_markdown(answer: &mut Value, more: &mut serde_json::Map<String, Value>, 
 }
 
 /// The digest's lists a `section` of `project.check_in_state` reads alone.
-const CHECK_IN_SECTION_LISTS: &[&str] = &["digest.needs_recovery", "digest.stalled", "digest.stuck", "digest.ready", "digest.roles"];
+const CHECK_IN_SECTION_LISTS: &[&str] = &["digest.needs_recovery", "digest.stalled", "digest.job_held", "digest.stuck", "digest.ready", "digest.roles"];
 
 /// `answer` as it is sent: with `more` and its `note` when anything was
 /// left off. A partial ledger list says it must not be written back whole:

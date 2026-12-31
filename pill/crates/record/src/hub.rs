@@ -7993,8 +7993,10 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         E::ThingUpserted => upserted(ctx, event)?,
         // A job ended, however it ended: started or not (a job failed
         // before it was sent anywhere ends here too).
-        // Its thread, told of the end (a message queued, or a wake), is
-        // not settled; one its end tells nothing may be.
+        // Its thread and the one its end wakes, told of the end (a message
+        // queued, or a wake), are not settled; one its end tells nothing
+        // (its own stop, say) may be: the job was all it waited on
+        // (`run::live_wait`).
         // What it still waited for or held is let go of now when the
         // member or the hub ended it (they see all of it); a thread's stop
         // leaves that to the hub's next tick ([`let_go_of_ended_jobs`]),
@@ -8011,15 +8013,16 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
                 // on each not nudged yet, as background work ending is
                 // (`auto_settle::holds_work`), so the turn it wakes starts
                 // on a fresh idle clock.
-                crate::check_in_ops::claim_activity(ctx, job.thread.as_str())?;
-                if let Some(notify) = job.notify_thread.as_ref().filter(|t| **t != job.thread) {
-                    crate::check_in_ops::claim_activity(ctx, notify.as_str())?;
-                }
-                crate::reduce::run::check_settled_helper(ctx, &job.thread)?;
-                // Last, once whoever its end wakes is told: a slot its
-                // thread held by it alone is free.
                 let mut held_by_it = vec![&job.thread];
                 held_by_it.extend(job.notify_thread.as_ref().filter(|t| **t != job.thread));
+                for thread in &held_by_it {
+                    crate::check_in_ops::claim_activity(ctx, thread.as_str())?;
+                }
+                for thread in &held_by_it {
+                    crate::reduce::run::check_settled_helper(ctx, thread)?;
+                }
+                // Last, once whoever its end wakes is told: a slot its
+                // thread held by it alone is free.
                 work_over(ctx, &held_by_it, "job_ended")?;
             }
         }

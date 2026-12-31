@@ -2184,8 +2184,9 @@ pub(crate) fn renew(ctx: &mut Ctx, a: &ItemClaim) -> R<Output> {
     // A claim its role no longer picks up runs to its lease and no further.
     let holder: Thread = ctx.need(renewed.as_str())?;
     may::pick_up(ctx, &holder, &item)?;
-    // The hub's renewal (a keepalive while its thread waits out a limit)
-    // is no word from the holder: its lease runs on, its idle marks stay.
+    // The hub's renewal (a keepalive while its thread waits: on a limit or
+    // an overload, on a job whose end wakes it, on its role's room) is no
+    // word from the holder: its lease runs on, its idle marks stay.
     let touch = !matches!(ctx.actor, Actor::Hub);
     renew_tail(ctx, item, &renewed, lease_until, touch)?;
     Ok(Output::Done)

@@ -838,9 +838,11 @@ pub(crate) const JOB_THREADS: &str = "SELECT id, thread FROM r_job WHERE gone = 
 /// The thread woken by the end of each job queued or running now whose end
 /// wakes one, read through the job index on [`schema::JOB_ACTIVE`] among
 /// the live jobs alone ([`SqliteStore::threads_with_active_notify_jobs`]).
+/// `json_type`, so a row that names no thread in words (a number, an
+/// object) is passed over and never fails the read for every other thread.
 pub(crate) fn active_notify_jobs_sql() -> String {
     format!(
-        "SELECT json_extract(body, '$.notify_thread') FROM {} WHERE ({}) = 1 AND json_extract(body, '$.notify_on_end') = 1 AND json_extract(body, '$.notify_thread') IS NOT NULL",
+        "SELECT json_extract(body, '$.notify_thread') FROM {} WHERE ({}) = 1 AND json_type(body, '$.notify_on_end') = 'true' AND json_type(body, '$.notify_thread') = 'text'",
         schema::table(RowKind::Job),
         schema::JOB_ACTIVE
     )
@@ -2123,8 +2125,8 @@ impl SqliteStore {
     }
 
     /// What other rows still wake `thread` at rest (an open ask, a pending
-    /// wake for it or `item`, a queued or running job, a board watch, a live
-    /// board schedule): the record's join's own rule, named, or none.
+    /// wake for it or `item`, a queued or running job of its own or whose end
+    /// wakes it, a board watch, a live board schedule): the record's join's own rule, named, or none.
     pub fn thread_live_wait(&self, thread: &ThreadId, item: Option<&ItemId>) -> Result<Option<&'static str>, StoreError> {
         Ok(crate::reduce::run::live_wait(&self.conn, thread, item)?)
     }
@@ -3168,11 +3170,14 @@ impl SqliteStore {
         Ok(jobs)
     }
 
-    /// The threads waiting on a job's end: each one the end of a job queued
-    /// or running now wakes (`notify_on_end`, its `notify_thread`, which may
-    /// not be the job's own thread). Read from the live jobs alone, through
-    /// the job index on [`schema::JOB_ACTIVE`] ([`active_notify_jobs_sql`]),
-    /// never the jobs that ended.
+    /// The threads waiting on a job's end: each `notify_thread` (which may
+    /// not be the job's own thread) of a job queued or running now with
+    /// `notify_on_end`. One that thread is stopping itself (`self_stopped`)
+    /// counts until it has ended: that stop's own end (`Stopped`) wakes
+    /// nobody, but one that came first (`Done`, `Failed`) still does. Read
+    /// from the live jobs alone, through the job index on
+    /// [`schema::JOB_ACTIVE`] ([`active_notify_jobs_sql`]), never the jobs
+    /// that ended.
     pub fn threads_with_active_notify_jobs(&self) -> Result<std::collections::HashSet<ThreadId>, StoreError> {
         let mut stmt = self.conn.prepare_cached(&active_notify_jobs_sql())?;
         let mut rows = stmt.query([])?;
@@ -10285,6 +10290,34 @@ mod active_job_tests {
         put(11, 11, Some(true), Some(11), "running", true);
         put(12, 12, Some(true), Some(12), "queued", true);
         assert_eq!(store.threads_with_active_notify_jobs().unwrap(), [thread(1), thread(2), thread(4)].into_iter().collect());
+    }
+
+    /// A live job whose row is malformed (`notify_thread` no string, or no
+    /// thread's id; `notify_on_end` no boolean) names no thread, and never
+    /// keeps the threads other jobs name from being read.
+    #[test]
+    fn a_malformed_live_job_hides_no_other_thread_waiting_on_one() {
+        let store = SqliteStore::in_memory().unwrap();
+        let put = |n: u32, wakes: serde_json::Value, notify: serde_json::Value| {
+            let body = serde_json::json!({ "thread": thread(n).as_str(), "state": "running", "at": n, "notify_on_end": wakes, "notify_thread": notify });
+            store
+                .conn
+                .execute(
+                    "INSERT INTO r_job (id, rev, created_rev, gone, body, thread, state) VALUES (?1, ?2, ?2, 0, ?3, json_extract(?3, '$.thread'), json_extract(?3, '$.state'))",
+                    rusqlite::params![format!("job_{n:05}"), i64::from(n), body.to_string()],
+                )
+                .unwrap();
+        };
+        let (yes, own) = (serde_json::json!(true), |n: u32| serde_json::json!(thread(n).as_str()));
+        // Each malformed row between two that read, whichever way it is met.
+        put(1, yes.clone(), own(1));
+        for (n, notify) in [serde_json::json!(123), serde_json::json!(1.5), serde_json::json!(true), serde_json::json!({ "id": thread(9).as_str() }), serde_json::json!([thread(9).as_str()]), serde_json::Value::Null, serde_json::json!("no thread's id")].into_iter().enumerate() {
+            put(10 + n as u32, yes.clone(), notify);
+        }
+        put(30, serde_json::json!(1), own(30));
+        put(31, serde_json::json!("true"), own(31));
+        put(40, yes, own(40));
+        assert_eq!(store.threads_with_active_notify_jobs().unwrap(), [thread(1), thread(40)].into_iter().collect());
     }
 }
 

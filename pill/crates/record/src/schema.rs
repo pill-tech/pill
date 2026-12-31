@@ -3668,6 +3668,8 @@ mod tests {
             // `threads_with_active_notify_jobs`, the claim keepalive's: the
             // same live jobs, those whose end wakes a thread.
             (crate::store::active_notify_jobs_sql(), format!("SEARCH {job} USING INDEX {job}_j2 (<expr>=?)")),
+            // `check_in::job_held`, a check-in's: those of them that are old.
+            (list(job, &crate::check_in::long_jobs_sql()), format!("SEARCH {job} USING INDEX {job}_j2 (<expr>=?)")),
             // `hub::resume_due_outcomes` and `open_outcomes_of`.
             (list(outcome, "state = 'later'"), format!("SEARCH {outcome} USING INDEX {outcome}_i2 (state=?)")),
             (list(outcome, "project = ? AND state = 'open'"), format!("SEARCH {outcome} USING INDEX {outcome}_i2 (state=? AND project=?)")),
@@ -4484,6 +4486,7 @@ mod tests {
             ("its count", format!("SELECT COUNT(*) FROM r_job WHERE gone = 0 AND ({})", crate::reduce::run::OPEN_JOBS_OF_A_THREAD), None),
             ("auto_settle::active_jobs_held_sql", crate::reduce::auto_settle::active_jobs_held_sql(), Some(by_active)),
             ("store::active_notify_jobs_sql", crate::store::active_notify_jobs_sql(), Some(by_active)),
+            ("check_in::long_jobs_sql", list(&crate::check_in::long_jobs_sql()), Some(by_active)),
             ("store::local_active_jobs_sql", crate::store::local_active_jobs_sql(), Some(by_active)),
             ("check_in_ops::live_job_of_thread_sql", list(&crate::check_in_ops::live_job_of_thread_sql()), None),
             ("SqliteStore::all", list("1"), Some("SCAN r_job")),

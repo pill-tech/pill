@@ -1,7 +1,8 @@
 //! A worker waiting out a usage limit, a passing overload, a job whose end
-//! wakes it or its role's room keeps its live item claims: the hub renews each one as its lease nears its end, through
-//! the hub's own wiring, for the default lease, on the same claim (epoch
-//! kept), never as activity on it (its idle marks stay).
+//! wakes it or its role's room keeps its live item claims: the hub renews
+//! each one as its lease nears its end, through the hub's own wiring, for
+//! the default lease, on the same claim (epoch kept), never as activity on
+//! it (its idle marks stay).
 //!
 //! - A turn held at a limit (429, its limit watch holds it): renewed by the
 //!   watch's periodic look.
@@ -18,8 +19,11 @@
 //!   default lease, as a limit watch's wake or resume does.
 //! - A turn held again keeps alive the claims it took as it ran again.
 //! - A thread at rest waiting on a job queued or running whose end wakes it
-//!   (`notify_on_end`): renewed by the sweep's keepalive until the job ends;
-//!   never for a job whose end wakes nobody, nor for an archived thread.
+//!   (`notify_on_end`), its own or one it started on another thread: renewed
+//!   by the sweep's keepalive until the job ends; never for a job whose end
+//!   wakes nobody, for the thread a job runs in where its end wakes another,
+//!   nor for an archived thread. A job row that names no thread in words
+//!   keeps no other thread's claims from being renewed.
 //! - A thread waiting in the queue for its role to have room (`at_once`):
 //!   renewed by the sweep's keepalive until it is let in, then it runs on
 //!   the same claim, whether its last turn completed or failed.
@@ -667,6 +671,39 @@ async fn a_claim_is_kept_alive_by_a_job_no_longer_once_it_ends() {
         assert_ne!(client.thread(&worker).0["state"], "running", "the premise: {state}: at rest still");
         assert_eq!(claim_of(&mut client, &item), first, "its job {state}: never renewed");
     }
+    node.close().await;
+}
+
+/// (j2) A job one thread started on another: its end wakes the one that
+/// asked, whose claim is kept alive, and not the one it runs in, whose claim
+/// is left to its lease. A live job's row whose `notify_thread` is no string
+/// (`malformed`), read on every sweep here, stops neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_on_another_thread_keeps_alive_the_claim_of_the_thread_it_wakes() {
+    let (_scratch, hub, mut client, mut node) = on_jobs("keepalive-job-cross").await;
+    let broken = rested(&mut client, &mut node, "Malformed").await;
+    let malformed = job_running(&mut client, &mut node, &broken, true).await;
+    let asker = rested(&mut client, &mut node, "Asker").await;
+    let runs_in = rested(&mut client, &mut node, "Runs in").await;
+    let job = job_running(&mut client, &mut node, &runs_in, true).await;
+    {
+        let db = rusqlite::Connection::open(hub.data.join("record.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let set = |job: &str, notify: &dyn rusqlite::ToSql| {
+            assert_eq!(db.execute("UPDATE r_job SET body = json_set(body, '$.notify_thread', ?2) WHERE id = ?1", rusqlite::params![job, notify]).unwrap(), 1, "{job}");
+        };
+        set(&job, &asker);
+        set(&malformed, &123);
+    }
+    let asked = now_ms();
+    let theirs = claimed_by(&mut client, &runs_in, "Count the folders", SHORT_LEASE);
+    let first_theirs = claim_of(&mut client, &theirs);
+    let item = claimed_by(&mut client, &asker, "Count the files", DUE_SOON_LEASE);
+    let first = claim_of(&mut client, &item);
+    renewed(&mut client, &item, &first, &first, asked, "the sweep, its job on another thread");
+    // The control waits on the same job: two more sweeps pass.
+    swept(&mut client, &asker, SHORT_LEASE).await;
+    assert_eq!(claim_of(&mut client, &theirs), first_theirs, "its end wakes another: never renewed for the thread it runs in");
     node.close().await;
 }
 

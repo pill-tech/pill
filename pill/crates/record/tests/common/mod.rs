@@ -625,6 +625,7 @@ pub fn sections_agree(w: &World, project: &ProjectId, caller: Option<&dyn Fn(&Th
     assert_eq!((&recovery, count), (&digest.needs_recovery, digest.needs_recovery_count), "needs_recovery");
     let alone = w.store.check_in_stalled_filtered(project, w.now, caller, None).unwrap();
     assert_eq!((&alone.stalled, alone.stalled_count, alone.failed_count), (&digest.stalled, digest.stalled_count, digest.failed_count), "stalled");
+    assert_eq!((&alone.job_held, alone.job_held_count), (&digest.job_held, digest.job_held_count), "stalled: job_held");
     assert_eq!((&alone.stuck, alone.stuck_count, alone.nudge_after_ms), (&digest.stuck, digest.stuck_count, digest.nudge_after_ms), "stalled: stuck");
     let alone = w.store.check_in_roles_filtered(project, w.now, caller).unwrap();
     assert_eq!((&alone.roles, alone.free_slots, &alone.lanes), (&digest.roles, digest.free_slots, &digest.lanes), "roles");
