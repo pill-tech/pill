@@ -2049,6 +2049,46 @@ pub fn ended_badly(integration: Option<&str>, tool_id: Option<&str>) -> String {
     }
 }
 
+/// The tools that write to someone on a channel, each with what it is said
+/// as where nothing went out: it waits for the member's yes, it ended with an
+/// error of its own, or there was nothing to do. The record holds each back
+/// the same way (`reduce/channel.rs`, `outward`).
+const OUTWARD: &[(&str, &str, &str, &str)] = &[
+    ("channel_send", "Drafted a message for approval", "Tried to send a message", "Did not send a message"),
+    ("channel_react", "Drafted a reaction for approval", "Tried to react to a message", "Did not react to a message"),
+    ("channel_edit", "Drafted a message edit for approval", "Tried to edit a message", "Did not edit a message"),
+    ("channel_location_request", "Drafted a location request for approval", "Tried to request a location", "Did not request a location"),
+];
+
+/// What a call of `tool_id` that returned well is said as when its answer
+/// says nothing went out to anyone: never `Sent a message` beside `Waiting
+/// for approval`. The hub answers `{"output": {"kind": …}}`: `raised` with the
+/// ask that holds it, `skipped` with why. One that ended with an error may
+/// have sent a part, so it is said tried. None for any other tool, one that
+/// went out, and an answer that says neither.
+pub fn unsent(tool_id: Option<&str>, output: Option<&str>) -> Option<&'static str> {
+    let (_, waits, tried, not) = OUTWARD.iter().find(|(tool, ..)| Some(*tool) == tool_id)?;
+    let output = output.filter(|output| output.len() <= crate::row_hint::ANSWER_BYTES)?;
+    let read = |text: &str| serde_json::from_str::<Value>(text.trim()).ok();
+    let whole = read(output)?;
+    if whole.get("isError").and_then(Value::as_bool) == Some(true) {
+        return Some(tried);
+    }
+    let answer = crate::row_hint::unboxed(output).map_or(Some(whole), |text| read(&text))?;
+    let errs = |error: &Value| !matches!(error, Value::Null | Value::Bool(false)) && error.as_str() != Some("");
+    if answer.get("error").is_some_and(errs) {
+        return Some(tried);
+    }
+    let out = answer.get("output")?;
+    match out.get("kind").and_then(Value::as_str)? {
+        // One that is not open (a standing answer settled it as it was
+        // raised) waits for nobody, and nothing went out on this call.
+        "raised" if out.pointer("/ask/state").and_then(Value::as_str).is_none_or(|state| state == "open") => Some(waits),
+        "raised" | "skipped" => Some(not),
+        _ => None,
+    }
+}
+
 /// The verbs that say only that something is used.
 const USES: &[&str] = &["use", "using", "used", "run", "running", "ran", "call", "calling", "called", "execute", "executing", "executed", "invoke", "invoking", "invoked"];
 
@@ -4576,6 +4616,46 @@ mod tests {
         assert_eq!(settle("Ran tests"), "Ran tests", "a past label settles as itself");
         assert_eq!(settle("ls"), "ls", "a label from before stands");
         assert_eq!(settle("Morning brief"), "Morning brief");
+    }
+
+    /// What the hub answers a write to someone on a channel is read as the
+    /// record writes it ([`pill_proto::Output`]): held for a yes, nothing to
+    /// do, or gone out. An answer that says none of these leaves the words.
+    #[test]
+    fn a_write_that_did_not_go_out_is_said_so() {
+        let ask = |state: &str| -> pill_proto::Ask {
+            serde_json::from_value(json!({ "id": "ask_01JD0000000000000000000001", "title": "Send a message to Dana?", "state": state, "parts": [], "raised": { "by": { "kind": "hub" }, "at": 1 }, "rev": 7, "created_rev": 7 })).unwrap()
+        };
+        let answer = |output: pill_proto::Output| json!({ "output": output, "revision": 7 }).to_string();
+        let raised = |state: &str| answer(pill_proto::Output::Raised { ask: Box::new(ask(state)) });
+        let skipped = answer(pill_proto::Output::Skipped { reason: "nothing was sent: it waits for the answer to ask".into() });
+        let sent = json!({ "output": { "kind": "channel_sent", "channel": "Example line", "messages": ["{\"error\":\"x\"}"] }, "revision": 7 }).to_string();
+        for (tool, waits, tried, not) in OUTWARD {
+            let said = |output: &str| unsent(Some(tool), Some(output));
+            assert_eq!(said(&raised("open")), Some(*waits));
+            assert_eq!(said(&json!({ "output": { "kind": "raised" } }).to_string()), Some(*waits), "an ask with no state said");
+            for state in ["withdrawn", "answered"] {
+                assert_eq!(said(&raised(state)), Some(*not), "{state}: nobody is waited for");
+            }
+            assert_eq!(said(&skipped), Some(*not));
+            // In the envelope a tool server puts it in.
+            for boxed in [json!({ "content": [{ "type": "text", "text": skipped }] }), json!([{ "type": "text", "text": skipped }])] {
+                assert_eq!(said(&boxed.to_string()), Some(*not));
+            }
+            assert_eq!(said(&json!({ "isError": true, "content": [{ "type": "text", "text": "1 of 3 went out" }] }).to_string()), Some(*tried));
+            assert_eq!(said(&json!({ "error": "the member said no" }).to_string()), Some(*tried));
+            for other in [sent.as_str(), "", "  ", "ok", "{", "[]", "7", "null", r#"{"output":"raised"}"#, r#"{"error":null}"#, r#"{"error":"","ok":true}"#, r#"{"output":{"kind":"done"}}"#, &skipped[..skipped.len() - 9]] {
+                assert_eq!(said(other), None, "{other}");
+            }
+            assert_eq!(unsent(Some(tool), None), None);
+            for line in [waits, tried, not] {
+                assert_eq!((tidy(line).as_str(), line.contains('_')), (*line, false), "said as it is written");
+                assert!(line.chars().count() <= MAX_LABEL_CHARS && !line.contains('\u{b7}'), "{line}");
+            }
+        }
+        for tool in [None, Some("ask_raise"), Some("board_post"), Some("mcp:other:channel_send")] {
+            assert_eq!(unsent(tool, Some(&raised("open"))), None, "{tool:?}");
+        }
     }
 
     /// Every label the hub curates (`hub/src/tools.rs`, `CURATED`) starts
