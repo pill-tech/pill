@@ -208,7 +208,8 @@ export const ALWAYS_SECRET: readonly string[] = [
 /**
  * Whether a command carries a secret: finishing a sign-in, an integration profile's secret set, an account, an API
  * provider or the workspace's pill-router (added or its key rotated), a transcription or a sandbox provider added with
- * its key, a Git account with its token, a channel with a sign-in's value (added, changed or checked), `secrets` given
+ * its key, a Git account with its token, a sign-in step with the code its page showed, a hosted MCP server's sign-in
+ * with the address the browser came back to, a channel with a sign-in's value (added, changed or checked), `secrets` given
  * by name (any value, an empty one too) or as a list with a pasted `value`, on any command, or any secret argument.
  */
 export function carriesSecret(name: string, args: unknown): boolean {
@@ -221,6 +222,9 @@ export function carriesSecret(name: string, args: unknown): boolean {
   const a = args as Record<string, unknown>;
   if (KEYED.includes(name) && given(a, "key")) return true;
   if ((name === "git_account.add" || name === "git_account.update") && given(a, "token")) return true;
+  // One-time codes: the one a sign-in's page showed, and the one in the address the browser came back to.
+  if (name === "integration.owner_step" && given(a, "code")) return true;
+  if (name === "integration.remote_mcp_oauth_finish" && given(a, "returned_url")) return true;
   // `secrets` as values by name (`{ TOKEN: "..." }`, an integration profile's): kept off the device as soon as it names
   // one, whatever it holds.
   const secrets = a.secrets;

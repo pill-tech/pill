@@ -22,7 +22,7 @@ import type { Hello, AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFra
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
 import { NARROW_FRAGMENT, Pacer, RECEIPT_FROM, TOO_LARGE_FOR_RELAY, relayCost } from "./pace.js";
-import { bytesOf, encode } from "./wire.js";
+import { bytesOf, cmdWaitsForWelcome, encode, readWaitsForWelcome } from "./wire.js";
 import type { LineState } from "./line.js";
 import { MultiLine } from "./multiline.js";
 import type { HubKeyChanged, MultiLineOptions } from "./multiline.js";
@@ -438,6 +438,12 @@ function frontAt(pieces: Piece[], seq: number): number {
 /** Whether a read carries what is the paired hub's alone: a View's sign-in as it is connected, with its key, tokens or cookies. */
 const givesSignIn = (f: Cmd | Get): boolean => f.t === "get" && f.what === "sidebar_page_auth" && f.action?.op === "connect";
 
+/** Whether a frame is the paired hub's alone: never on a line whose welcome has not shown it is that hub (`Engine.hubSeen`). */
+const waitsForWelcome = (f: Cmd | Get): boolean => (f.t === "cmd" ? cmdWaitsForWelcome(f.name, f.args) : givesSignIn(f) || readWaitsForWelcome(f));
+
+/** Why a command that carries a secret is refused once another hub answered for the one this device is paired with. */
+const ANOTHER_HUB = "The hub that answered is not the one this device was paired with, so nothing secret is sent to it: pair again, or trust its new key, then try again.";
+
 /** The most thread rows one `get` `threads` asks for whole. */
 const FILL_MOST = 200;
 
@@ -699,10 +705,17 @@ export class Engine {
   private jobsLine = false;
   /**
    * This line's welcome was read and named no other hub than the one this device is paired with (`sawHubKey`), so what
-   * is that hub's alone (the device's token, its push registration, a View's sign-in) may be said on it: false from a
-   * new line's hello until then, as `jobsLine`. `welcomed` does not do: it stays true on a line moved to without a drop.
+   * is that hub's alone (the device's token, its push registration, a View's sign-in, a command or a read that may carry
+   * a secret) may be said on it: false from a new line's hello until then, as `jobsLine`. `welcomed` does not do: it
+   * stays true on a line moved to without a drop.
    */
   private hubSeen = false;
+  /**
+   * Reads asked for on an open line before its welcome that wait for it (`readWaitsForWelcome`), in order: `page` is the
+   * page's own number for one, as in `requests`, which holds it too. Not refused `offline`, as with no line: on an open
+   * one a terminal's input would be tried again at once, over and over, and the Vault's list not until the next line.
+   */
+  private deferredReads: Array<{ req: number; page: number; frame: Get }> = [];
   /** Whether the line is taken as on a slow link: as measured, or as the person says. */
   private lowBandwidth: LowBandwidth;
   /** As measured, the line through a relay is on a slow link (`sawRtt`); and how many samples in a row say slow, or fast. */
@@ -1147,6 +1160,7 @@ export class Engine {
   /** The paired hub says another key than the one pinned: no more dialling until the person pairs again or trusts it. */
   private keyChanged(changed: HubKeyChanged) {
     this.hubKeyChanged = changed;
+    this.refuseSecrets();
     this.line.stop("the hub this device was paired with now says another key: pair again, or trust the new key");
     this.status();
   }
@@ -1843,10 +1857,19 @@ export class Engine {
     // Every command not yet answered goes again, those held in memory alone (`ALWAYS_SECRET`) too: one made with the line
     // down, and one that went on the line before and whose answer was lost with it. Through a relay, only as many as fit
     // at once, the rest in turn. One that can never cross the relay is refused, so it is not sent again on every line after.
+    // One that carries a secret waits for this line's welcome (`flushDeferred`), and every one made after it does too:
+    // they go in the order they were made. `sent` says so: on a line moved to without a drop it still stands from before.
+    let held = false;
     for (const w of [...this.waiting]) {
       if (w.doneAt !== undefined) continue;
-      if (this.greetUp(out, `c:${w.id}`, commandFrame(w)) === "too_large") this.refuseTooLarge(w.id, commandFrame(w));
-      else w.sent = true;
+      held ||= cmdWaitsForWelcome(w.name, w.args);
+      if (held) {
+        w.sent = false;
+        continue;
+      }
+      const up = this.greetUp(out, `c:${w.id}`, commandFrame(w));
+      if (up === "too_large") this.refuseTooLarge(w.id, commandFrame(w));
+      else w.sent = this.isUp(up);
     }
     for (const turn of turns) {
       const f = turn.item.frame;
@@ -1855,6 +1878,11 @@ export class Engine {
         const page = this.requests.get(f.req);
         this.requests.delete(f.req);
         if (page !== undefined) this.post({ op: "reply", req: page, failed: "offline" });
+        continue;
+      }
+      if (f.t === "get" && readWaitsForWelcome(f)) {
+        const page = this.requests.get(f.req);
+        if (page !== undefined) this.deferredReads.push({ req: f.req, page, frame: f });
         continue;
       }
       if (f.t === "get" && (this.requests.has(f.req) || this.filling.has(f.req))) this.greetUp(out, turn.key, f);
@@ -1912,6 +1940,7 @@ export class Engine {
       this.copy.catching = false;
       for (const page of this.requests.values()) this.post({ op: "reply", req: page, failed: "the line dropped" });
       this.requests.clear();
+      this.deferredReads = [];
       for (const read of this.closedReads.splice(0)) this.post({ op: "reply", req: read.page, failed: "the line dropped" });
       this.paged.clear();
       this.hydrating.clear();
@@ -2066,6 +2095,8 @@ export class Engine {
         }
         this.line.takesBytes = this.binaryLine;
         this.deliverablesLine = this.features.includes(DELIVERABLES_WATCH);
+        // The paired hub, and all this line does known: what waited for that goes, ahead of what the welcome has said.
+        this.flushDeferred();
         if (this.board !== null && isProjectId(this.board)) this.line.send({ t: "board", project: this.board, ...this.boardSub() });
         if (this.deliverables) {
           this.sayDeliverables();
@@ -2658,6 +2689,11 @@ export class Engine {
       this.post({ op: "answer", answer: { id, ok: false, reason: this.signedOut, rejected: { why: "signed_out" } } });
       return;
     }
+    // Not kept for whichever hub the person goes on with: it was meant for the one paired with.
+    if (this.hubKeyChanged !== null && cmdWaitsForWelcome(name, args)) {
+      this.post({ op: "answer", answer: { id, ok: false, reason: ANOTHER_HUB, rejected: { why: "hub_key_changed" } } });
+      return;
+    }
     const w: Pending = { n: ++this.madeN, id, name, args, made: Date.now(), sent: false, ...(expect ? { expect } : {}) };
     this.waiting.push(w);
     // One carrying a secret or a file's bytes is sent from memory only: never written to the device. It is kept under
@@ -2679,21 +2715,42 @@ export class Engine {
     this.status();
   }
 
-  /** Sends a command not yet answered: through a relay in its turn; one that can never cross it is refused. */
+  /**
+   * Sends a command not yet answered: through a relay in its turn; one that can never cross it is refused. Before the
+   * line's welcome, one that carries a secret waits for it, and so does one made after any that has not gone.
+   */
   private sendCommand(w: Pending) {
+    if (!this.hubSeen) {
+      const before = this.waiting.slice(0, Math.max(0, this.waiting.indexOf(w)));
+      if (cmdWaitsForWelcome(w.name, w.args) || before.some((b) => b.doneAt === undefined && !b.sent)) return;
+    }
     const frame = commandFrame(w);
     const up = this.up(`c:${w.id}`, frame);
     if (up === "too_large") this.refuseTooLarge(w.id, frame);
     else if (up !== "offline") w.sent = true;
   }
 
+  /** This line's welcome showed the paired hub: what waited for it goes, the commands in the order made, then the reads. */
+  private flushDeferred() {
+    for (const w of [...this.waiting]) if (w.doneAt === undefined && !w.sent) this.sendCommand(w);
+    for (const { req, page, frame } of this.deferredReads.splice(0)) if (this.requests.has(req)) this.sendRead(req, page, frame);
+  }
+
+  /** The paired hub's key changed: the commands that carry a secret are refused, never kept for the hub trusted instead. */
+  private refuseSecrets() {
+    for (const w of this.waiting.filter((w) => w.doneAt === undefined && cmdWaitsForWelcome(w.name, w.args))) {
+      this.answered(w.id, { id: w.id, ok: false, reason: ANOTHER_HUB, rejected: { why: "hub_key_changed" } });
+    }
+  }
+
   /**
    * Hands a `cmd` or `get` to the line. Through a relay its bytes are counted until the hub answers it (`pace.ts`):
    * `"waiting"` when it waits its turn (it goes on this line once there is room), `"too_large"` when it can never
-   * cross the relay (nothing is sent). `"offline"`: no line is open.
+   * cross the relay (nothing is sent). `"offline"`: no line is open, or the frame is the paired hub's alone and this
+   * line's welcome has not shown it yet (what waits for it does so before it comes here: this holds whatever asks).
    */
   private up(key: string, frame: Cmd | Get): Up {
-    if (!this.line.open) return "offline";
+    if (!this.line.open || (!this.hubSeen && waitsForWelcome(frame))) return "offline";
     if (!this.pacer.on) {
       if (!bytesOf(frame)) return this.line.send(frame) ? "sent" : "offline";
       // A file's bytes: as they are on a line that takes them, else in base64.
@@ -2714,7 +2771,8 @@ export class Engine {
   }
 
   /** As `up`, for the hello's frames: one that may go now joins `out`, encoded; one that must wait waits its turn. */
-  private greetUp(out: Array<ClientFrame | Uint8Array<ArrayBuffer>>, key: string, frame: Cmd | Get): "sent" | "waiting" | "too_large" {
+  private greetUp(out: Array<ClientFrame | Uint8Array<ArrayBuffer>>, key: string, frame: Cmd | Get): Up {
+    if (!this.hubSeen && waitsForWelcome(frame)) return "offline";
     if (!this.pacer.on) {
       // `line.ts` encodes it as it sends it, and skips one it cannot.
       out.push(frame);
@@ -3651,7 +3709,10 @@ export class Engine {
     return up === "sent" || up === "waiting";
   }
 
-  /** A read the page asked for (`page` is its own number for it): sent (its number on the line), or answered at once offline or too large (null). */
+  /**
+   * A read the page asked for (`page` is its own number for it): sent, or waiting for the line's welcome (its number on
+   * the line), or answered at once offline or too large (null).
+   */
   private ask(page: number, frame: (req: number) => Get): number | null {
     const req = this.nextReq++;
     const f = frame(req);
@@ -3667,11 +3728,20 @@ export class Engine {
       return null;
     }
     this.requests.set(req, page);
+    if (!this.hubSeen && this.line.open && readWaitsForWelcome(f)) {
+      this.deferredReads.push({ req, page, frame: f });
+      return req;
+    }
+    return this.sendRead(req, page, f) ? req : null;
+  }
+
+  /** Sends a read in `requests`; one that does not go is answered at once, offline or too large. */
+  private sendRead(req: number, page: number, f: Get): boolean {
     const up = this.up(`r:${req}`, f);
-    if (this.isUp(up)) return req;
+    if (this.isUp(up)) return true;
     this.requests.delete(req);
     this.post({ op: "reply", req: page, failed: up === "too_large" ? cannotSend(f, this.pacer.messageMost, this.pacer.fragment).reason : "offline" });
-    return null;
+    return false;
   }
 
   /**
@@ -4782,6 +4852,7 @@ export class Engine {
       const now = said[key];
       if (now && pinned && now !== pinned) {
         this.hubKeyChanged = { key, pinned, said: now, routeId: null, primary: true };
+        this.refuseSecrets();
         const why = "the hub that answered is another hub than the one this device was paired with";
         this.status(why);
         return why;
@@ -5241,6 +5312,7 @@ export class Engine {
     this.multi?.stop();
     const refused = this.waiting.filter((w) => w.doneAt === undefined);
     this.waiting = [];
+    this.deferredReads = [];
     this.overlay.clear();
     this.taking.clear();
     this.copy.clear();
@@ -5334,6 +5406,7 @@ export class Engine {
     if (this.fillTimer) clearTimeout(this.fillTimer);
     this.fillTimer = null;
     this.line.stop("the client stopped");
+    this.deferredReads = [];
     if (forget) {
       this.writer = false;
       this.disk.close();

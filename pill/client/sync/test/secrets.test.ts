@@ -96,6 +96,10 @@ test("an integration's sign-in step and a live sign-in's start, polls and cancel
   // The two that carry the code a sign-in's page showed.
   assert.ok(keptOffDevice("integration.owner_step_input", { session_id: "ostep_1", code: "4/0AbCdEf" }));
   assert.ok(carriesSecret("integration.owner_step_input", { session_id: "ostep_1", code: "4/0AbCdEf" }), "a secret whatever it is called");
+  assert.ok(carriesSecret("integration.owner_step", { integration_id: "firebase", step: "login_complete", code: "4/0AbCdEf" }), "the code its page showed");
+  assert.ok(!carriesSecret("integration.owner_step", { integration_id: "firebase", step: "login_complete", code: "" }), "no code");
+  assert.ok(carriesSecret("integration.remote_mcp_oauth_finish", { session_id: "ostep_1", returned_url: "https://a.example/cb?code=4%2F0AbCdEf" }));
+  assert.ok(!carriesSecret("integration.remote_mcp_oauth_finish", { session_id: "ostep_1" }), "no address");
   assert.ok(keptOffDevice("integration.owner_step", { integration_id: "firebase", step: "login_complete", code: "4/0AbCdEf" }));
   assert.ok(!keptOffDevice("integration.owner_step_x", {}), "only those");
   assert.ok(!keptOffDevice("integration.profile_test", { integration_id: "github", profile_id: "ipr_1" }));
