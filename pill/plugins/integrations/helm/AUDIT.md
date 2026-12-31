@@ -57,7 +57,7 @@ OSV query for `Go:helm.sh/helm/v4@4.3.3` on 2026-12-13: no known vulnerabilities
 ## Notes
 
 - `permissions.network` is left out: at runtime Helm talks to the member's cluster and chart repositories, which the manifest cannot know. `get.helm.sh` is the install host only.
-- The archive keeps the binary at `<os>-<arch>/helm`, which differs per platform, so `asset_pattern` is left out until the installer takes per-platform patterns and gzip.
+- The archive keeps the binary at `<os>-<arch>/helm`, which differs per platform, so `asset_pattern` is left out; with no pattern pinned, the node takes the shallowest file named `helm` (`helm.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 
 ## Blocked flags (`runtime.blocked_flags`)
 
