@@ -174,6 +174,10 @@ const STALE: Duration = Duration::from_secs(2 * 60 * 60);
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long a machine may take to bundle, check or fetch a handoff.
 const NODE_WAIT: Duration = Duration::from_secs(300);
+/// How long a machine may take to say whose checkout a folder is
+/// ([`checkout_repo`]): a guess that only saves naming `repo`, so a machine
+/// that does not answer never holds up the refusal that asks for it.
+const ORIGIN_WAIT: Duration = Duration::from_secs(20);
 /// How long the hub's git may take for one command (a first fetch of a
 /// large `origin` into the cache).
 const HUB_GIT_WAIT: Duration = Duration::from_secs(600);
@@ -2438,7 +2442,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "branch": text("The branch on origin."),
                     "tag": text("Instead: the tag."),
                     "commit": text("Instead: a full 40-hex commit id on origin."),
-                    "repo": text("Its repository (owner/name), of several. Default: the one `folder` is a checkout of."),
+                    "repo": text("Its repository (owner/name), of several. Default: the one `folder` (left out: this thread's own folder) is a checkout of."),
                     "folder": text("The repository's folder, inside this thread's."),
                     "target_ref": text("Where it lands instead: under refs/remotes/origin/, refs/tags/, refs/pill/handoffs/ or refs/heads/."),
                     "checkout": { "type": "boolean", "description": "Check it out too. Default false; refused to a thread that only reads." },
@@ -5676,16 +5680,19 @@ async fn fetch_repo(flow: &Flow<'_>, repo: Option<&str>, folder: Option<&str>) -
 /// is of, by the `origin` its machine says it has, in the project's own
 /// spelling: the machine's address picks among them and is never itself
 /// reached. None when the project has fewer than two, the folder holds no
-/// checkout or cannot be read, or its `origin` is none of them, or more
-/// than one.
+/// checkout or cannot be read, its machine does not say within
+/// [`ORIGIN_WAIT`], or its `origin` is none of them, or more than one.
 async fn checkout_repo(flow: &Flow<'_>, folder: Option<&str>) -> Option<String> {
     let configured = flow.remotes.project_repos().await.ok()?;
     if configured.len() < 2 {
         return None;
     }
-    // A base check of no commit: only the `origin` it answers with is read.
+    // A base check of no commit: only the `origin` it answers with is read,
+    // and a machine works out no more for it ([`Git::check_prerequisites`]).
+    // The base itself is known only once origin is fetched from, so
+    // [`deliver`] still checks it.
     let order = GitBundleCheckBase { id: new_id("origin"), thread: flow.thread.clone(), folder: folder.map(str::to_owned), base_commit: ZERO_OID.to_owned(), prerequisites: Vec::new() };
-    let NodeFrame::GitBundleBaseChecked(checked) = flow.ask(HubFrame::GitBundleCheckBase(order)).await.ok()? else { return None };
+    let NodeFrame::GitBundleBaseChecked(checked) = tokio::time::timeout(ORIGIN_WAIT, flow.ask(HubFrame::GitBundleCheckBase(order))).await.ok()?.ok()? else { return None };
     let origin = normal_url(checked.origin_url.as_deref().filter(|_| checked.error.is_none())?);
     let mut found: Vec<String> = configured.iter().map(|url| normal_url(url)).filter(|url| url.eq_ignore_ascii_case(&origin)).collect();
     found.dedup();

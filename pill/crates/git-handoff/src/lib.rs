@@ -2746,10 +2746,26 @@ impl Git {
     /// the repository lacks as connected commits: a bundle may need commits
     /// older than, or beside, its base (a merge's second parent), and the
     /// hub bridges every one missing, not the base alone.
+    ///
+    /// Asked of the all-zero commit ([`ZERO_OID`]) and no prerequisite, the
+    /// caller wants only which repository this is: its root, `origin` and
+    /// whether it is shallow are said, and its history is not walked.
     pub fn check_prerequisites(&self, folder: &Path, base_commit: &str, prerequisites: &[String]) -> Result<BaseCheck, String> {
         check_commit_sha(base_commit)?;
         let wanted = checked_prerequisites(prerequisites)?;
         let repo = self.repo_info(folder)?;
+        if base_commit == ZERO_OID && wanted.is_empty() {
+            return Ok(BaseCheck {
+                has_base: false,
+                head_commit: None,
+                is_shallow: repo.is_shallow,
+                shallow_roots: Vec::new(),
+                known_commits: Vec::new(),
+                missing_prerequisites: Vec::new(),
+                origin_url: self.origin_url(&repo.root),
+                root_dir: repo.root.to_string_lossy().into_owned(),
+            });
+        }
         // Only boundary commits the repository can walk are said to be
         // held: one an interrupted bridge or a hand edit left in
         // `.git/shallow` without its objects is bridged again, never
