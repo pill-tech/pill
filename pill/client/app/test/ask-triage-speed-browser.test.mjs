@@ -633,12 +633,12 @@ test("Ctrl+Z never takes back a grant whose line is under a newer one; that one 
     const granted = await L.requestAccess(app.hub, project, "Release notes");
     const settled = (id) => app.until(`${SHOWN} === ${J(id)} && __pillFocus.pressSettled(${J(`ask:${id}`)}, performance.now())`, 10_000);
     /** What the project may do with GitHub's account, as the hub has it. */
-    const tier = () => J(L.rows(app.hub, "integration_access").filter((r) => r.integration_id === "github" && r.place?.project === project).flatMap((r) => (r.profiles ?? []).map((p) => p.max_capability_tier)));
+    const access = () => J(L.rows(app.hub, "integration_access").filter((r) => r.integration_id === "github" && r.place?.project === project).map((r) => [r.all_profiles, r.max_capability_tier, (r.profiles ?? []).map((p) => p.max_capability_tier)]));
     const undo = async () => {
       for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90 });
     };
-    const before = tier();
-    assert.equal(before, J(["read_only"]));
+    const before = access();
+    assert.equal(before, J([[false, "standard", ["read_only"]]]));
     await L.openFromList(app, project, granted);
 
     step("granted, then the next denied: one line, the denial's, with the grant's held under it");
@@ -649,7 +649,7 @@ test("Ctrl+Z never takes back a grant whose line is under a newer one; that one 
     const over = (await app.run(UP))[0];
     await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: over.left + 60, y: (over.top + over.bottom) / 2 });
     await L.waitState(app, granted, "answered");
-    const given = tier();
+    const given = access();
     console.log(`  ${J({ before, given })}`);
     assert.notEqual(given, before, "the grant is in the record");
     await L.key(app, "3");
@@ -665,7 +665,7 @@ test("Ctrl+Z never takes back a grant whose line is under a newer one; that one 
     step("Ctrl+Z: nothing");
     await undo();
     await sleep(1200);
-    assert.equal(tier(), given, "the grant stands");
+    assert.equal(access(), given, "the grant stands");
     assert.deepEqual((await app.run(UP)).map((x) => [x.text, x.seen]), two.map((x) => [x.text, x.seen]), "and both lines are as they were");
 
     step("Clear all, over the line: the corner's two cards are counted, and they alone go");
@@ -680,10 +680,10 @@ test("Ctrl+Z never takes back a grant whose line is under a newer one; that one 
     step("the denial closed: the grant's line is back, and Ctrl+Z takes the grant back");
     await app.run(`([...document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving], [data-tucked])')].find((i) => /denied/i.test(i.textContent)).querySelector('.u-toast-x').click(), true)`);
     await app.until(`${UP}.length === 1 && ${UP}[0].seen && ${UP}[0].undo && ${UP}[0].dock === 'bar'`, 5_000);
-    assert.equal(tier(), given);
+    assert.equal(access(), given);
     await undo();
-    for (const end = Date.now() + 15_000; Date.now() < end && tier() !== before; ) await sleep(150);
-    assert.equal(tier(), before, "what the project had before the grant");
+    for (const end = Date.now() + 15_000; Date.now() < end && access() !== before; ) await sleep(150);
+    assert.equal(access(), before, "what the project had before the grant");
     await app.until(`${UP}.length === 0`, 5_000);
     assert.equal(await app.run(SHOWN), plain);
     assert.deepEqual(L.pageErrors(app), []);
