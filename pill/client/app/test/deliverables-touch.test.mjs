@@ -163,7 +163,8 @@ describe("the Deliverable Surface under a finger", () => {
     assert.ok(wired.startsWith("const stop = sheetDrag(el, {"), "the drag is wired in the surface");
     // Away from half, as Hide does; only as a sheet over the foot, never as a rail beside the file.
     assert.match(wired, /onDismiss: \(\) => setNotesBy\(false\),/);
-    assert.match(wired, /canDismiss: \(\) => getComputedStyle\(el\)\.position === "absolute",/);
+    assert.match(code, /const isSheet = \(\) => getComputedStyle\(el\)\.position === "absolute";\s*const stop = sheetDrag\(el, \{/);
+    assert.match(wired, /canDismiss: isSheet,\s*standing: isSheet,/);
     // Its two heights are the model's to say (deliverables-surface.test.mjs runs it), from what its CSS gives it and
     // from where it rests: whole when stepped there or held there by the keys (a phone's note being written), else
     // half. Never from its height at that moment (Review 1 #30808 P2-2): a finger that takes it while a press still

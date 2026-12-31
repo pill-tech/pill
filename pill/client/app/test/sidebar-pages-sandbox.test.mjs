@@ -295,6 +295,25 @@ function mounted(extra = {}) {
   return { doc, win, clock, parent, m, frame, faults, said, token, from, boot, open };
 }
 
+test("the app's document may refuse a finger's moves only while a Page that may is in its frame", () => {
+  const on = (doc) => doc.listeners.get("touchmove")?.size ?? 0;
+  const board = `<main class="u-page"></main><script>pill.ui.kanban(b)</script>`;
+  const plain = mounted();
+  assert.equal(on(plain.doc), 0, "a Page with no kanban and no touchmove of its own");
+  assert.equal(plain.m.reload({ html: board, force: true }), true);
+  assert.equal(on(plain.doc), 1, "its new version has one");
+  assert.equal(plain.m.reload({ force: true }), true);
+  assert.equal(on(plain.doc), 1, "loaded again, still one");
+  assert.equal(plain.m.reload({ html: "<main></main>", force: true }), true);
+  assert.equal(on(plain.doc), 0, "gone from the next version");
+  for (const html of [board, `<script>x.addEventListener("touchmove", f, { passive: false })</script>`]) {
+    const { doc, m } = mounted({ html });
+    assert.equal(on(doc), 1, html);
+    m.destroy();
+    assert.equal(on(doc), 0, "let go of with its frame");
+  }
+});
+
 test("a new version is drawn with its own kit, in the frame the last one had", () => {
   const { m, open, boot } = mounted({ kit: 2 });
   const kitOf = () => /<html [^>]*data-kit="(\d+)"/.exec(docOf(m.frame))[1];

@@ -29,6 +29,8 @@ const here = dirname(fileURLToPath(import.meta.url));
  * `listen`: keep what the page says (`said`) from before its first load, not only once `listen()` is asked, so an
  * error the app throws as it starts is heard too.
  * `chrome`: more flags for Chrome, such as a fake microphone (`--use-fake-device-for-media-stream`).
+ * `apart`: a View's frame in a process of its own (see where Chrome is started). False: in the app's, as Android's web
+ * view and a Chrome left to itself have it.
  * `scale`: the screen's pixel ratio, said at launch (`DSF`, 2, unless a test wants another). It is the only way to
  * change it: a `deviceScaleFactor` a test sends over CDP (`Emulation.setDeviceMetricsOverride`) is ignored (`asSent`),
  * so a picture at 1x needs `openApp({ scale: 1 })`. A scale that is not a positive number is the default.
@@ -365,7 +367,7 @@ export function stallError(method, ms, origin, seen = "") {
  * `stallMs` (else `PILL_CDP_STALL_MS`): a CDP call unanswered that long fails (`stallError`), rather than waiting for
  * ever; 0 (the default) waits. With `PILL_CDP_DIAG=1` the error says what the page's main thread was running then.
  */
-export async function openApp({ quiet = false, long = 0, entries = 0, threads = 0, port = 0, width = 1440, height = 900, bare = false, gate = false, pages = false, restartable = false, rich = false, realistic = false, remoteCommands = false, webgl = false, plugins = false, hover = false, dist = "", listen = false, scale: asked = DSF, strict = dsfStrict(), chrome: flags = [], demoScript = "", signal = null, stallMs = stallMsOf(), room = 0, hubCli = {}, studioOs = "", alsoNode = "", opensFirst = false } = {}) {
+export async function openApp({ quiet = false, long = 0, entries = 0, threads = 0, port = 0, width = 1440, height = 900, bare = false, gate = false, pages = false, restartable = false, rich = false, realistic = false, remoteCommands = false, webgl = false, plugins = false, hover = false, dist = "", listen = false, scale: asked = DSF, strict = dsfStrict(), chrome: flags = [], apart = true, demoScript = "", signal = null, stallMs = stallMsOf(), room = 0, hubCli = {}, studioOs = "", alsoNode = "", opensFirst = false } = {}) {
   const scale = scaleOf(asked);
   // No port asked: the demo binds port 0, a free one the OS gives as it binds, and says which (suites run side by side:
   // a fixed range of 100 collided, and a port picked here then bound by the demo could be taken in between, EADDRINUSE).
@@ -556,7 +558,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     // Niced: the test shares the machine. Every site, a sandboxed frame's
     // included, in a process of its own: the tests reach a view's frame as a
     // target of its own, which Chrome 158 no longer makes one by default.
-    browser = spawn("nice", ["-n", "10", chrome, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--site-per-process", `--window-size=${width},${height}`, ...dsfFlags(scale), ...(webgl ? ["--enable-unsafe-swiftshader"] : []), ...(hover ? HOVER_FLAGS : []), ...flags, ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    browser = spawn("nice", ["-n", "10", chrome, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", ...(apart ? ["--site-per-process"] : ["--disable-site-isolation-trials", "--disable-features=IsolateSandboxedIframes"]), `--window-size=${width},${height}`, ...dsfFlags(scale), ...(webgl ? ["--enable-unsafe-swiftshader"] : []), ...(hover ? HOVER_FLAGS : []), ...flags, ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
     const wsUrl = await new Promise((res, rej) => {
       let text = "";
       browser.stderr.on("data", (d) => {
