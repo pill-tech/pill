@@ -315,7 +315,8 @@ jobs:
   # with and without PILL_HUB_DEMO_SEATS=1
   # (crates/hub/tests/fleet/outbound_user_agent.rs). A job of its own, as the
   # stamp builds pill-hub again; an integration test, as pill-hub's unit tests
-  # need more than 16 GB to build (pill/scripts/boat-rust-env.sh).
+  # need more than 16 GB to build (pill/scripts/boat-rust-env.sh). On main the
+  # next push often cancels it: green-main-watch.mjs runs the same test there.
   hub-stamped:
     name: Stamped hub's User-Agent
     runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}

@@ -115,9 +115,10 @@
 // overscroll Back of its own to catch; always chrome.sh --full's, whatever
 // CHROME names), all three on the build, `e2e` pill-e2e --fast. --suite
 // picks some, --step adds one, --verify-cmd replaces them all (and step 2's
-// look at the hosted workflows, which --suite leaves on). Also as CI:
-// the hub's gateway end-to-end test with the real pill-gateway (rust-pill)
-// and pill-node's doc tests and vault_fill tests in Chrome (rust-node). A custom step whose name is not its
+// look at the hosted workflows, which --suite leaves on). Also as CI: the
+// hub's gateway end-to-end test with the real pill-gateway and the User-Agent
+// a hub stamped as a release sends (rust-pill), and pill-node's doc tests and
+// vault_fill tests in Chrome (rust-node). A custom step whose name is not its
 // own label slug gets a short hash in it, so two never share an incident.
 // Loop mode keeps the newest --log-keep verify logs (a week at most). Steps run with
 // the merge train's buildVerifyEnv (toolchain variables only, never the board
@@ -310,6 +311,8 @@ const KEEP_WORKSPACE_JUNIT = 'junit="${CARGO_TARGET_DIR:-target}/nextest/boat/ju
  * run does. In the test profile, whose dependencies the batches share.
  */
 const HUB_SIBLINGS = "cargo build --locked --profile test -p pill-gateway -p pill-watchdog && cargo build --locked --profile test -p pill-hub --examples";
+/** A hub built as a release is, and the one test that tells it from one built from source. Renamed away, that is red, not a pass. */
+const HUB_STAMPED = "PILL_BUILD_VERSION=1.0.1 cargo nextest run --locked --no-tests=fail -p pill-hub --test fleet -E 'test(=outbound_user_agent::a_stamped_hub_names_its_release_unless_run_with_demo_seats)'";
 /** pill-hub's step took 78 of the default 90 minutes: half as long again, still under the watcher's 180-minute stale lock. */
 const HUB_TIMEOUT_FACTOR = 1.5;
 /** Chrome for the browser tests, as pill/e2e/scripts/offbox-verify.sh `chrome()` finds it (run from pill/client/app). */
@@ -355,6 +358,11 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
     // CI's rust-workspace job: the hub starts the real pill-gateway (crates/hub/tests/gateway.rs, ignored under nextest).
     if (fs.exists("pill/crates/hub/tests/gateway.rs")) {
       steps.push({ name: "rust: hub gateway end-to-end", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo build --locked -p pill-gateway && cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1` });
+    }
+    // CI's hub-stamped job, which the next push to main often cancels. Last here: the stamp builds pill-hub again, and
+    // every step before it would build it back.
+    if (fs.exists("pill/crates/hub/tests/fleet/outbound_user_agent.rs")) {
+      steps.push({ name: "rust: stamped hub's User-Agent", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && ${HUB_STAMPED}` });
     }
   }
   if (want("rust-node") && fs.exists("pill/crates/node/Cargo.toml")) {
@@ -753,9 +761,11 @@ export const INCIDENT_PREFIX = "inc.";
 /**
  * At most this many open step incidents are kept. The state post's other
  * labels take 14 of the hub's 32 (6 lock labels: kind, lock, holder, run,
- * claimed_at, head; and the 8 STATE_KEYS), so 16 `inc.*` keys leave 2 spare.
+ * claimed_at, head; and the 8 STATE_KEYS), so 17 `inc.*` keys, one for each of
+ * BUILTIN_STEPS but verify-cmd (which runs alone), leave 1 spare. One past it
+ * is not kept, and would be filed again at every look.
  */
-export const MAX_STEP_INCIDENTS = 16;
+export const MAX_STEP_INCIDENTS = 17;
 
 /** The built-in suite's step names: their slugs are plain (and on live state posts already), and never collide with each other. */
 export const BUILTIN_STEPS = Object.freeze([
@@ -764,6 +774,7 @@ export const BUILTIN_STEPS = Object.freeze([
   "rust: pill-hub nextest",
   "rust: pill workspace doc tests",
   "rust: hub gateway end-to-end",
+  "rust: stamped hub's User-Agent",
   "rust: pill-node workspace nextest",
   "rust: pill-node workspace doc tests",
   "rust: pill-node vault fill (Chrome)",
