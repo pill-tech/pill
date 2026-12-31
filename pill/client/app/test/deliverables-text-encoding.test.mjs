@@ -37,6 +37,10 @@ test("UTF-8 with a byte-order mark reads as its words, the mark dropped", () => 
   assert.equal(edit.isUtf8(utf8Bom), true);
 });
 
+test("only a file's first byte-order mark is dropped: a second is a character of its text", () => {
+  for (const bytes of [[0xff, 0xfe, 0xff, 0xfe], [0xfe, 0xff, 0xfe, 0xff], [0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]]) assert.equal(shared.textOf(new Uint8Array(bytes)), "\ufeff");
+});
+
 test("plain UTF-8 reads as it is; bytes that are not UTF-8 are replaced, never thrown", () => {
   assert.equal(shared.textOf(utf8), TEXT);
   assert.equal(shared.textOf(new Uint8Array([0x61, 0xff, 0x62])), "a\ufffdb");

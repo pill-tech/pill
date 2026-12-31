@@ -2,8 +2,8 @@
 // address made only where the line is open straight to the hub (none through a relay, or from a hub that makes none),
 // a download the browser saves itself, a video that plays from the hub's address on the hub's own origin (read into a
 // `blob:` from another), one made again when its ticket runs out; a thread's file opened in the Deliverable Overlay at
-// once, never read here first; and a long text shown a window at a time, each window
-// cut at a character's edge, Load more up to 4 MiB on screen.
+// once, never read here first; and a long text (UTF-8, or UTF-16 by its byte-order mark) shown a window at a time, each
+// window cut at a character's edge, Load more up to 4 MiB on screen.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -267,7 +267,7 @@ test("a window is cut at a character's edge wherever a two-, three- or four-byte
   assert.equal(S.utf8Edge(new Uint8Array([0x61, 0xe4, 0xb8]), false), 1);
   assert.equal(S.utf8Edge(new Uint8Array([0x61, 0xe4, 0xb8, 0xad]), false), 4);
   assert.throws(() => S.wordsOf(new Uint8Array([0x61, 0xe4, 0xb8]), 0, 3), S.NotText);
-  assert.throws(() => S.wordsOf(new Uint8Array([0xff, 0xfe, 0x00, 0x41]), 0, 4), S.NotText);
+  assert.throws(() => S.wordsOf(new Uint8Array([0xff, 0x00, 0x41]), 0, 3), S.NotText);
 });
 
 test("Load more adds a window at a time to the file's very end, past 4 MiB", async () => {
@@ -318,6 +318,66 @@ test("a window ends after its last line; one with no line end in it (a minified 
   // Bytes that are not words say how large their file is.
   assert.throws(() => S.wordsOf(new Uint8Array([0xff, 0x0a, 0x41]), 0, 77), (e) => e instanceof S.NotText && e.size === 77);
 });
+
+/** `text` in UTF-16, its byte-order mark first. */
+const utf16 = (text, be) => {
+  const units = Buffer.from("\uFEFF" + text, "utf16le");
+  return new Uint8Array(be ? units.swap16() : units);
+};
+
+for (const be of [false, true]) {
+  const name = be ? "utf-16be" : "utf-16le";
+
+  test(`a large ${name} text is read to its end a window at a time, in the encoding its byte-order mark names`, async () => {
+    // U+0A00 and U+000A hold the same two bytes the other way round: only a whole unit is a line end.
+    const text = "INFO a line, café 日本語 \u0A00\u0A0A 🚀\r\n".repeat(Math.ceil((5 << 20) / 60));
+    const bytes = utf16(text, be);
+    assert.ok(bytes.length > 4 << 20);
+    const { range } = ranged(bytes);
+    let view = await S.firstWindow(range);
+    assert.equal(view.encoding, name);
+    assert.ok(view.text.startsWith("INFO"), "the mark is not in the text");
+    while (S.moreToShow(view)) {
+      assert.equal(view.loaded % 2, 0, "on a whole unit");
+      assert.ok(view.text.endsWith("\r\n"), "after a whole line");
+      const next = await S.nextWindow(view, range);
+      assert.ok(next.loaded > view.loaded, "always further on");
+      view = next;
+    }
+    assert.equal(view.loaded, bytes.length);
+    assert.ok(view.text === text, "the whole file, every line once");
+  });
+
+  test(`a ${name} window with no line end is never cut inside a unit or a surrogate pair`, async () => {
+    // The pair starts `shift` units before the window's end (the mark is the first unit).
+    for (let shift = 0; shift <= 2; shift++) {
+      const text = "a".repeat(W / 2 - 1 - shift) + "🚀" + "b".repeat(100);
+      const { range } = ranged(utf16(text, be));
+      const first = await S.firstWindow(range);
+      assert.equal(first.loaded, shift === 1 ? W - 2 : W);
+      const all = await S.nextWindow(first, range);
+      assert.ok(all.text === text, `shift ${shift}`);
+      assert.equal(S.moreToShow(all), false);
+    }
+    // A read that ends inside a unit leaves its first byte for the next.
+    const odd = S.wordsOf(utf16("abc", be).subarray(0, 7), 0, 100);
+    assert.deepEqual([odd.text, odd.used], ["ab", 6]);
+    // A mark at a later window's start is a character of the text.
+    assert.equal(S.wordsOf(utf16("abc\n", be), 4096, 9000, name).text, "\uFEFFabc\n");
+  });
+
+  test(`a stray surrogate or a cut last byte in ${name} shows as U+FFFD; bytes that are not words are refused`, () => {
+    const line = "a line of words\n".repeat(400);
+    const stray = S.wordsOf(utf16(`${line}\uD83Dx \uFFFD\n`, be), 0, 1 << 20);
+    assert.equal(stray.text, `${line}\uFFFDx \uFFFD\n`);
+    // The file's own end, one byte short of a unit.
+    const whole = utf16(line, be);
+    assert.equal(S.wordsOf(whole.subarray(0, whole.length - 1), 0, whole.length - 1).text, `${line.slice(0, -1)}\uFFFD`);
+    // Broken and with a NUL unit, or broken all over: not words, whatever its first two bytes.
+    assert.throws(() => S.wordsOf(utf16(`${line}\uD83Dx\0\n`, be), 0, 1 << 20), S.NotText);
+    assert.throws(() => S.wordsOf(utf16("\uD83Dabcdefghijklmnopqrstuvwxyzabcde".repeat(400), be), 0, 1 << 20), S.NotText);
+  });
+}
 
 test("a recording plays on past any number of tickets: the count of failures starts over once it plays again", async () => {
   const listeners = {};

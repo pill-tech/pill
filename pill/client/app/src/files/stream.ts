@@ -19,6 +19,8 @@ import { read, the } from "../sync";
 import type { DirectUpload } from "../attach/transfer";
 import { readBody } from "./progress";
 import type { OnProgress } from "./progress";
+import { encodingOf } from "./textEncoding";
+import type { TextEncoding } from "./textEncoding";
 
 /** The file a ticket names, as `files.stream_ticket` takes it. */
 export type StreamTarget =
@@ -274,12 +276,38 @@ export function utf8Edge(bytes: Uint8Array, final: boolean): number {
   return n - i < need ? i : n;
 }
 
-/** A window of a text, read: its words, how many bytes they are, and how large the file is. */
+/** The UTF-16 code unit at `i`. */
+const unitAt = (bytes: Uint8Array, i: number, encoding: TextEncoding): number => (encoding === "utf-16le" ? bytes[i]! | (bytes[i + 1]! << 8) : (bytes[i]! << 8) | bytes[i + 1]!);
+
+/** `utf8Edge` for UTF-16: a lone last byte, and a first surrogate whose second is past the end, are left for the next. */
+function utf16Edge(bytes: Uint8Array, final: boolean, encoding: TextEncoding): number {
+  if (final) return bytes.length;
+  const n = bytes.length & ~1;
+  return n > 0 && (unitAt(bytes, n - 2, encoding) & 0xfc00) === 0xd800 ? n - 2 : n;
+}
+
+/** How many of the UTF-16 units of `bytes` are `unit`. */
+function unitsIn(bytes: Uint8Array, unit: number, encoding: TextEncoding): number {
+  let n = 0;
+  for (let i = 0; i + 1 < bytes.length; i += 2) if (unitAt(bytes, i, encoding) === unit) n++;
+  return n;
+}
+
+/** Just past the last line end (`\n`) in the first `end` bytes, 0 with none: in UTF-16 a whole unit, never half of another. */
+function afterLastLine(bytes: Uint8Array, end: number, encoding: TextEncoding): number {
+  // A UTF-8 newline byte is never part of a longer character.
+  if (encoding === "utf-8") return bytes.subarray(0, end).lastIndexOf(0x0a) + 1;
+  for (let i = end - 2; i >= 0; i -= 2) if (unitAt(bytes, i, encoding) === 0x0a) return i + 2;
+  return 0;
+}
+
+/** A window of a text, read: its words, how many bytes they are, how large the file is, and its encoding. */
 export interface TextPiece {
   text: string;
   /** Bytes of the file these words are: the next window starts this far on. */
   used: number;
   size: number;
+  encoding: TextEncoding;
 }
 
 /** At most one broken sequence in this many bytes for a window still to be words (`wordsOf`). */
@@ -305,36 +333,37 @@ function replacementsIn(bytes: Uint8Array): number {
  * character's edge instead, a character the window cut left whole for the next. A window that ends inside its only
  * character (never a whole window's worth) is read whole. Only the file's own start may lose a byte-order mark.
  *
+ * `encoding`: what the file's start said it is (its byte-order mark, `encodingOf`), which a later window is read in, as
+ * it has no mark of its own. A UTF-16 file's windows all start on a whole unit, as each stops on one.
+ *
  * Decoded leniently: a stray byte that is not UTF-8 (one bad line in a long log) shows as U+FFFD and the rest reads on,
  * so Load more is never stopped for good by it. Throws `NotText` when they are not words at all (a binary file named as
- * text): bytes that are not all UTF-8 and hold a NUL, or more than one broken sequence in `BROKEN_MOST` bytes (of at
- * least `BROKEN_FLOOR` past the file's start, so a short last window with one stray byte still reads on).
+ * text): bytes that do not all decode and hold a NUL, or more than one broken sequence in `BROKEN_MOST` bytes, in UTF-16
+ * units (of at least `BROKEN_FLOOR` past the file's start, so a short last window with one stray byte still reads on).
  */
-export function wordsOf(bytes: Uint8Array, offset: number, size: number): TextPiece {
+export function wordsOf(bytes: Uint8Array, offset: number, size: number, encoding: TextEncoding = offset > 0 ? "utf-8" : encodingOf(bytes)): TextPiece {
+  const utf8 = encoding === "utf-8";
   const final = offset + bytes.length >= size;
-  let used = utf8Edge(bytes, final);
-  if (!final) {
-    // A newline byte is never part of a longer character, so cutting after one keeps every character whole.
-    const nl = bytes.subarray(0, used).lastIndexOf(0x0a);
-    if (nl >= 0) used = nl + 1;
-  }
+  let used = utf8 ? utf8Edge(bytes, final) : utf16Edge(bytes, final, encoding);
+  if (!final) used = afterLastLine(bytes, used, encoding) || used;
   if (used === 0 && bytes.length) used = bytes.length;
   const chunk = bytes.subarray(0, used);
   try {
-    return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: offset > 0 }).decode(chunk), used, size };
+    return { text: new TextDecoder(encoding, { fatal: true, ignoreBOM: offset > 0 }).decode(chunk), used, size, encoding };
   } catch {
-    // Not all UTF-8: read leniently, unless it looks like no words at all (a NUL, or too much of it broken).
-    if (chunk.includes(0)) throw new NotText(size);
-    const text = new TextDecoder("utf-8", { ignoreBOM: offset > 0 }).decode(chunk);
+    // Not all of it decodes: read leniently, unless it looks like no words at all (a NUL, or too much of it broken).
+    if (utf8 ? chunk.includes(0) : unitsIn(chunk, 0, encoding) > 0) throw new NotText(size);
+    const text = new TextDecoder(encoding, { ignoreBOM: offset > 0 }).decode(chunk);
     let shown = 0;
     for (let i = text.indexOf("\uFFFD"); i >= 0; i = text.indexOf("\uFFFD", i + 1)) shown++;
-    const broken = shown - replacementsIn(chunk);
-    if (broken * BROKEN_MOST > (offset > 0 ? Math.max(chunk.length, BROKEN_FLOOR) : chunk.length)) throw new NotText(size);
-    return { text, used, size };
+    const broken = shown - (utf8 ? replacementsIn(chunk) : unitsIn(chunk, 0xfffd, encoding));
+    const held = utf8 ? chunk.length : chunk.length / 2;
+    if (broken * BROKEN_MOST > (offset > 0 ? Math.max(held, BROKEN_FLOOR) : held)) throw new NotText(size);
+    return { text, used, size, encoding };
   }
 }
 
-/** A file's bytes that are not UTF-8 words; `size`: how large the file is, when that is known. */
+/** A file's bytes that are not words; `size`: how large the file is, when that is known. */
 export class NotText extends Error {
   constructor(readonly size?: number) {
     super("Can't show this kind of file");
@@ -345,11 +374,12 @@ export class NotText extends Error {
 /** Reads `length` bytes of a file from `offset`: its bytes (fewer at its end) and its whole size. */
 export type RangeRead = (offset: number, length: number) => Promise<{ bytes: Uint8Array; size: number }>;
 
-/** A text on screen, a window at a time: what is shown, how far into the file that is, and how large it is. */
+/** A text on screen, a window at a time: what is shown, how far into the file that is, how large it is, its encoding. */
 export interface TextView {
   text: string;
   loaded: number;
   size: number;
+  encoding: TextEncoding;
 }
 
 /** Whether more of a text can be shown here: some of it is still unread, however much is on screen. */
@@ -359,7 +389,7 @@ export const moreToShow = (v: Pick<TextView, "loaded" | "size">) => v.loaded < v
 export async function firstWindow(range: RangeRead): Promise<TextView> {
   const { bytes, size } = await range(0, TEXT_WINDOW);
   const piece = wordsOf(bytes, 0, Math.max(size, bytes.length));
-  return { text: piece.text, loaded: piece.used, size: piece.size };
+  return { text: piece.text, loaded: piece.used, size: piece.size, encoding: piece.encoding };
 }
 
 /**
@@ -370,6 +400,6 @@ export async function nextWindow(view: TextView, range: RangeRead): Promise<Text
   if (!moreToShow(view)) return view;
   const { bytes, size } = await range(view.loaded, TEXT_WINDOW);
   if (!bytes.length) return { ...view, size: view.loaded };
-  const piece = wordsOf(bytes, view.loaded, Math.max(size, view.loaded + bytes.length));
-  return { text: view.text + piece.text, loaded: view.loaded + piece.used, size: piece.size };
+  const piece = wordsOf(bytes, view.loaded, Math.max(size, view.loaded + bytes.length), view.encoding);
+  return { ...view, text: view.text + piece.text, loaded: view.loaded + piece.used, size: piece.size };
 }
