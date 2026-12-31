@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -68,11 +69,8 @@ async function openChrome(url, flags = []) {
   await send("Page.enable", {}, sessionId);
   await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
   await send("Page.navigate", { url }, sessionId);
-  const run = async (expression) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500));
-    return r.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(send, sessionId, expression);
   const until = async (expression, ms = 15_000) => {
     const end = Date.now() + ms;
     for (;;) {

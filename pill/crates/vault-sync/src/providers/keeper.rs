@@ -166,7 +166,7 @@ impl VaultSyncAdapter for KeeperAdapter {
                 items.push(item);
             }
         }
-        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None })
     }
 
     /// Never written through `ksm` (its updates take values on the argument

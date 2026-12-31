@@ -21,10 +21,11 @@
 # Full Disk Access and Removable Volumes are granted apart from these. So
 # with an identity, `pill-node` is signed with
 # pill/crates/node/pill-node.entitlements (Apple Events, Calendars, Contacts,
-# the microphone), and the signature is read back to check every key in it
-# was embedded. The Isolated VM's pill-vm-krun and pill-vm-darwin are signed
-# with theirs (hypervisor, virtualization: beside their sources in
-# pill/crates/node/vm/) the same way. pill-dictation-worker is signed with
+# the microphone), and the signature is read back as a plist (python3): it
+# must hold every key in that file, each true, and nothing more. The Isolated
+# VM's pill-vm-krun and pill-vm-darwin are signed with theirs (hypervisor,
+# virtualization: beside their sources in pill/crates/node/vm/) the same way.
+# pill-dictation-worker is signed with
 # pill/crates/dictation-worker/pill-dictation-worker.entitlements: it alone
 # may load a library another team signed, or nobody
 # (com.apple.security.cs.disable-library-validation), and any other program
@@ -64,8 +65,8 @@
 # its executable with the Info.plist bound in. With an identity the bundle
 # gets pill/crates/node/pill-node.entitlements (Apple Events above all: the
 # hardened runtime denies them to a program without it, before macOS ever
-# asks), read back from the signature. libkrun and the Isolated VM's programs
-# are signed again as the team's with an identity (each VM program with its
+# asks), read back from the signature the same way. libkrun and the Isolated
+# VM's programs are signed again as the team's with an identity (each VM program with its
 # own entitlements); ad hoc they keep what their builds gave them, and only
 # one that came unsigned is signed. Ends with codesign --verify --strict
 # --deep.
@@ -94,6 +95,64 @@ only_the_worker() { # <program or app> <plist>
     || { echo "macos-sign.sh: $1 is not signed with $2: only pill-dictation-worker may do without library validation" >&2; return 1; }
 }
 
+# A signed program's or app's entitlements as XML: `-d --entitlements - --xml`,
+# else the older `:-` form for a codesign without --xml. When both fail it
+# says why, with codesign's own words, and fails.
+entitlements_xml() { # <program or app>
+  local errf out why
+  errf="$(mktemp "${TMPDIR:-/tmp}/macos-sign.XXXXXX")"
+  if out="$(codesign -d --entitlements - --xml "$1" 2>"$errf")" \
+    || out="$(codesign -d --entitlements :- "$1" 2>"$errf")"; then
+    rm -f "$errf"
+    printf '%s' "$out"
+    return 0
+  fi
+  why="$({ grep -v '^Executable=' "$errf" || true; } | tr '\n' ' ')"
+  rm -f "$errf"
+  echo "macos-sign.sh: failed to read entitlements from $1: ${why:-codesign gave no reason}" >&2
+  return 1
+}
+
+# What reads a signature back must be there before anything is signed.
+can_read_back() {
+  python3 -I -c 'import plistlib' >/dev/null 2>&1 \
+    || { echo "macos-sign.sh: python3 is needed to read entitlements back from a signature; nothing signed" >&2; return 1; }
+}
+
+# Checks a signature holds what its plist asks for: every key, each true (not
+# false, 1 or a string), and no other. Says each thing wrong, or how many keys
+# it holds. No output at all from codesign is a signature with none.
+entitlements_held() { # <program or app> <plist>
+  local embedded
+  embedded="$(entitlements_xml "$1")" || return 1
+  python3 -I -c '
+import plistlib, sys
+name, plist = sys.argv[1:]
+def die(*lines):
+    for line in lines:
+        print(f"macos-sign.sh: {line}", file=sys.stderr)
+    sys.exit(1)
+def keys_of(what, data):
+    try:
+        read = plistlib.loads(data)
+    except Exception as err:
+        die(f"{what} are no plist: {type(err).__name__}")
+    if not isinstance(read, dict):
+        die(f"{what} are no plist of keys")
+    return read
+with open(plist, "rb") as f:
+    want = keys_of(f"the entitlements in {plist}", f.read())
+data = sys.stdin.buffer.read().strip()
+got = keys_of(f"the entitlements read back from {name}", data) if data else {}
+wrong = [f"{name} is missing the entitlement {k} (from {plist})" for k in want if k not in got]
+wrong += [f"{name} has the entitlement {k}, but it is not true (from {plist})" for k in want if k in got and got[k] is not True]
+wrong += [f"{name} has the entitlement {k}, which is not in {plist}" for k in got if k not in want]
+if wrong:
+    die(*wrong)
+print(len(want))
+' "$1" "$2" <<<"$embedded"
+}
+
 if [ "$1" = --node-app ]; then
   [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --node-app <PillNode.app>" >&2; exit 2; }
   app="$2"
@@ -104,6 +163,9 @@ if [ "$1" = --node-app ]; then
   # Before anything in it is signed.
   ents="${PILL_MACOS_SIGN_ENTITLEMENTS:-none}"
   if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -f "$ents" ]; then only_the_worker "$app" "$ents" || exit 1; fi
+  # With an identity, Cua Driver and the app each have entitlements to read
+  # back, unless told to have none.
+  if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ "${PILL_MACOS_SIGN_ENTITLEMENTS:-}" != none ]; then can_read_back || exit 1; fi
   bash "$0" --cua-in "$app"
   [ ! -f "$app/Contents/MacOS/pill-shim" ] || bash "$0" "$app/Contents/MacOS/pill-shim"
   for helper in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
@@ -151,13 +213,7 @@ if [ "$1" = --node-app ]; then
   codesign --verify --strict --deep "$app" || { echo "macos-sign.sh: $app does not verify" >&2; exit 1; }
   got="$(codesign -dv "$app" 2>&1 | sed -n 's/^Identifier=//p')"
   [ "$got" = "$id" ] || { echo "macos-sign.sh: $app is signed as '$got', not '$id'" >&2; exit 1; }
-  if [ -n "$ents" ]; then
-    embedded="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || codesign -d --entitlements :- "$app" 2>/dev/null || true)"
-    while IFS= read -r key; do
-      [ -n "$key" ] || continue
-      grep -qF "<key>$key</key>" <<<"$embedded" || { echo "macos-sign.sh: $app is missing the entitlement $key (from $ents)" >&2; exit 1; }
-    done <<<"$({ grep -o '<key>[^<]*</key>' "$ents" || true; } | sed 's:</*key>::g')"
-  fi
+  [ -z "$ents" ] || entitlements_held "$app" "$ents" >/dev/null || exit 1
   echo "signed $app as $id ($([ "$identity" = - ] && echo 'ad hoc' || echo "$identity")$([ -z "$ents" ] || echo ", entitlements from $(basename "$ents")"))"
   exit 0
 fi
@@ -256,27 +312,6 @@ entitlements_of() {
 # Whether a program is Cua Driver's (bundled, Developer ID signed upstream).
 is_cua() { [ "$(basename "${1%.exe}")" = cua-driver ]; }
 
-# A signed program's entitlements as XML: `-d --entitlements - --xml`, else
-# the older `:-` form for a codesign without --xml. When both fail it says
-# why, with codesign's own words, and fails.
-entitlements_xml() { # program
-  local errf out why
-  errf="$(mktemp "${TMPDIR:-/tmp}/macos-sign.XXXXXX")"
-  if out="$(codesign -d --entitlements - --xml "$1" 2>"$errf")" \
-    || out="$(codesign -d --entitlements :- "$1" 2>"$errf")"; then
-    rm -f "$errf"
-    printf '%s' "$out"
-    return 0
-  fi
-  why="$({ grep -v '^Executable=' "$errf" || true; } | tr '\n' ' ')"
-  rm -f "$errf"
-  echo "macos-sign.sh: failed to read entitlements from $1: ${why:-codesign gave no reason}" >&2
-  return 1
-}
-
-# The keys of an entitlements plist, one per line (keys may share a line).
-keys_of() { { grep -o '<key>[^<]*</key>' "$1" || true; } | sed 's:</*key>::g'; }
-
 # The identifier a program is signed as.
 identifier_of() {
   local name
@@ -295,6 +330,12 @@ if [ "$identity" != "-" ]; then
   if [ "${PILL_MACOS_SIGN_TIMESTAMP:-0}" = 1 ]; then flags+=(--timestamp); else flags+=(--timestamp=none); fi
   [ -n "${PILL_MACOS_SIGN_KEYCHAIN:-}" ] && flags+=(--keychain "$PILL_MACOS_SIGN_KEYCHAIN")
 fi
+
+# Before any of them is signed: one with entitlements needs them read back.
+for program in "$@"; do
+  ents="$(entitlements_of "$program")" || exit 1
+  if [ -n "$ents" ]; then can_read_back || exit 1; break; fi
+done
 
 for program in "$@"; do
   [ -f "$program" ] || { echo "macos-sign.sh: no program at $program" >&2; exit 1; }
@@ -315,15 +356,7 @@ for program in "$@"; do
   [ "$got" = "$id" ] || { echo "macos-sign.sh: $program is signed as '$got', not '$id'" >&2; exit 1; }
   ents_desc="no entitlements"
   if [ -n "$ents" ]; then
-    # Read whole, then matched: no early-closed pipe under pipefail.
-    embedded="$(entitlements_xml "$program")" || exit 1
-    n=0
-    while IFS= read -r key; do
-      [ -n "$key" ] || continue
-      grep -qF "<key>$key</key>" <<<"$embedded" \
-        || { echo "macos-sign.sh: $program is missing the entitlement $key (from $ents)" >&2; exit 1; }
-      n=$((n + 1))
-    done <<<"$(keys_of "$ents")"
+    n="$(entitlements_held "$program" "$ents")" || exit 1
     ents_desc="$n entitlements from $(basename "$ents")"
   fi
   echo "signed $program as $id ($([ "$identity" = - ] && echo 'ad hoc' || echo "$identity"), $ents_desc)"

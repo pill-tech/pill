@@ -19,10 +19,15 @@ import { HUB, cmd, rows } from "./deliverables-seed.mjs";
 const J = JSON.stringify;
 const REQUEST = "lsrq_9RecoverExample";
 
-/** While `__link` is set, a check answers with it; once it says `over`, the record's ask holds no reason any more. One that
- *  `waits` answers when the test calls `__answer`. */
+/** The icon beside the toast that says `words`. */
+const iconBeside = (app, words) => app.run(`[...document.querySelectorAll('.u-toast-card')].find((t) => t.textContent.includes(${J(words)}))?.querySelector('.u-toast-ic use')?.getAttribute('href')?.split('#').pop() ?? null`);
+
+/** While `__link` is set, a check answers with it, or, where it `fails`, that it could not be done, with no reason; once one has answered `over`, the record's ask holds no reason any more: a
+ *  read asked before that, as the check before it asks for, still says what was so. One that `waits` answers when the test
+ *  calls `__answer`. */
 const LINK_STUB = `(() => {
   const reads = new Set();
+  let over = false;
   const Real = globalThis.Worker;
   globalThis.__checks = [];
   globalThis.__answers = 0;
@@ -31,7 +36,7 @@ const LINK_STUB = `(() => {
       super(...a);
       this.addEventListener("message", (ev) => {
         const d = ev.data;
-        if (d?.op !== "reply" || !reads.delete(d.req) || !globalThis.__link?.over) return;
+        if (d?.op !== "reply" || !reads.delete(d.req)) return;
         for (const row of d.value?.rows ?? []) for (const p of row.parts ?? []) {
           if (p.spec?.spend_request_id !== ${J(REQUEST)}) continue;
           p.spec.approval_status = "canceled";
@@ -40,14 +45,18 @@ const LINK_STUB = `(() => {
       });
     }
     postMessage(m, ...rest) {
-      if (m?.op === "get" && m.ask?.name === "record.rows") reads.add(m.req);
+      if (m?.op === "get" && m.ask?.name === "record.rows" && over) reads.add(m.req);
       if (m?.op === "cmd" && m.name === "ask.answer") globalThis.__answers++;
       if (m?.op === "cmd" && m.name === "integration.spend_check") {
         globalThis.__checks.push(m.args);
         const says = globalThis.__link;
         if (says) {
           const output = { kind: "integration_spend_checked", spend_request_id: ${J(REQUEST)}, approval_status: says.over ? "canceled" : "requires_action", settled: !!says.over };
-          const answer = () => this.dispatchEvent(new MessageEvent("message", { data: { op: "answer", answer: { id: m.id, ok: true, rev: 0, output } } }));
+          const answer = () => {
+            if (says.over) over = true;
+            const answer = says.fails ? { id: m.id, ok: false, code: "failed", reason: "" } : { id: m.id, ok: true, rev: 0, output };
+            this.dispatchEvent(new MessageEvent("message", { data: { op: "answer", answer } }));
+          };
           if (says.waits) globalThis.__answer = answer;
           else setTimeout(answer, 50);
           return;
@@ -94,10 +103,10 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/inbox/${denied}` });
       const spa = `document.querySelector('.main.akv .spa[data-request-id="${REQUEST}"]')`;
       const buttons = () => app.run(`[...(${spa}?.querySelectorAll('button') ?? [])].map((b) => [b.textContent.trim(), b.disabled])`);
-      const press = () => app.run(`(() => { const b = [...${spa}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Check status' && !b.disabled); b?.click(); return !!b; })()`);
+      const press = () => app.run(`(() => { const b = [...${spa}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel again' && !b.disabled); b?.click(); return !!b; })()`);
       const says = (words) => `[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes(${J(words)}))`;
       await app.until(`!!${spa}`, 30_000);
-      assert.deepEqual(await buttons(), [["Open in Link", false], ["Check status", false]], "to look and to check, and nothing to answer");
+      assert.deepEqual(await buttons(), [["Open in Link", false], ["Cancel again", false]], "to look and to check, and nothing to answer");
       assert.match(await app.run(`${spa}.textContent`), /Denied.*Approved in Link.*Not cancelled/s);
       assert.equal(await app.run(`${spa}.textContent.includes('Check the payment in Link.')`), false, "its heading and its button say so already");
       assert.deepEqual(await app.run(`[...${spa}.querySelectorAll('.slink-fault')].map((c) => c.textContent.trim())`), ["Not cancelled"], "the one loud word");
@@ -105,13 +114,19 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       // The hub's own answer: it cannot check it, and the page says so.
       assert.ok(await press());
       await app.until(`!!${spa}?.querySelector('.spa-why')?.textContent.trim()`, 30_000);
-      assert.deepEqual(await buttons(), [["Open in Link", false], ["Check status", false]]);
+      assert.deepEqual(await buttons(), [["Open in Link", false], ["Cancel again", false]]);
+
+      // One that did not go out, with nothing said of why: not sent, as a Deny that did not; never that it was not checked.
+      await app.run(`(globalThis.__link = { fails: true }, true)`);
+      assert.ok(await press());
+      await app.until(`${spa}?.querySelector('.spa-why')?.textContent.trim() === 'Not sent'`, 15_000);
 
       // Still not cancelled: told so, and left as it is.
       await app.run(`(globalThis.__link = {}, true)`);
       assert.ok(await press());
-      await app.until(says("Checked"), 15_000);
-      assert.deepEqual(await buttons(), [["Open in Link", false], ["Check status", false]]);
+      await app.until(says("Not cancelled"), 15_000);
+      assert.equal(await iconBeside(app, "Not cancelled"), "i-warn", "no tick beside a payment that still stands");
+      assert.deepEqual(await buttons(), [["Open in Link", false], ["Cancel again", false]]);
       assert.equal(await app.run(`!!${spa}.querySelector('.spa-why')`), false, "the last failure goes with a check that ran");
 
       // Cancelled now: read again at once, and nothing is left to do.
@@ -119,7 +134,7 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       assert.ok(await press());
       await app.until(`!!${spa} && !${spa}.querySelector('button') && !${spa}.querySelector('.spa-step')`, 15_000);
       assert.deepEqual(await app.run(`[...${spa}.querySelectorAll('.u-chip')].map((c) => c.textContent.trim())`), ["Cancelled"], "said once");
-      assert.deepEqual(await app.run(`[globalThis.__checks.length, globalThis.__answers]`), [3, 0], "three checks, and no second answer");
+      assert.deepEqual(await app.run(`[globalThis.__checks.length, globalThis.__answers]`), [4, 0], "four checks, and no second answer");
       assert.equal(rows(hub, "ask").find((a) => a.id === denied).parts[0].answer.value.kind, "no");
 
       // In the thread, a held one's card: every pill has a fill of its own.
@@ -143,7 +158,7 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
 // One whose cancel Link did not confirm. Link had approved it, in Dark on a desktop: its page is the filled button, and a
 // check the quiet one. It only waited, in Light on a phone, as a hub kept it that did not tell the two apart: Link's page,
 // where it could still be approved, is not opened from here at all.
-for (const [view, width, height, mode, kind, shown] of [["desktop, Dark", 1440, 900, "ink", "terms_changed", ["Open in Link*", "Check status"]], ["phone, Light", 390, 844, "paper", "cancel_unconfirmed", ["Check status"]]]) {
+for (const [view, width, height, mode, kind, shown] of [["desktop, Dark", 1440, 900, "ink", "terms_changed", ["Open in Link*", "Cancel again"]], ["phone, Light", 390, 844, "paper", "cancel_unconfirmed", ["Cancel again"]]]) {
   test(`a denied spend whose cancel is not confirmed is checked again in place, and says so while it is not (${view})`, { timeout: 240_000 }, async (t) => {
     const app = await openApp({ width, height, plugins: true, signal: t.signal });
     try {
@@ -195,14 +210,16 @@ for (const [view, width, height, mode, kind, shown] of [["desktop, Dark", 1440, 
       // Link still did not say: never told that it was checked.
       await app.run(`(globalThis.__answer(), true)`);
       await app.until(says("Not confirmed yet"), 15_000);
-      assert.equal((await toasts()).some((words) => words.includes("Checked")), false, "nobody could check it");
+      assert.equal(await iconBeside(app, "Not confirmed yet"), "i-warn", "no tick beside a cancel not known to have worked");
+      assert.equal((await toasts()).some((words) => words.includes("Checked") || words.includes("Cancelled")), false, "nobody could cancel it");
       assert.deepEqual(await buttons(), shown);
 
       // Cancelled there now.
       await app.run(`(globalThis.__link = { over: true }, true)`);
       await app.until(`![...${spa}.querySelectorAll('.spa-acts .u-btn')].at(-1).disabled`, 15_000);
       assert.ok(await press());
-      await app.until(says("Checked"), 15_000);
+      await app.until(says("Cancelled"), 15_000);
+      assert.equal(await iconBeside(app, "Cancelled"), "i-check", "it is over");
       await app.until(`!!${spa} && !${spa}.querySelector('button')`, 15_000);
       assert.deepEqual(await app.run(`[globalThis.__checks.length, globalThis.__answers]`), [2, 0], "two checks, and no second answer");
     } finally {
@@ -243,7 +260,7 @@ test("a denied spend's open page says what Link did as the hub hears it, and the
     assert.equal(await heading(), "Spend in Link", "never sent to Link, where it could still be approved");
     assert.deepEqual(await app.run(`[...${spa}.querySelectorAll('.u-chip')].map((c) => c.textContent.trim())`), ["Denied", "Cancellation not confirmed"], "never that Link approved it");
     const buttons = () => app.run(`[...${spa}.querySelectorAll('button')].map((b) => b.textContent.trim() + (b.classList.contains('pri') ? '*' : ''))`);
-    assert.deepEqual(await buttons(), ["Check status"]);
+    assert.deepEqual(await buttons(), ["Cancel again"]);
     await app.run(`(globalThis.__check = ${spa}.querySelector('.spa-acts .u-btn'), globalThis.__check.focus(), true)`);
     assert.deepEqual(rows(hub, "notice").filter((n) => n.key?.endsWith(`:${ask}`)), []);
     const color = (words) => app.run(`(() => { const chip = [...${spa}.querySelectorAll('.u-chip')].find((c) => c.textContent.trim() === ${J(words)}); const p = document.createElement('i'); p.style.color = 'var(--u-fault)'; chip.append(p); const said = [getComputedStyle(chip).color, getComputedStyle(p).color]; p.remove(); return said; })()`);
@@ -260,8 +277,12 @@ test("a denied spend's open page says what Link did as the hub hears it, and the
     assert.equal(notCancelled, red, "a fault's word is red");
     const [denied, fault] = await color("Denied");
     assert.notEqual(denied, fault, "the member's no is quiet beside it");
-    assert.deepEqual(await buttons(), ["Open in Link*", "Check status"], "known to be approved: looked at there first");
-    assert.equal(await app.run(`document.activeElement === globalThis.__check && globalThis.__check.textContent.trim() === 'Check status'`), true, "the button they were on keeps the focus");
+    assert.deepEqual(await buttons(), ["Open in Link*", "Cancel again"], "known to be approved: looked at there first");
+    // For another sum than was asked for, the card says for what, as its notice does, and not what to do of it.
+    assert.equal(await app.run(`!!${spa}.querySelector('.spa-step-m')`), false, "for what was asked, nothing more");
+    became("requires_action", { kind: "not_cancelled", display_message: "Link approved 95.00 USD. Check the payment in Link." });
+    await app.until(`${spa}?.querySelector('.spa-step-m')?.textContent.trim() === 'Link approved 95.00 USD.'`, 15_000);
+    assert.equal(await app.run(`document.activeElement === globalThis.__check && globalThis.__check.textContent.trim() === 'Cancel again'`), true, "the button they were on keeps the focus");
     assert.deepEqual(notices().map((n) => [n.for_member, n.past ?? false, n.thread]), [[true, false, thread]]);
     await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
     const row = `document.querySelector('.main.akn [data-notice-id="${notices()[0].id}"]')`;
@@ -273,7 +294,7 @@ test("a denied spend's open page says what Link did as the hub hears it, and the
     await app.run(`(${row}.querySelector('button[data-notice]').click(), true)`);
     const foot = `document.querySelector('.akn-focus .akn-actions')`;
     await app.until(`!!${foot}?.querySelector('a.btn.pri')`, 15_000);
-    assert.deepEqual(await app.run(`[...${foot}.querySelectorAll('a, button')].slice(0, 2).map((b) => [b.tagName, b.textContent.trim(), b.classList.contains('pri')])`), [["A", "Open in Link", true], ["BUTTON", "Dismiss", false]]);
+    assert.deepEqual(await app.run(`[...${foot}.querySelectorAll('a, button')].slice(0, 3).map((b) => [b.tagName, b.textContent.trim(), b.classList.contains('pri')])`), [["A", "Open in Link", true], ["BUTTON", "Open ask", false], ["BUTTON", "Dismiss", false]]);
     assert.deepEqual(await app.run(`(() => { const a = ${foot}.querySelector('a.btn.pri'); return [a.href, a.target, a.rel, document.querySelectorAll('.akn-focus .rbk-link').length]; })()`), [`https://app.link.com/spend-requests/${request}`, "_blank", "noopener noreferrer", 0]);
     assert.equal(await app.run(`getComputedStyle(${foot}.querySelector('a.btn.pri')).textDecorationLine`), "none", "a button's words, never underlined as a link's");
     // An agent's notice with one link: a card with its address, and Dismiss the filled button.
@@ -282,6 +303,34 @@ test("a denied spend's open page says what Link did as the hub hears it, and the
     await app.run(`(location.hash = ${J(`#/inbox/notice/${theirs}`)}, true)`);
     await app.until(`document.querySelectorAll('.akn-focus[data-notice="${theirs}"] .rbk-link').length === 1`, 15_000);
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.akn-focus[data-notice="${theirs}"] .akn-actions .pri')].map((b) => [b.tagName, b.textContent.trim()])`), [["BUTTON", "Dismiss"]]);
+    assert.equal(await app.run(`document.querySelector('.akn-focus[data-notice="${theirs}"] .akn-actions').textContent.includes('Open ask')`), false, "it is about no ask");
+
+    // From the notice to its ask, where it is cancelled again. Beside the list the ask takes the notice's place, as whatever
+    // opens there does, and the notice is one press away in the list still.
+    const told = notices()[0].id;
+    await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
+    await app.until(`!!${row}?.getClientRects().length`, 15_000);
+    await app.run(`(${row}.querySelector('button[data-notice]').click(), true)`);
+    const way = `[...document.querySelectorAll('.akn-focus[data-notice="${told}"] .akn-actions button')].find((b) => b.textContent.trim() === 'Open ask')`;
+    await app.until(`!!${way}`, 15_000);
+    const stack = await app.run("history.length");
+    await app.run(`(${way}.click(), true)`);
+    await app.until(`location.hash === ${J(`#/inbox/${ask}`)} && !!${spa}`, 15_000);
+    assert.equal(await app.run("history.length"), stack, "written over the notice's entry");
+    assert.deepEqual(await buttons(), ["Open in Link*", "Cancel again"]);
+    await app.until(`!!${row}?.getClientRects().length`, 15_000);
+    await app.run(`(${row}.querySelector('button[data-notice]').click(), true)`);
+    await app.until(`!!${way}`, 15_000);
+
+    // With no room for the list beside it, the notice is a page of its own, and Back from the ask is to it.
+    const wide = (width) => app.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 0, mobile: false });
+    await wide(1100);
+    await app.until(`!${row}?.getClientRects().length && !!${way}`, 15_000);
+    await app.run(`(${way}.click(), true)`);
+    await app.until(`location.hash === ${J(`#/inbox/${ask}`)} && !!${spa}`, 15_000);
+    await app.run(`(history.back(), true)`);
+    await app.until(`location.hash === ${J(`#/inbox/notice/${told}`)} && !!${way}`, 15_000);
+    await wide(1440);
 
     // Cancelled there now: both say it is over.
     await app.run(`(location.hash = ${J(`#/inbox/${ask}`)}, true)`);
@@ -315,8 +364,8 @@ test("a denied spend whose cancel Link has not confirmed is checked again, and t
     const HOLD = { kind: "terms_changed", display_message: "Link approved 95.00 USD. Check the payment in Link before making a new request." };
     // Over at Link, told as the hub does: of one that only waited, by their own no alone.
     for (const [request, vendor, held, buttons, words, over, last] of [
-      ["lsrq_9WaitedExample", "Northwind Rentals", false, ["Check status"], ["Denied", "Cancellation not confirmed"], "denied", "Denied"],
-      ["lsrq_9ApprovedExample", "Lakeside Print", true, ["Open in Link", "Check status"], ["Denied", "Approved in Link", "Cancellation not confirmed"], "canceled", "Cancelled"],
+      ["lsrq_9WaitedExample", "Northwind Rentals", false, ["Cancel again"], ["Denied", "Cancellation not confirmed"], "denied", "Denied"],
+      ["lsrq_9ApprovedExample", "Lakeside Print", true, ["Open in Link", "Cancel again"], ["Denied", "Approved in Link", "Cancellation not confirmed"], "canceled", "Cancelled"],
     ]) {
       const title = `Pay 86.00 USD to ${vendor}`;
       const url = `https://app.link.com/spend-requests/${request}`;
@@ -334,12 +383,12 @@ test("a denied spend whose cancel Link has not confirmed is checked again, and t
       assert.deepEqual(await drawn(), [buttons, words, ["Cancellation not confirmed"]], vendor);
       assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth + 1`), true, "nothing wider than the phone");
       assert.deepEqual(notices().map((n) => [n.for_member, n.past ?? false, n.links[0].url]), held ? [[true, false, url]] : []);
-      if (held) assert.match(notices()[0].text, /^Cancellation not confirmed in Link\n\n86\.00 USD requested for Lakeside Print\. You denied it, but Link approved a payment\. Check the payment in Link\.$/);
+      if (held) assert.match(notices()[0].text, /^Cancellation not confirmed in Link\n\n86\.00 USD requested for Lakeside Print\. You denied it, but Link approved 95\.00 USD\. Check the payment in Link\.$/);
 
       assert.equal(await app.run(`${spa}.querySelector('.spa-step-m')?.textContent.trim() ?? ''`), held ? "Link approved 95.00 USD." : "", "what Link approved, and nothing of a new request");
       if (!held) {
         const toasts = () => app.run(`[...document.querySelectorAll('.u-toast-card')].map((t) => t.textContent)`);
-        assert.ok(await app.run(`(() => { const b = [...${spa}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Check status'); b?.click(); return !!b; })()`));
+        assert.ok(await app.run(`(() => { const b = [...${spa}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel again'); b?.click(); return !!b; })()`));
         await app.until(`[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes('Not confirmed'))`, 15_000);
         assert.ok(!(await toasts()).some((words) => words.includes("Checked")), "never said to be checked where Link gave no word");
         assert.deepEqual(await drawn(), [buttons, words, ["Cancellation not confirmed"]], "as it was");
@@ -410,17 +459,17 @@ for (const d of [
           plain: getComputedStyle(f.querySelector('a')).textDecorationLine,
         };
       })()`);
-      const words = (link) => [...(d.phone ? ["Open thread"] : []), "Dismiss", link];
+      const words = (link) => ["Open ask", "Dismiss", link];
       assert.deepEqual(await buttons(), { words: words("Open in Link*"), whole: true, plain: "none" });
       assert.equal(await app.run(`document.querySelectorAll('.akn-focus .rbk-link, .mbi-sheet .rbk-link').length`), 0, "its link is said once");
       // Down to the narrowest phone each button holds its mark and words clear of its round ends, the row going to two if it must.
-      if (d.phone) {
+      const fits = async (foot, buttons) => {
         for (const width of [360, 320, d.width]) {
           await app.send("Emulation.setDeviceMetricsOverride", { width, height: d.height, deviceScaleFactor: 0, mobile: true });
           await app.until(`innerWidth === ${width} && ${foot}.getBoundingClientRect().width === ${width}`, 5_000);
           const tight = await app.run(`(() => {
             const box = ${foot}.getBoundingClientRect();
-            return [...${foot}.querySelectorAll('.u-btn')].map((b) => {
+            return [...${foot}.querySelectorAll(${J(buttons)})].map((b) => {
               const r = b.getBoundingClientRect(), words = document.createRange();
               words.selectNodeContents(b);
               const w = words.getBoundingClientRect();
@@ -429,7 +478,8 @@ for (const d of [
           })()`);
           assert.deepEqual(tight, [], `at ${width}px`);
         }
-      }
+      };
+      if (d.phone) await fits(foot, ".u-btn");
 
       // A reply written: Send is the one filled, and both step back; emptied, Link leads again.
       await app.run(`(${line}.focus(), true)`);
@@ -441,8 +491,68 @@ for (const d of [
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 });
       await app.until(`!${foot}.querySelector('.nc-go')`, 5_000);
       assert.deepEqual((await buttons()).words, words("Open in Link*"));
+
+      // The ask, from the notice: the sheet goes with it.
+      await app.run(`([...${foot}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Open ask').click(), true)`);
+      const asked = `document.querySelector('.spa[data-request-id="${request}"]')`;
+      await app.until(`location.hash === ${J(`#/inbox/${ask}`)} && !document.querySelector('.u-sheet.mbi-sheet') && !!${asked}`, 15_000);
+      assert.ok(await app.run(`[...${asked}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Cancel again')`));
+
+      // The same notice on a phone's page of its own, opened by its address: its three buttons as clear of their ends.
+      if (d.phone) {
+        await app.run(`(location.hash = ${J(`#/inbox/notice/${notice}`)}, true)`);
+        const page = `document.querySelector('.akn-focus[data-notice="${notice}"] .akn-foot')`;
+        await app.until(`!!${page}?.querySelector('a[href="${url}"]') && !!${page}.querySelector('.nc-line textarea')`, 15_000);
+        assert.deepEqual((await app.run(`[...${page}.querySelectorAll('.akn-actions > .btn')].map((b) => b.textContent.trim())`)).sort(), ["Dismiss", "Open ask", "Open in Link"]);
+        await fits(page, ".akn-actions > .btn");
+      }
     } finally {
       await app.close();
     }
   });
 }
+
+test("a spend denied in words reads as any denied one, and Inbox History still says that its cancel is not confirmed", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
+  try {
+    const hub = app.hub;
+    cmd(hub, "thread.create", { project: app.world.projects[0], title: "Book the lunch" });
+    const thread = rows(hub, "thread").find((t) => t.title === "Book the lunch").id;
+    const seat = (name, args) => execFileSync(HUB, ["cmd", name, J(args), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    const denied = {};
+    for (const [vendor, request, value] of [["Corner Catering", "lsrq_9WordsExample", { kind: "text", text: "Use the other card" }], ["Lakeside Print", "lsrq_9NoExample", { kind: "no" }]]) {
+      const title = `Pay 140.00 USD to ${vendor}`;
+      seat("ask.raise", { thread, title, context: "This thread asked to pay with Stripe Link.", parts: [{ id: "spend", kind: "spend", vendor, item: "Lunch for ten", amount: 14000, currency: "usd", how_often: "once", integration_id: "stripe-link", approval_url: `https://app.link.com/spend-requests/${request}`, spend_request_id: request, approval_status: "pending_approval" }], blocking: false });
+      const ask = rows(hub, "ask").find((a) => a.title === title).id;
+      cmd(hub, "ask.answer", { ask, part: "spend", value, through: "the app" });
+      await notHeard(hub, ask);
+      denied[vendor] = { ask, request };
+    }
+    const { ask, request } = denied["Corner Catering"];
+    const spa = `document.querySelector('.main.akv .spa[data-request-id="${request}"]')`;
+    const chips = () => app.run(`[...${spa}.querySelectorAll('.u-chip')].map((c) => c.textContent.trim())`);
+    await app.run(`(location.hash = ${J(`#/inbox/${ask}`)}, true)`);
+    await app.until(`!!${spa}?.querySelector('.spa-acts .u-btn')`, 30_000);
+    assert.deepEqual(await chips(), ["Denied", "Cancellation not confirmed"], "never that it waits for approval");
+    const entry = (id) => `(document.querySelector('.ih-row[data-entry="${id}"] .ih-pv')?.textContent ?? '')`;
+    await app.run(`(location.hash = '#/inbox/history', true)`);
+    await app.until(`!!${entry(ask)}`, 30_000);
+    assert.deepEqual([await app.run(entry(ask)), await app.run(entry(denied["Lakeside Print"].ask))], ["Denied; Cancellation not confirmed; Use the other card", "Denied; Cancellation not confirmed"]);
+    // What is left of it stands out of the row's grey, as what waits does; nothing else of the line.
+    assert.deepEqual(await app.run(`(() => {
+      const line = document.querySelector('.ih-row[data-entry="${ask}"] .ih-pv'), left = [...line.querySelectorAll('.ih-left')], ink = document.createElement('i');
+      ink.style.color = 'var(--u-text)';
+      line.append(ink);
+      const said = [left.map((e) => e.textContent), getComputedStyle(left[0]).color === getComputedStyle(ink).color, getComputedStyle(line).color === getComputedStyle(ink).color];
+      ink.remove();
+      return said;
+    })()`), [["Cancellation not confirmed"], true, false]);
+    // The seat takes their words for a no as well: over at Link now, and nothing is left to say.
+    seat("hub.ask_spend_status", { ask, spend_request_id: request, approval_status: "canceled" });
+    await app.run(`(location.hash = ${J(`#/inbox/${ask}`)}, true)`);
+    await app.until(`!!${spa} && !${spa}.querySelector('button')`, 15_000);
+    assert.deepEqual(await chips(), ["Cancelled"]);
+  } finally {
+    await app.close();
+  }
+});

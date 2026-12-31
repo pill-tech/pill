@@ -1,6 +1,7 @@
 // A spend approved in Link (Stripe Link, waves/active #21325): a `spend` part the hub raised from an agent's spend
 // request. The member approves it in the Link app, never with a yes here: "Approve in Link" opens the request's own
-// page (https alone), "Check status" asks Link now (`integration.spend_check`), and "Deny" answers no. The hub watches
+// page (https alone), "Check status" asks Link now (`integration.spend_check`), and "Deny" answers no. After a no that
+// Link has not said it cancelled, the same command cancels it there again, so it is "Cancel again". The hub watches
 // the request and settles the part itself once Link says approved, denied, expired or cancelled; the asking thread
 // wakes then. A step-up Link asks for (`requires_action`) is drawn above the actions with its own button. One
 // component for an ask's page in Inbox and for its card (a thread's, the phone's Inbox), open and settled alike, as
@@ -28,7 +29,8 @@ import { expectRev } from "./expect";
 import { release } from "./held";
 import { ANSWER_EARLIER, isInactiveRefusal } from "./refusal";
 import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
-import { HELD_WORD, actionWord, amountWords, answeredStatus, approvedInLink, checkedWord, countdown, heldWord, heldYes, howOften, readSpendPart, resumesChip, settled, spendHeading, statusWord, stillUnconfirmed, uncancelled } from "./spendApproval";
+import { amountWords, answeredStatus, approvedInLink, countdown, heldYes, howOften, readSpendPart, settled, spendHeading, statusWord, uncancelled } from "./spendApproval";
+import { HELD_WORD, actionWord, cancelledWord, checkedWord, heldWord, resumesChip, stepMessage } from "./spendStep";
 import { useParked } from "../thread/parked";
 import "../design/stripe-link.css";
 import { t } from "../i18n/t";
@@ -107,14 +109,20 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     setWhy("");
     const a = await spendCheck({ ask: askId(), request: x().requestId || undefined });
     setBusy("");
-    if (!a.ok) return void setWhy(plainWords(a.reason, t("asks.link.notChecked")) || t("asks.link.notChecked"));
+    if (!a.ok) {
+      // After a no it was a cancel that did not go out, as a Deny that did not.
+      const failed = answer() ? t("asks.notSent") : t("asks.link.notChecked");
+      return void setWhy(plainWords(a.reason, failed) || failed);
+    }
     const st = str(a.output.approval_status).toLowerCase();
     if (st) setChecked(st);
     // Answered, the ask is read from the hub's record, which an older hub never says has moved.
     if (answer()) askMoved(askId());
     const done = a.output.settled !== false;
     // One still not known to be cancelled is said to be just that: Link may not have been reached at all.
-    toast(!answer() ? checkedWord(st, done) : stillUnconfirmed(done, x().next) ? t("inbox.notConfirmedYet") : t("asks.link.checked"));
+    const said = !answer() ? checkedWord(st, done) : cancelledWord(st, done, x().next);
+    // A cancel not known to have worked is no success: the tick is for one that is over.
+    toast({ text: said, icon: answer() && !done ? "i-warn" : undefined });
   };
 
   /** Deny: the one answer given here, in one `ask.answer` of its own. */
@@ -152,13 +160,14 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   /** Answered no, and Link not known to have cancelled it: what is left is to look at it there, and to check again. Never
    *  another answer. */
   const unsettled = () => !!answer() && !!props.checks && uncancelled(x());
-  /** As wide while it checks, the spinner over its words' own place, so nothing beside it moves under a pointer. */
+  /** Asks Link where it stands; after a no, cancels it there again, and says so. As wide while it does, the spinner over its
+   *  words' own place, so nothing beside it moves under a pointer. */
   const CheckStatus = () => (
     <Btn aria-busy={busy() === "check" ? "true" : undefined} disabled={busy() !== ""} onClick={() => void check()}>
       <span class="spa-check">
-        <span class={{ "spa-check-w": true, going: busy() === "check" }}>{t("asks.link.check")}</span>
+        <span class={{ "spa-check-w": true, going: busy() === "check" }}>{answer() ? t("asks.link.cancelAgain") : t("asks.link.check")}</span>
         <Show when={busy() === "check"}>
-          <Spin label={t("asks.link.checking")} />
+          <Spin label={answer() ? t("asks.link.cancelling") : t("asks.link.checking")} />
         </Show>
       </span>
     </Btn>
@@ -234,10 +243,7 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
                 <Chip class={n().unconfirmed || n().kind === "not_cancelled" ? "slink-fault" : undefined}>{heldWord(n())}</Chip>
               </Show>
             </div>
-            {/* Not cancelled: the heading and Open in Link say what to do already. */}
-            <Show when={n().message && n().kind !== "not_cancelled"}>
-              <p class="spa-step-m">{n().message}</p>
-            </Show>
+            <Show when={stepMessage(n())}>{(said) => <p class="spa-step-m">{said()}</p>}</Show>
             <Show when={props.live && n().url}>
               <div class="spa-acts">
                 <Btn kind={verifying() ? "pri" : undefined} icon="i-open" onClick={() => open(n().url)}>

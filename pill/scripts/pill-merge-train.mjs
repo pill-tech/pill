@@ -905,6 +905,19 @@ export function aiAttribution(git, range) {
     });
 }
 
+const AI_REWRITE = `set -o pipefail
+. "$1" || exit 2
+trailers="$(wip_ai_trailers "$2..$3")" || exit 3
+identities="$(wip_ai_identities "$2..$3")" || exit 3
+wip_rewrite_advice "$2" origin/main "$3" "$trailers" "$identities"`;
+
+/** How to rewrite the commits aiAttribution finds in `<base>..<head>`, by wip-common.sh's own wip_rewrite_advice: one numbered step a line. */
+export function aiRewriteAdvice(git, base, head) {
+  const res = run("bash", ["-c", AI_REWRITE, "pill-merge-train", WIP_COMMON, base, head], { cwd: git.repo, env: git.env });
+  if (res.code !== 0) throw new Error(`AI attribution advice for ${base}..${head} failed (${res.code}): ${(res.stderr || res.stdout || String(res.error || "")).trim()}`);
+  return res.stdout.split("\n").filter(Boolean);
+}
+
 /** wip-common.sh's AI author/committer test over `<role> <name> <email>` lines on stdin: prints the AI ones as `<role>: <name> <email>`. */
 const AI_IDENTITY_SCAN = `set -o pipefail
 . "$1" || exit 2
@@ -1061,7 +1074,7 @@ export function stackBranches(git, base, cands, resolved, { lane } = {}) {
         kind: "ai-attribution",
         files: [],
         findings: ai.map((f) => `${f.commit} ${f.text}`),
-        identity: ai.some((f) => f.kind === "identity"),
+        rewrite: aiRewriteAdvice(git, tip, sha),
         reason: `carries AI attribution (${aiSummary(ai)}); re-cut it cleanly without AI attribution (CONTRIBUTING.md, \`no_ai_attribution\`)`,
       });
       continue;
@@ -2101,62 +2114,182 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/node/src/integrations.rs"]],
   ["pill/desktop/Info.plist", ["pill/crates/node/src/update.rs"]],
   ["pill/mobile/test-vectors/ota-verify-vectors.json", ["pill/crates/release/tests/ota_vectors.rs"]],
-  ["pill/packaging/macos-node/Info.plist", ["pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
+  ["pill/packaging/macos-node/Info.plist", ["pill/crates/files/src/volumes.rs", "pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
   ["pill/packaging/macos-node/en.lproj/InfoPlist.strings", ["pill/crates/node/src/update.rs"]],
+  ["pill/plugins/integrations/adeu/pill-plugin.json", ["pill/crates/plugin/tests/argparse_clusters.rs", "pill/crates/plugin/tests/legal_core_builtins.rs"]],
   ["pill/plugins/integrations/agent-browser/AUDIT.md", ["pill/crates/plugin/tests/integration_manifest.rs"]],
   ["pill/plugins/integrations/agent-browser/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/apple-calendar/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
-  ["pill/plugins/integrations/apple-notes/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
-  ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/aws_integration.rs", "pill/crates/plugin/tests/macos_pkg.rs"]],
-  ["pill/plugins/integrations/better-stack/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
+  ["pill/plugins/integrations/alibaba-cloud/pill-plugin.json", ["pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/alpha-vantage/pill-plugin.json", ["pill/crates/plugin/src/integration.rs"]],
+  ["pill/plugins/integrations/amplitude/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],
+  ["pill/plugins/integrations/appdrop/pill-plugin.json", ["pill/crates/plugin/tests/exec_helpers.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/apple-calendar/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/macos_wave2d.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/apple-notes/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/apple-reminders/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/macos_wave2d.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/argocd/pill-plugin.json", ["pill/crates/plugin/tests/setup_check_proofs.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/asana/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/attio/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/aws_integration.rs", "pill/crates/plugin/tests/macos_pkg.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/azure/pill-plugin.json", ["pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/bamboohr/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/beancount/pill-plugin.json", ["pill/crates/plugin/tests/accounting_books.rs"]],
+  ["pill/plugins/integrations/better-stack/pill-plugin.json", ["pill/crates/hub/tests/integration_mcp_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/setup_check_proofs.rs"]],
   ["pill/plugins/integrations/betterleaks/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/bigcapital/pill-plugin.json", ["pill/crates/plugin/tests/bigcapital_books.rs"]],
-  ["pill/plugins/integrations/browser-use-cloud/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/retention_e2e.rs"]],
-  ["pill/plugins/integrations/cloudflare/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/node/src/integrations.rs", "pill/crates/plugin/tests/cloudflare_integration.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/bigcapital/pill-plugin.json", ["pill/crates/plugin/tests/bigcapital_books.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/box/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/browser-use-cloud/pill-plugin.json", ["pill/crates/hub/tests/integration_static_headers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/retention_e2e.rs", "pill/crates/plugin/tests/custom_host_remote_mcp.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/bruno/pill-plugin.json", ["pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
+  ["pill/plugins/integrations/buildkite/pill-plugin.json", ["pill/crates/plugin/src/integration.rs"]],
+  ["pill/plugins/integrations/burp-suite/pill-plugin.json", ["pill/crates/plugin/tests/argparse_clusters.rs"]],
+  ["pill/plugins/integrations/cadquery/pill-plugin.json", ["pill/crates/plugin/tests/design_3d_cad_builtins.rs"]],
+  ["pill/plugins/integrations/calendly/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/canny/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],
+  ["pill/plugins/integrations/canva/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/circleci/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/citeurl/pill-plugin.json", ["pill/crates/plugin/tests/argparse_clusters.rs", "pill/crates/plugin/tests/legal_core_builtins.rs"]],
+  ["pill/plugins/integrations/cloudflare/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/node/src/integrations.rs", "pill/crates/plugin/tests/cloudflare_integration.rs", "pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/coingecko/pill-plugin.json", ["pill/crates/hub/tests/views/view_contracts_conformance.rs"]],
+  ["pill/plugins/integrations/comfyui/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/confluence/pill-plugin.json", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
   ["pill/plugins/integrations/conftest/", ["pill/crates/plugin/tests/pinned_config_file.rs"]],
   ["pill/plugins/integrations/conftest/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/contabo/", ["pill/crates/plugin/tests/pinned_config_file.rs", "pill/crates/plugin/tests/secret_config_file.rs"]],
-  ["pill/plugins/integrations/contabo/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/contabo/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/courtlistener/", ["pill/crates/hub/tests/retention_e2e.rs"]],
+  ["pill/plugins/integrations/courtlistener/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/datadog/pill-plugin.json", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/dia/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/diff-pdf/pill-plugin.json", ["pill/crates/plugin/tests/macos_wave2d.rs"]],
+  ["pill/plugins/integrations/digitalocean/pill-plugin.json", ["pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/docker/AUDIT.md", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/docker/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
   ["pill/plugins/integrations/dropbox/", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
   ["pill/plugins/integrations/elevenlabs/", ["pill/crates/plugin/tests/elevenlabs.rs"]],
-  ["pill/plugins/integrations/emails/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/emails/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/exec_helpers.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/exa/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/ffmpeg/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
-  ["pill/plugins/integrations/flighty/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations/tests/catalog.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/figma/pill-plugin.json", ["pill/crates/plugin/tests/design_3d_cad_builtins.rs"]],
+  ["pill/plugins/integrations/firebase/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/flighty/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/flyctl/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/forgejo/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
+  ["pill/plugins/integrations/front/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/gcp/AUDIT.md", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/gcp/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations/tests/catalog.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/setup_check_proofs.rs"]],
+  ["pill/plugins/integrations/gitlab/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/gltf-tools/pill-plugin.json", ["pill/crates/plugin/tests/design_3d_cad_builtins.rs"]],
   ["pill/plugins/integrations/google-analytics/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
-  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
-  ["pill/plugins/integrations/jira/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
+  ["pill/plugins/integrations/google-places/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_mcp_triggers.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/plugin/tests/remote_mcp_oauth.rs", "pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/schema_validation.rs", "pill/crates/plugin/tests/tier_tools.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/govinfo/pill-plugin.json", ["pill/crates/plugin/tests/legal_core_builtins.rs"]],
+  ["pill/plugins/integrations/grafana/pill-plugin.json", ["pill/crates/plugin/tests/tier_tools.rs"]],
+  ["pill/plugins/integrations/growthbook/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],
+  ["pill/plugins/integrations/gusto/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/helm/AUDIT.md", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/helm/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/heroku/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/hetzner-cloud/pill-plugin.json", ["pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/hostinger/pill-plugin.json", ["pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/hubspot/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/huggingface/pill-plugin.json", ["pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/macos_wave2d.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/inbody/AUDIT.md", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/inbody/pill-plugin.json", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/jira/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/jupyter/pill-plugin.json", ["pill/crates/plugin/tests/int8b_integrations.rs"]],
+  ["pill/plugins/integrations/kicad/pill-plugin.json", ["pill/crates/plugin/tests/design_3d_cad_builtins.rs"]],
+  ["pill/plugins/integrations/kubectl/AUDIT.md", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/kubectl/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/launchdarkly/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],
+  ["pill/plugins/integrations/linear/pill-plugin.json", ["pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/mcp_triggers_w2b.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/linode/pill-plugin.json", ["pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
   ["pill/plugins/integrations/microsoft-365/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
-  ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integration_triggers.rs"]],
+  ["pill/plugins/integrations/miro/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/mixpanel/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],
+  ["pill/plugins/integrations/mlflow/pill-plugin.json", ["pill/crates/plugin/tests/int8b_integrations.rs"]],
+  ["pill/plugins/integrations/netlify/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/nextcloud-talk/pill-plugin.json", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/tier_tools.rs"]],
+  ["pill/plugins/integrations/openalex/pill-plugin.json", ["pill/crates/plugin/tests/int8b_integrations.rs"]],
+  ["pill/plugins/integrations/openbao/pill-plugin.json", ["pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/openscad/pill-plugin.json", ["pill/crates/hub/tests/views/view_contracts_conformance.rs"]],
+  ["pill/plugins/integrations/opentimelineio/pill-plugin.json", ["pill/crates/plugin/tests/argparse_clusters.rs"]],
   ["pill/plugins/integrations/opentofu/AUDIT.md", ["pill/crates/plugin/tests/builtin_blocked_flags.rs"]],
-  ["pill/plugins/integrations/pandoc/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations/tests/planning.rs", "pill/crates/hub/src/integrations/tests/tools.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/quickbooks/pill-plugin.json", ["pill/crates/hub/tests/oauth_broker_cli.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/opentofu/pill-plugin.json", ["pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
+  ["pill/plugins/integrations/osv-scanner/pill-plugin.json", ["pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
+  ["pill/plugins/integrations/pagerduty/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/pandadoc/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/pandoc/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs", "pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
+  ["pill/plugins/integrations/paypal/pill-plugin.json", ["pill/crates/plugin/tests/int8b_integrations.rs"]],
+  ["pill/plugins/integrations/pdfcpu/pill-plugin.json", ["pill/crates/plugin/tests/design_3d_cad_builtins.rs"]],
+  ["pill/plugins/integrations/pendo/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],
+  ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations/tests/planning.rs", "pill/crates/hub/src/integrations/tests/tools.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs", "pill/crates/plugin/tests/tier_tools.rs"]],
+  ["pill/plugins/integrations/personio/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/planetscale/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/posthog/pill-plugin.json", ["pill/crates/hub/tests/integration_static_headers.rs", "pill/crates/plugin/tests/exec_helpers.rs"]],
+  ["pill/plugins/integrations/productboard/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],
+  ["pill/plugins/integrations/prowler/pill-plugin.json", ["pill/crates/plugin/tests/argparse_clusters.rs", "pill/crates/plugin/tests/exec_helpers.rs"]],
+  ["pill/plugins/integrations/proxmox/AUDIT.md", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/proxmox/pill-plugin.json", ["pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/qpdf/pill-plugin.json", ["pill/crates/plugin/tests/macos_wave2d.rs"]],
+  ["pill/plugins/integrations/quickbooks/pill-plugin.json", ["pill/crates/hub/tests/oauth_broker_cli.rs", "pill/crates/plugin/tests/routine_triggers.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/railway/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs"]],
   ["pill/plugins/integrations/replicate/AUDIT.md", ["pill/crates/plugin/tests/macos_wave2d.rs"]],
+  ["pill/plugins/integrations/replicate/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/resend/pill-plugin.json", ["pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/rippling/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
   ["pill/plugins/integrations/run-cloud/", ["pill/crates/proto/tests/integration_sessions.rs"]],
+  ["pill/plugins/integrations/run-cloud/pill-plugin.json", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs", "pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
   // Read to say it is not there yet: whatever lands in it is that test's.
   ["pill/plugins/integrations/safe-docx/", ["pill/crates/plugin/tests/legal_core_builtins.rs"]],
-  ["pill/plugins/integrations/splunk/pill-plugin.json", ["pill/crates/hub/tests/integrations/splunk_remote_mcp.rs"]],
+  ["pill/plugins/integrations/sanity/pill-plugin.json", ["pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/sentry/pill-plugin.json", ["pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/seqkit/pill-plugin.json", ["pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
+  ["pill/plugins/integrations/shippo/pill-plugin.json", ["pill/crates/plugin/tests/int8b_integrations.rs"]],
+  ["pill/plugins/integrations/shopify/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/slack/pill-plugin.json", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs", "pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/splunk/pill-plugin.json", ["pill/crates/hub/tests/integrations/splunk_remote_mcp.rs", "pill/crates/plugin/tests/custom_host_remote_mcp.rs", "pill/crates/plugin/tests/remote_mcp_oauth.rs", "pill/crates/plugin/tests/setup_check_proofs.rs"]],
+  ["pill/plugins/integrations/statsig/pill-plugin.json", ["pill/crates/plugin/tests/integrations_product_flags.rs"]],
   ["pill/plugins/integrations/stripe-link/", ["pill/crates/plugin/tests/stripe_link.rs"]],
-  ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/integration_manifest.rs"]],
-  ["pill/plugins/integrations/todoist/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_suggest.rs"]],
-  ["pill/plugins/integrations/uber/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
-  ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/stripe-link/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/stripe/pill-plugin.json", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/tailscale/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
+  ["pill/plugins/integrations/tectonic/pill-plugin.json", ["pill/crates/plugin/tests/int8b_integrations.rs"]],
+  ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/hub/tests/integration_mcp_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/tesseract-ocr/pill-plugin.json", ["pill/crates/plugin/tests/macos_wave2d.rs"]],
+  ["pill/plugins/integrations/todoist/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_suggest.rs", "pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/trivy/pill-plugin.json", ["pill/crates/plugin/src/integration.rs"]],
+  ["pill/plugins/integrations/uber/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/exec_helpers.rs", "pill/crates/plugin/tests/schema_validation.rs", "pill/crates/plugin/tests/whitespace_flag_bypass.rs"]],
+  ["pill/plugins/integrations/vercel/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/vultr/pill-plugin.json", ["pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
   ["pill/plugins/integrations/wacli/", ["pill/crates/plugin/tests/tier_runtime.rs"]],
-  ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
-  ["pill/plugins/integrations/whoop/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
+  ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/whoop/AUDIT.md", ["pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/whoop/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs", "pill/crates/plugin/tests/mcp_triggers_w2b.rs"]],
+  ["pill/plugins/integrations/wp-cli/pill-plugin.json", ["pill/crates/plugin/tests/macos_wave2d.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/xero/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
   ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/a3b2_profiles.rs"]],
-  ["pill/plugins/integrations/zendesk/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
-  ["pill/plugins/integrations/zoho-cliq/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
+  ["pill/plugins/integrations/zendesk/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/zoho-books/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/zoho-cliq/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
+  ["pill/plugins/integrations/zoho-crm/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/zoho-desk/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/zoho-mail/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/zoho-projects/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/zoho-workdrive/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/zoom/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/zotero/pill-plugin.json", ["pill/crates/plugin/tests/int8b_integrations.rs"]],
   ["pill/plugins/linq/", ["pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/bin/pill-linq.rs"]],
   ["pill/plugins/photon/", ["pill/crates/plugin/src/bin/pill-photon.rs"]],
+  ["pill/plugins/photon/pill-plugin.json", ["pill/crates/hub/src/cards/channel.rs"]],
   ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/channels/replies.rs"]],
+  ["pill/plugins/sendblue/pill-plugin.json", ["pill/crates/hub/src/cards/channel.rs"]],
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
   ["pill/plugins/template-integration/icon.svg", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations/tests/planning.rs", "pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/hub/src/integrations/tests/tools.rs", "pill/crates/hub/src/integrations/vault_lease.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/scripts/audit-integrations.mjs", ["pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/mcp_triggers_w3v3b.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/scripts/audit-integrations.mjs", ["pill/crates/hub/tests/tools/telemetry.rs", "pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/mcp_triggers_w3v3b.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/harness-smoke-install.sh", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs", "pill/crates/plugin/tests/tui/shots.rs", "pill/crates/tui/src/host.rs"]],
   ["pill/scripts/maintainers_allowed_signers", ["pill/crates/release/tests/openssh.rs"]],
@@ -2171,7 +2304,9 @@ export const RUNTIME_READS = Object.freeze([
 export const RUNTIME_READS_LEFT_TO_CI = Object.freeze([
   // Read whole (Catalog::load, manifest sweeps in some 30 pill-plugin and pill-hub targets): the offline audit
   // checks the catalog, and a manifest-only change stays Rust-free (lane A, C-leaf). One manifest read by name
-  // is RUNTIME_READS'.
+  // is RUNTIME_READS', but for pill-plugin's builtin_blocked_flags.rs and integration_manifest.rs, which name too
+  // much of the catalog (some 70 and 110 of its 249): their computed joins stay here, so that most manifest changes
+  // don't compile them.
   ["pill/plugins", "*", "the built-in catalog, read whole"],
   ["pill/plugins/integrations", "*", "the built-in integrations, read whole"],
   ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations/tests/catalog.rs"], "written from every built-in's manifest, so as they are"],
@@ -4760,15 +4895,16 @@ function ejectBody(entry, e) {
   if (e.kind === "ai-attribution") {
     const shown = e.findings.slice(0, 20);
     lines.push("", "AI attribution on the branch (commit, then the trailer or the `author:`/`committer:`):", ...shown.map((f) => `- ${codeSpan(f)}`));
-    if (e.findings.length > shown.length) lines.push(`- (and ${e.findings.length - shown.length} more)`);
-    lines.push("", "Reword those commits to drop the AI trailers");
-    if (e.identity) {
-      // Onto origin/main, never from the oldest hit: that would replay (and re-author) main's own commits a merge of
-      // main brought into the branch.
-      lines[lines.length - 1] +=
-        "; set `user.name` and `user.email` to yours and re-author the branch's commits (an AI author or committer is on them) with `git fetch origin && git rebase origin/main --exec 'git commit --amend --no-edit --reset-author'`";
+    if (e.findings.length > shown.length) {
+      // Only the commits named are rewritten, so the rest are named too, by id alone.
+      const ids = (findings) => new Set(findings.map((f) => f.split(" ", 1)[0]));
+      const said = ids(shown);
+      const rest = [...ids(e.findings)].filter((id) => !said.has(id));
+      const on = rest.length === 0 ? "" : `, also on ${rest.slice(0, 200).join(", ")}${rest.length > 200 ? " and others the next run names" : ""}`;
+      lines.push(`- (and ${e.findings.length - shown.length} more${on})`);
     }
-    lines[lines.length - 1] += ". Push with `pill/scripts/wip-push.sh` (it refuses AI attribution), then set the root back to `status=ready` with the new `commit` (Review 1 approved the old one: say what changed).";
+    lines.push("", "To fix, rewrite the named commits alone, in one pass on the branch:", "", ...e.rewrite);
+    lines.push("", "Push with `pill/scripts/wip-push.sh` (it refuses AI attribution), then set the root back to `status=ready` with the new `commit` (Review 1 approved the old one: say what changed).");
     return lines.join("\n");
   }
   if (entry.files.length > 0) lines.push("", "Conflicting files:", ...entry.files.map((f) => `- \`${f}\``));

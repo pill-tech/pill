@@ -3416,8 +3416,9 @@ async fn channel_location(record: &Record, with: &ReadWith<'_>, actor: &Actor, a
 /// `channel.sent`: one thread's sends ([`sends_of`]), its own or one it
 /// names, each with the provider's ids of what went out; or, with a
 /// `message_id` or `across`, what went out from every thread the caller
-/// sees ([`sent_across`]), each with the thread or routine that sent it.
-/// A thread names one it may not see as one not there.
+/// sees ([`sent_across`]), each with the thread or routine that sent it:
+/// a routine only where the caller sees it ([`sent_source_seen`]), else
+/// its thread alone. A thread names one it may not see as one not there.
 pub(crate) fn channel_sent(store: &SqliteStore, sight: &Sight, asked: ChannelSentArgs) -> Result<Value, String> {
     let channel = asked.channel.as_deref().map(str::trim).filter(|channel| !channel.is_empty());
     let message_id = asked.message_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
@@ -3450,7 +3451,17 @@ pub(crate) fn channel_sent(store: &SqliteStore, sight: &Sight, asked: ChannelSen
     // Each with the send it was part of, read once a thread.
     let mut sends: HashMap<ThreadId, Vec<Value>> = HashMap::new();
     let mut listed = Vec::with_capacity(found.len());
-    for one in found {
+    // A routine's run named by its routine only where the caller sees it
+    // ([`sent_source_seen`]), decided once a thread.
+    let mut told: HashMap<ThreadId, (String, Option<pill_proto::RoutineId>)> = HashMap::new();
+    for mut one in found {
+        if one.routine.is_some() {
+            if !told.contains_key(&one.thread) {
+                let seen = sent_source_seen(store, sight, &one).map_err(store_err)?;
+                told.insert(one.thread.clone(), seen);
+            }
+            (one.source, one.routine) = told[&one.thread].clone();
+        }
         if !sends.contains_key(&one.thread) {
             sends.insert(one.thread.clone(), sends_of(store, &one.thread).map_err(store_err)?);
         }
@@ -3562,10 +3573,45 @@ pub(crate) fn sent_source(store: &SqliteStore, row: &Thread) -> Result<(String, 
         };
         return Ok((source, Some(routine.clone())));
     }
-    Ok(match pill_proto::preview_of(&row.title) {
-        Some(title) => (format!("thread \"{title}\", {}", row.id), None),
-        None => (format!("thread {}", row.id), None),
-    })
+    Ok((thread_source(row), None))
+}
+
+/// What sent a message, by its thread alone: `thread "<title>", <id>`, or
+/// `thread <id>` for one with no title to tell.
+fn thread_source(row: &Thread) -> String {
+    match pill_proto::preview_of(&row.title) {
+        Some(title) => format!("thread \"{title}\", {}", row.id),
+        None => format!("thread {}", row.id),
+    }
+}
+
+/// What sent a message found across threads ([`sent_across`]), as `sight`
+/// may be told it: a routine's run named as its routine's (`routine
+/// "<name>"` or `routine <id>`, and `routine` its id) only where the
+/// caller sees that routine as `record.rows` decides its row
+/// ([`sees_routine_in`]; one gone is seen by no thread). Else the
+/// routine's id is withheld and `routine` left out: the send is told by
+/// its thread alone ([`thread_source`]), as any other thread's is and as
+/// `record.rows(threads)` tells that thread. Free text is not scrubbed: a
+/// thread a routine opened is titled with its name. The member is told
+/// every routine, one gone too.
+pub(crate) fn sent_source_seen(store: &SqliteStore, sight: &Sight, one: &SentFound) -> Result<(String, Option<pill_proto::RoutineId>), StoreError> {
+    let Some(routine) = &one.routine else { return Ok((one.source.clone(), None)) };
+    let seen = match sight.thread {
+        None => true,
+        Some(_) => match store.find::<pill_proto::Routine>(routine.as_str())? {
+            Some(row) => sees_routine_in(store, sight, &row)?,
+            None => false,
+        },
+    };
+    if seen {
+        return Ok((one.source.clone(), Some(routine.clone())));
+    }
+    let source = match store.find::<Thread>(one.thread.as_str())? {
+        Some(row) => thread_source(&row),
+        None => format!("thread {}", one.thread),
+    };
+    Ok((source, None))
 }
 
 /// Refused unless the caller sees the thread, as a thread that is not there.
@@ -4057,6 +4103,12 @@ pub(crate) fn thread_sees_integration_profile(store: &SqliteStore, thread: &Thre
 /// advisories, which never tell a count). `record.rows` and
 /// `entities.resolve` count it over the whole record. The member's rows
 /// keep the record's count.
+///
+/// For a thread, the routines an ask or a wake names are left out too
+/// (its `from_routine`, and any routine's id wherever it sits), never
+/// decided: a partial sight decides no routine, and [`About::named`] reads
+/// none, so a routine seen or not is told alike, by none (`record.rows`
+/// tells a thread the routines it sees, [`Seer::hide_unseen_routine_ids`]).
 pub(crate) fn seen_among(store: &SqliteStore, sight: &Sight, collection: RowCollection, rows: Vec<Value>) -> Result<Vec<Value>, StoreError> {
     debug_assert!(collection != RowCollection::Threads, "seen_among never reads threads: their last lines are held by memory");
     if rows.is_empty() {
@@ -4075,12 +4127,19 @@ pub(crate) fn seen_among(store: &SqliteStore, sight: &Sight, collection: RowColl
     about.load_swept(swept_by(store, sight), collection, &rows)?;
     let seer = Seer::new(sight, &about);
     let uncounted = sight.thread.is_some() && matches!(collection, RowCollection::Asks | RowCollection::Items);
+    let unrouted = sight.thread.is_some() && matches!(collection, RowCollection::Asks | RowCollection::Wakes);
     Ok(rows
         .into_iter()
         .filter_map(|row| seer.see(collection, row))
         .map(|mut row| {
             if uncounted {
                 set_behind(&mut row, 0);
+            }
+            if unrouted {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("from_routine");
+                }
+                drop_ids(&mut row, &is_routine_id);
             }
             row
         })
@@ -4568,7 +4627,14 @@ impl AboutNeeds {
                 C::Holds => (needs.held, needs.items, needs.threads) = (true, true, true),
                 // By its item, and told only the waiters it sees behind it
                 // ([`Seer::behind_of`]).
-                C::Items | C::Asks => (needs.items, needs.threads, needs.held, needs.behind) = (true, true, true, true),
+                C::Items => (needs.items, needs.threads, needs.held, needs.behind) = (true, true, true, true),
+                // As an item, and told the routine whose run it was raised
+                // for only where it sees it ([`Seer::hide_unseen_routine_ids`]),
+                // decided as a routine's own row is.
+                C::Asks => {
+                    (needs.items, needs.threads, needs.held, needs.behind) = (true, true, true, true);
+                    (needs.routines, needs.item_rows, needs.outcomes) = (true, true, true);
+                }
                 // By what each is about ([`Seer::about_seen`]), told the
                 // playbook it started from only where the caller sees it
                 // ([`Seer::sees_playbook`]); its keeper only where the
@@ -4576,7 +4642,10 @@ impl AboutNeeds {
                 C::Outcomes => (needs.items, needs.threads, needs.playbooks) = (true, true, true),
                 // By what each is about ([`Seer::about_seen`]), or by its
                 // item or thread ([`Seer::item`]).
-                C::Roles | C::Playbooks | C::Rules | C::Pages | C::Notices | C::Wakes => (needs.items, needs.threads) = (true, true),
+                C::Roles | C::Playbooks | C::Rules | C::Pages | C::Notices => (needs.items, needs.threads) = (true, true),
+                // By its item or thread, told the routine whose run it was
+                // set for only where it sees it, as for an ask.
+                C::Wakes => (needs.items, needs.threads, needs.routines, needs.item_rows, needs.outcomes) = (true, true, true, true, true),
                 // By what each is about, and only while its project
                 // remembers ([`Seer::decision_remembered`]).
                 C::Decisions => (needs.items, needs.threads, needs.remembered) = (true, true, true),
@@ -4618,6 +4687,20 @@ impl AboutNeeds {
             (needs.items, needs.threads) = (true, true);
         }
         needs
+    }
+
+    /// `self`, for these rows of `collection`: asks or wakes none of which
+    /// names a routine anywhere ([`names_routine`]: its `from_routine`, a
+    /// routine that raised, withdrew or updated it, an older row's with no
+    /// `from_routine`) decide none, so the routines and what they are seen
+    /// by are not read for them. Every row is decided as with `self` whole
+    /// ([`Seer::hide_unseen_routine_ids`] reads them only for a row that
+    /// names one).
+    fn for_rows<'v>(mut self, collection: RowCollection, rows: impl IntoIterator<Item = &'v Value>) -> AboutNeeds {
+        if matches!(collection, RowCollection::Asks | RowCollection::Wakes) && !rows.into_iter().any(names_routine) {
+            (self.routines, self.item_rows, self.outcomes) = (false, false, false);
+        }
+        self
     }
 }
 
@@ -6020,11 +6103,20 @@ impl<'a> Seer<'a> {
                 }
                 Err(_) => false,
             },
-            C::Wakes => match row["target"]["kind"].as_str() {
-                Some("item") => row["target"]["item"].as_str().is_some_and(|i| self.item(i)),
-                Some("thread") => row["target"]["thread"].as_str().is_some_and(|t| self.thread(t)),
-                _ => false,
-            },
+            // A wake by what it wakes, told the routine whose run it was
+            // set for only where the caller sees it
+            // ([`Seer::hide_unseen_routine_ids`]).
+            C::Wakes => {
+                let seen = match row["target"]["kind"].as_str() {
+                    Some("item") => row["target"]["item"].as_str().is_some_and(|i| self.item(i)),
+                    Some("thread") => row["target"]["thread"].as_str().is_some_and(|t| self.thread(t)),
+                    _ => false,
+                };
+                if seen {
+                    self.hide_unseen_routine_ids(&mut row);
+                }
+                seen
+            }
             // An item, told only how many of the items it sees wait
             // behind it ([`Seer::behind_of`]), the revision of its own
             // last write ([`own_rev_told`]), and of the threads it names
@@ -6066,12 +6158,15 @@ impl<'a> Seer<'a> {
             // sees while it is open; once it is not, the count it kept
             // from when it was is not told. One to run a command is told with
             // no link's key in it: the member alone, whose yes runs it, reads
-            // it whole ([`redact_job_ask`]).
+            // it whole ([`redact_job_ask`]). The routine whose run it was
+            // raised for only where the caller sees it
+            // ([`Seer::hide_unseen_routine_ids`]).
             C::Asks => {
                 let seen = self.ask_seen(&row);
                 if seen {
                     own_rev_told(&mut row, true);
                     redact_job_ask(&mut row);
+                    self.hide_unseen_routine_ids(&mut row);
                     if let Some(Value::String(note)) = row.pointer_mut("/withdrawn/note") {
                         *note = withdrawal_told(note).to_owned();
                     }
@@ -6802,6 +6897,24 @@ impl<'a> Seer<'a> {
         drop_ids(row, &unseen);
     }
 
+    /// An ask or a wake told only the routines it names that the caller
+    /// sees ([`Seer::routine_seen`], as `record.rows` decides a routine's
+    /// own row and a thread row's are, [`Seer::hide_unseen_routines`]): a
+    /// value that is exactly the id of one held from it, or not there, is
+    /// dropped wherever it sits (`from_routine`, the routine that `raised`,
+    /// `withdrew` or `updated` an ask as `by`, and any field to come), so
+    /// `by` still says a routine did it, never which. A partial sight
+    /// ([`sight_among`]) decides no routine, so it is told none. A
+    /// `from_routine` that is not an id goes too.
+    fn hide_unseen_routine_ids(&self, row: &mut Value) {
+        if let Some(fields) = row.as_object_mut() {
+            if fields.get("from_routine").is_some_and(|routine| !routine.is_null() && !routine.is_string()) {
+                fields.remove("from_routine");
+            }
+        }
+        drop_ids(row, &|id: &str| is_routine_id(id) && (self.sight.partial || !self.routine_seen(id)));
+    }
+
     /// Whether a row is seen by what it is about: the thread it names
     /// first, else its project or its scope's, else its item's; a row about
     /// none is the workspace's.
@@ -7231,6 +7344,23 @@ fn scrub_item_threads(row: &mut Value, seen: impl Fn(&str) -> bool) {
     }
     for claim in row.get_mut("past_claims").and_then(Value::as_array_mut).into_iter().flatten() {
         drop_unseen_id(claim, "thread", &seen);
+    }
+}
+
+/// Whether a value is a routine's id: `rtn_` and one that parses.
+fn is_routine_id(id: &str) -> bool {
+    id.starts_with("rtn_") && pill_proto::RoutineId::parse(id).is_ok()
+}
+
+/// Whether a value names a routine anywhere in it: a string that is
+/// exactly a routine's id ([`is_routine_id`]), at any depth, as
+/// [`drop_ids`] finds the ones it drops.
+fn names_routine(value: &Value) -> bool {
+    match value {
+        Value::String(id) => is_routine_id(id),
+        Value::Object(map) => map.values().any(names_routine),
+        Value::Array(items) => items.iter().any(names_routine),
+        _ => false,
     }
 }
 
@@ -8211,31 +8341,40 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     let typed_threads = live.is_some();
     // Only the asks the read could tell are weighed: one its `id` or
     // `state` leaves out is never told, and one not weighed is held anyway.
+    // They alone decide whether routines are read beside asks and wakes too
+    // ([`AboutNeeds::for_rows`]): seeing a row changes neither.
     let (only_id, only_state) = (asked.id.clone(), state_filter.map(str::to_owned));
     let RowsRead { rev, rows, about, memory, threads, jobs_readable } = match read {
         Some(read) => read,
         None => record
             .read_bulk("record_rows", move |store| {
                 let memory = if reader { Some(store.remembered_by_project()?) } else { None };
-                let mut about = About::read_for(store, needs)?;
                 let mut threads = Vec::new();
                 // A thread's asks are weighed as read, before they are rows:
                 // never written out as rows only to be read back as asks.
-                let rows = if typed_threads {
+                let asks = if collection == RowCollection::Asks && asker.is_some() { Some(store.all::<pill_proto::Ask>()?) } else { None };
+                let mut rows = if typed_threads {
                     threads = store.all::<Thread>()?;
                     Vec::new()
-                } else if collection == RowCollection::Asks && asker.is_some() {
-                    let asks = store.all::<pill_proto::Ask>()?;
-                    // `state` is named lower case, as `AskState::as_str` tells it.
-                    let told = |ask: &&pill_proto::Ask| only_id.as_deref().is_none_or(|id| ask.id.as_str() == id) && only_state.as_deref().is_none_or(|state| ask.state.as_str() == state);
-                    about.load_kept_typed_asks(store, asker.as_ref(), asks.iter().filter(told))?;
-                    asks.into_iter().map(|ask| serde_json::to_value(ask).unwrap_or(Value::Null)).collect()
+                } else if let Some(asks) = &asks {
+                    asks.iter().map(|ask| serde_json::to_value(ask).unwrap_or(Value::Null)).collect()
                 } else if pr_reader.is_some() {
-                    // Only the ties it sees are ever rows.
-                    about.load_pr_links_seen(store, pr_reader.as_ref(), now)?.into_iter().map(|link| serde_json::to_value(link).unwrap_or(Value::Null)).collect()
+                    // Only the ties it sees are ever rows, read below.
+                    Vec::new()
                 } else {
                     rows_of(store, collection)?
                 };
+                // The rows the read could tell, by its `id` and `state` alone.
+                let could_tell = |row: &&Value| only_id.as_deref().is_none_or(|id| row["id"] == id) && only_state.as_deref().is_none_or(|state| state_of_row(collection, row).as_deref() == Some(state));
+                let mut about = About::read_for(store, needs.for_rows(collection, rows.iter().filter(could_tell)))?;
+                if let Some(asks) = &asks {
+                    // `state` is named lower case, as `AskState::as_str` tells it.
+                    let told = |ask: &&pill_proto::Ask| only_id.as_deref().is_none_or(|id| ask.id.as_str() == id) && only_state.as_deref().is_none_or(|state| ask.state.as_str() == state);
+                    about.load_kept_typed_asks(store, asker.as_ref(), asks.iter().filter(told))?;
+                }
+                if pr_reader.is_some() {
+                    rows = about.load_pr_links_seen(store, pr_reader.as_ref(), now)?.into_iter().map(|link| serde_json::to_value(link).unwrap_or(Value::Null)).collect();
+                }
                 // The asks a project's ledger tracks, read only for a thread
                 // reading projects, and only those its rows name.
                 if agent && collection == RowCollection::Projects {
@@ -8251,7 +8390,6 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                     about.load_turn_ends(store, turns_reader.as_ref(), &untyped)?;
                 }
                 // Of only the rows the read could tell, as asks are weighed.
-                let could_tell = |row: &&Value| only_id.as_deref().is_none_or(|id| row["id"] == id) && only_state.as_deref().is_none_or(|state| state_of_row(collection, row).as_deref() == Some(state));
                 let swept = match &swept_for {
                     Some((caller, mine)) => Some(store.swept_workers(caller, mine)),
                     // The member sees every row: only which project each is
@@ -13350,6 +13488,104 @@ mod thread_refs {
         assert_eq!(seer.see(RowCollection::Threads, routined(OPEN_RTN)), Some(routined(OPEN_RTN)));
     }
 
+    /// An ask raised and a wake set by a peer's turn that took a routine's
+    /// run's message, naming that routine (`from_routine`); the ask raised,
+    /// withdrawn and updated by it too (`by`), beside an update of the
+    /// member's, and named in a field to come.
+    fn asked_by(routine: &str) -> Value {
+        json!({
+            "id": "ask_01JD0000000000000000000001", "title": "Which one?", "state": "open", "thread": PEER, "parts": [], "from_routine": routine,
+            "raised": { "by": { "kind": "routine", "routine": routine }, "at": 1 },
+            "withdrawn": { "by": { "kind": "routine", "routine": routine }, "at": 2 },
+            "updates": [
+                { "by": { "kind": "routine", "routine": routine }, "at": 3, "what": "title" },
+                { "by": { "kind": "member", "member": "mem_01JD0000000000000000000001" }, "at": 4, "what": "brief" },
+            ],
+            "some_later_field": { "deep": [{ "routine": routine }] },
+        })
+    }
+
+    fn woken_by(routine: &str) -> Value {
+        json!({
+            "id": "wak_01JD0000000000000000000001", "target": { "kind": "thread", "thread": PEER }, "state": "pending", "from_routine": routine, "rev": 1, "created_rev": 1,
+            "some_later_field": { "deep": [{ "routine": routine }] },
+        })
+    }
+
+    /// The fields of an ask or a wake row that may name a routine.
+    fn routine_fields(row: &Value) -> Value {
+        json!([row.get("from_routine"), row.get("raised"), row.get("withdrawn"), row.get("updates"), row.get("some_later_field")])
+    }
+
+    /// Those fields with no routine named: each `by` still says a routine
+    /// did it, never which; the member's update stays whole.
+    fn unnamed(row: &Value) -> Value {
+        let mut row = row.clone();
+        row.as_object_mut().unwrap().remove("from_routine");
+        for by in ["raised", "withdrawn"] {
+            if row.get(by).is_some() {
+                row[by]["by"] = json!({ "kind": "routine" });
+            }
+        }
+        if row.get("updates").is_some() {
+            row["updates"][0]["by"] = json!({ "kind": "routine" });
+        }
+        row["some_later_field"] = json!({ "deep": [{}] });
+        routine_fields(&row)
+    }
+
+    /// The routines an ask or a wake names are told only where the caller
+    /// sees them, as `record.rows` decides a routine's own row, wherever
+    /// they sit (`from_routine`, `raised`, `withdrawn` and `updates` `by`,
+    /// a field to come): an assistant routine held from it, or one not
+    /// there, goes, and the row is seen all the same. The member, a caller
+    /// that sees the routine, and the assistant's own threads read it
+    /// whole; a partial sight decides none, so it is told none.
+    #[test]
+    fn an_unseen_routine_is_never_named_on_a_seen_ask_or_wake() {
+        let mut sight = sight(&[ME, PEER]);
+        sight.reads_assistant = false;
+        let mut about = about();
+        about.threads.insert(PEER.into(), None);
+        // Its parts taken as weighed: this reads the row's routines alone
+        // (an ask no one weighed is held: `an_unweighed_ask_is_held_from_a_thread`).
+        about.asks_checked.insert(asked_by(SEEN_RTN)["id"].as_str().unwrap().to_owned());
+        about.routines = [routine(SEEN_RTN, false), routine(HELD_RTN, true)].into_iter().map(|r| (r.id.to_string(), r)).collect();
+        let seer = Seer::new(&sight, &about);
+        assert!(seer.routine_seen(SEEN_RTN) && !seer.routine_seen(HELD_RTN), "the premise");
+        let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
+        let mut his = self::sight(&[ME, PEER]);
+        his.channels = ["imessage".to_owned()].into_iter().collect();
+        for (collection, row) in [(RowCollection::Asks, asked_by as fn(&str) -> Value), (RowCollection::Wakes, woken_by)] {
+            for unseen in [HELD_RTN, GONE_RTN] {
+                let told = seer.see(collection, row(unseen)).unwrap_or_else(|| panic!("{collection:?}: the row is seen"));
+                assert!(!told.to_string().contains(unseen), "{collection:?} {unseen}: {told}");
+                assert_eq!(routine_fields(&told), unnamed(&row(unseen)), "{collection:?} {unseen}");
+                assert_eq!((&told["id"], &told["state"]), (&row(unseen)["id"], &row(unseen)["state"]), "{collection:?}");
+                assert_eq!(Seer::new(&member, &about).see(collection, row(unseen)), Some(row(unseen)), "{collection:?}: the member's rows are never changed");
+            }
+            let told = seer.see(collection, row(SEEN_RTN)).unwrap_or_else(|| panic!("{collection:?}: the row is seen"));
+            assert_eq!(routine_fields(&told), routine_fields(&row(SEEN_RTN)), "{collection:?}: a routine it sees is named wherever it sits");
+            // His own threads read his routine on a line that reaches it.
+            let told = Seer::new(&his, &about).see(collection, row(HELD_RTN)).unwrap_or_else(|| panic!("{collection:?}: his"));
+            assert_eq!(routine_fields(&told), routine_fields(&row(HELD_RTN)), "{collection:?}");
+            // A `from_routine` that is not an id goes; a row naming none is as it was.
+            let mut odd = row(SEEN_RTN);
+            odd["from_routine"] = json!({ "routine": HELD_RTN });
+            let told = seer.see(collection, odd).unwrap_or_else(|| panic!("{collection:?}: odd"));
+            assert!(told.get("from_routine").is_none() && !told.to_string().contains(HELD_RTN), "{collection:?}: {told}");
+            let mut none = row(SEEN_RTN);
+            none.as_object_mut().unwrap().remove("from_routine");
+            assert!(seer.see(collection, none).is_some_and(|r| r.get("from_routine").is_none()), "{collection:?}");
+            // A partial sight decides no routine: told none, never asked.
+            let mut point = self::sight(&[ME, PEER]);
+            point.partial = true;
+            let told = Seer::new(&point, &about).see(collection, row(SEEN_RTN)).unwrap_or_else(|| panic!("{collection:?}: seen by the point sight"));
+            assert!(!told.to_string().contains("rtn_"), "{collection:?}: {told}");
+            assert_eq!(routine_fields(&told), unnamed(&row(SEEN_RTN)), "{collection:?}");
+        }
+    }
+
     #[test]
     fn a_row_naming_itself_keeps_its_id_and_an_unseen_row_is_not_given() {
         let (sight, about) = (sight(&[ME]), about());
@@ -14567,6 +14803,87 @@ mod sight_among_parity {
             }
         }
 
+        // Asks and wakes: a wake on each thread; read before any of them
+        // names a routine, `record.rows` reads no routine for them
+        // ([`AboutNeeds::for_rows`]) and decides each row alike.
+        let thread_ids: Vec<String> = r.store.all::<Thread>().unwrap().into_iter().map(|t| t.id.to_string()).collect();
+        for (n, thread) in thread_ids.iter().enumerate() {
+            let wake: pill_proto::Wake = serde_json::from_value(json!({
+                "id": format!("wak_01M9A5T4XQ0S44Q5BAK8E{:05}", n + 1), "target": { "kind": "thread", "thread": thread }, "due_at": NOW + 60_000,
+                "state": "pending", "rev": 1, "created_rev": 1,
+            }))
+            .unwrap();
+            r.put(&wake);
+        }
+        {
+            let sight = sight_of(&r.store, r.thread(&planning)).unwrap();
+            let mut all = About::read(&r.store).unwrap();
+            // A thread's asks are weighed as `record.rows` weighs them.
+            all.load_kept_asks(&r.store, sight.thread.as_ref(), &rows_of(&r.store, RowCollection::Asks).unwrap()).unwrap();
+            for collection in [RowCollection::Asks, RowCollection::Wakes] {
+                let rows = rows_of(&r.store, collection).unwrap();
+                let needs = AboutNeeds::of(collection, false, false).for_rows(collection, &rows);
+                assert!(!needs.routines && !needs.item_rows && !needs.outcomes, "{collection:?}: no routine named, none read");
+                let mut lean = About::read_for(&r.store, needs).unwrap();
+                if collection == RowCollection::Asks {
+                    lean.load_kept_asks(&r.store, sight.thread.as_ref(), &rows).unwrap();
+                }
+                let seen = |about: &About| rows.iter().cloned().filter_map(|row| Seer::new(&sight, about).see(collection, row)).collect::<Vec<_>>();
+                assert_eq!(seen(&lean), seen(&all), "{collection:?}");
+                assert!(!seen(&all).is_empty(), "the premise: planning sees some {collection:?}");
+            }
+        }
+        // Then every ask and wake names a routine whose run the turn that
+        // raised or set it took (`from_routine`), so the asks and wakes read
+        // below are held to parity by them too: planning's own and the
+        // copy's by the sealed task's routine and the open task's.
+        let routined = |thread: &str| -> u32 {
+            if thread == planning.as_str() {
+                1
+            } else if thread == copy.as_str() {
+                2
+            } else {
+                (thread.bytes().map(u32::from).sum::<u32>() % 11) + 1
+            }
+        };
+        for ask in r.store.all::<pill_proto::Ask>().unwrap() {
+            let n = ask.thread.as_ref().map_or(10, |t| routined(t.as_str()));
+            r.change::<pill_proto::Ask>(ask.id.as_str(), |a| a.from_routine = Some(rtn(n)));
+        }
+        for wake in r.store.all::<pill_proto::Wake>().unwrap() {
+            let pill_proto::WakeTarget::Thread { thread } = &wake.target else { continue };
+            let n = routined(thread.as_str());
+            r.change::<pill_proto::Wake>(wake.id.as_str(), |w| w.from_routine = Some(rtn(n)));
+        }
+        // The premise that parity bites: planning reading asks and wakes,
+        // as `record.rows` does, is told the open task's routine and never
+        // the sealed task's; the member, both.
+        {
+            let sight = sight_of(&r.store, r.thread(&planning)).unwrap();
+            let member = match &r.owner {
+                Actor::Member { member } => Sight::member(member.clone()),
+                other => panic!("{other:?}"),
+            };
+            for collection in [RowCollection::Asks, RowCollection::Wakes] {
+                let rows = rows_of(&r.store, collection).unwrap();
+                let needs = AboutNeeds::of(collection, false, false).for_rows(collection, &rows);
+                assert_eq!(needs, AboutNeeds::of(collection, false, false), "{collection:?}: a routine named, every map it is seen by read");
+                let mut about = About::read_for(&r.store, needs).unwrap();
+                if collection == RowCollection::Asks {
+                    about.load_kept_asks(&r.store, sight.thread.as_ref(), &rows).unwrap();
+                }
+                let told = serde_json::to_string(&rows.iter().cloned().filter_map(|row| Seer::new(&sight, &about).see(collection, row)).collect::<Vec<_>>()).unwrap();
+                assert!(told.contains(rtn(2).as_str()), "{collection:?}: the routine of its open task is named: {told}");
+                assert!(!told.contains(rtn(1).as_str()), "{collection:?}: the routine of the sealed task is not named: {told}");
+                let whole = About::read(&r.store).unwrap();
+                let by_member = serde_json::to_string(&rows.iter().cloned().filter_map(|row| Seer::new(&member, &whole).see(collection, row)).collect::<Vec<_>>()).unwrap();
+                assert!(by_member.contains(rtn(1).as_str()) && by_member.contains(rtn(2).as_str()), "{collection:?}: the member's rows are never changed");
+                // Read beside a call, none is told at all.
+                let among = seen_among(&r.store, &sight, collection, rows.clone()).unwrap();
+                assert!(!among.is_empty() && among.iter().all(|row| row.get("from_routine").is_none()), "{collection:?}: {among:?}");
+            }
+        }
+
         // Every kind of thread is named by some row read.
         let mut named_any: HashSet<ThreadId> = HashSet::new();
         for collection in [RowCollection::Asks, RowCollection::Items] {
@@ -14808,6 +15125,194 @@ mod sight_among_parity {
             parity_of(&r, caller);
         }
         drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `channel.sent` across threads names the routine whose run sent a
+    /// message only where the caller sees that routine, as `record.rows`
+    /// decides its row ([`sent_source_seen`]): one held from it (an
+    /// assistant routine) or gone is told by its run's thread alone, as
+    /// `record.rows(threads)` tells that thread (titled with its routine's
+    /// name, as a run's thread is), its id nowhere in the answer. The
+    /// member is told each.
+    #[test]
+    fn channel_sent_names_a_routine_only_where_the_caller_sees_it() {
+        let dir = std::env::temp_dir().join(format!("pill-sent-routines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner.clone() }, sent: 0, path };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let routine = |r: &mut Rec, name: &str| r.member("routine.create", json!({ "scope": { "kind": "project", "project": open }, "name": name, "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Sum up" } }));
+        let seen = routine(&mut r, "Daily digest");
+        let held = routine(&mut r, "Weekly summary");
+        r.change::<pill_proto::Routine>(&held, |row| row.assistant = Some(pill_proto::assistant::RoutineOwner { contact: None, line: Some("imessage".into()) }));
+        const GONE: &str = "rtn_01M9A5T4XQ0S44Q5BAK8E00999";
+        let run = |r: &mut Rec, title: &str, id: &str, said: &str, at: i64| -> String {
+            let thread = r.member("thread.create", json!({ "project": open, "title": title, "origin": { "kind": "routine", "routine": seen, "listed": false } }));
+            r.change::<Thread>(&thread, |t| {
+                t.origin = pill_proto::ThreadOrigin::Routine { routine: pill_proto::RoutineId::parse(id).unwrap(), listed: false };
+                t.sent.push(serde_json::from_value(json!({ "id": said, "channel": "iMessage", "to": { "kind": "phone", "address": OWNER_PHONE }, "preview": "went out", "at": at })).unwrap());
+            });
+            thread
+        };
+        let digest = run(&mut r, "Daily digest", &seen, "d-1", 3);
+        let summary = run(&mut r, "Weekly summary", &held, "w-1", 2);
+        let old = run(&mut r, "Old run", GONE, "g-1", 1);
+
+        let sight = sight_of(&r.store, r.thread(&planning)).unwrap();
+        let routine_row = |id: &str| r.store.find::<pill_proto::Routine>(id).unwrap().unwrap();
+        assert!(sees_routine_in(&r.store, &sight, &routine_row(&seen)).unwrap() && !sees_routine_in(&r.store, &sight, &routine_row(&held)).unwrap(), "the premise");
+        let member = Sight::member(owner);
+        let read = |sight: &Sight| channel_sent(&r.store, sight, serde_json::from_value(json!({ "across": true })).unwrap()).unwrap();
+        let by_id = |answer: &Value, id: &str| answer["sent"].as_array().unwrap().iter().find(|one| one["message_id"] == id).cloned().unwrap_or_else(|| panic!("no {id}: {answer}"));
+
+        let told = read(&sight);
+        assert_eq!(told["sent"].as_array().unwrap().len(), 3, "the premise: it sees every run's thread: {told}");
+        let one = by_id(&told, "d-1");
+        assert_eq!((&one["source"], &one["routine"], &one["thread"]), (&json!(format!("routine \"Daily digest\", thread {digest}")), &json!(seen), &json!(digest)));
+        let one = by_id(&told, "w-1");
+        // Told as its thread is: by its title, its routine's name.
+        assert_eq!(one["source"], json!(thread_source(&r.thread(&summary))));
+        assert_eq!((&one["source"], one.get("routine"), &one["thread"]), (&json!(format!("thread \"Weekly summary\", {summary}")), None, &json!(summary)));
+        assert!(!one["source"].as_str().unwrap().starts_with("routine"), "{one}");
+        let one = by_id(&told, "g-1");
+        assert_eq!((&one["source"], one.get("routine"), &one["thread"]), (&json!(format!("thread \"Old run\", {old}")), None, &json!(old)));
+        let text = told.to_string();
+        assert!(!text.contains(held.as_str()) && !text.contains(GONE) && !text.contains("routine \"Weekly summary\""), "{text}");
+        assert_eq!(text.matches("rtn_").count(), 1, "only the routine it sees: {text}");
+        // By its id, as across.
+        let found = channel_sent(&r.store, &sight, serde_json::from_value(json!({ "message_id": "w-1" })).unwrap()).unwrap();
+        assert_eq!(found["sent"][0]["source"], json!(format!("thread \"Weekly summary\", {summary}")));
+        assert!(found["sent"][0].get("routine").is_none(), "{found}");
+
+        // The member is told every routine, one gone too.
+        let whole = read(&member);
+        let one = by_id(&whole, "w-1");
+        assert_eq!((&one["source"], &one["routine"]), (&json!(format!("routine \"Weekly summary\", thread {summary}")), &json!(held)));
+        let one = by_id(&whole, "g-1");
+        assert_eq!((&one["source"], &one["routine"]), (&json!(format!("routine {GONE}, thread {old}")), &json!(GONE)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `record.rows` itself, reading asks and wakes for a project thread:
+    /// a routine it sees is named wherever a row names it, one held from
+    /// it nowhere, in a list (brief, full, every state or the open ones by
+    /// default) and by id. An older ask with no `from_routine`, raised by a
+    /// routine it sees, is read with the routines beside it
+    /// ([`AboutNeeds::for_rows`]), so that routine stays named. The member
+    /// reads every row whole.
+    #[tokio::test]
+    async fn record_rows_names_on_asks_and_wakes_only_the_routines_a_thread_sees() {
+        let dir = std::env::temp_dir().join(format!("pill-rows-routines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner.clone() }, sent: 0, path: path.clone() };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let copy = r.member("thread.create", json!({ "project": open, "title": "The copy" }));
+        let routine = |r: &mut Rec, name: &str| r.member("routine.create", json!({ "scope": { "kind": "project", "project": open }, "name": name, "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Sum up" } }));
+        let seen = routine(&mut r, "Daily digest");
+        let held = routine(&mut r, "Weekly summary");
+        r.change::<pill_proto::Routine>(&held, |row| row.assistant = Some(pill_proto::assistant::RoutineOwner { contact: None, line: Some("imessage".into()) }));
+        let by = |id: &str| json!({ "kind": "routine", "routine": id });
+        // Raised by a routine as its run's (`from_routine`), and older
+        // ones raised by a routine with no `from_routine`, each updated by
+        // a routine too.
+        let restamp = |r: &Rec, ask: &str, from: Option<&str>, raised: &str, updated: &str, withdrawn: bool| {
+            r.change::<pill_proto::Ask>(ask, |a| {
+                let mut v = serde_json::to_value(&*a).unwrap();
+                v["from_routine"] = from.map_or(Value::Null, |f| json!(f));
+                v["raised"]["by"] = by(raised);
+                v["updates"] = json!([{ "at": NOW, "by": by(updated), "reason": "a test" }]);
+                if withdrawn {
+                    v["withdrawn"] = json!({ "by": by(updated), "at": NOW });
+                }
+                *a = serde_json::from_value(v).unwrap();
+            });
+        };
+        let stamped = r.raise(&copy, "Run it once more?").unwrap();
+        let older_seen = r.raise(&copy, "An older one").unwrap();
+        let older_held = r.raise(&copy, "An older held one").unwrap();
+        restamp(&r, &stamped, Some(held.as_str()), &held, &held, true);
+        restamp(&r, &older_seen, None, &seen, &seen, false);
+        restamp(&r, &older_held, None, &held, &seen, false);
+        for (n, from) in [(1, &held), (2, &seen)] {
+            let wake: pill_proto::Wake = serde_json::from_value(json!({
+                "id": format!("wak_01M9A5T4XQ0S44Q5BAK8E{n:05}"), "target": { "kind": "thread", "thread": copy }, "due_at": NOW + 60_000,
+                "state": "pending", "from_routine": from, "rev": 1, "created_rev": 1,
+            }))
+            .unwrap();
+            r.put(&wake);
+        }
+
+        let clock = std::sync::Arc::new(crate::clock::ManualClock::at(NOW + 1_000));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let outbox = crate::outbox::Outbox::with_bound(64);
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, outbox, tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let planning_sight = || sight_of(&r.store, r.thread(&planning)).unwrap();
+        assert!(planning_sight().sees_thread_id(&ThreadId::parse(&copy).unwrap()), "the premise: planning sees the copy");
+        let routine_row = |id: &str| r.store.find::<pill_proto::Routine>(id).unwrap().unwrap();
+        assert!(sees_routine_in(&r.store, &planning_sight(), &routine_row(&seen)).unwrap() && !sees_routine_in(&r.store, &planning_sight(), &routine_row(&held)).unwrap(), "the premise");
+        let read = |sight: Sight, args: Value| {
+            let record = &record;
+            async move { record_rows(record, sight, serde_json::from_value(args).unwrap(), NOW + 1_000, None, Keyed::Untried, HeldLive::Nothing).await.unwrap() }
+        };
+        let ids = |answer: &Value| -> Vec<String> {
+            let mut ids: Vec<String> = answer["rows"].as_array().unwrap().iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+            ids.sort();
+            ids
+        };
+
+        for (collection, count) in [("asks", 3), ("wakes", 2)] {
+            for args in [
+                json!({ "collection": collection, "view": "full", "state": "all" }),
+                json!({ "collection": collection, "view": "full" }),
+                json!({ "collection": collection }),
+            ] {
+                let told = read(planning_sight(), args.clone()).await;
+                assert_eq!(ids(&told).len(), count, "{args}: every row is seen: {told}");
+                let text = told.to_string();
+                assert!(!text.contains(held.as_str()), "{args}: {text}");
+                if args.get("view").is_some() {
+                    assert!(text.contains(seen.as_str()), "{args}: the routine it sees is named: {text}");
+                }
+                if args.get("view").is_some() {
+                    let member = read(Sight::member(owner.clone()), args.clone()).await.to_string();
+                    assert!(member.contains(held.as_str()) && member.contains(seen.as_str()), "{args}: the member's rows are whole: {member}");
+                }
+            }
+        }
+
+        // By id: the held routine's run's ask says a routine raised,
+        // updated and withdrew it, never which.
+        let one = read(planning_sight(), json!({ "collection": "asks", "id": stamped, "view": "full" })).await;
+        let row = &one["rows"][0];
+        assert_eq!(row["id"], json!(stamped), "{one}");
+        assert!(row.get("from_routine").is_none(), "{row}");
+        assert_eq!((&row["raised"]["by"], &row["updates"][0]["by"], &row["withdrawn"]["by"]), (&json!({ "kind": "routine" }), &json!({ "kind": "routine" }), &json!({ "kind": "routine" })));
+        // The older one, alone a candidate by its id, with no
+        // `from_routine`: its routine, seen, is still named.
+        let one = read(planning_sight(), json!({ "collection": "asks", "id": older_seen, "view": "full" })).await;
+        assert_eq!((&one["rows"][0]["raised"]["by"], &one["rows"][0]["updates"][0]["by"]), (&by(&seen), &by(&seen)), "{one}");
+        let one = read(planning_sight(), json!({ "collection": "asks", "id": older_held, "view": "full" })).await;
+        assert_eq!((&one["rows"][0]["raised"]["by"], &one["rows"][0]["updates"][0]["by"]), (&json!({ "kind": "routine" }), &by(&seen)), "{one}");
+        let one = read(Sight::member(owner.clone()), json!({ "collection": "asks", "id": older_held, "view": "full" })).await;
+        assert_eq!(one["rows"][0]["raised"]["by"], by(&held), "{one}");
+        // A wake by id, as a list.
+        let one = read(planning_sight(), json!({ "collection": "wakes", "id": "wak_01M9A5T4XQ0S44Q5BAK8E00002", "view": "full" })).await;
+        assert_eq!(one["rows"][0]["from_routine"], json!(seen), "{one}");
+        let one = read(planning_sight(), json!({ "collection": "wakes", "id": "wak_01M9A5T4XQ0S44Q5BAK8E00001", "view": "full" })).await;
+        assert!(one["rows"][0]["id"].is_string() && one["rows"][0].get("from_routine").is_none(), "{one}");
+        drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

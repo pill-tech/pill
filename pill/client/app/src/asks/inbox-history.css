@@ -665,7 +665,8 @@ html[data-u-at="phone"] .ih-sheet .u-sheet-f > .u-btn {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ih .ih-file {
+/* What is left of a payment the member denied is not over: as what waits is said, though its ask is answered. */
+:is(.ih .ih-file, .ih .ih-left) {
   color: var(--u-text);
 }
 .ih .ih-file + .ih-pv::before {

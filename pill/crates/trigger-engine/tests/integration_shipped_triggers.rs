@@ -6,7 +6,7 @@
 //!
 //! The plugin crate's `mcp_triggers_w3v3.rs` holds the manifests themselves.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pill_proto::integrations_exec::{IntegrationRunOutput, IntegrationRunSpec, McpPollRun, TriggerOrder};
@@ -25,10 +25,31 @@ const PUT_IN: [&str; 15] = ["id", "kind", "command_args", "tool_name", "tool_arg
 /// What the engine is never told: for people, and for the hub's own checks.
 const NOT_ITS_OWN: [&str; 5] = ["name", "description", "event_schema", "filter_fields", "filter_script_supported"];
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "argocd" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/argocd/pill-plugin.json"),
+        "aws" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/aws/pill-plugin.json"),
+        "browser-use-cloud" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/browser-use-cloud/pill-plugin.json"),
+        "digitalocean" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/digitalocean/pill-plugin.json"),
+        "google-workspace" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace/pill-plugin.json"),
+        "huggingface" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/huggingface/pill-plugin.json"),
+        "linear" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/linear/pill-plugin.json"),
+        "netlify" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/netlify/pill-plugin.json"),
+        "openbao" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/openbao/pill-plugin.json"),
+        "sanity" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/sanity/pill-plugin.json"),
+        "tailscale" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/tailscale/pill-plugin.json"),
+        "vultr" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/vultr/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 /// A shipped trigger, as the hub sends it to whoever runs it. One that says
 /// something this does not know stops here, rather than run without it.
 fn shipped(folder: &str, id: &str, with: &[(&str, &str)]) -> IntegrationTriggerRun {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let trigger = raw["triggers"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap_or_else(|| panic!("{folder} has {id}")).clone();
     for key in trigger.as_object().unwrap().keys() {

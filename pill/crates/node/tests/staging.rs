@@ -429,13 +429,11 @@ async fn a_steers_notes_sent_apart_reach_the_agent_and_never_the_transcript() {
 /// folder of their own: a `PATH` with that folder first.
 #[cfg(unix)]
 fn path_with_ffmpeg(dir: &std::path::Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("ffmpeg-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let write = |name: &str, body: &str| {
         let path = bin.join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, body);
     };
     write("ffmpeg", "#!/bin/sh\nfor a; do last=$a; done\ncase \"$*\" in\n*\" -h \"*) echo \"Encoder ${last#encoder=} stand-in:\"; exit 0;;\n-version) echo ffmpeg version stand-in; exit 0;;\nesac\nprintf 'ID3\\004\\000\\000\\000\\000\\000\\000' > \"${last#file:}\"\n");
     write("ffprobe", "#!/bin/sh\nprintf 'codec_type=audio\\nduration=60.0\\n'\n");

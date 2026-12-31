@@ -7,6 +7,8 @@
 //!   watch's periodic look.
 //! - A turn held after an overload (529: no limit watch holds it): renewed
 //!   by the orphaned-claim sweep's keepalive.
+//! - A turn run again after a passing provider fault, waiting to be handed
+//!   over: renewed by the same sweep.
 //! - A thread stopped for good at a limit and watched: renewed by the
 //!   watch's periodic look.
 //! - A claim taken back (and taken again by another thread) or lapsed is
@@ -173,6 +175,85 @@ async fn an_overload_held_workers_claim_is_kept_alive_by_the_sweep() {
     let asked = now_ms();
     run(&mut node, &wid, &turn, 1, failed(OVERLOADED)).await;
     assert_eq!(client.thread(&worker).0["state"], "running", "the premise: held after the overload");
+    let parked = claim_of(&mut client, &item);
+    renewed(&mut client, &item, &first, &parked, asked, "the sweep");
+    node.close().await;
+}
+
+/// (b2) A turn run again after a passing provider fault that waits to be
+/// handed over (minutes, in an outage) keeps its claim: the same sweep
+/// renews it, so it is not fenced for a lease that lapsed as it waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_kept_alive_while_a_run_again_waits_out_a_provider_fault() {
+    const RESET: &str = r#"harness protocol error: session/new: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#;
+    let scratch = Scratch::new("keepalive-run-again");
+    let hub = HubProcess::start(
+        &scratch.dir,
+        &[("PILL_HUB_TRANSIENT_RESUME_MS", "60000"), ("PILL_HUB_LIMIT_WATCH_MS", "600000"), ("PILL_ORPHAN_CLAIM_SWEEP_MS", "1500")],
+    );
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "a-harness" }));
+    let wid = thread_id(&worker);
+    client.done("thread.send", json!({ "thread": worker, "text": "Count the files" }));
+    let turn = turn_of(&mut node, &wid).await;
+    run(&mut node, &wid, &turn, 1, failed(RESET)).await;
+    // The first run again goes at once; the second waits a minute.
+    let again = turn_of(&mut node, &wid).await;
+    let item = claimed_by(&mut client, &worker, "Count the files", DUE_SOON_LEASE);
+    let first = claim_of(&mut client, &item);
+    let asked = now_ms();
+    run(&mut node, &wid, &again, 3, failed(RESET)).await;
+    // Its end is acknowledged before the record cuts its turn, which is
+    // activity on its claim: seen parked only once the hub says it waits.
+    wait("the run again waiting", QUICK, || hub.log_text().contains("(2 of ").then_some(()));
+    assert_eq!(client.thread(&worker).0["state"], "running", "the premise: it waits to run again");
+    let parked = claim_of(&mut client, &item);
+    renewed(&mut client, &item, &first, &parked, asked, "the sweep");
+    node.close().await;
+}
+
+/// (b3) The same for a turn held at a usage limit first, that then ran
+/// again: its limit watch names it until its next look, minutes off here,
+/// and that look only lets it go. The sweep renews its claim all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_kept_alive_while_a_run_again_waits_on_a_thread_its_limit_watch_still_names() {
+    const RESET: &str = r#"harness protocol error: session/new: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#;
+    let scratch = Scratch::new("keepalive-run-again-watched");
+    let hub = HubProcess::start(
+        &scratch.dir,
+        &[
+            ("PILL_HUB_RETRY_MS", "500"),
+            ("PILL_HUB_RETRY_LEAST_MS", "50"),
+            ("PILL_HUB_TRANSIENT_RESUME_MS", "60000"),
+            ("PILL_HUB_LIMIT_WATCH_MS", "600000"),
+            ("PILL_ORPHAN_CLAIM_SWEEP_MS", "1500"),
+        ],
+    );
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "a-harness" }));
+    let wid = thread_id(&worker);
+    client.done("thread.send", json!({ "thread": worker, "text": "Count the files" }));
+    let turn = turn_of(&mut node, &wid).await;
+    run(&mut node, &wid, &turn, 1, failed(LIMITED)).await;
+    // Held at the limit, then run again: the watch still names it.
+    let held = turn_of(&mut node, &wid).await;
+    assert!(held.message.id.starts_with("again-"), "the premise: the held turn run again: {}", held.message.id);
+    assert!(hub.log_text().contains("started the usage-limit watch of a-harness"), "the premise: its limit watch held it: {}", hub.log_text());
+    run(&mut node, &wid, &held, 3, failed(RESET)).await;
+    // The first run again goes at once; the second waits a minute.
+    let again = turn_of(&mut node, &wid).await;
+    let item = claimed_by(&mut client, &worker, "Count the files", DUE_SOON_LEASE);
+    let first = claim_of(&mut client, &item);
+    let asked = now_ms();
+    run(&mut node, &wid, &again, 5, failed(RESET)).await;
+    wait("the run again waiting", QUICK, || hub.log_text().contains("(2 of ").then_some(()));
+    assert_eq!(client.thread(&worker).0["state"], "running", "the premise: it waits to run again");
     let parked = claim_of(&mut client, &item);
     renewed(&mut client, &item, &first, &parked, asked, "the sweep");
     node.close().await;

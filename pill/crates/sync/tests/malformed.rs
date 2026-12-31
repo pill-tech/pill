@@ -39,6 +39,9 @@ async fn a_read_with_a_bad_id_fails_alone_and_the_line_stays_open() {
     let thread = hub.record.thread(None, "Kept");
     let mut client = Client::dial(hub.addr, hello("owner")).await;
     client.catch_up().await;
+    // The hub's copy follows the record a batch behind, and the good read
+    // below is answered from it.
+    client.reach(hub.record.rev()).await;
 
     for (req, json) in [
         (11, r#"{"t":"get","req":11,"what":"threads","threads":["thr_bad"]}"#.to_owned()),

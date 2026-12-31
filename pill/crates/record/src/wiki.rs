@@ -13,6 +13,8 @@
 //! refusal of a wiki the caller may not reach is given before the record
 //! looks for it, so no answer says whether a contact or project is there.
 
+use std::collections::BTreeSet;
+
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
@@ -1127,6 +1129,16 @@ const RECALL_PREFIX_FEWEST: usize = 3;
 /// The fewest characters of a word that alone brings a page in by a
 /// search for any of the words.
 const RECALL_LONE_WORD_FEWEST: usize = 5;
+/// The most ways of writing one file's name (the paths to it) a search
+/// looks for.
+const RECALL_FILE_WORDS_MOST: usize = 1_000;
+/// The most of a question's file names whose paths are read from the pages,
+/// its first: each is looked for through all the project's text.
+const RECALL_FILES_MOST: usize = 4;
+/// The most bytes of a file's name, the path before it with it, whose paths
+/// are read from the pages. A longer word is no file's, and one of some
+/// 50,000 would pass SQLite's limit on a `LIKE` pattern and fail the search.
+const RECALL_FILE_BYTES_MOST: usize = 1_024;
 
 /// Words Memory never looks for in a wiki page, a standing rule or a role:
 /// how a question is put, never what it is about (the hub's own list of
@@ -1144,7 +1156,7 @@ pub(crate) const RECALL_STOPWORDS: &[&str] = &[
     "between", "through", "during", "again", "both", "each", "either", "neither", "because", "while", "being", "having", "doing",
     "didn", "doesn", "isn", "aren", "wasn", "weren", "won", "cant", "cannot", "shouldn", "wouldn", "couldn", "really", "actually",
     "check", "help", "question", "exact", "exactly", "chosen", "identified", "agreed", "directly", "instead", "whether", "already",
-    "supposed", "but", "let", "lets",
+    "supposed", "but", "let", "lets", "e.g", "i.e",
 ];
 
 /// The words of a question as the wiki's index takes them (letters,
@@ -1163,6 +1175,29 @@ fn recall_terms(query: &str) -> Vec<String> {
         let term = if word.contains(['.', '/']) { word } else { crate::inflect::plural_stem(&word) };
         if !out.contains(&term) {
             out.push(term);
+        }
+    }
+    out
+}
+
+/// Each host of a question that a port follows (`localhost:5173`,
+/// `https://boat.dev:8080`), and the port, by their places in its `terms`
+/// ([`recall_terms`]), each pair once. A line of a file (`store.rs:3237`)
+/// reads as one too.
+fn recall_ports(query: &str, terms: &[String]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let place = |word: &str| terms.iter().position(|term| term == word);
+    for run in query.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':'))) {
+        let words: Vec<String> = run.split(':').map(|word| word.trim_matches(|c: char| matches!(c, '_' | '-' | '.' | '/')).to_lowercase()).collect();
+        for pair in words.windows(2) {
+            if !reads_as_host(&pair[0]) || pair[1].is_empty() || !pair[1].chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if let (Some(host), Some(port)) = (place(&pair[0]), place(&pair[1])) {
+                if !out.contains(&(host, port)) {
+                    out.push((host, port));
+                }
+            }
         }
     }
     out
@@ -1221,11 +1256,124 @@ fn fetch_stem(term: &str) -> String {
     }
 }
 
+/// Whether a word reads as a host (`boat.dev`, `localhost:5173`), whose web
+/// address the search indexes keep with its slashes (`//boat.dev/docs`): a
+/// full stop inside what is before its first `/` or `:`, or `localhost`. A
+/// file's name (`store.rs`) and a version read as one too.
+pub(crate) fn reads_as_host(word: &str) -> bool {
+    let name = word.split(['/', ':']).next().unwrap_or(word);
+    name == "localhost" || name.trim_matches('.').contains('.')
+}
+
 /// One word as an FTS5 clause: quoted, and matched as the start of a word
-/// (by its stem, [`fetch_stem`]) only where its last part [`prefixes`].
+/// (by its stem, [`fetch_stem`]) only where its last part [`prefixes`]. One
+/// with a full stop in it that is matched whole (`store.rs`, `v1.2`) is
+/// found at a sentence's end too, whose full stop the index keeps, and one
+/// that [`reads_as_host`] in a web address on it.
 fn recall_clause(term: &str) -> String {
-    let star = if prefixes(term) { "*" } else { "" };
-    format!("\"{}\"{star}", fetch_stem(term).replace('"', ""))
+    let word = fetch_stem(term).replace('"', "");
+    let host = reads_as_host(term);
+    match prefixes(term) {
+        true if host => format!("(\"{word}\"* OR \"//{word}\"*)"),
+        true => format!("\"{word}\"*"),
+        false if host => format!("(\"{word}\" OR \"{word}.\" OR \"{word}/\"* OR \"//{word}\" OR \"//{word}.\" OR \"//{word}/\"*)"),
+        false if term.contains('.') => format!("(\"{word}\" OR \"{word}.\")"),
+        false => format!("\"{word}\""),
+    }
+}
+
+/// Whether a word reads as a file's name, a path before it or not
+/// (`store.rs`, `src/store.rs`): a full stop in its last part, and a letter
+/// after it. A version (`v1.2`) is none.
+fn names_file(term: &str) -> bool {
+    let name = term.rsplit('/').next().unwrap_or(term);
+    name.rsplit_once('.').is_some_and(|(stem, ending)| !stem.is_empty() && ending.chars().any(char::is_alphabetic))
+}
+
+/// The words of `text`, as the wiki's index keeps them, that name each of
+/// `files` in a way [`recall_clause`] does not look for, into its place in
+/// `out`: at the end of a path (`crates/record/src/store.rs`), or in marks
+/// the index keeps (`_store.rs_`). The name whole, never the end of another
+/// (`datastore.rs`). `files` are in lower case, each with a full stop in it
+/// ([`names_file`]), so only a word with one is put in lower case, once for
+/// them all.
+fn file_words(text: &str, files: &[&str], out: &mut [BTreeSet<String>]) {
+    for word in text.split(|c: char| !(in_word(c) || matches!(c, '_' | '-' | '.' | '/'))) {
+        if !word.contains('.') {
+            continue;
+        }
+        let word = word.to_lowercase();
+        let name = word.trim_matches(|c: char| matches!(c, '_' | '-' | '.' | '/'));
+        let bare = word.strip_prefix("//").unwrap_or(&word);
+        for (&file, words) in files.iter().zip(out.iter_mut()) {
+            let named = name.strip_suffix(file).is_some_and(|path| path.is_empty() || path.ends_with('/'));
+            if named && bare != file && bare.strip_suffix('.') != Some(file) {
+                words.insert(word.clone());
+            }
+        }
+    }
+}
+
+/// Each of `terms` as its clause ([`recall_clause`]), a file's name with
+/// every word that names it in the project's live pages ([`file_words`], at
+/// most [`RECALL_FILE_WORDS_MOST`]). The index keeps a path as one word and
+/// finds a word by its start alone, so those are read from the pages
+/// themselves, and only for a question that names a file, for its first
+/// [`RECALL_FILES_MOST`] of at most [`RECALL_FILE_BYTES_MOST`]. (`CROSS
+/// JOIN`: this project's rows first, or SQLite reads every project's
+/// pages.)
+///
+/// Join them with `AND` or `OR`, never a space: FTS5 reads a space as `AND`
+/// between words alone, and refuses it beside a clause in brackets.
+fn recall_clauses(conn: &Connection, project: &ProjectId, terms: &[String]) -> R<Vec<String>> {
+    let mut clauses: Vec<String> = terms.iter().map(|term| recall_clause(term)).collect();
+    let files: Vec<usize> = (0..terms.len()).filter(|&n| terms[n].len() <= RECALL_FILE_BYTES_MOST && names_file(&terms[n])).take(RECALL_FILES_MOST).collect();
+    if files.is_empty() {
+        return Ok(clauses);
+    }
+    let holding: Vec<String> = files.iter().map(|&n| format!("%{}%", terms[n].replace('_', "\\_"))).collect();
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.slug, f.title, f.summary, f.body FROM wiki_fts m CROSS JOIN wiki_page_fts f ON f.rowid = m.fts \
+         WHERE m.project = ?1 AND m.archived = 0 AND EXISTS (SELECT 1 FROM json_each(?2) AS n \
+         WHERE f.body LIKE n.value ESCAPE '\\' OR f.summary LIKE n.value ESCAPE '\\' OR f.title LIKE n.value ESCAPE '\\' OR f.slug LIKE n.value ESCAPE '\\')",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![project.to_string(), serde_json::to_string(&holding)?])?;
+    let names: Vec<&str> = files.iter().map(|&n| terms[n].as_str()).collect();
+    let mut found: Vec<BTreeSet<String>> = vec![BTreeSet::new(); files.len()];
+    while let Some(row) = rows.next()? {
+        for column in 0..4 {
+            let text: String = row.get(column)?;
+            file_words(&text, &names, &mut found);
+        }
+    }
+    for (words, &n) in found.iter().zip(&files) {
+        if !words.is_empty() {
+            let words: Vec<String> = words.iter().take(RECALL_FILE_WORDS_MOST).map(|word| format!("\"{word}\"")).collect();
+            clauses[n] = format!("({} OR {})", clauses[n], words.join(" OR "));
+        }
+    }
+    Ok(clauses)
+}
+
+/// The searches for a question's every word, the likeliest first, from the
+/// `clauses` of its `terms` ([`recall_clauses`]): where it gives a host's
+/// port (`ports`, [`recall_ports`]), the pages that say the two together,
+/// then those that say them anywhere. The index parts a web address at its
+/// `:` alone (`http://localhost:5173/inbox`: `http`, `//localhost`,
+/// `5173/inbox`), so a port is looked for at a sentence's end too, and with
+/// a path after it only right after its host: `clauses` is given that.
+fn recall_every(terms: &[String], ports: &[(usize, usize)], clauses: &mut [String]) -> Vec<String> {
+    if ports.is_empty() {
+        return vec![clauses.join(" AND ")];
+    }
+    let mut together: Vec<String> = (0..terms.len()).filter(|n| !ports.iter().any(|(host, port)| n == host || n == port)).map(|n| clauses[n].clone()).collect();
+    for &(host, port) in ports {
+        let place = format!("{}:{}", terms[host], terms[port]);
+        let with_path = format!("\"{place}/\"* OR \"//{place}/\"*");
+        together.push(format!("(\"{place}\" OR \"{place}.\" OR \"//{place}\" OR \"//{place}.\" OR {with_path})"));
+        clauses[port] = format!("({} OR \"{}.\" OR {with_path})", clauses[port], terms[port]);
+    }
+    vec![together.join(" AND "), clauses.join(" AND ")]
 }
 
 /// The words of a text as they are compared with a question's: lower case,
@@ -1396,8 +1544,10 @@ pub(crate) fn recall_excerpt(summary: &str, body: &str, terms: &[String]) -> Str
 }
 
 /// Memory's search of a project's wiki: pages with every word (a plural as
-/// its stem, a word of three characters or more as the start of a word),
-/// the slug, title and summary weighed above the body; where fewer than
+/// its stem, a word of three characters or more as the start of a word, a
+/// host in the web addresses on it, a file's name at the end of a path to
+/// it), the slug, title and summary weighed above the body, those that say a
+/// host and its port together (`localhost:5173`) first; where fewer than
 /// `limit` hold them all, pages with any of them besides, each holding at
 /// least two (one, where the question has one, or where that one is in its
 /// slug, title or summary, or is [`RECALL_LONE_WORD_FEWEST`] characters or
@@ -1412,23 +1562,28 @@ pub(crate) fn recall_search(conn: &Connection, actor: &Actor, project: Option<&P
         return Ok(json!({ "project": project.id, "query": query, "pages": [] }));
     }
     let limit = limit.clamp(1, 100);
-    let clauses: Vec<String> = terms.iter().map(|term| recall_clause(term)).collect();
+    let mut clauses = recall_clauses(conn, &project.id, &terms)?;
+    let every = recall_every(&terms, &recall_ports(query, &terms), &mut clauses);
     let mut stmt = conn.prepare_cached(
         "SELECT m.page FROM wiki_page_fts JOIN wiki_fts m ON m.fts = wiki_page_fts.rowid \
          WHERE wiki_page_fts MATCH ?1 AND m.project = ?2 AND m.archived = 0 \
          ORDER BY bm25(wiki_page_fts, 8.0, 6.0, 4.0, 1.0) LIMIT ?3",
     )?;
-    let mut ids: Vec<(String, bool)> = stmt
-        .query_map(rusqlite::params![clauses.join(" "), project.id.to_string(), limit as i64], |row| row.get::<_, String>(0))?
-        .map(|id| id.map(|id| (id, true)))
-        .collect::<Result<_, _>>()?;
-    if ids.len() < limit as usize && terms.len() >= 2 {
-        let any: Vec<String> = stmt
-            .query_map(rusqlite::params![clauses.join(" OR "), project.id.to_string(), (limit * 3) as i64], |row| row.get::<_, String>(0))?
-            .collect::<Result<_, _>>()?;
-        for id in any {
+    let mut fetch = |words: &str, most: u32| -> R<Vec<String>> {
+        Ok(stmt.query_map(rusqlite::params![words, project.id.to_string(), most as i64], |row| row.get::<_, String>(0))?.collect::<Result<_, _>>()?)
+    };
+    let mut ids: Vec<(String, bool)> = Vec::new();
+    let mut searches: Vec<(String, u32, bool)> = every.into_iter().map(|words| (words, limit, true)).collect();
+    if terms.len() >= 2 {
+        searches.push((clauses.join(" OR "), limit * 3, false));
+    }
+    for (words, most, every) in searches {
+        if ids.len() >= limit as usize {
+            break;
+        }
+        for id in fetch(&words, most)? {
             if !ids.iter().any(|(held, _)| *held == id) {
-                ids.push((id, false));
+                ids.push((id, every));
             }
         }
     }
@@ -1841,11 +1996,18 @@ mod tests {
         assert_eq!(recall_terms(" -- ?? "), Vec::<String>::new());
         assert_eq!(recall_clause("webhook"), "\"webhook\"*");
         assert_eq!(recall_clause("s3"), "\"s3\"");
-        assert_eq!(recall_clause("acme.test"), "\"acme.test\"*");
+        assert_eq!(recall_clause("acme.test"), "(\"acme.test\"* OR \"//acme.test\"*)");
         // A number, or a last part that is one or short, is matched whole.
-        for whole in ["2026", "443", "731", "v1.2", "a-b", "a.b", "部", "11ⓐ"] {
+        for whole in ["2026", "443", "731", "a-b", "部", "11ⓐ"] {
             assert_eq!(recall_clause(whole), format!("\"{whole}\""), "{whole}");
         }
+        // With a full stop in it, at a sentence's end and in a web address
+        // too; still never as the start of a longer one.
+        for whole in ["v1.2", "a.b", "store.rs"] {
+            assert_eq!(recall_clause(whole), format!("(\"{whole}\" OR \"{whole}.\" OR \"{whole}/\"* OR \"//{whole}\" OR \"//{whole}.\" OR \"//{whole}/\"*)"), "{whole}");
+        }
+        assert_eq!(recall_clause("src/store.rs"), "(\"src/store.rs\" OR \"src/store.rs.\")", "a path is no host");
+        assert_eq!(recall_clause("localhost"), "(\"localhost\"* OR \"//localhost\"*)");
         assert_eq!(recall_clause("部署"), "\"部署\"*");
         assert_eq!(said_terms("部署计划", &recall_terms("部署 计划")), [true, false], "the start of a run, never inside one");
         assert_eq!(said_terms("port 7311 since 20260114, v1.20 and a-bc", &recall_terms("731 2026 v1.2 a-b")), [false, false, false, false]);
@@ -1870,14 +2032,110 @@ mod tests {
         conn.execute("INSERT INTO t VALUES (?1)", [page]).unwrap();
         let finds = |query: &str| {
             let clauses: Vec<String> = recall_terms(query).iter().map(|term| recall_clause(term)).collect();
-            conn.query_row("SELECT count(*) FROM t WHERE t MATCH ?1", [clauses.join(" ")], |row| row.get::<_, i64>(0)).unwrap() == 1
+            conn.query_row("SELECT count(*) FROM t WHERE t MATCH ?1", [clauses.join(" AND ")], |row| row.get::<_, i64>(0)).unwrap() == 1
         };
         for query in ["store.rs", "index.ts", "app.js", "main.css", "crates/record/src/store.rs", "rules in store.rs", "index.ts app.js store.rs:12"] {
             assert!(finds(query), "{query}");
             assert!(said_terms(page, &recall_terms(query)).iter().all(|&said| said), "{query}");
         }
-        for query in ["store.r", "store.ts", "record/src/store.rs"] {
+        for query in ["store.r", "store.ts"] {
             assert!(!finds(query), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_named_by_the_paths_that_end_in_it_and_never_by_another_file() {
+        for file in ["store.rs", "src/store.rs", "main.css", "app.d.ts", "notes.7z"] {
+            assert!(names_file(file), "{file}");
+        }
+        for other in ["store", "v1.2", "1.0.3", "127.0.0.1", "docs/rules", "v1.2/notes", "2026"] {
+            assert!(!names_file(other), "{other}");
+        }
+        let words = |text: &str, term: &str| {
+            let mut out = [BTreeSet::new()];
+            file_words(text, &[term], &mut out);
+            out[0].iter().cloned().collect::<Vec<_>>()
+        };
+        let text = "See crates/record/src/Store.rs:12, `./store.rs`, _store.rs_ and https://git.test/blob/store.rs.";
+        assert_eq!(words(text, "store.rs"), ["./store.rs", "//git.test/blob/store.rs.", "_store.rs_", "crates/record/src/store.rs"]);
+        assert_eq!(words(text, "src/store.rs"), ["crates/record/src/store.rs"]);
+        assert_eq!(words("store.rs, in store.rs. //store.rs", "store.rs"), Vec::<String>::new(), "the clause's own");
+        assert_eq!(words("datastore.rs src/my-store.rs src/store.rst src/store.rs.bak store.rs/x", "store.rs"), Vec::<String>::new(), "other files");
+        // Several at once: each its own.
+        let mut out = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
+        file_words("SRC/Store.rs web/main.css web/main.css.", &["store.rs", "main.css", "app.js"], &mut out);
+        assert_eq!(out.map(|words| words.into_iter().collect::<Vec<_>>()), [vec!["src/store.rs"], vec!["web/main.css", "web/main.css."], vec![]]);
+    }
+
+    /// `e.g.` and `i.e.` are how a question is put, never files; a file
+    /// that starts or ends like one still is.
+    #[test]
+    fn a_question_that_says_for_example_names_no_file() {
+        assert_eq!(recall_terms("ports, e.g. 7311, i.e. E.g., (I.E.) the relay"), ["port", "7311", "relay"]);
+        assert_eq!(recall_terms("e.g.rs i.e.md src/e.g"), ["e.g.rs", "i.e.md", "src/e.g"]);
+    }
+
+    /// A project's pages, each `(slug, body)`, in the index alone.
+    fn indexed(pages: &[(&str, &str)]) -> (crate::SqliteStore, ProjectId) {
+        let store = crate::SqliteStore::in_memory().unwrap();
+        let project = ProjectId::parse("prj_01JD0000000000000000000001").unwrap();
+        for (n, (slug, body)) in pages.iter().enumerate() {
+            let conn = store.test_conn();
+            conn.execute("INSERT INTO wiki_page_fts (rowid, slug, title, summary, body) VALUES (?1, ?2, '', '', ?3)", rusqlite::params![n as i64 + 1, slug, body]).unwrap();
+            conn.execute("INSERT INTO wiki_fts (fts, page, project, archived) VALUES (?1, ?2, ?3, 0)", rusqlite::params![n as i64 + 1, slug, project.to_string()]).unwrap();
+        }
+        (store, project)
+    }
+
+    #[test]
+    fn a_question_reads_the_paths_of_its_first_files_alone() {
+        let names: Vec<String> = (0..=RECALL_FILES_MOST).map(|n| format!("file{n}.rs")).collect();
+        let body: Vec<String> = names.iter().map(|name| format!("src/{name}")).collect();
+        let (store, project) = indexed(&[("paths", &body.join(" "))]);
+        // A word too long to be a file's takes no file's place, and fails nothing.
+        let long = format!("{}.rs", "x".repeat(60_000));
+        let mut terms = vec![long.clone(), "relay".to_owned()];
+        terms.extend(names.iter().cloned());
+        let clauses = recall_clauses(store.test_conn(), &project, &terms).unwrap();
+        assert!(clauses[0] == recall_clause(&long) && clauses[1] == recall_clause("relay"));
+        for (n, name) in names.iter().enumerate() {
+            let own = recall_clause(name);
+            let expected = if n < RECALL_FILES_MOST { format!("({own} OR \"src/{name}\")") } else { own };
+            assert_eq!(clauses[n + 2], expected, "{name}");
+        }
+        // The longest that is read, and one byte more.
+        for (bytes, read) in [(RECALL_FILE_BYTES_MOST, true), (RECALL_FILE_BYTES_MOST + 1, false)] {
+            let name = format!("{}.rs", "_".repeat(bytes - 4) + "x");
+            let (store, project) = indexed(&[("long", &format!("src/{name}"))]);
+            let clause = &recall_clauses(store.test_conn(), &project, std::slice::from_ref(&name)).unwrap()[0];
+            assert_eq!((name.len(), clause.contains("\"src/")), (bytes, read));
+        }
+    }
+
+    #[test]
+    fn a_file_is_looked_for_by_so_many_paths_and_no_more() {
+        let path = |n: usize| format!("d{n:04}/store.rs");
+        // The last first: the paths kept go by their names, not by their places.
+        let body: Vec<String> = (0..=RECALL_FILE_WORDS_MOST).rev().map(path).collect();
+        let (store, project) = indexed(&[("paths", &body.join(" ")), ("kept", &path(RECALL_FILE_WORDS_MOST - 1)), ("past", &path(RECALL_FILE_WORDS_MOST))]);
+        let conn = store.test_conn();
+        let clause = recall_clauses(conn, &project, &["store.rs".to_owned()]).unwrap().remove(0);
+        assert_eq!(clause.matches("/store.rs\"").count(), RECALL_FILE_WORDS_MOST + 1, "its paths, and `//store.rs`");
+        let mut stmt = conn.prepare("SELECT slug FROM wiki_page_fts WHERE wiki_page_fts MATCH ?1 ORDER BY rowid").unwrap();
+        let found: Vec<String> = stmt.query_map([&clause], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(found, ["paths", "kept"], "the index takes them all");
+    }
+
+    #[test]
+    fn a_port_is_known_by_the_host_before_it() {
+        let ports = |query: &str| {
+            let terms = recall_terms(query);
+            recall_ports(query, &terms).into_iter().map(|(host, port)| format!("{} {}", terms[host], terms[port])).collect::<Vec<_>>()
+        };
+        assert_eq!(ports("is http://Localhost:5173/ up, (boat.dev:8080) or 127.0.0.1:80?"), ["localhost 5173", "boat.dev 8080", "127.0.0.1 80"]);
+        assert_eq!(ports("localhost:5173 localhost:3000 boat.dev:3000 localhost:5173"), ["localhost 5173", "localhost 3000", "boat.dev 3000"]);
+        for none in ["localhost 5173", "localhost: 5173", "12:30", "status:5173", "localhost:", ":5173", "localhost::5173", "https://boat.dev", "http://localhost:5173/inbox", "e.g:80"] {
+            assert_eq!(ports(none), Vec::<String>::new(), "{none}");
         }
     }
 
@@ -1948,7 +2206,7 @@ mod tests {
         assert_eq!(recall_clause("scheduled"), "\"schedul\"*");
         assert_eq!(recall_clause("passed"), "\"pass\"*");
         assert_eq!(recall_clause("running"), "\"running\"*", "never searched by a stem under four characters");
-        assert_eq!(recall_clause("acme.test"), "\"acme.test\"*");
+        assert_eq!(recall_clause("acme.test"), "(\"acme.test\"* OR \"//acme.test\"*)");
     }
 
     /// A section deep in a long page that says the question's distinctive

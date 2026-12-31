@@ -26,6 +26,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -377,11 +378,8 @@ async function openChrome(url) {
   await send("Page.enable", {}, sessionId);
   await send("Page.navigate", { url }, sessionId);
   /** `gesture`: as if the person had just pressed or clicked (full screen asks for that). */
-  const run = async (expression, { gesture = false } = {}) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, ...(gesture ? { userGesture: true } : {}) }, sessionId);
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500));
-    return r.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression, { gesture = false } = {}) => evalInSession(send, sessionId, expression, { userGesture: gesture });
   const until = async (expression, ms = 15_000) => {
     const end = Date.now() + ms;
     for (;;) {

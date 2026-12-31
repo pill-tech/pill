@@ -141,7 +141,7 @@ test("#19563: a machine that is offline or not heard from yet is never said to b
   assert.equal(mixed, "Mac mini cannot hold calls from other machines in its own sandbox yet. Build box is offline, so Pill cannot confirm whether it can hold calls from other machines yet. Pill has not heard yet whether Studio can hold calls from other machines. Only threads on a browser's own machine can use it.");
   // The page gives each machine its reason from the catalog and the health; the gate itself stays strict (Ruling 42).
   assert.match(detail, /why: gone \? \("gone" as const\) : hostBlocked\(nodeCapabilities\(id\), hostConnected\(m\)\)/);
-  assert.match(detail, /othersCannot\(e\(\), blocked\(\), listed\(\)\)/);
+  assert.match(detail, /othersCannot\(e\(\), blocked\(\), listed\(\), on\(\) && triggersOutside\(e\(\)\) \? e\(\)\.name : ""\)/);
   assert.match(detail, /disabled=\{!gate\(\)\.open && !on\(\)\}/, "fail closed whatever the reason");
   assert.match(detail, /const catalog = useCatalog\(\);\n  const e = \(\) => props\.entry;\n  \/\/ No machine named at all/, "Runs on asks for the catalog (a read that failed is asked again)");
 });
@@ -1120,6 +1120,13 @@ test("removing a profile: the last one disconnects, a browser's pairing is revok
   assert.deepEqual(P.removeSays(gh, undefined, { name: "Work" }, false, "Mac Studio"), { title: "Remove the Work profile?", lead: "Its sign-in is removed from Mac Studio. Other GitHub profiles stay.", ok: "Remove" });
   assert.equal(P.removeSays(yb, undefined, { name: "Chrome" }, false, "Sam's MacBook Pro").title, "Revoke Chrome's pairing?");
   assert.equal(P.removeSays(yb, undefined, { name: "Chrome" }, true, "Sam's MacBook Pro").lead.startsWith("Chrome is its only browser. "), true);
+  // Dia still connected beside it: Chrome alone goes, by its own name, and is not said to be the only browser.
+  const [alone, beside] = [false, true].map((others) => P.removeSays(yb, undefined, { name: "Chrome" }, true, "Sam's MacBook Pro", others));
+  assert.deepEqual([alone.title, beside.title], ["Disconnect Your Browser?", "Disconnect Chrome?"]);
+  assert.equal(beside.lead, alone.lead.replace("Chrome is its only browser. ", ""));
+  assert.match(beside.lead, /^Agents can no longer use Chrome on Sam's MacBook Pro, /);
+  assert.equal(beside.ok, "Disconnect");
+  assert.deepEqual(P.removeSays(yb, undefined, { name: "Chrome" }, false, "Studio", true), P.removeSays(yb, undefined, { name: "Chrome" }, false, "Studio"), "one of two paired is revoked, whatever else is connected");
   // Named as its integration is titled (Dia), it is not said to be its own only one; signing in to nothing, that is all there is to say.
   assert.deepEqual(P.removeSays(shipped("dia"), undefined, { name: "Dia" }, true, "Mac Studio"), { title: "Disconnect Dia?", lead: "Its sign-in is removed from Mac Studio.", ok: "Disconnect" });
   assert.equal(P.removeSays(shipped("dia"), undefined, { name: "Work" }, true, "Mac Studio").lead, "Work is its only profile. Its sign-in is removed from Mac Studio.");
@@ -1136,7 +1143,7 @@ test("removing a profile: the last one disconnects, a browser's pairing is revok
   assert.equal(lead("wp-cli", SITE, false, "Studio"), "Its sign-in is removed from Studio. Other WordPress profiles stay.");
   // Revoked by the browser_id the row's fields keep, then its secrets forgotten, then its row (P1-2, P1-4).
   assert.match(profile, /const paired = pair\(\);[^]*?await removeProfile\(entry\.id, p, \{ pair: paired, node \}\)/, "read before the call");
-  assert.match(profile, /label=\{rows\.profilesLoaded\(\) && last\(\) \? `Disconnect \$\{backendName\(props\.entry\)\}` : pair\(\) \? "Revoke pairing" : "Remove profile"\}/, "the last one by what its confirm asks");
+  assert.match(profile, /label=\{rows\.profilesLoaded\(\) && last\(\) \? `Disconnect \$\{goesAs\(props\.entry, props\.p, others\(\)\)\}` : pair\(\) \? "Revoke pairing" : "Remove profile"\}/, "the last one by what its confirm asks");
 });
 
 // ------------------------------------------------------------------ a place's access, a routine, a plugin
@@ -1576,6 +1583,9 @@ test("itm_01MAS6EYAC467GECEYCXX9KKEQ: a hosted server's address says what a setu
   assert.deepEqual(addresses({ ...signIn, sign_in_hosts: ["accounts.example.org", "*.example.net"] }), ["Besides the server's own", "accounts.example.org *.example.net"], "a wildcard as it is written");
   assert.equal(addresses(signIn), undefined, "none said, no fact");
   // The fixed headers stay unsaid, whatever the hub's answer holds.
+  // The machine that keeps its file, before the machines have come: begun as a value, as in Approve's confirm.
+  const kept = (machine) => W.detailGroups(hosted, { machine, others: "test" }).flatMap((g) => g.facts).find((f) => f.k === "Machine")?.v;
+  assert.deepEqual([kept("its machine"), kept("Mac mini")], ["Its machine", "Mac mini"]);
   assert.ok(!JSON.stringify(W.detailGroups({ ...hosted, remote_mcp_url: books, remote_mcp_headers: { "x-region": "eu-only" } }, { machine: "Mac mini", others: "test" })).includes("eu-only"));
 });
 
@@ -1634,6 +1644,12 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
   const p = (o) => ({ id: "x", name: "X", line: "", type: "cli", state: "test", level: "standard", runs: cli, ...o });
   const facts = (o, shut) => G.approveFacts(p(o), "Mac mini", shut).map((f) => [f.k, f.v, ...(f.help ? [f.help] : [])]);
   assert.deepEqual(facts({}), [["Kind", "Command-line tool"], ["Runs on", "Mac mini"], ["Can do", "Reads and makes changes"], ["Other machines", "Can use it through Mac mini"]]);
+  // Not named yet, before the machines have come: a value begins as those beside it do, a sentence says it as it was.
+  const unheard = (o, shut) => G.approveFacts(p(o), "its machine", shut).slice(1).map((f) => [f.k, f.v, f.help]);
+  assert.deepEqual(unheard({ level: undefined }), [["Runs on", "Its machine", undefined], ["Other machines", "Can use it through its machine", undefined]]);
+  assert.deepEqual(unheard({ level: undefined, runs: hosted })[0], ["Runs on", "mcp.example.com:8443", undefined]);
+  assert.equal(W.runsOn(cli, "mac mini"), "mac mini", "a machine's own name as it is written");
+  assert.equal(W.runsOn(cli, ""), "", "nothing where the page says nothing");
   assert.deepEqual(facts({}, "cannot").at(-1), ["Other machines", "Cannot use it yet", "Not supported on Mac mini."]);
   assert.deepEqual(facts({ type: "mcp", level: "admin", runs: hosted }), [["Kind", "MCP server"], ["Runs on", "mcp.example.com:8443"], ["Can do", "Full access"], ["Other machines", W.HOSTED_OTHERS()]]);
   assert.deepEqual(facts({ runs: hosted }, "cannot").at(-1), ["Other machines", "Can use it"], "it asks nothing of a machine");

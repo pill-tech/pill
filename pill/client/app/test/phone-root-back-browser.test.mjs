@@ -94,8 +94,8 @@ describe("a phone's roots", { concurrency: 3 }, () => {
         assert.equal(await index(), first + 2, `${name}: two screens on`);
         await go(root);
         assert.equal(await index(), first, `${name}: the browser is back on the stack's first entry`);
-        // A project's own Inbox stands under the project; nothing stands above the rest.
-        assert.deepEqual(await backs(), root.project && root.screen.kind !== "none" ? ["Cobalt"] : [], `${name}: no Back`);
+        // A project's own Inbox too: the scope beside its title names the project (`asks/MobileInbox.tsx`).
+        assert.deepEqual(await backs(), [], `${name}: no Back`);
         await swipe();
         await sleep(350);
         assert.equal(await at(), await hashOf(root), `${name}: an edge swipe stays`);

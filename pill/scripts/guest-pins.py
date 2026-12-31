@@ -8,10 +8,11 @@ for the machine (`install.pinned`), and for guests on x86_64 and aarch64: gets
 its maker's own Linux build, checks it against the digest the install pins (npm
 packages: against the registry's `integrity`), and writes back its address, its
 SHA-256 and the digest of the files kept of it (`guest`). A harness that is an
-npm package has its whole dependency tree resolved here, once, and written to
-pill/packaging/guest-locks/<harness>.json: a node resolves nothing itself.
+npm package, or a Python one, has its whole dependency tree resolved here, once,
+and written to pill/packaging/guest-locks/<harness>.json: a node resolves nothing
+itself.
 
-Run it after a version there is moved, and review the diff. It needs npm, the
+Run it after a version there is moved, and review the diff. It needs npm, pip, the
 network and a few GB of disk; run it in a cloud sandbox. Claude Code's and
 Codex's guest builds are pinned by hand and are not touched.
 """
@@ -37,6 +38,9 @@ ARCHES = {"x86_64": ("x64", "x86_64-unknown-linux-musl"), "aarch64": ("arm64", "
 # Muse Code's server gives its builds to its own launcher alone.
 MUSE_AGENT = "muse-code/launcher-4"
 
+# The guest image's (pill/crates/node/vm/image/packages.lock.*).
+GUEST_PYTHON = "3.13"
+
 HERE = 'here=$(dirname -- "$(readlink -f -- "$0")")\n'
 ANTIGRAVITY_SERVER = (
     "#!/bin/sh\n"
@@ -52,6 +56,28 @@ ANTIGRAVITY_SERVER = (
     "  unset PILL_VM_EGRESS_CA\n"
     "fi\n"
     'exec "$here/agy_acp_server.par" "$@"\n'
+)
+
+
+# By the guest's own Python, which takes nothing of the thread's folder or its
+# variables for its own, and keeps what it compiles on the VM's disk.
+HERMES = (
+    "#!/bin/sh\n"
+    + HERE
+    + 'exec python3 -I -X pycache_prefix="${HERMES_HOME:-/tmp}/pycache" -c \'import sys\n'
+    + "sys.path.insert(0, sys.argv.pop(1))\n"
+    + 'sys.argv[0] = "hermes"\n'
+    + "from hermes_cli.main import main\n"
+    + "sys.exit(main())\n"
+    + '\' "$here/../site" "$@"\n'
+)
+# Pill's own script, which each run brings, beside the SDK it is for.
+CURSOR = (
+    "#!/bin/sh\n"
+    + HERE
+    + '[ -f "$PILL_CURSOR_SHIM" ] || exit 126\n'
+    + 'ln -s "$here/../node_modules" "$(dirname -- "$PILL_CURSOR_SHIM")/node_modules" || exit 126\n'
+    + 'exec node "$PILL_CURSOR_SHIM" "$@"\n'
 )
 
 
@@ -157,6 +183,33 @@ def npm_build(build, package, version, node_arch, leave=lambda folder: ()):
         build.add(url, (algorithm, want), whole, leave=leave(folder))
 
 
+def wheels_build(build, asked, arch):
+    """A Python package's wheels, and those of all it needs, in one folder (`site/`)."""
+    # The guest's own Python, and no wheel its C library is too old for.
+    fits = [part for of in ("manylinux_2_17", "manylinux2014", "manylinux_2_28", "manylinux_2_34") for part in ("--platform", f"{of}_{arch}")]
+    report = build.work / "report.json"
+    subprocess.run([sys.executable, "-m", "pip", "install", "--dry-run", "--ignore-installed", "--quiet", "--index-url=https://pypi.org/simple", "--target", str(build.work / "none"), "--report", str(report), "--only-binary", ":all:", "--python-version", GUEST_PYTHON, "--implementation", "cp", "--abi", "cp" + GUEST_PYTHON.replace(".", ""), "--abi", "abi3", "--abi", "none", *fits, "--platform", "any", asked], check=True, stdout=sys.stderr)
+    for one in sorted((one["download_info"] for one in json.loads(report.read_text())["install"]), key=lambda one: one["url"]):
+
+        def whole(at):
+            with zipfile.ZipFile(at) as archive:
+                names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
+            take = {}
+            for name in names:
+                top, below = name.split("/")[0], "/" in name
+                if top.endswith(".data"):
+                    # Its libraries, where a wheel has some there; not its own
+                    # scripts, headers and shared files, which nothing here runs.
+                    kind = name.split("/")[1]
+                    if kind in ("purelib", "platlib"):
+                        take[f"{top}/{kind}/"] = "site/"
+                else:
+                    take[top + "/" if below else top] = f"site/{top}" + ("/" if below else "")
+            return take
+
+        build.add(one["url"], ("sha256", one["archive_info"]["hashes"]["sha256"]), whole, kind="zip")
+
+
 def script(target):
     return "#!/bin/sh\n" + HERE + f'exec node "$here/../node_modules/{target}" "$@"\n'
 
@@ -197,8 +250,40 @@ def guest_of(harness, entry, arch, work):
             dist = json.load(answer)["dist"]
         build.add(dist["tarball"], tuple(dist["integrity"].split("-", 1)), {"package/bin/opencode": "bin/opencode"})
         return done(build, **build.archives[0]), None
+    if harness in ("devin", "fx"):
+        url, sum = platform(harness)
+        build.add(url, sum, {steps[harness]["platforms"][f"linux-{arch}"]["entry"]: f"bin/{harness}"})
+        return done(build, **build.archives[0]), None
     package = entry["install"]["pinned"][0]["package"]
-    if harness == "pi":
+    if harness == "grok":
+        # The very program its npm package holds, which holds it packed in a way
+        # the node does not read: its maker's own address of it.
+        node_arch_package = f"{package}-linux-{node_arch}"
+        with urllib.request.urlopen(f"https://registry.npmjs.org/{node_arch_package}/{entry['version']}", timeout=60) as answer:
+            dist = json.load(answer)["dist"]
+        packed = work / "packed"
+        get(dist["tarball"], packed)
+        algorithm, want = dist["integrity"].split("-", 1)
+        assert base64.b64encode(digest(packed, algorithm).digest()).decode() == want, f"{node_arch_package} is not as published"
+        with tarfile.open(packed) as archive, open(work / "grok.br", "wb") as out:
+            shutil.copyfileobj(archive.extractfile("package/bin/grok.br"), out)
+        subprocess.run(["node", "-e", "const fs=require('fs');require('stream').pipeline(fs.createReadStream(process.argv[1]),require('zlib').createBrotliDecompress(),fs.createWriteStream(process.argv[2]),e=>{if(e)throw e})", str(work / "grok.br"), str(work / "grok")], check=True)
+        same = digest(work / "grok", "sha256").hexdigest()
+        build.add(f"https://x.ai/cli/grok-{entry['version']}-linux-{arch}", ("sha256", same), {"": "bin/grok"}, kind="file")
+        return done(build, **build.archives[0]), None
+    if harness == "hermes":
+        step = entry["install"]["pinned"][0]
+        # What it reaches tool servers by, without which it has none and says so in
+        # its log alone; and Anthropic's library, which it would otherwise install
+        # as it runs.
+        wheels_build(build, f"{package}[{step['extras']},mcp,anthropic]=={entry['version']}", arch)
+        assert "site/mcp/__init__.py" in build.sums and "site/anthropic/__init__.py" in build.sums
+        assert any(one["sha256"] == step["sha256"] for one in build.archives), "Hermes itself is not the wheel the install pins"
+        write = {"bin/hermes": HERMES}
+    elif harness == "cursor":
+        npm_build(build, package, entry["version"], node_arch)
+        write = {"bin/cursor-sdk": CURSOR}
+    elif harness == "pi":
         npm_build(build, package, entry["version"], node_arch)
         write = {"bin/pi": script(f"{package}/dist/bundle/cli.js")}
     elif harness == "codex-security":
@@ -225,7 +310,7 @@ def main(wanted):
     text = PINS.read_text()
     pins = json.loads(text, object_pairs_hook=collections.OrderedDict)
     LOCKS.mkdir(exist_ok=True)
-    for harness in wanted or ("antigravity", "codex-security", "muse", "opencode", "pi"):
+    for harness in wanted or ("antigravity", "codex-security", "cursor", "devin", "fx", "grok", "hermes", "muse", "opencode", "pi"):
         entry = pins["harnesses"][harness]
         guest, lock = {}, {"version": entry["version"]}
         for arch in ARCHES:

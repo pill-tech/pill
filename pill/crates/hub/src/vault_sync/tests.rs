@@ -12,13 +12,13 @@ const SEED: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
 /// A pull reconciled with no key of the vault's, as a scheduled one is.
 fn reconcile(keys: &Keys, source: &VaultSource, salt: &[u8], items: &[ExternalItem], complete: bool, allow_mass: bool, now: Millis) -> Result<Reconciled, String> {
-    super::reconcile(keys, source, &PulledItems { salt, items, complete, writeback: true, vaults_listed: None }, allow_mass, None, now)
+    super::reconcile(keys, source, &PulledItems { salt, items, complete, writeback: true, vaults_listed: None, vaults_open: None, vaults_gone: None }, allow_mass, None, now)
 }
 
 /// [`reconcile`] of a whole pull that read the vaults `listed`.
 fn reconcile_listed(keys: &Keys, source: &VaultSource, items: &[ExternalItem], listed: &[&str], allow_mass: bool, now: Millis) -> Reconciled {
     let listed = listed.iter().map(|id| (*id).to_owned()).collect();
-    super::reconcile(keys, source, &PulledItems { salt: SALT, items, complete: true, writeback: true, vaults_listed: Some(&listed) }, allow_mass, None, now).unwrap()
+    super::reconcile(keys, source, &PulledItems { salt: SALT, items, complete: true, writeback: true, vaults_listed: Some(&listed), vaults_open: None, vaults_gone: None }, allow_mass, None, now).unwrap()
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -176,6 +176,7 @@ impl vs::VaultSyncAdapter for StandIn {
             let listed = PROTON_LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             if let Some(listed) = listed.filter(|_| self.0.provider == VaultProvider::ProtonPass) {
                 batch.items.retain(|item| item.external_id.split_once(':').is_some_and(|(vault, _)| listed.contains(vault)));
+                batch.vaults_open = Some(listed.clone());
                 batch.vaults_listed = Some(listed);
             }
             Ok(batch)
@@ -4018,7 +4019,7 @@ fn a_lost_vaults_logins_are_left_as_they_are() {
     let keys = start("untold");
     let before = rows_of(&keys, "vHome");
     let listed = BTreeSet::from(["vWork".to_owned()]);
-    let partial = PulledItems { salt: SALT, items: &[], complete: false, writeback: true, vaults_listed: Some(&listed) };
+    let partial = PulledItems { salt: SALT, items: &[], complete: false, writeback: true, vaults_listed: Some(&listed), vaults_open: None, vaults_gone: None };
     let done = super::reconcile(&keys, &src, &partial, false, None, 2_000).unwrap();
     assert_eq!((done.missing_vault, done.tombstoned), (false, 0));
     assert_eq!(rows_of(&keys, "vHome"), before);
@@ -4065,6 +4066,389 @@ fn a_lost_vault_neither_sets_off_nor_hides_the_mass_guard() {
         assert_eq!((done.missing_vault, done.guarded, done.tombstoned), (true, guarded, gone), "{lost} lost, {left} of {open} left: {done:?}");
         assert_eq!(rows_of(&keys, "vHome").iter().filter(|(_, prov, _, _)| !prov.tombstoned()).count(), lost);
     }
+}
+
+/// A vault the owner says is gone is let go whole, however much of the source
+/// it is; the other lost ones and the mass guard stand as they did.
+#[test]
+fn a_vault_said_to_be_gone_lets_go_of_its_own_alone() {
+    let src = proton_source();
+    let many = |vault: &str, n: usize| -> Vec<ExternalItem> { (0..n).map(|i| in_vault(vault, &format!("v{vault}:{i}"), &format!("{vault} {i}"), "pw")).collect() };
+    let told = |vault: &str, items: u32| v::LostVault { id: format!("v{vault}"), name: vault.into(), items, ..Default::default() };
+    let (work, home, club) = (many("Work", 25), many("Home", 40), many("Club", 3));
+    let all: Vec<ExternalItem> = work.iter().chain(&home).chain(&club).cloned().collect();
+    let (listed, everywhere) = (BTreeSet::from(["vWork".to_owned()]), ["vWork", "vHome", "vClub"]);
+    let run = |keys: &Keys, src: &VaultSource, items: &[ExternalItem], gone: &[&str], now: Millis| {
+        let gone: BTreeSet<String> = gone.iter().map(|id| (*id).to_owned()).collect();
+        super::reconcile(keys, src, &PulledItems { salt: SALT, items, complete: true, writeback: true, vaults_listed: Some(&listed), vaults_open: None, vaults_gone: Some(&gone) }, false, None, now).unwrap()
+    };
+    for (case, left, guarded, others) in [("the rest whole", 25, false, 0), ("the rest nearly all missing too", 1, true, 0), ("a few missing too", 23, false, 2)] {
+        let keys = keys_at(&format!("said-gone-{left}"));
+        reconcile_listed(&keys, &src, &all, &everywhere, false, 1_000);
+        let done = run(&keys, &src, &work[..left], &[], 2_000);
+        assert_eq!((done.lost_vaults, done.missing_vault, done.tombstoned), (vec![told("Club", 3), told("Home", 40)], true, others), "{case}");
+        // One of the two: the other is lost still.
+        let done = run(&keys, &src, &work[..left], &["vHome", "vNever"], 3_000);
+        assert_eq!((done.lost_vaults, done.guarded, done.tombstoned), (vec![told("Club", 3)], guarded, 40), "{case}");
+        assert!(rows_of(&keys, "vHome").iter().all(|(_, prov, _, _)| prov.tombstoned()) && !rows_of(&keys, "vClub").iter().any(|(_, prov, _, _)| prov.tombstoned()), "{case}");
+        let done = run(&keys, &src, &work[..left], &["vClub"], 4_000);
+        assert_eq!((done.lost_vaults, done.missing_vault, done.guarded, done.tombstoned), (vec![], false, guarded, 3), "{case}");
+        assert_eq!(rows_of(&keys, "vWork").iter().filter(|(_, prov, _, _)| !prov.tombstoned()).count(), 25 - others as usize, "{case}: none of it was said to be gone");
+    }
+    // One the pull did list is not gone, whatever is said of it.
+    let keys = keys_at("said-gone-listed");
+    reconcile_listed(&keys, &src, &all, &everywhere, false, 1_000);
+    let done = run(&keys, &src, &work[..1], &["vWork"], 2_000);
+    assert_eq!((done.guarded, done.tombstoned), (true, 0), "{done:?}");
+    // Taken out of the scope and said to be gone: the guard asks no second time.
+    let scoped = VaultSource { scope: VaultSourceScope { vaults: vec!["Work".into()], ..Default::default() }, ..src.clone() };
+    let bigger: Vec<ExternalItem> = work[..2].iter().chain(&home).cloned().collect();
+    for (gone, guarded, tombstoned) in [(&[][..], true, 0), (&["vHome"][..], false, 40)] {
+        let keys = keys_at(&format!("said-gone-scoped-{tombstoned}"));
+        reconcile_listed(&keys, &src, &bigger, &everywhere, false, 1_000);
+        let done = run(&keys, &scoped, &work[..2], gone, 2_000);
+        assert_eq!((done.missing_vault, done.guarded, done.tombstoned), (false, guarded, tombstoned), "{done:?}");
+    }
+    // Left out of the scope, and open all the same: said to be gone, it is
+    // held as any other mass removal.
+    let keys = keys_at("said-gone-open");
+    reconcile_listed(&keys, &src, &bigger, &everywhere, false, 1_000);
+    let (open, gone) = (BTreeSet::from(["vWork".to_owned(), "vHome".to_owned()]), BTreeSet::from(["vHome".to_owned()]));
+    let pulled = PulledItems { salt: SALT, items: &work[..2], complete: true, writeback: true, vaults_listed: Some(&listed), vaults_open: Some(&open), vaults_gone: Some(&gone) };
+    let done = super::reconcile(&keys, &scoped, &pulled, false, None, 2_000).unwrap();
+    assert_eq!((done.guarded, done.tombstoned), (true, 0), "{done:?}");
+}
+
+/// A vault the credential opens is not lost for being left out of the scope,
+/// though the name kept of it does not say so (none kept, or one another
+/// vault has by now): its logins go as any left out do, held by the mass
+/// guard, and are kept for the grace.
+#[test]
+fn a_vault_open_and_left_out_is_never_lost() {
+    let scoped = VaultSource { scope: VaultSourceScope { vaults: vec!["Work".into()], ..Default::default() }, ..proton_source() };
+    let work: Vec<ExternalItem> = (0..4).map(|i| in_vault("Work", &format!("vWork:{i}"), &format!("Work {i}"), "pw")).collect();
+    let (listed, open) = (BTreeSet::from(["vWork".to_owned()]), BTreeSet::from(["vWork".to_owned(), "vOld".to_owned()]));
+    for (case, name) in [("unnamed", None), ("renamed", Some("Work"))] {
+        for (many, guarded, tombstoned) in [(2, false, 2), (40, true, 0)] {
+            let keys = keys_at(&format!("open-left-out-{case}-{many}"));
+            let old = (0..many).map(|i| login(&format!("vOld:{i}"), &format!("Old {i}"), "pw").with(|item| item.vault = name.map(str::to_owned)));
+            let all: Vec<ExternalItem> = work.iter().cloned().chain(old).collect();
+            reconcile_listed(&keys, &proton_source(), &all, &["vWork", "vOld"], false, 1_000);
+            let pull = |vaults_open, now| super::reconcile(&keys, &scoped, &PulledItems { salt: SALT, items: &work, complete: true, writeback: true, vaults_listed: Some(&listed), vaults_open, vaults_gone: None }, false, None, now).unwrap();
+            // The premise: by the vaults read alone, it would be lost.
+            let done = pull(None, 2_000);
+            assert_eq!((done.missing_vault, done.lost_vaults.len(), done.tombstoned), (true, 1, 0), "{case} {many}: {done:?}");
+            let done = pull(Some(&open), 3_000);
+            assert_eq!((done.missing_vault, done.lost_vaults, done.guarded, done.tombstoned), (false, vec![], guarded, tombstoned), "{case} {many}");
+            let kept = rows_of(&keys, "vOld");
+            assert_eq!(kept.len(), many, "{case} {many}: each is kept for the grace");
+            assert!(kept.iter().all(|(_, prov, _, _)| prov.tombstoned_at == (!guarded).then_some(3_000)), "{case} {many}");
+        }
+    }
+}
+
+/// Logins whose ids name no vault are of no one vault: each is told by its
+/// vault's name, and no id, an empty one least of all, lets them go.
+#[test]
+fn logins_of_no_vaults_id_are_never_let_go_as_one_vault() {
+    let src = proton_source();
+    let keys = keys_at("bare-many");
+    let all = [in_vault("Work", "w1", "Mail", "one"), in_vault("work", "w2", "Wiki", "one"), in_vault("Home", "h1", "Bank", "one"), in_vault("Odd", ":o1", "Odd", "one")];
+    reconcile(&keys, &src, SALT, &all, true, false, 1_000).unwrap();
+    let (none, gone) = (BTreeSet::new(), BTreeSet::from([String::new()]));
+    for open in [None, Some(&none)] {
+        let pulled = PulledItems { salt: SALT, items: &[], complete: true, writeback: true, vaults_listed: Some(&none), vaults_open: open, vaults_gone: Some(&gone) };
+        let done = super::reconcile(&keys, &src, &pulled, false, None, 2_000).unwrap();
+        let told: Vec<(&str, String, u32)> = done.lost_vaults.iter().map(|vault| (vault.id.as_str(), vault.name.to_lowercase(), vault.items)).collect();
+        assert_eq!(told, [("", "home".into(), 1), ("", "odd".into(), 1), ("", "work".into(), 2)], "{done:?}");
+        assert_eq!(done.tombstoned, 0);
+    }
+    let done = super::vaults_let_go(&keys, &src, &gone, &[], 3_000).unwrap();
+    assert_eq!((done.tombstoned, done.conflicts), (0, 0));
+}
+
+/// A pull that is not whole opens no lost vault: one told of before is lost
+/// still, unless it is open again, and one said to be gone goes all the same.
+#[test]
+fn a_pull_not_whole_leaves_a_lost_vault_lost_and_lets_go_of_one_said_to_be_gone() {
+    let told = |vault: &str| v::LostVault { id: format!("v{vault}"), name: vault.into(), items: 1, ..Default::default() };
+    let status = VaultSourceStatus { last_error_code: Some(SHARE_NOT_FOUND.into()), lost_vaults: vec![told("Home"), told("Club")], ..Default::default() };
+    let all = [in_vault("Work", "vWork:w", "Mail", "one"), in_vault("Home", "vHome:h", "Bank", "one"), in_vault("Club", "vClub:c", "Club", "one")];
+    let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<BTreeSet<String>>();
+    for (n, (told_before, open, gone, lost, tombstoned)) in [
+        (true, ids(&["vWork"]), ids(&[]), vec![told("Club"), told("Home")], 0),
+        (true, ids(&["vWork", "vClub"]), ids(&[]), vec![told("Home")], 0),
+        (true, ids(&["vWork"]), ids(&["vHome"]), vec![told("Club")], 1),
+        (true, ids(&["vWork"]), ids(&["vHome", "vClub"]), vec![], 2),
+        (true, ids(&["vWork", "vHome", "vClub"]), ids(&["vHome"]), vec![], 0),
+        // None told of before: this pull says nothing of any.
+        (false, ids(&["vWork"]), ids(&[]), vec![], 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = VaultSource { status: if told_before { status.clone() } else { VaultSourceStatus::default() }, ..proton_source() };
+        let keys = keys_at(&format!("partial-{n}"));
+        reconcile_listed(&keys, &proton_source(), &all, &["vWork", "vHome", "vClub"], false, 1_000);
+        let pulled = PulledItems { salt: SALT, items: &[], complete: false, writeback: true, vaults_listed: Some(&BTreeSet::new()), vaults_open: Some(&open), vaults_gone: Some(&gone) };
+        let done = super::reconcile(&keys, &src, &pulled, false, None, 2_000).unwrap();
+        assert_eq!((done.missing_vault, done.lost_vaults.clone(), done.tombstoned), (!lost.is_empty(), lost, tombstoned), "{n}: {done:?}");
+        assert!(!keys.provenance("pp/mail").unwrap().tombstoned(), "{n}: what was not read is not gone");
+    }
+}
+
+/// Said to be gone while the pull is refused for another vault: its logins go
+/// by the same rules as ever, and no other's.
+#[test]
+fn a_vault_said_to_be_gone_goes_though_the_pull_is_refused() {
+    let scoped = |names: &[&str]| VaultSource { scope: VaultSourceScope { vaults: names.iter().map(|name| (*name).to_owned()).collect(), ..Default::default() }, ..proton_source() };
+    let home: Vec<ExternalItem> = ["Bank", "Edited", "Both", "Shop"].iter().map(|label| in_vault("Home", &format!("vHome:{label}"), label, "one")).collect();
+    let all: Vec<ExternalItem> = [in_vault("Work", "vWork:w", "Mail", "one"), in_vault("Club", "vClub:c", "Club", "one")].into_iter().chain(home).collect();
+    let open = [vs::OpenVault { ids: ["vWork".to_owned()].into(), name: "Work".into() }];
+    let gone = BTreeSet::from(["vHome".to_owned(), "vWork".to_owned(), "vClub".to_owned()]);
+    let start = |name: &str| {
+        let keys = keys_at(name);
+        reconcile_listed(&keys, &proton_source(), &all, &["vWork", "vHome", "vClub"], false, 1_000);
+        changed_here(&keys, "vHome:Edited", "Edited (mine)", SyncState::Pending);
+        changed_here(&keys, "vHome:Both", "Both (mine)", SyncState::Conflict);
+        keys
+    };
+    let keys = start("refused-gone");
+    // Work is open and Club is named still: neither goes, whatever is said.
+    let done = super::vaults_let_go(&keys, &scoped(&["work", "Club"]), &gone, &open, 2_000).unwrap();
+    assert_eq!((done.tombstoned, done.conflicts), (2, 2), "{done:?}");
+    for name in ["pp/bank", "pp/shop"] {
+        assert_eq!(keys.provenance(name).unwrap().tombstoned_at, Some(2_000), "{name}");
+    }
+    for name in ["pp/edited", "pp/both"] {
+        assert!(gone_in_conflict(&keys.provenance(name).unwrap()) && keys.writeback_of("vs_test", name).is_some(), "{name}: the owner's edit is his to settle");
+    }
+    for name in ["pp/mail", "pp/club"] {
+        assert!(!keys.provenance(name).unwrap().tombstoned(), "{name}");
+    }
+    // Said again, there is nothing more to it.
+    let done = super::vaults_let_go(&keys, &scoped(&["work", "Club"]), &gone, &open, 3_000).unwrap();
+    assert_eq!((done.tombstoned, done.conflicts), (0, 0));
+    // Named by the scope still, it stays.
+    let keys = start("refused-named");
+    let done = super::vaults_let_go(&keys, &scoped(&["Work", " HOME ", "Club"]), &gone, &open, 2_000).unwrap();
+    assert_eq!((done.tombstoned, done.conflicts), (0, 0));
+}
+
+/// On a hub: two lost vaults its scope names are settled one after the other,
+/// each at once; one only renamed is told as that and never let go; and what
+/// was lost is said until a sync finds otherwise, whatever is edited meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lost_vaults_a_scope_names_are_settled_one_by_one() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("proton-lost-scoped").await;
+    let keys = &h.hub.way.keys;
+    let mut items = vec![in_vault("OneA", "vOneA:1", "Mail", "one"), in_vault("OneC", "vOneC:1", "Club", "one"), in_vault("OneD", "vOneD:1", "Wiki", "one")];
+    // Most of the source, and enough for the mass guard.
+    items.extend((0..24).map(|i| in_vault("OneB", &format!("vOneB:{i}"), &format!("Home {i}"), "one")));
+    let id = proton_of_every_vault(&h, "mirror", &["vOneA", "vOneB", "vOneC", "vOneD"], items).await;
+    let open = |vaults: &[(&str, &str)]| -> Vec<vs::OpenVault> { vaults.iter().map(|(id, name)| vs::OpenVault { ids: [(*id).to_owned()].into(), name: (*name).to_owned() }).collect() };
+    let refuses = |named: &[&str], open: Vec<vs::OpenVault>| proton.vault.lock().unwrap().fail_with = Some(vs::SyncError::VaultsLost { named: named.iter().map(|name| (*name).to_owned()).collect(), open });
+    let scope = async |vaults: Value| h.owner("vault.source_update", json!({ "id": id, "scope": { "vaults": vaults } })).await.unwrap();
+    let gone = async |vaults: Value| serde_json::to_value(h.owner("vault.source_sync", json!({ "id": id, "gone_vaults": vaults })).await.unwrap().output).unwrap();
+    let live = |vault: &str| keys.synced_items(&id).iter().filter(|(_, prov)| !prov.tombstoned() && prov.external_id.starts_with(&format!("{vault}:"))).count();
+    let told = |vault: &str, items: u32| v::LostVault { id: format!("v{vault}"), name: vault.into(), items, in_scope: true, renamed_to: None };
+
+    // OneB and OneC are lost; OneD is another name by now.
+    let there = open(&[("vOneA", "OneA"), ("vOneD", "Notes")]);
+    scope(json!(["OneA", "OneB", "OneC", "OneD"])).await;
+    refuses(&["OneB", "OneC", "OneD"], there.clone());
+    assert_eq!(sync(&h, &id, "both").await["error"], "share_not_found");
+    let renamed = v::LostVault { renamed_to: Some("Notes".into()), ..told("OneD", 1) };
+    assert_eq!(status(&h, &id).await.lost_vaults, [told("OneB", 24), told("OneC", 1), renamed.clone()]);
+
+    // Its name taken out, OneB is lost until a sync says otherwise, as is all
+    // the rest; the edit alone lifts the halt.
+    scope(json!(["OneA", "OneC", "OneD"])).await;
+    let edited = status(&h, &id).await;
+    assert_eq!((edited.halted, edited.last_error_code.as_deref(), edited.lost_vaults.len()), (false, Some("share_not_found"), 3));
+    // Another write of its status, as a login deleted here makes, is no sync.
+    h.hub.way.note_status(&h.hub.way.vault_source(&id).await.unwrap(), |_| {}).await;
+    assert_eq!(status(&h, &id).await.lost_vaults.len(), 3);
+
+    // A sync not told it is gone (the line dropped before that one): told of
+    // still, as one no name of the scope's holds.
+    refuses(&["OneC", "OneD"], there.clone());
+    sync(&h, &id, "both").await;
+    assert_eq!(status(&h, &id).await.lost_vaults, [told("OneC", 1), renamed.clone(), v::LostVault { in_scope: false, ..told("OneB", 24) }]);
+
+    // Told so, all of it goes now, though the pull is refused for the others:
+    // never the one renamed, which is open.
+    let ran = gone(json!(["vOneB", "vOneD", " "])).await;
+    assert_eq!((ran["error"].as_str(), ran["tombstoned"].as_u64()), (Some("share_not_found"), Some(24)), "{ran}");
+    assert_eq!((live("vOneB"), live("vOneC"), live("vOneD")), (0, 1, 1));
+    let left = status(&h, &id).await;
+    assert_eq!((left.halted, left.lost_vaults, left.item_count), (true, vec![told("OneC", 1), renamed.clone()], 3));
+
+    // The other, and the new name in the old one's place: well again, and no
+    // guard asks of the first a second time.
+    scope(json!(["OneA", "OneD"])).await;
+    refuses(&["OneD"], there);
+    let ran = gone(json!(["vOneC"])).await;
+    assert_eq!((ran["error"].as_str(), ran["tombstoned"].as_u64()), (Some("share_not_found"), Some(1)), "{ran}");
+    assert_eq!(status(&h, &id).await.lost_vaults, [renamed]);
+    scope(json!(["OneA", "Notes"])).await;
+    proton.vault.lock().unwrap().fail_with = None;
+    proton_lists(Some(&["vOneA", "vOneD"]));
+    let salt = open_source(keys, &id).unwrap().salt;
+    proton.put_upstream(&salt, in_vault("Notes", "vOneD:1", "Wiki", "one"));
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["error"].is_null(), ran["tombstoned"].as_u64()), (true, Some(0)), "{ran}");
+    let well = status(&h, &id).await;
+    assert_eq!((well.halted, well.last_error_code, well.lost_vaults, well.item_count), (false, None, vec![], 2));
+}
+
+/// A write-back refused while a vault is still told as lost is backed off from
+/// as any is, though what is told stays the lost vault: never tried again at
+/// each tick until it is given up on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writeback_refused_beside_a_lost_vault_is_backed_off() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("proton-lost-backoff").await;
+    let items = vec![in_vault("BackA", "vBackA:1", "Mail", "one"), in_vault("BackB", "vBackB:1", "Bank", "one")];
+    let id = proton_of_every_vault(&h, "mirror", &["vBackA", "vBackB"], items).await;
+    h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "manual" }, "scope": { "vaults": ["BackB"] } })).await.unwrap();
+    let fails = |err: Option<vs::SyncError>| proton.vault.lock().unwrap().fail_with = err;
+    let there = vs::OpenVault { ids: ["vBackA".to_owned()].into(), name: "BackA".into() };
+    fails(Some(vs::SyncError::VaultsLost { named: vec!["BackB".into()], open: vec![there] }));
+    assert_eq!(sync(&h, &id, "both").await["error"], "share_not_found");
+    let lost = status(&h, &id).await.lost_vaults;
+    assert_eq!(lost.iter().map(|vault| vault.name.as_str()).collect::<Vec<_>>(), ["BackB"]);
+
+    // Another name added: no longer halted, lost still, and a change to send
+    // long after, which its manager answers nothing to.
+    h.owner("vault.source_update", json!({ "id": id, "scope": { "vaults": ["BackB", "BackA"] } })).await.unwrap();
+    h.clock.advance(3600 * 1000);
+    let name = h.hub.way.keys.synced_name_of(&id, "vBackA:1").unwrap();
+    save(&h, &name, "Mail (mine)", json!({ "username": "alice@example.com", "password": "one", "urls": ["https://mail.com/login"] })).await.unwrap();
+    fails(Some(vs::SyncError::TimedOut));
+    let tries = async |minutes: i64| {
+        h.clock.advance(minutes * 60_000);
+        h.hub.way.vault_sync_tick().await;
+        let now = status(&h, &id).await;
+        assert_eq!((now.halted, now.last_error_code.as_deref(), &now.lost_vaults), (false, Some("share_not_found"), &lost), "{now:?}");
+        owed(&h, &id).into_iter().map(|(_, tries)| tries).collect::<Vec<_>>()
+    };
+    assert_eq!(tries(1).await, [1], "due at once");
+    for minute in 1..5 {
+        assert_eq!(tries(1).await, [1], "minute {minute}: backed off from");
+    }
+    assert_eq!(tries(1).await, [2], "after 5 minutes");
+    assert_eq!(tries(14).await, [2]);
+    assert_eq!(tries(1).await, [3], "after 15 more");
+    fails(None);
+}
+
+/// What the owner says of a vault that is gone waits for a sync under way,
+/// and is judged on the source as it is by then; and lets go of nothing from
+/// a screen the Vault password is not unlocked on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vault_said_to_be_gone_waits_its_turn_and_for_the_vault_password() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let h = Hub::start("proton-gone-turn").await;
+    let keys = &h.hub.way.keys;
+    let id = proton_of_every_vault(&h, "mirror", &["vTurnA", "vTurnB", "vTurnC"], vec![in_vault("TurnA", "vTurnA:1", "Mail", "one"), in_vault("TurnB", "vTurnB:1", "Bank", "one"), in_vault("TurnC", "vTurnC:1", "Club", "one")]).await;
+    proton_lists(Some(&["vTurnA"]));
+    sync(&h, &id, "both").await;
+    let said = |args: Value| {
+        let mut all = json!({ "id": id });
+        all.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+        h.owner("vault.source_sync", all)
+    };
+
+    let held = Running::take(&id).expect("none under way");
+    assert_eq!(sync(&h, &id, "both").await["error"], "already_running", "the premise");
+    let (ran, ()) = tokio::join!(said(json!({ "gone_vaults": ["vTurnB"] })), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!keys.provenance("pp/bank").unwrap().tombstoned(), "not beside it");
+        drop(held);
+    });
+    let ran = serde_json::to_value(ran.unwrap().output).unwrap();
+    assert_eq!((ran["error"].as_str(), ran["tombstoned"].as_u64()), (Some("share_not_found"), Some(1)), "{ran}");
+    assert!(keys.provenance("pp/bank").unwrap().tombstoned());
+
+    // Behind the Vault password: a plain sync runs, one that lets logins go
+    // needs the unlock.
+    let (lock, _, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    for args in [json!({ "gone_vaults": ["vTurnC"] }), json!({ "allow_mass": true })] {
+        assert_eq!(said(args.clone()).await.expect_err("locked"), Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED), "{args}");
+        assert!(!keys.provenance("pp/club").unwrap().tombstoned(), "{args}");
+    }
+    assert_eq!(sync(&h, &id, "pull").await["error"], "share_not_found", "asked for, it runs");
+    let unlocked = serde_json::to_value(h.owner("vault.settings_unlock", json!({ "password": "a vault password" })).await.unwrap().output).unwrap();
+    let ran = said(json!({ "gone_vaults": ["vTurnC"], "settings_token": unlocked["settings_token"] })).await.unwrap();
+    let ran = serde_json::to_value(ran.output).unwrap();
+    assert_eq!((ran["error"].is_null(), ran["tombstoned"].as_u64()), (true, Some(1)), "{ran}");
+}
+
+/// On a hub: which vaults a source lost is told while that is what halts it,
+/// and one said to be gone goes with the source well again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_tells_which_vaults_it_lost_until_they_are_settled() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("proton-lost-told").await;
+    let keys = &h.hub.way.keys;
+    let at = |vault: &str, id: &str, label: &str| in_vault(vault, &format!("v{vault}:{id}"), label, "one");
+    let id = proton_of_every_vault(&h, "mirror", &["vToldA", "vToldB", "vToldC"], vec![at("ToldA", "1", "Mail"), at("ToldB", "1", "Bank"), at("ToldB", "2", "Shop"), at("ToldC", "1", "Club")]).await;
+    let told = |vault: &str, items: u32, in_scope: bool| v::LostVault { id: format!("v{vault}"), name: vault.into(), items, in_scope, renamed_to: None };
+    let gone = async |vaults: Value| serde_json::to_value(h.owner("vault.source_sync", json!({ "id": id, "gone_vaults": vaults })).await.unwrap().output).unwrap();
+    assert_eq!(status(&h, &id).await.lost_vaults, []);
+
+    proton_lists(Some(&["vToldA"]));
+    assert_eq!(sync(&h, &id, "both").await["error"], "share_not_found");
+    assert_eq!(status(&h, &id).await.lost_vaults, [told("ToldB", 2, false), told("ToldC", 1, false)]);
+    // Another error that halts it is what is told then, and no vault.
+    proton.vault.lock().unwrap().fail_with = Some(vs::SyncError::BadCredential);
+    sync(&h, &id, "pull").await;
+    proton.vault.lock().unwrap().fail_with = None;
+    assert_eq!(status(&h, &id).await.lost_vaults, []);
+    sync(&h, &id, "both").await;
+
+    // One settled, then the other.
+    let ran = gone(json!(["vToldB"])).await;
+    assert_eq!((ran["error"].as_str(), ran["tombstoned"].as_u64()), (Some("share_not_found"), Some(2)), "{ran}");
+    let left = status(&h, &id).await;
+    assert_eq!((left.halted, left.lost_vaults), (true, vec![told("ToldC", 1, false)]));
+    let ran = gone(json!(["vToldC"])).await;
+    assert_eq!((ran["error"].is_null(), ran["tombstoned"].as_u64()), (true, Some(1)), "{ran}");
+    let well = status(&h, &id).await;
+    assert_eq!((well.halted, well.last_error_code, well.lost_vaults, well.item_count), (false, None, vec![], 1));
+    let most: Vec<String> = (0..=v::LOST_VAULTS_MOST).map(|i| format!("v{i}")).collect();
+    assert!(h.owner("vault.source_sync", json!({ "id": id, "gone_vaults": most })).await.is_err(), "no more than a status tells");
+
+    // One its scope names refuses the pull: told by that name, with what is
+    // kept of it, and one nothing is kept of too.
+    proton_lists(Some(&["vToldA", "vToldB"]));
+    assert_eq!(sync(&h, &id, "both").await["error"], Value::Null);
+    let scope = async |vaults: Value| h.owner("vault.source_update", json!({ "id": id, "scope": { "vaults": vaults } })).await.unwrap();
+    scope(json!(["ToldA", "toldb", "Empty"])).await;
+    proton.vault.lock().unwrap().fail_with = Some(vs::SyncError::VaultsLost { named: vec!["toldb".into(), "Empty".into()], open: vec![] });
+    assert_eq!(sync(&h, &id, "both").await["error"], "share_not_found");
+    let lost = status(&h, &id).await;
+    let named = v::LostVault { name: "toldb".into(), ..told("ToldB", 2, true) };
+    assert_eq!((lost.halted, lost.lost_vaults, lost.item_count), (true, vec![named, v::LostVault { name: "Empty".into(), in_scope: true, ..Default::default() }], 3));
+    // Both names taken out, and the one said to be gone.
+    scope(json!(["ToldA"])).await;
+    proton.vault.lock().unwrap().fail_with = None;
+    proton_lists(Some(&["vToldA"]));
+    let ran = gone(json!(["vToldB"])).await;
+    assert_eq!((ran["error"].is_null(), ran["tombstoned"].as_u64()), (true, Some(2)), "{ran}");
+    let well = status(&h, &id).await;
+    assert_eq!((well.halted, well.lost_vaults), (false, vec![]));
+    assert!(!keys.provenance("pp/mail").unwrap().tombstoned());
 }
 
 /// A vault the owner himself took out of the source is not a lost one: its

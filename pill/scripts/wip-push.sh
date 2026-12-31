@@ -118,17 +118,21 @@ git rev-parse --verify --quiet "$base^{commit}" >/dev/null || wip_die "base $bas
 trailers="$(wip_ai_trailers "$base..$head")"
 identities="$(wip_ai_identities "$base..$head")"
 if [ -n "$trailers" ]; then
-  wip_say "AI commit trailers on the branch (reword those commits to drop them):"
+  wip_say "AI commit trailers on the branch:"
   printf '%s\n' "$trailers" | sed 's/^/  /' >&2
 fi
 if [ -n "$identities" ]; then
-  # Re-authored onto the base, as the merge train says it: never from
-  # <oldest>^, which has no parent on a root commit and, without
-  # --rebase-merges, replays a merged main's commits as the re-author's own.
+  wip_say "AI authors or committers on the branch:"
+  printf '%s\n' "$identities" | sed 's/^/  /' >&2
+fi
+if [ -n "$trailers$identities" ]; then
   case "$base" in
     refs/remotes/*) onto="${base#refs/remotes/}" ;;
     *) onto="$base" ;;
   esac
+  advice="$(wip_rewrite_advice "$base" "$onto" "$head" "$trailers" "$identities")" || wip_die "nothing was pushed, and git failed on where the branch left $onto"
+  wip_say "to fix, rewrite the named commits alone, in one pass:"
+  printf '%s\n' "$advice" | sed 's/^/  /' >&2
   again="push again"
   # A lease only from wip/<slug> itself (the check above refuses it elsewhere).
   if git rev-parse --verify --quiet "refs/remotes/$remote/wip/$slug" >/dev/null; then
@@ -138,11 +142,7 @@ if [ -n "$identities" ]; then
       again="push again from the branch wip/$slug itself, with --force-with-lease (it is refused from ${current:-a detached HEAD})"
     fi
   fi
-  wip_say "AI authors or committers on the branch (set user.name and user.email to yours, re-author the branch's commits onto $onto with \`git rebase $onto --exec 'git commit --amend --no-edit --reset-author'\`, then $again):"
-  printf '%s\n' "$identities" | sed 's/^/  /' >&2
-fi
-if [ -n "$trailers$identities" ]; then
-  wip_say "nothing was pushed; fix them, then push again"
+  wip_say "nothing was pushed; fix them, then $again"
   exit 2
 fi
 count="$(git rev-list --count "$base..$head")"

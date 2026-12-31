@@ -3101,6 +3101,67 @@ pub(crate) fn heavy_jobs_rules_of(store: &SqliteStore, row: &Thread, node: &Node
     Ok(pill_proto::places::heavy_jobs_rule_for(providers, Some(&reaching), screens).into_iter().collect())
 }
 
+/// Where a `computer_use` ask would set up computer use for a thread whose
+/// harness is given no `pill_cua` (`node/src/node.rs`, `cua_offered_to`):
+/// computer use is turned off on the machine it runs on, and no other
+/// machine it reaches takes calls from it. Its harness then never reads
+/// computer use's own instructions, so its opening points it at the ask
+/// ([`prompt::computer_use_off_rule`]).
+///
+/// Decided from the record's rows alone, as [`heavy_jobs_rules_of`] is,
+/// never from who is connected now: a machine that sleeps, wakes or
+/// reconnects never changes a thread's opening (and so its digest and
+/// cached prefix). Only a machine whose bundled driver is there
+/// (`computer_use.available`) counts: turned off, an ask turns it on and
+/// is answered once it is ready; with no driver (a dev build, a bench) no
+/// ask would, so nothing is said of it. None where `pill_cua` is given (a
+/// machine on with its driver), where the thread may drive no desktop
+/// (`nodes::cua_thread_refusal`), on an Agent-Managed server, or where no
+/// ask would set one up.
+pub(crate) fn computer_use_setup_of(store: &SqliteStore, thread: &ThreadId, node: &NodeId) -> Result<Option<prompt::CuaSetup>, StoreError> {
+    let nodes = store.all::<pill_proto::Node>()?;
+    let desktop = |n: &pill_proto::Node| n.is_machine() && n.computer_use.as_ref().is_some_and(|status| status.available);
+    // No machine with its driver: no ask would set any up (most workspaces
+    // with no desktop, every bench), read no further.
+    if !nodes.iter().any(desktop) {
+        return Ok(None);
+    }
+    let on = nodes.iter().find(|n| &n.id == node);
+    // An Agent-Managed server is told of no machine to drive
+    // (`remote_cua.rs`): no ask would give a thread there `pill_cua`.
+    if on.is_some_and(|n| n.agent_managed.is_some()) {
+        return Ok(None);
+    }
+    let own = on.filter(|n| desktop(n));
+    // Its own desktop, on: `pill_cua` is given.
+    if own.is_some_and(|n| n.cua.enabled) {
+        return Ok(None);
+    }
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(None) };
+    if crate::nodes::cua_thread_refusal(store, &row)?.is_some() {
+        return Ok(None);
+    }
+    let places = store.all::<pill_proto::Place>()?;
+    let reaching = crate::reach::reaching(store, &row)?;
+    let mut others: Vec<&pill_proto::Node> =
+        nodes.iter().filter(|n| &n.id != node && desktop(n) && n.cua.remote_enabled && reaching.covers(&pill_proto::targets::node_reach(&places, &n.id))).collect();
+    // Another machine it may drive from here, on: `pill_cua` is given.
+    if others.iter().any(|n| n.cua.enabled) {
+        return Ok(None);
+    }
+    if own.is_some() {
+        return Ok(Some(prompt::CuaSetup::Own));
+    }
+    // Each turned off, in one order whatever the record's: the same words
+    // every turn.
+    others.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    Ok(match others.as_slice() {
+        [] => None,
+        [one] => Some(prompt::CuaSetup::Machine(one.id.clone())),
+        many => Some(prompt::CuaSetup::Machines(many.iter().map(|n| (n.name.clone(), n.id.clone())).collect())),
+    })
+}
+
 /// What a thread whose last message came in on a channel is told: nothing
 /// it writes reaches the channel by itself; it answers, writes to someone
 /// else (another person's agent too) or stays silent with `channel_send`;

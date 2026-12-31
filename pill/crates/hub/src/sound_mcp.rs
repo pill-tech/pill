@@ -34,7 +34,8 @@
 //!   ([`KeptOnce`]): asked for again, it is the same file.
 //! - **A task outlives the hub's restart.** Whose it is, the file it was
 //!   kept as and the answer that named it are in `keys.db` too
-//!   ([`Keys::sound_task_bind`]), read again as the hub starts. A finished
+//!   ([`Keys::sound_task_bind`]), read again as the hub starts; a note that
+//!   was missed is made as its thread next asks for the task. A finished
 //!   one pill-router no longer keeps is answered from there, while its file
 //!   is still its thread's ([`SoundBridge::recall_kept_result`]).
 //! - **No address or key goes on.** An answer carries no `_meta`, no web
@@ -428,6 +429,12 @@ fn structured_of(result: &Value) -> Option<Map<String, Value>> {
         return Some(said.clone());
     }
     result.get("content")?.as_array()?.iter().find_map(json_text)
+}
+
+/// Whether an answer of a task says it may still be finished: it is under
+/// way, or pill-router lost track of it.
+fn may_yet_finish(said: &Map<String, Value>) -> bool {
+    said.get("status").and_then(Value::as_str) == Some("pending") || said.get("error").and_then(|error| error.get("code")).and_then(Value::as_str) == Some("unknown_outcome")
 }
 
 /// A `text` block that is a JSON object, read.
@@ -878,11 +885,13 @@ impl SoundBridge {
             }
             let named = named.and_then(Value::as_str).filter(|task| !task.is_empty() && task.len() <= TASK_ID_MOST);
             let task = asked.or_else(|| named.map(str::to_owned));
-            if let Some(task) = task.as_deref().filter(|_| render) {
-                // Whatever became of it: pill-router names the task of a
-                // render it lost track of, which may yet be finished. And
-                // before its file is fetched: one that could not be kept
-                // can be asked for again, after a restart too.
+            if let Some(task) = task.as_deref().filter(|_| render || tool == GET_RESULT && may_yet_finish(&structured)) {
+                // A render's, whatever became of it: pill-router names the
+                // task of one it lost track of, which may yet be finished.
+                // And before its file is fetched: one that could not be
+                // kept can be asked for again, after a restart too. Noted
+                // again as it is asked for until it is finished, where that
+                // was missed before.
                 let its = self.owners().bind(task, thread);
                 if its && self.note(|keys| keys.sound_task_bind(task, thread, TASKS_MOST, now)).await == Some(false) {
                     // Another thread's from before what is in memory.
@@ -1478,6 +1487,47 @@ mod tests {
         one.file(GET_RESULT).await;
         assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(vec![("snd_1".to_owned(), stranger, None)]), "taken from no one");
         assert!(!one.bridge.owners().owns("snd_1", &one.thread));
+        let _ = std::fs::remove_dir_all(&one.dir);
+    }
+
+    /// A task whose first note was missed is noted as it is asked for
+    /// before it is finished too, under way or lost track of: its thread's
+    /// after a restart. One that `keys.db` has as another thread's by then
+    /// stays theirs, and one refused for good is not noted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_task_not_noted_at_first_is_noted_while_under_way() {
+        let stranger: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5F09".parse().unwrap();
+        let within = Duration::from_secs(30);
+        let lost = json!({ "status": "unknown", "error": { "code": "unknown_outcome", "message": "The render may have happened." } });
+        for (name, says) in [("sound-pending-late", json!({ "status": "pending" })), ("sound-lost-late", lost)] {
+            let one = one_sound_saying(name, says.clone()).await;
+            let held = one.bridge.keys.vault_rekey.write().await;
+            assert_eq!(one.call("generate_audio", within).await["status"], says["status"], "{name}");
+            drop(held);
+            assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(Vec::new()), "{name}: missed");
+            for _ in 0..2 {
+                assert_eq!(one.call(GET_RESULT, within).await["status"], says["status"], "{name}");
+                assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(vec![("snd_1".to_owned(), one.thread.clone(), None)]), "{name}");
+            }
+            let again = SoundBridge::new(one.bridge.record.clone(), one.bridge.keys.clone());
+            assert!(again.owners().owns("snd_1", &one.thread), "{name}: after a restart");
+            assert!(!again.owners().owns("snd_1", &stranger), "{name}");
+            assert_eq!((one.fetched(), one.kept()), (0, 0), "{name}");
+            let _ = std::fs::remove_dir_all(&one.dir);
+        }
+
+        let one = one_sound_saying("sound-pending-taken", json!({ "status": "pending" })).await;
+        one.bridge.owners().bind("snd_1", &one.thread);
+        one.bridge.keys.sound_task_bind("snd_1", &stranger, 9, 1).unwrap();
+        one.call(GET_RESULT, within).await;
+        assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(vec![("snd_1".to_owned(), stranger, None)]), "taken from no one");
+        assert_eq!(one.call(GET_RESULT, within).await["error"]["code"], "not_found");
+        let _ = std::fs::remove_dir_all(&one.dir);
+
+        let one = one_sound_saying("sound-blocked-late", json!({ "status": "failed", "error": { "code": "blocked", "message": "Refused." } })).await;
+        one.bridge.owners().bind("snd_1", &one.thread);
+        assert_eq!(one.call(GET_RESULT, within).await["error"]["code"], "blocked");
+        assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(Vec::new()), "refused for good");
         let _ = std::fs::remove_dir_all(&one.dir);
     }
 

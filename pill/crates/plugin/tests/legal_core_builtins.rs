@@ -11,7 +11,7 @@
 //! environment, at Read-only access alone. CiteURL is offline: at Read-only
 //! access it only lists, links and looks up citations, printing them, and at
 //! no level does it serve a web app or open a browser.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::installer::{build_manifest_install_plan, InstallPlan, PlatformTarget, VersionCheck};
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest};
@@ -22,8 +22,20 @@ fn strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "adeu" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/adeu/pill-plugin.json"),
+        "citeurl" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/citeurl/pill-plugin.json"),
+        "govinfo" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/govinfo/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn load(folder: &str) -> (IntegrationManifest, Value) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{folder}: {err}"));
     let manifest = IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{folder}: {err}"));
     assert_eq!(manifest.check(None, true), Ok(()), "{folder}");

@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { openApp } from "./browser.mjs";
+import { openApp, evalInSession } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 import { seedViews, viewHtml } from "./views-seed.mjs";
 
@@ -79,9 +79,7 @@ const inFrame = async (expression) => {
   assert.ok(t, "no frame for the View");
   const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
   try {
-    const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-    if (r.exceptionDetails) throw new Error(J(r.exceptionDetails).slice(0, 600));
-    return r.result.value;
+    return await evalInSession(app.cdp, sessionId, expression);
   } finally {
     await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
   }

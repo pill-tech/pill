@@ -2577,7 +2577,7 @@ impl Runner {
     /// since. A record that cannot be read gives none.
     pub(super) async fn turn_mcp_servers(&self, row: &Thread, judged: Judged, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedMcpServer> {
         if !self.mcp_hub.speaks(node) {
-            self.mcp_hub.give(node, &row.id, None, None, &[]);
+            self.mcp_hub.give(node, &row.id, row.turn.as_ref().map(|turn| (turn, judged)), None, &[]);
             return Vec::new();
         }
         let provider = provider.filter(|_| in_sandbox);
@@ -3827,6 +3827,10 @@ impl Runner {
         // accounts and models), so a turn's start never queues behind the
         // shared queue's long reads; each part that fails holds the turn
         // with its own words, as two reads did.
+        // And, in the same read, for a thread whose harness is given no
+        // `pill_cua`, where a `computer_use` ask would set computer use up
+        // (`computer_use_setup_of`): only a hint, so a failure to read it
+        // never holds the turn; it is left out of this turn's opening.
         let start = {
             let (of, on, wanted) = (row.clone(), node.clone(), runs.model.clone());
             let screens = self.tools.way().offers_feature(crate::sandbox_screens::FEATURE);
@@ -3836,12 +3840,20 @@ impl Runner {
                         Ok(rules) => rules,
                         Err(err) => return Ok(Err(StartRead::HeavyJobs(err.to_string()))),
                     };
-                    Ok(signin_of(store, wanted.as_deref()).map(|signin| (heavy_jobs, signin)).map_err(|err| StartRead::Signin(err.to_string())))
+                    let cua_setup = computer_use_setup_of(store, &of.id, &on).map_err(|err| err.to_string());
+                    Ok(signin_of(store, wanted.as_deref()).map(|signin| (heavy_jobs, cua_setup, signin)).map_err(|err| StartRead::Signin(err.to_string())))
                 })
                 .await
         };
-        let (heavy_jobs, (workspace, accounts, model_row, models)) = match start {
-            Ok(Ok(read)) => read,
+        let (heavy_jobs, cua_setup, (workspace, accounts, model_row, models)) = match start {
+            Ok(Ok((heavy_jobs, cua_setup, signin))) => (
+                heavy_jobs,
+                cua_setup.unwrap_or_else(|err| {
+                    eprintln!("pill-hub: where a computer_use ask would set computer use up for {thread} could not be read; its opening says nothing of it: {err}");
+                    None
+                }),
+                signin,
+            ),
             // The record not answering at all fails where the heavy jobs'
             // read, the first of the two, did.
             Err(err) => {
@@ -4250,6 +4262,10 @@ impl Runner {
         // turn from the record as it is now, so the opening's digest
         // follows them.
         let reads = recall_held && self.tools.offers_recall_to(&caller);
+        // Then, given no `pill_cua`, the ask that sets computer use up: said
+        // once, and gone once it is set up.
+        let mut heavy_jobs = heavy_jobs;
+        heavy_jobs.extend(cua_setup.map(|setup| fit_reachable(&computer_use_off_rule(&setup), &exposed)).filter(|said| !said.is_empty()));
         let opening = with_static_rules(opening, reads.then(|| fit(RECALL_INSTRUCTION, &exposed)), heavy_jobs);
         // A turn that begins a version (`thread.edit`) starts its harness
         // afresh, given only the conversation before the edited message:

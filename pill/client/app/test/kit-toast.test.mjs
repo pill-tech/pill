@@ -19,7 +19,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), { say: "" });
 const css = read("design/unified.css");
 const T = await load("kit/toastModel");
-const { letterIs } = await load("shell/shortcuts");
+const { letterIs } = await load("shell/letterIs");
 
 /** A clock the test turns by hand. */
 function clock() {
@@ -309,6 +309,8 @@ test("a press something else took is not the toast's, but for ⌘Z in words that
   assert.deepEqual(press({ key: "k", code: "KeyK" }), nothing, "another chord");
   assert.deepEqual(press({ key: "y", code: "KeyZ", prevented: false }), nothing, "QWERTZ's Ctrl+Y, where QWERTY has Z");
   assert.deepEqual(press({ key: "z", code: "KeyY", prevented: false }), undone, "QWERTZ's Ctrl+Z");
+  assert.deepEqual(press({ key: ";", code: "KeyZ", prevented: false }), nothing, "Dvorak's Ctrl+;, where QWERTY has Z");
+  assert.deepEqual(press({ key: "à", code: "KeyZ", prevented: false }), nothing, "bépo's Ctrl+à, there too");
   const esc = { key: "Escape", code: "Escape", ctrlKey: false, inToasts: true };
   assert.deepEqual(press(esc), nothing, "an Escape something took, in the untouched words too");
   assert.deepEqual(press({ ...esc, prevented: false }), { undo: 0, escape: 1 });
@@ -337,7 +339,7 @@ test("the drawn deck: top-right, transform-origin top, unscaled heights watched,
   assert.match(src, /aria-label="Dismiss"/);
   assert.match(src, /if \(e\.key === "Escape" && !e\.isComposing\) \{\s*if \(!host\?\.contains\(document\.activeElement\)\) return;/, "Escape only from inside the toasts: the page keeps its own (P2-1)");
   assert.match(src, /if \(e\.repeat \|\| yielding \|\| isTypingActive\(document, \{ includeSelect: true \}\)\) return;/, "⌘Z once per press, left to a field being typed in (P2-2) or a select (M3; both held in typing.test.mjs), never a toast stepped aside unseen (M1)");
-  assert.match(src, /const undoChord = \(e\.metaKey \|\| e\.ctrlKey\) && !e\.shiftKey && !e\.altKey && letterIs\(e, "z"\);/, "the letter Z, wherever the layout has it (`letterIs`, shell/shortcuts.ts: the next test)");
+  assert.match(src, /const undoChord = \(e\.metaKey \|\| e\.ctrlKey\) && !e\.shiftKey && !e\.altKey && letterIs\(e, "z"\);/, "the letter Z, wherever the layout has it (`letterIs`, shell/letterIs.ts: the next test)");
   assert.match(rules(".u-toast-item"), /transform-origin: top center;/);
   assert.match(rules(".u-toast-item"), /transition:\s*transform 320ms var\(--u-toast-spring\)/);
   assert.match(rules(".u-toast-stack"), /width: 356px;/);
@@ -345,7 +347,7 @@ test("the drawn deck: top-right, transform-origin top, unscaled heights watched,
   assert.match(rules('html[data-u-at="phone"] .u-toast-stack'), /top: max\(12px, var\(--u-safe-t\)\);[\s\S]*right: calc\(12px \+ var\(--u-safe-r\)\);[\s\S]*left: calc\(12px \+ var\(--u-safe-l\)\);/, "the phone: full width at the top, 12px past a sideways notch");
 });
 
-test("the Undo's Z is the letter typed, and the key's place only where the layout types no Latin letter", () => {
+test("the Undo's Z is the letter typed, and the key's place only for another script's letter or a key with no character", () => {
   const z = (key, code) => letterIs({ key, code }, "z");
   assert.equal(z("z", "KeyZ"), true, "QWERTY");
   assert.equal(z("Z", "KeyZ"), true, "Caps Lock");
@@ -353,7 +355,17 @@ test("the Undo's Z is the letter typed, and the key's place only where the layou
   assert.equal(z("y", "KeyZ"), false, "QWERTZ: Ctrl+Y (Redo) is not Undo");
   assert.equal(z("w", "KeyZ"), false, "AZERTY: Ctrl+W is not Undo");
   assert.equal(z("z", "KeyW"), true, "AZERTY");
+  assert.equal(z(";", "KeyZ"), false, "Dvorak: Ctrl+; is not Undo");
+  assert.equal(z("z", "Slash"), true, "Dvorak");
+  assert.equal(z("à", "KeyZ"), false, "bépo: Ctrl+à is not Undo");
+  assert.equal(z("À", "KeyZ"), false, "bépo, Caps Lock");
+  assert.equal(z("z", "BracketLeft"), true, "bépo");
   assert.equal(z("я", "KeyZ"), true, "Cyrillic, by the key's place");
+  assert.equal(z("ζ", "KeyZ"), true, "Greek");
+  assert.equal(z("ז", "KeyZ"), true, "Hebrew");
+  assert.equal(z("ئ", "KeyZ"), true, "Arabic");
+  assert.equal(z("ॆ", "KeyZ"), true, "Hindi, a vowel sign");
+  assert.equal(z("Unidentified", "KeyZ"), true, "a key with no character");
   assert.equal(z("н", "KeyY"), false, "Cyrillic, another key");
 });
 

@@ -6,13 +6,26 @@
 //! tools said in one place, every probe and trigger a Read-only read; and
 //! what a level is held to ([`TierTools::ceiling`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest, TierTools, TIER_TOOLS_MOST};
 use serde_json::{json, Value};
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "google-workspace" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace/pill-plugin.json"),
+        "grafana" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/grafana/pill-plugin.json"),
+        "notion" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/notion/pill-plugin.json"),
+        "perplexity" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/perplexity/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn shipped(folder: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 

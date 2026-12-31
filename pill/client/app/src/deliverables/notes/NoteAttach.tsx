@@ -18,6 +18,7 @@ import { captureGhostFilePaste, settledFiles } from "../../attach/webkitImagePas
 import { sizeWords } from "../../asks/fileWords";
 import { openKind } from "../../asks/noteWords";
 import { focusAdrift } from "../../shell/focusBack";
+import { isPictureType } from "../adapters/routing";
 import type { NoteResolvedRef, NoteStoredFile } from "../types";
 import {
   addNoteFiles,
@@ -189,7 +190,7 @@ function FileMark(props: { id?: string; thumb?: string; mime: string; size?: num
   const [broken, setBroken] = createSignal(false, { ownedWrite: true });
   const src = () => (broken() ? null : (props.thumb ?? kept()));
   return (
-    <Show when={src()} fallback={<Ic i={props.mime.startsWith("image/") ? "i-img" : "i-doc"} class="ic dlv-att-k" />}>
+    <Show when={src()} fallback={<Ic i={isPictureType(props.mime) ? "i-img" : "i-doc"} class="ic dlv-att-k" />}>
       {(s) => <img class="dlv-att-th" src={s()} alt="" draggable="false" onError={() => setBroken(true)} />}
     </Show>
   );

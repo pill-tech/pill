@@ -499,7 +499,7 @@ test("planVerification: path-scoped steps (client build + related tests, integra
   const lock = planVerification(["pill/client/app/package-lock.json"], fs);
   assert.equal(lock[0].forceCi, true, "a lockfile change asks for a fresh install");
 
-  const integ = planVerification(["pill/plugins/integrations/stripe/pill-plugin.json"], fs);
+  const integ = planVerification(["pill/plugins/integrations/int-x/pill-plugin.json"], fs);
   assert.deepEqual(integ.map((s) => s.name), ["integrations: offline audit", "integrations: roster.gen.ts check"]);
   assert.match(integ[0].cmd, /audit-integrations\.mjs --offline --require-icons$/, "a missing icon is an error");
 
@@ -2010,15 +2010,41 @@ test("merge (non-squash): a branch with an AI trailer or an AI author/committer 
   }
   const r102 = board.replies.find((r) => r.seq === 102).body;
   assert.ok(r102.includes(AI_TRAILER) && r102.includes("wip-push.sh") && !r102.includes("--reset-author"));
+  const from = before.slice(0, 12);
+  assert.ok(r102.includes(`\n2. \`git rebase -i ${from}\` and mark each named commit \`edit\`, them alone`), r102);
+  assert.ok(r102.includes("\n3. at each stop run `git commit --amend`, deleting its AI trailer lines, then"), r102);
   const r103 = board.replies.find((r) => r.seq === 103).body;
-  const oldest = sh(fx.dev, "rev-parse", "fix/ident~1").slice(0, 12);
-  // Onto origin/main, never from the oldest hit (`<sha>^`), which would replay a merged main's commits (Review 1 P2-2).
-  assert.ok(r103.includes("`git fetch origin && git rebase origin/main --exec 'git commit --amend --no-edit --reset-author'`"), r103);
-  assert.ok(!r103.includes("^ --exec") && !r103.includes(oldest + "^"), r103);
+  // The named commits alone, from where the branch left main: no `--exec` over every commit, whoever wrote it.
+  assert.ok(r103.includes(`\n2. \`git rebase -i ${from}\` and mark each named commit \`edit\`, them alone`), r103);
+  assert.ok(r103.includes("\n3. at each stop run `git commit --amend --no-edit` (adding `--reset-author` where an AI author is named), then"), r103);
+  assert.ok(!r103.includes("--exec") && !r103.includes("--rebase-merges") && !r103.includes("git diff"), r103);
   assert.ok(r103.includes("committer: Codex CLI <codex@openai.com>"));
   const history = mainHistory(fx, before);
   assert.ok(!/anthropic|openai|claude|codex/i.test(history), history);
   assert.ok(!fx.has(fx.originMain(), "t1.txt") && !fx.has(fx.originMain(), "i1.txt"));
+});
+
+test("ejected for AI attribution under a merged main: merges kept, the files checked after, every commit at fault named", (t) => {
+  const fx = fixture(t);
+  const ai = ["Claude Code", "noreply@anthropic.com"];
+  branchOf(fx, "fix/merged", Array.from({ length: 23 }, (_, n) => ({ files: { [`f${n}.txt`]: `${n}\n` }, message: `fix: number ${n}\n`, author: ai })));
+  const main = branchOf(fx, "elsewhere", [{ files: { "theirs.txt": "theirs\n" }, message: "fix: someone else's\n" }]);
+  sh(fx.dev, "push", "--quiet", "origin", `${main}:refs/heads/main`);
+  sh(fx.dev, "checkout", "--quiet", "fix/merged");
+  sh(fx.dev, "merge", "--quiet", "--no-ff", "-m", "merge main", main);
+  const head = sh(fx.dev, "rev-parse", "HEAD");
+  sh(fx.dev, "push", "--quiet", "--force", "origin", "fix/merged:refs/heads/fix/merged");
+  sh(fx.dev, "checkout", "--quiet", "main");
+  const board = new MockBoard([post(101, "fix/merged", head)]);
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "ai-attribution"]]);
+  const body = board.replies.find((r) => r.seq === 101).body;
+  assert.ok(body.includes(`\n2. \`git rebase -i --rebase-merges ${main.slice(0, 12)}\` and mark each named commit \`edit\` (for a merge,`), body);
+  assert.ok(body.includes("\n3. at each stop run `git commit --amend --no-edit --reset-author`, then"), body);
+  assert.ok(body.includes(`\n4. before you push, check that \`git diff ${head.slice(0, 12)} HEAD\` is empty`), body);
+  // Past the 20 shown, by id: only what is named is rewritten.
+  assert.match(body, /\(and 3 more, also on [0-9a-f]{12}, [0-9a-f]{12}, [0-9a-f]{12}\)/);
+  for (const sha of sh(fx.dev, "rev-list", "--no-merges", `${main}..${head}`).split("\n")) assert.ok(body.includes(sha.slice(0, 12)), sha);
 });
 
 test("squash: AI trailers (single or multi-commit) and AI identities are refused, not squashed away", (t) => {
@@ -2175,15 +2201,26 @@ test("the re-author reply leaves a merged main's commits alone (Review 1 P2-2 re
   const s = runBatch(opts(fx), deps(fx, board));
   assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "ai-attribution"]]);
   const body = board.replies.find((r) => r.seq === 101).body;
-  const cmd = body.match(/`(git fetch origin && git rebase origin\/main --exec '[^']+')`/)?.[1];
-  assert.ok(cmd, body);
+  const told = (re) => body.match(re)?.[1] ?? assert.fail(body);
+  const rebase = told(/^2\. `(git rebase -i --rebase-merges [0-9a-f]{12})`/m);
+  const amend = told(/^3\. at each stop run `(git commit [^`]+)`, then/m);
+  const check = told(/^4\. before you push, check that `(git diff [0-9a-f]{12} HEAD)` is empty/m);
 
-  // Follow it verbatim, as an agent would.
+  // Follow it as an agent would: its commands as said, `edit` on the one named commit.
   sh(fx.dev, "checkout", "--quiet", "feat");
-  execFileSync("bash", ["-c", cmd], { cwd: fx.dev, stdio: ["pipe", "pipe", "pipe"] });
-  const log = sh(fx.dev, "log", "--format=%s|%an", "origin/main..HEAD").split("\n");
-  assert.deepEqual(log, ["feat: two|Test", "feat: one|Test"], "only the branch's own commits, re-authored; main's left out");
+  const named = told(/^- `([0-9a-f]{12}) author: /m);
+  const todo = join(fx.dev, ".git", "todo.sh");
+  writeFileSync(todo, `awk -v at=${named} '$1 == "pick" && index(at, $2) == 1 { sub(/^pick/, "edit") } { print }' "$1" >"$1.new" && mv "$1.new" "$1"\n`);
+  const follow = (cmd) => execFileSync("bash", ["-c", cmd], { cwd: fx.dev, encoding: "utf8", env: { ...process.env, GIT_SEQUENCE_EDITOR: `sh '${todo}'`, GIT_EDITOR: "true" }, stdio: ["pipe", "pipe", "pipe"] });
+  follow(rebase);
+  assert.equal(sh(fx.dev, "log", "-1", "--format=%s"), "feat: one", "stopped at the named commit");
+  follow(`${amend} && git rebase --continue`);
+  assert.equal(sh(fx.dev, "status", "--porcelain=v2", "--branch").match(/^# branch\.head (.*)$/m)[1], "feat", "one stop, then done");
+  const log = sh(fx.dev, "log", "--no-merges", "--topo-order", "--format=%s|%an", "origin/main..HEAD").split("\n");
+  assert.deepEqual(log, ["feat: two|Test", "feat: one|Test"], "the AI's commit re-authored; main's left out");
   assert.equal(sh(fx.dev, "log", "-1", "--format=%an", "origin/main"), "Other Person");
+  sh(fx.dev, "merge-base", "--is-ancestor", "origin/main", "HEAD");
+  assert.equal(follow(check), "", "no file changed");
   sh(fx.dev, "checkout", "--quiet", "main");
 });
 
@@ -5129,7 +5166,7 @@ test("#32818 M2 files beside the crates (pill/harnesses, pill/providers, pill/fo
   // A consumer whose crate is not in this tree is skipped, never guessed (pill-release is not in it here).
   assert.deepEqual(names(["pill/changelog/redpill.json"]), []);
   // Built-in integrations as a whole stay the offline audit's (lane C-leaf): no Rust for a manifest-only change.
-  assert.deepEqual(names(["pill/plugins/integrations/stripe/pill-plugin.json"]), []);
+  assert.deepEqual(names(["pill/plugins/integrations/int-x/pill-plugin.json"]), []);
   // Nor anything else beside the crates.
   assert.deepEqual(names(["pill/docs/guide.md", "pill/packaging/other.json", "pill/harnesses-old/x.json"]), []);
   // C-leaf: an outside file is never a test target, so its crates run their whole suites.
@@ -6411,7 +6448,7 @@ test("#32818 M2 Step 4 a .rs or Cargo.toml change (or a file COMPILED_IN_ELSEWHE
     assert.equal(guard([f]).length, 1, f);
   }
   // Nothing that cannot add an include: Cargo.lock, docs, client code, a manifest the table does not name.
-  for (const f of ["pill/Cargo.lock", "pill/crates/hub/README.md", "pill/client/app/src/main.ts", "pill/plugins/integrations/stripe/pill-plugin.json"]) {
+  for (const f of ["pill/Cargo.lock", "pill/crates/hub/README.md", "pill/client/app/src/main.ts", "pill/plugins/integrations/int-x/pill-plugin.json"]) {
     assert.deepEqual(guard([f]), [], f);
   }
   // Once, however many files; and not beside the scripts' node tests, which run it already.

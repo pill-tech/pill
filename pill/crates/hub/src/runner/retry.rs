@@ -1461,7 +1461,10 @@ pub(crate) fn gateway_auth_resume_wait(attempt: u8, least: Duration, most: Durat
 /// disk ([`KeptResume`]): it goes on across the runs again and across a
 /// restart of the hub, and starts again only once a turn of the thread
 /// ends (completed, stopped or failed for good) or a member steers it.
-pub const MAX_TRANSIENT_RESUMES: u8 = 3;
+///
+/// Four, so that with [`Config::transient_resume_ms`] a provider's outage of
+/// three minutes or so is waited out ([`resume_wait_of`]).
+pub const MAX_TRANSIENT_RESUMES: u8 = 4;
 
 /// How many times in all one chain of turns is run again off rotated-out
 /// leases, whatever it did between them ([`rotated_step`]): most of a day at
@@ -1491,13 +1494,42 @@ pub(crate) fn rotated_step(kept: Option<KeptResume>, seq: u64, wrote: Option<boo
 
 /// How long the `attempt`th run again in a row after a passing provider
 /// fault waits before its turn is handed to its node (B69): the first at
-/// once, a single blip; those after it the hub's least wait doubled for
-/// each one after the second, and a little of the thread's own
-/// ([`backoff`]), never past `most`.
-pub(crate) fn resume_wait(attempt: u8, least: Duration, most: Duration, thread: &str) -> Duration {
+/// once, a single blip; those after it `base` doubled for each one after
+/// the second, and a little of the thread's own ([`backoff`]), never past
+/// `most`.
+pub(crate) fn resume_wait(attempt: u8, base: Duration, most: Duration, thread: &str) -> Duration {
     match attempt {
         0 | 1 => Duration::ZERO,
-        n => backoff(least.min(most), most, u32::from(n - 1), thread),
+        n => backoff(base.min(most), most, u32::from(n - 1), thread),
+    }
+}
+
+/// How long the `attempt`th run again in a row for `kind` waits before its
+/// turn is handed to its node. `lost_process`: the fault was its agent's own
+/// process lost ([`session_lost_in_process`]), no fault of the provider's.
+///
+/// A provider's fault waits on [`Config::transient_resume_ms`], so its runs
+/// again span an outage of a few minutes. What is no provider's to get over
+/// (Pill's own gateway or relay away, a lapsed lease, an MCP server, a
+/// harness or its process gone) is back in seconds, and waits on
+/// [`Config::retry_least_ms`].
+pub(crate) fn resume_wait_of(kind: ResumeKind, lost_process: bool, attempt: u8, config: &crate::config::Config, thread: &str) -> Duration {
+    let (least, most) = (Duration::from_millis(config.retry_least_ms), Duration::from_millis(config.retry_most_ms));
+    match kind {
+        ResumeKind::Provider if !lost_process => resume_wait(attempt, Duration::from_millis(config.transient_resume_ms), most, thread),
+        ResumeKind::Provider | ResumeKind::GatewayRelay | ResumeKind::Silence | ResumeKind::LeaseExpired | ResumeKind::McpInit => resume_wait(attempt, least, most, thread),
+        // The gateway it found away is given a moment to come back first,
+        // the first time too.
+        ResumeKind::GatewayAuth => gateway_auth_resume_wait(attempt, least, most, thread),
+        // A refused history is the same after any wait: what gets past it is
+        // the engine's fresh session after two, so each run again goes at
+        // once, still bounded by the count. A file its provider could not
+        // decode is the same after any wait too: the engine's fresh session,
+        // started on the first refusal, is what gets past it. A blocked reply
+        // is another sampling's to get past, not a wait's. A rotated-out
+        // lease too: the node holds the new one already, and a fresh process
+        // reads it.
+        ResumeKind::PoisonedHistory | ResumeKind::FileDecode | ResumeKind::ContentBlocked | ResumeKind::LeaseRotated => Duration::ZERO,
     }
 }
 

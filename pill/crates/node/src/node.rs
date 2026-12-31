@@ -1936,7 +1936,8 @@ fn guard_http_servers(extras: &mut RunExtras) {
 ///
 /// Isolated or not, no setting names its harness's program: on Windows, where
 /// what starts it in the VM is this process's own variable, one that did would
-/// run on the machine in its place ([`crate::vm::exec::without_programs`]).
+/// run on the machine in its place ([`crate::vm::exec::without_programs`], which
+/// takes out where Codex Security is in a VM too).
 /// Nor does one say which servers `vm-exec` adds for Muse Code
 /// ([`name_guest_servers`]): they are named here, once every setting is in.
 fn isolate(harness: &str, vm_env: Option<std::collections::BTreeMap<String, String>>, extras: &mut RunExtras) {
@@ -4634,6 +4635,23 @@ mod tests {
         };
         assert_eq!(named("muse", true).as_deref(), Some(r#"["pill"]"#));
         assert_eq!((named("muse", false), named("codex", true)), (None, None));
+    }
+
+    /// Where Codex Security is in a VM is the node's to name, over any a setting
+    /// does in any case, and to a run in one alone: where the node names none,
+    /// none is named.
+    #[test]
+    fn a_setting_never_names_where_codex_security_is_in_a_vm() {
+        use zeron_harness::codex_security::GUEST_INSTALL_ENV;
+        let named = |vm_env: Option<&[(&str, &str)]>| {
+            let env = [GUEST_INSTALL_ENV, "zeron_codex_security_guest"].map(|name| (name.to_owned(), "/a/settings\n/opt/x".to_owned()));
+            let mut extras = RunExtras { env: env.into(), ..RunExtras::default() };
+            isolate("codex-security", vm_env.map(|env| env.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()), &mut extras);
+            extras.env.into_iter().filter(|(name, _)| name.eq_ignore_ascii_case(GUEST_INSTALL_ENV)).collect::<Vec<_>>()
+        };
+        assert_eq!(named(None), []);
+        assert_eq!(named(Some(&[("PILL_VM", "vm-1")])), []);
+        assert_eq!(named(Some(&[("PILL_VM", "vm-1"), (GUEST_INSTALL_ENV, "/data/x\n/opt/x")])), [(GUEST_INSTALL_ENV.to_owned(), "/data/x\n/opt/x".to_owned())]);
     }
 
     /// An Antigravity lease of `account` at `version`, as a turn hands it.

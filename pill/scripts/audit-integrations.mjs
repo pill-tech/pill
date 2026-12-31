@@ -23,7 +23,8 @@
 // AUDIT.md is public, so it never names pill's own process (steps, reviews,
 // waves, sandboxes, roles, record ids, internal wiki pages, people or
 // machines): AUDIT_JARGON, with upstream's look-alikes exempted phrase by
-// phrase in AUDIT_JARGON_ALLOWED.
+// phrase in AUDIT_JARGON_ALLOWED. No manifest string names a telemetry SDK's
+// package or call (TELEMETRY_SDK_WORDS).
 // A download comes from a GitHub release of its upstream, or from the vendor's
 // release host or mirror this integration was audited with
 // (OFFICIAL_DOWNLOADS). An icon that is there is held to a
@@ -2275,6 +2276,55 @@ function auditJargonProblems(folder, audit, allowed = AUDIT_JARGON_ALLOWED) {
   return out;
 }
 
+// A vendor's telemetry SDK, by its exact package or call. Pill ships no
+// telemetry (README rule 4), and the guard that holds it to that
+// (crates/hub/tests/tools/telemetry.rs) passes over a manifest's own strings
+// in the catalog files and the built app: one naming an SDK would hide that
+// SDK's import there. So none may. The same list as that test's SDK_WORDS,
+// word for word: --self-test and the test itself both hold them equal.
+const TELEMETRY_SDK_WORDS = [
+  '@posthog/ai',
+  'posthog-js',
+  'posthog-node',
+  'posthog-rs',
+  'posthog_rs',
+  'posthog-react-native',
+  'posthog.init(',
+  'posthog.capture(',
+  'posthog.identify(',
+  '@sentry/browser',
+  '@sentry/node',
+  'mixpanel-browser',
+  'mixpanel-node',
+  'mixpanel.init(',
+  'mixpanel.track(',
+  '@amplitude/analytics-',
+  '@datadog/browser-',
+  '@statsig/js-client',
+  'statsig-js',
+  'statsig-node',
+  'hotjar.initialize(',
+  'gtag(',
+];
+// Every string the guard passes over: the folder's name and each string
+// value, at any depth, in any case.
+function telemetrySdkProblems(folder, manifest) {
+  const out = [];
+  const look = (value, at) => {
+    if (typeof value === 'string') {
+      const lower = value.toLowerCase();
+      for (const word of TELEMETRY_SDK_WORDS) if (lower.includes(word)) out.push(`${at} names ${word}, a telemetry SDK's package or call: say it another way, or the telemetry guard would pass over that SDK in the app`);
+    } else if (Array.isArray(value)) {
+      value.forEach((v, i) => look(v, `${at}[${i}]`));
+    } else if (value && typeof value === 'object') {
+      for (const [key, v] of Object.entries(value)) look(v, at ? `${at}.${key}` : key);
+    }
+  };
+  look(folder, 'the folder');
+  look(manifest, '');
+  return out;
+}
+
 // ------------------------------------------------ contract adapters (F3)
 
 // `provides` and `adapters` (Foundations F3), as the Rust validator checks
@@ -3007,6 +3057,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
   if (!audit) err('AUDIT.md is missing');
   for (const token of new Set(audit?.match(/\b[A-Z][A-Z0-9_]*_PENDING\b/g) ?? [])) err(`AUDIT.md still holds the placeholder ${token}`);
   for (const why of auditJargonProblems(folder, audit)) err(why);
+  for (const why of telemetrySdkProblems(folder, manifest)) err(why);
 
   const install = manifest.install;
   if (install) {
@@ -6838,6 +6889,26 @@ async function selfTest() {
     const audit = readFileSync(join(ROOT, folder, 'AUDIT.md'), 'utf8');
     ok(auditJargonProblems(folder, audit).length === 0, `${folder}/AUDIT.md passes with its allowed phrases (${auditJargonProblems(folder, audit).join('; ')})`);
     ok(auditJargonProblems(folder, audit, {}).length >= phrases.length, `${folder}/AUDIT.md fails without its allowed phrases`);
+  }
+  // No manifest string names a telemetry SDK: each word fails wherever the
+  // telemetry guard would pass over it, a vendor's CLI, host and name pass,
+  // and the words are the guard's own.
+  {
+    const guard = readFileSync(join(PILL, 'crates/hub/tests/tools/telemetry.rs'), 'utf8');
+    const listed = guard.match(/^const SDK_WORDS: &\[&str\] = &\[\n((?: {4}"[^"\\]+",\n)+)\];$/m)?.[1].match(/(?<=")[^"\n]+(?=",\n)/g) ?? [];
+    ok(listed.length > 0 && deepEqual(listed, TELEMETRY_SDK_WORDS), `TELEMETRY_SDK_WORDS is telemetry.rs's SDK_WORDS (${JSON.stringify(listed)})`);
+    for (const word of TELEMETRY_SDK_WORDS) {
+      ok(telemetrySdkProblems('x', { name: word }).some((x) => x.startsWith(`name names ${word},`)), `a manifest string that is ${word} fails`);
+      ok(telemetrySdkProblems('x', { a: [{ b: `Uses ${word.toUpperCase()} here` }] }).some((x) => x.startsWith(`a[0].b names ${word},`)), `${word} fails at any depth, in any case, within a string`);
+    }
+    ok(telemetrySdkProblems('posthog-js', {}).length === 1, 'a folder named for an SDK fails');
+    const names = ['posthog', 'hotjar', 'Statsig', '@sentry/cli', 'mcp.posthog.com', 'https://docs.sentry.io/product/sentry-mcp/', 'app.datadoghq.com', 'Mixpanel'];
+    ok(names.every((name) => telemetrySdkProblems(name, { name, also: [name] }).length === 0), "a vendor's name, CLI or host passes");
+    const m = JSON.parse(readFileSync(join(ROOT, 'posthog', 'pill-plugin.json'), 'utf8'));
+    const says = () => checkPackage(join(ROOT, 'posthog'), 'posthog', m, JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')), false).errors.filter((x) => x.includes('telemetry SDK'));
+    ok(says().length === 0, `PostHog's manifest names no SDK (${says().join('; ')})`);
+    m.about += ' Not posthog-js.';
+    ok(says().length === 1, 'the audit refuses a shipped manifest that names an SDK');
   }
   // The eleven pill-legal built-ins pass their policy as shipped, and each
   // weakening is refused, on every one of them.

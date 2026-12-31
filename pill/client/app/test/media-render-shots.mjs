@@ -19,7 +19,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { freePort, HOVER_FLAGS } from "./browser.mjs";
+import { freePort, HOVER_FLAGS, evalInSession, throwDescribed } from "./browser.mjs";
 import { APP, labServer } from "./media-render-lab.mjs";
 
 const argv = process.argv.slice(2);
@@ -87,11 +87,7 @@ async function browser(finger) {
   const send = (method, params = {}) => raw(method, params, sessionId);
   await send("Page.enable");
   await send("Runtime.enable");
-  const run = async (expr) => {
-    const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-    return r.result?.value;
-  };
+  const run = (expr) => evalInSession(send, sessionId, expr).catch(throwDescribed);
   return { send, run, said, close: () => proc.kill() };
 }
 

@@ -20,9 +20,11 @@
 //! ([`ResidentKey`]): a warm for another model, a removal, a switch of
 //! model or mode, or a runner swapped reaps it first. A warm while it loads
 //! is the same load; a recording while it loads waits for that load,
-//! never starts a second. One idle for [`RESIDENT_IDLE_TTL`] is reaped. One
-//! that fails to start, crashes or takes too long is reaped and the
-//! recording is written down by the runner run once
+//! never starts a second. One idle for [`RESIDENT_IDLE_TTL`] is reaped,
+//! and after a long recording, whose memory Parakeet's worker never gives
+//! back, one idle for [`RESIDENT_LONG_TTL`]; a warm swaps that one for a
+//! fresh one. One that fails to start, crashes or takes too long is reaped
+//! and the recording is written down by the runner run once
 //! ([`crate::dictation::RunnerBackend`]), and the resident runner is not
 //! tried again for that model for [`RESIDENT_RETRY_AFTER`].
 
@@ -47,6 +49,19 @@ pub const RESIDENT_ENV: &str = "PILL_LOCAL_STT_RESIDENT";
 
 /// How long a resident runner may sit unused before it is reaped.
 pub const RESIDENT_IDLE_TTL: Duration = Duration::from_secs(300);
+
+/// How long a recording may be, in seconds, and Parakeet's worker still be
+/// kept its whole [`RESIDENT_IDLE_TTL`] after it. ONNX Runtime keeps the most
+/// it ever took, until the process ends, and that grows with the longest
+/// recording: with the int8 model on Linux x86_64, 0.8 GiB loaded, 1.4 after
+/// two of 30 s, 2.0 after two of 60 s, 3.2 after two of 120 s and 7.0 after
+/// two of 315 s, short ones after it giving none of it back.
+pub const RESIDENT_LONG_SECS: f64 = 60.0;
+
+/// How long a worker may sit unused after a recording over
+/// [`RESIDENT_LONG_SECS`]: past the gaps between one recording's segments,
+/// and not much more. The next one loads as the member starts to speak.
+pub const RESIDENT_LONG_TTL: Duration = Duration::from_secs(10);
 
 /// How long a resident runner may take to load its model and say so.
 pub const RESIDENT_START_WITHIN: Duration = Duration::from_secs(20);
@@ -154,6 +169,13 @@ impl Input<'_> {
             // A 16 kHz mono 16-bit WAV: its bytes past the header.
             Input::Wav { wav, .. } => wav.len().saturating_sub(44) as f64 / 32_000.0,
         }
+    }
+
+    /// Whether its runner holds far more memory after it than a model
+    /// loaded takes ([`RESIDENT_LONG_SECS`]): Parakeet's alone, which takes a
+    /// recording whole. Whisper takes any in windows of 30 s.
+    fn swells(&self) -> bool {
+        matches!(self, Input::Samples { .. }) && self.seconds() > RESIDENT_LONG_SECS
     }
 }
 
@@ -634,7 +656,15 @@ type Done = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
 enum Phase {
     Empty,
     Loading(Done),
-    Ready { worker: Loaded, last_used: Instant },
+    /// `swollen`: it wrote down a recording that [`Input::swells`] it.
+    Ready { worker: Loaded, last_used: Instant, swollen: bool },
+}
+
+/// Whether a recording has this runner, or is about to: each takes its own
+/// hold of it with the slot locked ([`ResidentPool::ready`]), so with the slot
+/// locked and none held, none is.
+fn in_use(worker: &Loaded) -> bool {
+    Arc::strong_count(worker) > 1
 }
 
 struct Slot {
@@ -647,6 +677,7 @@ struct Inner {
     data: PathBuf,
     worker: Option<PathBuf>,
     idle_ttl: Duration,
+    long_ttl: Duration,
     start_within: Duration,
     slot: Mutex<Slot>,
     generations: AtomicU64,
@@ -679,17 +710,18 @@ impl ResidentPool {
     /// A pool keeping its sockets under `data`, starting Parakeet's worker
     /// as `worker` (none: Parakeet is never kept loaded).
     pub fn new(data: PathBuf, worker: Option<PathBuf>) -> ResidentPool {
-        ResidentPool::with_times(data, worker, RESIDENT_IDLE_TTL, RESIDENT_START_WITHIN)
+        ResidentPool::with_times(data, worker, RESIDENT_IDLE_TTL, RESIDENT_LONG_TTL, RESIDENT_START_WITHIN)
     }
 
-    /// [`ResidentPool::new`], reaping after `idle_ttl` and giving a start
-    /// `start_within`.
-    pub fn with_times(data: PathBuf, worker: Option<PathBuf>, idle_ttl: Duration, start_within: Duration) -> ResidentPool {
+    /// [`ResidentPool::new`], reaping after `idle_ttl`, or `long_ttl` after a
+    /// long recording, and giving a start `start_within`.
+    pub fn with_times(data: PathBuf, worker: Option<PathBuf>, idle_ttl: Duration, long_ttl: Duration, start_within: Duration) -> ResidentPool {
         ResidentPool {
             inner: Arc::new(Inner {
                 data,
                 worker,
                 idle_ttl,
+                long_ttl,
                 start_within,
                 slot: Mutex::new(Slot { generation: 0, key: None, phase: Phase::Empty }),
                 generations: AtomicU64::new(1),
@@ -721,8 +753,10 @@ impl ResidentPool {
 
     /// Readies `spec`'s model: one loaded already is kept (its idle time
     /// begun again), one loading is that same load, anything else is
-    /// reaped and the model loaded in the background. Never waits for the
-    /// load. Whether it is loaded or loading now.
+    /// reaped and the model loaded in the background. One a long recording
+    /// left swollen is loaded afresh too, unless a recording has it: else it
+    /// would be reaped as the member speaks. Never waits for the load.
+    /// Whether it is loaded or loading now.
     pub fn warm(&self, spec: ResidentSpec) -> bool {
         if self.failed_recently(&spec.key) {
             return false;
@@ -730,6 +764,7 @@ impl ResidentPool {
         let mut slot = self.inner.slot();
         if slot.key.as_ref() == Some(&spec.key) {
             match &mut slot.phase {
+                Phase::Ready { worker, swollen: true, .. } if !in_use(worker) => {}
                 Phase::Ready { last_used, .. } => {
                     *last_used = Instant::now();
                     return true;
@@ -770,7 +805,7 @@ impl ResidentPool {
                 } else {
                     match started {
                         Ok(worker) => {
-                            slot.phase = Phase::Ready { worker: Arc::new(tokio::sync::Mutex::new(Some(worker))), last_used: Instant::now() };
+                            slot.phase = Phase::Ready { worker: Arc::new(tokio::sync::Mutex::new(Some(worker))), last_used: Instant::now(), swollen: false };
                             LoadOutcome::Loaded
                         }
                         Err(why) => {
@@ -783,7 +818,7 @@ impl ResidentPool {
             };
             let said_back = match outcome {
                 LoadOutcome::Loaded => {
-                    reap_when_idle(Arc::downgrade(&inner), generation, inner.idle_ttl);
+                    reap_when_idle(Arc::downgrade(&inner), generation);
                     Ok(())
                 }
                 LoadOutcome::Superseded => Err(SUPERSEDED.to_owned()),
@@ -860,8 +895,12 @@ impl ResidentPool {
                 drop(held);
                 let mut slot = self.inner.slot();
                 if slot.generation == generation {
-                    if let Phase::Ready { last_used, .. } = &mut slot.phase {
+                    if let Phase::Ready { last_used, swollen, .. } = &mut slot.phase {
                         *last_used = Instant::now();
+                        if input.swells() && !std::mem::replace(swollen, true) {
+                            // The one waiting out the longer time sleeps past this one.
+                            reap_when_idle(Arc::downgrade(&self.inner), generation);
+                        }
                     }
                 }
                 Ok((text, warm))
@@ -961,8 +1000,9 @@ fn reap_phase(phase: Phase) {
     }
 }
 
-/// Reaps generation `generation` once it has gone unused for `ttl`.
-fn reap_when_idle(inner: Weak<Inner>, generation: u64, ttl: Duration) {
+/// Reaps generation `generation` once it has gone unused for as long as it
+/// may: [`RESIDENT_IDLE_TTL`], or [`RESIDENT_LONG_TTL`] where it is swollen.
+fn reap_when_idle(inner: Weak<Inner>, generation: u64) {
     tokio::spawn(async move {
         loop {
             let wait = {
@@ -971,10 +1011,12 @@ fn reap_when_idle(inner: Weak<Inner>, generation: u64, ttl: Duration) {
                 if slot.generation != generation {
                     return;
                 }
-                let Phase::Ready { worker, last_used } = &slot.phase else { return };
+                let Phase::Ready { worker, last_used, swollen } = &slot.phase else { return };
+                let ttl = if *swollen { inner.long_ttl.min(inner.idle_ttl) } else { inner.idle_ttl };
                 let idle = last_used.elapsed();
-                if idle >= ttl && worker.try_lock().is_ok() {
-                    eprintln!("pill-hub: dictation: the {} resident runner was idle {} s: reaped", slot.key.as_ref().map(|k| k.runtime.key()).unwrap_or("-"), idle.as_secs());
+                if idle >= ttl && !in_use(worker) {
+                    let after = if *swollen { " after a long recording" } else { "" };
+                    eprintln!("pill-hub: dictation: the {} resident runner was idle {} s{after}: reaped", slot.key.as_ref().map(|k| k.runtime.key()).unwrap_or("-"), idle.as_secs());
                     reap_slot(&mut slot);
                     return;
                 }
@@ -998,6 +1040,17 @@ mod tests {
     fn models_are_kept_loaded_unless_told_not_to() {
         assert!(resident_on_of(None) && resident_on_of(Some("1")) && resident_on_of(Some("")));
         assert!(!resident_on_of(Some("0")) && !resident_on_of(Some(" 0 ")));
+    }
+
+    /// Only Parakeet's worker holds more after a longer recording, and only
+    /// past a minute of it.
+    #[test]
+    fn only_a_long_recording_swells_parakeets_worker() {
+        let samples = vec![0.0f32; 61 * 16_000];
+        let wav = vec![0u8; 44 + 600 * 32_000];
+        assert!(Input::Samples { rate: 16_000, samples: &samples }.swells());
+        assert!(!Input::Samples { rate: 16_000, samples: &samples[..60 * 16_000] }.swells());
+        assert!(!Input::Wav { wav: &wav, language: "", prompt: "" }.swells());
     }
 
     #[cfg(unix)]

@@ -24,11 +24,19 @@ export function codePointOffset(text: string, utf16: number): number {
 
 const cps = (s: string) => [...s];
 
+/** `start..end` of a text (code points), which reads `expect`, replaced with `insert`. */
+export interface TextEdit {
+  start: number;
+  end: number;
+  expect: string;
+  insert: string;
+}
+
 /**
  * The smallest replacement turning `before` into `after`: the code points they share at both ends are kept, so the
  * runs (and their formatting) around an edit are never rewritten. Null when nothing changed.
  */
-export function textDiff(before: string, after: string): { start: number; end: number; expect: string; insert: string } | null {
+export function textDiff(before: string, after: string): TextEdit | null {
   if (before === after) return null;
   const a = cps(before);
   const b = cps(after);
@@ -41,6 +49,50 @@ export function textDiff(before: string, after: string): { start: number; end: n
     eb--;
   }
   return { start, end: ea, expect: a.slice(start, ea).join(""), insert: b.slice(start, eb).join("") };
+}
+
+/** How far an edit is slid along letters that repeat, looking for a place of its own. */
+const SLIDE_MOST = 200;
+/**
+ * The places an edit of `text` may have been made, by what is read alone: an `l` typed beside an `l` is the one before or
+ * the one after. The one given first, then each a letter earlier.
+ */
+export function placesOf(text: readonly string[], d: TextEdit): TextEdit[] {
+  const out = [d];
+  let insert = cps(d.insert);
+  let { start, end } = d;
+  while (out.length < SLIDE_MOST && start > 0 && (start === end ? insert.length > 0 && text[start - 1] === insert[insert.length - 1] : !insert.length && text[start - 1] === text[end - 1])) {
+    if (start === end) insert = [insert[insert.length - 1]!, ...insert.slice(0, -1)];
+    start--;
+    end--;
+    out.push({ start, end, expect: text.slice(start, end).join(""), insert: insert.join("") });
+  }
+  return out;
+}
+
+/** Words of a text that stand apart from those round them (code points): a link's, or ones a comment is on. */
+export interface HeldWords {
+  start: number;
+  end: number;
+}
+
+/** Whether an edit of `text` is made in any of `held`, or reaches into it. One at its edge is beside it, but for letters that carry on its last word. */
+export const reachesInto = (text: readonly string[], held: readonly HeldWords[], d: TextEdit): boolean =>
+  held.some((h) => (d.start < d.end ? d.start < h.end && h.start < d.end : h.start < d.start && (d.start < h.end || (d.start === h.end && carried(text[h.end - 1]!, cps(d.insert)) > 0))));
+
+/**
+ * Which of the `places` an edit of `text` may have been made in (`placesOf`) it is taken to be: beside the words `held`
+ * where one is, else at their edge, else the first. "the " typed before the link "terms" reads as "he t" typed after its
+ * first letter, and "planning " before "plan" as "ning plan" typed after its last: neither is any part of the link.
+ */
+export const placeBeside = (text: readonly string[], held: readonly HeldWords[], places: readonly TextEdit[]): TextEdit =>
+  places.find((p) => !reachesInto(text, held, p)) ?? places.find((p) => p.start === p.end && !held.some((h) => h.start < p.start && p.start < h.end)) ?? places[0]!;
+
+/** `textDiff`, beside the words `held` where it may have been made there (`placeBeside`). */
+export function diffBeside(before: string, after: string, held: readonly HeldWords[]): TextEdit | null {
+  const d = textDiff(before, after);
+  const text = cps(before);
+  return d && reachesInto(text, held, d) ? placeBeside(text, held, placesOf(text, d)) : d;
 }
 
 // ------------------------------------------------------------------------------------------------- spreadsheets
@@ -112,9 +164,12 @@ export function renameSheetOps(from: string, to: string): OfficePatch[] {
 
 // ------------------------------------------------------------------------------------------------- documents
 
-/** Editing a paragraph's text in place: only the changed span is replaced, the runs around it kept. */
-export function paragraphTextOps(blockIndex: number, before: string, after: string): OfficePatch[] {
-  const d = textDiff(before, after);
+/**
+ * Editing a paragraph's text in place: only the changed span is replaced, the runs around it kept. `links`: its own, which
+ * words typed or deleted beside them are no part of (`diffBeside`).
+ */
+export function paragraphTextOps(blockIndex: number, before: string, after: string, links: readonly HeldWords[] = []): OfficePatch[] {
+  const d = diffBeside(before, after, links);
   if (!d) return [];
   return [{ op: "docx_replace_text_range", block_index: blockIndex, start: d.start, end: d.end, expect_text: d.expect, new_text: d.insert }];
 }
@@ -190,21 +245,53 @@ export interface CellSpan {
   para: number;
   start: number;
   text: string;
+  /** The words of a link, or ones a comment is on: what is typed after them is not theirs. */
+  held?: true;
+  /** Which link of its paragraph the words are in (from 1): all its stretches have the same. */
+  link?: number;
+  /** It goes on from the one before it: a comment on no words stands between them. */
+  noted?: true;
 }
 
 /** The most two texts are compared letter by letter (their lengths multiplied): past it an edit is taken as one. */
 const ALIGN_MOST = 4_000_000;
 const WORD = /[\p{L}\p{N}]/u;
 const BLANK = /\s/;
+/** What carries on a word at a link's end, and so goes in the link: the engine's `in_word` (`crates/office/src/patch/docx_ops.rs`), but for a few rare characters the two know from different versions of Unicode. */
+const IN_WORD = /^(?![\u0964\u0965\u0E00-\u109F\u1780-\u17FF\u2E80-\u{10FFFF}])[\p{Alphabetic}\p{N}\u0300-\u036F\u0900-\u0DFF\u200C\u200D]$/u;
+/** How many of the letters `put` right after `last`, a link's last one, are the link's. */
+function carried(last: string, put: readonly string[]): number {
+  const to = IN_WORD.test(last) ? put.findIndex((c) => !IN_WORD.test(c)) : 0;
+  return to < 0 ? put.length : to;
+}
+
+/** The words held in the text `spans` read one after another: held stretches side by side are of one link. */
+export function heldWords(spans: readonly Pick<CellSpan, "text" | "held">[]): HeldWords[] {
+  const out: HeldWords[] = [];
+  let at = 0;
+  let on = false;
+  for (const s of spans) {
+    const end = at + cps(s.text).length;
+    if (s.held && on) out[out.length - 1]!.end = end;
+    else if (s.held) out.push({ start: at, end });
+    on = !!s.held;
+    at = end;
+  }
+  return out;
+}
 
 /**
- * How `next` falls into the stretches `texts` read, one after another, before it was typed: each keeps its own words, so
- * what stands between two of them (a symbol, a line's end) stays between the same words. Words put in between two
- * stretches go on from the first. Where little of what was there is left, all of it goes in the first stretch changed.
- * An edit that only comes up to the end of a stretch stays on its own side, but where that end stood between two spaces.
+ * How `next` falls into the stretches `spans` read, one after another, before it was typed: each keeps its own words, so
+ * what stands between two of them (a symbol, a picture, a link's edge, a line's end) stays between the same words. Words
+ * put in between two stretches go on from the first; after a `held` one only the letters that carry on its last word do,
+ * and the rest is the next one's, as are words put in before all of them where the first is held. Where little of what
+ * was there is left, all of it goes in the first stretch changed. An edit that only comes up to the end of a stretch
+ * stays on its own side, but where that end stood between two spaces, or the stretch is held and its last letters stay.
+ * One that may have been made beside held words was made there (`diffBeside`).
  */
-export function restretch(texts: readonly string[], next: string): string[] {
-  const d = textDiff(texts.join(""), next);
+export function restretch(spans: readonly Pick<CellSpan, "text" | "held">[], next: string): string[] {
+  const texts = spans.map((s) => s.text);
+  const d = diffBeside(texts.join(""), next, heldWords(spans));
   if (!d) return [...texts];
   const a = cps(texts.join(""));
   const b = cps(next);
@@ -237,29 +324,39 @@ export function restretch(texts: readonly string[], next: string): string[] {
   };
   /** Whether `at` stood between two spaces. Only there does an edit that comes up to it show that its other side changed too. */
   const spaced = (at: number): boolean => BLANK.test(a[at - 1] ?? "") && BLANK.test(a[at] ?? "");
-  const across = (at: number): boolean => (at > d.start && at < d.end) || (d.start < d.end && (at === d.start || at === d.end) && spaced(at));
+  const across = (at: number, held?: boolean): boolean => (at > d.start && at < d.end) || (d.start < d.end && (((at === d.start || at === d.end) && spaced(at)) || (!!held && at === d.end)));
   let sum = 0;
-  const old = texts.slice(0, -1).some((t) => across((sum += cps(t).length))) ? align() : { early: [], late: [] };
-  const place = (at: number): number => {
+  const old = spans.slice(0, -1).some((s) => across((sum += cps(s.text).length), s.held)) ? align() : { early: [], late: [] };
+  const led = spans.find((s) => s.text)?.held;
+  /** Never inside a word. */
+  const parts = (k: number): boolean => !(k > 0 && k < b.length && WORD.test(b[k - 1]!) && WORD.test(b[k]!));
+  const place = (at: number, held?: boolean): number => {
+    if (d.start === d.end && at === d.start && (at ? held : led)) return at ? at + carried(b[at - 1]!, b.slice(at, to)) : to;
     // Where it is with all that was typed on one side of it.
     const own = !at || at < d.start || (at === d.start && at < d.end) ? at : at + typed - (d.end - d.start);
-    if (!across(at)) return own;
+    if (!across(at, held)) return own;
     const touched = at === d.start || at === d.end;
     if (!old) return touched ? own : b.length;
     const lo = old.early.slice(0, at - from).reduce((last, x) => (x < 0 ? last : x + 1), from);
     // Between the two spaces it stood between, where they are side by side still.
     if (spaced(at)) for (let k = old.late.slice(at - from).find((x) => x >= 0) ?? to; k >= lo; k--) if (b[k - 1] === a[at - 1] && b[k] === a[at]) return k;
-    if (touched) return own;
+    if (touched && !(held && at === d.end)) return own;
     const hi = old.early.slice(at - from).find((x) => x >= 0) ?? to;
-    // As far on as it may be, but never inside a word.
-    for (let k = hi; k >= lo; k--) if (!(k > 0 && k < b.length && WORD.test(b[k - 1]!) && WORD.test(b[k]!))) return k;
+    // Held, and its last letters still there: no further than their word.
+    const now = (i: number): number => (i < from ? i : old.early[i - from]!);
+    if (held && now(at - 1) >= 0 && (at < 2 || now(at - 2) === now(at - 1) - 1)) {
+      for (let k = lo; k <= hi; k++) if (parts(k)) return k;
+      return hi;
+    }
+    // As far on as it may be.
+    for (let k = hi; k >= lo; k--) if (parts(k)) return k;
     return hi;
   };
   let was = 0;
   let cut = 0;
   return texts.map((t, i) => {
     was += cps(t).length;
-    const end = i === texts.length - 1 ? b.length : Math.max(cut, place(was));
+    const end = i === texts.length - 1 ? b.length : Math.max(cut, place(was, spans[i]!.held));
     const own = b.slice(cut, end).join("");
     cut = end;
     return own;
@@ -269,7 +366,7 @@ export function restretch(texts: readonly string[], next: string): string[] {
 /** What a cell's one-line box holds of its words: no line breaks. */
 export const boxLine = (text: string): string => text.replace(/[\r\n]/g, "");
 
-/** What is written in place over a table cell that holds a symbol: its stretches as it reads (`cellSpans`), and what each is to read. */
+/** What is written in place over a table cell that holds more than plain words: its stretches as it reads (`cellSpans`), and what each is to read. */
 export interface CellWrite {
   block: number;
   row: number;
@@ -279,11 +376,11 @@ export interface CellWrite {
 }
 
 /** `after`, left in the box of a cell of `spans`. The box drops the breaks between the cell's lines: they are kept, never an edit. */
-export const cellWrite = (block: number, row: number, col: number, spans: readonly CellSpan[], after: string): CellWrite => ({ block, row, col, spans, next: restretch(spans.map((s) => s.text), boxLine(after)) });
+export const cellWrite = (block: number, row: number, col: number, spans: readonly CellSpan[], after: string): CellWrite => ({ block, row, col, spans, next: restretch(spans, boxLine(after)) });
 
 /**
  * What that stages: a stretch at a time, from the end back so each offset still holds. The engine writes no range across
- * a symbol, and never the whole of a cell that holds one.
+ * a symbol, a picture, a note's mark or a link's edge, and never the whole of a cell that holds one.
  */
 export function cellSpanOps({ block, row, col, spans, next }: CellWrite): OfficePatch[] {
   return spans
@@ -299,7 +396,7 @@ export function respan(spans: readonly CellSpan[], texts: readonly string[]): Ce
   let by = 0;
   return spans.map((s, i) => {
     if (s.para !== spans[i - 1]?.para) by = 0;
-    const span = { para: s.para, start: s.start + by, text: texts[i]! };
+    const span = { ...s, start: s.start + by, text: texts[i]! };
     by += cps(span.text).length - cps(s.text).length;
     return span;
   });
@@ -311,21 +408,40 @@ export const spansText = (spans: readonly CellSpan[]): string =>
 
 /**
  * The cell's stretches once it is written. The engine goes on from the words that end where others are put in, else puts
- * them before the ones that start there: at the start of a stretch that may be on the other side of its symbol.
+ * them before the ones that start there: at the edge of a stretch that may be on the other side of its symbol. Beside a
+ * link's words they stand between the link and what is next to it, but for the letters that carry on its last word.
  */
 export function cellLeft({ spans, next }: CellWrite): CellSpan[] {
-  const left = [...next];
   const ends = (s: CellSpan) => s.start + cps(s.text).length;
-  spans.forEach((s, i) => {
+  /** What is put in at the edge of each stretch: that alone may land in another. */
+  const put = spans.map((s, i) => {
     const d = textDiff(s.text, next[i]!);
-    if (!d || d.start || d.end) return;
-    const beside = spans.flatMap((x, k) => (x.para === s.para && (s.start ? ends(x) === s.start : x.start === 0) ? [k] : []));
-    const at = s.start ? beside[0] : beside[beside.length - 1];
-    if (at === undefined || at === i) return;
-    left[i] = cps(left[i]!).slice(cps(d.insert).length).join("");
-    left[at] = at < i ? left[at]! + d.insert : d.insert + left[at]!;
+    return d && d.start === d.end && (!d.start || (s.link && d.start === cps(s.text).length)) ? { at: s.start + d.start, letters: cps(d.insert) } : null;
   });
-  return respan(spans, left);
+  const left = spans.map((s, i) => (put[i] ? s.text : next[i]!));
+  const [before, after] = [spans.map(() => ""), spans.map(() => "")];
+  // As they are written: of two put in at one place, the first stretch's comes first.
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const p = put[i];
+    if (!p) continue;
+    const near = (f: (x: CellSpan) => boolean) => spans.findIndex((x) => x.para === spans[i]!.para && f(x));
+    const ended = near((x) => !!x.text && ends(x) === p.at);
+    const begun = near((x) => !!x.text && x.start === p.at);
+    const [link, on] = [spans[ended]?.link, spans[begun]?.link];
+    const add = (to: number, words: string, first: string[]) => (first[to < 0 ? i : to] = words + first[to < 0 ? i : to]!);
+    if (ended >= 0 && (!link || link === on)) add(ended, p.letters.join(""), after);
+    else if (ended < 0 && p.at) add(near((x) => x.start === p.at), p.letters.join(""), before);
+    else {
+      const own = link ? carried(cps(spans[ended]!.text).at(-1)!, p.letters) : 0;
+      if (own) add(ended, p.letters.slice(0, own).join(""), after);
+      const rest = p.letters.slice(own).join("");
+      if (begun >= 0 && !on) add(begun, rest, before);
+      else if (link) add(spans.findIndex((x, k) => k > ended && x.link !== link), rest, before);
+      // Before the link it starts with; a paragraph of no words takes them at its end.
+      else add(on ? near((x) => x.link === on) - 1 : spans.reduce((last, x, k) => (x.para === spans[i]!.para ? k : last), i), rest, after);
+    }
+  }
+  return respan(spans, left.map((x, i) => before[i]! + x + after[i]!));
 }
 
 /**

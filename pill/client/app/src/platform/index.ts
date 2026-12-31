@@ -44,7 +44,7 @@ export function createPlatform(g: PlatformGlobals = globalThis as unknown as Pla
   const kind = detectPlatform(g);
   if (kind === "ios" || kind === "android") return createNativeBridge(kind, pillNativeOf(g.Capacitor), g);
   const web = createWebBridge(g);
-  return kind === "desktop" ? createDesktopBridge(g.__PILL_DESKTOP__, web) : web;
+  return kind === "desktop" ? createDesktopBridge(g.__PILL_DESKTOP__, web, g as { open?: unknown }) : web;
 }
 
 let current: PlatformBridge | null = null;

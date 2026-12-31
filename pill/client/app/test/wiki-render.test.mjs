@@ -18,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, evalInSession } from "./browser.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const hubCmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, JSON.stringify(args), "--data", hub], { maxBuffer: 64 << 20 }).toString());
@@ -125,9 +125,7 @@ async function inDiagramFrame(app, expression) {
   const target = targetInfos.find((t) => t.type === "iframe" && t.url.endsWith(`#${channel}`));
   assert.ok(target, `no diagram frame in ${q(targetInfos.map((t) => `${t.type} ${t.url}`))}`);
   const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: target.targetId, flatten: true });
-  const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-  if (r.exceptionDetails) throw new Error(q(r.exceptionDetails).slice(0, 800));
-  return r.result.value;
+  return evalInSession(app.cdp, sessionId, expression);
 }
 
 /** What the `n`th diagram's picture holds, as text: the SVG inside its `data:` address. */

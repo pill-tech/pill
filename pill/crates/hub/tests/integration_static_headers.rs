@@ -260,6 +260,17 @@ const KEYED: &str = "browser-use-cloud";
 const KEYED_MCP: &str = "https://api.browser-use.com/v3/mcp";
 const CHECK_TOOL: &str = "list_browser_profiles";
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> std::path::PathBuf {
+    match id {
+        "browser-use-cloud" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/browser-use-cloud/pill-plugin.json"),
+        "posthog" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/posthog/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 /// This process's catalog: PostHog as shipped, and Browser Use Cloud, which
 /// signs in with an API key, given a fixed header beside it. No package
 /// pill ships has both today, so this is read as pill's own is
@@ -268,10 +279,9 @@ const CHECK_TOOL: &str = "list_browser_profiles";
 fn catalog_with_a_keyed_header() {
     static READ: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     READ.get_or_init(|| {
-        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
         let scratch = Scratch::new("static-headers-catalog");
         for folder in [POSTHOG, KEYED] {
-            let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(shipped.join(folder).join("pill-plugin.json")).unwrap()).unwrap();
+            let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(manifest_of(folder)).unwrap()).unwrap();
             if folder == KEYED {
                 manifest["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split" });
             }
@@ -315,8 +325,7 @@ const KEYED_CUSTOM: &str = "com.example.keyed";
 /// plugin of the owner's own.
 fn add_keyed_plugin(hub: &pill_hub::Hub) {
     use pill_hub::custom_plugins::{sha256_of, CustomPluginState, StoredCustomPlugin};
-    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(KEYED).join("pill-plugin.json");
-    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(shipped).unwrap()).unwrap();
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(manifest_of(KEYED)).unwrap()).unwrap();
     manifest["id"] = json!(KEYED_CUSTOM);
     manifest["name"] = json!("Keyed");
     manifest["publisher"] = json!("Example");

@@ -1889,6 +1889,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const offersStartThread = () => !offersThread() && !props.foot && props.foot !== false && (props.standalone || !targetThread()) && !!props.onStartThread && !props.deliverable.archived && context() !== "ask" && !inNoticeHead();
   /** Compare is offered: the file has something to compare, and a host that can show it. */
   const offersCompare = () => !!(props.canCompare || props.compare) && !!props.onPlacementChange;
+  /** Compare in More: on a phone, whose bar has no button for it. */
+  const offersCompareRow = () => props.placement === "mobile" && offersCompare();
   /** Dim paper in More: a web page (and a release's card) keeps its own ground, so nothing in its view dims. */
   const offersDim = () => props.theme === "dark" && adapter().kind !== "html";
   const besideWords = () => props.besideLabel ?? PLACEMENT_ACTIONS.panel;
@@ -1907,12 +1909,12 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const sidebarRows = () => (props.onSidebarAction ? (props.sidebarActions ?? []) : []);
   const offersCopyPath = () => !!props.onCopyPath && context() === "files";
   // More's three groups, each the very conditions its rows are drawn by: a rule stands only between two that have rows,
-  // and with none at all there is no More (a row added to the menu is added here too).
+  // and with none at all there is no More (a row added to the menu is added here too: deliverables-uux-hosts.test.mjs).
   const moreHasKind = () => adapterMenu().length > 0;
   const moreHasFile = () =>
     offersNotesRow() ||
     offersDim() ||
-    (props.placement === "mobile" && offersCompare()) ||
+    offersCompareRow() ||
     offersBesideRow() ||
     canFind() ||
     offersFiles() ||
@@ -2768,7 +2770,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                         {t("deliverables.bar.dimPaper")}
                       </MenuCheckboxItem>
                     </Show>
-                    <Show when={props.placement === "mobile" && offersCompare()}>
+                    <Show when={offersCompareRow()}>
                       <MenuItem class="mi" value="compare">
                         {t("deliverables.bar.compare")}
                       </MenuItem>

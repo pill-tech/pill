@@ -87,7 +87,7 @@ fn unmarked(id: &str, on_timeout: Option<&str>) -> Value {
 /// E2B's control plane: `isbx01abc` runs privately, `paused1` is paused,
 /// `open1` takes traffic without a token, `thread1` is a thread's sandbox
 /// paused, `job1` a kept job's running with half an hour left, `lapsed1`
-/// one running past its end; `old1`, `oldpause1` and `oldkill1` run, made
+/// one running past its end, `stopped1` one paused by `stop`; `old1`, `oldpause1` and `oldkill1` run, made
 /// before the marks, their lifecycle unsaid, `pause` and `kill`; nothing
 /// else is there.
 fn control(req: &Seen) -> Reply {
@@ -115,7 +115,12 @@ fn control(req: &Seen) -> Reply {
             d["endAt"] = json!(now_s() + 1800);
             Reply::json(200, d)
         }
-        ("POST", "/v2/sandboxes/thread1/connect") | ("POST", "/v2/sandboxes/job1/connect") => {
+        ("GET", "/sandboxes/stopped1") => {
+            let mut d = detail("stopped1", "paused", true);
+            d["metadata"]["pill_ttl_s"] = json!("4500");
+            Reply::json(200, d)
+        }
+        ("POST", "/v2/sandboxes/thread1/connect") | ("POST", "/v2/sandboxes/job1/connect") | ("POST", "/v2/sandboxes/stopped1/connect") => {
             Reply::json(201, json!({ "sandboxID": req.path().split('/').nth(3).unwrap(), "templateID": "base", "clientID": "c", "envdVersion": "0.2.0", "envdAccessToken": ENVD_TOKEN, "trafficAccessToken": TRAFFIC, "domain": "e2b.test" }))
         }
         ("POST", "/v2/sandboxes") => Reply::json(201, json!({ "sandboxID": ID, "templateID": "base", "clientID": "c", "envdVersion": "0.2.0", "envdAccessToken": ENVD_TOKEN, "trafficAccessToken": TRAFFIC, "domain": "e2b.test" })),
@@ -777,11 +782,10 @@ fn a_thread_s_sandbox_woken_for_a_job_keeps_its_day() {
     // Looked at first, with the key alone, then woken.
     let asked: Vec<(String, String)> = f.control.seen().iter().map(|r| (r.method.clone(), r.path().to_owned())).collect();
     assert_eq!(asked, [("GET".to_owned(), "/sandboxes/thread1".to_owned()), ("POST".to_owned(), "/v2/sandboxes/thread1/connect".to_owned())]);
-    // Nothing asked: not looked at, a day as ever.
+    // Nothing asked: a day as ever.
     let f = fixture();
     f.plugin.run(&["resume", "--", "thread1"]);
     assert_eq!(timeouts(&f, "/connect"), [86_400]);
-    assert!(f.control.seen().iter().all(|r| r.method != "GET"));
     // A kept job's, asked: the job's time.
     let f = fixture();
     f.plugin.run_with(&["resume", "--", "job1"], None, &[("PILL_SANDBOX_TTL_S", "4500")]);
@@ -791,6 +795,26 @@ fn a_thread_s_sandbox_woken_for_a_job_keeps_its_day() {
     let out = f.plugin.run_with(&["resume", "--", "gone1"], None, &[("PILL_SANDBOX_TTL_S", "4500")]);
     assert_eq!(out.error_code(), Some("not_found"), "{}", out.stdout);
     assert_eq!(timeouts(&f, "/connect"), [4500]);
+    hosts_kept_apart(&f);
+}
+
+#[test]
+fn a_kept_job_s_sandbox_woken_with_no_time_asked_keeps_its_own() {
+    // A member's wake in Settings asks no time: the sandbox's own `--ttl`
+    // again, never a thread's day.
+    let f = fixture();
+    let out = f.plugin.run(&["resume", "--", "stopped1"]);
+    assert_eq!(out.json, json!({ "id": "stopped1", "state": "running" }), "{}", out.stdout);
+    assert_eq!(timeouts(&f, "/connect"), [4500]);
+    // Running already: no more than it has left.
+    let f = fixture();
+    f.plugin.run(&["resume", "--", "job1"]);
+    let asked = timeouts(&f, "/connect");
+    assert!(asked.len() == 1 && (1790..=1800).contains(&asked[0]), "{asked:?}");
+    // One that cannot be read: a day, and `connect` says it is gone.
+    let f = fixture();
+    assert_eq!(f.plugin.run(&["resume", "--", "gone1"]).error_code(), Some("not_found"));
+    assert_eq!(timeouts(&f, "/connect"), [86_400]);
     hosts_kept_apart(&f);
 }
 

@@ -154,7 +154,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::process::{ExitCode, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -311,6 +311,12 @@ fn on_github(args: &Args, channel: &str) -> bool {
     channel != keys::REDPILL_CHANNEL || args.on("github-release")
 }
 
+/// The key file `--key` names and the `ssh-keygen` to sign for `channel` with.
+fn signer<'a>(args: &'a Args, channel: &str) -> Result<(&'a str, PathBuf), String> {
+    let needed = if channel == keys::REDPILL_CHANNEL { "--key (the Redpill signing key's file) or --test-key is needed" } else { "--key (the YubiKey's key handle) or --test-key is needed" };
+    Ok((args.one("key").ok_or(needed)?, keygen::ssh_keygen()?))
+}
+
 /// Signs `file` under `namespace` for `channel`: with a test key here, or
 /// with an SSH key file through `ssh-keygen -Y sign` (a YubiKey's handle
 /// for `stable`, the Redpill signing key for `redpill`). Answers the
@@ -324,17 +330,15 @@ fn sign_file(args: &Args, file: &Path, namespace: &str, channel: &str) -> Result
         return Ok(armored);
     }
     let redpill = channel == keys::REDPILL_CHANNEL;
-    let needed = if redpill { "--key (the Redpill signing key's file) or --test-key is needed" } else { "--key (the YubiKey's key handle) or --test-key is needed" };
-    let key = args.one("key").ok_or(needed)?;
     // Before the signature there is goes: with nothing to sign with, it stays.
-    let program = keygen::ssh_keygen()?;
+    let (key, program) = signer(args, channel)?;
     let _ = std::fs::remove_file(&sig_path);
     if redpill {
         eprintln!("pill-release: signing with {} and the Redpill signing key", program.display());
     } else {
         eprintln!("pill-release: signing with {}; touch the YubiKey and give its PIN when asked", program.display());
     }
-    let ran = Command::new(&program).args(["-Y", "sign", "-f", key, "-n", namespace]).arg(file).status();
+    let ran = programs::command(&program).args(["-Y", "sign", "-f", key, "-n", namespace]).arg(file).status();
     let failed = match ran {
         Ok(status) if status.success() => None,
         Ok(status) => Some(format!("{} -Y sign failed ({status})", program.display())),
@@ -394,7 +398,7 @@ impl<'a> Slsa<'a> {
     /// Asks `gh` for `path`'s provenance: GitHub's, or `bundle`'s.
     fn check(&self, path: &Path, name: &str, bundle: Option<&Path>) -> Result<(), String> {
         let gh = programs::find("gh").map_err(|err| format!("gh attestation verify: {err}"))?;
-        let mut verify = Command::new(gh);
+        let mut verify = programs::command(&gh);
         verify.args(["attestation", "verify"]).arg(path).args(["--repo", self.repo, "--signer-workflow", &self.workflow]);
         if let Some(commit) = self.commit {
             verify.args(["--source-digest", commit]);
@@ -535,7 +539,7 @@ fn check_node_build(state: &TrustState, node: &Manifest, bundle: Option<&Path>) 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let most = slsa::MOST.to_string();
     let agent = concat!("pill-release/", env!("CARGO_PKG_VERSION"));
-    let out = Command::new(programs::find("curl")?)
+    let out = programs::command(&programs::find("curl")?)
         // `-q` is only heard first: what a `.curlrc` says is not for this.
         .args(["-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--max-time", "60", "--max-filesize", &most, "--user-agent", agent, "--url", url])
         .output()
@@ -843,7 +847,7 @@ fn oldest_app(args: &Args, commit: Option<&str>, wanted: Option<String>) -> Resu
 /// repository is the one at `root`, not one the environment names.
 fn git(root: &Path, asked: &[&str], input: &str) -> Result<Vec<u8>, String> {
     let failed = |why: String| format!("git {} failed in {}, so the oldest app the release is for is not known: {why}", asked[0], root.display());
-    let mut command = Command::new(programs::find("git").map_err(failed)?);
+    let mut command = programs::command(&programs::find("git").map_err(failed)?);
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_INDEX_FILE"] {
         command.env_remove(name);
     }
@@ -970,7 +974,7 @@ fn pass_on(from: impl Read, mut to: impl Write, seen: &mpsc::Sender<u64>) {
 /// uploaded as it says them, no more often than [`UPLOAD_EVERY`]. One that says
 /// none is only waited for.
 fn run_upload(aws: &Path, step: &[String], mut seen: impl FnMut(u64)) -> std::io::Result<ExitStatus> {
-    let mut child = Command::new(aws).args(&step[1..]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut child = programs::command(aws).args(&step[1..]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let (out, err) = (child.stdout.take(), child.stderr.take());
     let (send, said) = mpsc::channel();
     std::thread::scope(|scope| {
@@ -1038,6 +1042,11 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
     }
     if channel == keys::STABLE_CHANNEL && given_commit.is_none() {
         eprintln!("pill-release: no --commit: the manifest will name none, and `publish` refuses a stable release whose manifest names no commit");
+    }
+    // With nothing to sign with, it stops here: what an earlier `sign` left in
+    // `--dist` stays as it is, its manifest beside its own signature.
+    if !unsigned && !testing {
+        signer(args, channel)?;
     }
 
     // 1. CI's SHA256SUMS, each file checked against it.
@@ -1665,7 +1674,7 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
         let program = &found[&step[0]];
         let ran = match size {
             Some((_, bytes)) if step[0] == "aws" => run_upload(program, step, |in_file| say(n, done_bytes + in_file.min(*bytes))),
-            _ => Command::new(program).args(&step[1..]).status(),
+            _ => programs::command(program).args(&step[1..]).status(),
         };
         let status = ran.map_err(|err| format!("{}: {err}", step[0]))?;
         if !status.success() {

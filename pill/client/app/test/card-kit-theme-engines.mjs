@@ -7,7 +7,8 @@
 //   parent  a page that calls something of its own `parent` follows too, and hears nothing of it
 //   sheet   Expand's, on a phone
 //   lazy    a card far out of view, not loaded until the themes have changed, is drawn first in the one there is then
-//   own     a page's own `:root` colours win over the theme; a mini-app without the kit is handed as it came
+//   own     a page's own `:root` colours win over the theme; a mini-app without the kit has nothing of the theme's put in
+//           it, and one written for both modes is drawn in the app's, on the card, in every theme and as the mode turns
 //   night   a member's own theme with a dark ground named Light: read by the ground
 //
 //   node test/card-kit-theme-engines.mjs <out folder>     (ENGINES=chromium,webkit ONLY=desktop-dark; a build, pill-hub and the stand-in node)
@@ -22,7 +23,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { demoEnv, ephemeralTmpdir, parseAppPort } from "./browser.mjs";
 import { kitCards } from "./card-kit-fixture.mjs";
-import { POLL, id, view, withKit } from "./cards-fixture.mjs";
+import { BRIDGE, POLL, id, view, withKit } from "./cards-fixture.mjs";
 import { V2, cardsV2 } from "./cards-v2-fixture.mjs";
 
 const out = resolve(process.argv[2] ?? "card-kit-theme");
@@ -158,7 +159,21 @@ async function run(engine, port, [name, width, height, touch], mode) {
     // Its own colours are its own; a page without the kit has nothing put in it.
     const words = await (await inside(OWN)).evaluate("getComputedStyle(document.getElementById('w')).color");
     if (words !== "rgb(1, 2, 3)") miss(`a page's own colour lost to the theme's: ${words}`);
-    if (!(await js(`__pillFrameDoc(document.querySelector('${FRAME(PLAIN)}')) === ${J(POLL)}`))) miss("a mini-app without the kit was not handed as it came");
+    // What holds a page to its frame's scheme aside (src/chat/frameScheme.ts).
+    const handed = await js(`__pillFrameDoc(document.querySelector('${FRAME(PLAIN)}'))`);
+    const from = POLL.indexOf(BRIDGE);
+    if (!/^<script>(?:(?!<\/script>)[^])*<\/script>$/.test(handed.slice(from, handed.length - POLL.length + from)) || !handed.startsWith(POLL.slice(0, from)) || !handed.endsWith(POLL.slice(from))) miss("a mini-app without the kit was not handed as it came");
+    /** One without the kit, written for both modes: on the card, in the ground's own tone, whatever the device's. */
+    const plain = async (what) => {
+      await to(PLAIN);
+      const want = await js(WANT);
+      const got = await (await inside(PLAIN)).evaluate(`(() => { ${PX} return { text: px(getComputedStyle(document.body).color), well: px(getComputedStyle(document.querySelector('button')).backgroundColor) }; })()`);
+      const ground = await seen(FRAME(PLAIN));
+      const bad = near(ground, want.card) && contrast(got.text, ground) >= 7 && contrast(got.text, got.well) >= 7 ? "" : `on ${ground}, not ${want.card}; ${J(got)}`;
+      console.log(`${bad ? "FAIL" : "PASS"} ${tag} ${what}, without the kit (${PLAIN}): ground ${ground}, words ${contrast(got.text, ground).toFixed(1)}:1 ${bad}`);
+      if (bad) miss(`${what}, without the kit: ${bad}`);
+    };
+    await plain("solarized");
 
     // Taken on with the page open, something set in it.
     await to(SAVINGS);
@@ -178,11 +193,13 @@ async function run(engine, port, [name, width, height, touch], mode) {
         if (heard !== "Root,0") miss(`${what}: the page with a \`parent\` of its own heard of it (${heard})`);
         await to(SAVINGS);
       }
+      if (what.startsWith("Pill Default")) (await plain(what), await to(SAVINGS));
       if (what === "Pill Default") (await to(SAVINGS, "end"), await shot("pill-savings"), await to(SAVINGS));
     }
     // By the ground's tone: the data's hues are the kit's own for a dark ground there, a native card's for its mode's name.
     await theme(own);
     await check("a dark ground both ways", SAVINGS, mode === "dark");
+    await plain("a dark ground both ways");
     await to(SAVINGS, "end");
     if (name === "phone") await shot("night-savings");
     await to(LOAN);

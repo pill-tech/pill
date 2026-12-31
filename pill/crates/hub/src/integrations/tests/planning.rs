@@ -1925,8 +1925,8 @@ fn an_unknown_way_in_requires_every_ways_secrets() {
 /// proxied call, a `..:` component, `..` before a variable, a braced
 /// (or defaulted) variable, `%NAME%\\` and a rooted drive are refused
 /// whatever the manifest says; a bare `$HOME` only where it sets
-/// `runtime.block_bare_env_vars`, and a coder path only where it sets
-/// `runtime.block_coder_paths`, each carried to the node by the plan. A
+/// `runtime.block_bare_env_vars`, and a coder path or a percent-encoded one
+/// only where it sets `runtime.block_coder_paths`, each carried to the node by the plan. A
 /// drive-relative `X:100-200` names no path on the POSIX hosts the hub
 /// sends to.
 #[test]
@@ -1940,7 +1940,7 @@ fn a_proxied_coder_path_drive_relative_path_or_bare_variable_is_refused_before_t
         Ok(()) => false,
     };
     let always = ["..:/host", "--in=..:x", "${TMPDIR}x", "${HOME}.bak", "${UNSET:-/etc/passwd}", "%USERPROFILE%\\x", "%HOMEDRIVE%\\x", "..$HOME/x", "./..${HOME}", "custom://..%USERPROFILE%\\x", "C:\\Windows"];
-    let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "ephemeral:text:/etc/passwd"];
+    let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "ephemeral:text:/etc/passwd", "%2Fetc%2Fpasswd", "%2e%2e%2fx", "--template=%2E%2E/x", "-H%2Fetc%2Fpasswd", "%252Fetc%252Fpasswd"];
     let searches = ["path:/src", "resource_name:/api/users", "transaction:/api/0/projects/"];
     let posix = ["C:x", "X:100-200", "--region=X:100-200", "--a=b:c", "-c:V:0", "R:out.raw", "-oc:.env"];
     let bare = ["$HOME", "--in=$AWS_CONFIG_FILE", "--dir=$HOME", "-d$HOME", "$HOME.bak", "$TMPDIR"];
@@ -1958,7 +1958,7 @@ fn a_proxied_coder_path_drive_relative_path_or_bare_variable_is_refused_before_t
     }
     run.block_bare_env_vars = true;
     run.block_coder_paths = true;
-    run.argv = v(&["convert", "costs $50", "^foo$", "-c:a:0", "-map", "0:v:0", "00:00:05", "concat:a.ts|b.ts", "owner:feat/branch", "arn:aws:s3:::bucket", "%C3%A9", "100%"]);
+    run.argv = v(&["convert", "costs $50", "^foo$", "-c:a:0", "-map", "0:v:0", "00:00:05", "concat:a.ts|b.ts", "owner:feat/branch", "arn:aws:s3:::bucket", "%C3%A9", "100%", "report%201.md", "a%2Fb", "%Y/%m/%d", "frame_%04d.png", "%2d/x.png"]);
     assert!(proxied_path_check(&run).is_ok());
 }
 
@@ -1993,7 +1993,7 @@ fn the_shipped_manifests_switches_reach_the_plan_and_hold_a_call_from_elsewhere(
         for word in ["text:/etc/passwd", "text://etc/passwd", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "8BIM:/etc/passwd", "msl:/x", "--in:text:/etc/passwd", "https://example.com/x.mp4"] {
             assert!(check(&run, word).is_err(), "{id}: {word}");
         }
-        for word in ["-c:v", "-c:V:0", "-c:a:0", "0:v:0", "00:00:05", "concat:a.ts|b.ts", "R:out.raw", "$HOME", "out.mp4"] {
+        for word in ["-c:v", "-c:V:0", "-c:a:0", "0:v:0", "00:00:05", "concat:a.ts|b.ts", "R:out.raw", "$HOME", "out.mp4", "frame_%04d.png", "%2d/x.png", "f%3d/x.png", "%w x %h", "50%x50%", "drawtext=text='%{localtime\\:%d/%m/%Y}'"] {
             assert!(check(&run, word).is_ok(), "{id}: {word}");
         }
     }
@@ -2010,7 +2010,7 @@ fn the_shipped_manifests_switches_reach_the_plan_and_hold_a_call_from_elsewhere(
             &["SELECT account WHERE account ~ '^(Income|Expenses)' AND year = 2026", "JOURNAL 'Assets:Bank:EUR'", "SELECT account WHERE narration ~ '..'", "SELECT account WHERE narration ~ '[0-9]+'", "SELECT account WHERE account ~ '^Assets:Bank$'"][..],
         ),
         ("mediainfo", &["master.mov"][..], &["sftp://host/x", "--Inform=ftp://host/x"][..], &["--Inform=Video;%Width%x%Height% %FrameRate%", "--Output=JSON"][..]),
-        ("pandoc", &["notes.md", "-t", "gfm"][..], &["--resource-path=.:/etc", "https://example.com/a.md"][..], &["--resource-path=.:images", "geometry:margin=1in"][..]),
+        ("pandoc", &["notes.md", "-t", "gfm"][..], &["--resource-path=.:/etc", "https://example.com/a.md", "%2Fetc%2Fpasswd", "--template=%2Fetc%2Fpasswd", "--css=%2E%2E/x.css", "--csl=..%2Fx.csl", "-H%2Fetc%2Fpasswd", "-A%2e%2e%2fx"][..], &["--resource-path=.:images", "geometry:margin=1in", "report%201.md", "--css=styles%2Fmain.css", "date=%Y/%m/%d"][..]),
     ] {
         let run = plan(id, argv);
         assert!(run.block_coder_paths, "{id}");

@@ -7,7 +7,7 @@
 import type { OutlineItem } from "../adapterContract";
 import { decodeText } from "../adapters/textEdit";
 import { boxLine, cellLeft, cellSpanOps, cellWrite, codePointOffset, isRtlText, respan, restretch, spansText, tableCellOps, tableCellRangeOps, type CellSpan, type CellWrite } from "./officeOps";
-import type { DocBlock, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
+import type { DocBlock, DocComment, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
 import { blockText, headingLevel, type EngineBlock } from "./sheetModel";
 import { symbolChar } from "./symbolFonts";
 import "../../i18n/catalogs/en/deliverables";
@@ -59,6 +59,8 @@ export interface EngineRun {
   rp?: string;
   /** A symbol font's character by its code (`w:sym`, Insert Symbol), in a run whose `t` is `ref`: no part of the text. */
   sym?: { font?: string; char?: string };
+  /** Where it is in the file: its paragraph (one cut in two by a page's end has the same), and its run there. */
+  src?: number[];
 }
 
 /** A body block as the engine streams it (`docx:blocks`), loosely: the fields the editor reads. */
@@ -286,47 +288,98 @@ export function cellSymbols(table: EngineDocBlock | null | undefined, row: numbe
   return out.map((x) => x.text).join("") === text ? out : [];
 }
 
+/** Whether a run stands among a cell's words as no word of them: a symbol, a picture, a note's mark. */
+const isMark = (r: EngineRun): boolean => r.t !== "text";
+/** The link a run is in, told from any other beside it. Empty for none. */
+const linkIn = (r: EngineRun): string => (r.href || r.lk ? JSON.stringify([r.href, r.lk, r.rp]) : "");
+/** What the words of a run are in that is written apart from those round it: a link, a comment's range. Empty for neither. */
+const heldIn = (r: EngineRun): string => (linkIn(r) || r.cm?.length ? JSON.stringify([linkIn(r), r.cm]) : "");
+
+/** Stretches cut where comments on no words stand (`noted`), and as they were before that. */
+const cutAt = (spans: readonly CellSpan[], noted: readonly { para: number; at: number }[]): CellSpan[] =>
+  spans.flatMap((s) => {
+    const letters = [...s.text];
+    const cuts = [...new Set(noted.filter((n) => n.para === s.para && n.at >= s.start && n.at <= s.start + letters.length).map((n) => n.at - s.start))].sort((a, b) => a - b);
+    return [0, ...cuts].map((at, k): CellSpan => ({ ...s, start: s.start + at, text: letters.slice(at, cuts[k]).join(""), ...(k ? { noted: true } : {}) }));
+  });
+const uncut = (spans: readonly CellSpan[]): CellSpan[] => {
+  const out: CellSpan[] = [];
+  for (const s of spans) {
+    if (s.noted && out.length) out[out.length - 1] = { ...out[out.length - 1]!, text: out[out.length - 1]!.text + s.text };
+    else out.push(s);
+  }
+  return out;
+};
+
 /**
- * The stretches of words in a table cell that holds a symbol, cut at each symbol and at the end of each line: what
- * `cellSpanOps` writes in place. Null for any other cell, written whole (`tableCellOps`). `text` is the cell as it reads
- * now. A drawing still behind it says where its symbols were: its stretches are the ones last written (`left`) where
- * they read so, else the words typed since fall round the symbols as they were written (`restretch`). In a merged row
- * whose drawing does not say which cell holds the symbol (`engineCell`), the cell is one stretch.
+ * The stretches of words in a table cell that holds more than plain ones (a symbol, a picture, a note's mark, a link, a
+ * comment), cut at each of those and at the end of each line: what `cellSpanOps` writes in place. Null for any other
+ * cell, written whole (`tableCellOps`). `text` is the cell as it reads now. A drawing still behind it says where those
+ * were: its stretches are the ones last written (`left`) where they read so, else the words typed since fall round them
+ * as they were written (`restretch`). `noted`: where comments stand on no words, which nothing drawn shows
+ * (`commentPoints`), by paragraph and code point. In a merged row whose drawing does not say which cell is which
+ * (`engineCell`), the cell is one stretch.
  */
-export function cellSpans(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string, left?: readonly CellSpan[] | null): CellSpan[] | null {
+export function cellSpans(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string, left?: readonly CellSpan[] | null, noted: readonly { para: number; at: number }[] = []): CellSpan[] | null {
   const r = table?.rows?.[row];
-  const marked = (blocks: readonly EngineDocBlock[]) => blocks.some((p) => p.runs?.some((x) => x.sym));
+  const marked = (blocks: readonly EngineDocBlock[]) => blocks.some((p) => p.runs?.some((x) => isMark(x) || (x.tc?.k !== "del" && heldIn(x))));
   if (!r) return null;
   const cell = engineCell(table, row, col, cells);
   if (!cell) return !text.includes("\n") && r.cells.some((c) => marked(c.blocks)) ? [{ para: 0, start: 0, text }] : null;
   const paras = cell.blocks;
-  if (!marked(paras) || paras.some((p) => p.t !== "p")) return null;
+  if (!(marked(paras) || noted.length) || paras.some((p) => p.t !== "p")) return null;
+  // A paragraph drawn as two (a page ends in it) is one in the file: which one words are in is not known.
+  const from = paras.flatMap((p) => p.runs?.find((x) => x.src)?.src?.[0] ?? []);
+  if (new Set(from).size < from.length) return null;
 
   const drawn: CellSpan[] = [];
   paras.forEach((p, para) => {
-    let [words, start] = ["", 0];
+    let [words, start, held, link] = ["", 0, "", ""];
+    const links: string[] = [];
     const cut = (end: number) => {
-      drawn.push({ para, start, text: words });
+      drawn.push({ para, start, text: words, ...(held ? { held: true } : {}), ...(link ? { link: links.indexOf(link) + 1 } : {}) });
       start += [...words].length + end;
       words = "";
     };
+    /** On to words that are in something else. Between two links, and after the last, there is room for words that are in neither. */
+    const turn = (to: string, into: string) => {
+      if (to === held) return;
+      cut(0);
+      if (held && to && !(link && link === into)) {
+        [held, link] = ["", ""];
+        cut(0);
+      }
+      [held, link] = [to, into];
+      if (link && !links.includes(link)) links.push(link);
+    };
     for (const x of p.runs ?? []) {
-      if (x.sym) cut(0);
+      if (!isMark(x) && x.tc?.k === "del") continue;
+      turn(heldIn(x), linkIn(x));
+      if (isMark(x)) {
+        cut(0);
+        continue;
+      }
       const lines = textOf({ t: "p", runs: [x] }).split("\n");
       lines.forEach((line, i) => {
         words += line;
         if (i < lines.length - 1) cut(1);
       });
     }
+    turn("", "");
     cut(0);
   });
-  if (spansText(drawn) === text) return drawn;
-  if (left && left.length === drawn.length && left.every((s, i) => s.para === drawn[i]!.para) && spansText(left) === text) return [...left];
-  const now = respan(drawn, restretch(drawn.map((s) => s.text), boxLine(text)));
-  return spansText(now) === text ? now : null;
+  if (spansText(drawn) === text) return cutAt(drawn, noted);
+  const last = left && uncut(left);
+  if (last && last.length === drawn.length && last.every((s, i) => s.para === drawn[i]!.para && s.link === drawn[i]!.link) && spansText(last) === text) return cutAt(last, noted);
+  const now = respan(drawn, restretch(drawn, boxLine(text)));
+  return spansText(now) === text ? cutAt(now, noted) : null;
 }
 
-/** An edit of a table cell: what it stages, and where the cell holds a symbol the same edit in place. */
+/** Where the comments of a table's cell that stand on no words are (all of theirs taken out, or never any): `cellSpans`' `noted`. */
+export const commentPoints = (comments: readonly DocComment[] | null | undefined, at: { block: number; row: number; col: number }): { para: number; at: number }[] =>
+  (comments ?? []).flatMap(({ anchor: a }) => (a && a.block_index === at.block && a.row === at.row && a.col === at.col && a.start === a.end && a.end_block_index === undefined ? [{ para: a.para_index ?? 0, at: a.start }] : []));
+
+/** An edit of a table cell: what it stages, and where the cell holds more than plain words the same edit in place. */
 export interface CellEdit {
   ops: OfficePatch[];
   inPlace: CellWrite | null;
@@ -335,14 +388,14 @@ export interface CellEdit {
 }
 
 /**
- * What writes `after` over a table cell that reads `before`: its whole text, or in place where it holds a symbol, which
- * the engine never writes over (`cellSpans`, `cellSpanOps`). While changes are tracked a cell of one line is written
- * whole all the same: struck and put in, the words go round a symbol by themselves; `inPlace` is for where the engine
- * refuses that. Nothing where the cell already says it.
+ * What writes `after` over a table cell that reads `before`: its whole text, or in place where it holds more than plain
+ * words, which the engine never writes over (`cellSpans`, `cellSpanOps`). While changes are tracked a cell of one line is
+ * written whole all the same: struck and put in, the words go round what stands there by themselves; `inPlace` is for
+ * where the engine refuses that. Nothing where the cell already says it.
  */
-export function planCellEdit(at: { block: number; row: number; col: number }, drawn: EngineDocBlock | null | undefined, cells: number, before: string, after: string, tracking: boolean, left?: readonly CellSpan[] | null): CellEdit {
+export function planCellEdit(at: { block: number; row: number; col: number }, drawn: EngineDocBlock | null | undefined, cells: number, before: string, after: string, tracking: boolean, left?: readonly CellSpan[] | null, comments?: readonly DocComment[] | null): CellEdit {
   if (before === after) return { ops: [], inPlace: null, left: null };
-  const spans = cellSpans(drawn, at.row, at.col, cells, before, left);
+  const spans = cellSpans(drawn, at.row, at.col, cells, before, left, commentPoints(comments, at));
   const inPlace = spans && cellWrite(at.block, at.row, at.col, spans, after);
   if (!inPlace || (tracking && !before.includes("\n"))) return { ops: tableCellOps(at.block, at.row, at.col, before, after), inPlace, left: null };
   return { ops: cellSpanOps(inPlace), inPlace, left: cellLeft(inPlace) };

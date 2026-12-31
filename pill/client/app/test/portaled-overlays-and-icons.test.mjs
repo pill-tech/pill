@@ -505,7 +505,8 @@ const SCRIM = (sel) => `(() => { const c = getComputedStyle(document.querySelect
 
 /**
  * The question before an update: its parts near each other and no box line round it, and its title, its sentence and what
- * stops (`list`) starting on one line, the words themselves measured.
+ * stops (`list`) starting on one line, the words themselves measured; and from the last of those words to the buttons, no
+ * more than 20 px, whatever keeps them apart.
  */
 const QUESTION = (list) => `(() => {
   const e = document.querySelector('.pcf'), bad = [];
@@ -517,12 +518,17 @@ const QUESTION = (list) => `(() => {
   if (!parts.title || !parts.lead || !parts.stops || parts.lead === parts.stops) return [...bad, 'not all there: ' + e.innerText];
   const x = Object.entries(parts).map(([k, el]) => { const r = document.createRange(); r.selectNodeContents(el); return [k, r.getBoundingClientRect().left]; });
   if (Math.max(...x.map((v) => v[1])) - Math.min(...x.map((v) => v[1])) > 0.5) bad.push('its words start apart: ' + x.map((v) => v.join(' ')).join(', '));
-  if (parts.stops.matches('.us-none') && parseFloat(getComputedStyle(parts.stops).paddingTop)) bad.push('its last words float: ' + getComputedStyle(parts.stops).padding);
+  const ink = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
+  const said = e.querySelector('.us-none, .us-stops'), words = [...said.querySelectorAll('.us-row-n, .us-row-s')];
+  const over = ink(words[0] ?? said).top - ink(parts.lead).bottom, under = e.querySelector('.pcfb').getBoundingClientRect().top - ink(words.at(-1) ?? said).bottom;
+  if (over > 20 || under > 20) bad.push('its last words float: ' + over + ' over them, ' + under + ' under');
   return bad;
 })()`;
 const askUpdate = async (p) => {
   await p.evaluate(`(__pill.fleet.fixture({ state: "available", scope: "nodes" }), (location.hash = "#/settings/updates"), true)`);
   await p.locator(".us-page section.upv button", { hasText: /^Update$/ }).first().click();
+  // What stops, once the running threads are read.
+  await p.waitForFunction(`!!document.querySelector(".pcf") && !document.querySelector(".pcf .us-stops-wait")`, null, { timeout: 20_000 });
 };
 
 /** The windows, each opened as a person opens it: `sel` the window, `scrim` what is behind it, `touch` what a finger presses in it. */

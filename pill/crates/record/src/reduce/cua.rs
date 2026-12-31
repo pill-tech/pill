@@ -290,10 +290,12 @@ pub(crate) const CUA_READY_THROUGH: &str = "computer_use_ready";
 /// The machine a `computer_use` part asks about: the one it names, else
 /// the one the asking thread runs on. Refused when there is none, when it
 /// is revoked, or when the asking thread does not reach it (it runs there,
-/// or the machine's place is one its work reaches). A member asks about
-/// any machine, and so does the hub on no thread. One not there and one
-/// not reached read the same, so the refusal tells nothing of which
-/// machines are.
+/// or the machine's place, or with none everywhere outside a sealed wall,
+/// is one its work reaches: `targets::node_reach`). A provider's sandbox or
+/// an Agent-Managed server is never one, but for the thread that runs on it.
+/// A member asks about any machine, and so does the hub on no thread. One
+/// not there and one not reached read the same, so the refusal tells
+/// nothing of which machines are.
 pub(crate) fn asked_machine(ctx: &Ctx, node: Option<&NodeId>, thread: Option<&ThreadId>) -> R<NodeId> {
     let asker = match thread {
         Some(thread) => ctx.get::<Thread>(thread.as_str())?,
@@ -312,12 +314,16 @@ pub(crate) fn asked_machine(ctx: &Ctx, node: Option<&NodeId>, thread: Option<&Th
         // permission (`hub::os_permission_asks`), and asks about itself.
         (Actor::Hub, None) => true,
         (_, Some(asker)) if asker.node.as_ref() == Some(&node) => true,
-        (_, Some(asker)) => match super::upkeep::place_of_node(ctx, &node)? {
-            // Where the thread's work may run: what placement holds to,
-            // never only what it is told of.
-            Some(place) => super::reach::reaching(ctx, asker)?.covers(&place.reach),
-            None => false,
-        },
+        // Where the thread's work may run: what placement holds to, never
+        // only what it is told of. A machine at no place is everyone's
+        // outside a sealed wall, as the hub drives it (`node_reach`, R4). A
+        // provider's sandbox and an Agent-Managed server have no place
+        // either, and the hub drives neither: read as one not there.
+        (_, Some(_)) if row.sandbox.is_some() || row.agent_managed.is_some() => false,
+        (_, Some(asker)) => {
+            let places = ctx.list::<Place>("1", &[])?;
+            super::reach::reaching(ctx, asker)?.covers(&pill_proto::targets::node_reach(&places, &node))
+        }
         (_, None) => false,
     };
     if !reached {

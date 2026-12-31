@@ -79,6 +79,9 @@
 .dlv-grid td.has-fill,.dlv-grid td.has-list{overflow:visible}
 /* Over the cell's corner; in a frozen cell, whole inside it and smaller, off its words (`--_fh`, `--_fs`: `freezeCss`, SpreadsheetEditor.tsx). */
 .dlv-fill-handle{position:absolute;inset-block-end:var(--_fh,-4px);inset-inline-end:var(--_fh,-4px);z-index:3;inline-size:var(--_fs,7px);block-size:var(--_fs,7px);background:#3A6DB8;border:1px solid #FFFFFF;box-sizing:content-box;cursor:crosshair;touch-action:none}
+/* The grid's scroller holds the finger's area for it (below), so that moves with the cells. */
+.dlv-office-sheet .dlv-grid-wrap{position:relative}
+.dlv-fill-area{display:none}
 .dlv-grid td.is-fill-preview{outline:1px dashed #3A6DB8;outline-offset:-2px;background:#EEF3FB}
 .dlv-grid tr[hidden]{display:none}
 @media (pointer:coarse){
@@ -92,13 +95,13 @@
   .dlv-filter-item input{inline-size:20px;block-size:20px}
   .dlv-filter-actions .dlv-btn{min-width:72px;padding-inline:16px}
   .dlv-fill-handle{inline-size:var(--_fs,11px);block-size:var(--_fs,11px);inset-block-end:var(--_fh,-6px);inset-inline-end:var(--_fh,-6px)}
-  .dlv-list-btn::after,.dlv-fill-handle::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
-  /* Beside a list button or a note's marker, in the same corner, the handle's area is that 44px less the cell's own quarter,
-     where those are (a tap on either took hold of the handle): half of it below the cell's foot, half past the cell's end. The
-     cell below keeps the rest of its height and is picked there, as below any other cell. A number's marker is at its left: in
-     the handle's corner right to left alone. */
-  .dlv-grid td:is(.has-list,.has-note:not(.is-num),[dir=rtl].has-note,[dir=rtl] .has-note)>.dlv-fill-handle::after{inset:50% auto auto calc(50% - 22px);block-size:22px;transform:none}
-  .dlv-grid td:is(.has-list,.has-note:not(.is-num),[dir=rtl].has-note,[dir=rtl] .has-note)>.dlv-fill-handle::before{content:"";position:absolute;inset-block-start:calc(50% - 22px);inset-inline-start:50%;inline-size:22px;block-size:44px}
+  .dlv-list-btn::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
+  /* What a finger takes the fill handle by: 44px round it, on a layer of its own over the grid, placed and cut to shape in
+     SpreadsheetEditor.tsx (`placeFillArea`). A badge or a list button seen in it is pressed for itself, in the next cells too,
+     frozen or not; one in the handle's own corner has that quarter of its cell whole, never one at the other end of it (a
+     number's, or right to left a word's that stands left). The handle's square is its own, whatever area reaches over it. The
+     cell below keeps the rest of its height and is picked there. */
+  .dlv-fill-area:not([hidden]){display:block;position:absolute;z-index:3;cursor:crosshair;touch-action:none;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
   /* The header row of a filtered sheet is a finger tall, so a filter button's touch area never reaches row 1. 45px:
      the line the head draws below itself takes 1px of the row, so the cell's own box (the button's, and its touch area's) is 44 whole
      (#29302: 44 by 43 at 44px). The sheet says it is filtered (`data-has-filter`, SpreadsheetEditor.tsx): a

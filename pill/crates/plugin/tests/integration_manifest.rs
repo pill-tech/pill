@@ -6505,11 +6505,21 @@ fn levels_allow_only_what_they_list() {
         (json!({ "read_only": [["listen"]] }), "which blocked_subcommands refuses"),
         (json!({ "read_only": [["balance"], ["balance"]] }), "lists an entry twice"),
         (json!({ "read_only": [["balance"], ["customers", "list"]], "standard": [["balance"]] }), "a higher level may do all a lower one may"),
+        // Wider below than above: the higher level would not run all of it.
+        (json!({ "read_only": [["models"]], "standard": [["models", "list"]] }), "a higher level may do all a lower one may"),
+        (json!({ "read_only": [["models", "list"]], "standard": [["models", "info"]] }), "a higher level may do all a lower one may"),
+        (json!({ "read_only": [["models", "list"], ["repos", "list"]], "standard": [["models"]] }), "allows [\"repos\", \"list\"] and runtime.tier_subcommands.standard does not"),
     ];
     for (levels, words) in cases {
         let mut manifest = cli_manifest();
         set(&mut manifest, &["runtime", "tier_subcommands"], levels);
         says(&wrong(manifest), words);
+    }
+    // Narrower below than above: `models` runs `models list` and the rest.
+    for levels in [json!({ "read_only": [["models", "list"]], "standard": [["models"]] }), json!({ "read_only": [["models", "list"], ["balance"]], "standard": [["balance"], ["models"]] })] {
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["runtime", "tier_subcommands"], levels.clone());
+        assert_eq!(parse(manifest).check(None, false), Ok(()), "{levels}");
     }
 }
 

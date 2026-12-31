@@ -1,6 +1,8 @@
 // The View the web page runs press in (view-links-browser.test.mjs, view-links-shots.mjs): a list of links, each a
 // button, that says what it was told; and how a run opens it and presses in it as a person does.
 
+import { evalInSession } from "./browser.mjs";
+
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,16 +45,13 @@ async function inFrame(app, expression) {
   const t = targetInfos.filter((x) => x.type === "iframe").at(-1);
   if (t) {
     const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
-    const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-    if (r.exceptionDetails) throw new Error(J(r.exceptionDetails).slice(0, 600));
-    return r.result.value;
+    return evalInSession(app.cdp, sessionId, expression);
   }
   const kid = (await app.send("Page.getFrameTree", {})).frameTree.childFrames?.at(-1)?.frame;
   if (!kid) throw new Error("no frame for the View");
   const { executionContextId } = await app.send("Page.createIsolatedWorld", { frameId: kid.id, worldName: "links-test" });
-  const r = await app.send("Runtime.evaluate", { expression, contextId: executionContextId, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) throw new Error(J(r.exceptionDetails).slice(0, 600));
-  return r.result.value;
+  // The isolated world's: evaluated, held and polled there (contextId), on the app's own session (app.send's).
+  return evalInSession((m, p) => app.send(m, p), undefined, expression, { contextId: executionContextId });
 }
 
 /** Presses one of the View's buttons: with a mouse, a finger (`tap`), or Enter on the one that has the focus (`key`). */

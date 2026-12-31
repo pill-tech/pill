@@ -80,6 +80,7 @@ regex = "1"                                                                     
 tracing = "0.1"
 uuid = { version = "1", features = ["v4", "v7"] }                                   # the engine's own ids, and new ids for copied sessions
 shell-words = "1"                                                                   # an MCP server's command line, split as a shell would
+serde_yaml_ng = "0.10"                                                              # what Hermes's own settings say of its model, on its way into an Isolated VM; already in this lockfile (the harness crate's)
 toml_edit = "0.22"                                                                  # MCP servers merged into a harness's TOML settings
 memchr = "2"                                                                        # the usage importer's line and marker search
 xxhash-rust = { version = "0.8", features = ["xxh3"] }                              # the usage importer's check of a file's bytes before its cursor

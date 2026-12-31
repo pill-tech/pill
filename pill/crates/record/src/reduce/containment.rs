@@ -742,8 +742,11 @@ fn touched(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<Machines>> {
             Some(was) => integration(ctx, &was.integration_id)?,
             None => vec![Machines::Unknown],
         },
-        C::IntegrationProfileSecretSet(a) => integration(ctx, &a.integration_id)?,
-        C::IntegrationProfileSecretClear(a) => integration(ctx, &a.integration_id)?,
+        // The machine it was pinned to as a thread asked, where it was.
+        C::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id, node_id, .. }) | C::IntegrationProfileSecretClear(IntegrationProfileSecretClear { integration_id, node_id, .. }) => match node_id {
+            Some(node) => vec![Machines::One(node.clone())],
+            None => integration(ctx, integration_id)?,
+        },
         // ---- Who may use a machine, and what of it.
         // One removed leaves its machine to every work (`node_reach`).
         C::PlaceUpdate(PlaceUpdate { place, .. }) | C::PlaceRemove(OnPlace { place }) => vec![at_place(ctx, place)?],

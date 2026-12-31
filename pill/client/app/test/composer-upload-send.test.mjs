@@ -93,6 +93,19 @@ test("the files' progress as one, and the words with each loading chip as its ke
   assert.deepEqual(M.serialize(U.resolvedValue(["hi ", { ...M.attChip(ghost.id, "pasted-image.png"), status: "pending" }], [ghost])).text, "hi ");
 });
 
+test("a picture going up has a thumbnail of its own; a CAD drawing typed as a picture has none", async () => {
+  fakeUploads();
+  const U = await load("thread/uploadSend", STUBS);
+  const thumb = (name, type) => {
+    const h = new U.UploadHandle(new File([bytes(10)], name, { type }));
+    const url = h.thumb();
+    h.release();
+    return !!url;
+  };
+  assert.equal(thumb("shot.png", "image/png"), true);
+  for (const [name, type] of [["Site.dxf", "image/vnd.dxf"], ["Site.dwg", "image/x-dwg"], ["Site", "image/dwg"]]) assert.equal(thumb(name, type), false, type);
+});
+
 test("messages from one draft go in the order sent; a failed file is sent again alone; Cancel and Edit", async () => {
   const fake = fakeUploads();
   const U = await load("thread/uploadSend", STUBS);

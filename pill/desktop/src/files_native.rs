@@ -1616,6 +1616,8 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::update::ThisProcess;
+    #[cfg(windows)]
+    use crate::win_os::needs_real_windows;
 
     /// [`host_env_of`] a process with these variables, that runs `exe`.
     #[cfg(unix)]
@@ -3203,13 +3205,6 @@ mod tests {
         assert!(ensure_private_dir(&link).is_err(), "a junction in its place");
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Whether this run must be on a real Windows (`windows-smoke.yml` says so): what a stand-in (Wine) or a person's
-    /// own machine may lack is then a failure, never a skip.
-    #[cfg(windows)]
-    fn needs_real_windows() -> bool {
-        std::env::var_os("PILL_REQUIRE_REAL_WINDOWS").is_some_and(|said| said == "1")
     }
 
     #[cfg(windows)]

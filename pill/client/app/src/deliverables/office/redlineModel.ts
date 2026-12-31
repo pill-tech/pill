@@ -4,8 +4,8 @@
 // changes are being tracked. Offsets come from the engine in code points of a paragraph's current text (deleted words
 // are no part of it) and are turned to the UTF-16 the page counts in.
 
-import { cellParas, holdsSymbol, trackedRuns, unxml, utf16Offset, wordAt, type DrawnRun, type EngineChange, type EngineDocBlock, type LinkedPiece, type StruckRuns } from "./docModel";
-import { codePointOffset, respan, spansText, textDiff, type CellWrite } from "./officeOps";
+import { cellParas, holdsSymbol, ownFormat, trackedRuns, unxml, utf16Offset, wordAt, type DrawnRun, type EngineChange, type EngineDocBlock, type LinkedPiece, type StruckRuns } from "./docModel";
+import { codePointOffset, heldWords, placeBeside, placesOf, reachesInto, respan, spansText, textDiff, type CellSpan, type CellWrite, type HeldWords } from "./officeOps";
 import type { DocBlock, DocComment, DocTable, OfficePatch, RevisionKind, TrackedChanges, TrackedRevision } from "./officeTypes";
 import "../../i18n/catalogs/en/deliverables";
 import { localeNow } from "../../i18n/current";
@@ -751,6 +751,8 @@ export function redlinePieces(pieces: readonly LinkedPiece[], text: string, mark
 /** The words of one paragraph as an edit meets them: its text, the words put in, and where words were struck (code points). */
 interface Ground {
   text: string;
+  /** Its links' words, and in a cell those a comment is on: an edit that may be beside them is. */
+  held?: readonly HeldWords[];
   added: { from: number; to: number; id: string; own: boolean }[];
   struck: number[];
 }
@@ -801,25 +803,6 @@ const groundOf = (revisions: readonly TrackedRevision[], at: InPlace, text: stri
   };
 };
 
-/** How far an edit is slid along letters that repeat, looking for a place of its own. */
-const SLIDE_MOST = 200;
-/**
- * The places an edit may have been made, by what is read alone: an `l` typed beside an `l` is the one before or the one
- * after. The one given first, then each a letter earlier.
- */
-function placesOf(text: readonly string[], d: { start: number; end: number; insert: string }): { start: number; end: number; insert: string }[] {
-  const out = [d];
-  let insert = [...d.insert];
-  let { start, end } = d;
-  while (out.length < SLIDE_MOST && start > 0 && (start === end ? insert.length > 0 && text[start - 1] === insert[insert.length - 1] : !insert.length && text[start - 1] === text[end - 1])) {
-    if (start === end) insert = [insert[insert.length - 1]!, ...insert.slice(0, -1)];
-    start--;
-    end--;
-    out.push({ start, end, insert: insert.join("") });
-  }
-  return out;
-}
-
 /**
  * What writes `after` over a paragraph that holds tracked changes, or while changes are tracked. The engine writes no
  * edit inside words a revision put in, nor across a place where words were struck. So:
@@ -832,17 +815,24 @@ function placesOf(text: readonly string[], d: { start: number; end: number; inse
  *
  * Not tracking, words of yours stay tracked while the edit is inside them alone; any other edit is a plain one.
  *
+ * `made`: where the edit says it was made, for one that may have been made in more than one place.
+ *
  * `round`: `g` is one stretch of its paragraph, beside a symbol (`planCell`). Words of yours are then typed again beside
  * the ones withdrawn, before those go: with nothing left to hold their place, the engine puts them past the symbol.
  */
-function wordsOps(at: InPlace, g: Ground, after: string, track: boolean, who: Stamp, round?: Round): { ops: OfficePatch[]; edit: Written | null; rewrite: Rewrite | null; blocked: boolean } {
+function wordsOps(at: InPlace, g: Ground, after: string, track: boolean, who: Stamp, round?: Round, made?: { start: number; end: number }): { ops: OfficePatch[]; edit: Written | null; rewrite: Rewrite | null; blocked: boolean } {
   const first = textDiff(g.text, after);
   if (!first) return { ops: [], edit: null, rewrite: null, blocked: false };
   const text = [...g.text];
   /** Your own words typed on where they end at a symbol, or start at one: put in beside them, others would land past it. */
   const typedOn = (a: Ground["added"][number], x: number) => track && a.own && ((!!round?.after && x === a.to && x === text.length) || (!!round?.before && x === a.from && x === 0));
   const reachedBy = (d: { start: number; end: number }) => g.added.filter((a) => (d.start === d.end ? (a.from < d.start && d.start < a.to) || typedOn(a, d.start) : a.from < d.end && d.start < a.to)).sort((a, b) => a.from - b.from);
-  const places = (g.added.length ? placesOf(text, first) : [first]).map((d) => ({ d, reached: reachedBy(d) }));
+  const held = g.held ?? [];
+  const all = placesOf(text, first);
+  const from = all.find((d) => d.start === made?.start && d.end === made.end) ?? placeBeside(text, held, all);
+  // Beside a link, no other place is looked at that is in one.
+  const others = g.added.length ? all.filter((d) => d !== from && (reachesInto(text, held, from) || !reachesInto(text, held, d))) : [];
+  const places = [from, ...others].map((d) => ({ d, reached: reachedBy(d) }));
   const mayRewrite = ({ d, reached }: (typeof places)[number]) => reached.every((a) => a.own) && (track || (reached.length === 1 && reached[0]!.from <= d.start && d.end <= reached[0]!.to));
   const { d, reached } = places.find((p) => !p.reached.length) ?? places.find(mayRewrite) ?? places[0]!;
   const mine = reached.length > 0 && mayRewrite({ d, reached });
@@ -874,7 +864,7 @@ function wordsOps(at: InPlace, g: Ground, after: string, track: boolean, who: St
   };
   const put = words.join("");
   const ops: OfficePatch[] = mine ? [{ op: "docx_reject_revisions", revision_ids: reached.map((a) => a.id), author: who.author }] : [];
-  if (mine && round && start === end && put) {
+  if (mine && round?.first && start === end && put) {
     // Before them; after them where what comes before is a symbol, and words before that would take the new ones.
     const beside = Array.from({ length: text.length + 1 }, (_, x) => x).filter((x) => without(x) === start);
     const x = round.before && base > 0 && beside[0] === 0 ? beside[beside.length - 1]! : beside[0]!;
@@ -892,10 +882,15 @@ interface Round {
   start: number;
   before: boolean;
   after: boolean;
+  /** Words of yours are typed again before the ones withdrawn go. Not in a link with words alone: the ones struck there say where they go. */
+  first: boolean;
 }
 
+/** Whether a symbol, a picture or a note's mark stands between two stretches: not a line's end, nor only a link's or a comment's edge. */
+const markBetween = (a: CellSpan | undefined, b: CellSpan | undefined): boolean => !!a && !!b && a.para === b.para && a.start + len(a.text) === b.start && a.link === b.link && a.held === b.held;
+
 /**
- * A table cell that holds a symbol, written in place (`cellSpanOps`): each of its stretches as a paragraph is, from the
+ * A table cell that holds more than plain words, written in place (`cellSpanOps`): each of its stretches as a paragraph is, from the
  * end back, so your own words not accepted yet are put right in every line of it and on their own side of each symbol.
  * An insertion that goes on past its stretch is not one to type again there. Null where the cell reads otherwise now.
  */
@@ -917,7 +912,7 @@ function planCell({ block, row, col, spans, next }: CellWrite, doc: RedlineDoc, 
       added: g.added.filter((a) => a.from < to && s.start < a.to).map((a) => ({ ...a, from: Math.max(a.from, s.start) - s.start, to: Math.min(a.to, to) - s.start, own: a.own && s.start <= a.from && a.to <= to })),
       struck: g.struck.map((x) => x - s.start),
     };
-    const round: Round = { start: s.start, before: was?.para === s.para && was.start + len(was.text) === s.start, after: on?.para === s.para && on.start === to };
+    const round: Round = { start: s.start, before: markBetween(was, s), after: markBetween(s, on), first: !s.link || markBetween(was, s) || markBetween(s, on) };
     const w = wordsOps(at, ground, next[i]!, track, who, round);
     if (!w.edit) continue;
     plan.ops.push(...w.ops);
@@ -938,7 +933,8 @@ type RedlineDoc = { blocks: readonly DocBlock[]; tables: readonly DocTable[]; tr
  * An edit as it is staged: tracked and stamped while changes are being tracked, and written so the engine takes it
  * where the paragraph already holds changes (`wordsOps`). Everything the editor stages passes through here, so no way of
  * editing words (typing, Enter, Replace, a cell) goes round Track. What Word would track and the engine writes plainly
- * (formatting, tables, pictures) is staged as it is. `cell`: `ops` are that cell's words written in place (`planCell`).
+ * (formatting, tables, pictures) is staged as it is. `cell`: `ops` are that cell's words, written in place (`planCell`) or
+ * whole, its links then known from it.
  */
 export function planRedline(ops: readonly OfficePatch[], doc: RedlineDoc | null | undefined, who: Stamp, cell?: CellWrite | null): RedlinePlan {
   const track = doc?.tracked_changes?.track_revisions_enabled === true;
@@ -953,12 +949,12 @@ export function planRedline(ops: readonly OfficePatch[], doc: RedlineDoc | null 
     add([...ops]);
     return plan;
   }
-  const inCell = cell && doc && planCell(cell, doc, who);
+  const inCell = cell && doc && ops[0]?.op !== "docx_set_table_cell_text" && planCell(cell, doc, who);
   if (inCell) return inCell;
   /** The paragraphs an earlier edit of this step wrote, and what it rewrote there: what is known of them has moved on. */
   const spent = new Map<string, Rewrite | null>();
-  const words = (at: InPlace, before: string, after: string) => {
-    const w = wordsOps(at, groundOf(revisions, at, before, who.author), after, track, who);
+  const words = (at: InPlace, before: string, after: string, held: readonly HeldWords[], made?: { start: number; end: number }) => {
+    const w = wordsOps(at, { ...groundOf(revisions, at, before, who.author), held }, after, track, who, undefined, made);
     spent.set(J(at), w.rewrite);
     if (w.rewrite) plan.rewrites.push(w.rewrite);
     plan.blocked ||= w.blocked;
@@ -978,12 +974,13 @@ export function planRedline(ops: readonly OfficePatch[], doc: RedlineDoc | null 
     switch (op.op) {
       case "docx_replace_text_range": {
         const at: InPlace = { block: op.block_index };
-        const text = doc?.blocks.find((b) => b.block_index === op.block_index && b.kind === "paragraph")?.text;
+        const block = doc?.blocks.find((b) => b.block_index === op.block_index && b.kind === "paragraph");
+        const text = block?.text;
         const now = [...(text ?? "")];
         if (text === undefined || spent.has(J(at)) || now.slice(op.start, op.end).join("") !== op.expect_text) {
           further(at, op);
           add([{ ...op, ...said }]);
-        } else words(at, text, [...now.slice(0, op.start), op.new_text, ...now.slice(op.end)].join(""));
+        } else words(at, text, [...now.slice(0, op.start), op.new_text, ...now.slice(op.end)].join(""), ownFormat(block)?.links ?? [], op);
         break;
       }
       case "docx_replace_table_cell_text_range": {
@@ -994,7 +991,7 @@ export function planRedline(ops: readonly OfficePatch[], doc: RedlineDoc | null 
         if (text === undefined || text.includes("\n") || op.para_index !== 0 || spent.has(J(at)) || now.slice(op.start, op.end).join("") !== op.expect_text) {
           further(at, op);
           add([{ ...op, ...said }]);
-        } else words(at, text, [...now.slice(0, op.start), op.new_text, ...now.slice(op.end)].join(""));
+        } else words(at, text, [...now.slice(0, op.start), op.new_text, ...now.slice(op.end)].join(""), [], op);
         break;
       }
       case "docx_set_table_cell_text": {
@@ -1003,7 +1000,7 @@ export function planRedline(ops: readonly OfficePatch[], doc: RedlineDoc | null 
         const held = revisions.some((r) => !r.location.part && inPlace(at, r.location));
         // A cell of one paragraph: only the words that changed are struck, never the whole cell.
         if (before === undefined || before.includes("\n") || op.new_text.includes("\n") || (!track && !held)) add([{ ...op, ...said }]);
-        else words(at, before, op.new_text);
+        else words(at, before, op.new_text, cell && spansText(cell.spans) === before ? heldWords(cell.spans) : []);
         break;
       }
       case "docx_delete_paragraph": {
@@ -1051,8 +1048,9 @@ const attribute = (attrs: string, name: string): string | null => {
 interface WrittenInsertion {
   /** How many changes of that person's the file gives its id. */
   count: number;
-  /** It holds plain words alone, in the paragraph itself, and could be typed again as it is. */
+  /** It holds plain words alone, in the paragraph itself or a link of it, and could be typed again as it is. */
   plain: boolean;
+  linked: boolean;
   /** The look of each of its runs (`w:rPr`, as written). */
   looks: string[];
   /** What stands in its paragraph that is no words (a note's mark, a comment's end, a link), and how many of them before it. */
@@ -1065,8 +1063,8 @@ const WORDS_ALONE: ReadonlySet<string> = new Set(["r", "rPr", "pPr", "t", "delTe
 
 /**
  * The insertions `ids` by `author`, read in one pass. One is not plain where it holds a note's mark, a picture, a field,
- * a comment's end or a bookmark, or somebody's deletion; where its look was itself changed; or where it stands in a link
- * or a control.
+ * a comment's end or a bookmark, or somebody's deletion; where its look was itself changed; or where it stands in a
+ * control.
  */
 export function insertionsIn(documentXml: string, ids: ReadonlySet<string>, author: string): Map<string, WrittenInsertion> {
   const out = new Map<string, WrittenInsertion>();
@@ -1119,14 +1117,15 @@ export function insertionsIn(documentXml: string, ids: ReadonlySet<string>, auth
       if (ids.has(id) && attribute(attrs, "author") === author) {
         const parent = open[open.length - 1];
         const around = paragraphs[paragraphs.length - 1] ?? [];
-        // A paragraph's mark holds no words; words stand in the paragraph itself.
-        const plain = !into && name === "ins" && (empty ? parent === "rPr" : parent === "p");
+        // A paragraph's mark holds no words; words stand in the paragraph itself, or in a link in it.
+        const linked = parent === "hyperlink" && open[open.length - 2] === "p";
+        const plain = !into && name === "ins" && (empty ? parent === "rPr" : parent === "p" || linked);
         const had = out.get(id);
         if (had) {
           had.count++;
           had.plain = false;
         } else {
-          const found: WrittenInsertion = { count: 1, plain, looks: [], around, before: around.length };
+          const found: WrittenInsertion = { count: 1, plain, linked, looks: [], around, before: around.length };
           out.set(id, found);
           if (!empty && !into) {
             into = found;
@@ -1200,7 +1199,7 @@ export function rewritesKept(plan: Pick<RedlinePlan, "rewrites" | "withdrawn">, 
       if (!drawn || new Set([...own.flatMap((x) => x.looks), ...drawn.looks]).size > 1) return false;
       // On the side of each note's mark, link and comment's end that all of them stood on: one between two of them would
       // be carried past words nobody edited.
-      if (J(drawn.around) !== J(own[0]!.around) || own.some((x) => x.before !== drawn.before)) return false;
+      if (J(drawn.around) !== J(own[0]!.around) || own.some((x) => x.before !== drawn.before || x.linked !== drawn.linked)) return false;
     }
     for (const c of comments) {
       const a = c.anchor;

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openAppWithRoom as openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp, evalInSession } from "./browser.mjs";
 import { chipOf, closePicker, isOpen, openPicker, pickRow, rowOf } from "./model-picker-ui.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -316,11 +316,8 @@ async function tabOn(app, id) {
   await send("Page.enable", {});
   await send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" });
   await send("Page.navigate", { url: `http://127.0.0.1:${app.port}/` });
-  const run = async (expression) => {
-    const got = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (got.exceptionDetails) throw new Error(J(got.exceptionDetails).slice(0, 1500));
-    return got.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(send, sessionId, expression);
   const until = async (expression, ms = 15_000) => {
     const end = Date.now() + ms;
     for (;;) {

@@ -996,7 +996,7 @@ fn popover<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
     let page = lock(&app.state::<Companion>().page).clone().filter(Page::has_app)?;
     let port = page.port;
     let url = Url::parse(&format!("{}/#/tray", crate::script::origin(port))).ok()?;
-    let builder = WebviewWindowBuilder::new(app, TRAY, WebviewUrl::External(url))
+    let builder = crate::script::freeze_main_frame(WebviewWindowBuilder::new(app, TRAY, WebviewUrl::External(url)))
         .title("Pill")
         .inner_size(POPOVER_W, POPOVER_H)
         .resizable(false)

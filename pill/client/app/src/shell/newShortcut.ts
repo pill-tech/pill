@@ -5,6 +5,8 @@
 // A browser tab keeps ⌘N / Ctrl+N for a new window of its own and never hands it to the page; the desktop app, an
 // installed PWA and the iPad app do, and there it is ours.
 
+import { letterIs } from "./letterIs";
+
 /** Where the shortcut's modifier is ⌘: macOS, iPadOS (which says "Macintosh" / "MacIntel") and iOS. */
 export function isApplePlatform(nav?: { platform?: string; userAgent?: string } | null): boolean {
   const n = nav === undefined ? (typeof navigator === "undefined" ? null : navigator) : nav;
@@ -33,11 +35,8 @@ export interface ShortcutKey {
  */
 export function isNewThreadShortcut(e: ShortcutKey, apple: boolean): boolean {
   if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey) return false;
-  // A Latin letter decides by itself (Dvorak's B and Colemak's K sit where QWERTY's N is: never New thread); another
-  // script's letter (Cyrillic, Greek) by the key's place.
-  const key = typeof e.key === "string" ? e.key : "";
-  const n = /^[a-z]$/i.test(key) ? key.toLowerCase() === "n" : e.code === "KeyN";
-  if (!n) return false;
+  // Dvorak's B, Colemak's K and bépo's "'" sit where QWERTY's N is: never New thread.
+  if (!letterIs(e, "n")) return false;
   if (apple) return e.metaKey && !e.ctrlKey;
   return (e.ctrlKey || e.metaKey) && !(e.ctrlKey && e.metaKey);
 }

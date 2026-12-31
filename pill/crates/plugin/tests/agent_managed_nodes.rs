@@ -76,7 +76,8 @@ fn carrying() -> Vec<(String, IntegrationManifest, AgentManagedNodeHint)> {
     built_ins()
         .into_iter()
         .filter_map(|folder| {
-            let manifest = load(&folder);
+            let path = pill_dir().join("plugins/integrations").join(&folder).join("pill-plugin.json");
+            let manifest = IntegrationManifest::from_value(read(&path)).unwrap_or_else(|err| panic!("{folder}: {err}"));
             let node = manifest.agent_hints.agent_managed_node.clone()?;
             Some((folder, manifest, node))
         })
@@ -107,10 +108,32 @@ fn pill_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "alibaba-cloud" => pill_dir().join("plugins/integrations/alibaba-cloud/pill-plugin.json"),
+        "aws" => pill_dir().join("plugins/integrations/aws/pill-plugin.json"),
+        "azure" => pill_dir().join("plugins/integrations/azure/pill-plugin.json"),
+        "contabo" => pill_dir().join("plugins/integrations/contabo/pill-plugin.json"),
+        "digitalocean" => pill_dir().join("plugins/integrations/digitalocean/pill-plugin.json"),
+        "hetzner-cloud" => pill_dir().join("plugins/integrations/hetzner-cloud/pill-plugin.json"),
+        "hostinger" => pill_dir().join("plugins/integrations/hostinger/pill-plugin.json"),
+        "linode" => pill_dir().join("plugins/integrations/linode/pill-plugin.json"),
+        "proxmox" => pill_dir().join("plugins/integrations/proxmox/pill-plugin.json"),
+        "vultr" => pill_dir().join("plugins/integrations/vultr/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
+fn read(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+}
+
 fn raw(folder: &str) -> Value {
-    let path = pill_dir().join("plugins/integrations").join(folder).join("pill-plugin.json");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{folder}: {err}"));
-    serde_json::from_str(&text).unwrap_or_else(|err| panic!("{folder}: {err}"))
+    read(&manifest_of(folder))
 }
 
 fn load(folder: &str) -> IntegrationManifest {

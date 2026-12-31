@@ -2046,11 +2046,12 @@ fn project_reads(store: &pill_record::SqliteStore, actor: &Actor, filter: &Recal
 /// file (`store.rs:3237`) stays one word, so the Board's search knows the
 /// number for a line and finds a range that starts there
 /// (`store.rs:3237-3286`), where a bare `3237` is matched whole; any other
-/// `:` parts words (`12:30`, `status:ready`). A host's port reads as a line
-/// too, which costs its search nothing: the Board's looks for both words
-/// anywhere, and the Wiki's parts them itself.
+/// `:` parts words (`12:30`, `status:ready`). A host's port (`boat.dev:8080`,
+/// `localhost:5173`) stays with it as a line does: the Board's search then
+/// finds it with a path after it (`localhost:5173/inbox`), and the Wiki's
+/// parts the two itself.
 fn index_words(words: &str) -> String {
-    let file = |word: &str| word.contains(['.', '/']) && word.chars().any(char::is_alphabetic);
+    let file = |word: &str| word.eq_ignore_ascii_case("localhost") || (word.contains(['.', '/']) && word.chars().any(char::is_alphabetic));
     let lines = |word: &str| word.starts_with(|c: char| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || c == '-');
     let mut out = String::new();
     for run in words.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':'))) {
@@ -7831,6 +7832,8 @@ mod tests {
         assert_eq!(index_words("12:30 status:ready pr:467 wiki::prefixes https://boat.dev"), "12 30 status ready pr 467 wiki prefixes https boat.dev");
         assert_eq!(index_words("https://boat.dev:8080/health"), "https boat.dev 8080/health");
         assert_eq!(index_words("https://boat.dev:8080"), "https boat.dev:8080", "a port, as a line");
+        assert_eq!(index_words("localhost:5173, http://Localhost:5173 localhost: 80"), "localhost:5173 http Localhost:5173 localhost 80", "localhost is a host");
+        assert_eq!(index_words("http://localhost:5173/inbox myhost:80"), "http localhost 5173/inbox myhost 80");
         let source = board_source(&"prj_01JD0000000000000000000001".parse().unwrap(), "Pill [core]", "waves/active", 442);
         assert_eq!(source.label, "[Board: waves/active #442 | Project: Pill (core)]");
         assert_eq!(wiki_source(&"prj_01JD0000000000000000000001".parse().unwrap(), "Pill", "rules").label, "[Wiki: rules | Project: Pill]");

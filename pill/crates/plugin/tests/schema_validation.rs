@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use pill_plugin::integration::{IntegrationManifest, PROVIDER_INSTEAD_SAYS_MOST, SANDBOX_CREATE};
+use pill_plugin::integration::{IntegrationManifest, PlaceCapabilities, PROVIDER_INSTEAD_SAYS_MOST, SANDBOX_CREATE};
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -1156,8 +1156,8 @@ fn the_new_kinds_are_closed() {
         m["capabilities"]["closed_inbound"] = json!("private-only");
         m["capabilities"]["create"] = json!(["inbound"]);
     });
-    // The v1.2 and v1.4 capabilities; a misspelt one is still refused.
-    for key in ["bind_all_interfaces", "endpoint_revoke"] {
+    // The capabilities since v1.2; a misspelt one is still refused.
+    for key in ["bind_all_interfaces", "endpoint_revoke", "renew", "screen", "screen_stream", "screen_vnc", "daemon", "upload_tar"] {
         cases.valid(&format!("a place that says {key}"), place(), |m| m["capabilities"][key] = json!(true));
         cases.refused(&format!("a place whose {key} is no boolean"), place(), |m| m["capabilities"][key] = json!("yes"), &format!("/capabilities/{key}"), "type");
     }
@@ -1207,6 +1207,63 @@ fn a_places_create_options_are_the_hubs_own() {
     let cases = Cases { validator: Validator::new(&schema) };
     cases.valid("a place whose create takes every option", place(), |m| m["capabilities"]["create"] = json!(SANDBOX_CREATE));
     cases.refused("a create option the hub does not know", place(), |m| m["capabilities"]["create"] = json!(["project", "disk_gb"]), "/capabilities/create/1", "enum");
+}
+
+/// The `capabilities` the hub reads from `describe`, from its source
+/// (`described`), as [`hub_create_options`] is: each `flag("...")`, and
+/// each `said.get("...")` that is text. Comments do not count. Panics if
+/// the function has moved or reads none so.
+fn hub_capabilities() -> BTreeSet<String> {
+    let path = pill_dir().join("crates/hub/src/sandboxes.rs");
+    let source = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    let body = Regex::new(r"(?ms)^pub fn described\(.*?^\}").unwrap();
+    let found: Vec<_> = body.find_iter(&source).collect();
+    assert_eq!(found.len(), 1, "{} has one `pub fn described(`", path.display());
+    let code: String = found[0].as_str().lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    let read: BTreeSet<String> = Regex::new(r#"\b(?:flag|said\s*\.get)\("([^"]*)"\)"#).unwrap().captures_iter(&code).map(|key| key[1].to_owned()).collect();
+    assert!(read.contains("endpoint") && read.contains("closed_inbound"), "`described` reads its capabilities as this looks for them: {read:?}");
+    read
+}
+
+#[test]
+fn a_places_capabilities_are_the_hubs_own() {
+    // Every key named, so a new one does not compile until it is here.
+    let all = PlaceCapabilities {
+        fields: Some([("active_count".to_owned(), true)].into()),
+        create: vec!["inbound".into()],
+        endpoint: true,
+        resume: true,
+        closed_inbound: Some("private-only".into()),
+        bind_all_interfaces: true,
+        endpoint_revoke: true,
+        renew: true,
+        screen: true,
+        screen_stream: true,
+        screen_vnc: true,
+        daemon: true,
+        upload_tar: true,
+    };
+    let all = serde_json::to_value(all).unwrap();
+    // `describe` says these two beside its `capabilities`, not in them.
+    let mut hub = hub_capabilities();
+    hub.extend(["fields".to_owned(), "create".to_owned()]);
+    assert_eq!(keys(&all), hub, "PlaceCapabilities is what the hub reads from `describe`");
+
+    let schema = schema();
+    let listed = &schema["$defs"]["place_capabilities"];
+    assert_eq!(strings(&listed["propertyNames"]["enum"]), hub, "the schema takes the hub's capabilities");
+    assert_eq!(keys(&listed["properties"]), hub, "the schema describes the hub's capabilities");
+
+    let path = pill_dir().join("docs/plugins/place.md");
+    let guide = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    let bullet = Regex::new(r"(?ms)^- \*\*capabilities\*\*.*?^- \*\*").unwrap();
+    let bullet = bullet.find(&guide).unwrap_or_else(|| panic!("{} has a `capabilities` bullet", path.display())).as_str();
+    for key in &hub {
+        assert!(bullet.contains(&format!("`{key}`")), "place.md's `capabilities` says `{key}`");
+    }
+
+    let cases = Cases { validator: Validator::new(&schema) };
+    cases.valid("a place that says every capability", place(), |m| m["capabilities"] = all.clone());
 }
 
 #[test]
@@ -3239,8 +3296,11 @@ fn an_import_reads_alike_in_the_schema_and_the_validator() {
 fn a_metered_test_is_said_by_its_manifest() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
-    for id in ["exa", "perplexity", "google-places"] {
-        let shipped = read_json(&pill_dir().join(format!("plugins/integrations/{id}/pill-plugin.json")));
+    for (id, shipped) in [
+        ("exa", read_json(&pill_dir().join("plugins/integrations/exa/pill-plugin.json"))),
+        ("perplexity", read_json(&pill_dir().join("plugins/integrations/perplexity/pill-plugin.json"))),
+        ("google-places", read_json(&pill_dir().join("plugins/integrations/google-places/pill-plugin.json"))),
+    ] {
         assert_eq!(shipped["auth"]["test_metered"], json!(true), "{id} says its test is metered");
         cases.valid(&format!("{id} as shipped"), shipped, |_| {});
     }

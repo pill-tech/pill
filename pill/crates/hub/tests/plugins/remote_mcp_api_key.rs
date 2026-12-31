@@ -254,7 +254,8 @@ async fn a_hosted_servers_api_key_is_kept_and_tested_by_the_hub_and_never_sent_t
     member.done("integration.profile_remove", json!({ "profile": work }));
     assert_eq!(kept(&hub, &key), None, "let go with its profile");
     let refused = member.cmd("integration.profile_secret_set", json!({ "integration_id": "browser-use-cloud", "profile_id": work, "secrets": { "api_key": GOOD } })).unwrap_err();
-    assert!(refused.to_string().contains("no profile"), "{refused}");
+    assert!(refused.to_string().contains("that profile was removed, so there is no profile to use: ask again"), "{refused}");
+    assert!(!refused.to_string().contains(&work), "its id is never said: {refused}");
     assert!(server.seen.lock().unwrap().iter().all(|request| request.header("x-browser-use-api-key").is_none()), "in its one header alone");
 }
 

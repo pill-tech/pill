@@ -491,8 +491,7 @@ test("a finger on a video's seek bar, or in full screen, never pulls the video a
       await sleep(900);
       assert.ok(await app.run(`window.__pulls > 0 && !!${SKIN}`), "out of full screen the same finger begins one, and it springs back");
       await app.run(`(window.__pulls = 0, true)`);
-      const full = await app.send("Runtime.evaluate", { expression: `${SKIN}.querySelector('media-container').requestFullscreen().then(() => true, String)`, awaitPromise: true, returnByValue: true, userGesture: true });
-      assert.equal(full.result.value, true, "in full screen");
+      assert.equal(await app.run(`${SKIN}.querySelector('media-container').requestFullscreen().then(() => true, String)`, { userGesture: true }), true, "in full screen");
       await sleep(600);
       await app.run(FINGER);
       await sleep(700);

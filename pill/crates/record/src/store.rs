@@ -2424,6 +2424,14 @@ impl SqliteStore {
         Ok(reduce::ask::of_spend_request(&self.conn, request)?)
     }
 
+    /// The hub's asks for any payment provider's request
+    /// ([`Ask::provider_spend`]), open and answered ones, the first raised
+    /// first: never one withdrawn. For the hub's own upkeep: one that cannot be
+    /// read is said in the log and left out.
+    pub fn provider_spend_asks(&self) -> Result<Vec<Ask>, StoreError> {
+        Ok(reduce::ask::of_spend_requests(&self.conn)?)
+    }
+
     /// The thread that asked `ask` and when it was last told an answer to
     /// it: none where it was told none (still open, withdrawn, an answer its
     /// own node hands it), or the ask is no thread's.
@@ -6039,10 +6047,7 @@ fn board_prefix_query(words: &str) -> Option<String> {
         let last = word.rsplit(splits).next().unwrap_or(word);
         crate::wiki::long_enough(last) && !word.chars().all(|c| c.is_ascii_digit())
     };
-    let host = |w: &str| {
-        let name = w.split(['/', ':']).next().unwrap_or(w);
-        name == "localhost" || name.trim_matches('.').contains('.')
-    };
+    let host = crate::wiki::reads_as_host;
     let term = |w: &str| match (starts(w), host(w)) {
         (true, true) => format!("(\"{w}\"* OR \"//{w}\"*)"),
         (true, false) => format!("\"{w}\"*"),

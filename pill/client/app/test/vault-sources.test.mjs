@@ -61,7 +61,7 @@ test("every owner-only command is sent as the wiki names it", () => {
   const v = code("settings/VaultEntry.tsx");
   assert.match(code("settings/vaultWrites.ts"), /vaultSend\("vault\.source_update", \{ id, \.\.\.patch \}\)/);
   assert.match(s, /vaultSend\("vault\.source_update", \{ id, credential \}\)/, "a credential goes alone, never built into another change");
-  assert.match(s, /vaultSend\("vault\.source_sync", \{ id: s\.id, mode, \.\.\.\(allowMass \? \{ allow_mass: true \} : \{\}\) \}\)/, "a mass removal goes through only when it was said");
+  assert.match(s, /vaultSend\("vault\.source_sync", \{ id: s\.id, mode, \.\.\.\(allowMass \? \{ allow_mass: true \} : \{\}\), \.\.\.\(gone\.length \? \{ gone_vaults: \[\.\.\.gone\] \} : \{\}\) \}\)/, "a mass removal goes through only when it was said");
   assert.match(s, /vaultSend\("vault\.source_delete", \{ id: s\.id, keep_items: keepItems\(\) && keepItemsAllowed\(s\) \}\)/, "a live-fetch source keeps nothing (M8)");
   assert.match(w, /send\("vault\.source_probe", only \? \{ provider: only \} : \{\}\)/);
   assert.match(w, /vaultSend\("vault\.source_add", built\.args\)/);

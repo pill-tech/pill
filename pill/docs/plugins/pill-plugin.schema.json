@@ -2341,7 +2341,7 @@
         "block_coder_paths": {
           "type": "boolean",
           "default": false,
-          "description": "For a call from another machine or a sandbox alone: refuse a single-colon scheme or coder aimed at a host path (`text:/etc/passwd`, `text://etc/passwd`, `8BIM:/etc/passwd`, `concat:a.ts|/etc/passwd`, `subfile,,start,0,:/etc/passwd`, nested `ephemeral:text:/x`, or one after a long flag's `:`), and so any `scheme://` address: for a program that opens one itself (FFmpeg's protocols, ImageMagick's coders) and reaches no host. Whatever precedes it, any `:` or quote (`'`, `\"`) before a host path is refused too (`subfile,|start|0||:/x`, `movie=cache\\:/x`, `filename='/x'`, `--/a:/b`). Checked on the hub before the call is sent and again on the node; `12:30:00`, `chr1:100-200`, `-c:a:0` and `concat:a.ts|b.ts` still pass, and a run on the caller's own machine is never held to it. Left off, a search's `path:/src` passes. Never for `remote_mcp`, and never with `triggers` (a trigger runs its program unattended on words a service sends back)."
+          "description": "For a call from another machine or a sandbox alone: refuse a single-colon scheme or coder aimed at a host path (`text:/etc/passwd`, `text://etc/passwd`, `8BIM:/etc/passwd`, `concat:a.ts|/etc/passwd`, `subfile,,start,0,:/etc/passwd`, nested `ephemeral:text:/x`, or one after a long flag's `:`), and so any `scheme://` address: for a program that opens one itself (FFmpeg's protocols, ImageMagick's coders) and reaches no host. Whatever precedes it, any `:` or quote (`'`, `\"`) before a host path is refused too (`subfile,|start|0||:/x`, `movie=cache\\:/x`, `filename='/x'`, `--/a:/b`), and so is a host path spelled with percent-escapes (`%2Fetc%2Fpasswd`, `--css=%2E%2E/x`: Pandoc decodes a file's name before it opens it). Checked on the hub before the call is sent and again on the node; `12:30:00`, `chr1:100-200`, `-c:a:0`, `concat:a.ts|b.ts`, `a%2Fb` and `frame_%04d.png` still pass, and a run on the caller's own machine is never held to it. Left off, a search's `path:/src` passes. Never for `remote_mcp`, and never with `triggers` (a trigger runs its program unattended on words a service sends back)."
         },
         "non_path_flags": {
           "type": "array",
@@ -9551,7 +9551,13 @@
           "resume",
           "closed_inbound",
           "bind_all_interfaces",
-          "endpoint_revoke"
+          "endpoint_revoke",
+          "renew",
+          "screen",
+          "screen_stream",
+          "screen_vnc",
+          "daemon",
+          "upload_tar"
         ]
       },
       "properties": {
@@ -9618,6 +9624,36 @@
           "type": "boolean",
           "default": false,
           "description": "v1.4: it takes `endpoint-revoke`, which ends the links to one port early."
+        },
+        "renew": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.5: `resume` of a running sandbox moves on the time its provider would stop it at."
+        },
+        "screen": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.6: its sandboxes have a screen pill may show and drive."
+        },
+        "screen_stream": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.6: it takes `screen-stream` and `screen-stream-revoke`. Says nothing without `screen`."
+        },
+        "screen_vnc": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.6: it takes `screen-vnc`. Says nothing without `screen`."
+        },
+        "daemon": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.7: it takes `daemon`, one process that answers many calls."
+        },
+        "upload_tar": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.7: it takes `upload-tar`, a folder given whole."
         }
       },
       "allOf": [

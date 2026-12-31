@@ -14,9 +14,74 @@ use pill_plugin::integration::{IntegrationManifest, TriggerKind, TriggerOrder};
 use pill_plugin::runner::{substitute_cursor, RunnerError};
 use serde_json::{json, Value};
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "alibaba-cloud" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/alibaba-cloud/pill-plugin.json"),
+        "appdrop" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/appdrop/pill-plugin.json"),
+        "apple-calendar" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/apple-calendar/pill-plugin.json"),
+        "apple-notes" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/apple-notes/pill-plugin.json"),
+        "apple-reminders" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/apple-reminders/pill-plugin.json"),
+        "azure" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/azure/pill-plugin.json"),
+        "better-stack" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/better-stack/pill-plugin.json"),
+        "bigcapital" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/bigcapital/pill-plugin.json"),
+        "circleci" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/circleci/pill-plugin.json"),
+        "cloudflare" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/cloudflare/pill-plugin.json"),
+        "comfyui" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/comfyui/pill-plugin.json"),
+        "contabo" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/contabo/pill-plugin.json"),
+        "digitalocean" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/digitalocean/pill-plugin.json"),
+        "docker" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/docker/pill-plugin.json"),
+        "emails" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/emails/pill-plugin.json"),
+        "firebase" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/firebase/pill-plugin.json"),
+        "flighty" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/flighty/pill-plugin.json"),
+        "flyctl" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/flyctl/pill-plugin.json"),
+        "forgejo" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/forgejo/pill-plugin.json"),
+        "gcp" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/gcp/pill-plugin.json"),
+        "github" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/github/pill-plugin.json"),
+        "gitlab" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/gitlab/pill-plugin.json"),
+        "google-workspace" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace/pill-plugin.json"),
+        "helm" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/helm/pill-plugin.json"),
+        "heroku" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/heroku/pill-plugin.json"),
+        "hetzner-cloud" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/hetzner-cloud/pill-plugin.json"),
+        "hostinger" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/hostinger/pill-plugin.json"),
+        "imessage" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/imessage/pill-plugin.json"),
+        "kubectl" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/kubectl/pill-plugin.json"),
+        "linode" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/linode/pill-plugin.json"),
+        "notion" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/notion/pill-plugin.json"),
+        "personio" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/personio/pill-plugin.json"),
+        "planetscale" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/planetscale/pill-plugin.json"),
+        "proxmox" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/proxmox/pill-plugin.json"),
+        "quickbooks" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/quickbooks/pill-plugin.json"),
+        "railway" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/railway/pill-plugin.json"),
+        "replicate" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/replicate/pill-plugin.json"),
+        "resend" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/resend/pill-plugin.json"),
+        "stripe-link" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/stripe-link/pill-plugin.json"),
+        "telegram" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/telegram/pill-plugin.json"),
+        "uber" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/uber/pill-plugin.json"),
+        "vercel" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/vercel/pill-plugin.json"),
+        "wacli" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/wacli/pill-plugin.json"),
+        "wp-cli" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/wp-cli/pill-plugin.json"),
+        "zendesk" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zendesk/pill-plugin.json"),
+        "zoho-cliq" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-cliq/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
+fn read(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))).unwrap()
+}
+
 fn bundled(id: &str) -> Value {
-    let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(id).join("pill-plugin.json");
-    serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))).unwrap()
+    read(&manifest_of(id))
+}
+
+/// Every built-in's folder and manifest, for a sweep of the whole catalog.
+fn catalog() -> Vec<(String, Value)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+    let folders = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+    folders.map(|folder| (folder.clone(), read(&root.join(folder).join("pill-plugin.json")))).collect()
 }
 
 fn manifest(value: Value) -> IntegrationManifest {
@@ -261,10 +326,8 @@ fn githubs_polls_narrow_to_one_repository_and_run_as_before_without_one() {
 /// silence: each shipped trigger's `filter_fields` are in its own schema.
 #[test]
 fn every_shipped_filter_field_is_one_its_events_carry() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
     let mut read = 0;
-    for folder in std::fs::read_dir(root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()) {
-        let raw = bundled(&folder);
+    for (folder, raw) in catalog() {
         for trigger in raw["triggers"].as_array().into_iter().flatten() {
             for field in trigger["filter_fields"].as_array().into_iter().flatten().chain(trigger["diff_fields"].as_array().into_iter().flatten()) {
                 let field = field.as_str().unwrap();
@@ -794,7 +857,11 @@ fn a_query_and_a_json_argument_are_filled_only_where_no_value_can_add_to_them() 
 
 /// One `mcp_poll` over an MCP manifest, `change`d, as the validator reads it.
 fn asked(folder: &str, change: impl FnOnce(&mut Value, &mut Value)) -> Result<IntegrationManifest, String> {
-    let mut raw = bundled(folder);
+    asked_of(bundled(folder), change)
+}
+
+/// [`asked`], over a manifest already read.
+fn asked_of(mut raw: Value, change: impl FnOnce(&mut Value, &mut Value)) -> Result<IntegrationManifest, String> {
     let mut trigger = json!({
         "kind": "mcp_poll", "id": "items.new", "name": "X", "tool_name": "list_items", "poll_interval_secs": 60, "dedupe_key": "id",
         "tool_args": { "query": "{param:q}", "limit": 20 }, "params": { "q": { "type": "string", "description": "What to look for." } }
@@ -873,17 +940,15 @@ fn an_mcp_server_declares_a_tool_that_reads_and_nothing_else() {
 /// Where a manifest lists its reads, the list decides, whatever a name says.
 #[test]
 fn a_manifests_own_list_of_reads_outranks_a_tools_name() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
-    let listed = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).find_map(|folder| {
-        let raw = bundled(&folder);
+    let listed = catalog().into_iter().find_map(|(folder, raw)| {
         let tools = raw["auth"]["remote_mcp_api_key"]["read_only_tools"].as_array()?.clone();
-        (!tools.is_empty() && raw["runtime"]["remote_mcp_servers"].is_null() && raw["retention"].is_null()).then_some((folder, tools))
+        (!tools.is_empty() && raw["runtime"]["remote_mcp_servers"].is_null() && raw["retention"].is_null()).then_some((folder, raw, tools))
     });
-    let Some((folder, tools)) = listed else { panic!("no built-in lists its reads") };
-    let named = asked(&folder, |t, _| t["tool_name"] = tools[0].clone()).unwrap_or_else(|why| panic!("{folder}: {why}"));
+    let Some((folder, raw, tools)) = listed else { panic!("no built-in lists its reads") };
+    let named = asked_of(raw.clone(), |t, _| t["tool_name"] = tools[0].clone()).unwrap_or_else(|why| panic!("{folder}: {why}"));
     let call = named.trigger_tool(&named.triggers[0], &params(&[]), None, pill_proto::CapabilityTier::ReadOnly).unwrap().unwrap();
     assert!(call.named_read_only, "{folder}: {call:?}");
-    let refused = asked(&folder, |_, _| {}).unwrap_err();
+    let refused = asked_of(raw, |_, _| {}).unwrap_err();
     assert!(refused.contains("not among auth.remote_mcp_api_key.read_only_tools"), "{folder}: {refused}");
 }
 
@@ -1108,18 +1173,18 @@ fn the_cloud_clis_triggers_poll_no_command_known_to_print_configured_values() {
 /// none for good.
 #[test]
 fn a_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
-    for (folder, waits_for) in [
-        ("docker", "opens no unix socket"),
-        ("kubectl", "kubeconfig is out of reach"),
-        ("helm", "kubeconfig is out of reach"),
-        ("proxmox", "public addresses on ports 80 and 443 alone"),
-        ("gcp", "cannot start gcloud's Python"),
+    for (folder, audit, waits_for) in [
+        ("docker", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/docker/AUDIT.md"), "opens no unix socket"),
+        ("kubectl", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/kubectl/AUDIT.md"), "kubeconfig is out of reach"),
+        ("helm", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/helm/AUDIT.md"), "kubeconfig is out of reach"),
+        ("proxmox", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/proxmox/AUDIT.md"), "public addresses on ports 80 and 443 alone"),
+        ("gcp", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/gcp/AUDIT.md"), "cannot start gcloud's Python"),
     ] {
         let raw = bundled(folder);
         for key in ["triggers", "triggers_policy", "triggers_none_reason"] {
             assert!(raw.get(key).is_none(), "{folder}: `{key}`");
         }
-        let audit = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("AUDIT.md")).unwrap();
+        let audit = std::fs::read_to_string(audit).unwrap();
         let (_, section) = audit.split_once("\n## Triggers\n").unwrap_or_else(|| panic!("{folder}: its AUDIT.md says why"));
         let section = section.split("\n## ").next().unwrap();
         assert!(section.trim_start().starts_with("None yet.") && section.contains(waits_for), "{folder}: {section}");

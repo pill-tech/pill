@@ -522,6 +522,7 @@ test("a plugin's file that does not pass says the field, the value and what may 
     // The hub's (`custom_entry_as`, crates/hub/src/custom_plugins.rs).
     ["the plugin's file is bigger than 256 KiB", "The plugin's file is bigger than 256 KiB."],
     ["com.example.w is a built-in integration's id: give your plugin an id of its own", "com.example.w is a built-in integration's id. Use an id of your own."],
+    ["gh is a program GitHub looks for in Pill's installs. To run it, use GitHub or a copy the machine already has (install.strategy system_binary). To install another: give your plugin's program a name of its own (binary_name)", "gh is a program GitHub looks for in Pill's installs. To run it, use GitHub or a copy the machine already has (install.strategy system_binary). To install another: give your plugin's program a name of its own (binary_name)."],
     ["com.example.w says it is built in, and only a package Pill ships may", "com.example.w says it is built in, and only a package Pill ships may."],
     ["install.allow_scripts is only for audited packages Pill ships: a plugin of your own installs with scripts off", "install.allow_scripts is only for audited packages Pill ships: a plugin of your own installs with scripts off."],
     ["runtime.tier_subcommands lists no level: say which levels it offers (runtime.capability_tiers)", "runtime.tier_subcommands lists no level: say which levels it offers (runtime.capability_tiers)."],

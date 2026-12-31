@@ -140,6 +140,12 @@ test("a machine that is away does not hold a removal up, and says something stay
   globalThis.__wire.sent = [];
   globalThis.__wire.answers["integration.profile_secret_clear"] = { ok: false, reason: "Datadog has no profile \"ipf_1\"" };
   assert.deepEqual(await A.removeProfile("datadog", { id: "ipf_1" }), { ok: true, left: false, away: false });
+  // Named by its id once it is removed (the hub's words): nothing left either.
+  const removed = /const PROFILE_REMOVED: &str = "([^"]+)";/.exec(source("../../../crates/hub/src/remote_mcp_key.rs"))?.[1];
+  assert.ok(removed, "the hub's words");
+  globalThis.__wire.answers["integration.profile_secret_clear"] = { ok: false, reason: removed };
+  assert.deepEqual(await A.removeProfile("datadog", { id: "ipf_1" }), { ok: true, left: false, away: false });
+  assert.deepEqual(await A.disconnectAll("datadog", "icn_1", [{ id: "ipf_1" }, { id: "ipf_2" }]), { ok: true, left: false, away: false }, "disconnected: the same");
   // Refused for another reason (a migrated profile with no way chosen): something may stay, but never "not connected".
   globalThis.__wire.sent = [];
   globalThis.__wire.answers["integration.profile_secret_clear"] = { ok: false, reason: "choose how GitLab signs in first" };

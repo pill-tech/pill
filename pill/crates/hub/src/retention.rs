@@ -484,7 +484,9 @@ impl Matcher {
     /// script is its name, or says it (`'{"profile":"work"}'`); where none
     /// does, only the run's steps can say. Runs not given their arguments in
     /// their own call are told together, by all the script says outside the
-    /// ones that are.
+    /// ones that are; a default one also by each string alone, since another
+    /// profile may be said beside it. Never by the code between them: what an
+    /// object there says is its own ([`script::Script::objects`]).
     fn script(&self, script: &script::Script<'_>) -> bool {
         // All the script says, so the same for each run: read once, where
         // one needs it.
@@ -501,7 +503,7 @@ impl Matcher {
         if !script.unread || !(script.rest.contains(&self.integration_id) || script.runs.iter().any(|run| run.integration == self.integration_id)) {
             return false;
         }
-        script.objects.iter().any(ran) || self.runs_say(&script.rest) || *written
+        script.objects.iter().any(ran) || self.runs_say(&script.rest) || *written || (self.include_bare && script.strings.iter().any(|string| self.bare(string)))
     }
 
     /// One profile's, of `code` (in lowercase) that cannot be read as a
@@ -522,10 +524,13 @@ impl Matcher {
         if runs.iter().any(|run| self.run_is(run, || *written)) {
             return true;
         }
-        // The bare one's is an object of the integration that names none.
-        let id = Some(self.integration_id.as_str());
-        let bare = || rest.split(['{', '}']).any(|object| said(object, "integration").contains(&id) && names_none(object));
-        unread && (*written || (self.include_bare && bare()))
+        unread && (*written || (self.include_bare && rest.split(['{', '}']).any(|object| self.bare(object))))
+    }
+
+    /// Whether `words` (in lowercase), an object's or a string's, say the
+    /// integration and name no profile: the bare one's.
+    fn bare(&self, words: &str) -> bool {
+        said(words, "integration").contains(&Some(self.integration_id.as_str())) && names_none(words)
     }
 
     /// One profile's: whether `code` (in lowercase) names one of its
@@ -1079,13 +1084,15 @@ pub fn setup_letting_go(name: &str, args: &Value) -> Option<Command> {
                 Some(Value::Array(keys)) => keys.iter().map(|key| key.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()?,
                 Some(_) => return None,
             };
-            Some(Command::IntegrationProfileSecretClear(pill_proto::IntegrationProfileSecretClear { integration_id: text("integration_id")?, profile_id: text("profile_id")?, keys }))
+            Some(Command::IntegrationProfileSecretClear(pill_proto::IntegrationProfileSecretClear { integration_id: text("integration_id")?, profile_id: text("profile_id")?, keys, node_id: None, hub_keyed: false }))
         }
         _ if name == UNRECORDED_PLUGIN_COMMANDS[3] => Some(Command::IntegrationPluginRemove(pill_proto::IntegrationPluginNamed { plugin: text("plugin")? })),
         _ if name == OWNER_STEP_COMMAND && text("step").as_deref() == Some("logout") => Some(Command::IntegrationProfileSecretClear(pill_proto::IntegrationProfileSecretClear {
             integration_id: text("integration_id")?,
             profile_id: text("profile_id").unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
             keys: Vec::new(),
+            node_id: None,
+            hub_keyed: false,
         })),
         _ => None,
     }

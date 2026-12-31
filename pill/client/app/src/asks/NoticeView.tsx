@@ -19,7 +19,7 @@
 import { inboxBeside, inboxWide } from "../shell/inboxSplit";
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack, type Accessor } from "solid-js";
 import { inboxPlace, inboxScopeOf } from "./inboxScope";
-import { backToList } from "./openAsk";
+import { backToList, openAsk } from "./openAsk";
 import { noticeBeside, noticeSteps } from "./focusQueue";
 import { RQ_OWN_KEYS, RQ_POPUPS, inPath } from "./reviewQueue";
 import { isTypingActive } from "../shell/typing";
@@ -80,7 +80,7 @@ import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCo
 import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
 import { LinkCard } from "./LinkCard";
-import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
+import { linkName, noticeAsk, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
 import "./ask-view.css";
@@ -720,6 +720,15 @@ export function NoticeView(props: { id: string }): JSX.Element {
               <Ic i="i-open" class="ic s" />
               {linkName(l())}
             </a>
+          )}
+        </Show>
+        {/* The ask it is about, past or not: what is left to do of it is there. On a page of its own its Back comes here
+            again; beside the list it takes this one's place, as whatever opens there does (`switchesBeside`). */}
+        <Show when={noticeAsk(notice())}>
+          {(ask) => (
+            <button type="button" class="btn" onClick={() => openAsk(ask(), { fromList: false })}>
+              {t("asks.not.openAsk")}
+            </button>
           )}
         </Show>
         {/* A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: nothing to dismiss. */}

@@ -508,7 +508,9 @@ pub fn plugin_kind(manifest: &IntegrationManifest) -> &'static str {
 /// integration kind, not built in, the `custom` tier, no install scripts,
 /// no shell or unpinned interpreter, safe variables, sign-ins, profiles
 /// and triggers), its id one of the owner's (never `dev.pill.`, never a
-/// built-in's). A manifest that offers no level is held to the levels its
+/// built-in's), and the program its install links into Pill's own installs
+/// none a built-in looks for there ([`crate::integrations::bin_collision`]).
+/// A manifest that offers no level is held to the levels its
 /// `tier_subcommands` lists, else to `standard`.
 pub fn custom_entry(text: &str, built_ins: &Catalog) -> Result<Entry, String> {
     custom_entry_as(text, built_ins, Leniency::New)
@@ -2572,6 +2574,12 @@ mod tests {
             let why = custom_entry(&release(name).to_string(), catalog()).unwrap_err();
             assert!(why.contains(name) && why.contains("GitHub") && why.contains("a name of its own"), "{name}: {why}");
         }
+        // N1 (#30437): the same tool's name is not the plugin's to change, so
+        // the ways to run it without installing it are said too.
+        assert_eq!(
+            custom_entry(&release("gh").to_string(), catalog()).unwrap_err(),
+            "gh is a program GitHub looks for in Pill's installs. To run it, use GitHub or a copy the machine already has (install.strategy system_binary). To install another: give your plugin's program a name of its own (binary_name)"
+        );
         // An npm install's program, by its command alone: Perplexity's.
         let mut npm = mcp_manifest("com.example.askdesk");
         npm.as_object_mut().unwrap().remove("binary_name");
@@ -2581,6 +2589,10 @@ mod tests {
         let mut system = release("gh");
         system["install"] = json!({ "strategy": "system_binary", "package_spec": "gh", "no_auto_update": true });
         custom_entry(&system.to_string(), catalog()).unwrap_or_else(|why| panic!("{why}"));
+        // Nor does Homebrew's (M3, #30437), which goes on the PATH alone.
+        let mut brew = release("gh");
+        brew["install"] = json!({ "strategy": "brew_fallback", "package_spec": "gh", "version": "2.80.0", "no_auto_update": true });
+        custom_entry(&brew.to_string(), catalog()).unwrap_or_else(|why| panic!("{why}"));
         // Names of its own, or one only alike (`ghx`, `gh2`): kept.
         for name in ["ghost", "ghx", "gh2", "weatherdesk"] {
             custom_entry(&release(name).to_string(), catalog()).unwrap_or_else(|why| panic!("{name}: {why}"));
@@ -2610,6 +2622,7 @@ mod tests {
         let built_ins = Catalog::of([scanner]);
         let why = custom_entry(&release("SCANHELPER").to_string(), &built_ins).unwrap_err();
         assert!(why.contains("SCANHELPER") && why.contains("a name of its own"), "{why}");
+        assert!(why.contains("To run it, use a copy the machine already has"), "a helper is not what the integration is for: {why}");
         custom_entry(&release("scanhelper2").to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
 
         // Email and Calendar & Contacts name Pill's own `pill-printenv`, and a

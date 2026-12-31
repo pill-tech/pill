@@ -368,6 +368,30 @@ fn a_payment_denied_in_words_is_told_in_the_inbox_as_any_other_no() {
     assert!(unconfirmed_notices(&w).is_empty() && not_cancelled_notices(&w).is_empty());
 }
 
+/// What Link approved is said in either notice where the step the hub keeps
+/// names another sum than was asked for, and nothing else is ever taken from its
+/// words: a step's may be Link's own.
+#[test]
+fn the_notice_of_a_denied_payment_says_what_link_approved_where_it_is_known() {
+    let told = |kind: &str, said: &str| {
+        let mut w = World::new();
+        let thread = w.thread(None, "Buy");
+        let ask = spend_ask(&mut w, &thread);
+        member_says(&mut w, &ask, AnswerValue::No);
+        w.hub(status(&ask, "requires_action", Some(SpendNextAction { display_message: Some(said.into()), ..unconfirmed(kind) }))).unwrap();
+        let notice = unconfirmed_notices(&w).into_iter().chain(not_cancelled_notices(&w)).next().expect("told");
+        plain_markdown::plain_body(&notice.text).split_once('\n').expect("a title and its words").1.to_owned()
+    };
+    let words = |approved: &str, check: &str| format!("25.00 USD requested for Example Shop. You denied it, but Link approved {approved}. Check the {check} in Link.");
+    assert_eq!(told("terms_changed", "Link approved 270.00 USD."), words("270.00 USD", "payment"));
+    assert_eq!(told(SPEND_NOT_CANCELLED, "Link approved 270.00 USD. Check the payment in Link."), words("270.00 USD", "payment"));
+    assert_eq!(told(SPEND_NOT_CANCELLED, "Link approved 5000 JPY. Check the payment in Link."), words("5000 JPY", "payment"));
+    for said in ["Check the payment in Link.", "Link approved it.", "Link approved 270.00 USD", "Link approved [270.00](https://example.com) USD.", "Link approved 270.00 USD to you.", "Link approved 1.2.3 USD.", "Link approved  USD.", "So Link approved 270.00 USD."] {
+        assert_eq!(told("terms_changed", said), words("a payment", "payment"), "{said}");
+        assert_eq!(told(SPEND_NOT_CANCELLED, said), words("a payment", "amount"), "{said}");
+    }
+}
+
 fn take_back(ask: &AskId) -> Command {
     Command::AskTakeBack(AskTakeBack { ask: ask.clone(), part: "p1".into() })
 }

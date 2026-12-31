@@ -78,7 +78,7 @@ pub const EXISTING_NODE_FILE: &str = "existing-node";
 /// backups of this machine's binaries, and its swap's requests and answers.
 /// So is what it keeps to seed cloud sandboxes with their repositories: the
 /// folder it clones in (`seeding/`, a clone's key file among it while it
-/// clones) and its cache of packed clones (`seeding-cache/`, up to 1 GiB),
+/// clones) and its cache of packed clones (`seeding-cache/`, up to 4 GiB),
 /// cloned again from their forges where the hub goes. And what an older hub
 /// left that no hub reads any more: [`RETIRED_DIR`], written out here as
 /// PillBench reads this list from the source (`bench/kit/kit.test.mjs`) and

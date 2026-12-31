@@ -38,6 +38,7 @@ import type { Chip, ComposingEditor, Serialized, Value } from "./composerModel";
 import { caretAt } from "./composerHistory";
 import type { Caret } from "./composerHistory";
 import { looksLikeImage } from "../attach/userText";
+import { isPictureType } from "../deliverables/adapters/routing";
 import { useKeptPicture } from "../md/LocalImage";
 import { filesOf, pastedFiles } from "../attach/pastedFiles";
 import { captureGhostFilePaste } from "../attach/webkitImagePaste";
@@ -377,7 +378,7 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
   const t = () => props.token as Chip;
   if (props.token.type === "quote") return <QuoteView token={props.token} onOpen={props.onOpen} />;
   const kind = () => String(t().data?.kind ?? kindOfId(t().value) ?? "");
-  const image = () => t().type === "att" && (String(t().data?.mime ?? "").startsWith("image/") || looksLikeImage(t().label));
+  const image = () => t().type === "att" && (isPictureType(String(t().data?.mime ?? "")) || looksLikeImage(t().label));
   const local = () => (t().type === "att" ? thumbs.get(t().value) || handleOf(t().value)?.thumb() || (t().data?.thumb as string | undefined) || "" : "");
   // A picture's chip read back (a draft opened again, its page's own copy gone): the hub's kept copy, small; its icon
   // until then, and if it cannot be shown.

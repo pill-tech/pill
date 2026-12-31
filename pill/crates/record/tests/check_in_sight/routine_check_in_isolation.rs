@@ -1774,23 +1774,25 @@ fn a_live_routine_still_marks_a_project_with_no_room() {
     a_clean_check_in_names_it(&mut w, &run, "filed");
 }
 
-/// `hive.told` said the project's check-in heard it, in `applied`: the
-/// thread, and whether it opened for it.
+/// `hive.told` said a worker of the project's own scope heard it, in
+/// `applied` (its check-in, or a side worker beside it): the thread, and
+/// whether it opened for it.
 fn told_the_check_in(w: &World, run: &Run, applied: &Applied, what: &str) -> (ThreadId, bool) {
     let said = events_of(&applied.events, EventKind::HiveTold);
     assert_eq!(said.len(), 1, "{what}: told once: {:?}", applied.events);
     let scope: ReactionScope = serde_json::from_value(said[0].detail["scope"].clone()).unwrap();
     assert_eq!(scope, ReactionScope::Project { project: run.pill.project.clone() }, "{what}: said as the project's check-in's");
     let thread: ThreadId = said[0].detail["thread"].as_str().unwrap().parse().unwrap();
-    assert_eq!(check_in_of(w, &run.pill.project), thread, "{what}: the project's check-in");
+    assert_eq!(thread_row(w, &thread).origin.hub_scope(), Some(&scope), "{what}: a worker of the project's scope");
     (thread, said[0].detail["opened"].as_bool().unwrap())
 }
 
 /// Past the run's own room too, a routine in test's word goes to the
 /// project's check-in in a turn of that run's apart: told into the one that
 /// waits, whose clean message is untouched, or into one opened for it. Never
-/// a mark, and nothing dropped: with that check-in full of lines, a fresh
-/// one opens.
+/// a mark, and nothing dropped: with that check-in full of lines, one side
+/// worker opens for the run's word alone, and hears the rest of it; the
+/// project's check-in under way keeps its place (#27655).
 #[test]
 fn past_a_test_routines_own_room_the_check_in_hears_it_in_a_turn_apart() {
     for waiting in [true, false] {
@@ -1816,6 +1818,7 @@ fn past_a_test_routines_own_room_the_check_in_hears_it_in_a_turn_apart() {
         let (first, applied) = files(&mut w, &run, "Past the room 0");
         let (check_in, opened) = told_the_check_in(&w, &run, &applied, &what);
         assert_eq!(opened, !waiting, "{what}");
+        assert_eq!(check_in_of(&w, &run.pill.project), check_in, "{what}: the project's check-in");
         assert!(before.is_none_or(|t| t == check_in), "{what}: the one that waits hears it");
         assert!(item_worker(&w, &run.pill.project, &first).is_none() && w.item(&first).placing.is_none(), "{what}: no worker of its own");
         let row = thread_row(&w, &check_in);
@@ -1827,13 +1830,15 @@ fn past_a_test_routines_own_room_the_check_in_hears_it_in_a_turn_apart() {
         }
 
         // Many more: every one named to a turn of the run's, none dropped,
-        // a fresh check-in opened once the first is full.
+        // one side worker opened once the check-in is full, which stays the
+        // project's.
         let mut all = vec![first];
         let mut opened_more = 0;
         for n in 1..=30 {
             let (item, applied) = files(&mut w, &run, &format!("Past the room {n}"));
             opened_more += usize::from(told_the_check_in(&w, &run, &applied, &format!("{what}, {n}")).1);
             assert!(!project_row(&w, &run.pill.project).dispatch_pending, "{what}, {n}: never marked");
+            assert_eq!(check_in_of(&w, &run.pill.project), check_in, "{what}, {n}: the one under way keeps its place");
             all.push(item);
         }
         assert_eq!(opened_more, 1, "{what}: one more, once the first was full");

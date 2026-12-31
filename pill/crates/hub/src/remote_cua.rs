@@ -7,8 +7,11 @@
 //! link that runs its thread (a sandbox's link may name only its own:
 //! `link_scope`), only for a live thread that may write (never one whose
 //! role only reads, or whose role cannot be read), never for a thread in an
-//! Isolated VM or a contact's conversation, only during its open turn (the
-//! hub's own turn mark is put on the call, whatever the caller said), never
+//! Isolated VM or a contact's conversation, only during its turn (open in
+//! its transcript, or sent to that link and running by the record while its
+//! start is still on the way: a node sends calls ahead of the pieces of its
+//! list; the hub's own turn mark is put on the call, whatever the caller
+//! said, and stays the same to that turn's end), never
 //! in a turn whose computer use the member stopped, and only to a machine
 //! whose place reaches the thread (R4), that is online, has computer use on,
 //! allows calls from other places and has its driver.
@@ -29,14 +32,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use pill_proto::cua::{ComputerUseStatus, CuaActionStatus, CuaLeaseState};
+use pill_proto::cua::{ask_guidance, ComputerUseStatus, CuaActionStatus, CuaLeaseState};
 use pill_proto::remote_cua::{CuaEntryFrame, CuaRemoteTurnEnded, CuaRpcCancel, CuaRpcOp, CuaRpcReply, CuaRpcReq, CuaTargetInfo, CuaTargets, REMOTE_CUA_FEATURE};
 use pill_proto::targets::{node_reach, Places};
 use pill_proto::transcript::EntryBody;
 use pill_proto::wire::HubFrame;
-use pill_proto::{Node, NodeId, Place, Reaching, Thread, ThreadId, ThreadState, Tier};
+use pill_proto::{Millis, Node, NodeId, Place, Reaching, Thread, ThreadId, ThreadState, Tier, TurnId};
 
 use super::Inner;
+use crate::mcp_proxy::HeldTurn;
+use crate::transcripts::ThreadView;
 
 /// How long a call of a driver's tool may take on the machine, and a little
 /// more for the way there and back.
@@ -59,6 +64,8 @@ const MOST_IN_FLIGHT: usize = 8;
 pub(crate) const STOPPED: &str = "The person stopped this thread's computer use for this turn: don't try again until they ask.";
 /// What a caller is told of a turn that ended.
 pub(crate) const TURN_ENDED: &str = "this thread's turn has ended: it can call nothing until its next turn";
+/// What a place is told of a thread it does not run.
+const NOT_HERE: &str = "this thread does not run at this place";
 
 /// One call under way, by the hub's own id.
 #[derive(Clone, Debug)]
@@ -75,7 +82,7 @@ struct Pending {
 struct Hosted {
     /// The link that runs it, as of its last call.
     caller: Option<NodeId>,
-    /// The turn its calls are of, while it is open.
+    /// The turn its calls are of ([`KeptTurn::mark`]), until it is over.
     mark: Option<i64>,
     /// The machines it drove this turn: only these say entries of its, or
     /// send live frames of it, and each is told when its turn ends. The
@@ -85,6 +92,17 @@ struct Hosted {
     /// When its turn ended: the machines may say they let go until
     /// [`DRAIN`] after, and then it is forgotten.
     ended_at: Option<Instant>,
+}
+
+/// A thread's turn that drove a desktop, or was stopped from it.
+#[derive(Clone, Debug)]
+struct KeptTurn {
+    held: HeldTurn,
+    /// What the hub calls the turn from its first call to its end: the piece
+    /// that started it, or, first met before that was written, a number of
+    /// the hub's own below zero. The machine driven tells turns apart by it,
+    /// so it never changes as the start is written.
+    mark: i64,
 }
 
 /// A link that speaks remote computer use.
@@ -105,13 +123,38 @@ struct State {
     reported: HashMap<NodeId, ComputerUseStatus>,
     pending: HashMap<String, Pending>,
     hosted: HashMap<ThreadId, Hosted>,
+    /// The turns `hosted` and `stopped` name by their marks, until each is
+    /// over.
+    turns: HashMap<ThreadId, KeptTurn>,
+    /// The last mark given to a turn whose start was not written.
+    last_ahead: i64,
     /// Threads whose computer use the member stopped, by the turn: kept
-    /// only while that turn is open.
+    /// only until that turn is over.
     stopped: HashMap<ThreadId, i64>,
     /// What each link was last told it may drive.
     sent: HashMap<NodeId, CuaTargets>,
     /// Machines' names, for the entries said in a calling thread's list.
     names: HashMap<NodeId, String>,
+}
+
+impl State {
+    /// `held`, `thread`'s turn by `view`, under the mark it has already or a
+    /// new one: below zero while its start is not written, and never one
+    /// given before, by a hub run earlier included (`now`).
+    fn keep(&mut self, thread: &ThreadId, held: HeldTurn, view: &ThreadView, now: Millis) -> KeptTurn {
+        if let Some(kept) = self.turns.get_mut(thread) {
+            if kept.held.stands(Some(view)) && kept.held.is(&held) {
+                return kept.clone();
+            }
+        }
+        let mark = held.started().unwrap_or_else(|| {
+            self.last_ahead = (self.last_ahead - 1).min(-now);
+            self.last_ahead
+        });
+        let kept = KeptTurn { held, mark };
+        self.turns.insert(thread.clone(), kept.clone());
+        kept
+    }
 }
 
 /// The hub's router of remote computer use, kept in `Inner`.
@@ -134,7 +177,9 @@ impl Router {
         self.me.get().and_then(Weak::upgrade)
     }
 
-    /// Held, only the outbox's own lock is taken ([`crate::outbox::Outbox`]).
+    /// Held, only locks that are never held while this one is waited for are
+    /// taken: the outbox's ([`crate::outbox::Outbox`]), the transcripts' and
+    /// the MCP servers' ([`crate::mcp_proxy::McpHub::turn_held`]).
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -172,6 +217,7 @@ impl Router {
                 };
                 let Some(inner) = weak.upgrade() else { break };
                 inner.remote_cua_sweep();
+                inner.remote_cua_settle_ahead().await;
                 if kicked || last.is_none_or(|at| at.elapsed() >= RECOMPUTE_EVERY) {
                     last = Some(Instant::now());
                     inner.remote_cua_recompute(None).await;
@@ -185,6 +231,21 @@ impl Router {
 struct ThreadFacts {
     refused: Option<String>,
     reaching: Option<Reaching>,
+    /// The turn the record runs now.
+    runs: Option<TurnId>,
+}
+
+impl ThreadFacts {
+    /// Whether `turn`, met before its start was written, is the one the
+    /// record runs. One whose start is written is the transcript's to say.
+    fn lets(&self, turn: &KeptTurn) -> bool {
+        turn.held.ahead().is_none_or(|id| self.runs.as_ref() == Some(id))
+    }
+}
+
+/// The turn `row` runs now.
+fn turn_run(row: &Thread) -> Option<TurnId> {
+    row.turn.clone().filter(|_| row.state == ThreadState::Running)
 }
 
 /// Why a thread may drive no machine's desktop, if it may not: archived; a
@@ -208,7 +269,7 @@ fn refusal_of(state: ThreadState, contact: bool, reads_only: Option<bool>, isola
 }
 
 /// Why a thread may not drive any machine's desktop, as the record has it.
-fn thread_refusal(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<String>, pill_record::StoreError> {
+pub(crate) fn thread_refusal(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<String>, pill_record::StoreError> {
     let contact = row.assistant.as_ref().is_some_and(|tag| tag.contact_tier != Tier::Owner);
     let reads_only = crate::runner::reads_only_of(store, row).ok();
     let isolated = crate::file_write::runs_in_vm(store, row)?;
@@ -217,11 +278,11 @@ fn thread_refusal(store: &pill_record::SqliteStore, row: &Thread) -> Result<Opti
 
 fn thread_facts(store: &pill_record::SqliteStore, thread: &ThreadId) -> Result<ThreadFacts, pill_record::StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else {
-        return Ok(ThreadFacts { refused: Some("this thread is gone".into()), reaching: None });
+        return Ok(ThreadFacts { refused: Some("this thread is gone".into()), reaching: None, runs: None });
     };
     let refused = thread_refusal(store, &row)?;
     let reaching = crate::reach::reaching(store, &row)?;
-    Ok(ThreadFacts { refused, reaching: Some(reaching) })
+    Ok(ThreadFacts { refused, reaching: Some(reaching), runs: turn_run(&row) })
 }
 
 /// A machine as a target is shown.
@@ -230,6 +291,9 @@ fn info_of(n: &Node, places: &[Place]) -> CuaTargetInfo {
 }
 
 /// Why `n` takes no remote call now, in a person's words, if it does not.
+/// Where a `computer_use` ask would set it up (it is off, or cannot use its
+/// desktop), the agent is told to raise one about `n`, in the words the
+/// node uses (`pill_proto::cua::ask_guidance`).
 fn target_refusal(n: &Node, online: bool, speaks: bool) -> Option<String> {
     if n.revoked {
         return Some(format!("{} was removed", n.name));
@@ -243,17 +307,60 @@ fn target_refusal(n: &Node, online: bool, speaks: bool) -> Option<String> {
     if !speaks {
         return Some(format!("{} runs a version of pill without remote computer use: update it there", n.name));
     }
+    if !n.cua.enabled && !n.cua.remote_enabled {
+        // An ask would turn it on, never on for other places too.
+        return Some(format!(
+            "Computer use is off on {}, and it doesn't take computer use from other places: turn on computer use and \u{201c}Allow from other places\u{201d} in Places \u{2192} Computer use",
+            n.name
+        ));
+    }
     if !n.cua.enabled {
-        return Some(format!("Computer use is off on {}", n.name));
+        return Some(format!("Computer use is turned off on {}. {}", n.name, ask_guidance(&[], Some(&n.id), false)));
     }
     if !n.cua.remote_enabled {
         return Some(format!("{} doesn't take computer use from other places: turn on \u{201c}Allow from other places\u{201d} in Places \u{2192} Computer use", n.name));
     }
     match &n.computer_use {
         Some(status) if status.available => None,
-        Some(status) => Some(format!("{} cannot use its desktop: {}", n.name, status.last_error.clone().unwrap_or_else(|| "its machine has no computer-use driver".into()))),
+        Some(status) => Some(cannot_use(n, status)),
         None => Some(format!("{} has not said it runs computer use", n.name)),
     }
+}
+
+/// `n` cannot use its desktop: what it said, the permissions it reports
+/// lacking, and the ask that sets it up.
+fn cannot_use(n: &Node, status: &ComputerUseStatus) -> String {
+    // What it said, without its closing stop; nothing said (or blanks): no driver.
+    let why = status.last_error.as_deref().map(|said| said.trim().trim_end_matches('.').trim_end()).filter(|said| !said.is_empty()).unwrap_or("its machine has no computer-use driver");
+    let lacking = status.permissions.lacking();
+    let missing = if lacking.is_empty() { String::new() } else { format!(" Computer use on {} is missing {}.", n.name, lacking.join(", ")) };
+    format!("{} cannot use its desktop: {why}.{missing} {}", n.name, ask_guidance(&lacking, Some(&n.id), false))
+}
+
+/// Whether a `computer_use` ask about `n` would let threads at other
+/// places drive it: it is there and takes calls from them, and its
+/// computer use is off or cannot use its desktop ([`target_refusal`] then
+/// says to raise one).
+fn askable(n: &Node, online: bool, speaks: bool) -> bool {
+    n.is_machine() && online && speaks && n.cua.remote_enabled && (!n.cua.enabled || n.computer_use.as_ref().is_some_and(|status| !status.available))
+}
+
+/// Whether the thread's own machine `n` is off or cannot use its desktop:
+/// a `computer_use` ask about its own, naming none, sets it up.
+fn own_unable(n: &Node) -> bool {
+    !n.cua.enabled || n.computer_use.as_ref().is_some_and(|status| !status.available)
+}
+
+/// Why a thread is not sent to its own machine `n` through the hub, with
+/// the ask about its own where one would set it up ([`own_unable`]).
+fn own_machine(n: &Node) -> String {
+    let guidance = if own_unable(n) {
+        let lacking = n.computer_use.as_ref().map(|status| status.permissions.lacking()).unwrap_or_default();
+        format!(" {}", ask_guidance(&lacking, None, false))
+    } else {
+        String::new()
+    };
+    format!("{} is this thread's own machine, and its computer use is off here.{guidance}", n.name)
 }
 
 /// Whether an entry's key is of the kind its body is: a machine never
@@ -270,20 +377,35 @@ fn key_fits(key: &str, entry: &EntryBody) -> bool {
 /// in any case), or with none named the one machine this thread may drive
 /// from here; for a list of tools (`listing`), any one it may. Only machines
 /// whose place reaches the thread are ever named back, confirmed, or
-/// counted as sharing a name. Why not, in a person's words.
+/// counted as sharing a name. Why not, in a person's words, with the
+/// `computer_use` ask to raise where one would set a machine up
+/// (`askable`).
 fn pick(
     caller: &NodeId,
     asked: Option<&str>,
     listing: bool,
     machines: &[&Node],
     refusal: impl Fn(&Node) -> Option<String>,
+    askable: impl Fn(&Node) -> bool,
     places: &[Place],
 ) -> Result<NodeId, String> {
     let able: Vec<&Node> = machines.iter().copied().filter(|n| &n.id != caller && refusal(n).is_none()).collect();
     let listed = |of: &[&Node]| of.iter().map(|n| format!("{} ({})", n.name, n.id)).collect::<Vec<_>>().join(", ");
     match asked.map(str::trim).filter(|a| !a.is_empty()) {
         None => match able.as_slice() {
-            [] => Err("No machine takes computer use from this place now: turn on \u{201c}Allow from other places\u{201d} for an online machine in Places \u{2192} Computer use.".into()),
+            [] => {
+                const NONE: &str = "No machine takes computer use from this place now";
+                let settable: Vec<&Node> = machines.iter().copied().filter(|n| &n.id != caller && askable(n)).collect();
+                // None to set up elsewhere, and its own off or unable
+                // there: the ask about its own, which names none.
+                let own = machines.iter().copied().find(|n| &n.id == caller).filter(|n| own_unable(n));
+                match (settable.as_slice(), own) {
+                    ([], Some(own)) => Err(format!("{NONE}. {}", own_machine(own))),
+                    ([], None) => Err(format!("{NONE}: turn on \u{201c}Allow from other places\u{201d} for an online machine in Places \u{2192} Computer use.")),
+                    ([one], _) => Err(format!("{NONE}. {}", refusal(one).unwrap_or_default())),
+                    (many, _) => Err(format!("{NONE}: computer use isn't ready on {}. {}", listed(many), ask_guidance(&[], None, true))),
+                }
+            }
             [one, ..] if listing => Ok(one.id.clone()),
             [one] => Ok(one.id.clone()),
             many => Err(format!("Several machines take computer use from here: pass `machine` with one of {}", listed(many))),
@@ -299,7 +421,7 @@ fn pick(
                 many => return Err(format!("Several machines are named `{asked}`: pass its id, one of {}", listed(many))),
             };
             if &n.id == caller {
-                return Err(format!("{} is this thread's own machine, and its computer use is off here", n.name));
+                return Err(own_machine(n));
             }
             match refusal(n) {
                 Some(why) => Err(why),
@@ -448,20 +570,34 @@ impl Inner {
         out
     }
 
-    /// The member stopped `thread`'s computer use: for the rest of its open
-    /// turn no call of it is passed on, and each under way is cancelled now.
-    /// A thread with no open turn has nothing to stop here.
+    /// `thread`'s turn at `caller` now, kept under its mark
+    /// ([`State::keep`]): the one its transcript shows open there, or the one
+    /// sent there whose start is not written yet
+    /// ([`crate::mcp_proxy::McpHub::turn_held`]), which the record is still
+    /// to be asked of ([`ThreadFacts::lets`]). None between turns.
+    fn remote_cua_turn(&self, state: &mut State, caller: &NodeId, thread: &ThreadId) -> Option<KeptTurn> {
+        let view = self.transcripts.view(thread)?;
+        let held = match self.mcp.get() {
+            Some(mcp) => mcp.turn_held(&view, caller, thread),
+            None => HeldTurn::open(&view, caller),
+        }?;
+        Some(state.keep(thread, held, &view, self.clock.now()))
+    }
+
+    /// The member stopped `thread`'s computer use: for the rest of its turn
+    /// no call of it is passed on, and each under way is cancelled now. A
+    /// thread between turns has nothing to stop here.
     pub(super) fn remote_cua_stop_thread(&self, thread: &ThreadId) {
         // Nor is a picture of its desktop held back for anyone, whenever the
         // machine lets go of it.
         if let Some(lines) = self.lines.get() {
             lines.cua_ended(thread);
         }
-        let mark = self.transcripts.view(thread).filter(|v| v.turn_open).map(|v| v.started_seq as i64);
+        let runner = self.transcripts.view(thread).and_then(|v| v.runner());
         let (to_caller, to_target) = {
             let mut state = self.remote_cua.state();
-            if let Some(mark) = mark {
-                state.stopped.insert(thread.clone(), mark);
+            if let Some(turn) = runner.and_then(|runner| self.remote_cua_turn(&mut state, &runner, thread)) {
+                state.stopped.insert(thread.clone(), turn.mark);
             }
             let ids: Vec<String> = state.pending.iter().filter(|(_, p)| &p.thread == thread).map(|(id, _)| id.clone()).collect();
             let mut to_caller = Vec::new();
@@ -494,32 +630,37 @@ impl Inner {
         });
     }
 
-    /// Whether `caller` runs `thread` in the turn `mark` (a call), or runs it
-    /// at all (a list of tools): why not, if it does not.
-    fn remote_cua_turn_check(&self, caller: &NodeId, thread: &ThreadId, call: bool, mark: Option<i64>) -> Result<(), String> {
-        let Some(view) = self.transcripts.view(thread).filter(|v| v.held_by(caller)) else {
-            return Err("this thread does not run at this place".into());
+    /// The turn a call of `thread` from `caller` is taken in; why not, when
+    /// it has none or the member stopped its computer use in it. The
+    /// machines an earlier turn drove are let go of first, where its end was
+    /// not seen yet.
+    fn remote_cua_taken(&self, caller: &NodeId, thread: &ThreadId) -> Result<KeptTurn, String> {
+        let (turn, stopped, another) = {
+            let mut state = self.remote_cua.state();
+            let turn = self.remote_cua_turn(&mut state, caller, thread).ok_or(TURN_ENDED)?;
+            let another = state.hosted.get(thread).and_then(|h| h.mark).is_some_and(|mark| mark != turn.mark);
+            let stopped = state.stopped.get(thread) == Some(&turn.mark);
+            (turn, stopped, another)
         };
-        let now = view.turn_open.then_some(view.started_seq as i64);
-        if call && (now.is_none() || now != mark) {
-            return Err(TURN_ENDED.into());
+        if stopped {
+            return Err(STOPPED.into());
         }
-        Ok(())
+        if another {
+            self.remote_cua_sweep();
+        }
+        Ok(turn)
     }
 
     async fn remote_cua_forward(&self, caller: &NodeId, mut req: CuaRpcReq) -> Result<(), String> {
         // Only the place that runs the thread calls for it.
-        let Some(view) = self.transcripts.view(&req.thread).filter(|v| v.held_by(caller)) else {
-            return Err("this thread does not run at this place".into());
-        };
+        let runs_here = || self.transcripts.view(&req.thread).is_some_and(|v| v.held_by(caller));
+        if !runs_here() {
+            return Err(NOT_HERE.into());
+        }
+        // The turn a call is of. A list of tools is of none.
         let call = matches!(req.op, CuaRpcOp::Call { .. });
-        let mark = view.turn_open.then_some(view.started_seq as i64);
-        if call && mark.is_none() {
-            return Err(TURN_ENDED.into());
-        }
-        if call && mark.is_some_and(|m| self.remote_cua.state().stopped.get(&req.thread) == Some(&m)) {
-            return Err(STOPPED.into());
-        }
+        let turn = if call { Some(self.remote_cua_taken(caller, &req.thread)?) } else { None };
+        let mark = turn.as_ref().map(|turn| turn.mark);
         let Some(record) = self.record.get().cloned() else { return Err("the hub is not ready".into()) };
         let thread = req.thread.clone();
         let (facts, nodes, places) = record
@@ -529,19 +670,28 @@ impl Inner {
         if let Some(why) = facts.refused {
             return Err(why);
         }
+        if turn.as_ref().is_some_and(|turn| !facts.lets(turn)) {
+            return Err(TURN_ENDED.into());
+        }
         let Some(reaching) = facts.reaching else { return Err("this thread is gone".into()) };
         let nodes = self.remote_cua_fresh(nodes);
         // Only machines whose place reaches the thread are ever looked at.
         let machines: Vec<&Node> = nodes.iter().filter(|n| n.is_machine() && reaching.covers(&node_reach(&places, &n.id))).collect();
         let refusal = |n: &Node| target_refusal(n, self.remote_cua_online(&n.id), self.remote_cua_speaks(&n.id));
-        let target = pick(caller, req.target.as_deref(), !call, &machines, refusal, &places)?;
+        let settable = |n: &Node| askable(n, self.remote_cua_online(&n.id), self.remote_cua_speaks(&n.id));
+        let target = pick(caller, req.target.as_deref(), !call, &machines, refusal, settable, &places)?;
         let name = nodes.iter().find(|n| n.id == target).map(|n| n.name.clone()).unwrap_or_default();
         let hub_id = format!("rcua-{}", self.remote_cua.next.fetch_add(1, Ordering::Relaxed) + 1);
         {
             let mut state = self.remote_cua.state();
             // Its turn as it stands now, after the record was read: one that
             // ended or moved on meanwhile is never passed on.
-            self.remote_cua_turn_check(caller, &req.thread, call, mark)?;
+            if !runs_here() {
+                return Err(NOT_HERE.into());
+            }
+            if call && self.remote_cua_turn(&mut state, caller, &req.thread).map(|turn| turn.mark) != mark {
+                return Err(TURN_ENDED.into());
+            }
             // Stopped meanwhile: never passed on.
             if call && mark.is_some_and(|m| state.stopped.get(&req.thread) == Some(&m)) {
                 return Err(STOPPED.into());
@@ -582,11 +732,12 @@ impl Inner {
     /// that machine's own to weigh; on another, only one whose place reaches
     /// it and that takes computer use from other places. That machine is then
     /// one its turn drives: what it says of the step is taken, and it is told
-    /// as the turn ends. Only in the thread's open turn, as its calls are, and
+    /// as the turn ends. Only in the thread's turn, as its calls are, and
     /// never in one the person stopped.
     async fn remote_cua_types(&self, thread: &ThreadId, target: &NodeId) -> Result<(), String> {
-        let turn = || self.transcripts.view(thread).filter(|view| view.turn_open);
-        let mark = turn().ok_or(TURN_ENDED)?.started_seq as i64;
+        let runner = self.transcripts.view(thread).and_then(|view| view.runner()).ok_or(TURN_ENDED)?;
+        let turn = self.remote_cua_taken(&runner, thread)?;
+        let mark = turn.mark;
         let Some(record) = self.record.get().cloned() else { return Err("the hub is not ready".into()) };
         let of = thread.clone();
         let (facts, nodes, places) = record
@@ -596,9 +747,19 @@ impl Inner {
         if let Some(why) = facts.refused {
             return Err(why);
         }
-        if turn().is_some_and(|view| view.started_seq as i64 == mark && view.held_by(target)) {
-            let stopped = self.remote_cua.state().stopped.get(thread) == Some(&mark);
-            return if stopped { Err(STOPPED.into()) } else { Ok(()) };
+        if !facts.lets(&turn) {
+            return Err(TURN_ENDED.into());
+        }
+        // Its turn as it stands now, after the record was read: one that ended
+        // or moved on meanwhile, or was stopped, drives nothing.
+        let still = |state: &mut State| {
+            if self.remote_cua_turn(state, &runner, thread).map(|turn| turn.mark) != Some(mark) {
+                return Err(TURN_ENDED);
+            }
+            if state.stopped.get(thread) == Some(&mark) { Err(STOPPED) } else { Ok(()) }
+        };
+        if self.transcripts.view(thread).is_some_and(|view| view.held_by(target)) {
+            return still(&mut self.remote_cua.state()).map_err(Into::into);
         }
         let Some(reaching) = facts.reaching else { return Err("this thread is gone".into()) };
         let nodes = self.remote_cua_fresh(nodes);
@@ -608,12 +769,7 @@ impl Inner {
             return Err(why);
         }
         let mut state = self.remote_cua.state();
-        // Its turn as it stands now, after the record was read: one that ended
-        // or moved on meanwhile drives nothing.
-        let runner = turn().filter(|view| view.started_seq as i64 == mark).and_then(|view| view.runner()).ok_or(TURN_ENDED)?;
-        if state.stopped.get(thread) == Some(&mark) {
-            return Err(STOPPED.into());
-        }
+        still(&mut state)?;
         state.names.insert(target.clone(), machine.name.clone());
         let hosted = state.hosted.entry(thread.clone()).or_default();
         if hosted.mark != Some(mark) {
@@ -712,7 +868,7 @@ impl Inner {
     pub(super) fn remote_cua_turn_closed(&self, thread: &ThreadId) {
         let known = {
             let state = self.remote_cua.state();
-            state.hosted.contains_key(thread) || state.stopped.contains_key(thread)
+            state.turns.contains_key(thread) || state.hosted.contains_key(thread)
         };
         if known {
             self.remote_cua_sweep();
@@ -729,17 +885,20 @@ impl Inner {
         let mut ended = Vec::new();
         {
             let mut state = self.remote_cua.state();
+            let state = &mut *state;
             let late: Vec<String> = state.pending.iter().filter(|(_, p)| p.deadline <= now).map(|(id, _)| id.clone()).collect();
             for id in late {
                 let Some(p) = state.pending.remove(&id) else { continue };
                 to_caller.push((p.caller.clone(), CuaRpcReply::failed(p.caller_req.clone(), "the machine took too long to answer")));
                 to_target.push((p.target.clone(), CuaRpcCancel { req_id: id, thread: p.thread.clone() }));
             }
-            let open = |thread: &ThreadId, mark: i64| self.transcripts.view(thread).is_some_and(|v| v.turn_open && v.started_seq as i64 == mark);
+            state.turns.retain(|thread, turn| turn.held.stands(self.transcripts.view(thread).as_ref()));
+            let turns = &state.turns;
+            let runs = |thread: &ThreadId, mark: i64| turns.get(thread).is_some_and(|turn| turn.mark == mark);
             let mut over = Vec::new();
             for (thread, hosted) in state.hosted.iter_mut() {
                 let Some(mark) = hosted.mark else { continue };
-                if !open(thread, mark) {
+                if !runs(thread, mark) {
                     hosted.mark = None;
                     hosted.ended_at = Some(now);
                     over.push((thread.clone(), hosted.targets.iter().cloned().collect::<Vec<_>>()));
@@ -756,7 +915,7 @@ impl Inner {
                     to_target.push((p.target.clone(), CuaRpcCancel { req_id: id, thread: p.thread.clone() }));
                 }
             }
-            state.stopped.retain(|thread, mark| open(thread, *mark));
+            state.stopped.retain(|thread, mark| runs(thread, *mark));
             state.hosted.retain(|_, hosted| hosted.mark.is_some() || hosted.ended_at.is_none_or(|at| at.elapsed() < DRAIN));
         }
         for (caller, reply) in to_caller {
@@ -768,6 +927,42 @@ impl Inner {
         for (target, thread) in ended {
             self.outbox.send(&target, &HubFrame::CuaRemoteTurnEnded(CuaRemoteTurnEnded { thread }));
         }
+    }
+
+    /// Turns met before their starts were written that the record runs no
+    /// more (ended, stopped or given up before they began) are over: no piece
+    /// may ever say so. One the record cannot be read for is left to the next
+    /// look.
+    async fn remote_cua_settle_ahead(&self) {
+        let ahead: Vec<(ThreadId, TurnId)> = self.remote_cua.state().turns.iter().filter_map(|(thread, turn)| Some((thread.clone(), turn.held.ahead()?.clone()))).collect();
+        if ahead.is_empty() {
+            return;
+        }
+        let Some(record) = self.record.get().cloned() else { return };
+        let read = record
+            .read(move |store| {
+                let mut over = Vec::new();
+                for (thread, turn) in ahead {
+                    if store.find::<Thread>(thread.as_str())?.as_ref().and_then(turn_run).as_ref() != Some(&turn) {
+                        over.push((thread, turn));
+                    }
+                }
+                Ok(over)
+            })
+            .await;
+        let Ok(over) = read else { return };
+        if over.is_empty() {
+            return;
+        }
+        {
+            let mut state = self.remote_cua.state();
+            for (thread, turn) in over {
+                if state.turns.get(&thread).is_some_and(|kept| kept.held.ahead() == Some(&turn)) {
+                    state.turns.remove(&thread);
+                }
+            }
+        }
+        self.remote_cua_sweep();
     }
 
     /// Works out again the machines each link (or `only` that one) may
@@ -902,17 +1097,120 @@ mod tests {
         assert!(target_refusal(&n, true, false).unwrap().contains("update it"));
         n.cua.remote_enabled = false;
         assert!(target_refusal(&n, true, true).unwrap().contains("Allow from other places"));
+        assert!(!askable(&n, true, true));
         n.cua.enabled = false;
-        assert!(target_refusal(&n, true, true).unwrap().contains("Computer use is off on Mac"));
-        n.cua.enabled = true;
+        let off_here_only = target_refusal(&n, true, true).unwrap();
+        assert!(off_here_only.contains("Computer use is off on Mac") && off_here_only.contains("Allow from other places"), "{off_here_only}");
+        assert!(!off_here_only.contains("ask_raise") && !askable(&n, true, true), "an ask would not let other places drive it: {off_here_only}");
         n.cua.remote_enabled = true;
+        assert!(askable(&n, true, true) && !askable(&n, false, true) && !askable(&n, true, false));
+        n.cua.enabled = true;
         n.computer_use = Some(ComputerUseStatus { available: false, last_error: Some("no cua-driver".into()), ..Default::default() });
         assert!(target_refusal(&n, true, true).unwrap().contains("no cua-driver"));
+        assert!(askable(&n, true, true));
         n.computer_use = None;
+        assert!(!askable(&n, true, true), "nothing said yet: no ask");
         assert!(target_refusal(&n, true, true).is_some());
         let mut gone = node("nod_01JD0000000000000000000002", "Old");
         gone.revoked = true;
         assert!(target_refusal(&gone, true, true).is_some());
+    }
+
+    /// The `computer_use` part a refusal tells the agent to raise, as it
+    /// says it: one `ask_raise` takes as it is, in the node's own words.
+    fn asked_part(said: &str) -> serde_json::Value {
+        const LEAD: &str = "call ask_raise with a part ";
+        let from = said.find(LEAD).unwrap_or_else(|| panic!("no ask_raise guidance in {said:?}")) + LEAD.len();
+        let to = from + said[from..].find(" so they get a one-click setup card").unwrap_or_else(|| panic!("no card said in {said:?}"));
+        let part: serde_json::Value = serde_json::from_str(&said[from..to]).unwrap_or_else(|err| panic!("{err}: {said:?}"));
+        let raised: pill_proto::ask::NewPart = serde_json::from_value(part.clone()).unwrap();
+        assert!(pill_proto::ask::check_parts(&[raised]).is_empty(), "ask_raise takes it as it is: {part}");
+        assert!(said.contains("Don't give up or tell the person how to fix it") && said.contains("wait for that, then try again"), "{said:?}");
+        assert!(!said.contains("..") && !said.contains(": Don't") && !said.contains(", Don't"), "sentences join cleanly: {said:?}");
+        part
+    }
+
+    /// Off, or unable to use its desktop: the hub's refusal tells the agent
+    /// to raise a `computer_use` ask naming that machine by its id, with
+    /// the permissions it reports lacking, as the node would.
+    #[test]
+    fn a_machine_that_can_be_set_up_is_refused_with_the_ask_to_raise() {
+        use pill_proto::cua::{permission, CuaPermission, CuaPermissionState, CuaPermissions};
+        let mut n = node("nod_01JD0000000000000000000001", "Mac");
+        n.cua.enabled = false;
+        let off = target_refusal(&n, true, true).unwrap();
+        assert!(off.starts_with("Computer use is turned off on Mac. "), "{off}");
+        assert_eq!(asked_part(&off), serde_json::json!({ "kind": "computer_use", "what": pill_proto::cua::ASK_WHAT, "node": n.id.as_str() }));
+        assert_eq!(off, format!("Computer use is turned off on Mac. {}", ask_guidance(&[], Some(&n.id), false)), "the node's words");
+
+        n.cua.enabled = true;
+        let required = |name: &str, state| CuaPermission { required: true, ..CuaPermission::new(name, state) };
+        let permissions = CuaPermissions {
+            items: vec![required(permission::ACCESSIBILITY, CuaPermissionState::Granted), required(permission::SCREEN_RECORDING, CuaPermissionState::Denied)],
+            checked_at: Some(1),
+            ..CuaPermissions::default()
+        };
+        n.computer_use = Some(ComputerUseStatus { available: false, last_error: Some("the driver can't see the screen.".into()), permissions, ..Default::default() });
+        let unable = target_refusal(&n, true, true).unwrap();
+        assert!(unable.starts_with("Mac cannot use its desktop: the driver can't see the screen. Computer use on Mac is missing screen_recording. "), "{unable}");
+        let part = asked_part(&unable);
+        assert_eq!((part["node"].as_str(), &part["permissions"]), (Some(n.id.as_str()), &serde_json::json!(["screen_recording"])));
+        n.computer_use = Some(ComputerUseStatus { available: false, ..Default::default() });
+        let no_driver = target_refusal(&n, true, true).unwrap();
+        assert!(no_driver.starts_with("Mac cannot use its desktop: its machine has no computer-use driver. Don't"), "{no_driver}");
+        assert!(asked_part(&no_driver).get("permissions").is_none());
+        // Nothing said, or only blanks: said as if it had said nothing.
+        for blank in ["", "  ", " . "] {
+            n.computer_use = Some(ComputerUseStatus { available: false, last_error: Some(blank.into()), ..Default::default() });
+            let said = target_refusal(&n, true, true).unwrap();
+            assert!(said.starts_with("Mac cannot use its desktop: its machine has no computer-use driver. Don't") && !said.contains(": ."), "{blank:?}: {said}");
+        }
+    }
+
+    /// With no machine named and none able, the hub points the agent at the
+    /// ask for the one machine an ask would set up, or for each of several;
+    /// naming its own machine, off there, at an ask about its own.
+    #[test]
+    fn no_machine_able_points_at_the_ask_that_sets_one_up() {
+        let caller = NodeId::parse("nod_01JD0000000000000000000009").unwrap();
+        let mut mac = node("nod_01JD0000000000000000000001", "Mac");
+        let mut mini = node("nod_01JD0000000000000000000002", "Mini");
+        mac.cua.enabled = false;
+        let places: Vec<Place> = Vec::new();
+        let refusal = |n: &Node| target_refusal(n, true, true);
+        let settable = |n: &Node| askable(n, true, true);
+        let one = pick(&caller, None, false, &[&mac], refusal, settable, &places).unwrap_err();
+        assert!(one.starts_with("No machine takes computer use from this place now. Computer use is turned off on Mac. "), "{one}");
+        assert_eq!(asked_part(&one)["node"], mac.id.as_str());
+        mini.computer_use = Some(ComputerUseStatus { available: false, ..Default::default() });
+        let both = pick(&caller, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(both.contains(&format!("Mac ({})", mac.id)) && both.contains(&format!("Mini ({})", mini.id)), "{both}");
+        assert!(both.contains("Add `node`: that machine's node id."), "{both}");
+        assert!(asked_part(&both).get("node").is_none());
+        // None an ask would set up: the member's switch, as before.
+        mac.cua.remote_enabled = false;
+        mini.cua.remote_enabled = false;
+        let none = pick(&caller, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(none.contains("Allow from other places") && !none.contains("ask_raise"), "{none}");
+        // Its own machine, off there: an ask about its own, naming none.
+        let own = pick(&mac.id, Some("mac"), false, &[&mac], refusal, settable, &places).unwrap_err();
+        assert!(own.starts_with("Mac is this thread's own machine, and its computer use is off here. "), "{own}");
+        assert!(asked_part(&own).get("node").is_none());
+        // None named, none to set up elsewhere, its own off there (its
+        // tools given through another machine out of reach now): the ask
+        // about its own, naming none.
+        let own = pick(&mac.id, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(own.starts_with("No machine takes computer use from this place now. Mac is this thread's own machine, and its computer use is off here. "), "{own}");
+        assert!(asked_part(&own).get("node").is_none());
+        mac.cua.enabled = true;
+        mac.computer_use = Some(ComputerUseStatus { available: false, ..Default::default() });
+        let own = pick(&mac.id, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(own.contains("Mac is this thread's own machine") && asked_part(&own).get("node").is_none(), "unable there too: {own}");
+        mac.computer_use = None;
+        let own = pick(&mac.id, Some("mac"), false, &[&mac], refusal, settable, &places).unwrap_err();
+        assert!(!own.contains("ask_raise"), "on and able there: no ask would help: {own}");
+        let own = pick(&mac.id, None, false, &[&mac, &mini], refusal, settable, &places).unwrap_err();
+        assert!(own.contains("Allow from other places") && !own.contains("ask_raise"), "on there: the member's switch: {own}");
     }
 
     #[test]
@@ -996,22 +1294,23 @@ mod tests {
         // A place's id names its machine too (`CuaTargetInfo::named_by`).
         let places: Vec<Place> = Vec::new();
         let ok = |_: &Node| None;
+        let none = |_: &Node| false;
         let all = [&mac, &mini, &twin];
-        assert_eq!(pick(&caller, Some("MAC"), false, &all, ok, &places), Ok(mac.id.clone()));
-        assert_eq!(pick(&caller, Some(mini.id.as_str()), false, &all, ok, &places), Ok(mini.id.clone()), "by its id");
-        assert!(pick(&caller, Some("mini"), false, &all, ok, &places).unwrap_err().contains("Several machines are named"));
-        assert!(pick(&caller, None, false, &all, ok, &places).unwrap_err().contains("pass `machine`"));
-        assert_eq!(pick(&caller, None, true, &all, ok, &places), Ok(mac.id.clone()), "any one lists the tools");
+        assert_eq!(pick(&caller, Some("MAC"), false, &all, ok, none, &places), Ok(mac.id.clone()));
+        assert_eq!(pick(&caller, Some(mini.id.as_str()), false, &all, ok, none, &places), Ok(mini.id.clone()), "by its id");
+        assert!(pick(&caller, Some("mini"), false, &all, ok, none, &places).unwrap_err().contains("Several machines are named"));
+        assert!(pick(&caller, None, false, &all, ok, none, &places).unwrap_err().contains("pass `machine`"));
+        assert_eq!(pick(&caller, None, true, &all, ok, none, &places), Ok(mac.id.clone()), "any one lists the tools");
         // A machine out of reach is never among those looked at: its name is
         // never confirmed, and never collides.
         let reachable = [&mac, &mini];
-        assert_eq!(pick(&caller, Some("mini"), false, &reachable, ok, &places), Ok(mini.id.clone()));
-        let refused = pick(&caller, Some("Hidden"), false, &reachable, ok, &places).unwrap_err();
+        assert_eq!(pick(&caller, Some("mini"), false, &reachable, ok, none, &places), Ok(mini.id.clone()));
+        let refused = pick(&caller, Some("Hidden"), false, &reachable, ok, none, &places).unwrap_err();
         assert!(refused.contains("No machine is named") && !refused.contains("Hidden ("), "{refused}");
         // The caller's own machine is never picked.
         let own = [&mac];
-        assert!(pick(&mac.id, None, false, &own, ok, &places).is_err());
-        assert!(pick(&mac.id, Some("mac"), false, &own, ok, &places).unwrap_err().contains("own machine"));
+        assert!(pick(&mac.id, None, false, &own, ok, none, &places).is_err());
+        assert!(pick(&mac.id, Some("mac"), false, &own, ok, none, &places).unwrap_err().contains("own machine"));
     }
 
     #[test]

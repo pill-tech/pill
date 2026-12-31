@@ -1921,6 +1921,8 @@ impl Hooked {
         // So is the program a harness is started by: the node names one only
         // for a run in an Isolated VM, the launcher that puts it there
         // (`crate::vm::VmManager::env_for`). Any other would start in its place.
+        // And so is where Codex Security is in that VM
+        // ([`zeron_harness::codex_security::GUEST_INSTALL_ENV`]).
         crate::vm::exec::without_programs(&mut request.env);
         if !extras.env.contains_key(zeron_harness::ISOLATED_VM_ENV) {
             crate::vm::exec::without_programs(&mut extras.env);
@@ -3498,28 +3500,33 @@ print('accepted', flush=True)";
         }
     }
 
-    /// Which Isolated VM a run is in, and the servers added there to Muse
-    /// Code's, are the node's to say: a request's never reach its driver.
+    /// Which Isolated VM a run is in, the servers added there to Muse Code's
+    /// and where Codex Security is there are the node's to say: a request's never
+    /// reach its driver, nor a setting's for a run on the machine.
     #[tokio::test]
     async fn only_the_node_says_a_run_is_in_an_isolated_vm() {
-        use zeron_harness::{ISOLATED_VM_ENV, muse::GUEST_SERVERS_ENV};
+        use zeron_harness::{ISOLATED_VM_ENV, codex_security::GUEST_INSTALL_ENV, muse::GUEST_SERVERS_ENV};
         struct Isolates;
         impl RunHook for Isolates {
             fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
                 let mut extras = RunExtras::default();
                 if chat == Some("isolated") {
-                    extras.env.extend([(ISOLATED_VM_ENV, "vm-1"), (GUEST_SERVERS_ENV, r#"["pill"]"#)].map(|(name, value)| (name.to_owned(), value.to_owned())));
+                    extras.env.extend([(ISOLATED_VM_ENV, "vm-1"), (GUEST_SERVERS_ENV, r#"["pill"]"#), (GUEST_INSTALL_ENV, "/data/x\n/opt/x")].map(|(name, value)| (name.to_owned(), value.to_owned())));
+                } else {
+                    extras.env.insert("Zeron_Codex_Security_Guest".to_owned(), "/a/settings\n/opt/x".to_owned());
                 }
                 Ok(extras)
             }
         }
         let registry = zeron_engine::registry::HarnessRegistry::new();
         registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Isolates))));
-        for (chat, said) in [("thread", [None, None]), ("isolated", [Some("vm-1"), Some(r#"["pill"]"#)])] {
+        for (chat, said) in [("thread", [None, None, None]), ("isolated", [Some("vm-1"), Some(r#"["pill"]"#), Some("/data/x\n/opt/x")])] {
             let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null })).unwrap();
-            request.env.extend([(ISOLATED_VM_ENV, "vm-forged"), (GUEST_SERVERS_ENV, r#"["folders"]"#)].map(|(name, value)| (name.to_owned(), value.to_owned())));
+            request.env.extend([(ISOLATED_VM_ENV, "vm-forged"), (GUEST_SERVERS_ENV, r#"["folders"]"#), (GUEST_INSTALL_ENV, "/a/requests\n/opt/x"), ("zeron_codex_security_guest", "/a/requests\n/opt/x")].map(|(name, value)| (name.to_owned(), value.to_owned())));
             registry.prepare_run(zeron_engine::HarnessId::Muse, Some(chat), &mut request).await.unwrap();
-            assert_eq!([ISOLATED_VM_ENV, GUEST_SERVERS_ENV].map(|name| request.env.get(name).map(String::as_str)), said, "{chat}");
+            assert_eq!([ISOLATED_VM_ENV, GUEST_SERVERS_ENV, GUEST_INSTALL_ENV].map(|name| request.env.get(name).map(String::as_str)), said, "{chat}");
+            let installs = request.env.keys().filter(|name| name.eq_ignore_ascii_case(GUEST_INSTALL_ENV)).count();
+            assert_eq!(installs, usize::from(chat == "isolated"), "{chat}: in no other case");
         }
     }
 

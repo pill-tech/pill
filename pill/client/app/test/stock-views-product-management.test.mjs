@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
-import { openApp } from "./browser.mjs";
+import { openApp, evalInSession } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -225,8 +225,8 @@ test("in the real app: each View publishes, mounts, says ready and works from it
       if (!t) return { error: "no View frame" };
       const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
       try {
-        const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-        return r?.result?.value ?? { error: JSON.stringify(r?.exceptionDetails ?? null).slice(0, 300) };
+        const value = await evalInSession(app.cdp, sessionId, expression).catch((e) => (e?.exceptionDetails ? { error: JSON.stringify(e.exceptionDetails).slice(0, 300) } : Promise.reject(e)));
+        return value ?? { error: "null" };
       } finally {
         await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
       }

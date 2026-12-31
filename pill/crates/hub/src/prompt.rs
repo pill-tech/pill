@@ -1462,6 +1462,60 @@ pub(crate) fn ask_context_rule(tools: &Exposed) -> String {
     }
 }
 
+/// Where a `computer_use` ask would set up computer use for a thread given
+/// no `pill_cua` (`runner::context::computer_use_setup_of`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CuaSetup {
+    /// The machine the thread runs on: the ask names none.
+    Own,
+    /// The one other machine it reaches that an ask would set up.
+    Machine(pill_proto::NodeId),
+    /// Several, by name and id: the agent names the one it means.
+    Machines(Vec<(String, pill_proto::NodeId)>),
+}
+
+/// The most machines [`computer_use_off_rule`] names, the rest counted,
+/// and the longest a name is said there (in characters): so its one
+/// sentence stays within 100 tokens however many there are, each machine
+/// told apart by its name and given by its id.
+const CUA_SETUP_NAMED_MOST: usize = 2;
+const CUA_SETUP_NAME_MOST: usize = 12;
+
+/// What a thread given no `pill_cua` is told, last among its opening's
+/// rules, so it never stops at telling the person how to turn computer use
+/// on: one sentence, naming the `computer_use` part to raise as the node and
+/// the hub say it (`pill_proto::cua::ask_part`). Held to the tools it may
+/// call by its caller (`fit_reachable`): nothing for one that may not reach
+/// `ask_raise`.
+pub(crate) fn computer_use_off_rule(setup: &CuaSetup) -> String {
+    let (node, which) = match setup {
+        CuaSetup::Own => (None, String::new()),
+        CuaSetup::Machine(node) => (Some(node), String::new()),
+        CuaSetup::Machines(nodes) => {
+            // As the hub lists machines (`remote_cua.rs`): `Name (id)`, a
+            // name held to one short line.
+            let named = |(name, id): &(String, pill_proto::NodeId)| {
+                let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "'");
+                let name = match name.char_indices().nth(CUA_SETUP_NAME_MOST).map(|(at, _)| at) {
+                    Some(at) => format!("{}\u{2026}", name[..at].trim_end()),
+                    None => name,
+                };
+                if name.is_empty() { id.to_string() } else { format!("{name} ({id})") }
+            };
+            let mut listed = nodes.iter().take(CUA_SETUP_NAMED_MOST).map(named).collect::<Vec<_>>().join(", ");
+            let more = nodes.len().saturating_sub(CUA_SETUP_NAMED_MOST);
+            if more > 0 {
+                listed.push_str(&format!(" or {more} more"));
+            }
+            (None, format!(" and `node` one of {listed}"))
+        }
+    };
+    format!(
+        "Computer use is off for this thread, so it has no pill_cua tools: if it needs the desktop, call `ask_raise` with a part {}{which} for a one-click setup card, then wait for that ask to be answered before you try again.",
+        pill_proto::cua::ask_part(&[], node)
+    )
+}
+
 /// What every turn of a thread that may use Memory is told before its
 /// message: when to check Memory, never what it holds. The agent asks for
 /// what it needs; nothing is put in its context blind.
@@ -3352,6 +3406,44 @@ pub(crate) mod tests {
             assert_eq!(fitted, rest, "{surface:?}: only the helper sentence goes");
             assert_eq!(sentences(&fitted).count(), 3, "{surface:?}: {fitted}");
         }
+    }
+
+    /// A thread given no `pill_cua` is told, in one sentence, the part to
+    /// raise as the node and the hub say it (one `ask_raise` takes as it
+    /// is), naming the machine where it is not its own; held to a thread
+    /// that may reach `ask_raise`, and short.
+    #[test]
+    fn a_thread_given_no_pill_cua_is_told_the_computer_use_ask_in_one_sentence() {
+        let mac: pill_proto::NodeId = "nod_01JD0000000000000000000001".parse().unwrap();
+        let mini: pill_proto::NodeId = "nod_01JD0000000000000000000002".parse().unwrap();
+        let named = |at: &[(&str, &pill_proto::NodeId)]| CuaSetup::Machines(at.iter().map(|(name, id)| ((*name).to_owned(), (*id).clone())).collect());
+        let (box3, box4): (pill_proto::NodeId, pill_proto::NodeId) = ("nod_01JD0000000000000000000003".parse().unwrap(), "nod_01JD0000000000000000000004".parse().unwrap());
+        let long = "Office Workstation 2";
+        let many = named(&[(long, &mac), (long, &mini), ("Box", &box3), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4), ("Box", &box4)]);
+        for (setup, node) in [(CuaSetup::Own, None), (CuaSetup::Machine(mac.clone()), Some(&mac)), (named(&[("Mac", &mac), ("Mini", &mini)]), None), (named(&[("Mac", &mac), ("Mini", &mini), ("Box", &box3)]), None), (many.clone(), None)] {
+            let said = computer_use_off_rule(&setup);
+            assert_eq!(sentences(&said).count(), 1, "{said}");
+            assert!(said.starts_with("Computer use is off for this thread") && said.contains("`ask_raise`") && said.contains("before you try again"), "{said}");
+            let part = pill_proto::cua::ask_part(&[], node).to_string();
+            assert!(said.contains(&part), "{said}");
+            let raised: pill_proto::ask::NewPart = serde_json::from_str(&part).unwrap();
+            assert!(pill_proto::ask::check_parts(&[raised]).is_empty(), "{part}");
+            assert!(tokens_of(&said) <= 100, "{} tokens: {said}", tokens_of(&said));
+            assert_eq!(fit_reachable(&said, &every_tool()), said);
+            assert_eq!(fit_reachable(&said, &Exposed::default()), "", "never told an ask it may not raise");
+            for piece in said.split('`').skip(1).step_by(2) {
+                assert!(catalog().contains(piece) || NOT_TOOLS.contains(&piece), "`{piece}`");
+            }
+        }
+        let several = computer_use_off_rule(&named(&[("Mac", &mac), ("Mini", &mini)]));
+        assert!(several.contains(&format!("and `node` one of Mac ({mac}), Mini ({mini}) for")), "{several}");
+        // Many: the first named, each name held short, the rest counted.
+        let capped = computer_use_off_rule(&many);
+        assert!(capped.contains(&format!("one of Office Works\u{2026} ({mac}), Office Works\u{2026} ({mini}) or 9 more for")), "{capped}");
+        assert!(!capped.contains(box3.as_str()), "{capped}");
+        // A name with nothing in it: its id alone.
+        let unnamed = computer_use_off_rule(&named(&[(" ", &mac), ("Mini", &mini)]));
+        assert!(unnamed.contains(&format!("one of {mac}, Mini ({mini}) for")), "{unnamed}");
     }
 
     /// Zero drift: every name in backticks in a built-in text is a tool the

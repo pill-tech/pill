@@ -3603,6 +3603,7 @@ html[data-u-at="phone"] {
   margin: 0 0 8px;
   color: var(--u-text-2);
   font: var(--u-t-read);
+  text-wrap: pretty;
 }
 /* The question (kit Confirm): no Close in its head, so no 56px band for one; its title, its words and its two buttons
    in one even rhythm. */

@@ -40,7 +40,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HOVER_FLAGS, freePort } from "./browser.mjs";
+import { HOVER_FLAGS, freePort, evalInSession, throwDescribed } from "./browser.mjs";
 import { vaultLabServer } from "./vault-lab.mjs";
 
 const chrome = process.env.CHROME;
@@ -56,11 +56,8 @@ let send;
 /** What the page being drawn threw, or asked for and did not get. */
 const wrong = [];
 
-const run = async (expression) => {
-  const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-  return r.result.value;
-};
+// `send` is the page's session's own.
+const run = (expression) => evalInSession(send, undefined, expression).catch(throwDescribed);
 /** What `expression` says once it is true-ish, or as it stands after 5 s. */
 const until = async (expression, ms = 5000) => {
   const t0 = Date.now();
@@ -986,7 +983,7 @@ test("P1-2: a mass removal held is said, and no sync goes out before the owner h
   assert.match(await words('[data-vault="held"]'), /Most logins missing from its last sync.*None removed from Pill/);
   await click(".vt-sync-b");
   assert.ok(await until(`!!document.querySelector(".u-confirm")`), "asked first");
-  assert.match(await words(".u-confirm"), /318 logins.*stop working now and are deleted after 7 days/);
+  assert.match(await words(".u-confirm"), /318 logins.*stop working now and are deleted after 7\s+days/);
   assert.ok(await pressWords(".u-confirm", "Keep them"));
   assert.ok(await gone(".u-confirm"));
   assert.deepEqual(await sent("vault.source_sync"), [], "kept: nothing was sent");
@@ -1001,6 +998,143 @@ test("P1-2: a mass removal held is said, and no sync goes out before the owner h
   await click(".vt-sync-b");
   await until(`globalThis.__vault.sent.some(([c]) => c === "vault.source_sync")`);
   assert.deepEqual(await sent("vault.source_sync"), [{ id: "vs_1p01", mode: "both" }]);
+});
+
+test("a vault its manager opens no more is settled on its source's page: its logins let go by name, or its name taken out of the filter", async () => {
+  const LOST = 'section[data-vault="source-lost"]';
+  const buttons = () => run(`[...document.querySelectorAll('${LOST} [data-lost] button')].map((b) => [b.textContent.trim(), b.getAttribute("aria-label")])`);
+  await open({ src: "vs_1p01" });
+  assert.ok(!(await has(LOST)), "none lost: no such section");
+  for (const width of [1440, 390]) {
+    await open({ src: "vs_pp01", lost: "1" }, width);
+    assert.match(await words(".vt-health.fault"), /Vault access changed/, `${width}`);
+    assert.deepEqual(await run(`[...document.querySelectorAll('${LOST} [data-lost]')].map((r) => [r.querySelector(".us-row-n").textContent.trim(), /\\d+ logins?/.exec(r.textContent)?.[0]])`), [["Home", "2 logins"], ["Unnamed vault", "1 login"]], `${width}`);
+    assert.deepEqual(await buttons(), [["Remove logins", "Remove logins from Home"], ["Remove login", "Remove login from Unnamed vault"]], `${width}`);
+    // Syncing again would only find them lost again: the page's own button, and no louder than the rest.
+    assert.ok(!(await has(".vt-sync-b.pri")) && (await has(".vt-sync-b")), `${width}`);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth + 1"), `${width}: never sideways`);
+    await click(`${LOST} [data-lost="Home"] button`);
+    assert.ok(await until(`!!document.querySelector(".u-confirm")`), `${width}: asked first`);
+    assert.match(await words(".u-confirm"), /Remove logins from Home\?.*Its 2 logins stop working now and are deleted after 7\s+days/, `${width}`);
+    assert.ok(await pressWords(".u-confirm", "Keep them"));
+    assert.ok(await gone(".u-confirm"));
+    assert.deepEqual(await sent("vault.source_sync"), [], `${width}: kept, nothing sent`);
+    await click(`${LOST} [data-lost="Home"] button`);
+    await until(`!!document.querySelector(".u-confirm")`);
+    assert.ok(await pressWords(".u-confirm", "Remove logins"));
+    await until(`globalThis.__vault.sent.some(([c]) => c === "vault.source_sync")`);
+    assert.deepEqual(await sent("vault.source_sync"), [{ id: "vs_pp01", mode: "both", gone_vaults: ["vHome"] }], `${width}: that vault alone, never every login missing`);
+    assert.ok(await toastSays("2 removed"), `${width}: what went is said, not that another is lost still`);
+  }
+  // One login is spoken of as one, and a vault with no name is not called by that.
+  await open({ src: "vs_pp01", lost: "1" });
+  await click(`${LOST} [data-lost=""] button`);
+  assert.ok(await until(`!!document.querySelector(".u-confirm")`));
+  assert.match(await words(".u-confirm"), /Remove login from this vault\?.*Its login stops working now and is deleted after 7\s+days/);
+  assert.deepEqual(await run(`[...document.querySelectorAll(".u-confirm button")].map((b) => b.textContent.trim()).filter(Boolean).sort()`), ["Keep it", "Remove login"]);
+  assert.ok(await pressWords(".u-confirm", "Keep it"));
+  // Update credential stands in the section, and not in the menu as well.
+  await click(".vt-more-b");
+  assert.ok(await until(`[...document.querySelectorAll("[role=menuitem]")].some((i) => i.textContent.trim() === "Pause")`));
+  assert.deepEqual(await run(`[...document.querySelectorAll("[role=menuitem]")].map((i) => i.textContent.trim())`), ["Pause"]);
+  // Sync now says nothing is gone.
+  await open({ src: "vs_pp01", lost: "1" });
+  await click(".vt-sync-b");
+  await until(`globalThis.__vault.sent.some(([c]) => c === "vault.source_sync")`);
+  assert.deepEqual(await sent("vault.source_sync"), [{ id: "vs_pp01", mode: "both" }]);
+  assert.ok(await toastSays("Vault access changed"));
+  // A new token is as near as the removal.
+  await run(`[...document.querySelectorAll('${LOST} button')].find((b) => b.textContent.trim() === "Update credential" && b.offsetWidth).click()`);
+  assert.ok(await until(`!!document.querySelector(".vt-cred")`), "Update credential opens its sheet");
+  // Saved, a sync is what says whether it opens them: the head never says Synced meanwhile.
+  await run("(globalThis.__heads = new Set(), globalThis.__headsAt = setInterval(() => globalThis.__heads.add(document.querySelector('.vt-health')?.textContent.trim()), 5), true)");
+  await click(".vt-cred textarea");
+  await type(SECRET);
+  assert.ok(await pressWords(".vt-cred", "Save"));
+  assert.ok(await until(`globalThis.__vault.sent.filter(([c]) => c === "vault.source_sync").length === 2`), "it is tried at once");
+  assert.deepEqual((await sent("vault.source_sync"))[1], { id: "vs_pp01", mode: "both" }, "and says nothing is gone");
+  assert.ok(await until(`document.querySelector(".vt-sync-b")?.getAttribute("aria-busy") !== "true"`));
+  assert.deepEqual(await run("(clearInterval(globalThis.__headsAt), [...globalThis.__heads])"), ["Vault access changed"]);
+
+  // Named by the filter: its name goes, the others stay, and then the sync.
+  await open({ src: "vs_pp01", lost: "scope", delay: LATE });
+  assert.deepEqual(await buttons(), [["Stop syncing", "Stop syncing Home"]]);
+  await click(`${LOST} [data-lost="Home"] button`);
+  assert.ok(await until(`!!document.querySelector(".u-confirm")`));
+  assert.match(await words(".u-confirm"), /Stop syncing Home\?.*Its 2 logins stop working now and are deleted after 7\s+days/);
+  assert.ok(await pressWords(".u-confirm", "Stop syncing"));
+  assert.ok(await until(`globalThis.__vault.sent.some(([c]) => c === "vault.source_sync")`));
+  assert.deepEqual(await run(`globalThis.__vault.sent.filter(([c]) => c.startsWith("vault.source_")).map(([c, a]) => [c, a])`), [
+    ["vault.source_update", { id: "vs_pp01", scope: { vaults: ["Work"], allow_domains: [], deny_domains: [] } }],
+    ["vault.source_sync", { id: "vs_pp01", mode: "both", gone_vaults: ["vHome"] }],
+  ]);
+  // The one name there is: without it every vault would sync, so it is only shown where to change it.
+  await open({ src: "vs_pp01", lost: "only" });
+  assert.deepEqual(await buttons(), [["Change vaults", "Change vaults for Home"]]);
+  await click(`${LOST} [data-lost="Home"] button`);
+  assert.equal(await run("document.activeElement?.id"), "vt-sc-v-in");
+  assert.deepEqual(await run(`globalThis.__vault.sent.filter(([c]) => c.startsWith("vault.source_"))`), []);
+  // Another name beside it: still lost, as no sync has said otherwise, and now it can be taken out.
+  await type("Work");
+  await enter();
+  assert.ok(await until(`globalThis.__vault.workspace.vault_sources.find((s) => s.id === "vs_pp01").status.halted === false`), "the premise: the edit lifted the hold");
+  assert.deepEqual([await words(".vt-health.fault"), await buttons()], ["Vault access changed", [["Stop syncing", "Stop syncing Home"]]]);
+});
+
+test("a lost vault is settled as its filter is by then, beside another lost one, and one only renamed is never let go", async () => {
+  const LOST = 'section[data-vault="source-lost"]';
+  const buttons = () => run(`[...document.querySelectorAll('${LOST} [data-lost] button')].map((b) => [b.textContent.trim(), b.getAttribute("aria-label")])`);
+  const asks = async (name, press) => {
+    await click(`${LOST} [data-lost="${name}"] button`);
+    assert.ok(await until(`!!document.querySelector(".u-confirm")`), `${name}: asked first`);
+    assert.ok(await pressWords(".u-confirm", press));
+  };
+  const went = () => run(`globalThis.__vault.sent.filter(([c]) => c.startsWith("vault.source_")).map(([c, a]) => [c, a])`);
+  // Two of its filter's names lost: one settled is said as what became of it, never as the other's fault.
+  await open({ src: "vs_pp01", lost: "two" });
+  await asks("Home", "Stop syncing");
+  assert.ok(await toastSays("2 removed"));
+  assert.ok(!(await toastSaysNow("Vault access changed")) && !(await toastSaysNow("0 pulled")));
+  assert.deepEqual((await went()).map(([, a]) => a.scope?.vaults ?? a.gone_vaults), [["Work", "Club"], ["vHome"]]);
+  // Every login of it changed here since: none went, each is a conflict to settle, and that is no fault either.
+  await open({ src: "vs_pp01", lost: "two" });
+  await run(`(globalThis.__vault.outputs["vault.source_sync"] = { kind: "vault_synced", pulled: 0, changed: 0, conflicts: 2, tombstoned: 0, pushed: 0, failed: 0, error: "share_not_found" }, true)`);
+  await asks("Home", "Stop syncing");
+  assert.ok(await toastSays("2 conflicts"));
+  assert.ok(!(await toastSaysNow("Vault access changed")));
+
+  // Asked, and the filter's other name taken out from another screen meanwhile: the last one is never taken out.
+  await open({ src: "vs_pp01", lost: "scope" });
+  await click(`${LOST} [data-lost="Home"] button`);
+  assert.ok(await until(`!!document.querySelector(".u-confirm")`));
+  await run(`void globalThis.__vaultSet({ workspace: { ...globalThis.__vault.workspace, vault_sources: globalThis.__vault.workspace.vault_sources.map((s) => (s.id === "vs_pp01" ? { ...s, scope: { vaults: ["home"] } } : s)) } })`);
+  assert.ok(await until(`document.querySelector('${LOST} [data-lost="Home"] button')?.textContent.trim() === "Change vaults"`), "the premise: it is the last");
+  assert.ok(await pressWords(".u-confirm", "Stop syncing"));
+  assert.ok(await gone(".u-confirm"));
+  assert.ok(await until(`document.activeElement?.id === "vt-sc-v-in"`), "the filter is what is left to change");
+  assert.deepEqual(await went(), [], "no filter emptied, nothing synced");
+
+  // With no login of it here there is nothing to lose, and nothing is asked.
+  await open({ src: "vs_pp01", lost: "empty" });
+  await click(`${LOST} [data-lost="Old"] button`);
+  assert.ok(await until(`globalThis.__vault.sent.some(([c]) => c === "vault.source_sync")`));
+  assert.ok(!(await has(".u-confirm")));
+  assert.deepEqual(await went(), [
+    ["vault.source_update", { id: "vs_pp01", scope: { vaults: ["Work"], allow_domains: [], deny_domains: [] } }],
+    ["vault.source_sync", { id: "vs_pp01", mode: "both" }],
+  ]);
+
+  // Renamed in its manager: it opens, so only the filter's name for it is to change.
+  await open({ src: "vs_pp01", lost: "renamed" });
+  assert.match(await words(`${LOST} [data-lost="Home"]`), /Home.*2 logins, Renamed to House/);
+  assert.deepEqual(await buttons(), [["Change vaults", "Change vaults for Home"]]);
+  assert.match(await words(LOST), /^Needs attention/, "never said to be one that can't be opened");
+  assert.ok(!/Update credential/.test(await words(LOST)), "nor mended by a credential");
+  await click(`${LOST} [data-lost="Home"] button`);
+  assert.equal(await run("document.activeElement?.id"), "vt-sc-v-in");
+  // One no id tells from another is not to be let go by itself.
+  await open({ src: "vs_pp01", lost: "bare" });
+  assert.deepEqual([await buttons(), /Update credential/.test(await words(LOST))], [[], true]);
 });
 
 test("a source with logins the hub could not read never says Synced: its page, the Sources tab, the strip and Sync now say how many", async () => {
@@ -1041,6 +1175,8 @@ test("a source with logins the hub could not read never says Synced: its page, t
     await world({ line: "open" });
     await run("void globalThis.__vaultLine()");
     assert.ok(await until(`document.querySelector(${J(at)})?.textContent === "3 logins can't be read"`), `${at}: ${await words(at)}`);
+    // The page says it a frame before the watch above sees it.
+    await until("globalThis.__said.length > 1");
     assert.deepEqual(await run("globalThis.__said"), ["Pill Vault can't be read", "3 logins can't be read"], `${at}: nothing between`);
   }
   // The list refused: the general words too.

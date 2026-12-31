@@ -1725,10 +1725,11 @@ pub struct IntegrationRunSpec {
     /// A proxied caller's single-colon scheme or coder aimed at a host path
     /// (`text:/etc/passwd`, `text://etc/passwd`, `concat:a|/etc/passwd`,
     /// `8BIM:/x`) is a host path too (`runtime.block_coder_paths`: FFmpeg
-    /// and ImageMagick open one), checked on the hub and again on the node
-    /// ([`escapes_with`]). Never on a run on the caller's own machine, and
-    /// off elsewhere so a search's `path:/src` passes. Left out (`false`) by
-    /// an older hub.
+    /// and ImageMagick open one), and so is one spelled with percent-escapes
+    /// (`%2Fetc%2Fpasswd`: Pandoc decodes it), checked on the hub and again
+    /// on the node ([`escapes_with`]). Never on a run on the caller's own
+    /// machine, and off elsewhere so a search's `path:/src` passes. Left out
+    /// (`false`) by an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub block_coder_paths: bool,
     /// Flags whose value a proxied caller passes is never a path
@@ -9433,7 +9434,8 @@ pub struct EscapeOptions {
     pub block_bare_env_vars: bool,
     /// A single-colon scheme or coder aimed at a host path
     /// (`text:/etc/passwd`, `text://etc/passwd`, `concat:a|/etc/passwd`)
-    /// is one (`runtime.block_coder_paths`).
+    /// is one, and so is a path spelled with percent-escapes
+    /// (`%2Fetc%2Fpasswd`) (`runtime.block_coder_paths`).
     pub block_coder_paths: bool,
     /// A drive-relative path (`C:x`, `C:`) is one, and so is a bare or
     /// chained `%NAME%` (`%USERPROFILE%`, `%HOMEDRIVE%%HOMEPATH%`): a
@@ -9527,7 +9529,9 @@ pub fn escapes(arg: &str) -> bool {
 /// ([`without_leading_blanks`]): `\x01/etc/passwd` is `/etc/passwd`. And the
 /// word is read without the whitespace it ends with too, as a CLI that trims
 /// its words hands it on: `".. "` and `"-chdir=.. "` are `..` (`.. | .name`
-/// and `wait... ` are not). Linear in the word's length.
+/// and `wait... ` are not). Under `block_coder_paths` each of those is read
+/// percent-decoded too ([`percent_decoded`]: `%2Fetc%2Fpasswd`, `%2E%2E/x`,
+/// `--in=%2Fx`, `file%3A%2Fx`). Linear in the word's length.
 ///
 /// Under `allow_dev_stdin`, the one word that names the run's own standard
 /// input passes, read exactly as written ([`is_dev_stdin_word`]).
@@ -9535,7 +9539,7 @@ pub fn escapes_with(arg: &str, opts: EscapeOptions) -> bool {
     if opts.allow_dev_stdin && is_dev_stdin_word(arg) {
         return false;
     }
-    any_spelling(arg, |word| word_escapes(word, opts))
+    any_opened_spelling(arg, opts, |word| word_escapes(word, opts))
 }
 
 /// Whether `escapes` holds for any way a program may read a caller's `word`:
@@ -9546,6 +9550,45 @@ fn any_spelling(word: &str, escapes: impl Fn(&str) -> bool) -> bool {
     let read = |word: &str| escapes(word) || without_tabs_and_breaks(word).is_some_and(|joined| escapes(&joined));
     let text = word.trim_end();
     read(word) || (text.len() != word.len() && read(text))
+}
+
+/// [`any_spelling`], and under `block_coder_paths` any way of the word
+/// percent-decoded too ([`percent_decoded`]): a program that opens its own
+/// schemes may decode a file's name before it opens it (Pandoc reads
+/// `%2Fetc%2Fpasswd` and `%2E%2E/x`).
+fn any_opened_spelling(word: &str, opts: EscapeOptions, escapes: impl Fn(&str) -> bool) -> bool {
+    any_spelling(word, |word| escapes(word) || (opts.block_coder_paths && percent_decoded(word).is_some_and(|decoded| any_spelling(&decoded, &escapes))))
+}
+
+/// `word` with its percent-escapes (`%2F`, either case) decoded until none is
+/// left, so `%252F` and `%2%46` are `/` too; `None` where it holds none. A `%`
+/// before anything but two hex digits stays as it is (`%Y/%m/%d`, `100%`,
+/// `50%/x`), and bytes that are no UTF-8 become U+FFFD.
+///
+/// An escaped `-`, `=` or `@` is left encoded: a program splits its flags from
+/// their values before it decodes one, so none of them starts a flag or a
+/// value, and none is part of what makes a path the host's. FFmpeg's and
+/// ImageMagick's frame numbers are spelled the same (`%2d/x.png` is no `-/x.png`,
+/// `f%3d/x.png` no `f=/x.png`).
+///
+/// One pass: each decoded escape shortens what is kept by two bytes. Decoding
+/// on past the once a program does it (Pandoc) loses no separator, dot, `~` or
+/// `:` it would have read: only a `%` and hex digits are ever consumed.
+fn percent_decoded(word: &str) -> Option<String> {
+    let hex = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
+    let mut kept: Vec<u8> = Vec::with_capacity(word.len());
+    let mut decoded = false;
+    for &byte in word.as_bytes() {
+        kept.push(byte);
+        // A decoded `%` or digit may end an escape of its own.
+        while let [.., b'%', high, low] = kept[..] {
+            let Some(byte) = hex(high).zip(hex(low)).map(|(high, low)| high << 4 | low).filter(|byte| !matches!(byte, b'-' | b'=' | b'@')) else { break };
+            kept.truncate(kept.len() - 3);
+            kept.push(byte);
+            decoded = true;
+        }
+    }
+    decoded.then(|| String::from_utf8_lossy(&kept).into_owned())
 }
 
 /// [`escapes_with`] on one spelling of a word.
@@ -9644,12 +9687,13 @@ pub fn escapes_non_path_value(val: &str, opts: EscapeOptions) -> bool {
 /// written and with its tabs and line breaks dropped, and refused when
 /// either names such a path (`@fi\tle:/x`, `/\t/host/x`), and without the
 /// whitespace it ends with (`".. "`); a filter or a template over several
-/// lines names none either way. Linear in its length.
+/// lines names none either way. Under `block_coder_paths` it is read
+/// percent-decoded too ([`percent_decoded`]). Linear in its length.
 pub fn escapes_non_path_value_with(val: &str, opts: EscapeOptions, reading: NonPathReading) -> bool {
     if opts.allow_dev_stdin && val == DEV_STDIN {
         return false;
     }
-    any_spelling(val, |val| non_path_value_escapes(val, opts, reading))
+    any_opened_spelling(val, opts, |val| non_path_value_escapes(val, opts, reading))
 }
 
 /// [`escapes_non_path_value_with`] on one spelling of a value.
@@ -15721,6 +15765,221 @@ mod tests {
         for ok in ["-c:v:0", "[0:v][1:v]overlay=10:10", "drawtext=text='%{pts\\:hms}'", "identify -format '%w x %h\\n'", "%w x %h\\n", "xc:#ff0000", "pan=stereo|c0=c0|c1=c1", "scale=1280:-1", "-vf", "fps=1/60", "'quoted'", "concat:a.ts|b.ts", "-ss", "00:00:05"] {
             for o in every_option() {
                 assert!(!escapes_with(ok, o), "{ok}: {o:?}");
+            }
+        }
+    }
+
+    /// `itm_01MB5P4WC86ZAY0SBYHFC7CXJJ`: Pandoc percent-decodes a file's name
+    /// before it opens it, so a host path spelled with percent-escapes is
+    /// refused exactly where the manifest blocks coder paths; elsewhere an
+    /// encoded slash is an ordinary one (`projects/a%2Fb`).
+    #[test]
+    fn a_percent_encoded_host_path_is_refused_exactly_where_the_manifest_blocks_coder_paths() {
+        for word in [
+            "%2Ftmp%2Fsec.txt",
+            "%2ftmp%2fsec.txt",
+            "%2Ftmp/sec.txt",
+            "%2E%2E/sec.txt",
+            "%2e%2e%2fsec.txt",
+            "%2E./sec.txt",
+            ".%2E/sec.txt",
+            "..%2Fsec.txt",
+            "..%5Csec.txt",
+            "%2E%2E",
+            "sub/%2E%2E/%2E%2E/sec.txt",
+            "sub%2F..%2F..%2Fsec.txt",
+            "%5Cetc%5Cpasswd",
+            "%7E/x",
+            "%7Eroot/x",
+            "C%3A%5CWindows",
+            "%43:/Windows",
+            // As a flag's value.
+            "--template=%2Ftmp%2Fsec.txt",
+            "--css=%2E%2E/sec.txt",
+            "--csl=..%2Fsec.txt",
+            "--template:%2Ftmp%2Fsec.txt",
+            "-H%2Ftmp%2Fsec.txt",
+            "-A%2E%2E%2Fsec.txt",
+            "-sH%2Ftmp%2Fsec.txt",
+            "--resource-path=.:%2Fetc",
+            "--resource-path=.%3A/etc",
+            // A scheme, or its colon and slashes.
+            "file%3A%2F%2F%2Fetc%2Fpasswd",
+            "file%3A/etc/passwd",
+            "%66ile:/etc/passwd",
+            "text%3A%2Fetc%2Fpasswd",
+            "custom:%2F%2F/etc/x",
+            // Encoded more than once, or in pieces.
+            "%252Ftmp%252Fsec.txt",
+            "%25252Ftmp",
+            "%25%32Ftmp",
+            "%2%46tmp",
+            "%%32Ftmp",
+            "%252E%252E%252Fx",
+            // Beside a `%` that starts no escape, and past what is dropped.
+            "%zz/%2E%2E/%2E%2E/x",
+            "100%/%2E%2E/%2E%2E/x",
+            "%20%2Fetc",
+            "%00%2Fetc",
+            "%09/etc/passwd",
+            ".%0A./etc/passwd",
+            "%2E%2E%20",
+            "%\t2Fetc",
+            "\t%2Fetc",
+            "%FF/%2E%2E/x",
+            "caf%C3%A9/%2E%2E/%2E%2E/x",
+        ] {
+            for o in every_option() {
+                assert_eq!(escapes_with(word, o), o.block_coder_paths, "{word:?}: {o:?}");
+            }
+            // The value of a `non_path_flags` flag, read past no `=` or flag.
+            if !word.starts_with('-') {
+                for o in every_option() {
+                    assert_eq!(escapes_non_path_value(word, o), o.block_coder_paths, "{word:?}: {o:?}");
+                }
+            }
+        }
+        // Drive-relative as written, so a Windows host's whatever else is on.
+        for o in every_option() {
+            assert_eq!(escapes_with("C:%5CWindows", o), o.block_coder_paths || o.block_drive_relative, "{o:?}");
+        }
+        // Was refused already, and still is under every switch.
+        for word in ["file:%2Fetc%2Fpasswd", "%USERPROFILE%/%41", "/etc%2Fpasswd", "-A%2E%2E/sec.txt"] {
+            for o in every_option() {
+                assert!(escapes_with(word, o), "{word:?}: {o:?}");
+            }
+        }
+        // A remote key's one leading `/` earns an encoded `..` nothing.
+        let (coder, key) = (opts(false, true, false), NonPathReading { allow_leading_slash: true, multiple: false });
+        assert!(!escapes_non_path_value_with("/app/a%20b", coder, key));
+        for bad in ["/app/%2E%2E/x", "/app%2F..%2Fx", "/%2Fhost/x", "/a@%2Fetc"] {
+            assert!(escapes_non_path_value_with(bad, coder, key), "{bad:?}");
+        }
+        // The word the caller wrote is the one named.
+        assert_eq!(proxied_escaping_word(&v(&["-s", "-H", "%2Fetc%2Fpasswd", "in.md"]), coder, &[]), Some(&"%2Fetc%2Fpasswd".to_owned()));
+    }
+
+    /// A `%` that starts no escape, or one that decodes to no host path,
+    /// passes under every switch: dates, percentages, frame numbers,
+    /// ImageMagick's and MediaInfo's formats, a percent-encoded name.
+    #[test]
+    fn a_percent_sign_that_spells_no_host_path_passes_under_every_switch() {
+        for ok in [
+            "%Y/%m/%d",
+            "%Y-%m-%d",
+            "%d/%m/%Y",
+            "%d/%b/%Y %H.%M.%S",
+            "log-%Y%m%d-%H%M%S.txt",
+            "drawtext=text='%{localtime\\:%d/%m/%Y}'",
+            "drawtext=text='%{pts\\:hms}'",
+            "100%",
+            "50%",
+            "50%/x",
+            "50%x50%",
+            "10%,90%,1.0",
+            "rgb(100%,0%,20%)",
+            "threshold=4%,stream=all",
+            "pos%2==0",
+            "pos%25==0",
+            "%",
+            "%%",
+            "%2",
+            "a%2",
+            "%2G/x",
+            "%/x",
+            // Frame numbers: `%2d` and `%3d` are also an escaped `-` and `=`.
+            "%d.png",
+            "%2d.png",
+            "%2d/x.png",
+            "%2da/x.png",
+            "%3d/x.png",
+            "%4d/x.png",
+            "%5d/x.png",
+            "%7d/x.png",
+            "%02d/x.png",
+            "%03d/x.png",
+            "%04d/x.png",
+            "%010d/x.png",
+            "frame_%04d.png",
+            "frame%2d/x.png",
+            "frame%3d/x.png",
+            "out/%3d/x.png",
+            "--out=f%3d/x.png",
+            // ImageMagick, MediaInfo, hledger.
+            "%w x %h\\n",
+            "%f.%e",
+            "%[fx:w/2]x%[fx:h/2]",
+            "--Inform=Video;%Width%x%Height%",
+            "--Inform=General;%Duration%",
+            "--Inform=Video;%Delay%",
+            "%-20(account) %12(total)",
+            "%20(account)/%24(total)",
+            // Encoded text and names inside the run's own folder.
+            "%C3%A9",
+            "caf%C3%A9.md",
+            "report%201.md",
+            "--metadata=title=50%25%20off",
+            "a%2Fb",
+            "a%2Fb%2Fc.md",
+            "--css=styles%2Fmain.css",
+            "%2E/x.md",
+            "%2Ehidden",
+            "a%2E%2Eb",
+            "%2E%2E%2E",
+            "wait%2E%2E%2E",
+            "v1%2E2",
+            "a%40b",
+            "a%40/b",
+            "a%3D/b",
+            "%2D/b",
+            "%FF%FE",
+            "%C0%AFetc",
+        ] {
+            for o in every_option() {
+                assert!(!escapes_with(ok, o), "{ok:?}: {o:?}");
+                assert!(!escapes_non_path_value(ok, o), "{ok:?} as a value: {o:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn percent_escapes_are_decoded_until_none_is_left() {
+        for (word, decoded) in [
+            ("%2Fetc", Some("/etc")),
+            ("%2fetc", Some("/etc")),
+            ("%252Fetc", Some("/etc")),
+            ("%2%46etc", Some("/etc")),
+            ("%%32Fetc", Some("/etc")),
+            ("é%C3%A9", Some("éé")),
+            ("a%FFb", Some("a\u{FFFD}b")),
+            ("%2D%3D%40%2F", Some("%2D%3D%40/")),
+            ("%252D", Some("%2D")),
+            ("%2D%3D%40", None),
+            ("%Y/%m/%d", None),
+            ("%é2F", None),
+            ("%2", None),
+            ("%", None),
+            ("", None),
+        ] {
+            assert_eq!(percent_decoded(word).as_deref(), decoded, "{word:?}");
+        }
+    }
+
+    /// A word full of percent-escapes, nested ones too, is decoded and read
+    /// in time linear in its length.
+    #[test]
+    fn a_long_word_of_percent_escapes_is_read_in_linear_time() {
+        let relaxed = NonPathReading { allow_leading_slash: true, multiple: true };
+        for unit in ["%2E", "%25", "25", "%2", "%", "%%32", "%3A", "%09", "%20", "a%2F", "%2D", "%FF", "%24a", "%24%7B", "%27%20"] {
+            for start in ["", "-", "--x=", "concat:", "%"] {
+                let word = format!("{start}{}", unit.repeat((ARGV_BYTES_MOST - start.len()) / unit.len()));
+                let began = std::time::Instant::now();
+                for o in every_option() {
+                    let _ = escapes_with(&word, o);
+                    let _ = escapes_non_path_value_with(&word, o, relaxed);
+                }
+                let took = began.elapsed();
+                assert!(took < LINEAR_WORD_BUDGET, "a 64 KiB word of {start:?} and {unit:?} took {took:?}, over {LINEAR_WORD_BUDGET:?}");
             }
         }
     }

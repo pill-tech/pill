@@ -328,7 +328,9 @@ test("cells: Shift+click, no stray selection, a drag's end heard anywhere, the f
   assert.match(src, /const CELL_DRAG_ENDS = \["mouseup", "pointerup", "pointercancel", "blur"\] as const;/);
   // The fill: the window hears the drag's own pointer, the handle never answers for a cell, the axis in pixels.
   const fill = src.slice(src.indexOf("function startFill(e: PointerEvent) {"), src.indexOf("/** A double-click on the fill handle"));
-  assert.match(fill, /dragFrom = null;\s*refDrag = null;\s*window\.getSelection\?\.\(\)\?\.removeAllRanges\?\.\(\);/);
+  // What the browser selected goes at once; under a finger, once its press is a drag.
+  assert.match(fill, /dragFrom = null;\s*refDrag = null;[\s\S]*?let going = !finger;\s*const unselect = \(\) => \{\s*if \(going\) window\.getSelection\?\.\(\)\?\.removeAllRanges\?\.\(\);\s*\};\s*unselect\(\);/);
+  assert.match(fill, /if \(!going\) \{\s*going = true;\s*unselect\(\);/);
   assert.match(fill, /document\.elementsFromPoint/);
   assert.match(fill, /if \(!el \|\| el\.closest\("\.dlv-fill-handle"\)\) continue;/);
   assert.match(fill, /live = fillTargetAt\(from, at\[0\]!, at\[1\]!, box, x, y\);/);

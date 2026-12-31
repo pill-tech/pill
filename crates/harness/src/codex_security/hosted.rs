@@ -388,46 +388,142 @@ fn under(root: &Path, relative: &str) -> Option<PathBuf> {
     (out != root).then_some(out)
 }
 
-/// `relative` as a file confined to the output folder: no part of it a
-/// link, and its real path inside the folder's real path. `None` where it
-/// leaves the folder, follows a link or is no regular file.
-fn confined(root_real: &Path, root: &Path, relative: &str) -> Option<PathBuf> {
-    let path = under(root, relative)?;
-    let mut walked = root.to_path_buf();
-    for part in Path::new(relative).components() {
-        if let Component::Normal(name) = part {
-            walked.push(name);
-            if std::fs::symlink_metadata(&walked).ok()?.file_type().is_symlink() {
-                return None;
+/// The most sealed artifacts a scan names, the most one holds, and the most they
+/// all do. The receipts are the scan's to write, and in a VM the guest's.
+const RECEIPTS_MOST: usize = 1024;
+const ARTIFACT_MOST: u64 = 64 << 20;
+const ARTIFACTS_MOST: u64 = 256 << 20;
+
+/// A scan's output folder, held open. A guest may write it, and the folder it is
+/// in, while this reads: everything is reached from the folder it is in, one name
+/// at a time, and no name that is a link is followed, the output folder's own
+/// included.
+struct Output {
+    /// Its real path, to name what is in it by.
+    real: PathBuf,
+    #[cfg(unix)]
+    held: std::fs::File,
+}
+
+impl Output {
+    fn open(output: &Path) -> std::io::Result<Self> {
+        let (Some(within), Some(name)) = (output.parent(), output.file_name()) else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+        let real = std::fs::canonicalize(within)?.join(name);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The folder it is in is the machine's own choice, by whatever way.
+            let within = std::fs::File::options().read(true).custom_flags(libc::O_DIRECTORY).open(within)?;
+            Ok(Self { held: open_in(&within, name, true)?, real })
+        }
+        #[cfg(not(unix))]
+        {
+            if std::fs::symlink_metadata(&real)?.file_type().is_symlink() {
+                return Err(std::io::Error::other("it is a link"));
             }
+            Ok(Self { real })
         }
     }
-    let real = std::fs::canonicalize(&path).ok()?;
-    (real.starts_with(root_real) && real.is_file()).then_some(real)
+
+    /// The regular file at `relative`, open to be read, and its path. `None`: it
+    /// leaves the folder, is reached through a link or is no regular file.
+    fn file(&self, relative: &str) -> Option<(std::fs::File, PathBuf)> {
+        let path = under(&self.real, relative)?;
+        let names: Vec<_> = path.strip_prefix(&self.real).ok()?.components().map(|part| part.as_os_str()).collect();
+        #[cfg(unix)]
+        let file = {
+            let (name, folders) = names.split_last()?;
+            let mut within = None;
+            for folder in folders {
+                within = Some(open_in(within.as_ref().unwrap_or(&self.held), folder, true).ok()?);
+            }
+            open_in(within.as_ref().unwrap_or(&self.held), name, false).ok()?
+        };
+        // (No guest writes a scan's output there: a scan runs in no VM on Windows.)
+        #[cfg(not(unix))]
+        let file = {
+            let mut walked = self.real.clone();
+            for name in names {
+                walked.push(name);
+                if std::fs::symlink_metadata(&walked).ok()?.file_type().is_symlink() {
+                    return None;
+                }
+            }
+            std::fs::File::open(&path).ok()?
+        };
+        file.metadata().ok()?.is_file().then_some((file, path))
+    }
+}
+
+/// `name` in the open folder `within`, never through a link and never waited on
+/// (a pipe).
+#[cfg(unix)]
+fn open_in(within: &std::fs::File, name: &std::ffi::OsStr, folder: bool) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(name.as_bytes())?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | if folder { libc::O_DIRECTORY } else { 0 };
+    // SAFETY: openat(2) on a descriptor held here, with a valid C string.
+    let fd = unsafe { libc::openat(within.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor just opened, owned by nothing else.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 /// Each `{path, sha256, bytes}` receipt resolved inside the output folder
-/// (its real path, never through a link) and matched against the file
-/// there.
-pub fn verify_artifacts(receipts: &[Value], output: &Path) -> Result<Vec<Sealed>, String> {
-    let root_real = std::fs::canonicalize(output).map_err(|e| format!("the scan's output folder {} cannot be read: {e}", output.display()))?;
-    receipts
-        .iter()
-        .map(|receipt| {
-            let name = receipt.get("path").and_then(Value::as_str).ok_or("a sealed artifact names no path")?;
-            under(output, name).ok_or_else(|| format!("sealed artifact {name} is outside the scan's output folder"))?;
-            let path = confined(&root_real, output, name)
-                .ok_or_else(|| format!("sealed artifact {name} is outside the scan's output folder, a link, or no file"))?;
-            let bytes = std::fs::read(&path).map_err(|e| format!("sealed artifact {name} cannot be read: {e}"))?;
-            let sha = hex(&sha2::Sha256::digest(&bytes));
-            let want_sha = receipt.get("sha256").and_then(Value::as_str).unwrap_or_default();
-            let want_len = receipt.get("bytes").and_then(Value::as_u64);
-            if !want_sha.eq_ignore_ascii_case(&sha) || want_len != Some(bytes.len() as u64) {
+/// ([`Output`]) and matched against the file there, until `stop`.
+fn verify_artifacts(receipts: &[Value], output: &Output, stop: &CancellationToken) -> Result<Vec<Sealed>, String> {
+    if receipts.len() > RECEIPTS_MOST {
+        return Err(format!("it names more than {RECEIPTS_MOST} sealed artifacts"));
+    }
+    // All of what they ask for first, before any of it is read.
+    let (mut seen, mut whole, mut asked) = (std::collections::HashSet::new(), 0u64, Vec::new());
+    for receipt in receipts {
+        let name = receipt.get("path").and_then(Value::as_str).ok_or("a sealed artifact names no path")?;
+        let place = under(&output.real, name).ok_or_else(|| format!("sealed artifact {name} is outside the scan's output folder"))?;
+        if !seen.insert(place) {
+            return Err(format!("sealed artifact {name} is named twice"));
+        }
+        let sha = receipt.get("sha256").and_then(Value::as_str).unwrap_or_default();
+        let len = receipt.get("bytes").and_then(Value::as_u64).ok_or_else(|| format!("sealed artifact {name} has a receipt with no size"))?;
+        whole = whole.saturating_add(len);
+        if len > ARTIFACT_MOST || whole > ARTIFACTS_MOST {
+            return Err(format!("sealed artifact {name} is larger than a scan's may be ({} MiB each, {} MiB in all)", ARTIFACT_MOST >> 20, ARTIFACTS_MOST >> 20));
+        }
+        asked.push((name, sha, len));
+    }
+    asked
+        .into_iter()
+        .map(|(name, want_sha, want_len)| {
+            let (file, path) = output.file(name).ok_or_else(|| format!("sealed artifact {name} is outside the scan's output folder, a link, or no file"))?;
+            let (sha, len) = summed(file, want_len, stop).map_err(|e| format!("sealed artifact {name} cannot be read: {e}"))?;
+            if !want_sha.eq_ignore_ascii_case(&sha) || want_len != len {
                 return Err(format!("sealed artifact {name} does not match its receipt (changed after sealing)"));
             }
             Ok(Sealed { name: name.to_owned(), path })
         })
         .collect()
+}
+
+/// The SHA-256 of `file`, and how much of it was read: no more than one byte past
+/// `most`, and no more once `stop` is said.
+fn summed(file: std::fs::File, most: u64, stop: &CancellationToken) -> std::io::Result<(String, u64)> {
+    use std::io::Read;
+    let (mut file, mut sum, mut len, mut part) = (file.take(most.saturating_add(1)), sha2::Sha256::new(), 0, vec![0u8; 64 * 1024]);
+    loop {
+        if stop.is_cancelled() {
+            return Err(std::io::Error::other("the scan was stopped"));
+        }
+        match file.read(&mut part)? {
+            0 => return Ok((hex(&sum.finalize()), len)),
+            read => {
+                sum.update(&part[..read]);
+                len += read as u64;
+            }
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -444,8 +540,9 @@ const CANONICAL: [(&str, &str); 5] = [
 ];
 
 /// The `run` result as the scan's outcome: its status, the reply naming
-/// each artifact by absolute path, and why it failed where it did.
-pub fn conclude(result: &Value, output: &Path) -> Outcome {
+/// each artifact by absolute path, and why it failed where it did. It reads the
+/// artifacts whole, until `stop`: not for a thread others wait on.
+pub fn conclude(result: &Value, output: &Path, stop: &CancellationToken) -> Outcome {
     let status = result.get("status").and_then(Value::as_str).unwrap_or("failed");
     let scan = result.get("scanId").and_then(Value::as_str).map(|id| format!(" (scan {id})")).unwrap_or_default();
     let why = || {
@@ -464,8 +561,9 @@ pub fn conclude(result: &Value, output: &Path) -> Outcome {
     match status {
         "completed" => {
             let receipts = result.get("artifacts").and_then(Value::as_array).cloned().unwrap_or_default();
-            match verify_artifacts(&receipts, output) {
-                Ok(sealed) => {
+            let held = Output::open(output).map_err(|e| format!("the scan's output folder {} cannot be read: {e}", output.display()));
+            match held.and_then(|held| Ok((verify_artifacts(&receipts, &held, stop)?, held))) {
+                Ok((sealed, held)) => {
                     let mut lines = vec![format!("Codex Security scan completed{scan}.\n")];
                     for (name, label) in CANONICAL {
                         if let Some(s) = sealed.iter().find(|s| s.name == name) {
@@ -473,7 +571,7 @@ pub fn conclude(result: &Value, output: &Path) -> Outcome {
                         } else if name.starts_with("artifacts/") {
                             // Part of the output, not always sealed: named as
                             // such, never among the sealed artifacts.
-                            if let Some(path) = std::fs::canonicalize(output).ok().and_then(|real| confined(&real, output, name)) {
+                            if let Some((_, path)) = held.file(name) {
                                 lines.push(format!("- **{label}** (not sealed): `{}`", path.display()));
                             }
                         }
@@ -551,6 +649,9 @@ pub struct HostedSpec {
     pub args: ScanArgs,
     pub params: Value,
     pub output: PathBuf,
+    /// It runs in an Isolated VM, whose guest writes the output's folder: `cli`
+    /// makes that itself, and what is there is read as a guest's.
+    pub in_vm: bool,
     pub model: String,
     pub kill_grace: Duration,
 }
@@ -607,7 +708,9 @@ async fn drive(spec: HostedSpec, executor: Arc<dyn ScanExecutor>, interrupt: Can
     {
         return;
     }
-    if let Err(e) = super::home::private_dir(&spec.output) {
+    if !spec.in_vm
+        && let Err(e) = super::home::private_dir(&spec.output)
+    {
         let error = format!("Codex Security could not make its output folder {}: {e}", spec.output.display());
         return done(&tx, DoneStatus::Errored, None, Some(error), &session).await;
     }
@@ -747,7 +850,25 @@ async fn drive(spec: HostedSpec, executor: Arc<dyn ScanExecutor>, interrupt: Can
     child.shutdown(spec.kill_grace).await;
     match terminal {
         Ok(result) => {
-            let outcome = conclude(&result, &spec.output);
+            // Its artifacts are read whole, on a thread for that, and a stop is
+            // heard while they are.
+            let stop = CancellationToken::new();
+            let _stops = stop.clone().drop_guard();
+            let mut concluding = tokio::task::spawn_blocking({
+                let (output, stop) = (spec.output.clone(), stop.clone());
+                move || conclude(&result, &output, &stop)
+            });
+            let stopped = || Outcome { status: DoneStatus::Interrupted, summary: "Codex Security scan was stopped before its output was checked.".into(), error: None, sealed: Vec::new() };
+            let outcome = tokio::select! {
+                biased;
+                ended = &mut concluding => ended.unwrap_or_else(|e| {
+                    let e = format!("Codex Security's output could not be checked: {e}");
+                    Outcome { status: DoneStatus::Errored, summary: e.clone(), error: Some(e), sealed: Vec::new() }
+                }),
+                _ = interrupt.cancelled(), if canceling.is_none() => stopped(),
+                _ = turn.stop_requested(), if canceling.is_none() => stopped(),
+                _ = tx.closed() => return,
+            };
             for event in steps.finish(outcome.status == DoneStatus::Completed) {
                 let _ = send(&tx, event).await;
             }
@@ -863,6 +984,14 @@ pub(crate) mod tests {
         assert!(matches!(&end[..], [AgentEvent::ToolResult { is_error: false, .. }]));
     }
 
+    fn concluded(result: &Value, output: &Path) -> Outcome {
+        conclude(result, output, &CancellationToken::new())
+    }
+
+    fn verified(receipts: &[Value], output: &Path) -> Result<Vec<Sealed>, String> {
+        verify_artifacts(receipts, &Output::open(output).map_err(|e| e.to_string())?, &CancellationToken::new())
+    }
+
     fn seal(dir: &Path, name: &str, body: &str) -> Value {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -882,7 +1011,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(out.join("artifacts/01_context")).unwrap();
         std::fs::write(out.join("artifacts/01_context/threat_model.md"), "# Threat model\n").unwrap();
         let result = json!({"version": 2, "status": "completed", "scanId": "scan-1", "artifacts": receipts});
-        let outcome = conclude(&result, out);
+        let outcome = concluded(&result, out);
         assert_eq!(outcome.status, DoneStatus::Completed, "{outcome:?}");
         for name in ["report.md", "findings.json", "coverage.json", "scan-manifest.json", "results.sarif"] {
             assert!(outcome.summary.contains(&real.join(name).display().to_string()), "{name}: {}", outcome.summary);
@@ -895,11 +1024,11 @@ pub(crate) mod tests {
         assert!(outcome.summary.find("Report").unwrap() < outcome.summary.find("Findings").unwrap(), "the report first");
         // A file changed after sealing, or a receipt outside the folder.
         std::fs::write(out.join("findings.json"), "[{}]").unwrap();
-        let changed = conclude(&result, out);
+        let changed = concluded(&result, out);
         assert_eq!(changed.status, DoneStatus::Errored);
         assert!(changed.error.unwrap().contains("findings.json does not match"));
         let escaping = json!({"status": "completed", "artifacts": [{"path": "../etc/passwd", "sha256": "", "bytes": 0}]});
-        assert!(conclude(&escaping, out).error.unwrap().contains("outside"));
+        assert!(concluded(&escaping, out).error.unwrap().contains("outside"));
     }
 
     /// Review 1 P2-4: a link inside the output folder never seals a file
@@ -915,7 +1044,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(elsewhere.join("01_context")).unwrap();
         let receipt = seal(&elsewhere, "report.md", "# Not the scan's\n");
         std::os::unix::fs::symlink(elsewhere.join("report.md"), out.join("report.md")).unwrap();
-        let outcome = conclude(&json!({"status": "completed", "artifacts": [receipt]}), &out);
+        let outcome = concluded(&json!({"status": "completed", "artifacts": [receipt]}), &out);
         assert_eq!(outcome.status, DoneStatus::Errored, "{outcome:?}");
         assert!(outcome.error.unwrap().contains("link"));
         // A linked folder on the way is refused too.
@@ -923,25 +1052,121 @@ pub(crate) mod tests {
         let receipt = seal(&elsewhere, "01_context/findings.json", "[]");
         std::os::unix::fs::symlink(elsewhere.join("01_context"), out.join("artifacts")).unwrap();
         let receipt = json!({"path": "artifacts/findings.json", "sha256": receipt["sha256"], "bytes": receipt["bytes"]});
-        assert_eq!(conclude(&json!({"status": "completed", "artifacts": [receipt]}), &out).status, DoneStatus::Errored);
+        assert_eq!(concluded(&json!({"status": "completed", "artifacts": [receipt]}), &out).status, DoneStatus::Errored);
         // `artifacts/01_context/threat_model.md` exists, through the link.
         std::fs::create_dir_all(elsewhere.join("01_context/01_context")).unwrap();
         std::fs::write(elsewhere.join("01_context/01_context/threat_model.md"), "x").unwrap();
         assert!(out.join("artifacts/01_context/threat_model.md").is_file());
-        let empty = conclude(&json!({"status": "completed", "artifacts": []}), &out);
+        let empty = concluded(&json!({"status": "completed", "artifacts": []}), &out);
         assert_eq!(empty.status, DoneStatus::Completed);
         assert!(!empty.summary.contains("threat_model"), "a linked threat model is never named: {}", empty.summary);
+    }
+
+    /// A folder a guest writes: a pipe in an artifact's place is not waited on,
+    /// and no more is read than its receipt says there is.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_an_endless_file_in_an_artifacts_place_is_no_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipt = seal(dir.path(), "report.md", "# Report");
+        assert_eq!(verified(std::slice::from_ref(&receipt), dir.path()).unwrap().len(), 1);
+        let at = dir.path().join("report.md");
+        std::fs::File::options().write(true).open(&at).unwrap().set_len(1 << 40).unwrap();
+        assert!(verified(std::slice::from_ref(&receipt), dir.path()).is_err());
+        std::fs::remove_file(&at).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&at).status().unwrap().success());
+        assert!(verified(&[receipt], dir.path()).is_err());
+    }
+
+    /// The output folder is a guest's to make: a link in its place leads nowhere,
+    /// though what is there is what the receipt says, and neither does one in the
+    /// place of a folder in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_output_folders_own_place_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("private");
+        let receipts = [seal(&private, "report.md", "# Of this machine\n"), seal(&private, "deep/er/findings.json", "[]")];
+        std::fs::create_dir_all(private.join("artifacts/01_context")).unwrap();
+        std::fs::write(private.join("artifacts/01_context/threat_model.md"), "x").unwrap();
+        assert_eq!(verified(&receipts, &private).unwrap().len(), 2, "as they are where they are");
+        let out = dir.path().join("out");
+        std::os::unix::fs::symlink(&private, &out).unwrap();
+        for receipts in [&receipts[..], &[]] {
+            let outcome = concluded(&json!({"status": "completed", "artifacts": receipts}), &out);
+            assert_eq!(outcome.status, DoneStatus::Errored, "{outcome:?}");
+            assert!(!outcome.summary.contains("threat_model") && outcome.sealed.is_empty(), "{outcome:?}");
+        }
+        // Nor one between it and the file, at any depth.
+        for (link, to) in [("deep", private.join("deep")), ("deep/er", private.join("deep/er"))] {
+            let out = dir.path().join(format!("out-{}", link.len()));
+            std::fs::create_dir_all(out.join(link).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, out.join(link)).unwrap();
+            assert!(out.join("deep/er/findings.json").is_file(), "there through the link");
+            assert!(verified(&receipts[1..], &out).unwrap_err().contains("a link"), "{link}");
+        }
+    }
+
+    /// A folder swapped for a link once it was looked at: what is read is what was
+    /// opened, not what its name has come to lead to.
+    #[cfg(unix)]
+    #[test]
+    fn an_output_folder_swapped_for_a_link_is_read_as_it_was_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, private) = (dir.path().join("out"), dir.path().join("private"));
+        let receipt = seal(&out, "report.md", "# The scan's\n");
+        let others = seal(&private, "report.md", "# Of this machine\n");
+        let held = Output::open(&out).unwrap();
+        std::fs::rename(&out, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&private, &out).unwrap();
+        let stop = CancellationToken::new();
+        assert!(verify_artifacts(&[others], &held, &stop).is_err());
+        assert_eq!(verify_artifacts(&[receipt], &held, &stop).unwrap().len(), 1);
+    }
+
+    /// What a receipt says is a guest's word: no more is read for it than a scan
+    /// has, however much is there, and nothing is read twice or once stopped.
+    #[test]
+    fn receipts_past_what_a_scan_has_are_refused_before_they_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let sparse = |name: &str, bytes: u64| {
+            std::fs::File::create(dir.path().join(name)).unwrap().set_len(bytes).unwrap();
+            json!({"path": name, "sha256": "", "bytes": bytes})
+        };
+        let started = std::time::Instant::now();
+        assert!(verified(&[sparse("huge", 1 << 40)], dir.path()).unwrap_err().contains("larger"));
+        assert!(verified(&[json!({"path": "huge", "sha256": "", "bytes": u64::MAX})], dir.path()).unwrap_err().contains("larger"));
+        assert!(started.elapsed() < Duration::from_secs(5), "none of it was read");
+        // Each small enough, and too much together.
+        let zeros = hex(&sha2::Sha256::digest(vec![0u8; 1024]));
+        let small = |n: usize| json!({"path": format!("s{n}"), "sha256": zeros, "bytes": 1024});
+        std::fs::write(dir.path().join("s0"), vec![0u8; 1024]).unwrap();
+        let most = |n: u64| json!({"path": format!("none-{n}"), "sha256": "", "bytes": ARTIFACT_MOST});
+        let many: Vec<Value> = (0..=ARTIFACTS_MOST / ARTIFACT_MOST).map(most).collect();
+        assert!(verified(&many, dir.path()).unwrap_err().contains("larger"));
+        assert!(verified(&many[1..], dir.path()).unwrap_err().contains("no file"), "as much as a scan may hold is looked for");
+        let output = Output::open(dir.path()).unwrap();
+        // The same file by either name of it, and more names than there are files.
+        for again in ["s0", "./s0"] {
+            let again = json!({"path": again, "sha256": zeros, "bytes": 1024});
+            assert!(verified(&[small(0), again], dir.path()).unwrap_err().contains("twice"));
+        }
+        assert!(verified(&vec![small(0); RECEIPTS_MOST + 1], dir.path()).unwrap_err().contains("more than"));
+        let stop = CancellationToken::new();
+        assert_eq!(verify_artifacts(&[small(0)], &output, &stop).unwrap().len(), 1);
+        stop.cancel();
+        assert!(verify_artifacts(&[small(0)], &output, &stop).unwrap_err().contains("stopped"));
     }
 
     #[test]
     fn failed_canceled_and_unknown_receipts_say_so() {
         let out = Path::new("/o");
-        let failed = conclude(&json!({"status": "failed", "execution": {"status": "failed", "message": "model quota with sk-abcdefghijklmnopqrstuvwxyz0123456789"}}), out);
+        let failed = concluded(&json!({"status": "failed", "execution": {"status": "failed", "message": "model quota with sk-abcdefghijklmnopqrstuvwxyz0123456789"}}), out);
         assert_eq!(failed.status, DoneStatus::Errored);
         assert!(failed.error.as_deref().unwrap().contains("model quota"));
         assert!(!failed.error.as_deref().unwrap().contains("sk-abcdefghijklmnopqrstuvwxyz0123456789"), "secrets are redacted");
-        assert_eq!(conclude(&json!({"status": "canceled"}), out).status, DoneStatus::Interrupted);
-        let unknown = conclude(&json!({"status": "acceptance_unknown", "scanId": "s"}), out);
+        assert_eq!(concluded(&json!({"status": "canceled"}), out).status, DoneStatus::Interrupted);
+        let unknown = concluded(&json!({"status": "acceptance_unknown", "scanId": "s"}), out);
         assert_eq!(unknown.status, DoneStatus::Errored);
         assert!(unknown.summary.contains("not run again"));
     }
@@ -1003,7 +1228,7 @@ echo '{"jsonrpc":"2.0","id":"run","result":{"version":2,"status":"completed","sc
         if wait {
             env.insert("FAKE_MODE".to_owned(), "wait".to_owned());
         }
-        HostedSpec { cli: fake_cli(dir), env, repository: dir.to_owned(), args, params, output, model: "gpt-6-sol".into(), kill_grace: Duration::from_millis(200) }
+        HostedSpec { cli: fake_cli(dir), env, repository: dir.to_owned(), args, params, output, in_vm: false, model: "gpt-6-sol".into(), kill_grace: Duration::from_millis(200) }
     }
 
     /// The CLI is given `scan --host --diff=<ref>` and the `run` request;

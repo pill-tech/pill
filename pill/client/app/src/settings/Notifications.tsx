@@ -16,7 +16,7 @@ import { useModel } from "../model";
 import { send, status, the, useRow, useRows } from "../sync";
 import { ASSISTANT_NAME, str } from "../ui";
 import { getPlatform } from "../platform";
-import type { PermissionState } from "../platform";
+import { askPushPermission, pushPermission, readPushPermission } from "../shell/pushPermission";
 import { plainWords } from "../shell/refusals";
 import { toast } from "../kit/Toast";
 import { Btn } from "../kit/Button";
@@ -204,12 +204,8 @@ function ChannelSwitch(props: { value: ChannelKey; onChange: (v: ChannelKey) => 
 
 /** This device's OS permission, asked again on demand. */
 function usePermission() {
-  const [state, setState] = createSignal<PermissionState | null>(null);
-  void getPlatform()
-    .push.permission(false)
-    .then(setState, () => setState("denied"));
-  const ask = async () => setState(await getPlatform().push.permission(true));
-  return { state, ask };
+  void readPushPermission();
+  return { state: pushPermission, ask: askPushPermission };
 }
 
 function NotificationsPage(props: { go: SettingsGo }): JSX.Element {

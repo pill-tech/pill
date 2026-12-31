@@ -348,6 +348,65 @@ fn a_check_in_in_a_vm_of_its_own_is_told_of_no_bare_machine() {
     assert!(waits.contains(told[0]), "told to that check-in: {waits}");
 }
 
+/// The same check-in while it runs blocked on an ask of its own: it is told
+/// word for word for its next turn all the same (#27655), so it is weighed
+/// by where it is kept, never by its role alone.
+#[test]
+fn a_blocked_check_in_in_a_vm_of_its_own_is_told_of_no_bare_machine() {
+    let Two { mut w, office, mac, path, .. } = two("blocked-check-in-vm");
+    let on_mac = |w: &mut World| {
+        let (thread, _) = worker(w, &office);
+        w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: Some(ExecTarget::Node { node: mac.clone() }), continue_with: None }));
+        thread
+    };
+    let first = on_mac(&mut w);
+    fails(&mut w, &first, FULL);
+    let check_in = w.store.find::<Project>(office.as_str()).unwrap().unwrap().check_in.expect("the check-in told of it");
+    // It runs, what it was told taken, and blocks on an ask of its own.
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: check_in.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "{:?}", started.output);
+    for message in row(&w, &check_in).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: check_in.clone(), message: message.id })).unwrap();
+    }
+    let mut part = PartKind::Text.example();
+    part["id"] = "p1".into();
+    w.ok(
+        World::agent(&check_in),
+        Command::AskRaise(AskRaise {
+            retention_sources: Default::default(),
+            kept_media: Vec::new(),
+            deliverables: Vec::new(),
+            project: None,
+            id: None,
+            item: None,
+            thread: Some(check_in.clone()),
+            to: None,
+            title: "Which budget?".into(),
+            attachments: Vec::new(),
+            blocking: true,
+            gate: None,
+            gates: Vec::new(),
+            parts: vec![serde_json::from_value(part).unwrap()],
+            together: false,
+            brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+            blocks: Vec::new(),
+        }),
+    );
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.target', ?1) WHERE id = ?2", [format!("vm:{mac}").as_str(), check_in.as_str()]).unwrap(), 1);
+    drop(raw);
+    assert_eq!(row(&w, &check_in).state, ThreadState::Running, "the premise");
+    assert!(row(&w, &check_in).queued.is_empty(), "the premise: nothing waits in it");
+
+    let second = on_mac(&mut w);
+    let failed = fails(&mut w, &second, FULL);
+    let told: Vec<&Event> = events_of(&failed.events, EventKind::HiveTold).into_iter().filter(|e| e.detail["why"].as_str().is_some_and(|why| why.contains(second.as_str()))).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].detail["thread"], check_in.as_str(), "told to that check-in");
+    let waits: String = row(&w, &check_in).queued.iter().map(|message| message.text.as_str()).collect();
+    assert!(waits.contains(UNTOLD) && !waits.contains(FULL), "{waits}");
+}
+
 /// A thread set to run in any sandbox ran in one of a provider its reader is
 /// not told of: why it failed is not told, though the words name nothing. Nor
 /// is it kept on a routine's run for work the provider no longer serves.

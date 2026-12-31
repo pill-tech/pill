@@ -143,11 +143,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   image is installed. For each harness you have in Settings, and no other, the node downloads the
   Linux build for the machine's own processor (x86_64 or arm64) that the image does not carry, at the
   version this release pins, and checks every archive against its pinned SHA-256 before it is
-  unpacked. Claude Code, Codex, Codex Security, OpenCode and Pi come from `registry.npmjs.org`,
-  Antigravity from `dl.google.com` and `storage.googleapis.com`, and Muse Code from
-  `lookaside.facebook.com` (on Windows, Claude Code and Codex alone). They are 130 to 515 MB each,
-  Pi less. They run inside the VM only, and no VM can write them. The `User-Agent` header names only
-  the node's release (`pill-node/<version>`), and to Muse Code's server the launcher it serves
+  unpacked. Claude Code, Codex, Codex Security, OpenCode, Pi and Cursor come from
+  `registry.npmjs.org`, Antigravity from `dl.google.com` and `storage.googleapis.com`, Muse Code from
+  `lookaside.facebook.com`, Devin from `static.devin.ai`, fx from `releases.fx.sh`, Grok from `x.ai`,
+  and Hermes from `files.pythonhosted.org` (on Windows, not Cursor, Devin, fx, Grok
+  or Hermes). Most are 90 to 515 MB each; Pi, Cursor and fx are less. They run inside the VM only,
+  and no VM can write them. The `User-Agent` header names only the node's release
+  (`pill-node/<version>`), and to Muse Code's server the launcher it serves
   (`muse-code/launcher-4`). It downloads each once per pinned version, and tries again after a minute,
   5, 15 and 60 minutes while it fails. `PILL_VM_AUTO_FETCH=0` turns this off too.
 - **A harness's requests from an Isolated VM.** A harness in a VM holds no credential: the node adds
@@ -156,7 +158,12 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   place, `cloudcode-pa.googleapis.com`, with a certificate made for that run alone whose key never
   enters the VM; it takes one request there (`v1internal:loadCodeAssist`), adds your sign-in, and
   sends it on to Google. Where that sign-in is one the node holds itself, it is renewed at
-  `oauth2.googleapis.com`. What else that harness asks over HTTPS passes through untouched, to port
+  `oauth2.googleapis.com`. For Cursor the node trades your API key for a session's token at
+  `api2.cursor.sh` itself, as Cursor's own SDK does, keeps that token out of the VM, and asks
+  `api.cursor.com` for your models with the key; for Devin it puts your key in the one field of a
+  request's body that holds it, as well as in its header. Devin starts no session without asking who
+  is signed in (`GetUserStatus`), so your Devin account's name and email address do reach the VM. What
+  else Antigravity on a Google account asks over HTTPS passes through untouched, to port
   443 of public addresses only, and never to this machine's own.
 - **`pill-node` for cloud sandboxes (`releases.pill.dev`).** Only once you add a sandbox provider
   that runs threads. When the hub starts a thread's cloud sandbox, wakes one whose `pill-node` is too
@@ -268,15 +275,17 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   relay of your own, links are on that relay's address, or on the origin
   `PILL_LINK_DOWNLOADS_ORIGIN` on the hub names (an `https://` origin that reaches your relay).
 - **Public card links (`cards.pill.link`).** Only while you keep the relay on, only where the hub is
-  told that cards are served (`PILL_LINK_CARDS_ORIGIN` names the address), and only for a card shared
-  as a public link on your word, your approval or a standing permission you gave; any other card
-  shows in Pill alone. The hub never connects to `cards.pill.link` itself: it answers each request
+  told that cards are served (`PILL_LINK_CARDS_ORIGIN`, set on the hub and the same on the relay,
+  names the address), and only for a card shared as a public link on your word, your approval or a
+  standing permission you gave; any other card shows in Pill alone. The hosted relay does not serve
+  cards yet. The hub never connects to `cards.pill.link` itself: it answers each request
   for `/c/<hub>/<token>` over its relay connection. **A public card is not end to end encrypted**: it
   is HTTPS to the relay, which passes on the page, its files, a password typed to open it and
   anything sent from it, and could read them. The relay stores none of its content. Anyone who has
   the link can open it, with its password if it has one, until you turn it off or it runs out: after
   7 days unless it was given another end (365 days at most) or none. With a relay of your own, links
-  can be on that relay's address instead (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` on both).
+  can be on that relay's address instead (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` on the hub and the
+  relay).
 - **Agent CLIs.** Agents run the CLIs you pick (Claude Code, Codex and others), and those talk to
   their own providers. A node installs those CLIs when you ask, or when a thread needs one that is
   not there yet, from the npm registry (`registry.npmjs.org`), Meta (`lookaside.facebook.com`, for
@@ -351,6 +360,37 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   These requests, and those to Pill's QuickBooks sign-in broker, to Intuit and to Google Workspace
   for your documents, which go out the same way, carry a `User-Agent` header that names only the
   app's version (`Pill/<version>`), unless the integration sets its own.
+- **Built-in integrations' sign-in checks.** Only for a profile of one of the integrations below,
+  where the program or server has no free check of its own that proves the sign-in. Pill asks the
+  service itself, with one request that changes nothing there: when the sign-in is tested, in setup
+  or later (by you or an agent), and in the background health check, about every 30 minutes (hourly
+  once it is found signed out), never while the integration is paused or disconnected. The node that
+  hosts the profile makes it, with the secret it keeps for that profile:
+  - WordPress (WP-CLI), signed in to a site: `GET <your site>/wp-json/wp/v2/users/me`, with your
+    username and application password as Basic auth.
+  - Resend: `GET https://api.resend.com/domains`, with the API key as `Authorization: Bearer`.
+  - Figma and Figma Code Connect: `GET https://api.figma.com/v1/me`, with the token in
+    `X-Figma-Token`.
+  - Zotero: `GET https://api.zotero.org/keys/current`, with the key in `Zotero-API-Key`.
+  - vdirsyncer, signed in with a password: a CalDAV `PROPFIND` (`Depth: 0`, asking only who is signed
+    in) with your username or email and that password as Basic auth, to `https://caldav.icloud.com/`,
+    `https://caldav.fastmail.com/dav/calendars`, `<your Nextcloud>/remote.php/dav/`, or the calendar
+    address you gave for another server. Its Google sign-in has no such check.
+
+  RentCast is a hosted server, so the hub makes its check, as above:
+  `GET https://api.rentcast.io/v1/avm/value`, with the key in `X-Api-Key` and no property named, so
+  that a working key is answered with an error that is not billed. Should one ever be answered as a
+  call that may be billed, the background check stops until a test passes. The check is in the hub
+  ahead of the integration, which Pill does not ship yet; nothing is sent until it does and you set
+  it up.
+
+  Each goes over `https://` alone, to a host looked up once: every address it gives must be public
+  (never this machine, your local network or your tailnet), and the request goes only to an address
+  checked that way. No redirect is followed, so the secret goes to no other host. A service's fixed
+  address must also be on a host its manifest names in `permissions.network`. Pill keeps nothing of
+  the answer but whether the sign-in passed, or why not. A plugin of your own never gets one of these
+  checks, even under the same id. The node's requests carry no `User-Agent`; the hub's carries
+  `Pill/<version>`.
 - **QuickBooks Online sign-ins (`oauth.pill.dev`).** Only for a QuickBooks integration profile.
   Intuit gives sign-ins only to an app that keeps a secret, so Pill's own broker at
   `oauth.pill.dev` keeps that secret and stores nothing else. When you sign in, the hub reads
@@ -1180,7 +1220,8 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   - The check that no word of the caller's names a path outside its folder reads words: host paths,
     and variables expanded into one; where the manifest says so (`runtime.block_coder_paths`:
     auto-editor, Beancount, FFmpeg, hledger, ImageMagick, MediaInfo, pandoc, samtools), schemes and
-    coders aimed at one (`text:/etc/passwd`); and where it says so
+    coders aimed at one (`text:/etc/passwd`) and one spelled with percent-escapes
+    (`%2Fetc%2Fpasswd`, which pandoc decodes); and where it says so
     (`runtime.block_bare_env_vars`: Email, Beancount), bare variables. A manifest's
     `runtime.blocked_arg_substrings` (`${` on Email, `:file` on Cloudflare) refuses a word holding
     one anywhere in it, on local and proxied runs alike. A drive-relative path (`C:x`) is checked

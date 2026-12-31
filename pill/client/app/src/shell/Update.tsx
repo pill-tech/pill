@@ -263,12 +263,12 @@ async function reloadAsked(): Promise<void> {
 const availableText = (version: string): string => (plainVersion(version) ? t("shell.update.available", { version: plainVersion(version) }) : t("shell.update.anAvailable"));
 
 /** The desktop app's own update staged, as its toast and the announcer say it. */
-const installText = (version: string): string => t("shell.update.readyToInstall", { version: plainVersion(version) });
+const installText = (version: string): string => t("shell.update.versionReady", { version: plainVersion(version) });
 
 /** The desktop app's update that did not go, said once: its swap failed, or a download begun by the person did. */
 export const FAILED_TOAST = "app-update-failed";
 
-/** The update's card in the kit's stack: "Update ready", "0.3.0 ready to install" and "0.3.0 is available" change it in place. */
+/** The update's card in the kit's stack: "Update ready", "0.3.0 ready" and "0.3.0 is available" change it in place. */
 export const UPDATE_TOAST = "app-update";
 
 /**
@@ -280,7 +280,7 @@ export const UPDATE_TOAST = "app-update";
  * (UNIFIED_SPEC 7.1, 7.12). "Update ready" says the version it reloads into under it (a chunk-only reload names none).
  * The release found is said only while the member's In-app alerts for updates are on (Settings, Notifications);
  * "Update ready" always is: the page runs behind its hub until it reloads.
- * Between the two, in the desktop app: its own update is staged, "0.3.0 ready to install", whose "Restart" puts it in
+ * Between the two, in the desktop app: its own update is staged, "0.3.0 ready", whose "Restart" puts it in
  * (Updates asks first while threads run on this computer). It follows the same In-app alerts, and leaves by itself as
  * any toast with an action does: the update goes in at the next quit all the same. Seen on Updates, it is not put up
  * after. One that failed is said too, whatever the alerts: "0.3.0 not installed", "0.3.0 not downloaded".

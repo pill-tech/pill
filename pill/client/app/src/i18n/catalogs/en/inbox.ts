@@ -323,6 +323,7 @@ export const inbox = english("inbox", {
   "spend.newRequest": "New request required",
   "spend.changed": "Amount or currency changed",
   "spend.unconfirmed": "Cancellation not confirmed",
+  "spend.notCancelled": "Not cancelled",
   "spend.heading": "Approve this spend in Link",
   "spend.heldHeading": "Check this spend in Link",
   "spend.doneHeading": "Spend in Link",

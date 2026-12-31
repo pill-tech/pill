@@ -91,8 +91,12 @@
 //!   ([`unconfirmed`]), for the member to check again. The cancel goes
 //!   out at once; what came of it is written in the request's turn, and never
 //!   over a newer end ([`denied_in_inbox`]).
-//!   `integration.spend_check` checks one now, and finishes a denial a
-//!   stopped hub left (an ask that does not say Link ended it). The outward
+//!   `integration.spend_check` checks one now, and cancels it again. A no the
+//!   hub was still carrying out as it stopped, its ask saying nothing of what
+//!   came of it, is taken up as the hub starts ([`denials_left`],
+//!   [`resume_denials`]): a hub that stops ends no such cancel as one that Link
+//!   did not confirm, and what it knew by then is on the ask
+//!   ([`keep_let_through`]). The outward
 //!   action is never the proof: any thread it is shown to may write it.
 //! - **A card's number, never in a transcript** ([`include_card_check`]):
 //!   `--include card` runs only with `--output-file` naming a file (never
@@ -137,6 +141,10 @@ const SPEND_RETRY_MS: u64 = 15 * 60 * 1000;
 const SPEND_BACKOFF_MOST: Duration = Duration::from_secs(60);
 /// How long a wallet's or a request's run may take on its machine.
 const RUN_MS: u64 = 30_000;
+/// How long after the hub starts a no it left undone waits for the machine
+/// that keeps its Link account: that one connects again on its own, and Link
+/// can be asked nothing before it does.
+const RESUME_WITHIN: Duration = Duration::from_secs(60);
 /// The longest nickname a wallet keeps.
 pub const NICKNAME_MOST: usize = 80;
 /// The longest error said of a wallet.
@@ -589,10 +597,10 @@ fn millis_of(value: Option<&Value>) -> Option<Millis> {
 
 /// A step-up as the part keeps it: `type` its kind, its message plain
 /// words, its page `https`, its resolution an id. What the hub alone says of
-/// a request the member denied ([`SPEND_NOT_CANCELLED`],
-/// [`SPEND_CANCEL_UNCONFIRMED`]) is never Link's to say.
+/// a request, why a yes is none here ([`HOLDS`]) or that a denied one is not
+/// known to be cancelled ([`SPEND_CANCEL_UNCONFIRMED`]), is never Link's to say.
 fn next_action_of(raw: &Map<String, Value>) -> Option<SpendNextAction> {
-    let hubs = |said: &str| [SPEND_NOT_CANCELLED, SPEND_CANCEL_UNCONFIRMED].contains(&said);
+    let hubs = |said: &str| said == SPEND_CANCEL_UNCONFIRMED || HOLDS.contains(&said);
     let kind = word(text(raw, &["type", "kind"]), 64).filter(|kind| !hubs(kind))?;
     Some(SpendNextAction {
         kind,
@@ -793,9 +801,9 @@ pub struct SpendWatchRegistry {
     /// The lines threads' calls wait in, by request id.
     lines: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Requests Link was found to have let through while the member's no to
-    /// them was being carried out: for what comes of that no to say
-    /// ([`through_after_no`]).
-    let_through: Mutex<std::collections::HashSet<String>>,
+    /// them was being carried out, as read there, that their asks could not be
+    /// made to keep ([`through_after_no`]): for what comes of that no to say.
+    let_through: Mutex<HashMap<String, SpendRequest>>,
 }
 
 impl SpendWatchRegistry {
@@ -809,12 +817,12 @@ impl SpendWatchRegistry {
     }
 
     /// Link let `id` through, and the member's no to it is on its way.
-    fn found_through(&self, id: &str) {
-        self.let_through.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned());
+    fn found_through(&self, id: &str, request: &SpendRequest) {
+        self.let_through.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), request.clone());
     }
 
-    /// Whether that was found of `id`, told once.
-    fn take_through(&self, id: &str) -> bool {
+    /// What was found of `id` so, told once.
+    fn take_through(&self, id: &str) -> Option<SpendRequest> {
         self.let_through.lock().unwrap_or_else(PoisonError::into_inner).remove(id)
     }
 
@@ -1136,7 +1144,11 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
                 name_outward(way, thread, id, &mut extra).await;
             }
             let fallback = (asker != *thread).then(|| thread.clone());
-            let denied = Denied { thread: asker, fallback, ask: Some(ask), outward, profile: profile.cloned(), planned: planned.clone(), node: Some(node.clone()), through: request.went_through() };
+            let through = request.went_through().then(|| Box::new(request.clone()));
+            if through.is_some() {
+                keep_let_through(way, &ask, &request).await;
+            }
+            let denied = Denied { thread: asker, fallback, ask: Some(ask), outward, profile: profile.cloned(), planned: planned.clone(), node: Some(node.clone()), through, only_told: false };
             spawn_denied(way, request.id.clone(), denied);
         }
         return extra;
@@ -1230,7 +1242,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     }
     let denied = (printed_yes && told == Some(Told::Denied)).then_some(DENIED_IN_INBOX);
     if let (Some(Told::Denied), Some(ask), true) = (told, &ask, request.went_through()) {
-        through_after_no(way, ask, &request.id).await;
+        through_after_no(way, ask, &request.id, &request).await;
     }
     // A cancel Link was not heard to take, with no ask open to say what comes of
     // it: the thread is told, or it would take the payment for cancelled and make
@@ -2160,9 +2172,22 @@ const UNREADABLE_RESOLUTION: &str = "create_new_spend_request";
 /// Link is back at those (`as_asked`): the hold stays, and the very amount asked
 /// for would read as the one that changed.
 fn held_step(kind: &str, request: &SpendRequest, as_asked: bool) -> SpendNextAction {
-    let said = Some(request.amount_said()).filter(|amount| kind == TERMS_CHANGED && !as_asked && !amount.is_empty()).map(|amount| format!("Link approved {amount}. {UNREADABLE_SAID}"));
-    let said = said.filter(|words| SpendLink::word_ok(words, SPEND_MESSAGE_MOST) && !SpendLink::holds_card_number(words));
+    let said = approved_said(request).filter(|_| kind == TERMS_CHANGED && !as_asked).map(|said| format!("{said} {UNREADABLE_SAID}"));
     SpendNextAction { kind: kind.to_owned(), display_message: Some(said.unwrap_or_else(|| UNREADABLE_SAID.to_owned())), action_url: None, resolution: Some(UNREADABLE_RESOLUTION.to_owned()) }
+}
+
+/// What Link approved, in the hub's words (`Link approved 30.00 USD.`): none
+/// where its amount is not known.
+fn approved_said(request: &SpendRequest) -> Option<String> {
+    let said = Some(request.amount_said()).filter(|amount| !amount.is_empty()).map(|amount| SpendLink::approved_said(&amount));
+    said.filter(|words| SpendLink::word_ok(words, SPEND_MESSAGE_MOST - UNREADABLE_SAID.len() - 1) && !SpendLink::holds_card_number(words))
+}
+
+/// The same, only where that is not what the ask, as it stands, asks for.
+fn approved_other(request: &SpendRequest, stands: &Standing) -> Option<String> {
+    let mut read = request.clone();
+    read.read_in(&stands.currency);
+    approved_said(&read).filter(|_| !stands.asks_for(&read))
 }
 
 /// What `hub.ask_spend_status` says of a request: its status, step-up and
@@ -2325,7 +2350,7 @@ async fn follow(way: std::sync::Arc<WayIn>, id: String, epoch: u64) {
 enum By {
     /// The hub, following it.
     Follow,
-    /// The member (`Check status`).
+    /// The member (`Check status`, or `Cancel again` after their no).
     Member,
 }
 
@@ -2451,7 +2476,7 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Chec
             }
             Err(why) => {
                 if let Some(ask) = &watch.ask {
-                    through_after_no(way, ask, id).await;
+                    through_after_no(way, ask, id, &request).await;
                 }
                 // An ask that waits still, its yes not held, is asked after
                 // for a while, as when a thread's call could not be looked into.
@@ -2496,7 +2521,7 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Chec
     // it through.
     if told == Told::Denied {
         if through {
-            through_after_no(way, ask, id).await;
+            through_after_no(way, ask, id, &request).await;
         }
         return Ok(Checked { status: "requires_action".into(), settled: false, ended: true, owed: watch.owed });
     }
@@ -2548,8 +2573,12 @@ struct Denied {
     profile: Option<IntegrationProfileRow>,
     planned: Planned,
     node: Option<NodeId>,
-    /// Link's own word, since they said no, is that it let it through.
-    through: bool,
+    /// Link's own word, since they said no, is that it let it through: as read
+    /// then.
+    through: Option<Box<SpendRequest>>,
+    /// Where Link says nothing of it, nothing is written of it either
+    /// ([`resume_denial`]).
+    only_told: bool,
 }
 
 fn spawn_denied(way: &WayIn, id: String, denied: Denied) {
@@ -2591,6 +2620,11 @@ pub fn listen(way: &std::sync::Arc<WayIn>) {
 /// spend ask cancels its request at Link and says so on its action; any
 /// answer ends its watch. Anything else is left as it is.
 pub async fn answered_in_inbox(way: &WayIn, ask: &AskId) {
+    carry_out(way, ask, false).await;
+}
+
+/// [`answered_in_inbox`], `only_told` as [`Denied`] says.
+async fn carry_out(way: &WayIn, ask: &AskId, only_told: bool) {
     let id = ask.clone();
     let found = way.record.read(move |store| from_ask(store, &id, None)).await;
     let Ok(Some(found)) = found else { return };
@@ -2603,8 +2637,127 @@ pub async fn answered_in_inbox(way: &WayIn, ask: &AskId) {
     if over_at_link(way, &found.ask).await {
         return;
     }
-    let denied = Denied { thread, fallback: None, ask: Some(found.ask), outward: outward_of(way, &found.id).await, profile: found.profile, planned: found.planned, node: found.node, through: false };
+    let denied = Denied { thread, fallback: None, ask: Some(found.ask), outward: outward_of(way, &found.id).await, profile: found.profile, planned: found.planned, node: found.node, through: None, only_told };
     denied_in_inbox(way, &denied, &found.id).await;
+}
+
+/// Whether the member said no on `ask` and it says nothing yet of what came of
+/// that at Link: the no is being carried out, or the hub stopped before it was.
+fn undone(ask: &Ask) -> bool {
+    Standing::of(ask).is_some_and(|stands| stands.denied() && !stands.over && stands.hold != Some(SPEND_NOT_CANCELLED)) && !says_unconfirmed(ask)
+}
+
+/// The noes a hub was still carrying out as it stopped, by the machine that
+/// keeps each one's Link account: the last given first, for that is the one
+/// whose request can most likely still go on.
+pub(crate) type LeftUndone = HashMap<Option<NodeId>, Vec<AskId>>;
+
+/// What there is of them at a start. The record alone says which, so one this
+/// start does not get to is the next one's. Read before anybody can answer an ask
+/// here: a no given from then on is carried out from its answer ([`listen`]). An
+/// ask that cannot be read, or whose account cannot, is said in the log and left
+/// out, in the way of no other.
+pub(crate) async fn denials_left(way: &WayIn) -> LeftUndone {
+    let read = way.record.read(|store| {
+        let mut asks: Vec<Ask> = store.provider_spend_asks()?.into_iter().filter(undone).collect();
+        asks.sort_by_cached_key(|ask| std::cmp::Reverse((denied_at(ask), ask.raised.at, ask.id.to_string())));
+        let mut left = LeftUndone::new();
+        for ask in asks {
+            match from_ask(store, &ask.id, None) {
+                Ok(Some(found)) => left.entry(found.node).or_default().push(found.ask),
+                Ok(None) => {}
+                Err(err) => eprintln!("pill-hub: the Stripe Link spend request of {}, denied in Inbox as this hub stopped, was not read: {err}", ask.id),
+            }
+        }
+        Ok(left)
+    });
+    read.await.unwrap_or_else(|err| {
+        eprintln!("pill-hub: the Stripe Link spend requests denied in Inbox as this hub stopped were not read: {err}");
+        LeftUndone::new()
+    })
+}
+
+/// When the member said no on `ask`; when it was raised, where that is not known.
+fn denied_at(ask: &Ask) -> Millis {
+    ask.parts.iter().find(|part| matches!(part.spec, PartSpec::Spend { .. })).and_then(|part| part.answer.as_ref()).map_or(ask.raised.at, |answer| answer.at)
+}
+
+/// Takes each of `left` up again ([`resume_denial`]), or its request could go on
+/// at Link with nothing said of it. To be called once machines can connect: they
+/// have [`RESUME_WITHIN`] from now. Those of one machine go one after another,
+/// and wait on no other machine. The tasks it goes on in are the hub's to end
+/// before it lets its machines go, or a cancel cut short by that would pass for
+/// one Link did not confirm: what they have not done is the next start's.
+pub(crate) fn resume_denials(way: &Arc<WayIn>, left: LeftUndone) -> Vec<tokio::task::JoinHandle<()>> {
+    resume_within(way, left, RESUME_WITHIN)
+}
+
+fn resume_within(way: &Arc<WayIn>, left: LeftUndone, within: Duration) -> Vec<tokio::task::JoinHandle<()>> {
+    let by = Instant::now() + within;
+    let resumed = left.into_iter().map(|(node, asks)| {
+        let way = way.clone();
+        tokio::spawn(async move {
+            for ask in asks {
+                resume_denial(&way, node.as_ref(), &ask, by).await;
+            }
+        })
+    });
+    resumed.collect()
+}
+
+/// Carries out the member's no on `ask`, as from the answer itself, once `node`,
+/// which keeps its Link account, is connected, or it is `by` and is not: it is
+/// then said not to be confirmed, for the member to try again. Not where
+/// something said meanwhile what came of it (a thread's own call has it
+/// cancelled too).
+///
+/// Two are left as they are where Link says nothing, for a later start to try
+/// again, and say only what Link does:
+///
+/// - One its payment already says ended at Link ([`says_ended`]). Hubs up to
+///   v1.0.3 kept what came of a no there alone, so every one of theirs is found
+///   here. That it is not confirmed after all is no news a silent machine brings.
+///   Its payment is no proof, as any thread may write it: so Link is asked again.
+/// - One that only waited, whose account no machine keeps any more (it was
+///   removed): there is nowhere to cancel it again, so the member could never put
+///   that right. One Link had approved is said all the same: they can look at that
+///   in Link.
+async fn resume_denial(way: &WayIn, node: Option<&NodeId>, ask: &AskId, by: Instant) {
+    let there = match (node, way.files()) {
+        (Some(node), Some(files)) => files.wait_node(node, by.saturating_duration_since(Instant::now())).await,
+        _ => false,
+    };
+    let id = ask.clone();
+    let read = way.record.read(move |store| {
+        let Some(ask) = store.find::<Ask>(id.as_str())?.filter(undone) else { return Ok(None) };
+        let request = ask.parts.iter().find_map(|part| match &part.spec {
+            PartSpec::Spend { spend_request_id: Some(request), .. } => Some(request.clone()),
+            _ => None,
+        });
+        // One that cannot be read may say so too.
+        let ended = request.is_some_and(|request| payment_of(store, &request).map_or(true, |kept| kept.is_some_and(|action| says_ended(&action, &request))));
+        let waited = unconfirmed(&ask, false, None).is_some_and(|(status, _)| status == "pending_approval");
+        Ok(Some((ended, waited)))
+    });
+    let (ended, waited) = match read.await {
+        Ok(Some(stands)) => stands,
+        Ok(None) => return,
+        Err(err) => {
+            eprintln!("pill-hub: a Stripe Link spend request denied in Inbox as this hub stopped was not read: {err}");
+            return;
+        }
+    };
+    if ended && !there {
+        return;
+    }
+    carry_out(way, ask, ended || (node.is_none() && waited)).await;
+}
+
+/// Whether nothing Link did not say itself is to be written of a no any more:
+/// this hub is stopping, or moved, and lets its machines go. A cancel that came to
+/// nothing by then is the next start's to take up ([`denials_left`]).
+fn letting_go(way: &WayIn) -> bool {
+    way.stopping.load(std::sync::atomic::Ordering::SeqCst) || way.record.is_demoted()
 }
 
 /// Where a request stands at Link once the member's no was taken there.
@@ -2613,12 +2766,13 @@ enum AtLink {
     /// It ended with no payment to come: cancelled now, or `expired`,
     /// `denied` or `failed` before.
     Ended(String),
-    /// Link let it through: approved (its cancel not taken), or paid.
-    WentAhead,
+    /// Link let it through: approved (its cancel not taken), or paid. As it
+    /// was read there.
+    WentAhead(Box<SpendRequest>),
     /// Not known to be over: Link did not say (its machine is away), or said
     /// that the request still waits. `through`: it said once that it let it
-    /// through, and nothing since of what became of that.
-    Unknown { through: bool },
+    /// through, as read then, and nothing since of what became of that.
+    Unknown { through: Option<Box<SpendRequest>> },
 }
 
 impl AtLink {
@@ -2626,15 +2780,15 @@ impl AtLink {
     fn of(seen: Result<SpendRequest, String>) -> Self {
         match seen {
             Ok(request) if spend_settles(&request.status) == Some(false) => AtLink::Ended(request.status),
-            Ok(request) if request.went_through() => AtLink::WentAhead,
-            _ => AtLink::Unknown { through: false },
+            Ok(request) if request.went_through() => AtLink::WentAhead(Box::new(request)),
+            _ => AtLink::Unknown { through: None },
         }
     }
 
     /// The same, where Link is known to have let it through before.
-    fn after_through(self, before: bool) -> Self {
+    fn after_through(self, before: Option<Box<SpendRequest>>) -> Self {
         match self {
-            AtLink::Unknown { through } => AtLink::Unknown { through: through || before },
+            AtLink::Unknown { through } => AtLink::Unknown { through: through.or(before) },
             said => said,
         }
     }
@@ -2644,20 +2798,25 @@ impl AtLink {
 /// which Link takes for one it approved too, and says where it stands after.
 /// A run that ended well is no proof (Link's own words: read the status), so
 /// a cancel that printed no ending is followed by a look. One that printed that
-/// Link let it through is remembered where that look says nothing.
-async fn cancel_at_link(way: &WayIn, entry: &Entry, profile: Option<&IntegrationProfileRow>, planned: &Planned, node: &NodeId, id: &str) -> AtLink {
+/// Link let it through, and for what, is remembered where that look says
+/// nothing, and kept on `ask` before it.
+async fn cancel_at_link(way: &WayIn, entry: &Entry, Denied { profile, planned, ask, .. }: &Denied, node: &NodeId, id: &str) -> AtLink {
+    let profile = profile.as_ref();
     let argv: Vec<String> = ["spend-request", "cancel", id, "--format", "json"].iter().map(|w| (*w).to_owned()).collect();
-    let mut through = false;
+    let mut through = None;
     match run(way, entry, profile, On { planned, node, follows: true }, CapabilityTier::Standard, &argv).await {
         Ok(out) if out.exit_code == Some(0) => match spend_request(&out.stdout).filter(|request| request.id == id) {
             Some(request) if spend_settles(&request.status) == Some(false) => return AtLink::Ended(request.status),
-            printed => through = printed.is_some_and(|request| request.went_through()),
+            printed => through = printed.filter(SpendRequest::went_through).map(Box::new),
         },
         Ok(out) => eprintln!("pill-hub: a Stripe Link spend request denied in Inbox was not cancelled at Link: {}", error_of(&out)),
         Err(err) => {
             eprintln!("pill-hub: a Stripe Link spend request denied in Inbox was not cancelled at Link: {err}");
-            return AtLink::Unknown { through: false };
+            return AtLink::Unknown { through: None };
         }
+    }
+    if let (Some(request), Some(ask)) = (&through, ask) {
+        keep_let_through(way, ask, request).await;
     }
     AtLink::of(look(way, profile, planned, node, id).await).after_through(through)
 }
@@ -2678,8 +2837,8 @@ async fn cancel_at_link(way: &WayIn, entry: &Entry, profile: Option<&Integration
 async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> AtLink {
     let entry = way.custom_plugins.for_owner().get(INTEGRATION).cloned();
     let mut at = match (entry, &denied.node) {
-        (Some(entry), Some(node)) => cancel_at_link(way, &entry, denied.profile.as_ref(), &denied.planned, node, id).await,
-        _ => AtLink::Unknown { through: false },
+        (Some(entry), Some(node)) => cancel_at_link(way, &entry, denied, node, id).await,
+        _ => AtLink::Unknown { through: None },
     };
     let line = registry().line(id);
     let _turn = line.lock().await;
@@ -2691,12 +2850,30 @@ async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> AtLink {
     };
     let over = stands.as_ref().is_ok_and(|stands| stands.as_ref().is_some_and(|stands| stands.over));
     // An ask that could not be read may say it is over too.
-    if let (true, AtLink::WentAhead, Some(node)) = (over || stands.is_err(), &at, &denied.node) {
-        at = AtLink::of(look(way, denied.profile.as_ref(), &denied.planned, node, id).await).after_through(true);
+    if let (true, AtLink::WentAhead(before), Some(node)) = (over || stands.is_err(), &at, &denied.node) {
+        let before = before.clone();
+        at = AtLink::of(look(way, denied.profile.as_ref(), &denied.planned, node, id).await).after_through(Some(before));
     }
-    at = at.after_through(registry().take_through(id) || denied.through);
+    at = at.after_through(registry().take_through(id).map(Box::new)).after_through(denied.through.clone());
     if over && matches!(at, AtLink::Unknown { .. }) {
         return AtLink::Ended(DENIED.to_owned());
+    }
+    if let AtLink::Unknown { through } = &at {
+        if let Some(ask) = denied.ask.as_ref().filter(|_| letting_go(way)) {
+            let id = ask.clone();
+            // One that says already that it is not confirmed is not taken up
+            // again: what Link said of it is said now. Not to be read is no word
+            // that it says so.
+            if way.record.read(move |store| Ok(store.find::<Ask>(id.as_str())?.as_ref().is_some_and(undone))).await.unwrap_or(true) {
+                if let Some(request) = through {
+                    keep_let_through(way, ask, request).await;
+                }
+                return at;
+            }
+        }
+        if denied.only_told && through.is_none() {
+            return at;
+        }
     }
     let request = id.to_owned();
     let kept = way.record.read(move |store| payment_of(store, &request)).await;
@@ -2710,15 +2887,33 @@ async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> AtLink {
     let outward = denied.outward.clone().or_else(|| kept.ok().flatten().map(|action| action.id));
     // Known not to be cancelled, no word at all says less of it.
     let let_through = stands.as_ref().is_ok_and(|stands| stands.as_ref().is_some_and(|stands| stands.hold == Some(SPEND_NOT_CANCELLED)));
+    // That Link approved it is said there as on the ask, whichever try found it.
+    let approved = match (&at, &denied.ask) {
+        (AtLink::Unknown { through: None }, Some(ask)) => {
+            let ask = ask.clone();
+            way.record.read(move |store| Ok(store.find::<Ask>(ask.as_str())?.as_ref().and_then(|ask| unconfirmed(ask, false, None)))).await.ok().flatten().is_some_and(|(status, _)| status == "requires_action")
+        }
+        (AtLink::Unknown { through }, _) => through.is_some(),
+        _ => false,
+    };
     if let Some(outward) = outward {
         const LET_THROUGH: &str = ", but Link let it through and did not cancel it: check the payment in Link";
         let (status, came) = match &at {
-            AtLink::Ended(status) if status.starts_with("cancel") => (Some(OutwardActionStatus::Cancelled), " and cancelled at Link".to_owned()),
+            AtLink::Ended(status) if status.starts_with("cancel") => (Some(OutwardActionStatus::Cancelled), CANCELLED_CAME.to_owned()),
             AtLink::Ended(status) => (Some(OutwardActionStatus::Cancelled), format!(", {status} at Link")),
-            AtLink::WentAhead => (Some(OutwardActionStatus::Open), LET_THROUGH.to_owned()),
-            AtLink::Unknown { .. } => (opens.then_some(OutwardActionStatus::Open), if let_through { LET_THROUGH } else { ", not confirmed as cancelled at Link" }.to_owned()),
+            AtLink::WentAhead(_) => (Some(OutwardActionStatus::Open), LET_THROUGH.to_owned()),
+            AtLink::Unknown { .. } => {
+                let came = if let_through {
+                    LET_THROUGH
+                } else if approved {
+                    ", approved at Link and not confirmed as cancelled there"
+                } else {
+                    ", not confirmed as cancelled at Link"
+                };
+                (opens.then_some(OutwardActionStatus::Open), came.to_owned())
+            }
         };
-        let summary = format!("Stripe Link spend request {id} denied in Inbox{came}");
+        let summary = format!("{}{came}", denied_said(id));
         let mut took = mark_outward(way, &denied.thread, id, &outward, status, &summary).await;
         if let (Took::Never, Some(fallback)) = (took, denied.fallback.as_ref().filter(|fallback| **fallback != denied.thread)) {
             took = mark_outward(way, fallback, id, &outward, status, &summary).await;
@@ -2736,16 +2931,42 @@ async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> AtLink {
 /// What a denied ask says of a request that ended at Link with nothing more
 /// to tell the member: their own no.
 const DENIED: &str = "denied";
+/// How a denied request's payment says that it was cancelled ([`denied_said`]
+/// before it), as every hub has since v1.0.0.
+const CANCELLED_CAME: &str = " and cancelled at Link";
+
+/// How a denied request's payment starts, before what came of the no.
+fn denied_said(id: &str) -> String {
+    format!("Stripe Link spend request {id} denied in Inbox")
+}
+
+/// Whether the payment of request `id` says, in the hub's words, that it ended at
+/// Link: denied in Inbox and cancelled there, or over before; or, as a hub up to
+/// v1.0.3 wrote over that once a thread's own call found it, only how it ended
+/// ([`upsert_outward`]). Not one that says only that it was denied (up to v1.0.3 a
+/// cancel that did not take), nor one not confirmed. A hint, never the proof: any
+/// thread may write it.
+fn says_ended(action: &OutwardAction, id: &str) -> bool {
+    if action.status != OutwardActionStatus::Cancelled {
+        return false;
+    }
+    let ended = |word: &str| spend_settles(word) == Some(false);
+    if let Some(came) = action.summary.strip_prefix(&denied_said(id)) {
+        return came == CANCELLED_CAME || came.strip_prefix(", ").and_then(|came| came.strip_suffix(" at Link")).is_some_and(ended);
+    }
+    action.summary.strip_prefix("Stripe Link spend request ").and_then(|said| said.split(',').next()).is_some_and(ended)
+}
 
 /// What an ask the member denied says while its request is not known to be
 /// cancelled ([`SPEND_CANCEL_UNCONFIRMED`]), Link having said nothing, or that
 /// it still waits: the status it is told, and its step. One Link let through,
-/// before their no or since (`seen`), is told apart by its status, for the
-/// record tells the member of it in Inbox. Why its yes was held stays, and of
-/// what that said only what Link approved: the rest was of a request they still
-/// wanted. None for one known to be over, or known not to be cancelled: no word
+/// before their no or since (`seen`, and `read` as it was found then), is told
+/// apart by its status, for the record tells the member of it in Inbox. Why its
+/// yes was held stays, and of what that said only what Link approved: the rest was
+/// of a request they still wanted. `read` says that newer, where it is not what was
+/// asked for. None for one known to be over, or known not to be cancelled: no word
 /// at all takes neither back.
-fn unconfirmed(ask: &Ask, seen: bool) -> Option<(String, SpendNextAction)> {
+fn unconfirmed(ask: &Ask, seen: bool, read: Option<&SpendRequest>) -> Option<(String, SpendNextAction)> {
     let stands = Standing::of(ask).filter(|stands| stands.denied() && !stands.over && stands.hold != Some(SPEND_NOT_CANCELLED))?;
     let (kept, step) = ask.parts.iter().find_map(|part| match &part.spec {
         PartSpec::Spend { approval_status, next_action, .. } => Some((approval_status.as_deref().unwrap_or_default(), next_action.as_ref())),
@@ -2756,29 +2977,86 @@ fn unconfirmed(ask: &Ask, seen: bool) -> Option<(String, SpendNextAction)> {
     // apart, which said the same status of any: no word that Link let it through.
     let through = seen || stands.hold.is_some() || outward_status(kept) == OutwardActionStatus::Resolved || (kept == "requires_action" && step.is_some_and(|step| step.resolution.as_deref() == Some(SPEND_CANCEL_UNCONFIRMED)));
     let status = if through { "requires_action" } else { "pending_approval" };
-    let said = step.filter(|_| stands.hold.is_some()).and_then(|step| step.display_message.as_deref());
+    // Nor is what a try before this one said Link approved lost to one that heard nothing.
+    let said_before = |step: &&SpendNextAction| step.resolution.as_deref() == Some(SPEND_CANCEL_UNCONFIRMED) && step.display_message.as_deref().and_then(SpendLink::approved_sum).is_some();
+    let said = step.filter(|step| stands.hold.is_some() || said_before(step)).and_then(|step| step.display_message.as_deref());
     let said = said.map(|said| said.strip_suffix(UNREADABLE_SAID).unwrap_or(said).trim()).filter(|said| !said.is_empty()).map(str::to_owned);
+    let said = read.and_then(|read| approved_other(read, &stands)).or(said);
     Some((status.to_owned(), SpendNextAction { kind: stands.hold.unwrap_or(SPEND_CANCEL_UNCONFIRMED).to_owned(), display_message: said, action_url: None, resolution: Some(SPEND_CANCEL_UNCONFIRMED.to_owned()) }))
 }
 
-/// Link let request `id` through, found once the member had said no on `ask`.
-/// What comes of that no says so where nothing else is known by then: nothing is
-/// written while it is on its way, or a request cancelled as they asked would
-/// be told of first. One it is already said of, as not confirmed, says so now.
-/// To be called in the request's turn.
-async fn through_after_no(way: &WayIn, ask: &AskId, id: &str) {
-    let row = ask.clone();
-    let said = way.record.read(move |store| {
-        let Some(ask) = store.find::<Ask>(row.as_str())? else { return Ok(None) };
-        let said = ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::Spend { next_action: Some(next), .. } if next.kind == SPEND_CANCEL_UNCONFIRMED || next.resolution.as_deref() == Some(SPEND_CANCEL_UNCONFIRMED)));
-        Ok(unconfirmed(&ask, true).map(|_| said))
-    });
-    match said.await {
-        Ok(None) => {}
-        Ok(Some(true)) => denial_to_ask(way, ask, id, &AtLink::Unknown { through: true }).await,
-        // Not to be read is no word that nothing is on its way.
-        Ok(Some(false)) | Err(_) => registry().found_through(id),
+/// Whether an ask says already that its request is not known to be cancelled, as
+/// a hub from before one Link let through was told apart said it too.
+fn says_unconfirmed(ask: &Ask) -> bool {
+    ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::Spend { next_action: Some(next), .. } if next.kind == SPEND_CANCEL_UNCONFIRMED || next.resolution.as_deref() == Some(SPEND_CANCEL_UNCONFIRMED)))
+}
+
+/// Link let request `id` through, found once the member had said no on `ask`:
+/// `request` as read there. The ask keeps it ([`keep_let_through`]); where it could
+/// not be made to, what comes of that no is to say it. To be called in the request's
+/// turn.
+async fn through_after_no(way: &WayIn, ask: &AskId, id: &str, request: &SpendRequest) {
+    if !keep_let_through(way, ask, request).await {
+        registry().found_through(id, request);
     }
+}
+
+/// Has the ask the member denied keep that Link let its request through, before
+/// anything more is asked of Link: a hub stopped by then says it all the same.
+///
+/// While their no is still being carried out, it is kept as it would have been before
+/// their no: for what it asks as approved, for other terms as a yes held for those
+/// ([`TERMS_CHANGED`]), which says for what. The record has no notice of either, or a
+/// request cancelled as they asked would be told of first; the card shows a yes held
+/// for other terms beside their no meanwhile. What comes of the no goes by it
+/// ([`unconfirmed`]), this hub's or the next one's.
+///
+/// One already said not to be confirmed is no start's to take up again
+/// ([`denials_left`]), so it says so now, and the record tells the member of it: what
+/// comes of the cancel tried again takes that back, or says more.
+///
+/// Nothing is written of one known to be over, or not cancelled, nor where the ask
+/// says as much. Whether it is kept, or need not be.
+async fn keep_let_through(way: &WayIn, ask: &AskId, request: &SpendRequest) -> bool {
+    for _ in 0..TELL_TRIES {
+        let id = ask.clone();
+        let read = request.clone();
+        let found = way.record.read(move |store| {
+            let Some(ask) = store.find::<Ask>(id.as_str())? else { return Ok(None) };
+            let said = unconfirmed(&ask, true, Some(&read)).filter(|_| says_unconfirmed(&ask));
+            Ok(Standing::of(&ask).filter(|_| said.is_some() || undone(&ask)).map(|stands| (stands, said)))
+        });
+        let (stands, said) = match found.await {
+            Ok(Some(found)) => found,
+            Ok(None) => return true,
+            Err(err) => {
+                eprintln!("pill-hub: a denied Stripe Link spend request's ask was not read: {err}");
+                return false;
+            }
+        };
+        let other = approved_other(request, &stands);
+        if said.is_none() && other.is_none() && (stands.approved || stands.hold.is_some()) {
+            return true;
+        }
+        let (approval_status, next_action) = match (said, other) {
+            (Some((status, step)), _) => (status, Some(step)),
+            (None, Some(said)) => ("requires_action".to_owned(), Some(SpendNextAction { kind: TERMS_CHANGED.to_owned(), display_message: Some(format!("{said} {UNREADABLE_SAID}")), action_url: None, resolution: Some(UNREADABLE_RESOLUTION.to_owned()) })),
+            (None, None) => ("approved".to_owned(), None),
+        };
+        let status = AskSpendStatus { ask: ask.clone(), spend_request_id: request.id.clone(), approval_status, next_action, expires_at: None, amount: None, currency: None, vendor: None };
+        let mut envelope = Envelope::new(format!("stripe-link-status:{}", way.fresh_ulid()), Actor::Hub, Command::HubAskSpendStatus(status));
+        // Only as it was read: never over what came of the no meanwhile.
+        envelope.expect = vec![Expect { row: RowRef::new(RowKind::Ask, ask.as_str()), rev: stands.rev }];
+        match way.record.apply(envelope).await {
+            Ok(_) => return true,
+            Err(Rejected::Expect { .. }) => {}
+            Err(err) => {
+                eprintln!("pill-hub: that Link let a denied spend request through was not kept on its ask: {err}");
+                return false;
+            }
+        }
+    }
+    false
 }
 
 /// Says on an ask the member denied what came of its request: a payment
@@ -2787,7 +3065,12 @@ async fn through_after_no(way: &WayIn, ask: &AskId, id: &str) {
 /// not known to be ([`unconfirmed`]). It answers nothing.
 async fn denial_to_ask(way: &WayIn, ask: &AskId, id: &str, at: &AtLink) {
     let (approval_status, next_action) = match at {
-        AtLink::WentAhead => ("requires_action".to_owned(), Some(SpendNextAction { kind: SPEND_NOT_CANCELLED.to_owned(), display_message: Some(NOT_CANCELLED_SAID.to_owned()), action_url: None, resolution: None })),
+        AtLink::WentAhead(request) => {
+            // Another sum than was asked for is said: the notice of it tells the member.
+            let other = standing(way, ask).await.ok().flatten().and_then(|stands| approved_other(request, &stands));
+            let said = other.map_or_else(|| NOT_CANCELLED_SAID.to_owned(), |other| format!("{other} {NOT_CANCELLED_SAID}"));
+            ("requires_action".to_owned(), Some(SpendNextAction { kind: SPEND_NOT_CANCELLED.to_owned(), display_message: Some(said), action_url: None, resolution: None }))
+        }
         AtLink::Ended(status) => match standing(way, ask).await {
             Ok(Some(stands)) if stands.over => return,
             Ok(Some(stands)) if stands.hold.is_some() || stands.approved => (status.clone(), None),
@@ -2796,8 +3079,8 @@ async fn denial_to_ask(way: &WayIn, ask: &AskId, id: &str, at: &AtLink) {
             _ => return,
         },
         AtLink::Unknown { through } => {
-            let (id, through) = (ask.clone(), *through);
-            match way.record.read(move |store| Ok(store.find::<Ask>(id.as_str())?.as_ref().and_then(|ask| unconfirmed(ask, through)))).await {
+            let (id, through) = (ask.clone(), through.clone());
+            match way.record.read(move |store| Ok(store.find::<Ask>(id.as_str())?.as_ref().and_then(|ask| unconfirmed(ask, through.is_some(), through.as_deref())))).await {
                 Ok(Some((status, step))) => (status, Some(step)),
                 Ok(None) => return,
                 Err(err) => {
@@ -3064,10 +3347,10 @@ async fn spend_check(way: &WayIn, actor: &Actor, args: &Value) -> Result<Applied
         let (status, settled) = if over {
             (DENIED.to_owned(), true)
         } else {
-            let denied = Denied { thread: watch.thread.clone(), fallback: None, ask: watch.ask.clone(), outward: outward_of(way, &id).await, profile: watch.profile.clone(), planned: watch.planned.clone(), node: Some(watch.node.clone()), through: false };
+            let denied = Denied { thread: watch.thread.clone(), fallback: None, ask: watch.ask.clone(), outward: outward_of(way, &id).await, profile: watch.profile.clone(), planned: watch.planned.clone(), node: Some(watch.node.clone()), through: None, only_told: false };
             match denied_in_inbox(way, &denied, &id).await {
                 AtLink::Ended(ended) => (ended, true),
-                AtLink::WentAhead | AtLink::Unknown { .. } => ("requires_action".to_owned(), false),
+                AtLink::WentAhead(_) | AtLink::Unknown { .. } => ("requires_action".to_owned(), false),
             }
         };
         return Ok(Applied {
@@ -5337,7 +5620,7 @@ mod tests {
         cancelled.await;
         let after = shop.payment(ids[0]).await.unwrap();
         assert_eq!((&after.id, &after.thread, &after.references, &after.counterparty), (&before.id, &before.thread, &before.references, &before.counterparty));
-        assert_eq!((after.status, after.summary), (OutwardActionStatus::Open, format!("Stripe Link spend request {} denied in Inbox, not confirmed as cancelled at Link", ids[0])));
+        assert_eq!((after.status, after.summary), (OutwardActionStatus::Open, format!("Stripe Link spend request {} denied in Inbox, approved at Link and not confirmed as cancelled there", ids[0])));
         assert!(!shop.over(&asks[0]).await, "Link did not say");
 
         shop.moves_out(second).await;
@@ -5347,6 +5630,293 @@ mod tests {
         cancelled.await;
         assert_eq!(shop.payment(ids[1]).await.unwrap(), theirs, "theirs alone, as it was");
         assert!(!shop.over(&asks[1]).await, "Link did not say");
+    }
+
+    /// The machine that keeps the account [`Shop::keeps`] adds: never connected.
+    const AWAY: &str = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    impl Shop {
+        /// An account the record keeps, on a machine that is away.
+        async fn keeps(&self) -> String {
+            self.sent(&self.me, "integration.connect", json!({ "integration_id": INTEGRATION })).await;
+            self.sent(&self.me, "integration.profile_add", json!({ "integration_id": INTEGRATION, "name": "Kept", "slug": "kept", "provider": "payments", "capability_tier": "standard" })).await;
+            let kept = self.hub.record.read(|store| store.integration_profiles_of(INTEGRATION)).await.unwrap();
+            let [kept] = &kept[..] else { panic!("{kept:?}") };
+            assert_eq!(self.db().execute("UPDATE r_integration_profile SET body = json_set(body, '$.node_id', ?2) WHERE id = ?1", [kept.id.as_str(), AWAY]).unwrap(), 1);
+            kept.id.to_string()
+        }
+
+        /// The ask of request `id`, made with `account` and denied, as a hub leaves it
+        /// that stopped before anything came of that: it says `status` and `step`.
+        async fn left(&self, id: &str, account: &str, status: &str, step: Option<Value>) -> AskId {
+            let ask = self.denied(id).await;
+            for _ in 0..200 {
+                if says_unconfirmed(&self.read(&ask).await) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(says_unconfirmed(&self.read(&ask).await), "{id}: the premise");
+            self.says(&ask, account, status, step.as_ref());
+            assert!(undone(&self.read(&ask).await), "{id}: the premise");
+            ask
+        }
+
+        fn says(&self, ask: &AskId, account: &str, status: &str, step: Option<&Value>) {
+            let step = step.map_or("null".to_owned(), Value::to_string);
+            let put = "UPDATE r_ask SET body = json_set(body, '$.parts[0].spec.profile_id', ?2, '$.parts[0].spec.approval_status', ?3, '$.parts[0].spec.next_action', json(?4)) WHERE id = ?1";
+            assert_eq!(self.db().execute(put, [ask.as_str(), account, status, step.as_str()]).unwrap(), 1);
+        }
+
+        /// The payment of request `id` as it was before [`Self::denied`] took it
+        /// away, saying `summary`, `status`.
+        async fn paid(&self, id: &str, status: OutwardActionStatus, summary: &str) -> OutwardAction {
+            let put = "UPDATE r_outward_action SET gone = 0, status = ?2, body = json_set(body, '$.status', ?2, '$.summary', ?3) WHERE instr(body, ?1) > 0";
+            assert_eq!(self.db().execute(put, [format!("\"{id}\"").as_str(), status.as_str(), summary]).unwrap(), 1);
+            self.payment(id).await.expect("its payment")
+        }
+
+        async fn read(&self, ask: &AskId) -> Ask {
+            let id = ask.clone();
+            self.hub.record.read(move |store| store.find::<Ask>(id.as_str())).await.unwrap().unwrap()
+        }
+
+        /// The words of the notices the hub keeps of `ask`'s payment.
+        fn notices(&self, ask: &AskId) -> Vec<String> {
+            notices_of(&self.db(), ask)
+        }
+    }
+
+    fn notices_of(db: &rusqlite::Connection, ask: &AskId) -> Vec<String> {
+        let mut found = db.prepare("SELECT json_extract(body, '$.text') FROM r_notice WHERE gone = 0 AND instr(json_extract(body, '$.key'), ?1) > 0").unwrap();
+        let words = found.query_map([ask.as_str()], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        words
+    }
+
+    /// Link's yes to another sum than was asked for, held as before a no.
+    fn held_30() -> Value {
+        json!({ "kind": TERMS_CHANGED, "display_message": format!("Link approved 30.00 USD. {UNREADABLE_SAID}"), "resolution": UNREADABLE_RESOLUTION })
+    }
+
+    async fn over_with(resumed: Vec<tokio::task::JoinHandle<()>>) {
+        for task in resumed {
+            tokio::time::timeout(Duration::from_secs(20), task).await.expect("over in time").unwrap();
+        }
+    }
+
+    /// The noes a stopped hub left wait for the machine that keeps their account,
+    /// and only where it has not connected in time say that they are not confirmed.
+    /// The last given goes first; one whose row cannot be read, or that says already
+    /// what came of it, is left out, in the way of no other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_noes_left_undone_wait_for_their_machine_the_newest_first_and_past_one_unreadable() {
+        let shop = Shop::open("denied-left-undone").await;
+        let kept = shop.keeps().await;
+        let mut asks = Vec::new();
+        for (n, at) in [(20, 5_000), (21, 9_000), (22, 7_000), (23, 8_000)] {
+            let ask = shop.left(&format!("lsrq_denied_{n}"), &kept, "pending_approval", None).await;
+            assert_eq!(shop.db().execute("UPDATE r_ask SET body = json_set(body, '$.parts[0].answer.at', ?2) WHERE id = ?1", rusqlite::params![ask.as_str(), at]).unwrap(), 1);
+            asks.push(ask);
+        }
+        let said = shop.denied("lsrq_denied_24").await;
+        let [oldest, newest, middle, broken] = &asks[..] else { unreachable!() };
+        // Its parts are no parts, though it names a request as the others do.
+        assert_eq!(shop.db().execute("UPDATE r_ask SET body = json_set(body, '$.parts', '\"spend_request_id\"', '$.note', json('{\"spend_request_id\":1}')) WHERE id = ?1", [broken.as_str()]).unwrap(), 1);
+
+        let left = denials_left(&shop.hub.way).await;
+        let away: NodeId = AWAY.parse().unwrap();
+        assert_eq!(left, HashMap::from([(Some(away), vec![newest.clone(), middle.clone(), oldest.clone()])]), "not {broken}, nor {said}");
+
+        let resumed = resume_within(&shop.hub.way, left, Duration::from_secs(2));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        for ask in [newest, middle, oldest] {
+            assert!(undone(&shop.read(ask).await), "its machine may still connect");
+        }
+        over_with(resumed).await;
+        for ask in [newest, middle, oldest] {
+            let after = shop.read(ask).await;
+            assert!(says_unconfirmed(&after) && !undone(&after), "{after:?}");
+            assert!(matches!(&after.parts[0].spec, PartSpec::Spend { approval_status: Some(status), .. } if status == "pending_approval"), "it only waited");
+            assert_eq!(shop.notices(ask), Vec::<String>::new());
+        }
+        assert_eq!(denials_left(&shop.hub.way).await, HashMap::new(), "said of each by now");
+    }
+
+    /// Hubs up to v1.0.3 kept what came of a no on its payment alone, so each looks
+    /// left undone. One that says it was cancelled at Link is not taken back, nor told
+    /// of in the Inbox, because its machine is silent or its account was removed: of
+    /// one Link had approved for another sum too. One they never had cancelled is said
+    /// not to be.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_no_an_older_hub_had_cancelled_is_not_taken_back_by_a_silent_machine() {
+        let shop = Shop::open("denied-older-hub").await;
+        let kept = shop.keeps().await;
+        let removed = "ipf_01ARZ3NDEKTSV4RRFFQ69G5FA9";
+        let cancelled = |id: &str| format!("Stripe Link spend request {id} denied in Inbox and cancelled at Link");
+        let mut before = Vec::new();
+        for (id, account, status) in [("lsrq_denied_30", kept.as_str(), "pending_approval"), ("lsrq_denied_31", kept.as_str(), "approved"), ("lsrq_denied_32", removed, "pending_approval"), ("lsrq_denied_33", removed, "approved")] {
+            let ask = shop.left(id, account, status, None).await;
+            let payment = shop.paid(id, OutwardActionStatus::Cancelled, &cancelled(id)).await;
+            before.push((id, shop.read(&ask).await, payment));
+        }
+        // How it ended, as that hub wrote it over once a thread's own call had found it.
+        for (id, account, status, word) in [("lsrq_denied_37", kept.as_str(), "approved", "canceled"), ("lsrq_denied_38", removed, "approved", "expired")] {
+            let ask = shop.left(id, account, status, None).await;
+            let payment = shop.paid(id, OutwardActionStatus::Cancelled, &format!("Stripe Link spend request {word}, 25.00 USD, Example Shop")).await;
+            before.push((id, shop.read(&ask).await, payment));
+        }
+        // Its cancel had not taken, by that hub's own word.
+        let failed = shop.left("lsrq_denied_34", &kept, "pending_approval", None).await;
+        shop.paid("lsrq_denied_34", OutwardActionStatus::Cancelled, "Stripe Link spend request lsrq_denied_34 denied in Inbox").await;
+
+        over_with(resume_within(&shop.hub.way, denials_left(&shop.hub.way).await, Duration::from_millis(200))).await;
+        for (id, ask, payment) in before {
+            assert_eq!((shop.read(&ask.id).await, shop.payment(id).await.unwrap(), shop.notices(&ask.id)), (ask, payment, Vec::new()), "{id}");
+        }
+        assert!(says_unconfirmed(&shop.read(&failed).await));
+        assert_eq!(shop.payment("lsrq_denied_34").await.unwrap().summary, "Stripe Link spend request lsrq_denied_34 denied in Inbox, not confirmed as cancelled at Link");
+    }
+
+    /// A no left undone whose account was removed since can be cancelled from here no
+    /// more. One that only waited is left as it is, never saying what the member
+    /// could not put right; one Link had approved is told of, for them to look at in
+    /// Link.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_no_left_undone_with_no_account_to_cancel_it_from_is_said_only_where_link_approved_it() {
+        let shop = Shop::open("denied-account-gone").await;
+        shop.keeps().await;
+        let removed = "ipf_01ARZ3NDEKTSV4RRFFQ69G5FA9";
+        let waited = shop.left("lsrq_denied_35", removed, "pending_approval", None).await;
+        let approved = shop.left("lsrq_denied_36", removed, "requires_action", Some(held_30())).await;
+        let before = shop.read(&waited).await;
+        let left = denials_left(&shop.hub.way).await;
+        assert_eq!(left.keys().collect::<Vec<_>>(), [&None], "no machine keeps it");
+        over_with(resume_denials(&shop.hub.way, left)).await;
+        assert_eq!((shop.read(&waited).await, shop.notices(&waited)), (before, Vec::new()));
+        assert!(says_unconfirmed(&shop.read(&approved).await));
+        let told = shop.notices(&approved);
+        assert!(told.len() == 1 && told[0].starts_with("Cancellation not confirmed in Link") && told[0].contains("but Link approved 30.00 USD."), "{told:?}");
+    }
+
+    /// A hub that stops, drains or is demoted while a no waits for its machine ends
+    /// that at once, and the ask is left undone for the next start: never said not to
+    /// be confirmed because the hub let its machines go.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hub_that_goes_leaves_the_noes_it_was_taking_up_undone_and_is_let_go_at_once() {
+        for how in ["stop", "drain", "demoted"] {
+            let shop = Shop::open(&format!("denied-hub-goes-{how}")).await;
+            let kept = shop.keeps().await;
+            let ask = shop.left("lsrq_denied_40", &kept, "pending_approval", None).await;
+            let Shop { hub, path, _dir, .. } = shop;
+            let config = crate::Config::at(&_dir.0);
+            hub.stop().await;
+
+            let hub = crate::Hub::start(config, Arc::new(crate::ManualClock::at(1_900_000_100_000))).await.unwrap();
+            assert!(!hub.resuming.is_empty() && hub.resuming.iter().all(|task| !task.is_finished()), "{how}: it waits for its machine");
+            // Not waited for by what settles the start.
+            tokio::time::timeout(Duration::from_secs(20), hub.settle()).await.expect("settled meanwhile");
+            assert!(hub.resuming.iter().all(|task| !task.is_finished()), "{how}: still waiting");
+            let (way, resuming, went) = (Arc::downgrade(&hub.way), hub.resuming.clone(), Instant::now());
+            match how {
+                "stop" => hub.stop().await,
+                "drain" => assert!(hub.drain(Duration::from_secs(20)).await),
+                _ => {
+                    hub.places.demote();
+                    for _ in 0..200 {
+                        if resuming.iter().all(tokio::task::AbortHandle::is_finished) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    assert!(resuming.iter().all(tokio::task::AbortHandle::is_finished), "ended by the demotion itself");
+                    hub.stop().await;
+                }
+            }
+            assert!(resuming.iter().all(tokio::task::AbortHandle::is_finished), "{how}");
+            while way.strong_count() > 0 {
+                assert!(went.elapsed() < Duration::from_secs(30), "{how}: the hub's state is held still");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.busy_timeout(Duration::from_secs(5)).unwrap();
+            let body: String = db.query_row("SELECT body FROM r_ask WHERE id = ?1", [ask.as_str()], |row| row.get(0)).unwrap();
+            assert!(undone(&serde_json::from_str(&body).unwrap()), "{how}: {body}");
+            assert_eq!(notices_of(&db, &ask), Vec::<String>::new(), "{how}");
+        }
+    }
+
+    /// A cancel that comes to nothing as the hub stops says nothing of it, whichever
+    /// started it, but its ask keeps that Link had let the request through, and for
+    /// what: the next start tells of it, once. One that said already that it is not
+    /// confirmed is no start's to take up: what Link said of it is told at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancel_that_comes_to_nothing_as_the_hub_stops_is_left_to_the_next_start_with_what_link_said() {
+        let shop = Shop::open("denied-as-it-stops").await;
+        let kept = shop.keeps().await;
+        let waited = shop.left("lsrq_denied_41", &kept, "pending_approval", None).await;
+        let approved = shop.left("lsrq_denied_42", &kept, "pending_approval", None).await;
+        let known = shop.left("lsrq_denied_43", &kept, "pending_approval", None).await;
+        shop.says(&known, &kept, "pending_approval", Some(&json!({ "kind": SPEND_CANCEL_UNCONFIRMED, "resolution": SPEND_CANCEL_UNCONFIRMED })));
+        let way = &shop.hub.way;
+        let through = |id: &str| Some(Box::new(spend_request(&json!({ "id": id, "status": "approved", "amount": 3_000, "currency": "usd" }).to_string()).unwrap()));
+        let denied = |ask: &AskId, through| Denied { thread: shop.threads[0].clone(), fallback: None, ask: Some(ask.clone()), outward: None, profile: None, planned: Planned::Unconnected, node: None, through, only_told: false };
+        let before = shop.read(&waited).await;
+        way.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        denied_in_inbox(way, &denied(&waited, None), "lsrq_denied_41").await;
+        assert_eq!(shop.read(&waited).await, before);
+        denied_in_inbox(way, &denied(&approved, through("lsrq_denied_42")), "lsrq_denied_42").await;
+        assert!(undone(&shop.read(&approved).await));
+        assert_eq!((standing(way, &approved).await.unwrap().unwrap().hold, shop.notices(&approved)), (Some(TERMS_CHANGED), Vec::new()));
+        denied_in_inbox(way, &denied(&known, through("lsrq_denied_43")), "lsrq_denied_43").await;
+        assert_eq!(shop.notices(&known).len(), 1);
+
+        way.stopping.store(false, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..2 {
+            over_with(resume_within(way, denials_left(way).await, Duration::from_millis(100))).await;
+            assert!(says_unconfirmed(&shop.read(&waited).await) && says_unconfirmed(&shop.read(&approved).await));
+            assert_eq!(shop.notices(&waited), Vec::<String>::new(), "it only waited, as far as is known");
+            for ask in [&approved, &known] {
+                let told = shop.notices(ask);
+                assert!(told.len() == 1 && told[0].contains("You denied it, but Link approved 30.00 USD."), "{told:?}");
+            }
+        }
+    }
+
+    /// Whose word an ending is: the hub's, on its request's payment, that it was
+    /// over at Link. Nothing less, and no other's words.
+    #[test]
+    fn a_payment_says_its_denied_request_ended_only_in_the_hubs_own_words() {
+        let action = |status: &str, summary: &str| -> OutwardAction {
+            serde_json::from_value(json!({ "id": "oac_01ARZ3NDEKTSV4RRFFQ69G5FAV", "kind": "payment", "counterparty": "Example Shop", "summary": summary, "references": ["lsrq_1"], "status": status, "created_at": 1, "updated_at": 1, "created_rev": 1, "rev": 1 })).unwrap()
+        };
+        for came in [" and cancelled at Link", ", expired at Link", ", denied at Link"] {
+            let said = format!("Stripe Link spend request lsrq_1 denied in Inbox{came}");
+            assert!(says_ended(&action("cancelled", &said), "lsrq_1"), "{said}");
+            assert!(!says_ended(&action("open", &said), "lsrq_1") && !says_ended(&action("cancelled", &said), "lsrq_2"), "{said}");
+        }
+        // As a hub up to v1.0.3 wrote it over once a thread's own call found how it ended.
+        for word in ["canceled", "cancelled", "expired", "denied"] {
+            for said in [format!("Stripe Link spend request {word}, 25.00 USD, Example Shop"), format!("Stripe Link spend request {word}")] {
+                assert!(says_ended(&action("cancelled", &said), "lsrq_1") && !says_ended(&action("open", &said), "lsrq_1"), "{said}");
+            }
+        }
+        for word in ["approved", "pending approval", "not confirmed", "canceled or so", "lsrq_2 denied in Inbox"] {
+            assert!(!says_ended(&action("cancelled", &format!("Stripe Link spend request {word}, 25.00 USD, Example Shop")), "lsrq_1"), "{word}");
+        }
+        for came in ["", ", not confirmed as cancelled at Link", ", approved at Link", ", approved at Link and not confirmed as cancelled there", " and cancelled at Link, or so"] {
+            assert!(!says_ended(&action("cancelled", &format!("Stripe Link spend request lsrq_1 denied in Inbox{came}")), "lsrq_1"), "{came}");
+        }
+    }
+
+    /// Why a yes is none here is the hub's to say: a step of Link's that names itself
+    /// so is no step, and never a hold.
+    #[test]
+    fn a_step_of_links_never_names_itself_a_hold() {
+        for kind in HOLDS.into_iter().chain([SPEND_CANCEL_UNCONFIRMED]) {
+            let printed = |next: Value| spend_request(&json!({ "id": "lsrq_1", "status": "requires_action", "next_action": next }).to_string()).unwrap().next_action;
+            assert_eq!(printed(json!({ "type": kind, "display_message": "Link approved 1.00 USD." })), None, "{kind}");
+            assert_eq!(printed(json!({ "type": "ssn_verification", "resolution": kind })).unwrap().resolution, None, "{kind}");
+        }
     }
 
     /// Where neither may write it, it is left as it was and named to nobody, and

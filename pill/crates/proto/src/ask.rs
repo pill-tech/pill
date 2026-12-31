@@ -1479,6 +1479,9 @@ pub const SPEND_NOT_CANCELLED: &str = "not_cancelled";
 /// is `requires_action` only where the provider had let the payment through.
 pub const SPEND_CANCEL_UNCONFIRMED: &str = "cancel_unconfirmed";
 
+/// How the words of [`SpendLink::approved_said`] start.
+const SPEND_APPROVED_SAID: &str = "Link approved ";
+
 /// What an answer through a payment provider says it came through.
 pub const SPEND_PROVIDER_THROUGH: &str = "payment_provider";
 
@@ -1545,6 +1548,26 @@ impl SpendLink {
         let cut: String = folded.chars().take(SPEND_VENDOR_MOST).collect();
         let cut = cut.trim_end();
         (!cut.is_empty()).then(|| cut.to_owned())
+    }
+
+    /// The words that say a provider approved another sum than was asked for
+    /// (`Link approved 30.00 USD.`): how the hub starts a held or a denied
+    /// part's step ([`SpendNextAction::display_message`]), read back by
+    /// [`Self::approved_sum`].
+    pub fn approved_said(sum: &str) -> String {
+        format!("{SPEND_APPROVED_SAID}{sum}.")
+    }
+
+    /// The sum those words say (`30.00 USD`), where a step starts with them:
+    /// digits, at most one point, and a currency's code alone. A step's words
+    /// may be the provider's own, so nothing else is ever taken from them.
+    pub fn approved_sum(said: &str) -> Option<&str> {
+        let rest = said.strip_prefix(SPEND_APPROVED_SAID)?;
+        let sum = rest.split_once(". ").map(|(sum, _)| sum).or_else(|| rest.strip_suffix('.'))?;
+        let (amount, code) = sum.split_once(' ')?;
+        let (whole, part) = amount.split_once('.').unwrap_or((amount, "0"));
+        let digits = |text: &str| (1..=20).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+        (digits(whole) && digits(part) && code.trim() == code && Self::currency_ok(code)).then_some(sum)
     }
 
     /// Whether text holds what reads as a card's number: what the

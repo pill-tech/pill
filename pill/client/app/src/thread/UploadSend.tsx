@@ -7,6 +7,7 @@ import { For, Show, createEffect, createMemo, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
 import { fileIcon, fileKind } from "../attach/fileIcon";
+import { isPictureType } from "../deliverables/adapters/routing";
 import { openKeptFile, openLocalFile } from "../files/threadFile";
 import { go } from "../route";
 import { isChip, serialize } from "./composerModel";
@@ -63,7 +64,7 @@ function openFile(f: { key: string; name: string; handle: UploadHandle | null },
 /** One file of a waiting message: its picture small (or its icon), its name, and a spinner while it goes. */
 export function UpChip(props: { f: { key: string; name: string; mime: string; handle: UploadHandle | null }; thread: string | null; messageable: boolean }): JSX.Element {
   const h = () => props.f.handle;
-  const image = () => props.f.mime.startsWith("image/");
+  const image = () => isPictureType(props.f.mime);
   const state = () => h()?.state() ?? "done";
   return (
     <button

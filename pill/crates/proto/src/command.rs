@@ -7671,6 +7671,10 @@ impl Command {
             // plugin changes. The hash a caller checked before an add stays.
             Command::IntegrationPluginApprove(a) if a.manifest_sha256.is_some() || a.node.is_some() || a.file.is_some() || a.preview.is_some() => self.clone(),
             Command::IntegrationPluginAdd(a) if a.canonical_file.is_some() || a.pinned_sha256.is_some() || a.preview.is_some() => self.clone(),
+            // Where a profile's secrets were as the hub weighed a thread's
+            // step: its own, and another once the profile has moved.
+            Command::IntegrationProfileSecretSet(a) if a.node_id.is_some() || a.hub_keyed => self.clone(),
+            Command::IntegrationProfileSecretClear(a) if a.node_id.is_some() || a.hub_keyed => self.clone(),
             // The kit a View's bundle needs, as the hub read it: with no
             // bundle sent, the one the View had then, which a replay may
             // find another of.
@@ -7757,6 +7761,14 @@ impl Command {
                 a.canonical_file = None;
                 a.pinned_sha256 = None;
                 a.preview = None;
+            }
+            Command::IntegrationProfileSecretSet(a) => {
+                a.node_id = None;
+                a.hub_keyed = false;
+            }
+            Command::IntegrationProfileSecretClear(a) => {
+                a.node_id = None;
+                a.hub_keyed = false;
             }
             _ => {}
         }
@@ -11488,6 +11500,28 @@ mod tests {
                 assert_eq!(*Command::IntegrationPluginAdd(filled).as_sent(), Command::IntegrationPluginAdd(bare.clone()));
             }
             assert!(matches!(Command::IntegrationPluginAdd(bare).as_sent(), std::borrow::Cow::Borrowed(_)));
+        }
+    }
+
+    /// Where the hub pinned a profile's secrets step is its own: taken out as
+    /// sent, so a call told again once the profile has moved is still that
+    /// call. All the caller said stays.
+    #[test]
+    fn a_profiles_secrets_steps_are_as_sent_without_where_the_hub_pinned_them() {
+        use crate::{IntegrationProfileSecretClear, IntegrationProfileSecretSet};
+        let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let set = |node_id: Option<NodeId>, hub_keyed| {
+            Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "work".into(), field: "GITHUB_TOKEN".into(), secret_ref: "GH_KEPT".into(), node_id, hub_keyed })
+        };
+        let clear = |node_id: Option<NodeId>, hub_keyed| {
+            Command::IntegrationProfileSecretClear(IntegrationProfileSecretClear { integration_id: "github".into(), profile_id: "work".into(), keys: vec!["GITHUB_TOKEN".into()], node_id, hub_keyed })
+        };
+        for (pinned_node, hub_keyed) in [(Some(node.clone()), false), (None, true), (Some(node), true)] {
+            assert_eq!(*set(pinned_node.clone(), hub_keyed).as_sent(), set(None, false));
+            assert_eq!(*clear(pinned_node, hub_keyed).as_sent(), clear(None, false));
+        }
+        for bare in [set(None, false), clear(None, false)] {
+            assert!(matches!(bare.as_sent(), std::borrow::Cow::Borrowed(_)));
         }
     }
 

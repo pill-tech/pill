@@ -278,7 +278,7 @@ test("a mini-app's frame posts only an action (a JSON object) or its height; it 
   // a channel of its own, handed the page once it is ready, emptied when the bubble goes.
   assert.doesNotMatch(card, /\bsrcdoc=/, "no srcdoc frame");
   assert.match(card, /src=\{frameSrc\(m\.channel\)\}/);
-  assert.match(card, /const face = props\.kit \? sansFont\(\) : null;\s*const page = face \? \(\) => face\.then\(\(rule\) => afterPolicy\(afterKit\(m\.page, \(css = untrack\(theme\)\)\), rule\)\) : m\.page;\s*(?:\/\/[^\n]*\s*)*unhand = handDoc\(el, m\.channel, page, window/, "a page of the card kit's with the app's typeface and the theme there is as its frame loads, any other as it came");
+  assert.match(card, /const face = props\.kit \? sansFont\(\) : null;\s*const page = face \? \(\) => face\.then\(\(rule\) => oneScheme\(afterPolicy\(afterKit\(m\.page, \(css = untrack\(theme\)\)\), rule\)\)\) : oneScheme\(m\.page\);\s*(?:\/\/[^\n]*\s*)*unhand = handDoc\(el, m\.channel, page, window/, "a page of the card kit's with the app's typeface and the theme there is as its frame loads, any other as it came, each held to its frame's scheme");
   assert.match(card, /emptyFrame\(frame\)/);
   assert.match(card, /e\.source !== frame\.contentWindow/, "a message is heard only from its own frame");
   // R2 M3/M4: a frame stays for the same page (held by its text), and frames load as they near the view.

@@ -1008,7 +1008,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           else keepDraft(b.block_index, after);
         });
       }
-      const ops = paragraphTextOps(b.block_index, b.text, after);
+      const ops = paragraphTextOps(b.block_index, b.text, after, ownFormat(b)?.links);
       if (!ops.length) return;
       return props.api.stage("Edit text", ops, entered).then((ok) => {
         if (!ok) keepDraft(b.block_index, after);
@@ -1224,7 +1224,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const tracking = untrack(() => props.api.redline?.() === true) && liveDoc()?.tracked_changes?.track_revisions_enabled === true;
     const w = cellLeftAs;
     const left = w && w.block === at.block && w.row === at.row && w.col === at.col ? w.spans : null;
-    return planCellEdit(at, untrack(shownOf).get(at.block), tableCells(liveTable(at.block))[at.row]?.length ?? 0, before, after, tracking, left);
+    return planCellEdit(at, untrack(shownOf).get(at.block), tableCells(liveTable(at.block))[at.row]?.length ?? 0, before, after, tracking, left, liveDoc()?.comments);
   };
   /** Whether a cell's box holds words the cell does not: asked at each key (`cellEdited`). */
   const cellUnsaved = (at: { block: number; row: number; col: number }, before: string, after: string) => cellEdited(before, after, () => writeCell(at, before, after));
@@ -1276,7 +1276,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       const entered = props.api.asked?.();
       pendingCommit = commits.after(pendingCommit, () => {
         const now = blockAt(e.block);
-        const ops = now ? paragraphTextOps(now.block_index, now.text, words) : [];
+        const ops = now ? paragraphTextOps(now.block_index, now.text, words, ownFormat(now)?.links) : [];
         if (ops.length) return holdWhile(props.api.stage("Edit text", ops, entered));
       });
       syncDraft();

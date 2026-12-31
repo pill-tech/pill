@@ -12,7 +12,7 @@ import { For, Show, createEffect, createMemo, createSignal, untrack } from "soli
 import type { JSX } from "@solidjs/web";
 import { allTargets, coversThread, reachOf, targetLabel } from "@pill/sync";
 import type { Reaching, Row } from "@pill/sync";
-import { takesPlaceRoom } from "../queue/placeLoad";
+import { runningOnPlace } from "../queue/placeLoad";
 import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/solid/listbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { useModel } from "../model";
@@ -246,10 +246,8 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   const running = d.running;
   const room = (p: Row) => {
     if (p.state !== "on") return p.state === "off" ? t("composer.place.off") : cap(str(p.state));
-    const one = m.places().length === 1;
-    // As the hub counts its slots: a top-level assistant main thread takes none of a place's room.
-    const own = str(m.workspace()?.assistant_thread) || null;
-    const busy = running().filter((t) => t && (t.place === p.id || (!t.place && one)) && takesPlaceRoom(t, own)).length;
+    // As the hub counts its slots: a cloud sandbox's run is at no place, and a top-level assistant main thread takes none.
+    const busy = runningOnPlace(running(), str(p.id), str(m.workspace()?.assistant_thread) || null);
     return t("composer.place.free", { n: String(Math.max(0, Number(p.at_once ?? 0) - busy)) });
   };
   // The places a thread can be pinned to: those in its reach.

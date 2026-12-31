@@ -57,6 +57,20 @@ export function noticePrimaryLink(notice: Row | null | undefined): Row | null {
   return links.length === 1 && text(links[0]!.title).trim() ? links[0]! : null;
 }
 
+/** The hub's notices of a payment the member denied that Link did not cancel, or has not said it did, by how their keys start
+ *  (`proto/src/rows.rs` `SPEND_NOT_CANCELLED_NOTICE`, `SPEND_CANCEL_UNCONFIRMED_NOTICE`); the rest is their ask's id. */
+const SPEND_NOTICE = /^spend-(?:not-cancelled|cancel-unconfirmed):(ask_[0-9A-HJKMNP-TV-Z]{26})$/;
+
+/**
+ * The ask a notice of Pill's own is about: answered, it has left the Inbox and its thread, and what is left to do of it
+ * (Cancel again) is only there. None of any other notice, whoever posted it: a key anyone else gives is kept under their
+ * own name.
+ */
+export function noticeAsk(notice: Row | null | undefined): string | null {
+  if (!notice || (notice.from as { kind?: unknown } | undefined)?.kind !== "hub") return null;
+  return SPEND_NOTICE.exec(text(notice.key))?.[1] ?? null;
+}
+
 /** What a link is called on one line: its title, else its host, else its address. */
 export function linkName(link: Row): string {
   const url = safeWeb(link.url) ?? "";

@@ -27,7 +27,7 @@ import { t as say } from "../i18n/t";
 import { StreamProgressBar } from "./StreamProgressBar";
 import type { StreamProgress } from "../files/progress";
 import { copyText } from "../clipboard";
-import { letterIs } from "../shell/shortcuts";
+import { letterIs } from "../shell/letterIs";
 import { isTypingActive } from "../shell/typing";
 import { AFTER_MS } from "./say";
 import { alignOf, boxesMeet, createToastModel, detailsShown, liveActions, partsShown } from "./toastModel";

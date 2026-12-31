@@ -171,7 +171,8 @@ test("a project of 20 outcomes on an iPad split view (768): the composer under t
 test("Settings' two scrolling columns size their rows to their content", async (t) => {
   // The window is retired (UNIFIED_SPEC 7.12): on the desktop Settings' list of areas is the sidebar's body
   // (`.col.us-sidecol > .us-side`) and its page is the pane's (`.main > .us-page`), the two columns that scroll.
-  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  // Tall enough that the list of areas (834 in Dec 2026) ends well above its column's end: a stretched row would show.
+  const app = await openApp({ width: 1440, height: 1200, signal: t.signal });
   try {
     await app.run(`window.__pill.openSystem("Places")`);
     await app.until(`!!document.querySelector('.col.us-sidecol > .us-side') && document.querySelector('.main .us-page #us-t')?.textContent === 'Places'`, 15_000);
@@ -182,7 +183,7 @@ test("Settings' two scrolling columns size their rows to their content", async (
     // Sized to its content, not stretched to the column: the list's box ends where its last row (and its padding) does.
     const side = await app.run(`(() => { const n = document.querySelector('.us-side'); const r = n.getBoundingClientRect(); const last = n.lastElementChild.getBoundingClientRect(); const pad = parseFloat(getComputedStyle(n).paddingBottom); const col = n.closest('.col').getBoundingClientRect(); return { height: r.height, content: last.bottom - r.top + pad, col: col.height }; })()`);
     assert.ok(Math.abs(side.height - side.content) <= 1, `the side list is its content's height: ${J(side)}`);
-    assert.ok(side.content < side.col, `this short list leaves room under it in the column, so a stretched row would show: ${J(side)}`);
+    assert.ok(side.content < side.col, `the list leaves room under it in the column, so a stretched row would show: ${J(side)}`);
   } finally {
     await app.close();
   }

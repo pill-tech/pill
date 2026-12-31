@@ -923,7 +923,6 @@ async fn a_switch_back_after_a_completed_detour_resumes_its_own_session_with_the
 /// whole in `sent-<n>`; a launch resuming none runs in `sess-claude-<n>`.
 #[cfg(unix)]
 fn refusable_claude(dir: &Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let exe = dir.join("claude");
     let script = r#"#!/bin/sh
 case "$1" in --version) echo '2.1.355 (Claude Code)'; exit 0 ;; esac
@@ -949,8 +948,7 @@ while read -r line; do
 done
 "#
     .replace("@DIR@", dir.to_str().unwrap());
-    std::fs::write(&exe, script).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&exe, script);
     exe
 }
 

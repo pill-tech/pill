@@ -602,6 +602,198 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
   assert.match(xml(redlined), /<w:del /);
 });
 
+test("the real engines: words typed in a cell that holds a link, a picture, a note's mark or a comment are written round it, a link's own in it", async () => {
+  const [O] = await loadMany(["deliverables/office/officeOps"]);
+  const { Engine } = await import("@p10node/office-engine/core");
+  const { commented, docxOf, drawing, endnote, footnote, link, para: p, section, words } = await import("./docx-fixture.mjs");
+  const { zipEntries } = await import("./zip.mjs");
+  const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm")) });
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const photo = (id) => drawing(id, "rId1", 95250, 95250);
+  const BR = "<w:r><w:br/></w:r>";
+  const PAGE = '<w:r><w:br w:type="page"/></w:r>';
+  const field = `<w:fldSimple w:instr=" AUTHOR ">${words("Ana")}</w:fldSimple>`;
+  const cells = {
+    link: p(words("See ") + link("our site") + words(" now")),
+    linkAlone: p(link("our site")),
+    links: p(link("one") + link("two", "<w:b/>")),
+    terms: p(words("See ") + link("terms") + words(" now")),
+    theTerms: p(words("See the ") + link("terms") + words(" now")),
+    aboutAlone: p(link("about us")),
+    allAbout: p(words("all ") + link("about us") + words(" now")),
+    picture: p(words("Logo ") + photo(1) + words(" here")),
+    pictureAlone: p(photo(2)),
+    linkedPicture: p(words("A ") + link("cap").replace("<w:r>", `${photo(3)}<w:r>`) + words(" z")),
+    footnote: p(words("Price") + footnote + words(" net")),
+    endnote: p(words("Cost ") + endnote),
+    comment: p(words("Ask ") + commented(words("Ana")) + words(" soon")),
+    lines: p(words("Top ") + link("map") + BR + words("two")) + p(words("three") + footnote + words(" four")),
+    paged: p(words("a") + footnote + PAGE + words("b")) + p(words("b")),
+    field: p(words("By ") + field + footnote + words(" now")),
+    plain: p(words("plain")),
+  };
+  const names = Object.keys(cells);
+  const at = (name) => names.indexOf(name);
+  const tc = (inner, props = "") => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${props}</w:tcPr>${inner}</w:tc>`;
+  const grid = (cols, rows) => `<w:tbl><w:tblPr/><w:tblGrid>${"<w:gridCol/>".repeat(cols)}</w:tblGrid>${rows.map((r) => `<w:tr>${r.join("")}</w:tr>`).join("")}</w:tbl>${p(words("After"))}`;
+  const merged = grid(2, [
+    [tc(p(words("top")), '<w:vMerge w:val="restart"/>'), tc(p(words("x")))],
+    [tc(p(""), "<w:vMerge/>"), tc(cells.link)],
+  ]);
+  const file = docxOf(grid(1, names.map((n) => [tc(cells[n])])) + merged + section(11906, 16838), png, true);
+  const draw = async (bytes) => {
+    const drawn = [];
+    const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+    try {
+      await engine.open(bytes.slice().buffer, { name: "cells.docx" });
+      await engine.call("docx.start");
+    } finally {
+      engine.dispose();
+    }
+    return drawn.filter((b) => b.t === "tbl");
+  };
+  const xml = (bytes) => zipEntries(bytes).find((e) => e.name === "word/document.xml").data.toString("utf8");
+  const cellsOf = (bytes, k = 0) => M.tableCells(glue.inspect_document(bytes).document.tables[k]);
+  /** A cell as the file has it: `[…]` a link, `#` a picture, `^` a note's mark, `{…}` what a comment is on, `|` a line break, `/` between paragraphs. */
+  const AS = { "w:hyperlink": "[", "/w:hyperlink": "]", "w:drawing": "#", "w:footnoteReference": "^", "w:endnoteReference": "^", "w:commentRangeStart": "{", "w:commentRangeEnd": "}", "w:br": "|", "/w:p": "/" };
+  const reads = (bytes, r, c = 0, k = 0) => {
+    const cell = xml(bytes).split("<w:tbl>")[k + 1].split("<w:tr>")[r + 1].split("<w:tc>")[c + 1].split("</w:tc>")[0];
+    return [...cell.matchAll(/<(\/?[\w:]+)[^>]*>([^<]*)/g)].map(([, tag, t]) => AS[tag] ?? (tag === "w:t" ? t : "")).join("").slice(0, -1);
+  };
+  const [table, beside] = await draw(file);
+  /** The cell last written, its stretches as they were left: what the editor keeps while its page is still drawn as it was. */
+  let left = null;
+  const edit = (bytes, r, after, drawn = table, c = 0, k = 0) => {
+    if (bytes === file) left = null;
+    const cs = cellsOf(bytes, k);
+    const block = k ? 2 : 0;
+    const { comments } = glue.inspect_document(bytes).document;
+    const { ops, left: now } = M.planCellEdit({ block, row: r, col: c }, drawn, cs[r].length, cs[r][c], after, false, left, comments);
+    left = now;
+    return ops.length ? glue.apply_operations(bytes, JSON.stringify(ops)) : bytes;
+  };
+
+  // Why it is: none of them is written whole.
+  for (const n of names.slice(0, at("plain"))) {
+    const was = cellsOf(file)[at(n)][0];
+    assert.throws(() => glue.apply_operations(file, JSON.stringify(O.tableCellOps(0, at(n), 0, was, `${was}!`))), (e) => e.code === "unsupported", n);
+  }
+
+  for (const [n, after, want] of [
+    ["link", "Go see our site now", "Go see [our site] now"],
+    ["link", "See our new site now", "See [our new site] now"],
+    ["link", "See our page now", "See [our page] now"],
+    ["link", "See our sites now", "See [our sites] now"],
+    ["link", "See our site, now", "See [our site], now"],
+    ["link", "See our sites, now", "See [our sites], now"],
+    ["link", "See allour site now", "See all[our site] now"],
+    ["link", "See our site right now", "See [our site] right now"],
+    // Put right on both sides of an edge before the box saved itself: each side keeps its own.
+    ["link", "Seen our sites today", "Seen [our sites] today"],
+    ["link", "See the plan now", "See [the plan] now"],
+    ["link", "Seen our site right now", "Seen [our site] right now"],
+    ["link", "Look at our site later", "Look at [our site] later"],
+    ["link", "Maybe", "Maybe"],
+    ["link", "", ""],
+    ["linkAlone", "our site!", "[our site]!"],
+    ["linkAlone", "our site, or call", "[our site], or call"],
+    ["linkAlone", "On our site", "On [our site]"],
+    ["linkAlone", "our sites and more", "[our sites] and more"],
+    ["linkAlone", "the plan", "[the plan]"],
+    ["links", "one, two", "[one], [two]"],
+    ["links", "onetwos", "[one][twos]"],
+    // Words that start as the link does: beside it all the same, put in or taken out.
+    ["terms", "See the terms now", "See the [terms] now"],
+    ["terms", "See tterms now", "See t[terms] now"],
+    ["terms", "See terrms now", "See [terrms] now"],
+    ["theTerms", "See terms now", "See [terms] now"],
+    ["theTerms", "See the terms, the terms now", "See the [terms], the terms now"],
+    ["aboutAlone", "all about us", "all [about us]"],
+    ["aboutAlone", "about all us", "[about all us]"],
+    ["terms", "See termsheet terms now", "See termsheet [terms] now"],
+    ["terms", "See terms terms now", "See [terms] terms now"],
+    ["terms", "See termsheet now", "See [termsheet] now"],
+    ["allAbout", "about us now", "[about us] now"],
+    ["links", "onetotwo", "[oneto][two]"],
+    ["picture", "Logo  there", "Logo # there"],
+    ["picture", "The logo  here!", "The logo # here!"],
+    ["picture", "Gone", "Gone#"],
+    ["picture", "", "#"],
+    ["pictureAlone", "A photo", "#A photo"],
+    ["linkedPicture", "A cape z", "A [#cape] z"],
+    ["linkedPicture", "A  z", "A [#] z"],
+    ["footnote", "Prices net", "Prices^ net"],
+    ["footnote", "Price is net of tax", "Price^ is net of tax"],
+    ["footnote", "Free", "Free^"],
+    ["endnote", "Costs ", "Costs ^"],
+    ["comment", "Ask Anna soon", "Ask {Anna} soon"],
+    ["comment", "Asks Ana very soon", "Asks {Ana} very soon"],
+    ["comment", "Ask Al and Ana soon", "Ask Al and {Ana} soon"],
+    ["lines", "Top maptwothree four five", "Top [map]|two/three^ four five"],
+    ["lines", "On top mapstwothree 4", "On top [maps]|two/three^ 4"],
+    ["plain", "plainer", "plainer"],
+  ])
+    assert.equal(reads(edit(file, at(n), after), at(n)), want, `${n} ${JSON.stringify(after)}`);
+
+  // A row beside a merge from above: the drawing says which cell is which.
+  for (const [after, want] of [["See our sites now", "See [our sites] now"], ["Maybe", "Maybe"]]) assert.equal(reads(edit(file, 1, after, beside, 1, 1), 1, 1, 1), want);
+
+  // Where it cannot be told, it is left for the engine to refuse, never written somewhere else: a paragraph a page ends
+  // in, drawn as two. So are words of a field's result, which the field writes; those beside it are not.
+  assert.equal(M.cellSpans(table, at("paged"), 0, 1, cellsOf(file)[at("paged")][0]), null);
+  for (const [n, after] of [["paged", "a\nb\nbb"], ["field", "By Anna now"]]) assert.throws(() => edit(file, at(n), after), (e) => e.code === "unsupported", n);
+  assert.equal(reads(edit(file, at("field"), "By Ana now, too"), at("field")), "By Ana^ now, too");
+
+  // Typed on, the page drawn again after each save, as it is: every word kept, a word finished in the next pause its own link's.
+  for (const [n, ...steps] of [
+    ["link", ["See our sit now", "See [our sit] now"], ["See our site now", "See [our site] now"], ["See our site. now", "See [our site]. now"], ["See our site. It is new now", "See [our site]. It is new now"]],
+    ["linkAlone", ["our site and", "[our site] and"], ["our site and more", "[our site] and more"], ["our page and more", "[our page] and more"]],
+    ["footnote", ["Pric net", "Pric^ net"], ["Price net", "Price^ net"], ["Gone", "Gone^"], ["Gone home", "Gone home^"]],
+    ["pictureAlone", ["Pho", "#Pho"], ["Photo", "#Photo"], ["", "#"]],
+    // A comment left on no words, which the page then draws nothing of.
+    ["comment", ["New", "New{}"], ["Newer", "Newer{}"], ["", "{}"], ["Back again", "{}Back again"], ["Back at it again", "{}Back at it again"]],
+    ["comment", ["Ask  soon", "Ask {} soon"], ["Asks so", "Asks{} so"], ["Ask them so", "Ask them{} so"]],
+  ]) {
+    let bytes = file;
+    for (const [after, want] of steps) {
+      bytes = edit(bytes, at(n), after, (await draw(bytes))[0]);
+      assert.equal(reads(bytes, at(n)), want, `${n}: ${JSON.stringify(after)}`);
+    }
+  }
+  // Typed on while the page still draws what was there first: each word on the side of the link it was written on, so
+  // that deleting back over it is never refused.
+  for (const [n, ...steps] of [
+    ["link", ["See our site. now", "See [our site]. now"], ["See our sit now", "See [our sit] now"]],
+    ["link", ["See our sites. now", "See [our sites]. now"], ["See our si now", "See [our si] now"]],
+    ["link", ["See all our site now", "See all [our site] now"], ["See our site now", "See [our site] now"]],
+    ["linkAlone", ["our site.", "[our site]."], ["our sit", "[our sit]"]],
+    ["linkAlone", ["our sites, ok", "[our sites], ok"], ["our si", "[our si]"]],
+    ["linkAlone", ["Go", "[Go]"], ["Go on", "[Go] on"]],
+    ["linkAlone", ["Goour site", "Go[our site]"], ["Go toour site", "Go to[our site]"], ["Go to our site", "Go to [our site]"], ["Go to site", "Go to [site]"]],
+    ["links", ["one, two", "[one], [two]"], ["one, to", "[one], [to]"], ["oneto", "[one][to]"]],
+    ["terms", ["See tterms now", "See t[terms] now"], ["See the terms now", "See the [terms] now"], ["See terms now", "See [terms] now"]],
+    ["aboutAlone", ["allabout us", "all[about us]"], ["all about us", "all [about us]"], ["about us", "[about us]"]],
+    ["linkedPicture", ["A caps, ok z", "A [#caps], ok z"], ["A cap z", "A [#cap] z"], ["A my cap z", "A my [#cap] z"]],
+    ["lines", ["Top maps!twothree four", "Top [maps]!|two/three^ four"], ["Top matwothree four", "Top [ma]|two/three^ four"]],
+  ])
+    // By what was last written, as the editor keeps it, and by the words alone.
+    for (const known of [true, false]) {
+      let bytes = file;
+      for (const [after, want] of steps) {
+        if (!known) left = null;
+        bytes = edit(bytes, at(n), after);
+        const said = `${n}, over the first drawing${known ? "" : ", nothing kept"}: ${JSON.stringify(after)}`;
+        assert.equal(reads(bytes, at(n)), want, said);
+        if (known) assert.deepEqual(left, M.cellSpans((await draw(bytes))[0], at(n), 0, 1, cellsOf(bytes)[at(n)][0]), `${said}, as drawn anew`);
+      }
+    }
+
+  // An address goes with the last words of its last link, never before.
+  const rels = (bytes) => zipEntries(bytes).find((e) => e.name === "word/_rels/document.xml.rels").data.toString("utf8");
+  assert.ok(rels(edit(file, at("link"), "Maybe")).includes("https://pill.dev/plan"));
+});
+
 test("a cell's box: its commit, its pause, its draft flag and Undo all go by what would be written over the cell", () => {
   const src = code("DocumentEditor.tsx");
   assert.match(src, /const \{ ops, inPlace, left \} = writeCell\(e, before, after\);\s*if \(!ops\.length\) return;\s*return props\.api\.stage\("Edit cell", ops, entered, inPlace\)/);
@@ -611,7 +803,7 @@ test("a cell's box: its commit, its pause, its draft flag and Undo all go by wha
   assert.match(src, /before !== null && cellUnsaved\(c, before, cellDraftNow\)/);
   assert.match(src, /held === null \|\| !cellUnsaved\(c, held, cellDraftNow\)/);
   // Written as `OfficeView` stages it: tracked only where the hub offers the review and the file tracks.
-  assert.match(src, /const tracking = untrack\(\(\) => props\.api\.redline\?\.\(\) === true\) && liveDoc\(\)\?\.tracked_changes\?\.track_revisions_enabled === true;[^}]*return planCellEdit\(at, [^\n]+, before, after, tracking, left\);/);
+  assert.match(src, /const tracking = untrack\(\(\) => props\.api\.redline\?\.\(\) === true\) && liveDoc\(\)\?\.tracked_changes\?\.track_revisions_enabled === true;[^}]*return planCellEdit\(at, [^\n]+, before, after, tracking, left, liveDoc\(\)\?\.comments\);/);
   assert.match(code("OfficeView.tsx"), /const who = untrack\(redline\) \? stamp\(\) : null;/);
 });
 

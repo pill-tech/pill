@@ -701,7 +701,8 @@ describe("Step 4 fix round", () => {
     assert.match(view, /props\.placement === "compare" \? waitingProposal\(revisions\(\)\) : null/);
     assert.match(view, /canCompare=\{isDeliverable\(\) && hasCompare\(revisions\(\), proposedCount\(\)\)\}/);
     assert.match(surf, /onReview=\{offersCompare\(\) && props\.placement !== "compare" \? \(\) => void movePlacement\("compare"\)/);
-    assert.match(surf, /<Show when=\{props\.placement === "mobile" && offersCompare\(\)\}>/);
+    assert.match(surf, /const offersCompareRow = \(\) => props\.placement === "mobile" && offersCompare\(\);/);
+    assert.match(surf, /<Show when=\{offersCompareRow\(\)\}>\s*<MenuItem class="mi" value="compare"/);
   });
 
   test("P1-5: Start thread works where the host gives none: a new thread's composer, nothing sent", () => {

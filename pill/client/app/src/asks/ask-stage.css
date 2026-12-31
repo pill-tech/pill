@@ -258,4 +258,9 @@ html .u-sheet.mbi-sheet .nc-line>.nc-l{background:var(--u-control)}
 /* On a phone they share the row, where it is theirs: beside the reply line each is as wide as its words. */
 .phn .akn-bar>.akn-actions>.btn{justify-content:center}
 .phn .akn-bar>.akn-actions:only-child>.btn{flex:1 1 0}
-@container akv-pane (max-width:559.98px){.phn .akn-bar>.akn-actions>.btn{flex:1 1 0}}
+@container akv-pane (max-width:559.98px){
+  .phn .akn-bar>.akn-actions>.btn{flex:1 1 0}
+  /* With the link it is for, as in the sheet above: its own words' width each, and what does not fit goes under. */
+  .phn .akn-bar>.akn-actions:has(>a.btn){flex-wrap:wrap}
+  .phn .akn-bar>.akn-actions:has(>a.btn)>.btn{flex-basis:auto}
+}

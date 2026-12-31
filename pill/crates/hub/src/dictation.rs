@@ -123,7 +123,9 @@ const LOCAL_WITHIN: Duration = Duration::from_secs(120);
 /// How long a segment is that a local model or a cloud transcription is
 /// given, in seconds: well under what a provider takes in one call (OpenAI:
 /// 25 MB and 1,400 s; 5 minutes are 9.6 MB). One this long or shorter goes
-/// whole.
+/// whole. Shorter ones would hold Parakeet's memory down, but lose words: of
+/// 52,463 of LibriSpeech's it got 2.0% wrong at 300 s, 2.6% at 120 s and 3.2%
+/// at 60 s, where it now and then writes down little or none of a segment.
 pub const SEGMENT_SECS: u64 = 300;
 /// The same for chat audio, whose WAV goes as base64 in JSON: 4 minutes are
 /// about 10 MB of it.

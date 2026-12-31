@@ -66,6 +66,8 @@ export function PasteHelp(props: {
   error?: string;
   busy?: boolean;
   onOpen: () => void;
+  /** What the button that opens the page says; left out, "Open the page again". */
+  openLabel?: string;
   onFinish: () => void;
   field?: (el: HTMLElement) => void;
 }): JSX.Element {
@@ -76,7 +78,7 @@ export function PasteHelp(props: {
           <div>
             <span>{t("settingsInline.captureStatus.approveSignBrowser")}</span>
             <Btn icon="i-open" onClick={() => props.onOpen()}>
-              {t("settingsInline.captureStatus.openPageAgain")}
+              {props.openLabel ?? t("settingsInline.captureStatus.openPageAgain")}
             </Btn>
           </div>
         </li>

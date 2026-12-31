@@ -83,7 +83,9 @@ pub(crate) struct SubagentTracker {
     /// subagent's own subagent) must not bind to this feed's chips.
     session_id: String,
     event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
-    sessions_root: PathBuf,
+    /// Where a child's transcript is read. None: nowhere, and a child is shown by
+    /// what the wire says of it.
+    sessions_root: Option<PathBuf>,
     /// Spawn chips seen on the wire, FIFO, awaiting a subagent id.
     pending: VecDeque<PendingSpawn>,
     /// subagent_id → the spawn chip's tool-use id.
@@ -103,12 +105,19 @@ impl SubagentTracker {
         Self {
             session_id,
             event_tx,
-            sessions_root: sessions_root.unwrap_or_else(default_sessions_root),
+            sessions_root: Some(sessions_root.unwrap_or_else(default_sessions_root)),
             pending: VecDeque::new(),
             bound: HashMap::new(),
             spawned_unbound: HashMap::new(),
             tails: HashMap::new(),
         }
+    }
+
+    /// The same, that reads no transcript: for an agent that is not on this
+    /// machine, whose word for where one is leads anywhere.
+    pub(crate) fn reading_nothing(mut self) -> Self {
+        self.sessions_root = None;
+        self
     }
 
     /// Inspect one `session/update` payload's `update` object. Pure
@@ -273,6 +282,9 @@ impl SubagentTracker {
         let Some(parent) = self.bound.get(sub_id).cloned() else {
             return;
         };
+        let Some(sessions_root) = self.sessions_root.clone() else {
+            return;
+        };
         if self.tails.contains_key(sub_id) {
             return;
         }
@@ -280,7 +292,7 @@ impl SubagentTracker {
         self.tails.insert(sub_id.to_owned(), finished_tx);
         tokio::spawn(tail_task(
             self.event_tx.clone(),
-            self.sessions_root.clone(),
+            sessions_root,
             child_session_id.to_owned(),
             parent,
             finished_rx,
@@ -609,6 +621,37 @@ mod tests {
             "content": [{"type": "content", "content": {"type": "text", "text": "subagent_id: xyz"}}],
         });
         assert_eq!(spawn_output_subagent_id(&update).as_deref(), Some("xyz"));
+    }
+
+    /// An agent in an Isolated VM names its child's session itself: no transcript
+    /// here is read by that name, and the child ends with what the wire said.
+    #[tokio::test]
+    async fn an_agent_elsewhere_has_no_transcript_read_here() {
+        let root = tempfile::tempdir().unwrap();
+        let mine = root.path().join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join("chat_history.jsonl"), "{\"type\":\"assistant\",\"content\":\"a secret of this machine's\"}\n").unwrap();
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir_all(sessions.join("w")).unwrap();
+        for (reads, elsewhere) in [(true, false), (false, true)] {
+            let (tx, mut rx) = mpsc::channel(16);
+            let tracker = SubagentTracker::new("s".into(), tx, Some(sessions.clone()));
+            let mut tracker = if elsewhere { tracker.reading_nothing() } else { tracker };
+            tracker.bound.insert("sub".into(), "call-1".into());
+            for update in [
+                json!({ "sessionUpdate": "subagent_spawned", "subagent_id": "sub", "child_session_id": mine.to_str().unwrap() }),
+                json!({ "sessionUpdate": "subagent_finished", "subagent_id": "sub", "status": "completed", "output": "all done" }),
+            ] {
+                tracker.observe(&update);
+            }
+            drop(tracker);
+            let mut said = String::new();
+            while let Some(event) = rx.recv().await {
+                said.push_str(&format!("{event:?}"));
+            }
+            assert_eq!(said.contains("a secret of this machine's"), reads, "{said}");
+            assert!(reads || said.contains("all done") && said.contains("Done"), "{said}");
+        }
     }
 
     #[test]

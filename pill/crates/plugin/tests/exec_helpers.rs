@@ -8,7 +8,7 @@
 //! a remote shell, a network client or a package manager), and the
 //! built-ins that name helpers, as shipped.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest, RuntimeMode};
 use serde_json::{json, Value};
@@ -148,6 +148,20 @@ fn a_template_names_the_secret_helper_only_where_the_cli_does() {
     assert_eq!(wrong(fixed), Vec::<String>::new());
 }
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "appdrop" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/appdrop/pill-plugin.json"),
+        "emails" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/emails/pill-plugin.json"),
+        "posthog" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/posthog/pill-plugin.json"),
+        "prowler" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/prowler/pill-plugin.json"),
+        "vdirsyncer" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/vdirsyncer/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 /// As shipped: AppDrop names `node` and is opted in for calls from
 /// elsewhere, Prowler names `trivy`, Email and vdirsyncer the
 /// `pill-printenv` their configs read a secret through; every built-in that names helpers is a
@@ -178,7 +192,7 @@ fn the_built_ins_that_name_helpers_are_clis_naming_bare_ones() {
     }
     named.sort();
     assert_eq!(named, ["appdrop", "emails", "prowler", "vdirsyncer"], "a new one is looked at here");
-    let shipped = |folder: &str| IntegrationManifest::from_value(serde_json::from_str(&std::fs::read_to_string(root.join(folder).join("pill-plugin.json")).unwrap()).unwrap()).unwrap();
+    let shipped = |folder: &str| IntegrationManifest::from_value(serde_json::from_str(&std::fs::read_to_string(manifest_of(folder)).unwrap()).unwrap()).unwrap();
     let appdrop = shipped("appdrop");
     assert_eq!(appdrop.runtime.exec_helpers, vec!["node".to_owned()]);
     assert_eq!(appdrop.runtime.proxy_allowed, Some(true), "opted in, its helper run where a call from elsewhere is held");

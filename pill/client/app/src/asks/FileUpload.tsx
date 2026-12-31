@@ -12,6 +12,7 @@ import type { Row } from "@pill/sync";
 import { Ic, str } from "../ui";
 import { filesOf, pastedFiles } from "../attach/pastedFiles";
 import { captureGhostFilePaste, settledFiles } from "../attach/webkitImagePaste";
+import { isPictureType } from "../deliverables/adapters/routing";
 import { saveFileData } from "../files/download";
 import { readKept } from "../files/threadFile";
 import { useKeptPicture } from "./askMedia";
@@ -27,7 +28,7 @@ const specOf = (p: Row) => (p.spec ?? {}) as Row;
 /** A file's mark: its own preview where it is a picture this page made one of, else its kind. */
 export function Mark(props: { thumb?: string; mime: string; onError?: () => void }): JSX.Element {
   return (
-    <Show when={props.thumb} fallback={<Ic i={props.mime.startsWith("image/") ? "i-img" : "i-doc"} class="ic akfu-k" />}>
+    <Show when={props.thumb} fallback={<Ic i={isPictureType(props.mime) ? "i-img" : "i-doc"} class="ic akfu-k" />}>
       {(src) => <img class="akfu-th" src={src()} alt="" draggable="false" onError={() => props.onError?.()} />}
     </Show>
   );

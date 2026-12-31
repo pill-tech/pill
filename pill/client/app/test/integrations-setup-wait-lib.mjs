@@ -135,9 +135,9 @@ export const MINUTES = /few minutes/;
  */
 export const KINDS = [
   { id: "helm", kind: "none", press: /^Add$/, name: "Helm" },
-  { id: "whoop", kind: "oauth_pkce, run by the hub, its own MCP server", press: /^Connect WHOOP$/, name: "WHOOP", next: /Waiting for /, stops: true },
+  { id: "whoop", kind: "oauth_pkce, run by the hub, its own MCP server", press: /^Connect WHOOP$/, name: "WHOOP", next: /Waiting for |Open WHOOP to approve\./, stops: true },
   { id: "firebase", kind: "oauth_pkce, a code pasted back", press: /^Continue in browser$/, name: "Firebase", next: /Waiting for sign-in page/, stops: true },
-  { id: "zoho-cliq", kind: "oauth_pkce, run by the hub", press: /^Connect Zoho Cliq$/, name: "Zoho Cliq", next: /Waiting for /, stops: true },
+  { id: "zoho-cliq", kind: "oauth_pkce, run by the hub", press: /^Connect Zoho Cliq$/, name: "Zoho Cliq", next: /Waiting for |Open Zoho Cliq to approve\./, stops: true },
   { id: "github", kind: "device_code", press: /^Get a code$/, name: "GitHub", next: /Getting a code from GitHub/, stops: true },
   { id: "resend", kind: "api_key_guided", press: /^Test and connect$/, name: "Resend", next: /Testing/ },
   { id: "flighty", kind: "api_key_guided, read from an app", press: /^Connect from Flighty app$/, name: "Flighty", next: /Reading your sign-in from Flighty/ },

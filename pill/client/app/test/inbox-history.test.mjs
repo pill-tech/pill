@@ -757,6 +757,9 @@ const VERDICTS = [
   ["Approved", "已批准", "已核准"],
   ["Merged", "已合并", "已合併"],
   ["Declined", "已拒绝", "已拒絕"],
+  ["Denied", "未允许", "未允許"],
+  ["Cancellation not confirmed", "取消尚未确认", "取消尚未確認"],
+  ["Not cancelled", "未取消", "未取消"],
   ["Signed off", "已验收", "已驗收"],
   ["Secret saved", "已保存机密", "已儲存機密"],
   ["Given", "已提供", "已提供"],
@@ -824,6 +827,24 @@ test("answers said apart: only the hub's are said, a person's stay whole with th
   for (const [text, cn, tw] of [...VERDICTS, ...FORGE]) assert.deepEqual(each(() => Z.previewWord(apart([text]))), [text, cn, tw], text);
   // An older hub says none apart: its line is read as before.
   for (const answers of [undefined, null]) assert.deepEqual(each(() => Z.previewWord({ ...answered("Approved; No", 2), answers })), ["Approved; No", "已批准；否", "已核准；否"]);
+});
+
+test("what is left of a denied payment is drawn apart, the hub's word for it alone, and the line reads the same", () => {
+  const own = [["Denied"], ["Cancellation not confirmed"], ["Not cancelled", true]];
+  for (const [entry, left] of [
+    [apart(...own), ["Cancellation not confirmed", "取消尚未确认", "取消尚未確認"]],
+    [apart(["Denied"], ["Not cancelled"]), ["Not cancelled", "未取消", "未取消"]],
+    [apart(["Denied"]), []],
+    [apart(["Not cancelled", true]), []],
+    // An older hub says none apart: nothing is known to be the hub's.
+    [answered("Denied; Not cancelled", 1), []],
+    [{ kind: "notice", status: "active", preview: "Not cancelled" }, []],
+  ]) {
+    const spans = each(() => Z.previewSpans(entry));
+    assert.deepEqual(spans.flatMap((s) => s.filter((p) => p.left).map((p) => p.text)), left, entry.preview);
+    assert.deepEqual(spans.map((s) => s.map((p) => p.text).join("")), each(() => Z.previewWord(entry)), entry.preview);
+  }
+  assert.deepEqual(Z.previewSpans({ ...apart(), preview: "" }), []);
 });
 
 test("an answered access request: its decision is said, and why it was asked for is as it was written, a cut one too", () => {
@@ -947,7 +968,7 @@ test("the hub's search knows its words by the very Chinese the app says of them,
   assert.deepEqual(titled.map((w) => w.replace(/^GitHub ?/, "")), known.get("Access").map((w, i) => (i ? w : w.toLowerCase())), "asks.hist.access");
   assert.deepEqual(each(() => Z.previewWord(apart(["Changes requested:"]))).slice(1), known.get("Changes requested").slice(1));
   const phrases = ["{n} files", "Approved as a review on {forge}; not merged", "Approved as a review on {forge}; not merged. Review comment: {comment}", "Merged on {forge} ({sha}) via {method}", "Merged on {forge} via {method}"];
-  assert.deepEqual([...known.keys()].sort(), [...verdicts, "Granted", "Allowed once", "Denied", "Assistant", "Routine", "Member", "Outside", "Notice", "Access", "Changes requested", "merge", "squash", "rebase", ...phrases].sort(), "none more, none less");
+  assert.deepEqual([...known.keys()].sort(), [...verdicts, "Granted", "Allowed once", "Assistant", "Routine", "Member", "Outside", "Notice", "Access", "Changes requested", "merge", "squash", "rebase", ...phrases].sort(), "none more, none less");
   // What came of a pull request is told by the way its answer came, as `git_forge` says it.
   const forge = readFileSync(resolve(SRC, "../../../crates/hub/src/integrations/git_forge.rs"), "utf8");
   const kinds = [...forge.matchAll(/PrAction::\w+ => "(pr_\w+)"/g)].map((m) => m[1]);
@@ -960,7 +981,7 @@ test("History's rows say the hub's words through these, never as they came", () 
   const page = source("asks/InboxHistory.tsx");
   const row = page.slice(page.indexOf("const row = (e: HistoryEntry)"), page.indexOf("const select = "));
   assert.match(row, /<Show when=\{e\.deliverable_name \|\| previewWord\(e\)\}>/);
-  assert.match(row, /<Show when=\{previewWord\(e\)\}>\{\(p\) => <span class="ih-pv">\{p\(\)\}<\/span>\}<\/Show>/);
+  assert.match(row, /<Show when=\{previewWord\(e\)\}>\s*<span class="ih-pv">\s*<For each=\{previewSpans\(e\)\}>\{\(p\) => \(p\.left \? <span class="ih-left">\{p\.text\}<\/span> : <>\{p\.text\}<\/>\)\}<\/For>\s*<\/span>\s*<\/Show>/);
   assert.match(row, /metaWords\(!where && placeWords\(e\), whoWord\(e\.who, e\.project, e\.who_own\)\)/);
   assert.match(row, /<span class="ih-title" dir="auto">\{titleOf\(e\)\}<\/span>/);
   assert.match(page, /const titleOf = \(e: HistoryEntry\) => titleWord\(e, /);

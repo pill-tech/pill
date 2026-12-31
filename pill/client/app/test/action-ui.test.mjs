@@ -80,6 +80,41 @@ test("a message says who it went to, and Delivered only where the answer did", (
   assert.deepEqual(M.person("maya@northwind.example"), { name: "maya@northwind.example", address: "maya@northwind.example" });
 });
 
+test("a channel message is never Sent under its bubble where it was held, left out or its answer cannot be read", () => {
+  const input = { to: "Dana", messages: ["The banners are late."] };
+  const direct = { kind: "mcp", server: "pill", tool: "channel_send", input };
+  const throughRun = { kind: "mcp", server: "pill", tool: "tool_run", input: { name: "channel_send", args: input } };
+  const answer = (output) => JSON.stringify({ output, revision: 7 });
+  const ask = { id: "ask_01JD0000000000000000000001", title: "Send to Dana?", state: "open", parts: [{ does: "Send to Dana: ".padEnd(3_000, "x") }] };
+  const raised = answer({ ask, kind: "raised" });
+  const boxed = (text, more = {}) => JSON.stringify({ content: [{ type: "text", text }], ...more });
+  const sent = answer({ kind: "channel_sent", channel: "Example line", messages: input.messages });
+  const skipped = answer({ kind: "skipped", reason: "nothing was sent: it waits for the answer to ask" });
+  for (const call of [direct, throughRun]) {
+    const bubble = (output, state = "done", most) => {
+      const v = present({ toolId: "channel_send", state }, { input: call, output }, most);
+      assert.equal(v.status, undefined, "said under the bubble alone");
+      const s = v.sections.find((x) => x.kind === "bubble");
+      assert.equal(s.body, "The banners are late.");
+      return s.said;
+    };
+    assert.equal(bubble(sent), "sent");
+    assert.equal(bubble(boxed(sent)), "sent");
+    for (const [what, output] of Object.entries({
+      raised,
+      "raised, in an envelope": boxed(raised),
+      "raised, its ask settled": answer({ ask: { ...ask, state: "withdrawn" }, kind: "raised" }),
+      skipped,
+      "skipped, in an envelope": boxed(skipped),
+      error: JSON.stringify({ error: "the member said no to exactly this" }),
+      "an error in its envelope": boxed("1 of 3 went out", { isError: true }),
+    })) assert.equal(bubble(output), undefined, what);
+    // A script's step keeps 2 KB of its answer: the ask alone may be longer, and what is left is no JSON.
+    assert.equal(bubble(raised.slice(0, 2_048), "done", 2_048), undefined, "raised, cut");
+    assert.equal(bubble(sent, "running"), undefined);
+  }
+});
+
 test("a post says its number, a job where it runs and never how it ended", () => {
   const b = read("post");
   assert.deepEqual([b.chip.count, b.subject.text], ["#4182", "#4182"]);

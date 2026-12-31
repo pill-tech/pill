@@ -1,7 +1,8 @@
 // tools/run-tests.mjs runs every test file in exactly one of its three passes, the ones that read the clock and the
 // browser ones a file at a time, and names what failed; tools/built-dist.mjs takes dist/ as built only while the
 // sources, the version, NODE_ENV, VITE_* and dist/ itself are those of the last whole build that wrote it, so
-// `test:built` never tests an old build.
+// `test:built` never tests an old build. tools/full-chrome-tests.mjs runs every swipe-back browser suite in chrome.sh's
+// full Chrome, and fails where those suites would skip themselves.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import { MOST, inTime } from "./in-time.mjs";
 import { runDirectly } from "../tools/run-directly.mjs";
 import { INPUTS, begin, end, given, stale } from "../tools/built-dist.mjs";
 import { classify } from "../tools/list-unit-tests.mjs";
-import { LONG, passes, readsClock, unitConcurrency } from "../tools/run-tests.mjs";
+import { FULL_CHROME, LONG, passes, readsClock, unitConcurrency } from "../tools/run-tests.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNNER = join(APP, "tools/run-tests.mjs");
@@ -119,6 +120,49 @@ test("an argument it does not know runs nothing", () => {
   const r = spawnSync(process.execPath, [RUNNER, "units"], { encoding: "utf8" });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /usage/);
+});
+
+test("full Chrome: every swipe-back browser suite", () => {
+  const swipes = readdirSync(join(APP, "test")).filter((f) => /^(swipe-back-.*|phone-root-back)-browser\.test\.mjs$/.test(f)).map((f) => `test/${f}`);
+  assert.deepEqual([...FULL_CHROME].sort(), swipes.sort());
+});
+
+test("full Chrome: the suites get chrome.sh --full's, whatever CHROME says; a red one, no hub, a suite gone or no Chrome fails", () => {
+  const root = mkdtempSync(join(scratch, "full-"));
+  const app = join(root, "client/app");
+  const put = (rel, text) => {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  };
+  for (const tool of ["full-chrome-tests", "run-tests", "run-directly", "list-unit-tests"]) put(`client/app/tools/${tool}.mjs`, readFileSync(join(APP, `tools/${tool}.mjs`), "utf8"));
+  const chromeSh = "client/sync/bench/chrome.sh";
+  put(chromeSh, '[ "$*" = --full ] && echo /full/chrome\n');
+  const suite = (body) => `import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("in it", () => { ${body} });\n`;
+  const env = { ...process.env, CHROME: "/headless/shell", PILL_CHROME_BIN: "/headless/shell" };
+  const run = () => spawnSync(process.execPath, [join(app, "tools/full-chrome-tests.mjs")], { encoding: "utf8", env });
+  const fine = suite('assert.deepEqual([process.env.CHROME, process.env.PILL_CHROME_BIN], ["/full/chrome", "/full/chrome"]);');
+  for (const f of FULL_CHROME) put(`client/app/${f}`, fine);
+  const hub = ["target", "release", "pill-hub"].join("/");
+
+  let r = run();
+  assert.equal(r.status, 1, "no hub: the suites would skip themselves");
+  assert.match(r.stderr, /not there: \S*pill-hub\n/);
+  put(hub, "");
+  r = run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /full Chrome: 3 files, 1 at a time/);
+
+  put(`client/app/${FULL_CHROME[1]}`, suite("assert.fail();"));
+  r = run();
+  assert.equal(r.status, 1, "a red suite");
+  assert.ok(r.stdout.includes(`run-tests: FAILED ${FULL_CHROME[1]}: in it`), r.stdout);
+  rmSync(join(app, FULL_CHROME[1]));
+  r = run();
+  assert.equal(r.status, 1, "a suite gone");
+  assert.ok(r.stderr.includes(FULL_CHROME[1]), r.stderr);
+  put(`client/app/${FULL_CHROME[1]}`, fine);
+  put(chromeSh, "exit 1\n");
+  assert.notEqual(run().status, 0, "chrome.sh failing");
 });
 
 /** An app folder with the inputs a build reads, as `stale` sees it: `build()` stands in for `npm run build`. */

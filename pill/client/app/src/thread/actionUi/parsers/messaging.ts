@@ -115,6 +115,11 @@ function fateOf(output: string, own: string): "sent" | "kept" | null {
   if (states.length || all.some((r) => ["ok", "success", "sent"].some((k) => r[k] === true) || RECEIPTS.some((k) => isSaidTo(r[k])))) return "sent";
   return ["result", "message", "text"].map((k) => said(word(b[k]))).find(Boolean) ?? null;
 }
+/**
+ * Whether a `channel_send`'s answer can be read at all: the hub's is a record (`Output`, `crates/proto/src/event.rs`), and
+ * `refused` finds in it one held or left out. A script's step may be cut before it says which, and an error leaves words alone.
+ */
+const isRecord = (output: string): boolean => bag(jsonOf(output)) !== null;
 /** What came back of a message that is not known to have gone, under it: why, in the service's own words. */
 const answered = (output: string, how: Kept): Section[] => answerOf(output, [], how).sections;
 
@@ -164,7 +169,7 @@ export function message(call: Call, output: string, state: string): Shown | null
   const body = many.filter(Boolean).join("\n\n");
   if (!body) return null;
   const { status, why } = went(body);
-  return { chip: to ? named(person(to)) : null, subject: null, ...(to ? { person: person(to) } : {}), facts: [], sections: [{ kind: "bubble", body, ...(status ? { said: status } : {}) }, ...why] };
+  return { chip: to ? named(person(to)) : null, subject: null, ...(to ? { person: person(to) } : {}), facts: [], sections: [{ kind: "bubble", body, ...(status && isRecord(output) ? { said: status } : {}) }, ...why] };
 }
 
 // ------------------------------------------------------------------------------------------------------ what was read

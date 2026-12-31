@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { openAppWithRoom as openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp, evalInSession } from "./browser.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 
 const lastAgent = `[...document.querySelectorAll('.th .ag')].at(-1)`;
@@ -61,9 +61,7 @@ async function inFrame(app, expression) {
   }
   assert.ok(view, "no view frame");
   const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: view.targetId, flatten: true });
-  const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 800));
-  return r.result.value;
+  return evalInSession(app.cdp, sessionId, expression);
 }
 
 /**

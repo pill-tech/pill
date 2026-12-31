@@ -6432,3 +6432,33 @@ fn an_unshallow_over_a_commit_past_one_pack_carries_it_in_several() {
         assert_eq!(count(&repo, "HEAD"), 4);
     }
 }
+
+/// A base check of the all-zero commit asks only which repository a folder
+/// is: its root, `origin` and shallowness are said as ever, its history not
+/// walked (no HEAD, boundary or shared commit named). With a prerequisite
+/// it is a base check like any other, and a folder in no repository is
+/// still refused.
+#[test]
+fn a_check_of_the_all_zero_commit_says_only_which_repository_it_is() {
+    let tmp = Dir::new("origin-only");
+    let git = Git::default();
+    let (bare, dev) = bare_origin(&tmp);
+    commit_file(&dev, "README.md", "hello\n", "one");
+    commit_file(&dev, "README.md", "hello again\n", "two");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let head = sh(&dev, &["rev-parse", "HEAD"]);
+    let shallow = sandbox(&tmp, "recv", &bare);
+    for (repo, is_shallow) in [(&dev, false), (&shallow, true)] {
+        let full = git.check_prerequisites(repo, &head, &[]).unwrap();
+        let only = git.check_prerequisites(repo, ZERO_OID, &[]).unwrap();
+        assert!(only.origin_url.is_some());
+        assert_eq!((&only.origin_url, &only.root_dir, only.is_shallow), (&full.origin_url, &full.root_dir, is_shallow));
+        assert!(!only.has_base && only.head_commit.is_none() && only.shallow_roots.is_empty() && only.known_commits.is_empty(), "{only:?}");
+        assert!(full.has_base && full.shallow_roots.is_empty() != is_shallow && full.known_commits.is_empty() == is_shallow, "{full:?}");
+        let asked = git.check_prerequisites(repo, ZERO_OID, std::slice::from_ref(&head)).unwrap();
+        assert!(!asked.has_base && asked.missing_prerequisites.is_empty() && asked.head_commit.as_deref() == Some(head.as_str()), "{asked:?}");
+    }
+    let none = tmp.at("no-repository");
+    std::fs::create_dir_all(&none).unwrap();
+    assert!(git.check_prerequisites(&none, ZERO_OID, &[]).unwrap_err().contains("is in no Git working tree"));
+}

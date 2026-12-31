@@ -623,6 +623,10 @@ pub struct CodeModeStep {
     /// ([`row_hint::ended_badly`]): its words never say its work done.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended_badly: bool,
+    /// Its answer said nothing went out ([`action_label::unsent`]): what it
+    /// is said as from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<String>,
 }
 
 /// What a Code Mode call's script did: the steps kept (at most
@@ -3360,6 +3364,10 @@ impl Merge {
         if let Some(answer) = output.as_deref().filter(|_| !failed) {
             action.code_mode.made_from_answer(answer, self.thread.as_str());
         }
+        // A message that waits for a yes, or was not sent, is never said sent.
+        if let Some(unsent) = action_label::unsent(action.tool_id.as_deref(), output.as_deref()).filter(|_| !failed) {
+            action.done_label = Some(unsent.to_owned());
+        }
         action.seal_output(failed || exit_code.is_some_and(|code| code != 0), &mut output);
         action.row_hint = if failed { None } else { row_hint::settled(action.row_hint.as_ref(), action.tally.as_ref(), output.as_deref(), exit_code) };
         // One that failed says so itself; this one's words would say it done.
@@ -3834,6 +3842,12 @@ impl Merge {
                 // Said again once it ended badly, it is still no work done.
                 let badly = run.steps.iter().any(|step| step.summary.id == id && step.ended_badly);
                 let narrated = if badly { NarratedAction { done: action_label::ended_badly(narrated.integration.as_deref(), Some(&narrated.tool_id)), ..narrated } } else { narrated };
+                // Nor is one whose message did not go out said sent.
+                let unsent = run.steps.iter().find(|step| step.summary.id == id).and_then(|step| step.unsent.clone());
+                let narrated = match unsent {
+                    Some(done) => NarratedAction { done, ..narrated },
+                    None => narrated,
+                };
                 // Said as a direct call of its tool is: its plumbing tucked
                 // away, its integration's icon, when it started.
                 let summary = CodeModeStepSummary {
@@ -3884,7 +3898,7 @@ impl Merge {
                             input: Some(clip_input(called.clone())),
                             ..CodeModeCallDetail::default()
                         });
-                        run.steps.push(CodeModeStep { summary, active: narrated.active, internal, started_at: now, made: false, keeps_secret: *keeps, tally: hinted.tally, ended_badly: false });
+                        run.steps.push(CodeModeStep { summary, active: narrated.active, internal, started_at: now, made: false, keeps_secret: *keeps, tally: hinted.tally, ended_badly: false, unsent: None });
                     }
                     None => {
                         // Counted the first time it is said.
@@ -3933,6 +3947,10 @@ impl Merge {
                 step.ended_badly = !failed && row_hint::ended_badly(step.tally.as_ref(), output, exit);
                 if step.ended_badly {
                     step.summary.label = action_label::ended_badly(step.summary.integration.as_deref(), Some(&step.summary.tool_id));
+                }
+                step.unsent = action_label::unsent(Some(&step.summary.tool_id), output).filter(|_| !failed).map(str::to_owned);
+                if let Some(unsent) = &step.unsent {
+                    step.summary.label.clone_from(unsent);
                 }
                 let (tool_id, keeps, label) = (step.summary.tool_id.clone(), step.keeps_secret, step.summary.label.clone());
                 step.summary.images.extend(images);
@@ -7719,6 +7737,64 @@ mod tests {
             let (line, _, steps) = label(ended);
             assert_eq!((line.as_str(), steps), (want, vec![want.to_owned()]), "{output}");
             assert_eq!(ended.detail.as_ref().unwrap().code_mode_calls[0].label, want, "{output}");
+        }
+    }
+
+    /// A message that waits for the member's yes, or did not go out, is never
+    /// said sent: neither the call, nor a script's step and the script's own
+    /// line, however often the step is said. One that went out, one whose
+    /// answer says neither and one that failed, which is marked, keep their
+    /// words.
+    #[test]
+    fn a_message_that_did_not_go_out_is_not_said_sent() {
+        let send = json!({ "kind": "mcp", "server": "pill", "tool": "channel_send", "input": { "to": "Dana", "messages": ["The banners are late."] } });
+        let through_run = json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "channel_send", "args": { "to": "Dana", "messages": ["The banners are late."] } } });
+        let answer = |output: Value| json!({ "output": output, "revision": 7 }).to_string();
+        let raised = answer(json!({ "kind": "raised", "ask": { "id": "ask_01JD0000000000000000000001", "state": "open" } }));
+        let label = |piece: &EntryFrame| match &piece.entry {
+            Some(EntryBody::Action { label, inner_calls, .. }) => (label.clone(), inner_calls.iter().map(|step| step.label.clone()).collect::<Vec<_>>()),
+            other => panic!("{other:?}"),
+        };
+        let sent = "Sent a message";
+        for (output, failed, want) in [
+            (answer(json!({ "kind": "channel_sent", "messages": ["The banners are late."] })), false, sent),
+            (raised.clone(), false, "Drafted a message for approval"),
+            (json!([{ "type": "text", "text": raised }]).to_string(), false, "Drafted a message for approval"),
+            (answer(json!({ "kind": "skipped", "reason": "nothing was sent" })), false, "Did not send a message"),
+            (json!({ "error": "the member said no to exactly this" }).to_string(), false, "Tried to send a message"),
+            ("ok".to_owned(), false, sent),
+            (String::new(), false, sent),
+            (raised.clone(), true, sent),
+        ] {
+            for call in [&send, &through_run] {
+                let (mut merge, who, _) = setup();
+                merge.journal(1, &json!({ "type": "toolCall", "id": "a", "call": call }), 1, &who);
+                assert_eq!(label(merge.take().unwrap().pieces.last().unwrap()).0, "Sending a message");
+                merge.journal(2, &json!({ "type": "toolResult", "id": "a", "isError": failed, "output": output }), 2, &who);
+                assert_eq!(label(merge.take().unwrap().pieces.last().unwrap()).0, want, "{output}");
+
+                // A script's step, said again once it returned, the node
+                // restarted between them or not.
+                for restarted in [false, true] {
+                    let (mut merge, who, thread) = setup();
+                    merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("codemode", "await tools.pill.channel_send({})") }), 1, &who);
+                    merge.journal(2, &nested("cm", json!({ "type": "toolCall", "id": "s", "call": call })), 2, &who);
+                    merge.journal(3, &nested("cm", json!({ "type": "toolResult", "id": "s", "isError": failed, "output": output })), 3, &who);
+                    if restarted {
+                        let kept: MergeState = serde_json::from_str(&merge.take().unwrap().state).unwrap();
+                        merge = Merge::new(thread, None, kept, HashSet::new());
+                    }
+                    merge.journal(4, &nested("cm", json!({ "type": "toolCall", "id": "s", "call": call })), 4, &who);
+                    merge.journal(5, &json!({ "type": "toolResult", "id": "cm", "isError": false, "output": "done" }), 5, &who);
+                    let batch = merge.take().unwrap();
+                    let ended = batch.pieces.last().unwrap();
+                    assert_eq!(label(ended), (want.to_owned(), vec![want.to_owned()]), "{output}");
+                    // Its steps whole are never in the state that is kept.
+                    if !restarted {
+                        assert_eq!(ended.detail.as_ref().unwrap().code_mode_calls[0].label, want, "{output}");
+                    }
+                }
+            }
         }
     }
 

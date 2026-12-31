@@ -190,6 +190,22 @@ pub(crate) struct Guard {
     library: Vec<PathBuf>,
 }
 
+/// Why [`Guard::follow`] cannot say where a place truly is.
+#[derive(Debug)]
+pub(crate) enum Lost {
+    /// Nothing is there, or it is not to be looked at.
+    Out,
+    /// A step of it could not be read just now, which says nothing of whether
+    /// it is there.
+    Unread(std::io::Error),
+}
+
+impl From<std::io::Error> for Lost {
+    fn from(err: std::io::Error) -> Lost {
+        if err.kind() == std::io::ErrorKind::NotFound { Lost::Out } else { Lost::Unread(err) }
+    }
+}
+
 impl Guard {
     /// Reads where the home truly is.
     fn new(home: &Path, library: &[PathBuf]) -> Guard {
@@ -223,8 +239,14 @@ impl Guard {
     /// not there or any step of it is guarded. No guarded place is touched to
     /// find out, as `canonicalize` would.
     pub(crate) fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        self.follow(path).ok()
+    }
+
+    /// [`Guard::resolve`], telling a place that is not there or is guarded
+    /// from one that could not be read just now.
+    pub(crate) fn follow(&self, path: &Path) -> Result<PathBuf, Lost> {
         let mut left: Vec<Step> = Vec::new();
-        push_steps(&mut left, path)?;
+        push_steps(&mut left, path).ok_or(Lost::Out)?;
         let mut real = PathBuf::new();
         let mut links = 0;
         while let Some(step) = left.pop() {
@@ -238,26 +260,26 @@ impl Guard {
                 Step::Into(name) => {
                     let next = real.join(name);
                     if self.closed(&next, true) {
-                        return None;
+                        return Err(Lost::Out);
                     }
-                    if !std::fs::symlink_metadata(&next).ok()?.file_type().is_symlink() {
+                    if !std::fs::symlink_metadata(&next)?.file_type().is_symlink() {
                         real = next;
                         continue;
                     }
                     links += 1;
                     if links > LINKS_MOST {
-                        return None;
+                        return Err(Lost::Out);
                     }
-                    push_steps(&mut left, &std::fs::read_link(&next).ok()?)?;
+                    push_steps(&mut left, &std::fs::read_link(&next)?).ok_or(Lost::Out)?;
                 }
             }
         }
         if !real.is_absolute() || self.closed(&real, false) {
-            return None;
+            return Err(Lost::Out);
         }
         // Its one name: the case it was made with, where any case opens it.
-        let real = std::fs::canonicalize(&real).ok()?;
-        (on_a_drive(&real) && !self.closed(&real, false)).then_some(real)
+        let real = std::fs::canonicalize(&real)?;
+        if on_a_drive(&real) && !self.closed(&real, false) { Ok(real) } else { Err(Lost::Out) }
     }
 }
 

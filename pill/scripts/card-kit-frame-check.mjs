@@ -2,10 +2,16 @@
 // WebKit and Firefox (scripts/cards-browser-check.sh runs it, after the relay's
 // checks): the page as the hub hands it to the app (its policy, bridge and kit,
 // read from crates/hub/src/cards), in the app's frame host page
-// (client/app/public/sandbox/frame.html) under that page's own header, on a card
-// in the app's Dark and Light on a device in either. Checks what is drawn there,
-// not only what is said: the ground behind the words, by its pixels. Then that
-// the page's own sheet wins on what it wrote itself and takes nothing from what
+// (client/app/public/sandbox/frame.html) under that page's own header, dressed by
+// the app's own sheet (client/app/src/design/cards.css), on a card in the app's
+// Dark and Light on a device in either. Checks what is drawn there, not only what
+// is said: the ground behind the words, by its pixels. The same of a page's own
+// `prefers-color-scheme`, without the kit and with it: it follows the ground's
+// tone, never the device's mode nor the mode's name, and follows it live, whether
+// or not it says it is for both modes; and a page's own switch between them wins,
+// and gives the choice back; and its own light-dark() colours are drawn as it
+// wrote them. Then
+// that the page's own sheet wins on what it wrote itself and takes nothing from what
 // the kit draws; that figures side by side on a phone neither overlap nor leave
 // the page, and keep their size where no smaller one would help; that a figure
 // changed moves nothing the reader has scrolled; that a scroll its page starts
@@ -21,42 +27,65 @@ const PILL = resolve(process.argv[2] ?? ".");
 const read = (p) => readFileSync(join(PILL, p), "utf8");
 const app = read("crates/hub/src/cards/app.rs");
 const said = (name) => new RegExp(`pub const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(app)[1];
-const KIT = `<style>${read("crates/hub/src/cards/kit/kit.css")}</style><script>${read("crates/hub/src/cards/kit/kit.js")}</script>`;
-const handed = (own) => `<!doctype html>${said("PAGE_POLICY")}${said("BRIDGE")}${KIT}${own}`;
+const KIT_CSS = read("crates/hub/src/cards/kit/kit.css");
+const KIT = `<style>${KIT_CSS}</style><script>${read("crates/hub/src/cards/kit/kit.js")}</script>`;
+// And what the app puts in every page it hands to a frame (client/app/src/chat/frameScheme.ts).
+const ONE = /const ONE = `(<script>[^`\\]*<\/script>)`;/.exec(read("client/app/src/chat/frameScheme.ts"))[1];
+const handed = (own, kit = KIT) => `<!doctype html>${said("PAGE_POLICY")}${ONE}${said("BRIDGE")}${kit}${own}`;
+// The kit as the app hands it on (client/app/src/chat/kitTheme.ts): the ground's tone and its colours said over the kit's.
+const [, IN_DARK, IN_LIGHT] = /^:root\{([^{}]*)\}@media \(prefers-color-scheme: ?light\)\{:root\{([^{}]*)\}\}/.exec(KIT_CSS);
+const dressed = (tone) => `${KIT}<style>:root{${IN_DARK};${tone === "light" ? IN_LIGHT : ""};color-scheme:${tone}}</style>`;
 const HOST = read("client/app/public/sandbox/frame.html");
 const POLICY = /\n\/sandbox\/frame\.html\n[\s\S]*?\n {2}Content-Security-Policy: (.*)\n/.exec(read("client/app/public/_headers"))[1];
-// The frame's scheme is its element's, the page's own round it (the ground's tone), as the app's own sheet has it.
+// The frame's scheme is its element's, said outright by the ground's tone in the app's own sheet, which dresses it here too.
 const cards = read("client/app/src/design/cards.css");
-if (!/\.iac-frame iframe \{[^}]*background: transparent;\s*color-scheme: inherit;/.test(cards) || /\[data-mode="paper"\] \.iac-frame iframe/.test(cards)) throw new Error("the app's frame no longer has the page's own scheme: this check draws another frame than the app's");
+if (!/\n\.iac-frame iframe \{[^}]*color-scheme: dark;/.test(cards) || !/\nhtml\[data-ground="paper"\] \.iac-frame iframe,[^{}]*\{\s*color-scheme: light;/.test(cards)) throw new Error("the app's sheet no longer says a frame's scheme by the ground's tone: this check draws another frame than the app's");
 const CARD = { dark: [29, 30, 27], light: [231, 231, 226] };
 
 const site = http.createServer((req, res) => {
   if (req.url.startsWith("/sandbox/frame.html")) return res.writeHead(200, { "content-type": "text/html", "content-security-policy": POLICY }).end(HOST);
-  res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Card</title><body></body>");
+  if (req.url === "/cards.css") return res.writeHead(200, { "content-type": "text/css" }).end(cards);
+  res.writeHead(200, { "content-type": "text/html" }).end('<!doctype html><title>Card</title><link rel="stylesheet" href="/cards.css"><body></body>');
 });
 await new Promise((done) => site.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${site.address().port}`;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-/** Draws `own` on a card `width` wide in the app's `mode`, `down` the page, and answers its frame. */
-async function put(page, own, { mode = "dark", width = 354, down = 0 } = {}) {
+/** The app's page takes a ground of tone `mode`, under the mode `named` (a member's Light may have a dark ground). */
+const wear = (page, mode, named = mode) =>
+  page.evaluate(
+    ([mode, named, ground]) => {
+      const root = document.documentElement;
+      const word = (m) => (m === "dark" ? "ink" : "paper");
+      [root.dataset.mode, root.dataset.ground] = [word(named), word(mode)];
+      // The page's own scheme round the frame (app.css).
+      root.style.colorScheme = mode;
+      document.body.style.cssText = `margin:0;background:rgb(${ground})`;
+    },
+    [mode, named, CARD[mode].join(",")],
+  );
+/** Draws `own` on a card `width` wide on a ground of tone `mode`, `down` the page, and answers its frame. */
+async function put(page, own, { mode = "dark", named = mode, kit = KIT, width = 354, down = 0 } = {}) {
   await page.goto(`${origin}/`);
+  await wear(page, mode, named);
   await page.evaluate(
-    ([html, mode, ground, width, down]) =>
+    ([html, width, down]) =>
       new Promise((done) => {
-        document.body.style.cssText = `margin:0;background:rgb(${ground})`;
+        const box = document.createElement("div");
+        box.className = "iac-frame";
+        box.style.cssText = `margin-top:${down}px;width:${width}px;height:560px`;
         const frame = document.createElement("iframe");
         const channel = "0123456789abcdef01234567";
         frame.setAttribute("sandbox", "allow-scripts allow-forms");
-        frame.style.cssText = `display:block;margin-top:${down}px;width:${width}px;height:560px;border:0;background:transparent;color-scheme:${mode}`;
         frame.src = `/sandbox/frame.html#${channel}`;
         window.addEventListener("message", (e) => {
           if (e.data?.type === "pill-frame-ready") frame.contentWindow.postMessage({ type: "pill-frame-doc", channel, html }, "*");
           else if (e.data?.pillCard === "size") setTimeout(done, 700);
         });
-        document.body.append(frame);
+        box.append(frame);
+        document.body.append(box);
       }),
-    [handed(own), mode, CARD[mode].join(","), width, down],
+    [handed(own, kit), width, down],
   );
   return page.frames().find((f) => f !== page.mainFrame());
 }
@@ -76,6 +105,38 @@ const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : 
 const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
 const rgb = (s) => s.match(/[\d.]+/g).slice(0, 3).map(Number);
 
+// Pages with `prefers-color-scheme` rules of their own: without the kit, its words and a panel; with it, a panel under the kit's words.
+const PANEL = { dark: [42, 43, 39], light: [239, 239, 234] };
+const ASKS = `<style>.panel{margin-top:20px;height:80px;padding:12px;background:rgb(${PANEL.light})}@media (prefers-color-scheme:dark){.panel{background:rgb(${PANEL.dark})}}</style><p id="w">Words</p><div class="panel">On the panel</div>`;
+const BARE = `<meta name="color-scheme" content="light dark"><style>:root{color-scheme:light dark}body{margin:0;padding:18px;color:#121311;background:transparent}@media (prefers-color-scheme:dark){body{color:#f4f4f1}}</style>${ASKS}`;
+// The same said in a <meta> alone; and a page for Light alone, which has no colours for Dark.
+const META = BARE.replace(":root{color-scheme:light dark}", "");
+// The same with nowhere said that it is for both.
+const NONE = META.replace('<meta name="color-scheme" content="light dark">', "");
+// A page that asks nothing: black words, on whatever a browser puts behind them.
+const PLAIN = "<style>body{margin:0;padding:18px}</style><p>Words</p>";
+const LIGHT = `<style>:root{color-scheme:light}body{margin:0;padding:18px;color:#121311;background:#fff}</style><p>Words</p>`;
+// A button and grey words in colours of the page's own that name both modes and no colour by a word: they are no scheme.
+const OWN_INKS = { dark: { btn: [51, 51, 51], grey: [153, 153, 153] }, light: { btn: [17, 17, 17], grey: [102, 102, 102] } };
+const COLOURS = `<style>:root{--btn:light-dark(#111111, #333333);--muted:light-dark(#666, #999)}.btn{width:200px;height:40px;color:#fff;background:var(--btn)}.grey{color:var(--muted)}</style><div class="btn">Pay</div><p class="grey">Grey words</p>`;
+// Pages with a switch of their own: how each says its colours, and how it is switched ("" gives the choice back).
+const INKS = { dark: "#f4f4f1", light: "#121311" };
+const inks = (m) => `--ink:${INKS[m]};--panel:rgb(${PANEL[m]})`;
+const TURNS = `:root[data-theme=light]{color-scheme:light;${inks("light")}}:root[data-theme=dark]{color-scheme:dark;${inks("dark")}}`;
+const PAIRED = `:root{--ink:light-dark(${INKS.light},${INKS.dark});--panel:light-dark(rgb(${PANEL.light}),rgb(${PANEL.dark}))}`;
+const RULED = `:root{${inks("light")}}@media (prefers-color-scheme:dark){:root{${inks("dark")}}}`;
+const switched = (css) => `<style>${css}body{margin:0;padding:18px;color:var(--ink);background:transparent}.panel{margin-top:20px;height:80px;padding:12px;background:var(--panel)}</style><p id="w">Words</p><div class="panel">On the panel</div>`;
+const byAttribute = (to) => (to ? (document.documentElement.dataset.theme = to) : delete document.documentElement.dataset.theme);
+const byStyle = (to) => (document.documentElement.style.colorScheme = to || "light dark");
+const byMeta = (to) => (document.querySelector("meta[name=color-scheme]").content = to || "light dark");
+const SWITCHES = [
+  ["by an attribute, its colours by media rules", switched(`:root{color-scheme:light dark}${RULED}${TURNS}`), byAttribute],
+  ["by an attribute, its colours by light-dark()", switched(`:root{color-scheme:light dark}${PAIRED}:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}`), byAttribute],
+  ["by its root's style, its colours by light-dark()", switched(`:root{color-scheme:light dark}${PAIRED}`), byStyle],
+  ["by its meta, its colours by light-dark()", `<meta name="color-scheme" content="light dark">${switched(PAIRED)}`, byMeta],
+  ["by an attribute, never said to be for both", switched(`${RULED}${TURNS}`), byAttribute],
+];
+const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 3);
 const PLAN = `<body class="stack"><div><pill-figure currency="AED" value="446400"></pill-figure></div><pill-chart id="c"></pill-chart><pill-tabs options="One,Two,Three" value="1"></pill-tabs><label><input id="k" type="checkbox" checked>On</label><label><input id="o" type="radio">Off</label><script>c.series=[{name:'Paid',values:[0,10000,180000]},{name:'Grown',values:[0,500,-29310]}];c.labels=['2026','2031','2036']</script></body>`;
 const OWN = `<style>*{margin:0;padding:0;box-sizing:border-box}button{padding:12px 20px;border:1px solid red;border-radius:4px;background:rgb(0,90,0);width:100%;margin-top:9px}.qty{width:72px;border-radius:4px;padding:0 6px}.danger{background:rgb(200,0,0)}.link{color:rgb(1,2,3)}</style><body><pill-tabs id="t" options="One,Two,Three" value="1"></pill-tabs><input class="qty" id="q" type="number" value="4"><button class="danger" id="b">Delete</button><a class="link" id="a" href="#x">More</a><input id="plain"></body>`;
 const two = (a, b) => `<pill-figure currency="AED" value="${a}"></pill-figure>|<pill-figure currency="AED" value="${b}"></pill-figure>`.split("|");
@@ -202,9 +263,70 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
         const frame = await put(page, PLAN, { mode });
         const ink = rgb(await frame.evaluate(() => getComputedStyle(document.body).color));
         const ground = await pixel(page, 250, 24);
-        const near = ground.every((v, i) => Math.abs(v - CARD[mode][i]) <= 3);
-        check(near && contrast(ink, ground) >= 7, `app ${mode} on a ${device} device: the card shows through (${ground}), its words ${contrast(ink, ground).toFixed(1)}:1 on it`);
+        check(near(ground, CARD[mode]) && contrast(ink, ground) >= 7, `app ${mode} on a ${device} device: the card shows through (${ground}), its words ${contrast(ink, ground).toFixed(1)}:1 on it`);
         if (mode !== device) await shot(`app-${mode}-device-${device}`);
+      }
+      // What a page asks for itself. `[the page, the ground's tone, the mode's name]`.
+      const drawn = async (what, frame, mode) => {
+        const at = await frame.evaluate(() => { const r = document.querySelector(".panel").getBoundingClientRect(); return { dark: matchMedia("(prefers-color-scheme: dark)").matches, light: matchMedia("(prefers-color-scheme: light)").matches, ink: getComputedStyle(document.body).color, y: r.y + r.height / 2 }; });
+        const scheme = await page.evaluate(() => getComputedStyle(document.querySelector(".iac-frame iframe")).colorScheme);
+        const [ground, panel, ink] = [await pixel(page, 250, 8), await pixel(page, 250, at.y), rgb(at.ink)];
+        check(scheme === mode && at.dark === (mode === "dark") && at.light === (mode === "light") && near(ground, CARD[mode]) && near(panel, PANEL[mode]) && contrast(ink, ground) >= 7 && contrast(ink, panel) >= 7, `${what}: its frame is ${scheme}, it is told ${at.dark ? "dark" : "light"}, its words ${contrast(ink, ground).toFixed(1)}:1 on the card (${ground}) and ${contrast(ink, panel).toFixed(1)}:1 on its panel (${panel})`);
+      };
+      for (const [kind, own, kitted] of [["without the kit", BARE, false], ["that names both in a meta alone", META, false], ["that names neither", NONE, false], ["of the kit's", ASKS, true], ["of the kit's that names both", `<style>:root{color-scheme:light dark}</style>${ASKS}`, true]]) {
+        for (const [mode, named] of [["dark", "dark"], ["light", "light"], ["dark", "light"], ["light", "dark"]]) {
+          const frame = await put(page, own, { mode, named, kit: kitted ? dressed(mode) : "" });
+          await drawn(`a page ${kind} with rules of its own, app ${named}${named === mode ? "" : ` with a ${mode} ground`} on a ${device} device`, frame, mode);
+          if (mode !== device && named === mode && (own === BARE || own === ASKS || own === NONE)) await shot(`own-${kitted ? "kit" : own === NONE ? "none" : "bare"}-app-${mode}-device-${device}`);
+        }
+      }
+      for (const mode of ["dark", "light"]) {
+        const frame = await put(page, LIGHT, { mode, kit: "" });
+        const at = await frame.evaluate(() => [getComputedStyle(document.documentElement).colorScheme, document.documentElement.getAttribute("style")]);
+        const ground = await pixel(page, 250, 8);
+        check(at[0] === "light" && at[1] === null && ground.every((v) => v >= 252), `a page for Light alone keeps to it, app ${mode} on a ${device} device (${at}; ${ground})`);
+        const bare = await (await put(page, PLAIN, { mode, kit: "" })).evaluate(() => [getComputedStyle(document.documentElement).colorScheme, document.documentElement.getAttribute("style"), document.styleSheets.length].join());
+        check(bare === "normal,,1", `a page that asks nothing is left as it is, app ${mode} on a ${device} device (${bare})`);
+      }
+      for (const [kind, own, only] of [["for both", BARE], ["for Light alone", LIGHT, "light"], ["of the kit's", ASKS]]) {
+        for (const mode of ["dark", "light"]) {
+          const frame = await put(page, own + COLOURS, { mode, kit: own === ASKS ? dressed(mode) : "" });
+          const at = await frame.evaluate(() => { const b = document.querySelector(".btn"), r = b.getBoundingClientRect(); return { x: r.right - 10, y: r.y + r.height / 2, label: getComputedStyle(b).color, grey: getComputedStyle(document.querySelector(".grey")).color }; });
+          const [button, label, grey, is] = [await pixel(page, at.x, at.y), rgb(at.label), rgb(at.grey), OWN_INKS[only ?? mode]];
+          check(near(button, is.btn) && near(grey, is.grey) && contrast(label, button) >= 7, `a page ${kind} keeps its own light-dark() colours, app ${mode} on a ${device} device: its button ${button}, the label ${contrast(label, button).toFixed(1)}:1 on it, its grey words ${grey}`);
+        }
+      }
+      for (const [kind, own] of [["", BARE], [" that names neither", NONE]]) {
+        const open = await put(page, own, { mode: "dark", kit: "" });
+        for (const mode of ["light", "dark"]) {
+          await wear(page, mode);
+          await sleep(400);
+          await drawn(`a page${kind} left open as the app turns ${mode} on a ${device} device`, open, mode);
+        }
+      }
+      for (const [kind, own, turn] of SWITCHES) {
+        for (const mode of ["dark", "light"]) {
+          const other = mode === "dark" ? "light" : "dark";
+          const frame = await put(page, own, { mode, kit: "" });
+          const where = `a page switched ${kind}, on a ${device} device`;
+          /** Drawn in `to`: on the card where that is the app's too, else on what the browser puts behind it. */
+          const chosen = async (what, app, to) => {
+            await sleep(200);
+            const at = await frame.evaluate(() => { const r = document.querySelector(".panel").getBoundingClientRect(); return { ink: getComputedStyle(document.body).color, y: r.y + r.height / 2 }; });
+            const [ground, panel, ink] = [await pixel(page, 250, 8), await pixel(page, 250, at.y), rgb(at.ink)];
+            check((app !== to || near(ground, CARD[to])) && near(panel, PANEL[to]) && contrast(ink, ground) >= 7 && contrast(ink, panel) >= 7, `${where}, ${what}: its words ${contrast(ink, ground).toFixed(1)}:1 on ${ground} and ${contrast(ink, panel).toFixed(1)}:1 on its panel (${panel})`);
+          };
+          await frame.evaluate(turn, other);
+          await chosen(`to ${other} in a ${mode} app`, mode, other);
+          await frame.evaluate(turn, mode);
+          await chosen(`back to ${mode} in a ${mode} app`, mode, mode);
+          await wear(page, other);
+          await chosen(`left at ${mode} as the app turns ${other}`, other, mode);
+          await frame.evaluate(turn, "");
+          await chosen(`given back in a ${other} app`, other, other);
+          await wear(page, mode);
+          await chosen(`given back, as the app turns ${mode}`, mode, mode);
+        }
       }
     }
 

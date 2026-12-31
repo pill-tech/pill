@@ -23,7 +23,8 @@
 # - rust-workspace-gate, "Rust workspace": passes when the one of those two
 #   that this run needs passed. The single check a ruleset requires, for
 #   every pull request alike.
-# - rust-node: pill-node's own workspace (pill/crates/node).
+# - rust-node: pill-node's own workspace (pill/crates/node), then its
+#   vault_fill tests in a real Chrome (pill/scripts/ci/vault-fill-chrome.sh).
 # - hub-stamped: the User-Agent a hub built as a release is
 #   (PILL_BUILD_VERSION) sends, which no other build here can tell.
 # - harness-contracts: zeron-harness's library unit tests, then the
@@ -72,8 +73,9 @@
 # none. On Boat nothing is cached. pill/scripts/tests/ci-security.sh holds
 # every workflow to this.
 #
-# Browser (Chrome) tests, live-secret tests and macOS-only tests stay out:
-# they run where their tools are (pill/e2e, pill/client/app's `npm test`).
+# Every other browser (Chrome) test, live-secret tests and macOS-only tests
+# stay out: they run where their tools are (pill/e2e, pill/client/app's
+# `npm test`).
 
 name: ci
 
@@ -299,6 +301,12 @@ jobs:
           # Failed, never passed over, where none can be made.
           PILL_REQUIRE_MOUNT_TESTS: "1"
         run: cargo test --locked
+      # Ignored above, as they need a Chrome: how a vault card is typed and
+      # masked in a real page (payment frames, shadow roots). Run even when a
+      # test above failed (unless the run was cancelled).
+      - name: Vault fill in a real Chrome
+        if: ${{ !cancelled() }}
+        run: bash ../../scripts/ci/vault-fill-chrome.sh
 
   # What a hub sends releases.pill.dev and pill.link as its User-Agent is its
   # release only when PILL_BUILD_VERSION stamped the build, and every other

@@ -16,10 +16,10 @@ fn strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
-fn load(folder: &str) -> IntegrationManifest {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{folder}: {err}"));
-    IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{folder}: {err}"))
+fn shipped_beancount() -> IntegrationManifest {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/beancount/pill-plugin.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("beancount: {err}"));
+    IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("beancount: {err}"))
 }
 
 /// Refused by any rule a call meets before it runs: a blocked flag at the
@@ -31,7 +31,7 @@ fn refused(manifest: &IntegrationManifest, argv: &[&str]) -> bool {
 
 #[test]
 fn beancount_installs_the_audited_bean_query_and_beancount() {
-    let beancount = load("beancount");
+    let beancount = shipped_beancount();
     assert_eq!(beancount.check(None, true), Ok(()));
     assert_eq!((beancount.id.as_str(), beancount.name.as_str(), beancount.display()), ("dev.pill.beancount", "Beancount", "Beancount"));
     assert_eq!((beancount.category, beancount.subcategory.as_deref()), (IntegrationCategory::BusinessFinance, Some("accounting_finance")));
@@ -55,7 +55,7 @@ fn beancount_installs_the_audited_bean_query_and_beancount() {
 /// integration's own), and that a book is code.
 #[test]
 fn beancount_tells_agents_to_name_the_members_own_books_by_absolute_path() {
-    let beancount = load("beancount");
+    let beancount = shipped_beancount();
     assert!(!beancount.aliases.iter().any(|alias| alias == "bean-check"), "bean-check is never linked or run");
     let hints = &beancount.agent_hints;
     assert!(!hints.quick_examples.is_empty());
@@ -72,7 +72,7 @@ fn beancount_tells_agents_to_name_the_members_own_books_by_absolute_path() {
 
 #[test]
 fn beancount_is_read_only_local_and_never_writes_a_file() {
-    let beancount = load("beancount");
+    let beancount = shipped_beancount();
     let runtime = &beancount.runtime;
     assert_eq!(runtime.mode, integ::RuntimeMode::Cli);
     assert_eq!(runtime.command(), "bean-query");

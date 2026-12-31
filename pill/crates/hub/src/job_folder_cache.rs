@@ -376,7 +376,8 @@ struct Limits {
     /// Those before one entry's own: its header, and the names too long for
     /// it, which are read into memory whole.
     heading: u64,
-    /// The names held of it, and their bytes.
+    /// The names held of it, and their bytes, with those of where its links
+    /// lead where these are held too.
     files: usize,
     names: usize,
 }
@@ -385,10 +386,18 @@ impl Limits {
     /// Takes the room a name held takes.
     fn hold(&mut self, name: &[u8]) -> Result<(), String> {
         let left = self.files.checked_sub(1).zip(self.names.checked_sub(name.len()));
-        (self.files, self.names) = left.ok_or("it names more files than are put together")?;
+        (self.files, self.names) = left.ok_or(TOO_MANY_NAMES)?;
+        Ok(())
+    }
+
+    /// Takes the room where a link held leads takes, beside its name's.
+    fn hold_target(&mut self, target: &[u8]) -> Result<(), String> {
+        self.names = self.names.checked_sub(target.len()).ok_or(TOO_MANY_NAMES)?;
         Ok(())
     }
 }
+
+const TOO_MANY_NAMES: &str = "it names more files than are put together";
 
 /// What is unpacked, `left` of it at most (all of it, and until its next
 /// entry): past either, it fails.
@@ -426,11 +435,16 @@ fn each(archive: &Path, limits: &Limits, of: impl FnMut(&mut tar::Entry<'_, Unzi
 
 /// As [`each`]; or, `raw`, each header there is as an entry of its own, those
 /// too that only hold a name too long for the one after them.
-fn each_as(archive: &Path, limits: &Limits, raw: bool, mut of: impl FnMut(&mut tar::Entry<'_, Unzipped>) -> Result<(), String>) -> Result<(), String> {
+fn each_as(archive: &Path, limits: &Limits, raw: bool, of: impl FnMut(&mut tar::Entry<'_, Unzipped>) -> Result<(), String>) -> Result<(), String> {
     let file = std::fs::File::open(archive).map_err(|err| format!("an archive could not be opened: {err}"))?;
+    each_in(flate2::read::MultiGzDecoder::new(io::BufReader::new(file)), limits, raw, of).map(drop)
+}
+
+/// As [`each_as`], of a tar already unzipped, given back read to its end.
+fn each_in<R: Read>(from: R, limits: &Limits, raw: bool, mut of: impl FnMut(&mut tar::Entry<'_, Metered<R>>) -> Result<(), String>) -> Result<R, String> {
     let left = Rc::new(Cell::new((limits.read, None)));
     let until_next = |most| left.set((left.get().0, most));
-    let mut archive = tar::Archive::new(Metered { from: flate2::read::MultiGzDecoder::new(io::BufReader::new(file)), left: left.clone() });
+    let mut archive = tar::Archive::new(Metered { from, left: left.clone() });
     let mut entries = archive.entries().map_err(unread)?.raw(raw);
     loop {
         until_next(Some(limits.heading));
@@ -445,7 +459,7 @@ fn each_as(archive: &Path, limits: &Limits, raw: bool, mut of: impl FnMut(&mut t
     let (mut rest, mut buf) = (archive.into_inner(), [0; 8192]);
     loop {
         match rest.read(&mut buf).map_err(unread)? {
-            0 => return Ok(()),
+            0 => return Ok(rest.from),
             n if buf[..n].iter().any(|b| *b != 0) => return Err("an archive goes on past its end".into()),
             _ => {}
         }
@@ -456,6 +470,84 @@ fn unread(err: io::Error) -> String {
     format!("an archive could not be read: {err}")
 }
 
+/// A file or link of an archive, as every `tar` reads it.
+pub(crate) struct Told {
+    /// Below the folder, with no `./` before it.
+    pub name: Vec<u8>,
+    pub mode: u32,
+    /// Where a link leads; none: a file.
+    pub target: Option<Vec<u8>>,
+}
+
+/// Gives `of` each file and link of a tar already unzipped, with a file's
+/// bytes, and gives the tar back read to its end. One that holds anything
+/// else, or that another `tar` might unpack as other files than these
+/// ([`is_plainly_told`]), fails; so does one past [`LIMITS`]. It is read once.
+///
+/// Some also differ in what they make of a name or target too long for its
+/// header that no NUL ends (GNU `tar` reads on into what fills its last
+/// block), of a file that says where it leads (busybox makes an empty one a
+/// hard link), and of a link whose own header does not, whatever the entry
+/// before it says (bsdtar makes it a file).
+pub(crate) fn each_told<R: Read>(from: R, of: impl FnMut(Told, &mut dyn Read) -> Result<(), String>) -> Result<R, String> {
+    each_told_within(from, &LIMITS, of)
+}
+
+fn each_told_within<R: Read>(from: R, limits: &Limits, mut of: impl FnMut(Told, &mut dyn Read) -> Result<(), String>) -> Result<R, String> {
+    use tar::EntryType;
+    let mut room = *limits;
+    // What the entries before a file's own say of it, too long for its header.
+    let (mut long_name, mut long_target) = (None, None);
+    let from = each_in(from, limits, true, |entry| {
+        if !is_plainly_told(entry.header()) {
+            return Err(NOT_PLAIN.into());
+        }
+        let long = match entry.header().entry_type() {
+            EntryType::GNULongName => &mut long_name,
+            EntryType::GNULongLink => &mut long_target,
+            kind @ (EntryType::Regular | EntryType::Symlink) => {
+                let name = long_name.take().unwrap_or_else(|| entry.path_bytes().into_owned());
+                let mut plain = &name[..];
+                while let Some(rest) = plain.strip_prefix(b"./") {
+                    plain = rest;
+                }
+                if !is_plain_name(plain) {
+                    return Err(NOT_PLAIN.into());
+                }
+                room.hold(plain)?;
+                let own = &entry.header().as_old().linkname;
+                let target = match (kind, long_target.take()) {
+                    (EntryType::Symlink, Some(target)) if own[0] != 0 => Some(whole_target(target, entry.size())?),
+                    (EntryType::Symlink, None) => Some(target_of(entry)?),
+                    (EntryType::Regular, None) if own.iter().all(|b| *b == 0) => None,
+                    _ => return Err(NOT_PLAIN.into()),
+                };
+                if let Some(target) = &target {
+                    room.hold_target(target)?;
+                }
+                return of(Told { name: plain.to_vec(), mode: entry.header().mode().map_err(unread)?, target }, entry);
+            }
+            _ => return Err(NOT_PLAIN.into()),
+        };
+        if entry.size() > limits.heading {
+            return Err("a name in an archive is too long".into());
+        }
+        let mut text = Vec::new();
+        entry.read_to_end(&mut text).map_err(unread)?;
+        if text.pop() != Some(0) {
+            return Err(NOT_PLAIN.into());
+        }
+        long.replace(text).map_or(Ok(()), |_| Err(NOT_PLAIN.into()))
+    })?;
+    if long_name.is_some() || long_target.is_some() {
+        return Err(NOT_PLAIN.into());
+    }
+    Ok(from)
+}
+
+/// Why an archive is not taken for the files this reads in it.
+pub(crate) const NOT_PLAIN: &str = "an archive holds what not every tar unpacks alike";
+
 /// An entry's name in the folder.
 fn name_of(entry: &tar::Entry<'_, impl Read>) -> Vec<u8> {
     let name = entry.path_bytes();
@@ -464,8 +556,15 @@ fn name_of(entry: &tar::Entry<'_, impl Read>) -> Vec<u8> {
 
 /// Where a link leads: some name, whole, and no bytes beside it.
 fn target_of(entry: &tar::Entry<'_, impl Read>) -> Result<Vec<u8>, String> {
-    let target = entry.link_name_bytes().filter(|target| entry.size() == 0 && !target.is_empty() && !target.contains(&0));
-    Ok(target.ok_or("an archive holds a link that is none")?.into_owned())
+    whole_target(entry.link_name_bytes().map(|target| target.into_owned()).unwrap_or_default(), entry.size())
+}
+
+/// `target`, of a link that holds `size` bytes, where it is one's.
+fn whole_target(target: Vec<u8>, size: u64) -> Result<Vec<u8>, String> {
+    if size != 0 || target.is_empty() || target.contains(&0) {
+        return Err("an archive holds a link that is none".into());
+    }
+    Ok(target)
 }
 
 /// Whether `name` is a file's below the folder it is in, and no other way of
@@ -759,7 +858,7 @@ fn signature_within(archive: &Path, tree: &str, limits: Limits) -> Result<String
 /// Whether every `tar` reads a header as this one does. They differ in what
 /// they make of one of neither format, of what one of GNU's holds where the
 /// other's has the start of a name, and of a number written as no `tar` writes
-/// it.
+/// it (its sum's too: one that cannot read that passes over the entry).
 fn is_plainly_told(header: &tar::Header) -> bool {
     let number = |field: &[u8]| {
         let digits = field.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
@@ -767,7 +866,7 @@ fn is_plainly_told(header: &tar::Header) -> bool {
     };
     let known = header.as_ustar().is_some() || (header.as_gnu().is_some() && header.as_bytes()[345..].iter().all(|b| *b == 0));
     let old = header.as_old();
-    known && number(&old.mode) && number(&old.size)
+    known && number(&old.mode) && number(&old.size) && number(&old.cksum)
 }
 
 /// The id Git gives `size` bytes of `from` as a file's: the SHA-1 (the SHA-256,
@@ -1118,6 +1217,63 @@ mod tests {
             assert!(tried(&Limits { names: 4, ..LIMITS }).unwrap_err().starts_with("it "));
         }
         assert_eq!(signature_within(&at("then.tgz"), "t", few).unwrap_err(), "it names more files than are put together");
+    }
+
+    /// Nor is what a receipt's tree is told by, in names, bytes or number.
+    #[test]
+    fn what_is_told_of_an_archive_is_held_to_the_same_bounds() {
+        use tar::EntryType;
+        let tar = |entries: &[(&[u8], EntryType, u64)]| {
+            let mut out = tar::Builder::new(Vec::new());
+            for (name, kind, size) in entries {
+                let mut header = header(name, *kind, *size);
+                match kind {
+                    EntryType::Symlink => {
+                        header.as_old_mut().linkname[..2].copy_from_slice(b"to");
+                        header.set_cksum();
+                        out.append(&header, io::empty()).unwrap();
+                    }
+                    EntryType::GNULongName | EntryType::GNULongLink => out.append(&header, io::repeat(b'n').take(*size - 1).chain(&b"\0"[..])).unwrap(),
+                    _ => out.append(&header, io::repeat(b'n').take(*size)).unwrap(),
+                }
+            }
+            out.into_inner().unwrap()
+        };
+        let told = |tar: &[u8], limits: &Limits| {
+            let mut names = Vec::new();
+            each_told_within(tar, limits, |told, _| {
+                names.push(told.name);
+                Ok(())
+            })
+            .map(|_| names)
+        };
+        let files = tar(&[(b"a", EntryType::Regular, 3), (b"./bb", EntryType::Regular, 0), (b"cc", EntryType::Regular, 0)]);
+        assert_eq!(told(&files, &Limits { files: 3, names: 5, ..LIMITS }).unwrap(), [&b"a"[..], b"bb", b"cc"]);
+        for limits in [Limits { files: 2, ..LIMITS }, Limits { names: 4, ..LIMITS }] {
+            assert_eq!(told(&files, &limits).unwrap_err(), "it names more files than are put together");
+        }
+        assert_eq!(told(&files, &Limits { read: files.len() as u64, ..LIMITS }).unwrap().len(), 3);
+        assert!(told(&files, &Limits { read: files.len() as u64 - 1, ..LIMITS }).unwrap_err().contains("it unpacks to more than a folder may"));
+        // A long name is read into memory: never one past the most.
+        for (long, kind) in [(EntryType::GNULongName, EntryType::Regular), (EntryType::GNULongLink, EntryType::Symlink)] {
+            let sent = tar(&[(b"././@LongLink", long, 4096), (b"a", kind, 0)]);
+            assert_eq!(told(&sent, &Limits { heading: 4096, ..LIMITS }).unwrap().len(), 1);
+            assert_eq!(told(&sent, &Limits { heading: 4095, ..LIMITS }).unwrap_err(), "a name in an archive is too long");
+        }
+        // Where its links lead is held with their names, and counts with them:
+        // one in its own header, and those too long for it, all together.
+        let links = tar(&[
+            (b"a", EntryType::Symlink, 0),
+            (b"././@LongLink", EntryType::GNULongLink, 4097),
+            (b"b", EntryType::Symlink, 0),
+            (b"././@LongLink", EntryType::GNULongLink, 4097),
+            (b"c", EntryType::Symlink, 0),
+        ]);
+        let most = 3 + 2 + 2 * 4096;
+        assert_eq!(told(&links, &Limits { files: 3, names: most, ..LIMITS }).unwrap(), [b"a", b"b", b"c"]);
+        for names in [most - 1, most - 4096, 3, 2] {
+            assert_eq!(told(&links, &Limits { names, ..LIMITS }).unwrap_err(), TOO_MANY_NAMES, "{names}");
+        }
     }
 
     /// The reader itself: no byte past either bound, and what ends right at

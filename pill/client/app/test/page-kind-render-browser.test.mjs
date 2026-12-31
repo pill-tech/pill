@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ENDS, ROUND } from "./pill-ends.mjs";
+import { inViewFrames } from "./view-frames.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -145,44 +146,6 @@ const madePage = (cmd, hub, project, title, kind, content) => J(cmd(hub, "page.c
 const typeInto = (el, text) => `(() => { const f = ${el}; const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(f), 'value').set; set.call(f, ${J(text)}); f.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
 const press = (scope, sel, text) => `[...${scope}.querySelectorAll(${J(sel)})].find((b) => b.textContent.trim() === ${J(text)}).click()`;
 const ERRORS = (app) => app.said.filter((s) => (s.level === "error" && !/favicon|ERR_|net::|^\[network\]/i.test(s.text)) || /PRIMITIVE_IN_EFFECT_CALLBACK|CLEANUP_IN_FORBIDDEN_SCOPE/.test(s.text));
-
-/** How long a view's frame has to answer before it counts as gone. */
-const FRAME_ANSWERS_MS = 10_000;
-
-/**
- * Evaluated in every view's frame (each a process of its own): what each said. A frame drawn again (Light, Mobile) is a
- * new process, and Chrome now and then never answers what the old one was asked as it went: given up on after
- * `FRAME_ANSWERS_MS` and attached anew when next asked, or the one lost answer held the test until its own timeout.
- */
-async function inViewFrames(app, expression, sessions) {
-  const out = [];
-  const { targetInfos } = await app.cdp("Target.getTargets", {});
-  for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
-    const asked = (async () => {
-      let session = sessions.get(t.targetId);
-      if (!session) {
-        ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
-        sessions.set(t.targetId, session);
-      }
-      const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-      return { said: r.result?.value };
-    })();
-    let timer;
-    try {
-      const answer = await Promise.race([asked, new Promise((r) => (timer = setTimeout(r, FRAME_ANSWERS_MS, null)))]);
-      if (answer) out.push(answer.said);
-      else {
-        sessions.delete(t.targetId);
-        console.log(`a view's frame did not answer in ${FRAME_ANSWERS_MS} ms, taken as gone: ${expression.slice(0, 80)}`);
-      }
-    } catch {
-      // A frame gone since it was listed.
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  return out;
-}
 
 /**
  * A picture of the window as the device shows it: a finger's device draws no scrollbar at rest in a view's frame

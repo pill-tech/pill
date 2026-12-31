@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, evalInSession } from "./browser.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -424,9 +424,7 @@ async function inView(app, expression) {
   const view = targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame")).at(-1);
   assert.ok(view, `the View's frame: ${J(targetInfos.map((x) => `${x.type} ${x.url}`))}`);
   const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: view.targetId, flatten: true });
-  const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-  assert.ok(!r.exceptionDetails, J(r.exceptionDetails)?.slice(0, 600));
-  return r.result.value;
+  return evalInSession(app.cdp, sessionId, expression);
 }
 const VIEW_SHOWN = `(document.querySelector('.vw-stage[data-state=ready] .vw-canvas > iframe') ? "view" : document.querySelector('.vw-stage') ? "loading" : "none")`;
 

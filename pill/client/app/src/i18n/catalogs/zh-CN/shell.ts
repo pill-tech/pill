@@ -54,7 +54,6 @@ export const shell: Translated<typeof en> = {
   // Updates: the offer in a toast, the desktop app's own (`desktopUpdater.ts`), the hub's while it restarts (`Updating.tsx`).
   "update.available": "有新版本{version}",
   "update.anAvailable": "有可用更新",
-  "update.readyToInstall": "{version}已可安装",
   "update.notInstalledVersion": "{version}未安装",
   "update.notDownloadedVersion": "{version}未下载",
   "update.ready": "更新已就绪",

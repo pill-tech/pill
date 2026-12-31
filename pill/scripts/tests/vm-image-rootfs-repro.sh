@@ -6,8 +6,10 @@
 # with no path of the machine's in its flags, whatever the checkout, HOME and
 # RUSTFLAGS; the link it goes through is shared by builds of one checkout and
 # waited for by another's; and rootfs.img does not follow the order a disk
-# lists a folder in. Offline, no root and no cargo needed. What needs flock or
-# mkfs.ext4 is skipped, by name, where there is none (macOS).
+# lists a folder in. Offline, no root and no cargo needed. The guest's cargo and
+# its link are skipped off Linux, where build.sh does not run (its stat -c is
+# GNU's, and a Mac may have a flock), and what needs flock or mkfs.ext4 where
+# there is none, each by name.
 #
 #   bash pill/scripts/tests/vm-image-rootfs-repro.sh
 set -uo pipefail
@@ -38,7 +40,9 @@ for want in link.sh:take_guest_src guest.sh:'cargo build' fs.sh:debugfs; do
   if grep -q "${want#*:}" "$tmp/${want%%:*}"; then ok "build.sh has the ${want%%:*} block"; else bad "build.sh has the ${want%%:*} block"; fi
 done
 
-if command -v flock >/dev/null; then
+if [ "$(uname -s)" != Linux ]; then
+  skip "the guest's cargo and its link: not Linux"
+elif command -v flock >/dev/null; then
   # ------------------------------------------------------ the guest's cargo
   # Run from two checkouts, with other homes, by a cargo that writes down
   # what it was given.
@@ -121,7 +125,8 @@ RUN
   mkdir -p "$tmp/r1" "$tmp/r2"
   hold p "$tmp/r1"; await "$tmp/p.has"
   hold q "$tmp/r1"
-  if await "$tmp/q.has"; then ok "two builds of one checkout run at once"; else bad "two builds of one checkout run at once"; fi
+  # p holds the link until p.go: q took it beside p, not after it.
+  if await "$tmp/q.has" && [ ! -e "$tmp/p.still" ]; then ok "two builds of one checkout run at once"; else bad "two builds of one checkout run at once"; fi
   hold s "$tmp/r2"; sleep 0.5
   if [ ! -e "$tmp/s.has" ]; then ok "another checkout's build waits"; else bad "another checkout's build waits"; fi
   is "and says so, once" "$(cat "$tmp/s.err")" "build.sh: waiting for the guest agent's build from $tmp/r1 to end"

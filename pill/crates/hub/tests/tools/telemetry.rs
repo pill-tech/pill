@@ -60,7 +60,10 @@ const SOURCE_ONLY: &[&str] = &["posthog", "mixpanel", "statsig"];
 /// name, so it is looked for there whatever the catalog names
 /// ([`catalog_test_banned`]). Narrow on purpose: a manifest may well install
 /// `@sentry/cli` or have a `hotjar` entry, and its tests then name them. Each
-/// holds a banned word, so everywhere else that word finds it.
+/// holds a banned word, so everywhere else that word finds it. No manifest
+/// may name one, or [`catalog_literals`] would pass over it:
+/// `scripts/audit-integrations.mjs` refuses it, by its own copy of this list
+/// ([`the_integration_audit_refuses_the_same_sdks`]).
 const SDK_WORDS: &[&str] = &[
     "@posthog/ai",
     "posthog-js",
@@ -559,6 +562,18 @@ fn a_catalog_literal_hides_nothing_else() {
         let quoted = serde_json::to_string(s).unwrap();
         assert!(named(&quoted, &test_banned, &[]).is_empty(), "a catalog test may quote the catalog: {quoted}");
     }
+}
+
+/// `scripts/audit-integrations.mjs`, which reads every manifest before it is
+/// merged and builds no Rust, refuses one naming any of [`SDK_WORDS`]: its
+/// list is this one, word for word (its `--self-test` checks the same).
+#[test]
+fn the_integration_audit_refuses_the_same_sdks() {
+    let script = std::fs::read_to_string(pill().join("scripts/audit-integrations.mjs")).unwrap();
+    let (_, list) = script.split_once("\nconst TELEMETRY_SDK_WORDS = [\n").expect("TELEMETRY_SDK_WORDS in the audit script");
+    let (list, _) = list.split_once("\n];\n").unwrap();
+    let words: Vec<&str> = list.lines().map(|line| line.trim().trim_start_matches('\'').trim_end_matches("',")).collect();
+    assert_eq!(words, SDK_WORDS);
 }
 
 /// The catalog's descriptions in other languages may name an entry by its

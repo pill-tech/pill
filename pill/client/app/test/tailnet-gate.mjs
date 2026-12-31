@@ -9,7 +9,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseAppPort } from "./browser.mjs";
+import { parseAppPort, evalInSession } from "./browser.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 export const wait = (ms = 400) => new Promise((r) => setTimeout(r, ms));
@@ -113,11 +113,8 @@ export async function gate(width, height) {
   await send("Page.enable");
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `globalThis.__PILL_TEST__ = true;${STANDINS}` });
   await send("Fetch.enable", { patterns: [{ urlPattern: `${SECURE}/*`, requestStage: "Request" }] });
-  const run = async (expression) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 800));
-    return r.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(send, session, expression);
   const until = async (expression, ms = 15_000) => {
     const end = Date.now() + ms;
     for (;;) {
