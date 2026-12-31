@@ -1056,7 +1056,7 @@ async fn the_write_seam_rolls_back_proposes_under_a_late_lease_and_never_loops_o
     let (count, began) = (w.deliverable(&plan).await.revision_count, tokio::time::Instant::now());
     let late = w.call(&writer, "deliverable_patch", json!({ "deliverable": plan, "base_revision": r3, "patches": set_b2(5.0, 100.0), "summary": "Five" })).await.unwrap_err();
     assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
-    assert!(late["message"].as_str().is_some_and(|why| why.contains("nothing was written") && why.contains("deliverable_propose")), "{late}");
+    assert!(late["message"].as_str().is_some_and(|why| why.contains("this try wrote nothing") && why.contains("deliverable_propose")), "{late}");
     let until = script.until.lock().unwrap().expect("a write-back");
     let within = pill_hub::deliverables::STAGED_WITHIN;
     assert!(until >= began + within && until <= tokio::time::Instant::now() + within, "counted from the call's start");
