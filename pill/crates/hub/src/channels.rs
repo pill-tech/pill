@@ -1563,7 +1563,7 @@ pub async fn validate_plugin(path: &str, given: Option<&str>) -> (pill_proto::pl
             // By the name it would be attached under.
             None if v.ok => format!("{} can be attached", given.map(str::to_owned).or_else(|| v.name.as_deref().map(crate::sandboxes::shown_name)).unwrap_or_else(|| "the plugin".into())),
             None => "the plugin was not checked whole".into(),
-            Some(c) => format!("{}: {}", c.name, c.detail),
+            Some(c) => c.said(),
         };
         let ok = v.ok;
         (v, package.filter(|_| ok))

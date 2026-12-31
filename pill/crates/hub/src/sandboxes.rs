@@ -2030,7 +2030,7 @@ impl Sandboxes {
                 // By the name it would be attached under.
                 None if v.ok => format!("{} can be attached", given.map(str::to_owned).or_else(|| v.name.as_deref().map(shown_name)).unwrap_or_else(|| "the plugin".into())),
                 None => "the plugin was not checked whole".into(),
-                Some(c) => format!("{}: {}", c.name, c.detail),
+                Some(c) => c.said(),
             };
             let ok = v.ok;
             (v, if ok { found } else { None })

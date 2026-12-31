@@ -2291,6 +2291,21 @@ pub struct PluginCheck {
     pub detail: String,
 }
 
+impl PluginCheck {
+    /// The check in one line, `name: detail`. What a plugin was asked is
+    /// often said in the detail already (`describe: the plugin exited 3`):
+    /// a name it starts with is not said again.
+    pub fn said(&self) -> String {
+        if self.detail.is_empty() {
+            return self.name.clone();
+        }
+        match self.detail.strip_prefix(&self.name) {
+            Some(rest) if rest.starts_with(": ") => self.detail.clone(),
+            _ => format!("{}: {}", self.name, self.detail),
+        }
+    }
+}
+
 /// How a channel plugin holds a burst of messages before a turn: its own,
 /// declared in its manifest. Shown, never set by a member.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2344,7 +2359,7 @@ impl PluginValidation {
 
     /// Every failed check as one refusal.
     pub fn refusal(&self) -> String {
-        let failed: Vec<String> = self.failed().iter().map(|c| if c.detail.is_empty() { c.name.clone() } else { format!("{}: {}", c.name, c.detail) }).collect();
+        let failed: Vec<String> = self.failed().iter().map(|c| c.said()).collect();
         format!("the plugin at {} cannot be attached. {}", self.path, failed.join("; "))
     }
 }
@@ -2977,6 +2992,24 @@ pub fn os_release(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A detail that opens with the check's own name is said once: a member
+    /// read `describe: describe: the plugin did not answer in JSON`.
+    #[test]
+    fn a_checks_name_is_said_once_before_what_was_found() {
+        let check = |name: &str, detail: &str| PluginCheck { name: name.into(), ok: false, detail: detail.into() };
+        for (name, detail, said) in [
+            ("describe", "describe: the plugin did not answer in JSON", "describe: the plugin did not answer in JSON"),
+            ("count", "no `active` number", "count: no `active` number"),
+            ("name", "names differ", "name: names differ"),
+            ("probe: sends a reply", "none came", "probe: sends a reply: none came"),
+            ("program", "", "program"),
+        ] {
+            assert_eq!(check(name, detail).said(), said);
+        }
+        let v = PluginValidation { path: "/lab".into(), checks: vec![check("describe", "describe: the plugin exited 3"), check("count", "it printed its secret")], ..PluginValidation::default() };
+        assert_eq!(v.refusal(), "the plugin at /lab cannot be attached. describe: the plugin exited 3; count: it printed its secret");
+    }
 
     #[test]
     fn a_sandbox_providers_name_holds_no_control_or_invisible_character() {
