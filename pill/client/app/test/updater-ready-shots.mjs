@@ -1,6 +1,7 @@
 // The desktop app's staged update, for looking at by eye (UI Quality Gate, layer 3; itm_01MASZ03F1): its toast over Home
 // with a Redpill version, the longest it says ("1.0.2-redpill.14 ready"), and the confirms that say what stops: "Restart to
-// update", Update's own and "Restart Pill?" (the AppImage's) while the running threads are still being read, then answered;
+// update", Update's own and "Restart Pill?" (the AppImage's) while the running threads are still being read, then answered,
+// or not answered in five seconds ("Couldn't check what stops. Try again", itm_01MB67KGS0) and tried again;
 // and "Turn off computer use", whose list is there at once, in two rows. The running app on the demo's hub, the desktop's
 // shell stood in (`__PILL_TEST_UPDATER__`, `__PILL_TEST_APPIMAGE__`), and for the last a machine whose screen is in use
 // (mac-layer.mjs), on a desktop, a tablet, a phone and a phone held sideways, Dark and Light.
@@ -75,7 +76,7 @@ const STOOD = `(() => { const c = ${CONFIRM}; return !!c && getComputedStyle(c).
 const AT = `(() => {
   const c = ${CONFIRM}, box = c.getBoundingClientRect(), foot = c.querySelector('.pcfb').getBoundingClientRect(), one = (v) => Math.round(v * 10) / 10;
   const ink = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
-  const says = c.querySelector('.us-stops-wait, .us-none, .us-stops'), words = [...says.querySelectorAll('.us-row-n, .us-row-s')];
+  const says = c.querySelector('.us-stops-wait, .us-none, .us-stops, .us-stops-fail'), words = [...says.querySelectorAll('.us-row-n, .us-row-s')];
   const title = ink(c.querySelector('h2')), lead = ink(c.querySelector(':scope > p.q')), first = ink(words[0] ?? says), last = ink(words.at(-1) ?? says);
   return { words: c.innerText.replace(/\\s*\\n\\s*/g, ' | '), tall: one(box.height), top: one(box.top), buttons: one(foot.top), gaps: [title.top - box.top, lead.top - title.bottom, first.top - lead.bottom, foot.top - last.bottom, box.bottom - foot.bottom].map(one), scrolls: c.scrollHeight > c.clientHeight + 1, disabled: [...c.querySelectorAll('.pcfb button')].filter((b) => b.disabled).map((b) => b.textContent.trim()) };
 })()`;
@@ -150,6 +151,23 @@ for (const finger of [false, true]) {
             const bad = [...faults(before).map((f) => `checking, ${f}`), ...faults(after), ...(moved ? [`its buttons moved ${moved}px`] : []), ...(threads.length ? (after.tall > before.tall ? [] : ["it is no taller for its list"]) : after.tall === before.tall ? [] : [`${before.tall} tall while checking, then ${after.tall}`])];
             missed.push(...bad.map((b) => `${how} ${v.name} ${mode}: ${b}`));
           };
+          /** The confirm up and checking, and no answer in time: measured, drawn as `name`, then tried again. */
+          const unanswered = async (name) => {
+            await app.until(STOOD, 10_000);
+            const before = await app.run(AT);
+            await app.until(`!!${CONFIRM}.querySelector('.us-stops-fail')`, 15_000);
+            await wait(300);
+            const after = await app.run(AT);
+            const moved = Math.round((after.buttons - before.buttons) * 10) / 10;
+            moves.push({ view: v.name, mode, state: `${name}-not-checked`, moved, tall: [before.tall, after.tall], top: after.top, gaps: [before.gaps, after.gaps], scrolls: after.scrolls });
+            await shot(`${name}-not-checked`, { ...after, moved });
+            await app.run(press(CONFIRM, "Try again"));
+            await wait(300);
+            const anew = await app.run(AT);
+            if (only) return;
+            const bad = [...faults(after), ...(moved || after.tall !== before.tall ? [`it moved ${moved}px, ${before.tall} tall and then ${after.tall}`] : []), ...(after.disabled.length ? [`${after.disabled} cannot be pressed`] : []), ...(J([anew.tall, anew.buttons, anew.disabled]) === J([before.tall, before.buttons, before.disabled]) ? [] : [`tried again, it is not as it was: ${J(anew)}`])];
+            missed.push(...bad.map((b) => `${name}-not-checked ${v.name} ${mode}: ${b}`));
+          };
           /** "Restart to update?" up, still checking. */
           const restart = async () => {
             await fresh();
@@ -158,7 +176,7 @@ for (const finger of [false, true]) {
             await app.run(press(OWN, "Restart to update"));
           };
           try {
-            await go({ v, mode, shot, fresh, answered, restart });
+            await go({ v, mode, shot, fresh, answered, unanswered, restart });
           } catch (e) {
             missed.push(`${v.name} ${mode}: ${String(e?.message ?? e).split("\n")[0]}`);
             await app.shot(join(out, `FAILED-${v.name}-${mode}-${loads}.png`)).catch(() => {});
@@ -167,7 +185,7 @@ for (const finger of [false, true]) {
       }
     };
 
-    await each(async ({ v, mode, shot, fresh, answered, restart }) => {
+    await each(async ({ v, mode, shot, fresh, answered, unanswered, restart }) => {
       if (!v.sideways) {
         await fresh();
         await app.until(`!!(${TOAST})`, 15_000);
@@ -180,6 +198,8 @@ for (const finger of [false, true]) {
         await restart();
         await answered("restart", ids.slice(0, n), { checking: !n });
       }
+      await restart();
+      await unanswered("restart");
       // Update's own confirm, which waits the same way.
       const offer = `[...document.querySelectorAll('.us-page section.upv button')].find((b) => b.checkVisibility() && b.textContent.trim() === 'Update')`;
       for (const n of [0, 3]) {
@@ -189,6 +209,11 @@ for (const finger of [false, true]) {
         await app.run(`(${offer}.click(), true)`);
         await answered("update", ids.slice(0, n), { checking: !n });
       }
+      await fresh({ fixture: { state: "available", scope: "nodes" } });
+      await app.run(`(location.hash = '#/settings/updates', true)`);
+      await app.until(`!!${offer}`, 20_000);
+      await app.run(`(${offer}.click(), true)`);
+      await unanswered("update");
       // "Restart Pill?", from Settings: with nothing running it asks only when pressed before that is known.
       const section = `document.querySelector('[data-applications]')`;
       for (const n of [0, 3]) {

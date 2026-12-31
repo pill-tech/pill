@@ -5,7 +5,7 @@
 // control underneath: focus moves in and comes back, Escape and the scrim
 // back out, and Tab stays inside while it is open.
 
-import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { AlertDialog, AlertDialogBackdrop, AlertDialogContent } from "@ui-sdk/solid/alert-dialog";
@@ -14,6 +14,7 @@ import { Pagination, PaginationEllipsis, PaginationItem, PaginationLink, Paginat
 import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { useLeaving } from "../kit/leaving";
+import { retryLine } from "../shell/hub";
 import { OVER, refocus } from "../shell/refocus";
 import { Cmd } from "./Cmd";
 import { since } from "./since";
@@ -146,64 +147,66 @@ export function stopLine(g: Stop): string {
   return g.note && line ? `${g.note}${colon()}${line}` : g.note || line;
 }
 
-/** A confirm's list of what stops: a row a kind with how many; wakes as one line; else "Nothing else stops.". */
+/** How long a confirm checks what stops before it says it could not, and lets the action be pressed all the same. */
+export const CHECK_MS = 5_000;
+
+/**
+ * A confirm's list of what stops: a row a kind with how many; wakes as one line; else "Nothing else stops.". One region,
+ * there from the check on, so a screen reader hears the answer as it comes; its rows are kept by their place, so one that
+ * is counted again and says the same is not read out again.
+ */
 function StopsList(props: { stops: Stops }): JSX.Element {
   const kinds = () => (props.stops.groups ?? []).filter((g) => (g.n ?? g.items?.length ?? 0) > 0);
   const wakes = () => props.stops.wakes ?? 0;
   return (
-    <Show
-      when={!props.stops.busy}
-      fallback={
-        <p class="us-none us-stops-wait" role="status">
-          {t("fleet.overlay.checkingWhatStops")}
-        </p>
-      }
-    >
-      <Show
-        when={!props.stops.fail}
-        fallback={
-          <p class="q why us-stops-fail" role="alert">
-            {props.stops.fail}{" "}
-            <Show when={props.stops.retry}>
-              <button type="button" class="lk" onClick={() => props.stops.retry!()}>
-                {t("fleet.overlay.tryAgain")}
-              </button>
-            </Show>
-          </p>
-        }
-      >
-        <Show when={kinds().length || wakes()} fallback={<p class="us-none">{t("fleet.overlay.nothingElseStops")}</p>}>
-          <ul class="us-rows us-stops" aria-label={t("fleet.overlay.whatStops")}>
-            <For each={kinds()}>
-              {(g) => (
+    <div class="us-said" role="status" aria-atomic="true">
+      <Show when={!props.stops.busy} fallback={<p class="us-none us-stops-wait">{t("fleet.overlay.checkingWhatStops")}</p>}>
+        <Show
+          when={!props.stops.fail}
+          fallback={
+            <p class="q why us-stops-fail">
+              {props.stops.fail}{" "}
+              <Show when={props.stops.retry}>
+                <button type="button" class="lk" onClick={() => props.stops.retry!()}>
+                  {t("fleet.overlay.tryAgain")}
+                </button>
+              </Show>
+            </p>
+          }
+        >
+          <Show when={kinds().length || wakes()} fallback={<p class="us-none">{t("fleet.overlay.nothingElseStops")}</p>}>
+            <ul class="us-rows us-stops" aria-label={t("fleet.overlay.whatStops")}>
+              <For each={kinds()} keyed={false}>
+                {(g) => (
+                  <li>
+                    <div class="us-row">
+                      <span class="us-row-t">
+                        <span class="us-row-n">{g().name}</span>
+                        <Show when={stopLine(g())}>
+                          <span class="us-row-s">{stopLine(g())}</span>
+                        </Show>
+                      </span>
+                      <span class="us-row-e">
+                        <span class="us-row-v num">{String(g().n ?? g().items?.length ?? 0)}</span>
+                      </span>
+                    </div>
+                  </li>
+                )}
+              </For>
+              <Show when={wakes()}>
                 <li>
                   <div class="us-row">
                     <span class="us-row-t">
-                      <span class="us-row-n">{g.name}</span>
-                      <Show when={stopLine(g)}>
-                        <span class="us-row-s">{stopLine(g)}</span>
-                      </Show>
-                    </span>
-                    <span class="us-row-e">
-                      <span class="us-row-v num">{String(g.n ?? g.items?.length ?? 0)}</span>
+                      <span class="us-row-n">{wakes() === 1 ? t("fleet.overlay.n1WakeWontFire") : t("fleet.overlay.wakesWontFire", { wakes: wakes() })}</span>
                     </span>
                   </div>
                 </li>
-              )}
-            </For>
-            <Show when={wakes()}>
-              <li>
-                <div class="us-row">
-                  <span class="us-row-t">
-                    <span class="us-row-n">{wakes() === 1 ? t("fleet.overlay.n1WakeWontFire") : t("fleet.overlay.wakesWontFire", { wakes: wakes() })}</span>
-                  </span>
-                </div>
-              </li>
-            </Show>
-          </ul>
+              </Show>
+            </ul>
+          </Show>
         </Show>
       </Show>
-    </Show>
+    </div>
   );
 }
 
@@ -249,6 +252,28 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
       win.dataset.footStays = "";
     },
   );
+  // An answer that does not come (the line down, a thread's details never in) is waited for `CHECK_MS`, then said not to
+  // have come, with the action offered; one that comes later still takes its place. Timed by a memo: what stops is counted
+  // again with every change to a running thread, and none of those may start the wait over.
+  const [late, setLate] = createSignal(false, { ownedWrite: true });
+  const [again, setAgain] = createSignal(0, { ownedWrite: true });
+  const check = createMemo(() => (props.open && props.stops?.busy ? again() + 1 : 0));
+  createEffect(check, (n) => {
+    setLate(false);
+    if (!n) return;
+    const timer = setTimeout(() => setLate(true), CHECK_MS);
+    return () => clearTimeout(timer);
+  });
+  const retry = () => {
+    setAgain((n) => n + 1);
+    retryLine();
+  };
+  const stops = (): Stops | undefined => (props.stops?.busy && late() ? { groups: null, fail: t("fleet.overlay.couldntCheckStops"), retry } : props.stops);
+  // "Try again" goes as it is pressed, or as the answer comes: focus it had goes to Cancel, never out of the window.
+  const failed = createMemo(() => !!stops()?.fail);
+  createEffect(failed, (now) => {
+    if (!now && win?.isConnected && !win.contains(document.activeElement)) cancel?.focus({ preventScroll: true });
+  });
   // Inside `Show`, as the drawer is.
   return (
     <Show when={props.open}>
@@ -271,7 +296,7 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
             {props.lead}
           </p>
           {props.children}
-          <Show when={props.stops}>{(st) => <StopsList stops={st()} />}</Show>
+          <Show when={stops()}>{(st) => <StopsList stops={st()} />}</Show>
           <Show when={props.type}>
             <label class="pct">
               <span>
@@ -298,7 +323,7 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
             <button type="button" class="btn ton" data-cancel ref={(el) => (cancel = el)} onClick={() => cancelled()}>
               {props.back ?? t("fleet.overlay.cancel")}
             </button>
-            <button type="button" class={props.strong ? "btn pri dng" : "btn pri"} disabled={props.busy || !ready() || !!props.stops?.busy} onClick={() => props.onOk()}>
+            <button type="button" class={props.strong ? "btn pri dng" : "btn pri"} disabled={props.busy || !ready() || !!stops()?.busy} onClick={() => props.onOk()}>
               {props.ok}
             </button>
           </div>

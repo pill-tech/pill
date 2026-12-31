@@ -184,8 +184,8 @@ test("Settings 2: the controls: a text in a sheet, a choice on the native select
 test("Settings 2: a confirm lists what stops, checks it before it lets the answer go, and can try again", async () => {
   assert.match(overlay, /export interface Stop \{/);
   assert.match(overlay, /stops\?: Stops;/);
-  assert.match(overlay, /<p class="us-none us-stops-wait" role="status">\s*Checking what stops\s*<\/p>/, "said, and shown, in words");
-  assert.match(overlay, /disabled=\{props\.busy \|\| !ready\(\) \|\| !!props\.stops\?\.busy\}/, "only Cancel while it reads");
+  assert.match(overlay, /<div class="us-said" role="status" aria-atomic="true">\s*<Show when=\{!props\.stops\.busy\} fallback=\{<p class="us-none us-stops-wait">\s*Checking what stops\s*<\/p>\}>/, "said, and shown, in words, where the answer comes");
+  assert.match(overlay, /disabled=\{props\.busy \|\| !ready\(\) \|\| !!stops\(\)\?\.busy\}/, "only Cancel while it reads");
   assert.match(overlay, /Nothing else stops\./);
   assert.match(overlay, /wakes\(\) === 1 \? "1 wake won't fire" : `\$\{wakes\(\)\} wakes won't fire`/);
   assert.match(overlay, />\s*Try again\s*</);

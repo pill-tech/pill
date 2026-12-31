@@ -766,10 +766,10 @@ html[data-u-at="phone"] .u-sheet-b > .u-search::after {
   margin: 8px 0 0;
 }
 /* In a confirm the window's own gaps space it: the check, "Nothing else stops." and the list start and end on their words. */
-html[data-u-at] .pcf > .us-none {
+html[data-u-at] .pcf > .us-said > .us-none {
   padding: 0;
 }
-html[data-u-at] .pcf > .us-rows.us-stops {
+html[data-u-at] .pcf > .us-said > .us-rows.us-stops {
   margin: 0;
   > li > .us-row {
     min-height: 0;
@@ -781,11 +781,31 @@ html[data-u-at] .pcf > .us-rows.us-stops {
     padding-bottom: 0;
   }
 }
+/* The check that did not come back: one line as tall as the check was, "Try again" in it, a finger's 44 reached past it. */
+html[data-u-at] .pcf .us-stops-fail > .lk {
+  position: relative;
+  display: inline;
+  min-height: 0;
+  color: var(--u-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -7px -8px;
+  }
+}
+@media (pointer: coarse) {
+  html[data-u-at] .pcf .us-stops-fail > .lk::after {
+    inset: -13px -8px;
+  }
+}
 /* Opened while it checks what stops (`Confirm`): centred as it was then, its foot stays there and the answer grows it upwards.
-   A short window opens it a little lower, for an answer up to 96 taller (four long names) and 12 clear over it. */
+   A short window opens it a little lower, for an answer up to 96 taller (four long names) and 12 clear over it. An iPad's
+   home-screen app can leave the page taller than what can be seen (viewport.ts): what is past it is under the foot too. */
 .pcf[data-foot-stays] {
   --_foot: clamp(12px, (var(--app-h, 100dvh) - var(--pcf-was)) / 2, var(--app-h, 100dvh) - var(--pcf-was) - 108px);
-  margin-bottom: var(--_foot);
+  margin-bottom: calc(var(--_foot) + max(0px, 100dvh - var(--app-h, 100dvh) - var(--kb, 0px) - var(--vv-top, 0px)));
   max-height: calc(var(--app-h, 100dvh) - 12px - var(--_foot));
 }
 

@@ -60,6 +60,7 @@ export const fleet: Translated<typeof en> = {
   "overlay.more": "{names}，另有{rest}个",
   "overlay.and": "{names}和{names2}",
   "overlay.checkingWhatStops": "正在检查会停止哪些内容",
+  "overlay.couldntCheckStops": "未能检查会停止哪些内容。",
   "overlay.tryAgain": "重试",
   "overlay.nothingElseStops": "不会停止其他内容。",
   "overlay.whatStops": "将停止的内容",

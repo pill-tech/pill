@@ -2061,7 +2061,7 @@ const HOLD_THREADS = `(() => {
  * stand, and from the words of its sentence to those of its answer, and from those to its buttons.
  */
 const CHECKING = `(() => {
-  const c = ${CONFIRM}, says = c.querySelector('.us-none, .us-stops');
+  const c = ${CONFIRM}, says = c.querySelector('.us-none, .us-stops, .us-stops-fail');
   const ink = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
   const words = [...says.querySelectorAll('.us-row-n, .us-row-s')], first = ink(words[0] ?? says), last = ink(words.at(-1) ?? says);
   return {
@@ -2078,6 +2078,8 @@ const CHECKING = `(() => {
 const isChecking = (at) => assert.deepEqual([at.waits, at.none, at.says, at.pressable], [true, false, "Checking what stops", ["Cancel"]]);
 /** Nothing in it stands apart: no room kept for an answer longer than the one it has. */
 const isClose = (what, at) => assert.ok(at.gaps.every((g) => g >= 12 && g <= 20), `${what}: its answer stands apart: ${at.gaps}`);
+/** A thread the running threads' list holds and the page never gets: with it, the check does not end. */
+const NOT_IN = "thr_01MB0000000000000000000000";
 /** Its fade done: before, it is drawn a little smaller than it is. */
 const STOOD = `(() => { const c = ${CONFIRM}; return !!c && getComputedStyle(c).opacity === '1' && !c.getAnimations().length; })()`;
 
@@ -2141,6 +2143,16 @@ test("A confirm says what stops where it was checking, be it nothing or many thr
         const before = await app.run(CHECKING);
         isChecking(before);
         isClose(`${what}, checking`, before);
+        if (n === counts[0]) {
+          step(`${what}: Cancel, and asked again while it still checks: it stands as it did`);
+          await app.run(click(CONFIRM, "Cancel"));
+          await app.until(`!${CONFIRM}`);
+          await app.run(press);
+          await app.until(STOOD);
+          const reopened = await app.run(CHECKING);
+          isChecking(reopened);
+          assert.deepEqual([reopened.buttons, reopened.tall, reopened.gaps], [before.buttons, before.tall, before.gaps]);
+        }
         assert.ok((await app.run(`__heldThreads(${J(ids.slice(0, n))})`)) > 0, "nothing was held");
         await app.until(`!${CONFIRM}.querySelector('.us-stops-wait')`, 10_000);
         const after = await app.run(CHECKING);
@@ -2149,6 +2161,14 @@ test("A confirm says what stops where it was checking, be it nothing or many thr
         isClose(`${what}, ${n} running`, after);
         if (n) assert.ok(after.tall > before.tall, `${what}, ${n} running: ${after.tall} of ${before.tall}`);
         else assert.equal(after.tall, before.tall, `${what}: nothing running takes the room the check did`);
+        if (n) {
+          step(`${what}: checking anew under it, its buttons still stay`);
+          await app.run(`__heldThreads(${J([...ids.slice(0, n), NOT_IN])})`);
+          await app.until(`!!${CONFIRM}.querySelector('.us-stops-wait')`);
+          const anew = await app.run(CHECKING);
+          isChecking(anew);
+          assert.deepEqual([anew.buttons, anew.tall], [before.buttons, before.tall]);
+        }
 
         await app.run(click(CONFIRM, "Cancel"));
         await app.until(`!${CONFIRM}`);
@@ -2161,6 +2181,114 @@ test("A confirm says what stops where it was checking, be it nothing or many thr
         assert.deepEqual([again.waits, again.none, again.tall, again.gaps, again.pressable], [false, true, after.tall, after.gaps, ["Cancel", ok]]);
       }
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test("An answer that does not come: after five seconds the confirm says so, and can be tried again or agreed to", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    const ids = await app.run(`new Promise((done) => __pill.the().watchList({ kind: 'thread' }, (all) => all?.length >= 6 && done(all.slice(0, 6))))`);
+    await withShell(app, { phase: "ready", version: "0.3.0" });
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0 })`);
+    await app.run(HOLD_THREADS);
+    await updates(app);
+    await app.until(`${ownPhase} === 'ready'`, 15_000);
+    const press = click(OWN, "Restart to update");
+    const failed = `!!${CONFIRM}?.querySelector('.us-stops-fail')`;
+    const onCancel = `document.activeElement === ${CONFIRM}.querySelector('[data-cancel]')`;
+    const rename = (thread, title) => assert.ok(cmd(app.hub, "thread.rename", { thread, title }).result, title);
+    // When it says so, from the press, by the page's own clock; and each time the line is told to look again.
+    await app.run(`(() => {
+      window.__took = 0, window.__looks = 0;
+      const from = performance.now();
+      new MutationObserver(() => { if (!window.__took && ${failed}) window.__took = performance.now() - from; }).observe(document.body, { childList: true, subtree: true });
+      addEventListener('online', () => window.__looks++);
+      ${press};
+      return true;
+    })()`);
+    await app.until(STOOD);
+    const before = await app.run(CHECKING);
+    isChecking(before);
+    await app.run(`(window.__said = ${CONFIRM}.querySelector('[role=status]'), true)`);
+
+    step("the threads are in but one: the others change meanwhile, and the wait does not start over");
+    await app.run(`__heldThreads(${J([...ids, NOT_IN])})`);
+    for (let i = 0; i < 4; i++) {
+      rename(ids[0], `Still going ${i}`);
+      await sleep(800);
+    }
+    await app.until(failed, 15_000);
+    const took = await app.run(`window.__took`);
+    assert.ok(took >= 4_900 && took < 7_500, `said after ${Math.round(took)} ms`);
+    const at = await app.run(CHECKING);
+    assert.deepEqual([at.waits, at.none, at.says, at.pressable], [false, false, "Couldn't check what stops. Try again", ["Cancel", "Restart"]]);
+    assert.deepEqual([at.buttons, at.tall], [before.buttons, before.tall], "it stands as it did while checking");
+    isClose("not checked", at);
+    assert.deepEqual(await app.run(`[...${CONFIRM}.querySelectorAll('[role=status], [role=alert], [aria-live]')].map((e) => e === window.__said)`), [true], "said once, in the region that was there");
+    assert.deepEqual(await asked(app), [], "restarted before it was agreed to");
+
+    step("Try again: it checks anew, the line is looked at, and focus stays in the window");
+    await app.run(`(${button(CONFIRM, "Try again")}).focus()`);
+    await app.run(click(CONFIRM, "Try again"));
+    await app.until(`!!${CONFIRM}.querySelector('.us-stops-wait')`);
+    const anew = await app.run(CHECKING);
+    isChecking(anew);
+    assert.equal(anew.buttons, before.buttons);
+    assert.equal(await app.run(`window.__looks`), 1);
+    await app.until(onCancel, 2_000).catch(async () => assert.fail(`focus is on ${await focusAt(app)}`));
+
+    step("not in again; then the answer comes late, and takes its place");
+    await app.until(failed, 15_000);
+    await app.run(`(${button(CONFIRM, "Try again")}).focus()`);
+    await app.run(`__heldThreads(${J(ids)})`);
+    await app.until(`/Running threads.*and 2 more/.test(${CONFIRM}.textContent)`);
+    const late = await app.run(CHECKING);
+    assert.deepEqual([late.pressable, late.buttons], [["Cancel", "Restart"], before.buttons]);
+    await app.until(onCancel, 2_000).catch(async () => assert.fail(`focus is on ${await focusAt(app)}`));
+    assert.equal(await app.run(`${CONFIRM}.querySelector('.us-stops').parentElement === window.__said`), true, "the answer is said where the check was");
+
+    step("counted again and the same, it is not said again: only the words that change are written");
+    await app.run(`(() => { window.__wrote = []; new MutationObserver((all) => all.forEach((m) => window.__wrote.push((m.target.closest ? m.target : m.target.parentElement).className))).observe(window.__said, { childList: true, characterData: true, subtree: true }); return true; })()`);
+    rename(ids[5], "Not among the four named");
+    rename(ids[0], "Named first");
+    await app.until(`/Named first/.test(${CONFIRM}.textContent)`);
+    const wrote = await app.run(`window.__wrote`);
+    assert.ok(wrote.length > 0 && wrote.every((c) => c === "us-row-s"), `written: ${wrote}`);
+
+    step("not checked, it can be agreed to all the same");
+    await app.run(`__heldThreads(${J([...ids, NOT_IN])})`);
+    await app.until(failed, 15_000);
+    await app.run(click(CONFIRM, "Restart"));
+    await app.until(`__updater.state.phase === 'restarting'`, 5_000);
+    assert.deepEqual((await asked(app)).map(([n]) => n), ["restart"]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("On a page left taller than the window, as an iPad's home-screen app turned can be, a confirm that checks stands in what can be seen", async (t) => {
+  const app = await openApp({ width: 834, height: 1194, signal: t.signal });
+  try {
+    const ids = await app.run(`new Promise((done) => __pill.the().watchList({ kind: 'thread' }, (all) => all?.length >= 3 && done(all.slice(0, 3))))`);
+    await withShell(app, { phase: "ready", version: "0.3.0" });
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0 })`);
+    await app.run(HOLD_THREADS);
+    await updates(app);
+    await app.until(`${ownPhase} === 'ready'`, 15_000);
+    // What `viewport.ts` says then: the shell is as tall as the window, the page is not.
+    await app.run(`(document.documentElement.style.setProperty('--app-h', '834px'), true)`);
+    await app.run(click(OWN, "Restart to update"));
+    await app.until(STOOD);
+    const stands = () => app.run(`(() => { const r = ${CONFIRM}.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, page: innerHeight, seen: document.documentElement.style.getPropertyValue('--app-h') }; })()`);
+    const at = await stands();
+    assert.deepEqual([at.page, at.seen], [1194, "834px"]);
+    assert.ok(Math.abs(834 - at.bottom - at.top) <= 1, `in the middle of what can be seen: ${J(at)}`);
+    await app.run(`__heldThreads(${J(ids)})`);
+    await app.until(`!${CONFIRM}.querySelector('.us-stops-wait')`);
+    const after = await stands();
+    assert.ok(after.bottom === at.bottom && after.top < at.top && after.top >= 12, `its foot stays and it grows upwards: ${J([at, after])}`);
   } finally {
     await app.close();
   }

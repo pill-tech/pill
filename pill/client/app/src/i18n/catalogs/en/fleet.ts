@@ -61,6 +61,7 @@ export const fleet = english("fleet", {
   "overlay.more": "{names} and {rest} more",
   "overlay.and": "{names} and {names2}",
   "overlay.checkingWhatStops": "Checking what stops",
+  "overlay.couldntCheckStops": "Couldn't check what stops.",
   "overlay.tryAgain": "Try again",
   "overlay.nothingElseStops": "Nothing else stops.",
   "overlay.whatStops": "What stops",
