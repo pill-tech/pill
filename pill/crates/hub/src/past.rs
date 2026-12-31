@@ -4465,30 +4465,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A store redacted whole by the rules before these, which left a label
-    /// in two kinds of emphasis its password: looked at again, once.
+    /// A store redacted whole by the rules before these, as they left it: they
+    /// took what closes a label for its value and kept the password after it.
+    /// Looked at again, once.
     #[test]
     fn passwords_the_rules_before_left_are_redacted_once_they_change() {
-        const LEFT: &str = "Proxmox heron rack **_Password:_** Kestrel77";
+        const LEFT: &[&str] = &[
+            "Proxmox heron rack **_Password:[redacted] Kestrel77",
+            "Proxmox heron rack _**Password:[redacted] Kestrel77",
+            "Proxmox heron rack ___Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <strong>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>API_KEY:[redacted] Kestrel77",
+            "Proxmox heron rack user/password: [redacted] / Kestrel77",
+            // Left whole by them.
+            "Proxmox heron rack [Password]: Kestrel77",
+            "Proxmox heron rack ~~Password~~: Kestrel77",
+        ];
         let dir = scratch("redact-rules");
-        let path = dir.join("sessions.db");
-        let node: NodeId = IdGen::new().id(1);
-        let past = Past::open_without_background_migration(&path).unwrap();
-        past.take(&node, &frame("s", vec![row("a", 1, "t", "f", 1)], vec![body("a", 1, 0, &[LEFT], true)])).unwrap();
-        while !past.redact_batch(64).unwrap() {}
-        as_an_older_hub_kept(&past, LEFT);
-        past.conn().execute(&format!("UPDATE session SET redacted_of = {REDACTED}"), []).unwrap();
-        past.conn().execute("INSERT INTO past_meta (k, v) VALUES (?1, '1')", [REDACT_RULES]).unwrap();
-        drop(past);
-        let past = Past::open_without_background_migration(&path).unwrap();
-        assert_eq!(found(&past, PASTED_PASSWORD), 1, "the premise: said redacted, by rules that left it");
-        while !past.redact_batch(64).unwrap() {}
-        assert!(!kept(&past).contains(PASTED_PASSWORD), "{}", kept(&past));
-        assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 1));
-        drop(past);
-        let past = Past::open_without_background_migration(&path).unwrap();
-        assert!(!past.unredacted.load(Ordering::Acquire), "and only once");
-        drop(past);
+        for (n, left) in LEFT.iter().enumerate() {
+            let path = dir.join(format!("sessions-{n}.db"));
+            let node: NodeId = IdGen::new().id(1);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            past.take(&node, &frame("s", vec![row("a", 1, "t", "f", 1)], vec![body("a", 1, 0, &["said"], true)])).unwrap();
+            while !past.redact_batch(64).unwrap() {}
+            as_an_older_hub_kept(&past, left);
+            past.conn().execute(&format!("UPDATE session SET redacted_of = {REDACTED}"), []).unwrap();
+            past.conn().execute("INSERT INTO past_meta (k, v) VALUES (?1, '1')", [REDACT_RULES]).unwrap();
+            drop(past);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            assert_eq!(found(&past, PASTED_PASSWORD), 1, "the premise: said redacted, by rules that left it: {left}");
+            while !past.redact_batch(64).unwrap() {}
+            assert!(!kept(&past).contains(PASTED_PASSWORD), "{left}: {}", kept(&past));
+            assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 1), "{left}");
+            drop(past);
+            let past = Past::open_without_background_migration(&path).unwrap();
+            assert!(!past.unredacted.load(Ordering::Acquire), "and only once");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
