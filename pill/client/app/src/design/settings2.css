@@ -765,16 +765,21 @@ html[data-u-at="phone"] .u-sheet-b > .u-search::after {
 .us-stops {
   margin: 8px 0 0;
 }
-.us-stops-wait {
+/* While it is checking, and the answer to that: one room, so the buttons under it stay where they are. */
+.us-stops-wait,
+.pcf > :is(.us-none, .us-stops)[data-held] {
   display: grid;
-  gap: 8px;
-  margin-top: 8px;
+  align-content: center;
+  box-sizing: border-box;
+  min-height: 68px; /* a name and two lines under it */
 }
 .us-stops-wait > .u-sk {
-  display: block;
-  height: 16px;
-  border-radius: var(--u-r-hover);
-  background: var(--u-control); /* on the confirm's panel, whose own tone --u-step is there: unseen */
+  gap: 6px;
+  padding: 0;
+}
+/* On the confirm's panel, whose own tone --u-step is there: unseen. */
+.us-stops-wait > .u-sk > i {
+  background: color-mix(in srgb, var(--u-text) 10%, transparent);
 }
 
 /* ── General before its first answers: the kit's flat bars on the column's own start edge, on every frame ──────── */

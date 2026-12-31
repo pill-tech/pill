@@ -2029,20 +2029,49 @@ test("Connected to another device's hub, the desktop app keeps its own track and
   }
 });
 
-/** The running threads' list as a slow worker leaves it: not read until `__heldThreads()`. Set before Updates opens. */
+/** The running threads' list as a slow worker leaves it: not read until `__heldThreads()`, or until it is given none (`__heldThreads([])`). Set before Updates opens. */
 const HOLD_THREADS = `(() => {
   const p = __pill.the(), list = p.list.bind(p), watchList = p.watchList.bind(p), waiting = [];
-  const held = (s) => !window.__threadsRead && s?.kind === 'thread' && s.where?.state === 'running';
-  p.list = (s) => (held(s) ? undefined : list(s));
+  let read = false, given;
+  const running = (s) => s?.kind === 'thread' && s.where?.state === 'running';
+  p.list = (s) => (!running(s) ? list(s) : !read ? undefined : given ?? list(s));
   p.watchList = (s, cb) => {
-    if (!held(s)) return watchList(s, cb);
+    if (!running(s) || (read && !given)) return watchList(s, cb);
     let stop = () => {}, gone = false;
-    waiting.push(() => { if (gone) return; stop = watchList(s, cb); const now = list(s); if (now) cb(now); });
+    const go = () => { if (gone) return; if (given) return cb(given); stop = watchList(s, cb); const now = list(s); if (now) cb(now); };
+    if (read) queueMicrotask(go);
+    else waiting.push(go);
     return () => { gone = true; stop(); };
   };
-  window.__heldThreads = () => { window.__threadsRead = true; waiting.forEach((go) => go()); return waiting.length; };
+  window.__heldThreads = (keys) => { read = true; given = keys; waiting.forEach((go) => go()); return waiting.length; };
   return true;
 })()`;
+/**
+ * The confirm that is up: whether it is checking, its bars and the least contrast one has on it, which of its buttons
+ * can be pressed, how tall it and its answer are and where its buttons stand.
+ */
+const CHECKING = `(() => {
+  const c = ${CONFIRM}, x = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const lum = (...over) => { for (const f of over) { x.fillStyle = f; x.fillRect(0, 0, 1, 1); } const [r, g, b] = [...x.getImageData(0, 0, 1, 1).data].map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const on = getComputedStyle(c).backgroundColor, bars = [...c.querySelectorAll('.us-stops-wait .u-sk > i')];
+  const against = (bar) => { const [a, b] = [lum(on), lum(on, getComputedStyle(bar).backgroundColor)].sort((a, b) => b - a); return (a + 0.05) / (b + 0.05); };
+  return {
+    waits: !!c.querySelector('.us-stops-wait'),
+    none: /Nothing else stops/.test(c.textContent),
+    bars: bars.map((b) => b.offsetHeight),
+    contrast: bars.length ? Math.min(...bars.map(against)) : null,
+    pressable: [...c.querySelectorAll('.pcfb button')].filter((b) => !b.disabled).map((b) => b.textContent.trim()),
+    held: !!c.querySelector('[data-held]'),
+    tall: c.offsetHeight,
+    room: c.querySelector('.us-stops-wait, .us-none, .us-stops').offsetHeight,
+    buttons: c.offsetTop + c.querySelector('.pcfb').offsetTop,
+  };
+})()`;
+/** Checking, whichever confirm it is: three bars that show on it, and only Cancel. */
+const isChecking = (at) => {
+  assert.deepEqual([at.waits, at.none, at.bars, at.pressable], [true, false, [12, 12, 12], ["Cancel"]]);
+  assert.ok(at.contrast >= 1.2, `the bars do not show on the confirm: ${at.contrast}`);
+};
 
 test("Restart to update before the running threads are read: the confirm says it is checking, never that nothing stops", async (t) => {
   const app = await openApp({ signal: t.signal });
@@ -2054,13 +2083,69 @@ test("Restart to update before the running threads are read: the confirm says it
     await app.until(`${ownPhase} === 'ready'`, 15_000);
     await app.run(click(OWN, "Restart to update"));
     await app.until(`${CONFIRM}?.querySelector('h2')?.textContent === 'Restart to update?'`);
-    assert.deepEqual(await app.run(`[!!${CONFIRM}.querySelector('.us-stops-wait'), /Nothing else stops/.test(${CONFIRM}.textContent)]`), [true, false]);
-    const tones = await app.run(`[${CONFIRM}, ...${CONFIRM}.querySelectorAll('.us-stops-wait > .u-sk')].map((e) => getComputedStyle(e).backgroundColor)`);
-    assert.equal(tones.length, 4);
-    assert.ok(tones.slice(1).every((c) => c !== tones[0] && c !== "rgba(0, 0, 0, 0)"), `the bars are the confirm's own tone: ${J(tones)}`);
+    isChecking(await app.run(CHECKING));
+    await app.run(click(CONFIRM, "Restart"));
     assert.ok((await app.run(`__heldThreads()`)) > 0, "nothing was held");
     await app.until(`!${CONFIRM}.querySelector('.us-stops-wait') && /Running threads/.test(${CONFIRM}.textContent)`, 10_000);
+    assert.deepEqual((await app.run(CHECKING)).pressable, ["Cancel", "Restart"]);
     assert.deepEqual(await asked(app), [], "restarted before it was agreed to");
+  } finally {
+    await app.close();
+  }
+});
+
+test("A confirm that finds nothing running says so where it was checking: its buttons stay where they are", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    for (const [what, open, ok] of [
+      ["Restart to update", async () => {
+        await withShell(app, { phase: "ready", version: "0.3.0" });
+        await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0 })`);
+        await app.run(HOLD_THREADS);
+        await updates(app);
+        await app.until(`${ownPhase} === 'ready'`, 15_000);
+        return click(OWN, "Restart to update");
+      }, "Restart"],
+      ["Update", async () => {
+        await withShell(app, null);
+        await app.run(`__pill.fleet.fixture({ state: "available" })`);
+        await app.run(HOLD_THREADS);
+        await updates(app);
+        await app.until(`!!${AVAIL}`, 15_000);
+        return click(AVAIL, "Update");
+      }, "Update"],
+      ["Update machines", async () => {
+        await withShell(app, {});
+        await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 4, away: false })`);
+        await app.run(HOLD_THREADS);
+        await updates(app);
+        await app.until(`${AVAIL}?.dataset.secName === '0.3.0 for machines'`, 15_000);
+        return click(AVAIL, "Update machines");
+      }, "Update"],
+    ]) {
+      step(`${what}: checking, then nothing`);
+      const press = await open();
+      await app.run(press);
+      await app.until(`!!${CONFIRM}`);
+      const before = await app.run(CHECKING);
+      isChecking(before);
+      assert.ok((await app.run(`__heldThreads([])`)) > 0, "nothing was held");
+      await app.until(`!${CONFIRM}.querySelector('.us-stops-wait')`, 10_000);
+      const after = await app.run(CHECKING);
+      assert.deepEqual([after.none, after.held, after.pressable], [true, true, ["Cancel", ok]]);
+      assert.deepEqual([after.tall, after.room, after.buttons], [before.tall, before.room, before.buttons], `${what}: its buttons moved`);
+
+      await app.run(click(CONFIRM, "Cancel"));
+      await app.until(`!${CONFIRM}`);
+      // Nothing runs, and that is known by now: the app restarts at once, with nothing to ask.
+      if (ok === "Restart") continue;
+      step(`${what}: asked again once it is known, it keeps no room it does not need`);
+      await app.run(press);
+      await app.until(`!!${CONFIRM}`);
+      const again = await app.run(CHECKING);
+      assert.deepEqual([again.waits, again.none, again.held, again.pressable], [false, true, false, ["Cancel", ok]]);
+      assert.ok(again.tall < after.tall, `${again.tall} of ${after.tall}`);
+    }
   } finally {
     await app.close();
   }

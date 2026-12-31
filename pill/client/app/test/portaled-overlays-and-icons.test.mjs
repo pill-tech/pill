@@ -523,6 +523,8 @@ const QUESTION = (list) => `(() => {
 const askUpdate = async (p) => {
   await p.evaluate(`(__pill.fleet.fixture({ state: "available", scope: "nodes" }), (location.hash = "#/settings/updates"), true)`);
   await p.locator(".us-page section.upv button", { hasText: /^Update$/ }).first().click();
+  // What stops, once the running threads are read.
+  await p.waitForFunction(`!!document.querySelector(".pcf") && !document.querySelector(".pcf .us-stops-wait")`, null, { timeout: 20_000 });
 };
 
 /** The windows, each opened as a person opens it: `sel` the window, `scrim` what is behind it, `touch` what a finger presses in it. */
