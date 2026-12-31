@@ -131,11 +131,14 @@ test("the development build starts, draws the composer, a connection's When to u
     const TITLE = "Which day do we ship?";
     const raised = cmd(app.hub, "ask.raise", { thread: made.output.row.id, title: TITLE, context: "The venue closes on **Friday**.", parts: [{ id: "day", kind: "choice", question: "Which day?", options: [{ id: "thu", label: "Thursday", consequence: "A day to spare." }, { id: "fri", label: "Friday", consequence: "On the day." }], recommended: "thu" }] });
     assert.notEqual(raised.ok, false, J(raised));
-    const renderer = readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".js") && /function createDomRenderer\b/.test(readFileSync(join(dist, "assets", f), "utf8")));
+    // Found by what it exports: the build shortens every other name.
+    const renderer = readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".js") && /\bexport\s*\{[^}]*\bcreateDomRenderer\b/.test(readFileSync(join(dist, "assets", f), "utf8")));
     assert.equal(renderer.length, 1, `the words' renderer is a chunk of its own: ${J(renderer)}`);
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(made.output.row.id)} } })`);
     const held = [];
-    app.on("Fetch.requestPaused", ({ requestId }) => held.push(requestId));
+    let holding = true;
+    const release = (requestId) => app.send("Fetch.continueRequest", { requestId }).catch(() => {});
+    app.on("Fetch.requestPaused", ({ requestId }) => (holding ? void held.push(requestId) : void release(requestId)));
     await app.send("Network.enable");
     await app.send("Network.setCacheDisabled", { cacheDisabled: true });
     await app.send("Fetch.enable", { patterns: [{ urlPattern: `*/assets/${renderer[0]}*` }] });
@@ -152,9 +155,11 @@ test("the development build starts, draws the composer, a connection's When to u
     await drawn("the context, plain", `!window.__before && ${lead}?.classList.contains('plain') && ${lead}.textContent === 'The venue closes on **Friday**.' && ${choices}`);
     assert.ok(held.length > 0, "the renderer was held");
     check("an ask's context, plain");
-    await app.send("Fetch.disable");
+    holding = false;
+    await Promise.all(held.map(release));
     await drawn("the context, rendered", `!!${lead} && !${lead}.classList.contains('plain') && ${lead}.querySelector('strong, [data-markdown="strong"]')?.textContent === 'Friday' && ${lead}.textContent.trim() === 'The venue closes on Friday.' && ${choices}`);
     check("an ask's context, rendered");
+    await app.send("Fetch.disable");
 
     step("each screen left (their cleanups run), and the app still answers");
     await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
