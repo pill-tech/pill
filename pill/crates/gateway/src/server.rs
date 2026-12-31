@@ -33,7 +33,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use pill_proto::{AccountState, IdGen, Millis};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::credentials::Keeper;
@@ -63,6 +63,11 @@ const SETTLE: Duration = Duration::from_secs(5);
 /// nowhere before its ports are let go of. With [`SETTLE`], less than the
 /// hub gives a gateway to stop before it kills it.
 const WITHDRAW: Duration = Duration::from_secs(2);
+/// How long a caller still sending when its connection ends is read from
+/// before the socket is closed ([`read_out`]).
+const LINGER: Duration = Duration::from_millis(500);
+/// The most read from it meanwhile.
+const LINGER_MOST: usize = 4 * 1024 * 1024;
 
 /// How the gateway is set up.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1424,18 +1429,45 @@ async fn serve(worker: Arc<Worker>, accepted: Accepted) {
         let conn = conn.clone();
         async move { Ok::<_, Infallible>(relay::handle(worker, conn, request).await) }
     });
-    let serving = http1::Builder::new()
+    let mut serving = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(core.config.waits.rest())
         .max_buf_size(READ_BUFFER)
         .serve_connection(io, service);
+    let served = async move {
+        // Ended by the gateway, its last answer written and its side shut.
+        if Pin::new(&mut serving).await.is_ok() {
+            read_out(&mut serving.into_parts().io.into_inner()).await;
+        }
+    };
     // Shut down by the watch: the connection is dropped, with the request
     // it carried and what was read for it. A write waiting on a caller
     // that takes nothing is not woken by the shutdown on Windows.
     tokio::select! {
-        _ = serving => {}
+        _ = served => {}
         _ = cut.notified() => {}
     }
+}
+
+/// Reads and drops what a caller still sends on a connection the gateway
+/// has shut its side of, until the caller closes its own (RFC 9112, 9.6).
+/// A request refused before its body was read is answered while the caller
+/// is still sending. Closed then, with bytes unread or still to come, the
+/// socket is reset, and the caller finds a broken pipe where the refusal
+/// was. For at most [`LINGER`] and [`LINGER_MOST`]: a caller that stalls or
+/// never stops is closed on. One that closed already is not waited for.
+async fn read_out(caller: &mut (impl AsyncRead + Unpin)) {
+    let mut left = LINGER_MOST;
+    let _ = tokio::time::timeout(LINGER, async {
+        let mut sink = vec![0; 16 * 1024];
+        while left > 0 {
+            match caller.read(&mut sink).await {
+                Ok(0) | Err(_) => return,
+                Ok(read) => left = left.saturating_sub(read),
+            }
+        }
+    })
+    .await;
 }
 
 /// A caller's socket that notes when the bytes of each request arrive.
