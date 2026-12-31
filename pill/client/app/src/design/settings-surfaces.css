@@ -101,9 +101,6 @@ html[data-u-at="phone"] .us-page .adv-b > .us-rows {
   border-radius: 0;
   background: none;
 }
-html[data-u-at="phone"] .pcf .us-none {
-  padding: 0;
-}
 /* An empty list draws no surface. */
 html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows, .u-list, .nds, .ppu, .pcn):empty {
   display: none;

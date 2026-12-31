@@ -14,7 +14,6 @@ import { Pagination, PaginationEllipsis, PaginationItem, PaginationLink, Paginat
 import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { useLeaving } from "../kit/leaving";
-import { Skeleton } from "../kit/States";
 import { OVER, refocus } from "../shell/refocus";
 import { Cmd } from "./Cmd";
 import { since } from "./since";
@@ -151,21 +150,13 @@ export function stopLine(g: Stop): string {
 function StopsList(props: { stops: Stops }): JSX.Element {
   const kinds = () => (props.stops.groups ?? []).filter((g) => (g.n ?? g.items?.length ?? 0) > 0);
   const wakes = () => props.stops.wakes ?? 0;
-  // Once it has said it is checking, its answer keeps that room: the buttons under it stay where they are.
-  const [waited, setWaited] = createSignal(false, { ownedWrite: true });
-  createEffect(
-    () => !!props.stops.busy,
-    (busy) => void (busy && setWaited(true)),
-  );
-  const held = () => (waited() ? "" : undefined);
   return (
     <Show
       when={!props.stops.busy}
       fallback={
-        <div class="us-stops-wait" role="status">
-          <span class="u-sr">{t("fleet.overlay.checkingWhatStops")}</span>
-          <Skeleton lines={3} />
-        </div>
+        <p class="us-none us-stops-wait" role="status">
+          {t("fleet.overlay.checkingWhatStops")}
+        </p>
       }
     >
       <Show
@@ -181,8 +172,8 @@ function StopsList(props: { stops: Stops }): JSX.Element {
           </p>
         }
       >
-        <Show when={kinds().length || wakes()} fallback={<p class="us-none" data-held={held()}>{t("fleet.overlay.nothingElseStops")}</p>}>
-          <ul class="us-rows us-stops" data-held={held()} aria-label={t("fleet.overlay.whatStops")}>
+        <Show when={kinds().length || wakes()} fallback={<p class="us-none">{t("fleet.overlay.nothingElseStops")}</p>}>
+          <ul class="us-rows us-stops" aria-label={t("fleet.overlay.whatStops")}>
             <For each={kinds()}>
               {(g) => (
                 <li>
@@ -248,6 +239,15 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
   createEffect(
     () => props.open,
     (open) => void (!open && back()),
+  );
+  // Checking what stops: the foot stays where it is now, so the answer grows the window upwards and never moves its buttons.
+  createEffect(
+    () => props.open && !!props.stops?.busy,
+    (busy) => {
+      if (!busy || !win || "footStays" in win.dataset) return;
+      win.style.setProperty("--pcf-was", `${win.offsetHeight}px`);
+      win.dataset.footStays = "";
+    },
   );
   // Inside `Show`, as the drawer is.
   return (
