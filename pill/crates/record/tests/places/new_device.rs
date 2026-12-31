@@ -157,7 +157,7 @@ fn a_device_paired_since_never_puts_away_an_earlier_ones_notice() {
     never_puts_away(&mut w, &Shown::Device(third.clone()), &second, "dismiss it on a device paired before it");
     never_puts_away(&mut w, &Shown::Device(third.clone()), &third, "about this device");
     // Nor by one signed out, whatever it had sent just before.
-    never_puts_away(&mut w, &Shown::Device(second), &third, "no longer has access");
+    never_puts_away(&mut w, &Shown::Device(second.clone()), &third, "no longer has access");
     let [_, withdraw, _] = putting_away(&about(&w, &third));
     from_device(&mut w, &laptop, withdraw).unwrap();
     assert!(about(&w, &third).past);
