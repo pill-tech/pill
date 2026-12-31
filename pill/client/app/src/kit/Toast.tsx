@@ -577,9 +577,10 @@ function raise(): void {
 
 let raising = false;
 /**
- * Raised once what the press changes is all on the page, still ahead of the frame: opening the host lays the page out, and
- * a toast shown first (an answer's, then the next ask drawn) had it laid out twice. A card new on the page has it raised
- * before it is measured (`raiseNow`).
+ * An answer's line is raised once what the press changes is all on the page, still ahead of the frame: opening the host
+ * lays the page out, and the line shown first, then the next ask drawn, had it laid out twice. A card new on the page has
+ * it raised before it is measured (`raiseNow`). Any other toast is raised at once: with its card already in the host, most
+ * of the page's ease to make room for one that stays was over before its first frame was drawn.
  */
 function raiseSoon(): void {
   if (raising) return;
@@ -615,6 +616,7 @@ export function toast(a: string | ToastOptions, action?: ToastAction): string {
   const id = model.show(o);
   if (!o.silent && o.text !== before) announce(o.heard ?? o.text);
   raiseSoon();
+  if (!o.foot) raiseNow();
   relayout();
   return id;
 }
