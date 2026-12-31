@@ -69,25 +69,34 @@ async function put(page, own, { mode = "dark", named = mode, kit = KIT, width = 
   await page.goto(`${origin}/`);
   await wear(page, mode, named);
   await page.evaluate(
-    ([html, width, down]) =>
-      new Promise((done) => {
+    ([width, down]) =>
+      new Promise((ready) => {
         const box = document.createElement("div");
         box.className = "iac-frame";
         box.style.cssText = `margin-top:${down}px;width:${width}px;height:560px`;
         const frame = document.createElement("iframe");
-        const channel = "0123456789abcdef01234567";
         frame.setAttribute("sandbox", "allow-scripts allow-forms");
-        frame.src = `/sandbox/frame.html#${channel}`;
-        window.addEventListener("message", (e) => {
-          if (e.data?.type === "pill-frame-ready") frame.contentWindow.postMessage({ type: "pill-frame-doc", channel, html }, "*");
-          else if (e.data?.pillCard === "size") setTimeout(done, 700);
-        });
+        frame.src = "/sandbox/frame.html#0123456789abcdef01234567";
+        window.addEventListener("message", (e) => e.data?.type === "pill-frame-ready" && ready());
         box.append(frame);
         document.body.append(box);
       }),
-    [handed(own, kit), width, down],
+    [width, down],
   );
-  return page.frames().find((f) => f !== page.mainFrame());
+  const frame = await (await page.$(".iac-frame iframe")).contentFrame();
+  await frame.waitForURL("**/sandbox/frame.html#*");
+  // Firefox may load a frame before it gives it its size: a page written then is 0 wide as its scripts run, and has
+  // nothing to scroll. By a timer, as a frame out of view may be drawn no frames.
+  await frame.evaluate(() => new Promise((done) => { const look = () => (innerWidth > 0 ? done() : setTimeout(look, 5)); look(); }));
+  await page.evaluate(
+    (html) =>
+      new Promise((done) => {
+        window.addEventListener("message", (e) => e.data?.pillCard === "size" && setTimeout(done, 700));
+        document.querySelector(".iac-frame iframe").contentWindow.postMessage({ type: "pill-frame-doc", channel: "0123456789abcdef01234567", html }, "*");
+      }),
+    handed(own, kit),
+  );
+  return frame;
 }
 /** The colour drawn at a point of the page. */
 async function pixel(page, x, y) {
