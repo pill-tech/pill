@@ -44,7 +44,10 @@
 
 use super::cancel_echo::ECHOES;
 use super::provider_error::is_our_cancel;
-use zeron_proto::{AGENT_EXECUTION_ERROR_SAID, AgentEvent, BARE_EXECUTION_ERROR_CAP, agent_execution_error, bare_execution_error};
+use zeron_proto::{
+    AGENT_EXECUTION_ERROR_SAID, AgentEvent, BARE_EXECUTION_ERROR_CAP, agent_execution_error,
+    bare_execution_error,
+};
 
 /// What an agent answers a prompt with when it spends a stray cancel on it.
 const STRAY_REPLIES: &[&str] = &["Stopped waiting for another Hermes process on this session."];
@@ -336,8 +339,16 @@ mod tests {
 
     #[test]
     fn prose_about_an_execution_error_is_released() {
-        let long = format!("Agent execution error: {}", "x".repeat(BARE_EXECUTION_ERROR_CAP));
-        for said in ["Agent executed it.", "Agent execution error: context canceled\nI ran it again.", "Agent execution error: `context canceled`", long.as_str()] {
+        let long = format!(
+            "Agent execution error: {}",
+            "x".repeat(BARE_EXECUTION_ERROR_CAP)
+        );
+        for said in [
+            "Agent executed it.",
+            "Agent execution error: context canceled\nI ran it again.",
+            "Agent execution error: `context canceled`",
+            long.as_str(),
+        ] {
             let mut watch = watched();
             assert_eq!(texts(&watch.pass_all(vec![text(said)])), said);
             assert!(!watch.spent(true, true), "{said:?}");
