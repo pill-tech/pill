@@ -1819,8 +1819,9 @@ impl CuaRuntime {
                     browser.then(|| of.known())
                 })
             };
-            // During a call the driver refuses to say, and the call's own end
-            // asks.
+            // During a call the driver refuses to say: a `browser` or
+            // `computer` call asks at its own end. An `apps({})` that only
+            // lists does not, and frames wait for the next one that does.
             if let (Some(hold), Some(before)) = (hold, before) {
                 self.look_where(holder, hold, WhereLook { before, selects: false, window: None, or_nowhere: false, wakes: true });
             }
@@ -2435,7 +2436,14 @@ impl CuaRuntime {
                     of.selected = Some((at.pid, app));
                 }
                 (true, None, _) if look.or_nowhere => of.works = Works::Desktop,
-                (false, _, Some(at)) => of.enter(Some(at.pid), at.window, at.app),
+                (false, selected, Some(at)) => {
+                    // Forgotten with a window that went: the next `computer`
+                    // step is listed with its app from the start.
+                    if of.selected.is_none() {
+                        of.selected = selected.map(|at| (at.pid, at.app));
+                    }
+                    of.enter(Some(at.pid), at.window, at.app);
+                }
                 _ => return,
             }
         }

@@ -3172,7 +3172,7 @@ async fn the_browser_the_agent_is_in_is_known_as_the_driver_has_it() {
 async fn a_browser_started_again_with_the_same_window_has_frames_again() {
     for (name, said) in [("linux", GONE_ON_LINUX), ("windows", GONE_ON_WINDOWS), ("windows-taken", TAKEN_ON_WINDOWS)] {
         let Some(mock) = Mock::new(&format!("packed-restarted-{name}")) else { return };
-        let (runtime, _) = runtime(&mock).await;
+        let (runtime, recorded) = runtime(&mock).await;
         let isolated = || json!({ "profile": "isolated" });
         let looks = || count(&mock, "apps");
         runtime.set_watched([thread(1)]);
@@ -3192,8 +3192,12 @@ async fn a_browser_started_again_with_the_same_window_has_frames_again() {
         assert_eq!(looks(), before + 1, "{name}: asked once");
         assert!(runtime.take_frame(&thread(1)).await, "{name}");
 
-        // It stays the one followed.
+        // It stays the one followed, and `computer`'s step there names it as
+        // it begins, not only once it ends.
+        let said = recorded.entries.lock().unwrap().len();
         settled(&runtime, "computer", json!({})).await;
+        let steps: Vec<_> = recorded.entries.lock().unwrap()[said..].iter().filter_map(|(_, _, _, entry)| if let EntryBody::CuaAction { action } = entry { Some((action.status, action.app_name.clone())) } else { None }).collect();
+        assert_eq!(steps, [(CuaActionStatus::Running, Some("Chromium".into())), (CuaActionStatus::Completed, Some("Chromium".into()))], "{name}");
         settled(&runtime, "browser", isolated()).await;
         settled(&runtime, "browser", json!({ "steps": [{ "eval": "1" }] })).await;
         assert_eq!(followed(&runtime), (Some((9101, 91)), Some("Chromium".into())), "{name}");
