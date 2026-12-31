@@ -1,9 +1,10 @@
 // The Video Production Views in a split pane narrower than a desk's (`itm_01MAEWPA9H4KW9VAZTD632N1RK`), measured in
-// Chrome in the real app on a real hub, its split 880 px wide (about the least that stands side by side beside the app's
-// own sidebar) and 960, and on an iPad's 1194×834 (coarse, where it stacks): a shot's words keep their room beside its
-// takes, Delivery's search keeps its own beside Clear and its setup buttons (the sample's one and a set up matrix's
-// three), each delivery's state ends inside its own cell (six languages go sideways, the matrix alone), and a two-line
-// caption is shown whole where an engine has no `field-sizing`.
+// Chrome in the real app on a real hub, its split 920 px wide (about the least that stands side by side beside the
+// app's own sidebar; 880 inside the gutters it had before Kit 3), 1000 and a desk's 1100, and on an iPad's 1194×834
+// (coarse, where it stacks): a shot's words keep their room beside its takes, Delivery's search keeps its own beside
+// Close and over its setup buttons (the sample's one and a set up matrix's three), each delivery's state ends inside
+// its own cell (six languages go sideways, the matrix alone) or, where its list is 640 px or less and so no matrix, in
+// its own row, and a two-line caption is shown whole where an engine has no `field-sizing`.
 //
 //   CHROME=… [SHOTS=<folder>] node --test test/stock-views-video-production-browser.test.mjs
 //
@@ -28,12 +29,15 @@ const SHOTS = process.env.SHOTS ? resolve(process.env.SHOTS) : null;
 const cmdId = (made) => J(made).match(/"(thr_[0-9A-HJKMNP-TV-Z]{26})"/)[1];
 /** The View's split this wide (the app's window found for it), or a device's window as it is. */
 const SIZES = [
-  { name: "pane880", split: 880, height: 900, touch: false },
-  { name: "pane960", split: 960, height: 900, touch: false },
-  { name: "ipad-landscape", width: 1194, height: 834, touch: true },
+  { name: "pane920", split: 920, height: 900, touch: false },
+  { name: "pane1000", split: 1000, height: 900, touch: false },
+  { name: "pane1100", split: 1100, height: 900, touch: false, matrix: true },
+  { name: "ipad-landscape", width: 1194, height: 834, touch: true, matrix: true },
 ];
+/** The narrowest of them where Delivery is a matrix beside its inspector. */
+const MATRIX = SIZES.find((s) => s.matrix && s.split);
 
-test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its search, and a caption both its lines", { skip, timeout: 900_000 }, async (t) => {
+test("in Chrome: from 920 to 1100 px the shots keep their words, Delivery its search, and a caption both its lines", { skip, timeout: 900_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const { cmd, HUB: hubProgram, hubRead, rows } = await import("./deliverables-seed.mjs");
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
@@ -80,30 +84,45 @@ test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its sear
       return at;
     };
     const shot = async (slug, size, mode, what = "") => { if (SHOTS) await app.shot(join(SHOTS, `${slug}-${size.name}${what}-${mode}.png`)); };
-    /** Words typed in the View's search as a person's are, so Clear shows. */
-    const find = (q) => inFrame(`(async () => { const i = document.querySelector(".u-filterbar-q > .u-input"); i.value = ${J(q)}; i.dispatchEvent(new Event("input", { bubbles: true })); await new Promise((r) => setTimeout(r, 600)); return true; })()`);
+    /** Words typed in the View's search as a person's are, once its button opened it in the tabs' place. */
+    const find = (q) => inFrame(`(async () => { const open = document.getElementById("dm-search"); if (open.getAttribute("aria-expanded") !== "true") open.click(); const i = document.querySelector("#dm-find > .u-input"); i.value = ${J(q)}; i.dispatchEvent(new Event("input", { bubbles: true })); await new Promise((r) => setTimeout(r, 600)); return true; })()`);
     // The search and what shares its bar: each one's box, none over another.
     const BAR = `(() => { const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width }; };
-      const q = box(document.querySelector(".u-filterbar-q")), list = document.querySelector(".u-split-list").getBoundingClientRect();
-      const rest = [...document.querySelectorAll(".u-filterbar-clear, .dm-setup > .u-btn")].filter((e) => e.getBoundingClientRect().width > 0).map(box);
+      const q = box(document.querySelector("#dm-find")), list = document.querySelector(".u-split-list").getBoundingClientRect();
+      const rest = [...document.querySelectorAll("#dm-search, .dm-setup > .u-btn")].filter((e) => e.getBoundingClientRect().width > 0).map(box);
       const all = [q, ...rest];
       return { search: q.w, buttons: rest.length, over: all.some((a, i) => all.some((b, j) => j > i && a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5)), out: all.some((a) => a.l < list.left - 0.5 || a.r > list.right + 0.5) }; })()`;
 
     // Each cell's words against the cell's own box, and the matrix: how far it goes sideways, never down inside the list;
     // `end`, once it is scrolled there, whether its last column is all in sight.
-    const CELLS = `(() => { const g = document.querySelector(".dm-grid"), cells = [...g.querySelectorAll(".dm-cell")];
-      const cut = cells.flatMap((c) => { const b = c.getBoundingClientRect(); return [...c.querySelectorAll(".dm-tok, .dm-cs")].filter((e) => { const r = document.createRange(); r.selectNodeContents(e); const w = r.getBoundingClientRect(); return w.width > 0 && (w.right > b.right - 4 || w.left < b.left); }).map((e) => c.dataset.id + " " + e.textContent); });
+    const CELLS = `(() => { const g = document.querySelector("#dm-grid"), cells = [...g.querySelectorAll(".dm-cell")];
+      const cut = cells.flatMap((c) => { const b = c.getBoundingClientRect(); return [...c.querySelectorAll("b, .dm-cs")].filter((e) => { const r = document.createRange(); r.selectNodeContents(e); const w = r.getBoundingClientRect(); return w.width > 0 && (w.right > b.right - 4 || w.left < b.left); }).map((e) => c.dataset.id + " " + e.textContent); });
       const broken = cells.filter((c) => { const e = c.querySelector(".dm-cs[data-none]"); return e && e.getBoundingClientRect().height > 20; }).map((c) => c.dataset.id);
       const side = g.scrollWidth - g.clientWidth, down = g.scrollHeight - g.clientHeight; g.scrollLeft = side;
-      const box = g.getBoundingClientRect(), end = cells.every((c) => c.getBoundingClientRect().right <= box.right + 0.5), kept = [...g.querySelectorAll(".dm-dest")].every((d) => Math.abs(d.getBoundingClientRect().left - box.left) <= 0.5); g.scrollLeft = 0;
-      const first = g.querySelector(".dm-dest").getBoundingClientRect().width;
-      return { cells: cells.length, cut, broken, kept, side, down, end, first, langs: [...g.querySelectorAll(".dm-hr[data-lang]")].map((h) => Math.round(h.getBoundingClientRect().width)) }; })()`;
+      const box = g.getBoundingClientRect(), end = cells.every((c) => c.getBoundingClientRect().right <= box.right + 0.5), kept = side < 1 || [...g.querySelectorAll("tbody th")].every((d) => Math.abs(d.getBoundingClientRect().left - box.left) <= 0.5); g.scrollLeft = 0;
+      const first = g.querySelector("tbody th").getBoundingClientRect().width;
+      return { cells: cells.length, cut, broken, kept, side, down, end, first, langs: [...g.querySelectorAll("thead th[data-lang]")].map((h) => Math.round(h.getBoundingClientRect().width)) }; })()`;
     const heldCells = (c, who, sideways) => {
       assert.ok(c.cells > 0, `${who}: its deliveries`);
       assert.deepEqual(c.cut, [], `${who}: words past their cell`);
       assert.deepEqual(c.broken, [], `${who}: No file or No check on two lines`);
       assert.ok(c.kept, `${who}: a destination stays as its languages go sideways`);
       assert.ok(c.down <= 1 && c.end && (sideways ? c.side > 0 : c.side <= 1), `${who}: ${J(c)}`);
+    };
+    // Where it is a list, each delivery's words against its own row, and the list: nothing in it goes sideways.
+    const ROWS = `(() => { const l = document.querySelector("#dm-rows"), rows = [...l.querySelectorAll(".u-wrow")];
+      const cut = rows.flatMap((w) => { const b = w.getBoundingClientRect(); return [...w.querySelectorAll(".u-wrow-t, .u-wrow-m")].filter((e) => { const r = document.createRange(); r.selectNodeContents(e); const x = r.getBoundingClientRect(); return e.scrollWidth > e.clientWidth || x.width <= 0 || x.right > b.right - 4 || x.left < b.left; }).map((e) => w.dataset.key + " " + e.textContent); });
+      return { rows: rows.length, cut, side: l.scrollWidth - l.clientWidth }; })()`;
+    /** Its deliveries held where they stand at this size: each in its cell, or in its row. */
+    const heldAt = async (size, who) => {
+      const mode = await inFrame(`document.querySelector("#dm-list").dataset.mode`);
+      assert.equal(mode, size.matrix ? "matrix" : "list", `${who}: a matrix only where its list is over 640 px`);
+      const c = await inFrame(size.matrix ? CELLS : ROWS);
+      console.log(`MEASURE delivery-matrix-${mode} ${who} ${J(c)}`);
+      if (size.matrix) return heldCells(c, who, false);
+      assert.ok(c.rows > 0, `${who}: its deliveries`);
+      assert.deepEqual(c.cut, [], `${who}: words past their row`);
+      assert.ok(c.side <= 0, `${who}: ${J(c)}`);
     };
     /** The app at a size, in a mode, started afresh. */
     const dress = async (mode, size) => {
@@ -131,14 +150,12 @@ test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its sear
         await shot("selects-board", size, mode);
 
         const dm = await open("delivery-matrix", size);
-        const cells = await inFrame(CELLS);
-        console.log(`MEASURE delivery-matrix-cells ${size.name} ${mode} ${J(cells)}`);
-        heldCells(cells, `${size.name} ${mode}`, false);
+        await heldAt(size, `${size.name} ${mode}`);
         await shot("delivery-matrix", size, mode);
         await find("a");
         const bar = await inFrame(BAR);
         console.log(`MEASURE delivery-matrix ${size.name} ${mode} ${J({ ...dm, ...bar })}`);
-        assert.ok(bar.buttons >= 2, `${size.name}: Clear and the setup button both show`);
+        assert.ok(bar.buttons >= 2, `${size.name}: Close and the setup button both show`);
         assert.ok(bar.search >= 180 && !bar.over && !bar.out, `${size.name}: ${J(bar)}`);
         await shot("delivery-matrix", size, mode, "-search");
 
@@ -178,15 +195,15 @@ test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its sear
       by(${J(name)}).click();
       const words = ${J(words)};
       if (words.length) { [...setup.querySelectorAll("input")].slice(0, words.length).forEach((f, i) => { f.value = words[i]; }); (by("Add") || by("Set")).click(); }
-      for (let i = 0; i < 100 && (setup.querySelector(".dm-form") || !by("+ Language")); i++) await new Promise((r) => setTimeout(r, 100));
-      return !setup.querySelector(".dm-form") && !!by("+ Language");
+      for (let i = 0; i < 100 && (setup.querySelector(".dm-form") || !by("Language")); i++) await new Promise((r) => setTimeout(r, 100));
+      return !setup.querySelector(".dm-form") && !!by("Language");
     })()`);
     assert.ok(await press("Set up for this project"), "set up");
     assert.ok(await press("Set master", ["m1"]), "a master");
-    for (const l of ["EN", "FR", "DE", "AR"]) assert.ok(await press("+ Language", [l]), l);
-    for (const d of ["Instagram Reels", "Broadcast", "Festival screener"]) assert.ok(await press("+ Destination", [d]), d);
+    for (const l of ["EN", "FR", "DE", "AR"]) assert.ok(await press("Language", [l]), l);
+    for (const d of ["Instagram Reels", "Broadcast", "Festival screener"]) assert.ok(await press("Destination", [d]), d);
     // The picked delivery's actions, each whole on one line inside the inspector; Export is in More where it has no room.
-    const ACTS = `(() => { const a = document.querySelector(".u-insp-acts"), box = a.getBoundingClientRect(), all = [...a.querySelectorAll(".u-btn")].map((b) => [b.textContent.trim(), b.getBoundingClientRect()]).filter(([, r]) => r.width > 0);
+    const ACTS = `(() => { const a = document.querySelector("#dm-acts"), box = a.getBoundingClientRect(), all = [...a.querySelectorAll(".u-btn")].map((b) => [b.textContent.trim(), b.getBoundingClientRect()]).filter(([, r]) => r.width > 0);
       return { room: Math.round(box.width), used: Math.round(Math.max(...all.map(([, r]) => r.right)) - box.left), lines: new Set(all.map(([, r]) => Math.round(r.top))).size, shown: all.map(([w]) => w), next: a.querySelector(".dm-do")?.textContent.trim() }; })()`;
     const quiet = () => app.until(`!document.querySelector(".u-toasts .u-toast-item")`, 30_000);
     for (const mode of MODES) {
@@ -195,11 +212,11 @@ test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its sear
         await open("delivery-matrix", s);
         await find("a");
         await quiet();
-        const bar = await inFrame(BAR), cells = await inFrame(CELLS);
-        console.log(`MEASURE delivery-matrix-live ${s.name} ${mode} ${J({ ...bar, ...cells })}`);
-        assert.equal(bar.buttons, 4, `${s.name}: Clear, + Destination, + Language and the master`);
+        const bar = await inFrame(BAR);
+        console.log(`MEASURE delivery-matrix-live ${s.name} ${mode} ${J(bar)}`);
+        assert.equal(bar.buttons, 4, `${s.name}: Close, Destination, Language and the master`);
         assert.ok(bar.search >= 180 && !bar.over && !bar.out, `${s.name}: ${J(bar)}`);
-        heldCells(cells, `${s.name} ${mode}, set up`, false);
+        await heldAt(s, `${s.name} ${mode}, set up`);
         if (s.split) {
           const acts = await inFrame(ACTS);
           console.log(`MEASURE delivery-matrix-acts ${s.name} ${mode} ${J(acts)}`);
@@ -226,48 +243,45 @@ test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its sear
     const inPill = outputs.choices.find((c) => c.label === "Kept in Pill");
     if (inPill) hubRead(app.hub, "view_contract.bind", { page, slot: "outputs", choice: inPill.choice, mode: "read_only" });
     cmd(app.hub, "sidebar_page.store_set", { page, key: KEY, value: { ...kept, matrix: { ...kept.matrix, cells } } });
-    await dress(MODES[0], SIZES[0]);
-    await open("delivery-matrix", SIZES[0]);
-    const unchecked = await inFrame(`(() => { const g = document.querySelector(".dm-grid"), said = (q) => [...new Set([...g.querySelectorAll(q)].map((e) => e.textContent))];
-      const kpi = [...document.querySelectorAll(".dm-kpi")].find((k) => k.textContent.endsWith("Unchecked"));
-      return { cells: g.querySelectorAll(".dm-cell").length, states: said(".dm-tok"), under: said(".dm-cs"), kpi: kpi.querySelector(".u-num").textContent, side: g.scrollWidth - g.clientWidth, room: g.clientWidth, bar: getComputedStyle(g).scrollbarWidth, gaps: [getComputedStyle(g).columnGap, getComputedStyle(g).rowGap], split: [...g.querySelectorAll(".dm-dn")].filter((e) => e.scrollWidth > e.clientWidth).length }; })()`);
+    await dress(MODES[0], MATRIX);
+    await open("delivery-matrix", MATRIX);
+    const unchecked = await inFrame(`(() => { const g = document.querySelector("#dm-grid"), said = (q) => [...new Set([...g.querySelectorAll(q)].map((e) => e.textContent))];
+      const kpi = [...document.querySelectorAll('#dm-tabs [role="tab"]')].find((k) => k.textContent.startsWith("Unchecked")), mx = getComputedStyle(g.querySelector(".dm-mx"));
+      return { cells: g.querySelectorAll(".dm-cell").length, states: said(".dm-cell b"), under: said(".dm-cs"), kpi: kpi.querySelector(".u-group-n").textContent, side: g.scrollWidth - g.clientWidth, room: g.clientWidth, bar: getComputedStyle(g).scrollbarWidth, gaps: mx.borderSpacing.split(" "), split: [...g.querySelectorAll(".dm-dn")].filter((e) => e.scrollWidth > e.clientWidth).length }; })()`);
     console.log(`MEASURE delivery-matrix-unchecked ${J(unchecked)}`);
     assert.deepEqual([unchecked.states, unchecked.under, unchecked.kpi], [["Unchecked"], ["No check"], String(cells.length)], "each cell and the count say the same");
     assert.ok(unchecked.cells === cells.length && unchecked.side <= 0 && unchecked.bar === "thin", J(unchecked));
-    assert.equal(unchecked.gaps[0], unchecked.gaps[1], "its cells stand as far apart across as down");
+    assert.equal(unchecked.gaps[0], unchecked.gaps.at(-1), "its cells stand as far apart across as down");
     const checkNext = await inFrame(ACTS);
     assert.ok(checkNext.lines === 1 && /^Link check/.test(checkNext.next), `a file with no check: ${J(checkNext)}`);
-    await shot("delivery-matrix", SIZES[0], MODES[0], "-unchecked");
+    await shot("delivery-matrix", MATRIX, MODES[0], "-unchecked");
     cmd(app.hub, "sidebar_page.store_set", { page, key: KEY, value: kept });
     // Six languages are more than the narrow list holds: it goes sideways to the last, and nothing is cut.
-    await dress(MODES[0], SIZES[0]);
-    await open("delivery-matrix", SIZES[0]);
-    for (const l of ["PT", "ES"]) assert.ok(await press("+ Language", [l]), l);
+    await dress(MODES[0], MATRIX);
+    await open("delivery-matrix", MATRIX);
+    for (const l of ["PT", "ES"]) assert.ok(await press("Language", [l]), l);
     await quiet();
     const six = await inFrame(CELLS);
-    console.log(`MEASURE delivery-matrix-six ${SIZES[0].name} ${J(six)}`);
+    console.log(`MEASURE delivery-matrix-six ${MATRIX.name} ${J(six)}`);
     assert.equal(six.langs.length, 6);
     heldCells(six, "six languages", true);
-    // A cell gone to is in sight: clear of the bar over the list (its controls at a finger's 44 px, the tallest it gets)
-    // and of the destinations beside it, though the matrix is a scroller of its own inside the list.
-    await window_(await app.run("innerWidth"), 420);
-    await sleep(400);
+    // A cell gone to is in sight: clear of the languages over it (its cells at a finger's 44 px) and of the destinations
+    // beside it, the matrix being a scroller of its own (given room for a row and a half here, so it goes both ways).
     const seen = await inFrame(`(async () => {
       document.documentElement.style.setProperty("--u-tap", "44px");
-      const list = document.querySelector(".dm-list"), g = document.querySelector(".dm-grid"), rest = () => new Promise((r) => setTimeout(r, 150));
+      const g = document.querySelector("#dm-grid"), rest = () => new Promise((r) => setTimeout(r, 150)), head = () => g.querySelector("thead th").getBoundingClientRect(), beside = () => g.querySelector("tbody th").getBoundingClientRect();
       await rest();
-      list.scrollTop = list.scrollHeight; g.scrollLeft = g.scrollWidth; await rest();
-      const cell = g.querySelector(".dm-cell"), was = cell.getBoundingClientRect(), hid = was.top < document.querySelector(".dm-tool").getBoundingClientRect().bottom && was.left < g.querySelector(".dm-dest").getBoundingClientRect().right;
+      g.style.maxHeight = Math.round(head().height + beside().height * 1.5) + "px"; await rest();
+      g.scrollTop = g.scrollHeight; g.scrollLeft = g.scrollWidth; await rest();
+      const cell = g.querySelector(".dm-cell"), was = cell.getBoundingClientRect(), hid = was.top < head().bottom && was.left < beside().right;
       cell.focus({ preventScroll: true }); cell.scrollIntoView({ block: "nearest", inline: "nearest" }); await rest();
-      const c = cell.getBoundingClientRect(), bar = document.querySelector(".dm-tool").getBoundingClientRect(), dest = g.querySelector(".dm-dest").getBoundingClientRect();
-      document.documentElement.style.removeProperty("--u-tap");
-      return { hid, bar: bar.height, under: c.top - bar.bottom, beside: c.left - dest.right };
+      const c = cell.getBoundingClientRect(), seen = { hid, tall: g.clientHeight, under: c.top - head().bottom, beside: c.left - beside().right };
+      g.style.maxHeight = ""; document.documentElement.style.removeProperty("--u-tap");
+      return seen;
     })()`);
     console.log(`MEASURE delivery-matrix-goto ${J(seen)}`);
     assert.ok(seen.hid && seen.under >= 0 && seen.beside >= 0, J(seen));
-    await window_(await app.run("innerWidth"), SIZES[0].height);
-    await sleep(400);
-    await shot("delivery-matrix", SIZES[0], MODES[0], "-six");
+    await shot("delivery-matrix", MATRIX, MODES[0], "-six");
   } finally {
     await app.close();
   }

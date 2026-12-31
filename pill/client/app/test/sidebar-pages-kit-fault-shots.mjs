@@ -8,7 +8,7 @@
 //   put back to the plain red, for what it was.
 // - Creative Matrix's missing crop (its thumbnails at the desktop, its list's rows elsewhere) and Delivery Matrix's
 //   missing file, chosen (and gone back from, where choosing one opens it over the list): sampled the same way at rest
-//   and in focus, 4.5:1 both, and the two must be two tones. Again with the View 561 to 859px wide, where it stacks but
+//   and in focus, 4.5:1 both, and the two must be two tones. Again with the View 561 to 899px wide, where it stacks but
 //   keeps its cells: a tablet on its side beside the sidebar, and a small window.
 // - Every Built-In View: each red word inside anything that takes the focus is measured there, chosen too when it can
 //   be, from the computed colours, in the mode each View opens in. Under 4.5:1 in focus is a MISS; at rest it is one for
@@ -107,7 +107,7 @@ const TOOLS = `(() => {
   const name = (e) => { const st = [...e.attributes].filter((a) => /^(?:data-(?!id$|key$)|aria-(?:selected|pressed|current|expanded|checked)$)/.test(a.name)).map((a) => '[' + a.name + (a.value ? '=' + a.value.slice(0, 16) : '') + ']').join(''); return e.tagName.toLowerCase() + '.' + [...e.classList].join('.') + st; };
   const calm = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   /** Presses the detail's own Back: said with its mark, or a button of that name whose mark is drawn (three Views). */
-  T.back = () => { const b = [...document.querySelectorAll('button')].find((x) => seen(x) && (/^\\s*(?:\\u2039|Back\\b)/.test(x.textContent) || (x.textContent.trim() && [...x.classList].some((c) => /-back$/.test(c))))); if (b) b.click(); return !!b; };
+  T.back = () => { const b = [...document.querySelectorAll('button')].find((x) => seen(x) && (/^\\s*(?:\\u2039|Back\\b)/.test(x.textContent) || x.matches('.u-bar-back') || (x.textContent.trim() && [...x.classList].some((c) => /-back$/.test(c))))); if (b) b.click(); return !!b; };
   T.sweep = async () => {
     const still = new CSSStyleSheet(); still.replaceSync('*, *::before, *::after { transition: none !important; animation: none !important; }');
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, still];
@@ -267,7 +267,7 @@ for (const [device, width, height, finger, band] of DEVICES) {
           if (!key) throw new Error(`${id}: no missing one on screen`);
           await wait(500);
           // Its own row or tile, found anew: choosing one may draw the list again.
-          const mark = `(() => { const h = [...document.querySelectorAll(${J(host)})].find((e) => e.getAttribute(${J(key[0])}) === ${J(key[1])} && e.getClientRects().length); if (!h) return null; h.setAttribute('data-now', 'h'); h.querySelector(${J(word)}).setAttribute('data-now', 'w'); return (h.getAttribute('aria-selected') ?? h.getAttribute('aria-pressed')) === 'true'; })()`;
+          const mark = `(() => { const h = [...document.querySelectorAll(${J(host)})].find((e) => e.getAttribute(${J(key[0])}) === ${J(key[1])} && e.getClientRects().length); if (!h) return null; h.setAttribute('data-now', 'h'); h.querySelector(${J(word)}).setAttribute('data-now', 'w'); return (h.getAttribute('aria-selected') ?? h.getAttribute('aria-pressed') ?? h.getAttribute('aria-current')) === 'true'; })()`;
           let chosen = await f.run(mark);
           const back = chosen === null && (await f.run("__t.back()"));
           if (back) {
@@ -276,7 +276,7 @@ for (const [device, width, height, finger, band] of DEVICES) {
           }
           const wide = await f.run(`(() => { const e = document.querySelector('.u-page'), c = getComputedStyle(e); return Math.round(e.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight)); })()`);
           hold(here, `${id}: a missing one is there, and chosen`, chosen === true, { key, chosen, back, wide });
-          if (band && id === "video_production.delivery_matrix") hold(here, `${id}: the View is 561 to 859px wide, and stacks`, wide >= 561 && wide <= 859 && back, { wide, back });
+          if (band && id === "video_production.delivery_matrix") hold(here, `${id}: the View is 561 to 899px wide, and stacks`, wide >= 561 && wide <= 899 && back, { wide, back });
           await f.run(`(document.querySelector('[data-now="h"]').scrollIntoView({ block: 'center' }), document.activeElement?.blur(), true)`);
           await wait(350);
           const still = await sample(f, '[data-now="w"]');
@@ -298,7 +298,7 @@ for (const [device, width, height, finger, band] of DEVICES) {
           }
           await f.close();
         });
-      await own("video_production.delivery_matrix", ".dm-cell", '.dm-tok[data-st="missing"]', "delivery-matrix");
+      await own("video_production.delivery_matrix", ':is(.dm-cell[data-st="missing"], #dm-rows .u-wrow)', ':is(b, .u-wrow-m [data-tone="fault"])', "delivery-matrix");
       // Its thumbnails show one language at a time: the first with a missing crop.
       const THUMBS = `(() => { const press = (w) => { const b = [...document.querySelectorAll('button[aria-pressed]')].find((x) => x.textContent.trim() === w); if (b) b.click(); return !!b; }; const said = [...document.querySelectorAll('button[aria-pressed]')].map((b) => b.textContent.trim()); if (!press('Thumbnails')) throw new Error('no Thumbnails among ' + said.join(', ')); for (const w of said.filter((x) => /^[A-Z]{2}$/.test(x))) { press(w); if (document.querySelector('.cm-thumb .cm-frame[data-state="missing"]')) return w; } throw new Error('no language with a missing crop'); })()`;
       if (device === "desktop") await own("marketing.creative_matrix", ".cm-thumb", '.cm-frame[data-state="missing"]', "creative-matrix", THUMBS);

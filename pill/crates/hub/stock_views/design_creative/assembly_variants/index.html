@@ -1,184 +1,286 @@
-<main class="u-page dv av" id="dv" data-layout="full"><header class="dv-top"><div class="dv-kpis" id="dv-kpis" role="group" aria-label="Filter by summary"></div><div class="dv-src" id="dv-src"></div></header><div class="dv-attn" id="dv-attn" hidden></div><div class="dv-split" id="dv-split"><section class="u-split-list dv-list" aria-label="Assembly tree"><div class="dv-tool"><div id="dv-filter"></div></div><div id="dv-body"></div></section><aside class="u-split-detail u-insp dv-insp" id="dv-insp" aria-label="Selected part"></aside></div><style>
-/* Page: the summary (its figures filter the list), the one decision waiting, then the list and its inspector. */
-/* --dv-th: the toolbar's height, under which a list's own heads stay. */
-.u-page.dv { --dv-th: calc(var(--u-tap) + 18px); gap: 12px; padding-bottom: 0; }
-.dv-top { display: flex; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
-.dv-kpis { flex: none; display: flex; gap: 28px; }
-.dv-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
-.dv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
-.dv-kpi:hover { color: var(--u-text); }
-.dv-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
-.dv-kpi:focus-visible { background: var(--u-step); }
-.dv-src { display: flex; align-items: center; gap: 4px 12px; min-width: 0; margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
-.dv-src .u-btn { font-family: var(--u-sans); }
-.dv-src > :not([data-path]) { flex: none; }
-.dv-src-w[data-path] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dv-src-k, .dv-src-p { font: 500 12px/16px var(--u-sans); color: var(--u-text); }
-.dv .u-btn.quiet { color: var(--u-text-2); }
-.dv .u-btn.quiet:hover, .dv .u-btn.quiet:focus-visible { color: var(--u-text); background: var(--u-step); }
-
-/* The one decision waiting: one line on the ground, its word first, its actions quiet. Never a box. */
-.dv-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 4px 10px; border-bottom: 1px solid var(--u-rule); }
-.dv-attn[hidden] { display: none; }
-.dv-attn-k { flex: none; color: var(--u-fault); font: 600 12px/16px var(--u-sans); }
-.dv-attn-id { flex: none; font: 500 12px/16px var(--u-mono); color: var(--u-text); }
-.dv-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
-.dv-attn-a { display: flex; gap: 2px; margin-inline-start: auto; flex: none; }
-
-/* List pane, reflowing by its own width: one soft toolbar, then the view's own body. On a desk the summary's figures are the filter; stacked,
-   the tabs are (never both: they hold the same counts). */
-.dv-list { container-type: inline-size; container-name: dv-list; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
-.dv-tool { position: sticky; top: 0; z-index: 2; padding: 8px 0 10px; background: var(--u-ground); }
-.dv-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0; }
-.dv-tool .u-filterbar-tabs { display: none; grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.dv-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.dv-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
-.dv-tool .u-filterbar-q > .u-input { padding-inline-start: 36px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.dv-tool .u-filterbar-q > .u-input:hover, .dv-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
-.dv-tool .u-filterbar-kbd { inset-inline-end: 10px; border: 0; background: var(--u-ground); }
-.dv-tool .u-filterbar-count { display: none; }
-.dv-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; margin-inline-start: 4px; }
-.dv-tool-x { grid-column: 3; grid-row: 2; display: flex; }
-.dv-tool-x > * { margin-inline-start: 8px; }
-.dv-none { color: var(--u-text-2); padding: 24px 14px; }
-
-/* States are words set to the end of their row: no fill, no outline, no mark. The fault hue is the word's alone. */
-.dv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
-.dv-tok[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
-.dv-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
-
-/* Inspector, on the kit's .u-insp: clear of the divider, its head and actions stay, one primary and the rest quiet. */
-.dv-insp { min-width: 0; padding: 0 14px 24px 24px; }
-.dv-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding: 8px 0 16px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
-.dv-insp > .u-insp-head + .u-insp-sec { border-top: 0; }
-.dv .u-insp-acts > .u-btn.quiet { padding: 0 8px; }
-.u-insp-meta > .dv-more { margin-inline: auto -14px; }
-/* The decision on this item: a hairline at its start, its word, aligned facts, quiet actions. */
-.dv-call { display: flex; flex-direction: column; gap: 10px; padding-inline-start: 14px; border-inline-start: 2px solid var(--u-text-2); }
-.dv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
-.dv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-weight: 600; color: var(--u-text); }
-.dv-call-h > .u-mono { font: 400 12px/16px var(--u-mono); color: var(--u-text-2); }
-.dv-call-r { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
-.dv-call-r dt { color: var(--u-text-2); }
-.dv-call-r dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.dv-call-a { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-start: -14px; }
-.u-insp-kv > .dv-wide { grid-column: 1 / -1; }
-.dv-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.dv-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 14px; min-height: var(--u-tap); padding: 8px 0; border-top: 1px solid var(--u-rule); }
-.dv-line:first-child { border-top: 0; padding-top: 0; }
-.dv-line-m { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.dv-line-t { color: var(--u-text); overflow-wrap: anywhere; }
-.dv-line-s { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-
-/* Stacked and phone: the list alone; an item opens on its own screen with a bar at the top and its actions at the foot. */
-.dv-pbar, .dv-pfoot { display: none; }
-.u-page.dv[data-narrow] { --dv-th: calc(2 * var(--u-tap) + 19px); }
-.dv[data-narrow] .dv-top { padding: 0 0 10px; }
-.dv[data-narrow] .dv-kpis { display: none; }
-.dv[data-narrow] .dv-src { flex-wrap: wrap; margin-inline-start: 0; }
-.dv[data-narrow] .dv-src .u-btn { display: none; }
-.dv[data-narrow] .dv-attn { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 10px; margin-top: -8px; padding: 0 0 12px; }
-.dv[data-narrow] .dv-attn-w > span { display: inline-block; max-width: 100%; }
-.dv[data-narrow] .dv-attn-k { font-size: 13px; }
-.dv[data-narrow] .dv-attn-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.dv[data-narrow] .dv-attn-w { grid-row: 2; grid-column: 1 / -1; white-space: normal; font-size: 13px; line-height: 18px; }
-.dv[data-narrow] .dv-attn-a { grid-row: 1; grid-column: 3; margin: 0 -14px 0 0; }
-.dv[data-narrow] .dv-attn-a > .u-btn { font-size: 13px; }
-.dv[data-narrow] .dv-tool { padding-top: 0; }
-.dv[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; margin-bottom: 8px; }
-.dv[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
-.u-page.dv[data-narrow][data-detail] { padding-top: 0; }
-.dv[data-narrow] .dv-split[data-show="detail"] { row-gap: 0; }
-.dv[data-narrow] .dv-list { padding-inline-end: 0; }
-.dv[data-narrow] .dv-insp { padding: 0 0 8px; }
-.dv[data-narrow] .dv-insp > .u-insp-head { position: static; padding: 16px 0; }
-.dv[data-narrow] .u-insp-meta, .dv[data-narrow] .u-insp-acts { display: none; }
-.dv[data-narrow] .dv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr minmax(0, auto) 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.dv[data-narrow] .dv-pbar > .dv-pid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/18px var(--u-mono); }
-.dv[data-narrow] .dv-pbar > :first-child { justify-self: start; }
-.dv[data-narrow] .dv-pbar > :last-child { justify-self: end; }
-.dv[data-narrow] .dv-pfoot { display: flex; flex-wrap: nowrap; gap: 8px; }
-.dv[data-narrow] .dv-pfoot > .u-btn { flex: 0 0 auto; }
-.dv[data-narrow] .dv-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.dv[data-narrow][data-detail] .dv-top, .dv[data-narrow][data-detail] .dv-attn { display: none; }
-
-/* Two parts lists read as one: where the builds agree there is one value across both, and only a difference splits. */
-.av-tree { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.av-head, .av-row { display: grid; grid-template-columns: 78px minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1fr) 88px; column-gap: 14px; padding: 0 14px; }
-.av[data-mode="flat"] .av-head, .av[data-mode="flat"] .av-row { grid-template-columns: 118px minmax(0, 1fr) minmax(0, 0.7fr) minmax(0, 0.7fr) 88px; }
-.av-head { position: sticky; top: var(--dv-th); z-index: 1; align-items: baseline; padding-block: 4px 8px; background: var(--u-ground); color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
-.av-head > .av-b { color: var(--u-text); font-weight: 600; }
-.av-head > .av-b > .u-mono { margin-inline-start: 6px; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
-.av-row { min-height: 36px; border-radius: 12px; cursor: pointer; }
-.av-row:hover { background: var(--u-step); }
-.av-row[aria-selected="true"] { background: var(--u-panel); }
-/* The keyboard's focus comes last, so it shows on the one chosen too. */
-.av-row:focus-visible { background: var(--_lit, var(--u-step)); }
-.av-row:focus-visible .dv-tok[data-tone="fault"] { color: var(--_fault-lit, var(--u-fault)); }
-.av-row > *, .av-v > * { align-self: center; }
-.av-row[data-lvl="0"]:not(:first-child) { margin-top: 14px; }
-/* The branch each part hangs from. */
-.av-ref { display: flex; align-items: center; min-width: 0; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); overflow-wrap: anywhere; }
-.av-row > .av-ref { align-self: stretch; }
-.av-row[data-lvl="0"] > .av-ref { color: var(--u-text); font-weight: 600; }
-.av-row[data-lvl="1"] > .av-ref { margin-inline-start: 5px; padding-inline-start: 13px; border-inline-start: 1px solid color-mix(in srgb, var(--u-text) 18%, transparent); }
-.av-nt { min-width: 0; padding-block: 7px; color: var(--u-text); overflow-wrap: anywhere; }
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["diff","Differences"],["sub","Substitutions"],["dnp","Excluded"]],"default":"all"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["details","Details"],["history","History"]],"default":["details","history"]}
+]}
+</script>
+<main class="u-page u-wb sk dv av" id="dv" data-layout="full">
+<div id="dv-split">
+<section class="u-split-list u-pane" id="dv-list" aria-label="Assembly tree">
+<div class="u-bar">
+<div id="dv-tabs"></div>
+<div class="u-bar-q" id="dv-find" hidden><input class="u-input" id="dv-q" type="search" aria-label="Search part, reference, path" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="dv-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="dv-csv" aria-label="Export differences CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-bar"><div id="dv-mode"></div><span class="u-grow"></span><div class="sk-src sk-wide" id="dv-src2"></div></div>
+<div class="u-pane-body"><div class="sk-src sk-slim" id="dv-src"></div><div class="sk-attn" id="dv-attn" hidden></div><div id="dv-rows"></div><p class="u-empty" id="dv-none" hidden></p></div>
+</section>
+<section class="u-split-detail u-pane" id="dv-insp" aria-label="Selected part">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="dv-back" aria-label="Back to all parts"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="dv-sign"></span><h2 class="u-bar-t" id="dv-title"></h2><button type="button" class="u-ib" id="dv-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="dv-foot" data-foot><div class="u-acts" id="dv-acts"></div></div>
+<div class="u-pane-body" id="dv-body" data-pad></div>
+</section>
+</div>
+</main>
+<style>
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit, the same in all of them. */
+/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* skDots: a line breaks between facts, never at a dot. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing is beside the list, so nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+}
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Assembly Variants' own. Two parts lists read as one: where the builds agree there is one value across both, and only a
+   difference splits, its letters in ink. A part hangs from its assembly on a hairline. */
+/* Beside the detail the list is measured by its own width: a landscape iPad leaves it a phone's columns. */
+.u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
+.u-split[data-stack] .sk-cols { top: var(--_bar); }
+.sk-m .u-sep { margin-inline-end: 3px; }
+.dv-line { grid-template-columns: auto minmax(0, 1fr) auto; min-height: var(--_wrow); padding-block: 4px; border-radius: 12px; }
+.dv-line-t { display: block; line-height: 20px; overflow-wrap: anywhere; }
+.dv-line .sk-lead { display: block; margin-bottom: 0; }
+.dv-line-e { display: flex; align-items: center; gap: 4px; }
+.av-row, .av-head { grid-template-columns: var(--_lead-w) 72px minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1fr) 80px; }
+.av[data-mode="flat"] :is(.av-row, .av-head) { grid-template-columns: var(--_lead-w) 112px minmax(0, 1fr) minmax(0, 0.7fr) minmax(0, 0.7fr) 80px; }
+.av-head .u-mono { margin-inline-start: 6px; }
+.av-row { align-content: stretch; align-items: start; min-height: 36px; padding-block: 0; }
+.av-row > * { padding-block: 8px; }
+.av-row > pill-icon:first-child { margin-top: calc(8px + (20px - var(--_lead-w)) / 2); padding: 0; }
+.av-row[data-lvl="0"]:not(:first-child) { margin-top: 10px; }
 .av-row[data-lvl="0"] .av-nt { font-weight: 600; }
+.av-ref { color: var(--u-text-2); font: 400 12px/20px var(--u-mono); overflow-wrap: anywhere; }
+.av-row > .av-ref { align-self: stretch; }
+.av-row[data-lvl="1"] > .av-ref { padding-inline-start: 10px; border-inline-start: 1px solid var(--_hair); }
+.av-nt { min-width: 0; line-height: 20px; overflow-wrap: anywhere; }
 .av-v { display: contents; }
-.av-c { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 10px; min-width: 0; padding-block: 7px; color: var(--u-text-2); font: 400 12px/18px var(--u-mono); }
+.av-c { display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; padding-block: 8px; color: var(--u-text-2); font: 400 12px/20px var(--u-mono); }
 .av-c[data-same] { grid-column: span 2; }
 .av-c b { color: var(--u-text); font-weight: 600; }
-.av-c > .av-w { font-family: var(--u-sans); font-weight: 500; }
-.av-pn { flex: 0 0 auto; max-width: 100%; overflow-wrap: anywhere; }
+.av-c > .av-w { font-family: var(--u-sans); }
+.av-pn { max-width: 100%; overflow-wrap: anywhere; }
 .av-c:not([data-same]) > .av-pn { flex-basis: 100%; }
-.av-k { display: flex; justify-content: flex-end; }
 .av-lab { display: none; }
-.av-sw > button { font-size: 12px; }
+.av-row > .sk-w { line-height: 20px; }
 html[data-pointer="coarse"] .av-row { min-height: 44px; }
-@container dv-list (max-width: 600px) {
-  .av .av-head { display: none; }
-  .av .av-tree > .av-row { grid-template-columns: 74px minmax(0, 1fr) auto; column-gap: 10px; padding: 0 12px; }
-  .av[data-mode="flat"] .av-row { grid-template-columns: minmax(0, 1fr) auto; padding-block: 6px; }
-  .av .av-row > .av-ref { grid-row: 1 / span 2; grid-column: 1; align-items: flex-start; padding-top: 12px; }
-  .av[data-mode="flat"] .av-row > .av-ref { grid-row: 2; grid-column: 1; padding-top: 0; }
-  .av .av-nt { grid-row: 1; grid-column: 2; padding-block: 9px 0; }
-  .av[data-mode="flat"] .av-nt { grid-column: 1; padding: 0; }
-  .av .av-k { grid-row: 1; grid-column: 3; padding-top: 9px; }
-  .av[data-mode="flat"] .av-k { grid-column: 2; padding: 0; }
-  .av .av-v { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; grid-column: 2 / -1; grid-row: 2; }
-  .av[data-mode="flat"] .av-v { grid-column: 1 / -1; grid-row: 3; }
-  .av .av-v > .av-c { align-self: start; }
-  .av .av-c { padding-block: 2px 9px; }
-  .av[data-mode="flat"] .av-c { padding-block: 4px 0; }
-  .av .av-c:not([data-same]) > .av-lab { display: block; flex-basis: 100%; font: 500 12px/16px var(--u-sans); }
+@container u-page (max-width: 640px) {
+  .av-head, .av-row > .av-ref, .av-c[data-same] { display: none; }
+  .av .av-row { grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; min-height: var(--_wrow); }
+  .av-row > .av-nt { grid-column: 2; }
+  .av .av-v { display: grid; grid-column: 2 / -1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; padding: 0; }
+  .av-c { padding-block: 0 8px; line-height: 16px; }
+  .av-v:has(> [data-same]) { display: none; }
+  .av-c > .av-lab { display: block; flex-basis: 100%; font: 500 12px/16px var(--u-sans); }
 }
-
-/* Inspector: the two builds as one spec plate; ink only where they differ. */
-.av-spec { width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.av-spec th, .av-spec td { padding: 7px 12px 7px 0; border-top: 1px solid var(--u-rule); text-align: start; vertical-align: baseline; font: 400 13px/20px var(--u-sans); color: var(--u-text-2); overflow-wrap: anywhere; }
+.av-nt > small { display: block; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
+.av-spec { width: 100%; border-spacing: 0; table-layout: fixed; }
+.av-spec :is(th, td) { padding: 4px 12px 4px 0; color: var(--u-text-2); font-weight: 400; line-height: 20px; text-align: start; vertical-align: baseline; overflow-wrap: anywhere; }
 .av-spec th:first-child { width: 76px; }
-.av-spec th { font-size: 12px; font-weight: 500; }
-.av-spec thead th { padding-top: 0; border-top: 0; color: var(--u-text); font: 600 13px/20px var(--u-sans); }
-.av-spec td.u-mono { font: 400 12px/20px var(--u-mono); }
-.av-spec thead .u-mono { margin-inline-start: 6px; color: var(--u-text-2); font: 400 12px/20px var(--u-mono); }
-.av-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; text-decoration: underline; text-decoration-color: var(--u-text-2); text-underline-offset: 3px; cursor: pointer; }
-.av-link:hover, .av-link:focus-visible { color: var(--u-text); text-decoration-color: var(--u-text); }
-html[data-pointer="coarse"] .av-link { min-height: var(--u-tap); }
+.av-spec thead th { color: var(--u-text); font-weight: 600; }
+.av-spec .u-mono { font-size: 12px; }
 .av-spec tr[data-diff] > td { color: var(--u-text); font-weight: 600; }
-.av-occ-p { font: 500 12px/16px var(--u-mono); color: var(--u-text-2); padding-top: 4px; }
-.dv-line-e { display: flex; align-items: center; gap: 6px; }
-.dv-line-e > .u-btn.quiet { margin-inline-end: -14px; }
-</style><script>(function () {
+.av-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; border-radius: var(--u-r-pill); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.av-link:is(:hover, :focus-visible) { background: var(--u-step); color: var(--u-text); }
+html[data-pointer="coarse"] .av-link, html[data-frame="phone"] .av-link { min-height: 44px; }
+.av-occ { margin: 4px 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+</style>
+<script>
+(function () {
 "use strict";
 var SAMPLE = /*sample:begin*/{"today":"2026-12-21","product":"TH-200 Tidal hub","links":{"discussion":"TH-200 rev C build check","outcome":"TH-200 rev C pilot build"},"configs":[{"id":"eu","name":"TH-200 EU","rev":"C","file":"bom/th200-eu-revC.csv","imported":"2026-12-18"},{"id":"us","name":"TH-200 US","rev":"C","file":"bom/th200-us-revC.csv","imported":"2026-12-18"}],"rows":[{"path":"A100","desc":"Enclosure assembly","unit":"ea","eu":{"part":"ASM-A100","rev":"D","qty":1,"fit":true},"us":{"part":"ASM-A100","rev":"D","qty":1,"fit":true}},{"path":"A100/EN-TOP","desc":"Top shell","unit":"ea","eu":{"part":"EN-TOP-02","rev":"D","qty":1,"fit":true},"us":{"part":"EN-TOP-02","rev":"D","qty":1,"fit":true}},{"path":"A100/EN-BOT","desc":"Bottom shell","unit":"ea","eu":{"part":"EN-BOT-02","rev":"C","qty":1,"fit":true},"us":{"part":"EN-BOT-02","rev":"C","qty":1,"fit":true}},{"path":"A100/SCR","desc":"Screw M2×6 pan head","unit":"ea","eu":{"part":"SC-M2-6","rev":"A","qty":8,"fit":true},"us":{"part":"SC-M2-6","rev":"A","qty":8,"fit":true}},{"path":"A100/LP","desc":"Light pipe","unit":"ea","eu":{"part":"LP-01","rev":"A","qty":2,"fit":true},"us":{"part":"LP-01","rev":"A","qty":2,"fit":true}},{"path":"A100/FOOT","desc":"Rubber foot","unit":"ea","eu":{"part":"RF-10","rev":"A","qty":4,"fit":true},"us":{"part":"RF-10","rev":"A","qty":4,"fit":true}},{"path":"A100/LBL","desc":"Rating label","unit":"ea","eu":{"part":"LBL-CE-01","rev":"B","qty":1,"fit":true},"us":{"part":"LBL-FCC-01","rev":"B","qty":1,"fit":true},"note":"Regional"},{"path":"A200","desc":"Main board","unit":"ea","eu":{"part":"PCBA-200","rev":"F","qty":1,"fit":true},"us":{"part":"PCBA-200","rev":"F","qty":1,"fit":true}},{"path":"A200/U1","desc":"MCU","unit":"ea","eu":{"part":"IC-NRF5340","rev":"A","qty":1,"fit":true},"us":{"part":"IC-NRF5340","rev":"A","qty":1,"fit":true}},{"path":"A200/U7","desc":"Radio front end","unit":"ea","eu":{"part":"IC-FEM-2401","rev":"A","qty":1,"fit":true},"us":null},{"path":"A200/J3","desc":"USB-C receptacle","unit":"ea","eu":{"part":"CN-USBC-0418","rev":"A","qty":1,"fit":true},"us":{"part":"CN-USBC-0418","rev":"A","qty":1,"fit":true}},{"path":"A200/J4","desc":"DC barrel jack","unit":"ea","eu":{"part":"CN-DC-21","rev":"A","qty":1,"fit":false},"us":{"part":"CN-DC-21","rev":"A","qty":1,"fit":true}},{"path":"A200/Y1","desc":"Crystal 32 MHz","unit":"ea","eu":{"part":"XT-32M","rev":"A","qty":1,"fit":true},"us":{"part":"XT-32M","rev":"A","qty":1,"fit":true}},{"path":"A200/R1-R12","desc":"Resistor 10k 0402","unit":"ea","eu":{"part":"R-10K-0402","rev":"A","qty":12,"fit":true},"us":{"part":"R-10K-0402","rev":"A","qty":12,"fit":true}},{"path":"A200/C1-C18","desc":"Capacitor 100n 0402","unit":"ea","eu":{"part":"C-100N-0402","rev":"A","qty":18,"fit":true},"us":{"part":"C-100N-0402","rev":"A","qty":16,"fit":true}},{"path":"A200/D2","desc":"Status LED","unit":"ea","eu":{"part":"LED-W-0603","rev":"A","qty":1,"fit":true},"us":{"part":"LED-W-0603","rev":"A","qty":1,"fit":true}},{"path":"A300","desc":"Dock board","unit":"ea","eu":{"part":"PCBA-310","rev":"B","qty":1,"fit":true},"us":{"part":"PCBA-310","rev":"B","qty":1,"fit":true}},{"path":"A300/J1","desc":"USB-C receptacle","unit":"ea","eu":{"part":"CN-USBC-0418","rev":"A","qty":1,"fit":true},"us":{"part":"CN-USBC-0412","rev":"B","qty":1,"fit":true}},{"path":"A300/J2","desc":"Pogo pin block","unit":"ea","eu":{"part":"PG-4P","rev":"A","qty":1,"fit":true},"us":{"part":"PG-4P","rev":"A","qty":1,"fit":true}},{"path":"A300/U2","desc":"Charger IC","unit":"ea","eu":{"part":"IC-CHG-25","rev":"B","qty":1,"fit":true},"us":{"part":"IC-CHG-25","rev":"A","qty":1,"fit":true}},{"path":"A400","desc":"Power kit","unit":"ea","eu":{"part":"KIT-A400","rev":"A","qty":1,"fit":true},"us":{"part":"KIT-A400","rev":"A","qty":1,"fit":true}},{"path":"A400/PSU","desc":"Wall adapter 12 V","unit":"ea","eu":{"part":"PSU-EU-12","rev":"A","qty":1,"fit":true},"us":{"part":"PSU-US-12","rev":"A","qty":1,"fit":true},"note":"Regional"},{"path":"A400/CBL","desc":"USB-C cable 1 m","unit":"ea","eu":{"part":"CB-C-1M","rev":"A","qty":1,"fit":true},"us":{"part":"CB-C-1M","rev":"A","qty":1,"fit":true}},{"path":"A500","desc":"Packaging","unit":"ea","eu":{"part":"PKG-A500","rev":"B","qty":1,"fit":true},"us":{"part":"PKG-A500","rev":"B","qty":1,"fit":true}},{"path":"A500/BOX","desc":"Retail box","unit":"ea","eu":{"part":"BOX-200","rev":"B","qty":1,"fit":true},"us":{"part":"BOX-200","rev":"B","qty":1,"fit":true}},{"path":"A500/QSG-EN","desc":"Quick start, English","unit":"ea","eu":{"part":"QSG-EN","rev":"C","qty":1,"fit":true},"us":{"part":"QSG-EN","rev":"C","qty":1,"fit":true}},{"path":"A500/QSG-FR","desc":"Quick start, French","unit":"ea","eu":{"part":"QSG-FR","rev":"C","qty":1,"fit":true},"us":{"part":"QSG-FR","rev":"C","qty":1,"fit":false}},{"path":"A500/INS","desc":"Foam insert","unit":"ea","eu":{"part":"INS-200","rev":"B","qty":1,"fit":true},"us":{"part":"INS-200","rev":"B","qty":1,"fit":true}}],"history":{"A300/J1":[{"id":"h1","at":"Nov 20","title":"ECO-118 replaces CN-USBC-0412","detail":"CN-USBC-0418 rev A"},{"id":"h2","at":"Dec 02","title":"A200/J3 updated in both lists","detail":"EU · US"},{"id":"h3","at":"Dec 18","title":"Rev C lists imported","detail":"EU · US"}]}}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 var D = JSON.parse(JSON.stringify(SAMPLE));
-var state = { q: "", tab: "all", sel: null, log: {}, live: false, partial: false, decided: null, stored: { live: null, sample: null } };
+var state = { q: "", tab: skPrefs.now.start || "all", sel: null, log: {}, live: false, partial: false, decided: null, stored: { live: null, sample: null }, sections: skPrefs.now.sections };
 var PAGES_MOST = 10, LOG_MOST = 20;
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
-var button = function (label, cls, run, aria) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (cls === "pri") { var i = el("pill-icon"); i.setAttribute("name", "message"); i.setAttribute("aria-hidden", "true"); b.append(i); } b.append(document.createTextNode(label)); if (aria) b.setAttribute("aria-label", aria); b.addEventListener("click", function (e) { e.stopPropagation(); run(e); }); return b; };
+var el = skEl;
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
-/* A state is a word: `fault` for what breaks a rule, `strong` for what still needs someone, else calm. */
-var tok = function (text, tone) { var t = el("span", "dv-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
 var safe = function (run) { try { return Promise.resolve(run()).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); } };
 var toast = function (text) { try { pill.toast(text); } catch (e) {} };
 var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(s)) : String(s).split('"').join(""); };
@@ -254,9 +356,7 @@ var load = function () {
   }, function () { loading = false; });
 };
 
-/* ---- the inspector's parts: the kit's de-boxed sections ---- */
-var sec = function (label, aside) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (aside) h.append(aside); s.append(h); return s; };
-var kv = function (pairs) { var dl = el("dl", "u-insp-kv"); pairs.forEach(function (p) { if (p[1] === null || p[1] === undefined || p[1] === "") return; var w = el("div", p[3] ? "dv-wide" : null); w.append(el("dt", null, p[0]), el("dd", p[2] ? "u-mono" : null, p[1])); dl.append(w); }); return dl; };
+/* ---- the detail's parts ---- */
 var TITLES = { thread: {}, outcome: {} };
 var findTitles = function () {
   var each = function (collection, kind) {
@@ -274,61 +374,48 @@ var findTitles = function () {
   };
   return Promise.all([each("threads", "thread"), each("outcomes", "outcome")]);
 };
-var linksSec = function (r) {
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
+/* Label and value pairs, the empty ones left out; a third says it is a code. */
+var facts = function (pairs) { var dl = skEl("dl", "sk-dl"); pairs.forEach(function (p) { if (!p || p[1] === null || p[1] === undefined || p[1] === "") return; dl.append(skEl("dt", null, p[0]), skEl("dd", p[2] ? "u-mono" : null, p[1])); }); return dl; };
+/* A state is a word, in its tone where that needs a look: [word, tone, icon]. */
+var wordOf = function (s, cls) { var t = skEl("span", "sk-w" + (cls ? " " + cls : ""), s[0]); if (s[1] && s[1] !== "muted") t.setAttribute("data-tone", s[1]); return t; };
+var iconOf = function (s, size) { return skIcon(s[2], s[1] || "muted", s[0], size); };
+/* One line of a list in the detail: what leads it, its words over its facts, and what stands at its end. */
+var line = function (into, lead, title, more, ends, run) {
+  var li = skEl("li"), b = skEl(run ? "button" : "div", "u-lrow dv-line"), m = skEl("span"), e = skEl("span", "dv-line-e");
+  if (run) { b.type = "button"; b.addEventListener("click", run); }
+  m.append(skEl("span", "dv-line-t", title), skDots(skEl("span", "sk-lead"), more.filter(Boolean))); ends.forEach(function (x) { if (x) e.append(x); });
+  b.append(lead, m, e); li.append(b); into.append(li); return b;
+};
+var links = function (r) {
   var want = [["Discussion", "thread", (r && r.discussion) || (!state.live && D.links && D.links.discussion)], ["Outcome", "outcome", (r && r.outcome) || (!state.live && D.links && D.links.outcome)]];
   var rows = want.filter(function (w) { return w[2] && TITLES[w[1]][w[2]]; });
-  if (!rows.length) return null;
-  var s = sec("Linked in Pill"); var box = el("div", "u-insp-links");
+  if (!rows.length) return;
+  var box = skEl("div", "u-insp-links");
   rows.forEach(function (l) {
-    var b = el("button", "u-insp-link"); b.type = "button";
-    b.append(el("span", "u-insp-link-k", l[0]), el("span", "u-insp-link-v", l[2]), el("span", "u-insp-link-c", "\u203a"));
+    var b = skEl("button", "u-insp-link"); b.type = "button";
+    b.append(skEl("span", null, l[0]), skEl("span", null, l[2]), skIcon("chevron-right", null, null, 14));
     b.addEventListener("click", function () { safe(function () { return pill.open({ kind: l[1], id: TITLES[l[1]][l[2]] }); }); });
     box.append(b);
   });
-  s.append(box); return s;
+  skSec(body, "Linked in Pill").append(box);
 };
-/* The decision on an item: its word, what it names, then aligned facts and quiet actions. */
-var call = function (kind, ref, pairs, tone, acts) {
-  var s = el("section", "u-insp-sec"), c = el("div", "dv-call"), h = el("div", "dv-call-h"); if (tone) c.setAttribute("data-tone", tone);
-  h.append(el("span", null, kind)); if (ref) h.append(el("span", "u-mono", ref)); c.append(h);
-  var dl = el("dl", "dv-call-r"); pairs.forEach(function (p) { if (p) dl.append(el("dt", null, p[0]), el("dd", null, p[1])); }); if (dl.children.length) c.append(dl);
-  var on = (acts || []).filter(Boolean); if (on.length) { var a = el("div", "dv-call-a"); on.forEach(function (b) { a.append(b); }); c.append(a); }
-  s.append(c); return s;
-};
-var head = function (meta, title, acts, more) {
-  var h = el("header", "u-insp-head");
-  var m = el("div", "u-insp-meta"); meta.forEach(function (x) { if (x) m.append(el("span", null, x)); });
-  if (more) m.append(button("\u22ef", "quiet dv-more", more, "More"));
-  var a = el("div", "u-insp-acts"); acts.forEach(function (x) { if (x) a.append(x); });
-  h.append(m, el("h2", "u-insp-title", title), a);
-  return h;
-};
-var phoneBar = function (id, more) {
-  var bar = el("div", "dv-pbar");
-  bar.append(button("\u2039 All " + NOUN, "quiet", function () { back(); }), el("span", "dv-pid", id), more ? button("\u22ef", "quiet", more, "More for " + id) : el("span"));
-  return bar;
-};
-var phoneFoot = function (buttons) { var f = el("div", "u-actionbar dv-pfoot"); buttons.forEach(function (b) { if (b) f.append(b); }); return f; };
-var timelineSec = function (label, id, base) { var ev = historyOf(id, base); if (!ev.length) return null; var s = sec(label); var t = el("div"); s.append(t); pill.ui.timeline(t, { label: label + " for " + id, events: ev }); return s; };
-var add = function (parent, child) { if (child) parent.append(child); };
+var past = function (id, base) { var ev = historyOf(id, base); if (!ev.length || !shows("history")) return; var t = skEl("div"); skSec(body, "History", String(ev.length)).append(t); pill.ui.timeline(t, { label: "History for " + id, events: ev }); };
 
-/* ---- the frame: summary, attention, split, filter ---- */
-var page = document.getElementById("dv");
-var insp = document.getElementById("dv-insp");
-var bodyEl = document.getElementById("dv-body");
-var kpisEl = document.getElementById("dv-kpis");
-var attnEl = document.getElementById("dv-attn");
-var srcEl = document.getElementById("dv-src");
+/* ---- the frame: its bars, the one thing that needs a look, the list, the detail ---- */
+var dom = function (id) { return document.getElementById("dv-" + id); };
+var page = document.getElementById("dv"), insp = dom("insp"), body = dom("body"), listEl = dom("list"), bodyEl = dom("rows");
 var split, bar;
-var narrow = function () { return document.getElementById("dv-split").hasAttribute("data-stack"); };
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
-var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = bodyEl.querySelector('[data-id="' + esc(state.sel) + '"]'); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var narrow = function () { return dom("split").hasAttribute("data-stack"); };
 var options = function () { return Array.prototype.slice.call(bodyEl.querySelectorAll("[data-id]")); };
-var mark = function () { options().forEach(function (x) { var on = x.getAttribute("data-id") === state.sel; var role = x.getAttribute("role"); x.setAttribute(role === "option" || role === "row" ? "aria-selected" : "aria-current", String(on)); x.tabIndex = on ? 0 : -1; }); };
+/* One of them is Tab's: the one chosen, else the first. */
+var mark = function () {
+  var all = options(), stop = all.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0] || all[0];
+  all.forEach(function (x) { x.setAttribute(x.getAttribute("role") === "option" ? "aria-selected" : "aria-current", String(x.getAttribute("data-id") === state.sel)); x.tabIndex = x === stop ? 0 : -1; });
+};
 var select = function (id, openIt) {
-  state.sel = id; mark(); drawInspector();
-  if (insp.scrollTo) insp.scrollTo({ top: 0 });
-  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); if (typeof scrollTo === "function") scrollTo(0, 0); }
+  state.sel = id; mark(); drawInspector(); body.scrollTop = 0;
+  if (narrow() && openIt) { split.show("detail"); if (document.activeElement !== document.body) dom("back").focus(); }
 };
 var step = function (by) {
   var all = options(); if (!all.length) return;
@@ -337,52 +424,52 @@ var step = function (by) {
   select(to.getAttribute("data-id"), false);
   to.focus(); to.scrollIntoView({ block: "nearest" });
 };
-var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); keepSelection(); };
 var tabsNow = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
-var drawKpis = function () {
-  var held = !!(kpisEl.contains && kpisEl.contains(document.activeElement)), on = null;
-  kpisEl.textContent = "";
-  kpis().forEach(function (k) {
-    var b = el("button", "dv-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
-    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
-    b.addEventListener("click", function () { setTab(state.tab === k[0] && k[0] !== "all" ? "all" : k[0]); });
-    if (state.tab === k[0]) on = b;
-    kpisEl.append(b);
-  });
-  if (held && on) on.focus();
-};
-kpisEl.addEventListener("keydown", function (e) {
-  var by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!by) return;
-  var all = Array.prototype.slice.call(kpisEl.children), to = all[all.indexOf(e.target) + by]; if (to) { e.preventDefault(); to.focus(); }
-});
+var drawBar = function () { bar.update({ tabs: tabsNow(), active: state.tab }); };
 var drawAttn = function () {
-  var a = attn(); attnEl.textContent = "";
-  if (!a) { attnEl.setAttribute("hidden", ""); return; }
-  attnEl.removeAttribute("hidden");
-  var acts = el("span", "dv-attn-a"), what = el("span", "dv-attn-w");
-  a.what.split(" \u00b7 ").forEach(function (w, i) { if (i) what.append(document.createTextNode(" \u00b7 ")); what.append(el("span", null, w)); });
-  acts.append(button("Inspect", "quiet", function () { select(a.id, true); }), button("Discuss", "quiet", a.discuss));
-  attnEl.append(el("span", "dv-attn-k", a.kind), el("span", "dv-attn-id", a.label || a.id), what, acts);
+  var a = attn();
+  skAttn(dom("attn"), a && { verb: "Inspect", title: a.kind + " \u00b7 " + (a.label || a.id), note: a.what, icon: attnSign(a)[1], tone: attnSign(a)[0], open: function () { select(a.id, true); }, discuss: a.discuss });
 };
 var drawSrc = function () {
-  srcEl.textContent = "";
-  srcEl.append(el("span", "dv-src-k", state.live ? "Kept in Pill" : "Sample"));
-  if (state.partial) srcEl.append(el("span", "dv-src-p", "Partial"));
-  SOURCE().forEach(function (s) { if (s) { var w = el("span", "dv-src-w", s); w.title = s; if (String(s).indexOf("/") >= 0) w.setAttribute("data-path", ""); srcEl.append(w); } });
-  EXPORTS.forEach(function (x) { srcEl.append(button(x[0], "quiet", x[1])); });
+  var chip = !state.live ? "Sample" : state.partial ? "Partial" : "";
+  [dom("src"), dom("src2")].forEach(function (src) {
+    if (!src) return; src.textContent = "";
+    if (chip) { var c = skEl("span", "u-chip", chip); c.setAttribute("data-tone", state.live ? "warn" : "muted"); c.setAttribute("data-tint", ""); src.append(c); }
+    src.append(skDots(skEl("span"), [state.live ? "Live" : ""].concat(SOURCE()).filter(Boolean)));
+  });
 };
+/* Nothing to list: said once, under the bars. */
+var none = function (words) { dom("none").textContent = words || ""; dom("none").hidden = !words; };
 var keepSelection = function () {
   var ids = options().map(function (x) { return x.getAttribute("data-id"); });
   if (ids.length && ids.indexOf(state.sel) < 0 && !narrow()) state.sel = ids[0];
   mark(); drawInspector();
 };
-var drawInspector = function () {
-  insp.textContent = "";
-  var r = byId(state.sel);
-  if (!r) { insp.append(el("p", "dv-none", state.live && !ROWS().length ? "Nothing kept yet" : "Pick one on the left")); return; }
-  drawInsp(r);
+/* What the bar over the detail says and does: the item's state, its name, its first actions and the rest. */
+var MORE = null;
+var face = function (sign, title, acts, more) {
+  if (sign) dom("sign").append(iconOf(sign));
+  dom("title").textContent = title; dom("more").hidden = !more; dom("more").setAttribute("aria-label", "More for " + title); MORE = more;
+  acts.forEach(function (b) { if (b) dom("acts").append(b); });
 };
-var redraw = function () { bar.update({ tabs: tabsNow() }); drawKpis(); drawAttn(); drawSrc(); drawBody(); keepSelection(); markNarrow(); };
+var drawInspector = function () {
+  // A section the member folded stays folded as the detail is drawn again, and the keyboard goes back to the control it was on.
+  var shut = Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+  var named = function (b) { return b.getAttribute("aria-label") || b.textContent; }, all = function () { return Array.prototype.slice.call(insp.querySelectorAll("button")); };
+  var before = all(), at = before.indexOf(document.activeElement), had = at < 0 ? null : named(before[at]);
+  var r = byId(state.sel);
+  body.textContent = dom("sign").textContent = dom("acts").textContent = "";
+  dom("more").hidden = dom("foot").hidden = !r;
+  if (!r) {
+    dom("title").textContent = state.live && !ROWS().length ? "Nothing kept yet" : "Pick one on the left";
+    if (narrow() && dom("split").getAttribute("data-show") === "detail") split.show("list"); // what was open on one pane is gone from its source
+    return;
+  }
+  drawInsp(r);
+  Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
+  if (had !== null && all().indexOf(before[at]) < 0) { var to = all().filter(function (b) { return named(b) === had; })[0] || dom("acts").children[0]; if (to) to.focus(); }
+};
+var redraw = function () { drawBar(); drawAttn(); drawSrc(); drawBody(); keepSelection(); split.update({}); };
 var onOption = function (node, id) { node.setAttribute("data-id", id); node.addEventListener("click", function () { select(id, true); }); };
 bodyEl.addEventListener("keydown", function (e) {
   if (e.target && e.target.closest && e.target.closest("button:not([data-id]), input")) return;
@@ -396,14 +483,12 @@ document.addEventListener("keydown", function (e) {
   if (e.key === "j") { e.preventDefault(); step(1); }
   else if (e.key === "k") { e.preventDefault(); step(-1); }
   else if (e.key === "d") { var r = byId(state.sel); if (r) { e.preventDefault(); briefOf(r); } }
-  else if (e.key === "Escape" && page.hasAttribute("data-detail")) { e.preventDefault(); back(); }
+  else if (e.key === "Escape" && narrow() && dom("split").getAttribute("data-show") === "detail") { e.preventDefault(); dom("back").click(); }
 });
 var count = function (t) { return ROWS().filter(function (r) { return inTab(r, t); }).length; };
 var shown = function () { var q = state.q.trim().toLowerCase(); return ROWS().filter(function (r) { return inTab(r, state.tab) && (!q || match(r).toLowerCase().indexOf(q) >= 0); }); };
 
-
 var NOUN = "parts", STORE_KEY = "assembly_variants_v2", LABEL = "Assembly variants", GRID = false;
-var SEARCH = ["Search parts", "Search part, reference, path\u2026"];
 var SLOTS = ["bom"], OWN = ["bom"];
 var TABS = [["all", "All"], ["diff", "Differences"], ["sub", "Substitutions"], ["dnp", "Excluded"]];
 var mode = "tree";
@@ -435,20 +520,15 @@ function kOf(x) { return x.path ? kindOf(x) : flatKind(x); }
 function inTab(x, t) { var k = kOf(x); return t === "all" || (t === "diff" && k !== "same") || (t === "sub" && k === "sub") || (t === "dnp" && k === "dnp"); }
 function match(x) { return x.path ? [x.path, x.desc].concat(D.configs.map(function (c) { var s = side(x, c); return s ? s.part : ""; })).join(" ") : [x.part, x.desc, x.at.join(" ")].join(" "); }
 function pickFirst() { var r = D.rows.filter(function (x) { return kindOf(x) === "sub" && !x.note; })[0]; return r ? r.path : D.rows[0] ? D.rows[0].path : null; }
-function kpis() { return [["all", count("all"), mode === "tree" ? "Rows" : "Parts"], ["diff", count("diff"), "Differences"], ["sub", count("sub"), "Substitutions"], ["dnp", count("dnp"), "Excluded"]]; }
 function SOURCE() { return D.configs.map(function (c) { return c.file; }); }
-var EXPORTS = [["Export differences", function () { exportDiff(); }]];
 function cfgText(s) { return s ? s.part + " " + s.rev + " \u00d7" + s.qty + (s.fit ? "" : " DNP") : "missing"; }
 function exportDiff() { csv("assembly-differences.csv", ["Path", "Description", A().name, B().name, "Difference", "Note"], D.rows.filter(function (r) { return kindOf(r) !== "same"; }).map(function (r) { return [r.path, r.desc, cfgText(side(r, A())), cfgText(side(r, B())), KIND[kindOf(r)], r.note || ""]; })); }
-function TOOLS() {
-  var sw = el("div", "u-seg av-sw"); sw.setAttribute("role", "group"); sw.setAttribute("aria-label", "Show");
-  [["tree", "Tree"], ["flat", "Flattened"]].forEach(function (o) { var b = el("button", null, o[1]); b.type = "button"; b.setAttribute("aria-pressed", String(mode === o[0])); b.addEventListener("click", function () { setMode(o[0]); }); sw.append(b); });
-  return [sw];
-}
+var STACK = 860, BACK = function () {}, EXPORT = exportDiff;
+var MODES = [{ id: "tree", label: "Tree" }, { id: "flat", label: "Flattened" }], modes = null;
 function setMode(m, sel) {
-  mode = m; page.setAttribute("data-mode", m); Array.prototype.forEach.call(document.querySelectorAll(".av-sw > button"), function (x, i) { x.setAttribute("aria-pressed", String((i === 0) === (m === "tree"))); });
+  mode = m; page.setAttribute("data-mode", m);
   if (sel) state.sel = sel; else if (!byId(state.sel) || (m === "flat") !== (String(state.sel).indexOf("P:") === 0)) state.sel = null;
-  save(); bar.update({ tabs: tabsNow() }); drawKpis(); drawBody(); keepSelection();
+  save(); redraw();
 }
 function trace(partNo) { if (!partNo) return; setMode("flat", "P:" + partNo); select("P:" + partNo, true); }
 function attn() {
@@ -497,103 +577,106 @@ function cfgCell(s, other, cfg, same) {
   if (!s.fit) { c.append(el(other && other.fit ? "b" : "span", "av-w", "Do not fit")); return c; }
   c.append(fact("Rev " + s.rev, other && other.rev !== s.rev), fact("\u00d7" + s.qty, other && other.fit && other.qty !== s.qty)); return c;
 }
-function kindTok(k, note) { if (k === "same") return null; return tok(note && k === "sub" ? note : KIND[k], (k === "sub" && !note) || k === "missing" ? "fault" : k === "sub" || k === "dnp" ? null : "strong"); }
+/* Where two builds part, as [word, tone, icon]. A part its build leaves out on purpose is never drawn as Missing. */
+function signOf(k, note) {
+  if (k === "missing") return [KIND.missing, "fault", "alert-circle"];
+  if (k === "sub" && note) return [note, "muted", "globe"];
+  if (k === "dnp") return [KIND.dnp, "muted", "skip"];
+  return k === "same" ? ["Same in both", "muted", "check"] : [KIND[k], "warn", "alert-triangle"];
+}
+var attnSign = function () { return ["warn", "alert-triangle"]; };
 /* A flattened part in one build alone is said as its occurrence says it (Missing, or a substitution and its reason). */
 function oddRow(f) { return flatKind(f) !== "sub" ? null : D.rows.filter(function (r) { var k = kindOf(r); return f.at.indexOf(r.path) >= 0 && (k === "sub" || k === "missing"); })[0] || null; }
 function drawBody() {
-  bodyEl.textContent = ""; page.setAttribute("data-mode", mode);
-  var rows = shown(), tree = mode === "tree";
-  var hd = el("div", "av-head"); hd.setAttribute("aria-hidden", "true"); hd.append(el("span", null, tree ? "Ref" : "Part"), el("span", null, tree ? "Part" : "Description"));
-  D.configs.forEach(function (c) { var h = el("span", "av-b", c.name); if (c.rev) h.append(el("span", "u-mono", c.rev)); hd.append(h); }); hd.append(el("span"));
-  bodyEl.append(hd);
-  if (!rows.length) { bodyEl.append(el("p", "dv-none", state.live && !D.rows.length ? "Nothing kept yet" : "No parts match")); return; }
-  var ul = el("ul", "av-tree"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", tree ? "Assembly tree" : "Flattened parts");
+  bodyEl.textContent = ""; page.setAttribute("data-mode", mode); modes.update({ active: mode });
+  var rows = shown(), tree = mode === "tree"; bodyEl.removeAttribute("role");
+  none(rows.length ? "" : state.live && !D.rows.length ? "Nothing kept yet" : "No parts match"); if (!rows.length) return;
+  var hd = skEl("div", "sk-cols av-head"); hd.setAttribute("aria-hidden", "true"); hd.append(skEl("span"), skEl("span", null, tree ? "Ref" : "Part"), skEl("span", null, tree ? "Part" : "Description"));
+  D.configs.forEach(function (c) { var h = skEl("span", null, c.name); if (c.rev) h.append(skEl("span", "u-mono", c.rev)); hd.append(h); }); hd.append(skEl("span"));
+  var ul = skEl("div"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", tree ? "Assembly tree" : "Flattened parts");
   rows.forEach(function (x) {
-    var li = el("li", "av-row"); li.setAttribute("role", "option");
-    var from = x.path ? null : oddRow(x), k = kOf(x), t = from ? kindTok(kindOf(from), from.note) : kindTok(k, x.note), v = el("div", "av-v"), kk = el("div", "av-k");
+    var li = skEl("div", "sk-row av-row"); li.setAttribute("role", "option");
+    var from = x.path ? null : oddRow(x), k = kOf(x), s = from ? signOf(kindOf(from), from.note) : signOf(k, x.note), t = k === "same" ? skEl("span", "sk-w") : wordOf(s), v = skEl("span", "av-v"), ref, small;
     if (x.path) {
-      var lv = level(x), a = side(x, A()), b = side(x, B()); li.setAttribute("data-lvl", String(lv)); onOption(li, x.path);
-      li.append(el("span", "av-ref", lv ? x.path.slice(x.path.indexOf("/") + 1) : x.path), el("span", "av-nt", x.desc)); li.title = x.path;
-      if (k === "same") v.append(cfgCell(a || b, null, A(), true)); else v.append(cfgCell(a, b, A()), cfgCell(b, a, B()));
-      if (!lv && !t) { var under = D.rows.filter(function (r) { return r.path.indexOf(x.path + "/") === 0 && kindOf(r) !== "same"; }).length; if (under) t = tok(under + (under === 1 ? " differs" : " differ")); }
+      var lv = level(x), a = side(x, A()), b = side(x, B()); li.setAttribute("data-lvl", String(lv)); onOption(li, x.path); li.title = x.path;
+      ref = small = lv ? x.path.slice(x.path.indexOf("/") + 1) : x.path;
+      if (k === "same") { v.append(cfgCell(a || b, null, A(), true)); small += " \u00b7 " + cfgText(a || b); } else v.append(cfgCell(a, b, A()), cfgCell(b, a, B()));
+      if (!lv && k === "same") { s = [s[0], "muted", "layers"]; var under = D.rows.filter(function (r) { return r.path.indexOf(x.path + "/") === 0 && kindOf(r) !== "same"; }).length; if (under) t.textContent = under + (under === 1 ? " differs" : " differ"); }
     } else {
-      onOption(li, x.id); li.append(el("span", "av-ref", x.part), el("span", "av-nt", x.desc));
+      onOption(li, x.id); ref = small = x.part;
       var qa = x.qty[A().id] || 0, qb = x.qty[B().id] || 0;
-      var cell = function (c, same) { var d = el("div", "av-c"), q = x.qty[c.id] || 0; if (same) d.setAttribute("data-same", ""); else d.append(el("span", "av-lab", c.name)); if (!q && x.dnp[c.id]) d.append(el("span", "av-w", "Do not fit"), el("span", null, "\u00d7" + x.dnp[c.id])); else if (!q) d.append(el("span", null, "\u2014")); else d.append(fact("\u00d7" + q, qa !== qb), fact("Rev " + x.revs[c.id], k === "rev")); return d; };
-      if (k === "same") v.append(cell(A(), true)); else v.append(cell(A()), cell(B()));
+      var cell = function (c, same) { var d = skEl("span", "av-c"), q = x.qty[c.id] || 0; if (same) d.setAttribute("data-same", ""); else d.append(skEl("span", "av-lab", c.name)); if (!q && x.dnp[c.id]) d.append(skEl("span", "av-w", "Do not fit"), skEl("span", null, "\u00d7" + x.dnp[c.id])); else if (!q) d.append(skEl("span", null, "\u2014")); else d.append(fact("\u00d7" + q, qa !== qb), fact("Rev " + x.revs[c.id], k === "rev")); return d; };
+      if (k === "same") { v.append(cell(A(), true)); small += " \u00b7 " + (qa ? "\u00d7" + qa + " Rev " + x.revs[A().id] : "\u2014"); } else v.append(cell(A()), cell(B()));
     }
-    if (t) kk.append(t); li.append(v, kk); ul.append(li);
+    var name = skEl("span", "av-nt", x.desc); name.append(skEl("small", "sk-slim", small));
+    // A narrow row stands its builds under its name; a wide one reads across.
+    li.append(iconOf(s), skEl("span", "av-ref", ref), name);
+    if ((listEl.clientWidth || innerWidth) <= 640) li.append(t, v); else li.append(v, t);
+    ul.append(li);
   });
-  bodyEl.append(ul);
+  bodyEl.append(hd, ul);
 }
-function occLines(partNo, skip) {
-  var ul = el("ul", "dv-lines");
+/* Every other place a part is used; a press goes there in the tree. */
+function occLines(into, partNo, skip) {
   D.rows.filter(function (r) { return r.path !== skip && D.configs.some(function (c) { var s = side(r, c); return s && s.part === partNo; }); }).forEach(function (r) {
-    var li = el("li", "dv-line"); var m = el("div", "dv-line-m"); var sub = el("span", "dv-line-s");
-    D.configs.forEach(function (c) { var s = side(r, c); sub.append(el("span", null, c.name + " " + (s && s.part === partNo ? (s.fit ? "\u00d7" + s.qty : "DNP") : "\u2014"))); });
-    m.append(el("span", "dv-line-t", r.path), sub);
-    var e = el("span", "dv-line-e"); e.append(button("Show", "quiet", function () { setMode("tree", r.path); select(r.path, true); }, "Show " + r.path));
-    li.append(m, e); ul.append(li);
+    line(into, skIcon("layers", "muted"), r.path, D.configs.map(function (c) { var s = side(r, c); return c.name + " " + (s && s.part === partNo ? (s.fit ? "\u00d7" + s.qty : "DNP") : "\u2014"); }), [skIcon("chevron-right", null, null, 14)], function () { setMode("tree", r.path); select(r.path, true); }).setAttribute("aria-label", "Show " + r.path);
   });
-  return ul;
 }
 /* The two builds of one occurrence, fact by fact; a line in ink is a line they disagree on. */
 function spec(a, b) {
-  var t = el("table", "av-spec"), hd = el("thead"), hr = el("tr"), bd = el("tbody"); hr.append(el("th", null, "")); D.configs.forEach(function (c) { var th = el("th", null, c.name); if (c.rev) th.append(el("span", "u-mono", c.rev)); th.setAttribute("scope", "col"); hr.append(th); }); hd.append(hr);
+  var t = skEl("table", "av-spec"), hd = skEl("thead"), hr = skEl("tr"), bd = skEl("tbody"); hr.append(skEl("td")); D.configs.forEach(function (c) { var th = skEl("th", null, c.name); if (c.rev) th.append(" ", skEl("span", "u-mono u-muted", c.rev)); th.setAttribute("scope", "col"); hr.append(th); }); hd.append(hr);
   /* A part number opens every place that part is used. */
-  var cellOf = function (s, v, mono) { var td = el("td", s && mono ? "u-mono" : null, s && mono ? null : v); if (s && mono) { var b = el("button", "av-link", v); b.type = "button"; b.setAttribute("aria-label", "Trace " + v); b.addEventListener("click", function () { trace(v); }); td.append(b); } return td; };
-  var line = function (label, get, mono) {
-    var none = label === "Part" ? "Not listed" : "\u2014", va = a ? get(a) : none, vb = b ? get(b) : none, tr = el("tr"), th = el("th", null, label); th.setAttribute("scope", "row"); if (va !== vb) tr.setAttribute("data-diff", "");
+  var cellOf = function (s, v, mono) { var td = skEl("td", s && mono ? "u-mono" : null, s && mono ? null : v); if (s && mono) { var b = skEl("button", "av-link", v); b.type = "button"; b.setAttribute("aria-label", "Trace " + v); b.append(skIcon("chevron-right", null, null, 14)); b.addEventListener("click", function () { trace(v); }); td.append(b); } return td; };
+  var row = function (label, get, mono) {
+    var no = label === "Part" ? "Not listed" : "\u2014", va = a ? get(a) : no, vb = b ? get(b) : no, tr = skEl("tr"), th = skEl("th", null, label); th.setAttribute("scope", "row"); if (va !== vb) tr.setAttribute("data-diff", "");
     tr.append(th, cellOf(a, va, mono), cellOf(b, vb, mono)); bd.append(tr);
   };
-  line("Part", function (s) { return s.part; }, true); line("Revision", function (s) { return s.rev; }); line("Quantity", function (s) { return "\u00d7" + s.qty; }); if ((a && !a.fit) || (b && !b.fit)) line("Fitted", function (s) { return s.fit ? "Yes" : "Do not fit"; });
-  if (D.configs.some(function (c) { return c.file; })) { var fr = el("tr"), fh = el("th", null, "List"); fh.setAttribute("scope", "row"); fr.append(fh); D.configs.forEach(function (c) { fr.append(el("td", "u-mono", c.file || "\u2014")); }); bd.append(fr); }
+  row("Part", function (s) { return s.part; }, true); row("Revision", function (s) { return s.rev; }); row("Quantity", function (s) { return "\u00d7" + s.qty; }); if ((a && !a.fit) || (b && !b.fit)) row("Fitted", function (s) { return s.fit ? "Yes" : "Do not fit"; });
+  if (D.configs.some(function (c) { return c.file; })) { var fr = skEl("tr"), fh = skEl("th", null, "List"); fh.setAttribute("scope", "row"); fr.append(fh); D.configs.forEach(function (c) { fr.append(skEl("td", "u-mono", c.file || "\u2014")); }); bd.append(fr); }
   t.append(hd, bd); return t;
 }
 function drawInsp(x) {
   if (!x.path) {
-    var f = x, fk = flatKind(f);
-    var more2 = function () { safe(function () { return pill.menu([{ id: "copy", label: "Copy part number" }, { id: "csv", label: "Export differences CSV" }]); }).then(function (id) { if (id === "copy") copy(f.part, "Part number copied"); else if (id === "csv") exportDiff(); }); };
-    add(insp, phoneBar(f.part, more2));
-    insp.append(head([f.part, word(f.at.length, "occurrence", "occurrences")], f.desc, [button("Discuss", "pri", function () { briefOf(f); }), button("Show in tree", "quiet", function () { setMode("tree", f.at[0]); select(f.at[0], true); })], more2));
-    var odd = oddRow(f), why = odd && odd.note;
-    if (fk !== "same") insp.append(call(fk === "sub" ? "Only in one build" : KIND[fk], f.part, D.configs.map(function (cf) { return [cf.name, (f.qty[cf.id] ? "\u00d7" + f.qty[cf.id] + " fitted" : "None fitted") + (f.dnp[cf.id] ? ", \u00d7" + f.dnp[cf.id] + " DNP" : "")]; }).concat(why ? [["Note", why]] : []), fk === "sub" && !why ? "fault" : null));
-    var os = sec("Occurrences", el("span", "u-insp-lab", String(f.at.length))); os.append(occLines(f.part)); insp.append(os);
-    add(insp, linksSec(null));
-    var ks = sec("Details"); ks.append(kv([["Part", f.part, true], ["Unit", f.unit], [A().name, "\u00d7" + (f.qty[A().id] || 0)], [B().name, "\u00d7" + (f.qty[B().id] || 0)]])); insp.append(ks);
-    insp.append(phoneFoot([button("Discuss", "pri", function () { briefOf(f); })]));
+    var f = x, fk = flatKind(f), odd = oddRow(f), why = odd && odd.note, fs = odd ? signOf(kindOf(odd), why) : signOf(fk);
+    face(fs, f.desc, [skButton("Discuss", "pri", function () { briefOf(f); }, { icon: "message" }), skButton("Show in tree", "quiet", function () { setMode("tree", f.at[0]); select(f.at[0], true); })], function (at) {
+      skMenu(at, [{ id: "copy", label: "Copy part number" }, { id: "csv", label: "Export differences CSV" }]).then(function (id) { if (id === "copy") copy(f.part, "Part number copied"); else if (id === "csv") exportDiff(); });
+    });
+    body.append(skDots(skEl("p", "sk-lead"), [f.part, word(f.at.length, "occurrence", "occurrences")]));
+    if (fk !== "same") skCall(body, fs[1], fs[2], fk === "sub" ? "Only in one build" : KIND[fk], f.part).append(facts(D.configs.map(function (cf) { return [cf.name, (f.qty[cf.id] ? "\u00d7" + f.qty[cf.id] + " fitted" : "None fitted") + (f.dnp[cf.id] ? ", \u00d7" + f.dnp[cf.id] + " DNP" : "")]; }).concat(why ? [["Note", why]] : [])));
+    var os = skEl("ul", "u-ledger"); occLines(os, f.part); skSec(body, "Occurrences", String(f.at.length)).append(os);
+    links(null);
+    if (shows("details")) skSec(body, "Details").append(facts([["Part", f.part, true], ["Unit", f.unit], [A().name, "\u00d7" + (f.qty[A().id] || 0)], [B().name, "\u00d7" + (f.qty[B().id] || 0)]]));
     return;
   }
-  var r = x, k = kindOf(r), a = side(r, A()), b = side(r, B());
-  var more = function () { safe(function () { return pill.menu([{ id: "path", label: "Copy assembly path" }, { id: "csv", label: "Export differences CSV" }]); }).then(function (id) { if (id === "path") copy(r.path, "Path copied"); else if (id === "csv") exportDiff(); }); };
-  add(insp, phoneBar(r.path, more));
+  var r = x, k = kindOf(r), a = side(r, A()), b = side(r, B()), s = signOf(k, r.note);
   var parts = []; [a, b].forEach(function (s) { if (s && parts.indexOf(s.part) < 0) parts.push(s.part); });
   var target = b && a && b.part !== a.part ? b.part : parts[0];
-  insp.append(head([r.path, k === "same" ? "same in both" : null], r.desc, [button("Discuss", "pri", function () { briefOf(r); }), target ? button("Trace " + target, "quiet", function () { trace(target); }) : null], more));
-  var kt = k === "same" ? null : tok(r.note && k === "sub" ? "Regional substitution" : KIND[k], (k === "sub" && !r.note) || k === "missing" ? "fault" : "strong");
-  var cs = sec("Builds", kt); cs.append(spec(a, b));
-  insp.append(cs);
+  face(s, r.desc, [skButton("Discuss", "pri", function () { briefOf(r); }, { icon: "message" }), target ? skButton("Trace " + target, "quiet", function () { trace(target); }) : null], function (at) {
+    skMenu(at, [{ id: "path", label: "Copy assembly path" }, { id: "csv", label: "Export differences CSV" }]).then(function (id) { if (id === "path") copy(r.path, "Path copied"); else if (id === "csv") exportDiff(); });
+  });
+  body.append(skDots(skEl("p", "sk-lead"), [r.path, k === "same" ? "same in both" : wordOf([r.note && k === "sub" ? "Regional substitution" : KIND[k], s[1]])]));
+  skSec(body, "Builds").append(spec(a, b));
   if (level(r) === 1) {
-    var os2 = sec("Same part elsewhere"), any = false;
-    parts.forEach(function (p) { var ls3 = occLines(p, r.path); if (ls3.children.length) { any = true; os2.append(el("span", "av-occ-p", p), ls3); } });
-    if (any) insp.append(os2);
+    var some = skEl("div");
+    parts.forEach(function (p) { var ul = skEl("ul", "u-ledger"); occLines(ul, p, r.path); if (ul.children.length) some.append(skEl("p", "av-occ u-mono", p), ul); });
+    if (some.children.length) skSec(body, "Same part elsewhere").append(some);
   }
-  add(insp, linksSec(null));
-  var ks2 = sec("Details"); ks2.append(kv([["Path", r.path, true], ["Assembly", r.path.split("/")[0], true], ["Unit", r.unit], ["Note", r.note || null]])); insp.append(ks2);
-  add(insp, timelineSec("History", r.path, (D.history && D.history[r.path]) || []));
-  insp.append(phoneFoot([button("Discuss", "pri", function () { briefOf(r); }), target ? button("Trace", "quiet", function () { trace(target); }, "Trace " + target) : null]));
+  links(null);
+  if (shows("details")) skSec(body, "Details").append(facts([["Path", r.path, true], ["Assembly", r.path.split("/")[0], true], ["Unit", r.unit], ["Note", r.note || null]]));
+  past(r.path, (D.history && D.history[r.path]) || []);
 }
 
-
-split = pill.ui.splitPane(document.getElementById("dv-split"), { label: LABEL, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
-markNarrow();
-addEventListener("resize", function () { var was = page.hasAttribute("data-narrow"); markNarrow(); if (was !== page.hasAttribute("data-narrow")) redraw(); });
-bar = pill.ui.filterBar(document.getElementById("dv-filter"), {
-  label: LABEL, placeholder: narrow() ? SEARCH[0] : SEARCH[1], shortcut: "/",
-  tabs: tabsNow(), active: "all",
-  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); keepSelection(); }
-});
-var tool = el("div", "dv-tool-x"); TOOLS().forEach(function (b) { tool.append(b); }); document.getElementById("dv-filter").append(tool);
+modes = pill.ui.tabs(dom("mode"), { label: "Show", tabs: MODES, active: mode, onChange: function (m) { setMode(m); } });
+split = pill.ui.splitPane(dom("split"), { label: LABEL, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: STACK, show: "list", onBack: function () { BACK(); } });
+bar = pill.ui.tabs(dom("tabs"), { label: LABEL, tabs: tabsNow(), active: state.tab, onChange: function (t) { state.tab = t; drawBody(); keepSelection(); } });
+skSearch({ field: dom("find"), tabs: dom("tabs"), input: dom("q"), button: dom("search"), onInput: function (q) { state.q = q; drawBody(); keepSelection(); } });
+dom("more").addEventListener("click", function () { if (MORE) MORE(dom("more")); });
+dom("csv").addEventListener("click", function () { EXPORT(); });
+var shape = function () { return narrow() + "," + ((listEl.clientWidth || innerWidth) <= 640); }, wasShape = shape();
+addEventListener("resize", function () { var now = shape(); if (now !== wasShape) { wasShape = now; drawBody(); keepSelection(); } });
+// A setting changed while it is open: that one alone, so what was filtered here since stays.
+var prefs = skPrefs.now;
+skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; state.sections = p.sections; prefs = p; redraw(); });
 state.sel = pickFirst();
 redraw();
 pill.ready();
@@ -604,4 +687,5 @@ Promise.all([safe(function () { return pill.store.get(STORE_KEY); }), safe(funct
   redraw();
   load();
 });
-})();</script></main>
+})();
+</script>

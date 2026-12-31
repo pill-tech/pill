@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "video_production.selects_board",
-  "template_version": "1.0.1",
+  "template_version": "2.0.0",
   "niche": "video_production",
   "title": "Selects Board",
   "icon": "bookmark",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     { "slot": "takes", "contract": "storage.table@1", "mode": "read_write", "optional": true, "fallback": "project_store" },
     { "slot": "media", "contract": "media.assets@1", "mode": "read_only", "optional": true, "fallback": "project_store" }

@@ -1,162 +1,267 @@
-<main class="u-page rg" id="rg" data-layout="full">
-<header class="rg-top">
-<h2 class="rg-matter" id="rg-matter"></h2>
-<dl class="rg-meta" id="rg-meta"></dl>
-<button type="button" class="u-btn quiet rg-csv" id="rg-csv">Export CSV</button>
-</header>
-<div class="rg-split" id="rg-split">
-<section class="u-split-list rg-list" aria-label="Review grid">
-<div class="rg-tool"><div id="rg-filter"></div></div>
-<div class="rg-body" id="rg-body"></div>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["verify","To verify"],["conflict","Conflicts"],["verified","Verified"]],"default":"all"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["details","Details"],["history","History"]],"default":["details","history"]}
+]}
+</script>
+<main class="u-page u-wb sk rg" id="rg" data-layout="full">
+<div id="rg-split">
+<section class="u-split-list u-pane" id="rg-list" aria-label="Review grid">
+<div class="u-bar">
+<div id="rg-tabs"></div>
+<div class="u-bar-q" id="rg-find" hidden><input class="u-input" id="rg-sq" type="search" aria-label="Search document, clause, answer" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="rg-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="rg-csv" aria-label="Export CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-pane-body"><div class="sk-src" id="rg-src"></div><div id="rg-body"></div><p class="u-empty" id="rg-none" hidden>No answers match</p></div>
 </section>
-<aside class="u-split-detail u-insp rg-insp" id="rg-insp" aria-label="Selected answer"></aside>
+<section class="u-split-detail u-pane" id="rg-insp" aria-label="Selected answer">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="rg-back" aria-label="Back to all answers"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="rg-sign"></span><h2 class="u-bar-t" id="rg-title"></h2><button type="button" class="u-ib" id="rg-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="rg-foot" data-foot><div class="u-acts" id="rg-acts"></div></div>
+<div class="u-pane-body" id="rg-detail" data-pad></div>
+</section>
 </div>
 </main>
 <style>
-/* Review Grid: one question per column, one document per row, each cell a cited answer a person verifies.
-   Ink says settled and grey says provisional; the one red word is a conflict only a person can settle. */
-.u-page.rg { gap: 12px; padding-bottom: 0; }
-.rg-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 24px; padding: 2px 0 10px; border-bottom: 1px solid var(--u-rule); }
-.rg-matter { font: 600 15px/1.35 var(--u-sans); color: var(--u-text); }
-.rg-meta { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
-.rg-meta > div { display: inline-flex; align-items: baseline; gap: 6px; }
-.rg-meta dt { color: var(--u-text-2); font-size: 12px; }
-.rg-meta dd { margin: 0; color: var(--u-text); font-size: 13px; font-variant-numeric: tabular-nums; }
-.rg-csv { margin-inline-start: auto; color: var(--u-text-2); }
-.rg-csv:hover { color: var(--u-text); }
-
-.rg-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
-.rg-tool { position: sticky; top: 0; z-index: 3; display: flex; flex-direction: column; padding-bottom: 14px; background: var(--u-ground); }
-.rg-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 0; }
-.rg-tool .u-filterbar-clear:not([hidden]) { margin-inline-start: 8px; }
-.rg-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.rg-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.rg-tool .u-filterbar-q > .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.rg-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
-.rg-tool .u-filterbar-kbd { border-color: transparent; background: var(--u-step); }
-.rg-tool .u-filterbar-count { display: none; }
-.rg-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
-
-/* The grid: rules and alignment only. The document column stays put while the questions scroll. */
-.rg-scroll { overflow-x: auto; scrollbar-width: thin; }
-.rg-grid { width: 100%; min-width: 700px; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
-.rg-grid col.rg-cdoc { width: 128px; }
-.rg-grid th { padding: 0 6px 10px; text-align: start; vertical-align: bottom; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-wrap: balance; border-bottom: 1px solid var(--u-rule); } /* taste-skill-ignore: a real table's row rules */
-.rg-grid thead th:first-child, .rg-grid tbody th { position: sticky; inset-inline-start: 0; z-index: 1; padding-inline-start: 0; background: var(--u-ground); }
-.rg-grid tbody th { padding-block: 14px; vertical-align: top; border-bottom: 1px solid var(--u-rule); } /* taste-skill-ignore: a real table's row rules */
-.rg-doc { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.rg-doc-n { color: var(--u-text); font: 600 13px/18px var(--u-sans); overflow-wrap: break-word; }
-.rg-doc-s { color: var(--u-text-2); font: 400 11.5px/16px var(--u-mono); }
-.rg-grid td { padding: 4px 0; vertical-align: top; border-bottom: 1px solid var(--u-rule); } /* taste-skill-ignore: a real table's row rules */
-.rg-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; min-height: 60px; padding: 10px 6px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
-.rg-cell:hover { background: var(--u-step); }
-.rg-cell[aria-selected="true"] { background: var(--u-panel); }
-.rg-cell:focus-visible { background: var(--u-step); }
-.rg-cell[data-dim] { opacity: 0.5; }
-/* Each clause of an answer takes its own line, so no line ends on a loose dot. */
-.rg-a { font: 500 12.5px/18px var(--u-sans); font-variant-numeric: tabular-nums; overflow-wrap: break-word; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit, the same in all of them. */
+/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* skDots: a line breaks between facts, never at a dot. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing is beside the list, so nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+}
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Review Grid's own. The matrix scrolls in its own frame, its heads and documents staying; a cell is the answer's words, then
+   its state, from the top. Under a filter what does not match stays, quiet. */
+#rg-list[data-mode="matrix"] > .u-pane-body { display: flex; flex-direction: column; overflow: hidden; }
+#rg-list[data-mode="matrix"] #rg-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.rg-mx { min-width: calc(136px + 100px * var(--rg-cols, 6)); }
+.rg-mx thead th { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
+.rg-mx thead th:first-child { inset-inline-start: 0; z-index: 3; width: 136px; }
+.rg-mx tbody th { position: sticky; inset-inline-start: 0; z-index: 1; padding-top: 8px; background: var(--u-ground); vertical-align: top; overflow-wrap: anywhere; }
+.rg-mx td { vertical-align: top; }
+.rg-cell { grid-template-columns: minmax(0, 1fr); align-content: start; row-gap: 2px; padding-block: 8px; }
+.rg-a { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; color: var(--u-text); overflow-wrap: anywhere; }
 .rg-a > span { display: block; }
-.rg-a > span + span { font-weight: 400; }
-.rg-cell[data-state="unverified"] .rg-a, .rg-cell[data-state="not_found"] .rg-a { color: var(--u-text-2); font-weight: 400; }
-.rg-none { color: var(--u-text-2); padding: 24px 0; }
-
-/* State in words, never a dot or a badge: a verified answer carries none, an absence is its own answer. */
-.rg-tok { color: var(--u-text-2); font: 400 11.5px/16px var(--u-sans); white-space: nowrap; }
-.rg-tok[data-tok="conflict"] { color: var(--u-fault); font-weight: 600; }
-
-/* By question: one column at a time, for narrow frames. */
-.rg-q { display: flex; align-items: center; gap: 8px; min-height: var(--u-tap); }
-.rg-q .u-btn { gap: 6px; }
-.rg-q-n { margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
-.rg-rows { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.rg-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-height: var(--u-tap); padding: 12px; border-radius: 12px; cursor: pointer; }
-.rg-row:hover { background: var(--u-step); }
-.rg-row[aria-selected="true"] { background: var(--u-panel); }
-.rg-row:focus-visible { background: var(--u-step); }
-.rg-row-m { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.rg-row-t { font: 600 14px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
-.rg-row-a { color: var(--u-text); font-size: 13.5px; line-height: 1.4; overflow-wrap: break-word; }
-.rg-row[data-state="unverified"] .rg-row-a, .rg-row[data-state="not_found"] .rg-row-a { color: var(--u-text-2); }
-.rg-row-s { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font: 400 11.5px/16px var(--u-mono); }
-.rg-row-r { display: flex; align-items: center; gap: 10px; }
-.rg-row-r > .rg-tok { font-size: 12px; }
-.rg-chev { color: var(--u-text-2); font-size: 18px; line-height: 1; }
-
-/* Inspector: the kit's minimal inspector (.u-insp-*): no boxes, hairline sections, one primary action.
-   Its right padding is room for the link rows' own bleed; the margin gives it back. */
-.rg-insp { padding: 0 12px 24px 24px; margin-inline-end: -8px; scrollbar-gutter: stable; }
-.rg-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
-.rg-ik .rg-more { margin-inline-start: auto; }
-.rg-is { margin-top: -4px; color: var(--u-text-2); font-size: 13px; line-height: 1.45; }
-.rg-ans { font: 600 15px/1.4 var(--u-sans); font-variant-numeric: tabular-nums; color: var(--u-text); overflow-wrap: break-word; text-wrap: balance; }
-.rg-ans[data-state="not_found"] { color: var(--u-text-2); font-weight: 500; }
-/* A passage: its citation leads, then its words, on one 2px rule. A conflict's rule carries the fault. */
-.rg-quote, .rg-call { margin: 0; display: flex; flex-direction: column; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); } /* taste-skill-ignore: the spec's citation rule and decision accent */
-.rg-quote { gap: 4px; }
-.rg-call { gap: 18px; border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
-.rg-quote p, .rg-pass p { color: var(--u-text); font: 400 13.5px/1.6 var(--u-sans); text-wrap: pretty; }
-.rg-loc { color: var(--u-text); font: 500 12.5px/20px var(--u-mono); }
-.rg-over { gap: 4px; }
-.rg-over .rg-loc, .rg-over p { color: var(--u-text-2); }
-.rg-searched { color: var(--u-text-2); font-size: 13px; line-height: 1.5; }
-.rg-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-weight: 600; }
-.rg-call-h > span + span { color: var(--u-text-2); font-weight: 400; font-size: 12px; }
-.rg-pass { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; }
-.rg-pass > p, .rg-read { grid-column: 1 / -1; }
-.rg-gov { padding: 0 10px; margin-inline-end: -10px; font-size: 13px; }
-.rg-gov:not(:disabled) { text-decoration: underline; text-decoration-color: var(--u-text-2); text-underline-offset: 3px; }
-.rg-gov:not(:disabled):hover { text-decoration-color: var(--u-text); }
-.rg-read { display: flex; align-items: baseline; gap: 8px; padding-top: 4px; font-size: 13px; line-height: 1.45; }
-.rg-read > :first-child { flex: none; color: var(--u-text-2); font-size: 12px; }
-.rg-read > :last-child { font-weight: 600; }
-.rg .u-insp-link[disabled] { cursor: default; }
-.rg .u-insp-link[disabled]:hover { background: none; }
-
-.rg .u-insp-link { grid-template-columns: 64px minmax(0, 1fr) auto; padding-block: 6px; border-radius: 12px; }
-.rg .u-insp-link > :nth-child(2) { white-space: normal; text-wrap: pretty; line-height: 1.4; }
-
-/* Keyboard focus is a tone step (the kit draws no rings), said on a chosen row too. */
-.rg .u-btn.quiet:focus-visible, .rg .u-insp-link:focus-visible { background: var(--u-step); color: var(--u-text); }
-.rg .u-btn.soft:focus-visible { background: var(--u-step); }
-.rg .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 82%, var(--u-ground)); }
-
-/* Phone: the list alone; an answer opens on its own screen, its bar at the top and its actions at the foot. */
-.rg-pbar, .rg-pfoot { display: none; }
-.rg .rg-more { min-width: var(--u-tap); padding: 0; }
-.rg[data-narrow] .rg-csv { display: none; }
-.rg[data-narrow] .rg-list { padding-inline-end: 0; }
-.rg[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
-.rg[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; min-width: var(--u-tap); justify-content: center; }
-.rg[data-narrow] .u-filterbar-tab:first-child { justify-content: flex-start; }
-@container u-page (min-width: 421px) { .rg[data-narrow] .rg-tool .u-filterbar-tabs { justify-content: flex-start; gap: 24px; } }
-.u-page.rg[data-narrow][data-detail] { padding-top: 0; }
-.rg[data-narrow][data-detail] .rg-top { display: none; }
-.rg[data-narrow] .rg-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.rg[data-narrow] .rg-insp { padding: 0 0 8px; margin: 0; }
-.rg[data-narrow] .rg-ih { position: static; padding-top: 16px; }
-.rg[data-narrow] .rg-ik, .rg[data-narrow] .rg-acts { display: none; }
-.rg[data-narrow] .rg-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.rg[data-narrow] .rg-pbar > :first-child { justify-self: start; }
-.rg[data-narrow] .rg-pbar > :last-child { justify-self: end; }
-.rg[data-narrow] .rg-pid { font: 600 13px/1 var(--u-mono); }
-.rg[data-narrow] .rg-pfoot { display: flex; flex-wrap: nowrap; }
-.rg[data-narrow] .rg-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.rg[data-narrow] .rg-pfoot > .u-btn:not(.pri) { flex: 0 0 auto; }
+.rg-tok { display: flex; align-items: center; gap: 6px; }
+.rg-cell[data-state="not_found"] .rg-a { color: var(--u-text-2); }
+.rg-cell[data-dim]:not([aria-current="true"], :focus-visible), .rg-cell[data-dim]:not([aria-current="true"], :focus-visible) .rg-a { color: var(--u-text-3); }
+.rg-q { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 16px 8px; color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rg-row { --sk-cols: max-content; }
+.rg-row .rg-a { font-size: 13px; line-height: 18px; }
+.rg-row .sk-m { margin-top: 2px; }
+.rg-ans { margin: 0 0 16px; font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
+.rg-cite { margin-bottom: 20px; }
+.rg-cite > .u-prose, .rg-pass > .u-prose { margin: 2px 0 0; }
+.rg-loc { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.rg-over > .u-prose { color: var(--u-text-2); }
+.rg-pass { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; }
+.rg-pass > :not(.rg-loc, .u-btn) { grid-column: 1 / -1; }
+.rg-pass > .sk-dl { margin-top: 6px; }
+.rg-pass > .u-btn { margin-inline-end: -10px; }
+.rg-pass + .rg-pass { margin-top: 8px; }
+/* A task named here is not opened from here. */
+div.rg-link, div.rg-link:hover { background: none; cursor: default; }
 </style>
 <script>
 (function () {
 "use strict";
 var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","matter":"Vendor MSA portfolio","links":{"discussion":"Vendor MSA renewal review","outcome":"Q1 vendor renewals signed"},"slots":{"answers":{"items":[{"id":"ans_01","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Governing law","q":1,"answer":"England and Wales","quote":"This Agreement and any dispute arising from it shall be governed by the laws of England and Wales.","locator":"§18.1 · p.22","state":"verified","reviewer":"R. Okafor","checked":"Dec 16"}},{"id":"ans_02","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Liability cap","q":2,"answer":"12 months' fees","quote":"Each party's total liability shall not exceed the Fees paid in the twelve (12) months preceding the claim.","locator":"§9.2 · p.11","state":"verified","reviewer":"R. Okafor","checked":"Dec 16"}},{"id":"ans_03","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Auto-renewal","q":3,"answer":"12 months · 90 days' notice","quote":"This Agreement renews for successive twelve-month terms unless either party gives ninety (90) days' written notice.","locator":"§3.2 · p.4","state":"verified","reviewer":"R. Okafor","checked":"Dec 16"}},{"id":"ans_04","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Termination for convenience","q":4,"answer":"Customer · 60 days","quote":"The Customer may terminate for convenience on sixty (60) days' written notice.","locator":"§15.3 · p.19","state":"unverified","reviewer":"","checked":""}},{"id":"ans_05","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Assignment","q":5,"answer":"Consent required","quote":"Neither party may assign this Agreement without the other's prior written consent, not to be unreasonably withheld.","locator":"§20.2 · p.24","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 17"}},{"id":"ans_06","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Breach notice","q":6,"answer":"72 hours","quote":"Supplier shall notify the Customer of a Personal Data Breach without undue delay and in any event within seventy-two (72) hours.","locator":"Sch. 2 ¶4 · p.31","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 17"}},{"id":"ans_07","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Governing law","q":1,"answer":"New York","quote":"This Agreement is governed by the laws of the State of New York, without regard to its conflict of laws rules.","locator":"§14.1 · p.12","state":"verified","reviewer":"R. Okafor","checked":"Dec 16"}},{"id":"ans_08","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Liability cap","q":2,"answer":"Fees paid · 12 months","quote":"Liability is limited to amounts paid or payable by Customer in the twelve (12) months before the event giving rise to liability.","locator":"§8.2 · p.8","state":"unverified","reviewer":"","checked":""}},{"id":"ans_09","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Auto-renewal","q":3,"answer":"12 months · 30 days' notice","quote":"Subscriptions renew automatically for twelve (12) months unless cancelled at least thirty (30) days before renewal.","locator":"§4.3 · p.3","state":"verified","reviewer":"M. Haddad","checked":"Dec 18"}},{"id":"ans_10","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Termination for convenience","q":4,"answer":"","quote":"","locator":"Searched §1–§16, Order Form","state":"not_found","reviewer":"","checked":"","task":"w4"}},{"id":"ans_11","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Assignment","q":5,"answer":"Free to affiliates","quote":"Either party may assign this Agreement to an Affiliate without consent on written notice.","locator":"§16.4 · p.14","state":"unverified","reviewer":"","checked":""}},{"id":"ans_12","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Breach notice","q":6,"answer":"48 hours","quote":"Provider will notify Customer within forty-eight (48) hours after becoming aware of a Security Incident.","locator":"DPA §7.1 · p.4","state":"verified","reviewer":"M. Haddad","checked":"Dec 18"}},{"id":"ans_13","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Governing law","q":1,"answer":"England and Wales","quote":"This Agreement is governed by the law of England and Wales.","locator":"§21.1 · p.27","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 15"}},{"id":"ans_14","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Liability cap","q":2,"answer":"12 months' fees · data uncapped","quote":"Save for clause 9.4, each party's aggregate liability is limited to the Charges paid in the preceding twelve (12) months.","locator":"§9.2 · p.12","state":"conflict","reviewer":"","checked":"","task":"w1","alt_quote":"Liability for breach of the Data Processing Addendum is unlimited.","alt_locator":"DPA §7.4 · p.6","quote_answer":"12 months' fees, save cl. 9.4","alt_answer":"Unlimited for DPA breach"}},{"id":"ans_15","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Auto-renewal","q":3,"answer":"24 months · 120 days' notice","quote":"The Initial Term is twenty-four (24) months and renews for further twelve-month periods unless terminated on one hundred and twenty (120) days' notice.","locator":"§3.1 · p.5","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 15"}},{"id":"ans_16","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Termination for convenience","q":4,"answer":"Customer · 90 days after month 12","quote":"After the first twelve (12) months, the Customer may terminate on ninety (90) days' notice.","locator":"§16.2 · p.20","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 15"}},{"id":"ans_17","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Assignment","q":5,"answer":"Consent required","quote":"No assignment without prior written consent, save to a successor of the whole business.","locator":"§24.1 · p.30","state":"unverified","reviewer":"","checked":""}},{"id":"ans_18","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Breach notice","q":6,"answer":"24 hours","quote":"The Processor shall notify the Controller of any Personal Data Breach within twenty-four (24) hours.","locator":"DPA §6.2 · p.5","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 15"}},{"id":"ans_19","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Governing law","q":1,"answer":"Delaware","quote":"This Order Form is governed by the laws of the State of Delaware.","locator":"Order Form ¶9 · p.2","state":"unverified","reviewer":"","checked":""}},{"id":"ans_20","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Liability cap","q":2,"answer":"Per referenced MSA","quote":"Limitations of liability are as set out in the Master Subscription Agreement referenced above.","locator":"Order Form ¶6 · p.2","state":"unverified","reviewer":"","checked":"","task":"w2"}},{"id":"ans_21","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Auto-renewal","q":3,"answer":"12 months · 30 days' notice","quote":"The Subscription Term renews for twelve (12) months unless either party gives notice at least thirty (30) days before the end of the term.","locator":"Order Form ¶4 · p.1","state":"verified","reviewer":"M. Haddad","checked":"Dec 18"}},{"id":"ans_22","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Termination for convenience","q":4,"answer":"","quote":"","locator":"Searched Order Form ¶1–¶12","state":"not_found","reviewer":"","checked":"","task":"w2"}},{"id":"ans_23","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Assignment","q":5,"answer":"","quote":"","locator":"Searched Order Form ¶1–¶12","state":"not_found","reviewer":"","checked":"","task":"w2"}},{"id":"ans_24","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Breach notice","q":6,"answer":"Per referenced MSA","quote":"Security and incident terms are as set out in the Master Subscription Agreement.","locator":"Order Form ¶7 · p.2","state":"unverified","reviewer":"","checked":"","task":"w2"}},{"id":"ans_25","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Governing law","q":1,"answer":"Ireland","quote":"This Agreement shall be governed by and construed in accordance with the laws of Ireland.","locator":"§17 · p.15","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_26","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Liability cap","q":2,"answer":"150% of annual fees","quote":"Supplier's total liability shall not exceed one hundred and fifty per cent (150%) of the annual Fees.","locator":"§10.1 · p.9","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_27","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Auto-renewal","q":3,"answer":"No auto-renewal","quote":"This Agreement expires at the end of the Term unless extended in writing.","locator":"§2.2 · p.2","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_28","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Termination for convenience","q":4,"answer":"Either party · 30 days","quote":"Either party may terminate this Agreement for convenience on thirty (30) days' written notice.","locator":"§13.1 · p.12","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_29","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Assignment","q":5,"answer":"Consent required","quote":"Neither party may assign without the prior written consent of the other.","locator":"§19.3 · p.17","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_30","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Breach notice","q":6,"answer":"Without undue delay","quote":"Supplier shall notify the Customer without undue delay after becoming aware of a personal data breach.","locator":"§11.6 · p.10","state":"unverified","reviewer":"","checked":""}},{"id":"ans_31","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Governing law","q":1,"answer":"England and Wales","quote":"This Agreement is governed by English law.","locator":"§22.1 · p.29","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 18"}},{"id":"ans_32","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Liability cap","q":2,"answer":"£2,000,000 aggregate","quote":"The Supplier's aggregate liability shall not exceed two million pounds (£2,000,000).","locator":"§12.3 · p.15","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 18"}},{"id":"ans_33","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Auto-renewal","q":3,"answer":"36 months · 180 days' notice","quote":"The Agreement renews for successive thirty-six (36) month terms unless terminated on one hundred and eighty (180) days' notice.","locator":"§4.1 · p.5","state":"unverified","reviewer":"","checked":""}},{"id":"ans_34","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Termination for convenience","q":4,"answer":"","quote":"","locator":"Searched §1–§26","state":"not_found","reviewer":"","checked":""}},{"id":"ans_35","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Assignment","q":5,"answer":"Consent above 25% change","quote":"A change of Control of more than twenty-five per cent (25%) requires the Customer's prior written consent.","locator":"§25.2 · p.31","state":"conflict","reviewer":"","checked":"","task":"w3","alt_quote":"The Supplier may assign this Agreement to a purchaser of all or substantially all of its assets.","alt_locator":"§25.4 · p.31","quote_answer":"Consent above 25% change","alt_answer":"Free to an asset purchaser"}},{"id":"ans_36","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Breach notice","q":6,"answer":"24 hours","quote":"The Supplier shall notify the Customer of a Security Breach within twenty-four (24) hours.","locator":"Sch. 4 ¶2 · p.40","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 18"}}]},"tasks":{"items":[{"id":"w1","rev":"1","title":"Confirm Larkspur data breach carve-out with counsel","state":"open"},{"id":"w2","rev":"2","title":"Request the Meridian MSA the order form references","state":"in_progress"},{"id":"w3","rev":"1","title":"Check Brightwater change of control threshold","state":"open"},{"id":"w4","rev":"1","title":"Confirm Corvid has no termination for convenience","state":"blocked"}]}}}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 var STORE_KEY = "legal_review_grid_v1";
 var page = document.getElementById("rg");
 var ROWS = [], TASKS = {}, LINKS = {};
-var state = { q: "", tab: "all", sel: null, question: 1 };
+var state = { q: "", tab: skPrefs.now.start || "all", sel: null, question: 1, sections: skPrefs.now.sections };
 var TABS = [["all", "All"], ["verify", "To verify"], ["conflict", "Conflicts"], ["verified", "Verified"]];
 var TOKEN = { unverified: "Unverified", not_found: "Not found", conflict: "Conflict", verified: "Verified" };
 var TASK_STATE = { open: "Open", in_progress: "In progress", blocked: "Blocked", done: "Done" };
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var byId = function (id) { return document.getElementById(id); };
 var C = function (r) { return r.cells || {}; };
 var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
 var questions = function () { var seen = {}, out = []; ROWS.forEach(function (r) { var c = C(r); if (!seen[c.q]) { seen[c.q] = 1; out.push({ q: c.q, label: c.question }); } }); return out.sort(function (a, b) { return a.q - b.q; }); };
@@ -168,7 +273,10 @@ var match = function (r) { return inTab(r, state.tab) && hit(r); };
 var count = function (t) { return ROWS.filter(function (r) { return inTab(r, t); }).length; };
 /* The word a listed answer carries: none once verified, none for an absence (its answer already says Not found). */
 var worded = function (c) { return c.state === "unverified" || c.state === "conflict"; };
-var tok = function (s) { var t = el("span", "rg-tok", TOKEN[s] || s); t.setAttribute("data-tok", s); return t; };
+/* A state's tone and icon. Red is two passages that disagree; what waits for a person is told by an eye, never by a tint. */
+var SIGN = { conflict: ["fault", "alert-circle"], unverified: ["info", "eye"], not_found: ["muted", "minus-circle"], verified: ["muted", "check"] };
+var signOf = function (s, size, quiet) { return skIcon(SIGN[s][1], quiet ? null : SIGN[s][0], TOKEN[s], size); };
+var tok = function (s, quiet) { var t = skEl("span", "rg-tok"); t.setAttribute("data-tok", s); t.append(signOf(s, 14, quiet), skEl("span", null, TOKEN[s] || s)); return t; };
 var answerText = function (c) { return c.state === "not_found" ? "Not found" : c.answer; };
 /* The passage an answer stands on: once a person says which governs a conflict, that one; the other stays, overruled. */
 var cited = function (c) { return c.governs === "alt" ? { quote: c.alt_quote, locator: c.alt_locator } : { quote: c.quote, locator: c.locator }; };
@@ -349,41 +457,42 @@ var findLinks = function () {
 };
 
 
-/* ---- header ---- */
+/* ---- where it is from ---- */
 var drawTop = function () {
-  document.getElementById("rg-matter").textContent = MODE === "live" ? "Review grid" : SAMPLE.matter || "Review grid";
-  var meta = document.getElementById("rg-meta");
-  meta.textContent = "";
-  [["Documents", String(docs().length)], ["Questions", String(questions().length)], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]].concat(PARTIAL ? [["Rows", "Partial"]] : []).forEach(function (m) { var d = el("div"); d.append(el("dt", null, m[0]), el("dd", null, m[1])); meta.append(d); });
+  var src = byId("rg-src"), chip = MODE !== "live" ? "Sample" : PARTIAL ? "Partial" : "", n = docs().length, m = questions().length;
+  src.textContent = "";
+  if (chip) { var c = skEl("span", "u-chip", chip); c.setAttribute("data-tone", MODE === "live" ? "warn" : "muted"); c.setAttribute("data-tint", ""); src.append(c); }
+  src.append(skDots(skEl("span"), [MODE === "live" ? "Live" : "", n + (n === 1 ? " document" : " documents"), m + (m === 1 ? " question" : " questions"), MODE === "live" ? "" : SAMPLE.matter].filter(Boolean)));
 };
 
-/* ---- the grid (wide) and the by-question list (narrow) ---- */
-var body = document.getElementById("rg-body");
+/* ---- the grid, or where the list is 640px or less one question at a time ---- */
+var body = byId("rg-body"), listEl = byId("rg-list");
+var asList = function () { return (listEl.clientWidth || innerWidth) <= 640; };
 var cells = function () { return Array.prototype.slice.call(body.querySelectorAll("[data-id]")); };
+var answerNode = function (c) { var a = skEl("span", "rg-a"); answerText(c).split(" \u00b7 ").forEach(function (part) { a.append(skEl("span", null, part)); }); return a; };
+var none = function (on) { byId("rg-none").hidden = !on; };
 var drawGrid = function () {
   var qs = questions(), ds = docs().filter(function (d) { return qs.some(function (q) { var r = cellAt(d.doc, q.q); return r && match(r); }); });
-  var wrap = el("div", "rg-scroll");
-  var table = el("table", "rg-grid"); table.setAttribute("role", "grid"); table.setAttribute("aria-label", "Answers by document and question");
-  var cg = el("colgroup"); cg.append(el("col", "rg-cdoc")); qs.forEach(function () { cg.append(el("col")); }); table.append(cg);
-  var head = el("thead"), hr = el("tr"); hr.append(el("th", null, "Document"));
-  qs.forEach(function (q) { var th = el("th", null, q.label); th.setAttribute("scope", "col"); hr.append(th); });
-  head.append(hr); table.append(head);
-  var tb = el("tbody");
-  if (!ds.length) { var tr0 = el("tr"), td0 = el("td", "rg-none", "No answers match"); td0.colSpan = qs.length + 1; tr0.append(td0); tb.append(tr0); }
+  // Over a third in conflict: the icon alone says it, or the grid is one red field.
+  var loud = ROWS.filter(function (r) { return C(r).state === "conflict"; }).length * 3 > ROWS.length;
+  body.textContent = ""; none(!ds.length); if (!ds.length) return;
+  var table = skEl("table", "sk-mx rg-mx"); table.setAttribute("aria-label", "Answers by document and question"); table.style.setProperty("--rg-cols", String(qs.length));
+  var head = skEl("thead"), hr = skEl("tr"), tb = skEl("tbody"), corner = skEl("th", null, "Document"); corner.setAttribute("scope", "col"); hr.append(corner);
+  qs.forEach(function (q) { var th = skEl("th", null, q.label); th.setAttribute("scope", "col"); hr.append(th); });
+  head.append(hr);
   ds.forEach(function (d) {
-    var tr = el("tr"), th = el("th"); th.setAttribute("scope", "row");
-    var dc = el("div", "rg-doc"); dc.append(el("span", "rg-doc-n", d.counterparty), el("span", "rg-doc-s", d.doc + " " + d.version)); th.append(dc); tr.append(th);
+    var tr = skEl("tr"), th = skEl("th", null, d.counterparty); th.setAttribute("scope", "row"); th.append(skEl("small", null, d.doc + " " + d.version)); tr.append(th);
     qs.forEach(function (q) {
-      var td = el("td"), r = cellAt(d.doc, q.q);
+      var td = skEl("td"), r = cellAt(d.doc, q.q);
       if (r) {
-        var c = C(r), b = el("button", "rg-cell"); b.type = "button";
-        b.setAttribute("data-id", r.id); b.setAttribute("data-state", c.state); b.setAttribute("aria-selected", String(r.id === state.sel));
+        var c = C(r), b = skEl("button", "sk-cell rg-cell"), dim = !match(r); b.type = "button";
+        b.setAttribute("data-id", r.id); b.setAttribute("data-state", c.state); b.setAttribute("data-tone", SIGN[c.state][0]); b.setAttribute("aria-current", String(r.id === state.sel));
         b.setAttribute("aria-label", d.counterparty + ", " + q.label + ": " + answerText(c) + ", " + TOKEN[c.state]);
         b.tabIndex = r.id === state.sel ? 0 : -1;
-        if (!match(r)) b.setAttribute("data-dim", "");
-        var a = el("span", "rg-a"); answerText(c).split(" \u00b7 ").forEach(function (part) { a.append(el("span", null, part)); });
-        b.append(a);
-        if (worded(c)) b.append(tok(c.state));
+        if (dim) b.setAttribute("data-dim", "");
+        if (dim || loud || c.state !== "conflict") b.setAttribute("data-fine", "");
+        b.append(answerNode(c));
+        if (worded(c)) b.append(tok(c.state, dim));
         b.addEventListener("click", function () { select(r.id, true); });
         td.append(b);
       }
@@ -391,40 +500,37 @@ var drawGrid = function () {
     });
     tb.append(tr);
   });
-  table.append(tb); wrap.append(table);
-  body.textContent = ""; body.append(wrap);
+  table.append(head, tb); body.append(table);
 };
 var drawByQuestion = function () {
   var qs = questions(); if (!qs.some(function (q) { return q.q === state.question; })) state.question = qs.length ? qs[0].q : 1;
   var at = qs.findIndex(function (q) { return q.q === state.question; });
-  var bar = el("div", "rg-q");
-  var pick = button((qs[at] ? qs[at].label : "Question") + " \u25be", "soft", function () {
+  var bar = skEl("div", "rg-q");
+  var pick = skButton(qs[at] ? qs[at].label : "Question", "soft", function () {
     Promise.resolve(pill.select({ title: "Question", options: qs.map(function (q) { return { id: String(q.q), label: q.label }; }) })).then(function (v) {
       var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id; if (!id) return;
       state.question = Number(id); drawList(); var chosen = body.querySelector("button"); if (chosen) chosen.focus({ preventScroll: true });
     }).catch(function () {});
-  });
+  }, { menu: true });
   pick.setAttribute("aria-label", "Question: " + (qs[at] ? qs[at].label : ""));
-  bar.append(pick, el("span", "rg-q-n", (at + 1) + " of " + qs.length));
-  var ul = el("ul", "rg-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", "Answers");
+  bar.append(pick, skEl("span", null, (at + 1) + " of " + qs.length));
+  var ul = skEl("div"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", "Answers");
   var rows = ROWS.filter(function (r) { return C(r).q === state.question && match(r); });
-  if (!rows.length) ul.append(el("li", "rg-none", "No answers match"));
   rows.forEach(function (r) {
-    var c = C(r), li = el("li", "rg-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", r.id); li.setAttribute("data-state", c.state); li.setAttribute("aria-selected", String(r.id === state.sel)); li.tabIndex = r.id === state.sel || (!row(state.sel) && r === rows[0]) ? 0 : -1;
-    var m = el("div", "rg-row-m"), s = el("span", "rg-row-s");
-    s.append(el("span", null, c.doc), el("span", null, c.locator));
-    m.append(el("span", "rg-row-t", c.counterparty), el("span", "rg-row-a", answerText(c)), s);
-    var right = el("div", "rg-row-r"); if (worded(c)) right.append(tok(c.state)); right.append(el("span", "rg-chev", "\u203a"));
-    li.append(m, right);
+    var c = C(r), li = skEl("div", "sk-row rg-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", r.id); li.setAttribute("aria-selected", String(r.id === state.sel)); li.tabIndex = r.id === state.sel || (!rows.some(function (x) { return x.id === state.sel; }) && r === rows[0]) ? 0 : -1;
+    var m = skEl("span", "u-clip"), w = skEl("span", "sk-w", worded(c) ? TOKEN[c.state] : "");
+    if (worded(c)) w.setAttribute("data-tone", SIGN[c.state][0]);
+    var at = skEl("span", "sk-m"); at.append(skDots(skEl("span"), [c.doc, c.locator].filter(Boolean))); m.append(skEl("span", "sk-t", c.counterparty), answerNode(c), at);
+    li.append(signOf(c.state), m, w);
     li.addEventListener("click", function () { select(r.id, true); });
     ul.append(li);
   });
-  body.textContent = ""; body.append(bar, ul);
+  body.textContent = ""; body.append(bar); none(!rows.length); if (rows.length) body.append(ul);
 };
-var drawList = function () { if (narrow()) drawByQuestion(); else drawGrid(); };
+var drawList = function () { var l = asList(); listEl.setAttribute("data-mode", l ? "list" : "matrix"); if (l) drawByQuestion(); else drawGrid(); };
 var move = function (dr, dc) {
   var r = row(state.sel); if (!r) return;
-  if (narrow()) { var all = cells(); var i = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; }); var to = all[Math.max(0, Math.min(all.length - 1, i + dr))]; if (to) { select(to.getAttribute("data-id"), false); focusSel(); } return; }
+  if (asList()) { var all = cells(); var i = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; }); var to = all[Math.max(0, Math.min(all.length - 1, i + dr))]; if (to) { select(to.getAttribute("data-id"), false); focusSel(); } return; }
   var qs = questions().map(function (q) { return q.q; }), ds = docs().map(function (d) { return d.doc; });
   var di = ds.indexOf(C(r).doc) + dr, qi = qs.indexOf(C(r).q) + dc;
   if (di < 0 || di >= ds.length || qi < 0 || qi >= qs.length) return;
@@ -435,9 +541,9 @@ body.addEventListener("keydown", function (e) {
   var k = e.key;
   if (k === "ArrowDown") { e.preventDefault(); move(1, 0); }
   else if (k === "ArrowUp") { e.preventDefault(); move(-1, 0); }
-  else if (k === "ArrowRight" && !narrow()) { e.preventDefault(); move(0, 1); }
-  else if (k === "ArrowLeft" && !narrow()) { e.preventDefault(); move(0, -1); }
-  else if (k === "Enter" && narrow()) { e.preventDefault(); select(state.sel, true); }
+  else if (k === "ArrowRight" && !asList()) { e.preventDefault(); move(0, 1); }
+  else if (k === "ArrowLeft" && !asList()) { e.preventDefault(); move(0, -1); }
+  else if (k === "Enter" && asList()) { e.preventDefault(); select(e.target.closest("[data-id]") ? e.target.closest("[data-id]").getAttribute("data-id") : state.sel, true); }
 });
 
 /* ---- actions ---- */
@@ -494,18 +600,19 @@ var exportCsv = function () {
   var rows = ROWS.filter(match).map(function (r) { var c = C(r); return [c.doc, c.counterparty, c.version, c.question, answerText(c), cited(c).locator, TOKEN[c.state], c.reviewer || "", c.checked || ""]; });
   Promise.resolve(pill.export.csv({ filename: "review-grid.csv", rows: [head].concat(rows) })).catch(function () {});
 };
-var moreMenu = function (r) {
+var moreMenu = function (r, at) {
   var c = C(r);
-  Promise.resolve(pill.menu([{ id: "copy", label: "Copy citation" }, { id: "csv", label: "Export grid CSV" }, { id: "undo", label: "Withdraw verification", disabled: c.state !== "verified" }])).then(function (id) {
+  skMenu(at, [{ id: "copy", label: "Copy citation" }, { id: "csv", label: "Export grid CSV" }, "-", { id: "undo", label: "Withdraw verification", disabled: c.state !== "verified" }]).then(function (id) {
     if (id === "copy") Promise.resolve(pill.clipboard.write(c.counterparty + " " + c.title + " " + c.version + ", " + cited(c).locator + ": \u201c" + (cited(c).quote || "") + "\u201d")).then(function (ok) { say(ok ? "Citation copied" : "Copy did not work"); });
     else if (id === "csv") exportCsv();
     else if (id === "undo") unverify(r);
-  }).catch(function () {});
+  });
 };
 
-/* ---- inspector ---- */
-var insp = document.getElementById("rg-insp");
-var sec = function (label) { var s = el("section", "u-insp-sec rg-sec"); if (label) s.append(el("span", "u-insp-lab", label)); return s; };
+/* ---- the detail ---- */
+var insp = byId("rg-insp"), detail = byId("rg-detail");
+var facts = function (pairs) { var dl = skEl("dl", "sk-dl"); pairs.forEach(function (p) { dl.append(skEl("dt", null, p[0]), skEl("dd", null, p[1] || "\u2014")); }); return dl; };
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
 var historyOf = function (r) {
   var c = C(r), base = [];
   if (MODE !== "live") {
@@ -517,64 +624,49 @@ var historyOf = function (r) {
   return base.concat(logged(r));
 };
 var drawInsp = function () {
-  insp.textContent = "";
-  var r = row(state.sel);
-  if (!r) { insp.append(el("p", "rg-none", "Pick an answer")); return; }
+  // A section the member folded stays folded as the detail is drawn again.
+  var shut = Array.prototype.map.call(detail.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+  var r = row(state.sel), sign = byId("rg-sign"), acts = byId("rg-acts"), more = byId("rg-more");
+  detail.textContent = sign.textContent = acts.textContent = "";
+  more.hidden = byId("rg-foot").hidden = !r;
+  if (!r) { byId("rg-title").textContent = "Pick an answer"; return; }
   var c = C(r);
-  var pbar = el("div", "rg-pbar");
-  var back = button("\u2039 All answers", "quiet", function () { goBack(); });
-  var more1 = button("\u22ef", "quiet rg-more", function () { moreMenu(r); }); more1.setAttribute("aria-label", "More for " + c.doc);
-  pbar.append(back, el("span", "rg-pid", c.doc + " " + c.version), more1);
-  var head = el("header", "u-insp-head rg-ih"), k = el("div", "u-insp-meta rg-ik");
-  k.append(el("span", null, c.doc + " " + c.version));
-  var more = button("\u22ef", "quiet rg-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + c.doc); k.append(more);
-  var acts = el("div", "u-insp-acts rg-acts");
-  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
-  if (c.state !== "verified" && c.state !== "conflict") acts.append(button(c.state === "not_found" ? "Confirm not found" : "Verify", "quiet", function () { verify(r); }, "check-square"));
-  head.append(k, el("h2", "u-insp-title rg-it", c.question), el("p", "rg-is", c.counterparty + " " + c.title), acts);
-  insp.append(pbar, head);
+  sign.append(signOf(c.state)); byId("rg-title").textContent = c.question; more.setAttribute("aria-label", "More for " + c.doc);
+  acts.append(skButton("Discuss", "pri", function () { discuss(r); }, { icon: "message" }));
+  if (c.state !== "verified" && c.state !== "conflict") acts.append(skButton(c.state === "not_found" ? "Confirm not found" : "Verify", "quiet", function () { verify(r); }));
 
-  var a = sec("Answer"); var av = el("p", "rg-ans", answerText(c)); av.setAttribute("data-state", c.state); a.append(av);
+  detail.append(skDots(skEl("p", "sk-lead"), [c.doc + " " + c.version, c.counterparty, c.title].filter(Boolean)), skEl("p", "rg-ans", answerText(c)));
   if (c.state === "conflict") {
-    var call = el("div", "rg-call"), ch = el("div", "rg-call-h"); ch.append(el("span", null, "Conflict"), el("span", null, "2 passages"));
-    call.append(ch);
+    var call = skCall(detail, "fault", "alert-circle", "Conflict", "2 passages"), passages = skEl("div");
     [{ which: "primary", quote: c.quote, locator: c.locator, answer: c.quote_answer }, { which: "alt", quote: c.alt_quote, locator: c.alt_locator, answer: c.alt_answer }].forEach(function (p) {
-      var pass = el("div", "rg-pass");
-      pass.append(el("span", "rg-loc", p.locator), button("Governs", "quiet rg-gov", function () { verify(r, p.which); }));
-      pass.lastChild.setAttribute("aria-label", p.locator + " governs");
+      var pass = skEl("div", "rg-pass"), gov = skButton("Governs", "quiet", function () { verify(r, p.which); });
+      gov.setAttribute("aria-label", p.locator + " governs");
       /* a passage with no reading of its own has no answer to stand for: Discuss it instead */
-      if (!p.answer) { pass.lastChild.disabled = true; pass.lastChild.setAttribute("aria-disabled", "true"); }
-      pass.append(el("p", null, "\u201c" + (p.quote || "") + "\u201d"));
-      if (p.answer) { var read = el("div", "rg-read"); read.append(el("span", null, "Reads"), el("span", null, p.answer)); pass.append(read); }
-      call.append(pass);
+      if (!p.answer) { gov.disabled = true; gov.setAttribute("aria-disabled", "true"); }
+      pass.append(skEl("span", "rg-loc", p.locator), gov, skEl("p", "u-prose", "\u201c" + (p.quote || "") + "\u201d"));
+      if (p.answer) pass.append(facts([["Reads", p.answer]]));
+      passages.append(pass);
     });
-    a.append(call);
+    call.append(passages);
   } else if (cited(c).quote) {
-    var on = cited(c), q = el("blockquote", "rg-quote"); q.append(el("span", "rg-loc", on.locator), el("p", null, "\u201c" + on.quote + "\u201d")); a.append(q);
-    var off = overruled(c);
-    if (off) { var oq = el("blockquote", "rg-quote rg-over"); oq.append(el("span", "rg-loc", "Overruled \u00b7 " + off.locator), el("p", null, "\u201c" + (off.quote || "") + "\u201d")); a.append(oq); }
-  } else a.append(el("p", "rg-searched", cited(c).locator));
-  insp.append(a);
+    var cite = function (cls, at, quote) { var q = skEl("div", "rg-cite" + cls); q.append(skEl("span", "rg-loc", at), skEl("p", "u-prose", "\u201c" + quote + "\u201d")); detail.append(q); };
+    var on = cited(c), off = overruled(c);
+    cite("", on.locator, on.quote);
+    if (off) cite(" rg-over", "Overruled \u00b7 " + off.locator, off.quote || "");
+  } else detail.append(skEl("p", "rg-loc rg-searched", cited(c).locator));
 
-  var f = sec("Details"), dl = el("dl", "u-insp-kv");
-  [["State", TOKEN[c.state]], ["Reviewer", c.reviewer || "\u2014"], ["Checked", c.checked || "\u2014"], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]].forEach(function (p) { var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w); });
-  f.append(dl); insp.append(f);
+  if (shows("details")) skSec(detail, "Details").append(facts([["State", TOKEN[c.state]], ["Reviewer", c.reviewer], ["Checked", c.checked]]));
 
-  var t = c.task && TASKS[c.task];
-  if (LINKS.thread || LINKS.outcome || t) {
-    var ls = sec("Linked in Pill"), wrap = el("div", "u-insp-links");
-    var add = function (k, v, s, go) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, k), el("span", null, v), el("span", null, s)); if (go) b.addEventListener("click", go); else b.disabled = true; wrap.append(b); };
-    if (LINKS.thread) add("Discussion", LINKS.threadTitle, "\u203a", function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
-    if (LINKS.outcome) add("Outcome", LINKS.outcomeTitle, "\u203a", function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
-    if (t) add("Task", t.title, TASK_STATE[t.state] || t.state, null);
-    ls.append(wrap); insp.append(ls);
-  }
-  var hs = sec("History"), tl = el("div"); hs.append(tl); insp.append(hs);
-  pill.ui.timeline(tl, { label: "History for " + c.doc + " " + c.question, events: historyOf(r) });
-  var foot = el("div", "u-actionbar rg-pfoot");
-  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
-  if (c.state !== "verified" && c.state !== "conflict") foot.append(button(c.state === "not_found" ? "Confirm not found" : "Verify", "quiet", function () { verify(r); }));
-  insp.append(foot);
+  var t = c.task && TASKS[c.task], wrap = skEl("div", "u-insp-links");
+  var add = function (k, v, s, press) { var b = skEl(press ? "button" : "div", "u-insp-link rg-link"), e = skEl("span", null, s); if (press) { b.type = "button"; b.addEventListener("click", press); e.append(skIcon("chevron-right", null, null, 14)); } b.append(skEl("span", null, k), skEl("span", null, v), e); wrap.append(b); };
+  if (LINKS.thread) add("Discussion", LINKS.threadTitle, "", function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
+  if (LINKS.outcome) add("Outcome", LINKS.outcomeTitle, "", function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
+  if (t) add("Task", t.title, TASK_STATE[t.state] || t.state, null);
+  if (wrap.children.length) skSec(detail, "Linked in Pill").append(wrap);
+
+  var h = historyOf(r);
+  if (h.length && shows("history")) { var tl = skEl("div"); skSec(detail, "History", String(h.length)).append(tl); pill.ui.timeline(tl, { label: "History for " + c.doc + " " + c.question, events: h }); }
+  Array.prototype.forEach.call(detail.querySelectorAll(".u-isec-t"), function (x) { if (shut.indexOf(x.textContent) >= 0) x.click(); });
 };
 
 /* ---- the keyboard's place ---- */
@@ -596,28 +688,28 @@ drawList = keeping(body, drawList);
 drawInsp = keeping(insp, drawInsp);
 
 /* ---- frame ---- */
-var split = pill.ui.splitPane(document.getElementById("rg-split"), { label: "Review grid", detail: 324, min: 300, max: 520, fill: true, stack: 860, backButton: false, show: "list" });
-var listY = 0;
-var markNarrow = function () { var was = page.hasAttribute("data-narrow"); if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); if (was !== page.hasAttribute("data-narrow")) drawList(); };
-var goBack = function () {
-  page.removeAttribute("data-detail"); split.show("list");
-  requestAnimationFrame(function () { var se = document.scrollingElement; if (se) se.scrollTop = listY; var s = body.querySelector('[data-id="' + escId(state.sel) + '"]'); if (s) s.focus({ preventScroll: true }); });
-};
+var split = pill.ui.splitPane(byId("rg-split"), { label: "Review grid", detail: 324, min: 300, max: 520, fill: true, stack: 1000, show: "list", onBack: function () {
+  // Back to the cell, once the kit has looked for a row.
+  Promise.resolve().then(function () { var b = body.querySelector('[aria-current="true"]'); if (b) b.focus(); });
+} });
 var select = function (id, open) {
   state.sel = id;
-  var r = row(id); if (r && narrow()) state.question = C(r).q;
-  cells().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
-  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
-  if (narrow() && open) { var se = document.scrollingElement; listY = se ? se.scrollTop : 0; page.setAttribute("data-detail", ""); split.show("detail"); if (se) se.scrollTop = 0; }
+  var r = row(id), l = asList(); if (r && l) state.question = C(r).q;
+  cells().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute(l ? "aria-selected" : "aria-current", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp(); detail.scrollTop = 0;
+  if (narrow() && open) { split.show("detail"); if (document.activeElement !== document.body) byId("rg-back").focus(); }
 };
-var bar = pill.ui.filterBar(document.getElementById("rg-filter"), {
-  label: "Answers", placeholder: "Search document, clause, answer\u2026", shortcut: "/",
-  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
-  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
-});
-document.getElementById("rg-csv").addEventListener("click", exportCsv);
-var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawTop(); drawList(); drawInsp(); split.update({}); };
-addEventListener("resize", markNarrow);
+var tabList = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.tabs(byId("rg-tabs"), { label: "Answers", tabs: tabList(), active: state.tab, onChange: function (t) { state.tab = t; drawList(); } });
+skSearch({ field: byId("rg-find"), tabs: byId("rg-tabs"), input: byId("rg-sq"), button: byId("rg-search"), onInput: function (q) { state.q = q; drawList(); } });
+byId("rg-csv").addEventListener("click", exportCsv);
+byId("rg-more").addEventListener("click", function () { var r = row(state.sel); if (r) moreMenu(r, byId("rg-more")); });
+var redraw = function () { bar.update({ tabs: tabList(), active: state.tab }); drawTop(); drawList(); drawInsp(); split.update({}); };
+var wasList = asList();
+addEventListener("resize", function () { var now = asList(); if (now !== wasList) { wasList = now; drawList(); } });
+// A setting changed while it is open: that one alone, so what was filtered here since stays.
+var prefs = skPrefs.now;
+skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; state.sections = p.sections; prefs = p; redraw(); });
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -625,7 +717,6 @@ document.addEventListener("keydown", function (e) {
   else if (e.key === "v") { var v = row(state.sel); if (v && C(v).state !== "verified" && C(v).state !== "conflict") { e.preventDefault(); verify(v); } }
 });
 /* First draw: the store's own preview edits and log, then one read that decides sample or live; ready once drawn. */
-markNarrow();
 redraw();
 var readied = false;
 var ready = function () { if (readied) return; readied = true; pill.ready(); };

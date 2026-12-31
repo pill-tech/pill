@@ -9,11 +9,11 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import { runBundle } from "./stock-view-harness.mjs";
 import { load } from "./ts.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
-const { ICON_NAMES } = await load("sidebar-pages/icons");
+const { ICON_NAMES, KIT_ICON_NAMES } = await load("sidebar-pages/icons");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../../crates/hub/stock_views/legal");
 const VIEWS = {
@@ -37,12 +37,14 @@ const inline = (html) => {
   return JSON.parse(m[1]);
 };
 const cellsOf = (sample, slot) => sample.slots[slot].items.map((r) => ({ id: r.id, ...r.cells }));
+/** What a View adds to the shared sheet and script, which have a test of their own (stock-views-kit3-shared.test.mjs). */
+const ownOf = (html) => html.replace(/\/\*sheet:begin\*\/[\s\S]*\/\*sheet:end\*\//, "").replace(/\/\*parts:begin\*\/[\s\S]*\/\*parts:end\*\//, "");
 const DAY = 86_400_000;
 const utc = (iso) => Date.parse(`${iso}T00:00:00Z`);
 
 test("legal: exactly the three packages, each manifest, bundle and sample alone", () => {
   assert.deepEqual(readdirSync(ROOT).sort(), Object.keys(VIEWS).sort());
-  for (const slug of Object.keys(VIEWS)) assert.deepEqual(readdirSync(join(ROOT, slug)).sort(), ["index.html", "manifest.json", "sample.json"], slug);
+  for (const slug of Object.keys(VIEWS)) assert.deepEqual(readdirSync(join(ROOT, slug)).sort(), ["customize.ids.json", "index.html", "manifest.json", "sample.json"], slug);
 });
 
 test("legal: each manifest holds to the closed Step 0 schema, on a project's sidebar, with frozen contracts and a kit icon", () => {
@@ -50,7 +52,8 @@ test("legal: each manifest holds to the closed Step 0 schema, on a project's sid
     const { manifest: m } = pkg(slug);
     assert.deepEqual(Object.keys(m).sort(), [...KEYS].sort(), `${slug}: closed keys`);
     assert.equal(m.spec, 2);
-    assert.equal(m.kit, 2);
+    assert.equal(m.kit, 3);
+    assert.equal(m.template_version, "2.0.0");
     assert.equal(m.template_id, `legal.${slug}`);
     assert.match(m.template_version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
     assert.equal(m.niche, "legal");
@@ -77,13 +80,13 @@ test("legal: each manifest holds to the closed Step 0 schema, on a project's sid
 test("legal: each bundle passes the publish lint, names only kit icons and bakes in no record id", () => {
   for (const slug of Object.keys(VIEWS)) {
     const { html } = pkg(slug);
-    assert.deepEqual(lintPage(html), [], slug);
+    assert.deepEqual(lintPage(html, { kit: 3 }), [], slug);
     assert.ok(Buffer.byteLength(html) < 256 * 1024, `${slug}: a light bundle`);
     assert.ok(!/<h1\b/i.test(html), `${slug}: no h1`);
-    for (const [, name] of html.matchAll(/icon\("([a-z-]+)"\)/g)) assert.ok(ICON_NAMES.includes(name), `${slug}: icon ${name}`);
-    for (const [, name] of html.matchAll(/\}, "([a-z-]+)"\)/g)) assert.ok(ICON_NAMES.includes(name), `${slug}: button icon ${name}`);
+    for (const [, name] of html.matchAll(/skIcon\("([a-z-]+)"/g)) assert.ok(KIT_ICON_NAMES.includes(name), `${slug}: icon ${name}`);
+    for (const [, name] of html.matchAll(/\{ icon: "([a-z-]+)"/g)) assert.ok(KIT_ICON_NAMES.includes(name), `${slug}: button icon ${name}`);
     assert.ok(!/\b(thr|out|prj|itm|spg|ask|del)_[0-9A-HJKMNP-TV-Z]{26}\b/.test(html), `${slug}: no record id`);
-    assert.ok(!/[.-]dot\b|border-radius:\s*50%/.test(html), `${slug}: no status dots`);
+    assert.ok(!/[.-]dot\b|border-radius:\s*50%/.test(ownOf(html)), `${slug}: no status dots`);
   }
 });
 
@@ -101,7 +104,8 @@ test("legal: each bundle reads every slot through pill.contract, keeps its sampl
     assert.match(html, /Not legal advice|not legal advice/, `${slug}: the brief says counsel reviews`);
     assert.match(html, /pill\.ready\(\)/);
     assert.match(html, /pill\.call\("record\.rows", args\)/, `${slug}: linked discussion and outcome by title, id and title alone`);
-    assert.ok(html.includes("\\u2039 All "), `${slug}: the phone's back reads "‹ All …"`);
+    assert.match(html, /class="u-ib u-bar-back" id="[a-z]+-back" aria-label="Back to all [a-z]+"><pill-icon name="chevron-left">/, `${slug}: the phone's back is an icon that says where it goes`);
+    assert.doesNotMatch(ownOf(html), /\\u2039|\\u203a|\\u25be|\\u22ef|[\u2039\u203a\u25be\u22ef]/, `${slug}: no sign is typed`);
   }
 });
 
@@ -209,84 +213,10 @@ const DISCUSS_MOST = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160,
 const LIST_MOST = 100;
 const flush = async (n = 12) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 
-/* ---------------- a small DOM: enough for these Views, no more ---------------- */
-class Node {
-  constructor(doc) { this.ownerDocument = doc; this.parentElement = null; }
-  get lastChild() { return null; }
-}
-class Text extends Node {
-  constructor(doc, t) { super(doc); this.nodeType = 3; this.data = String(t); }
-  get textContent() { return this.data; }
-  set textContent(v) { this.data = String(v); }
-}
-class El extends Node {
-  constructor(doc, tag) {
-    super(doc);
-    this.nodeType = 1; this.tagName = tag.toUpperCase(); this.attrs = new Map(); this.children = []; this.listeners = {};
-    this.tabIndex = -1; this.type = ""; this.disabled = false; this.colSpan = 1; this.style = {};
-    const cls = new Set();
-    this.classList = { add: (...c) => c.forEach((x) => cls.add(x)), remove: (...c) => c.forEach((x) => cls.delete(x)), contains: (c) => cls.has(c) };
-    Object.defineProperty(this, "className", { get: () => [...cls].join(" "), set: (v) => { cls.clear(); String(v).split(/\s+/).filter(Boolean).forEach((x) => cls.add(x)); } });
-  }
-  get id() { return this.getAttribute("id") || ""; }
-  setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === "class") this.className = v; }
-  getAttribute(k) { return k === "class" ? this.className : this.attrs.has(k) ? this.attrs.get(k) : null; }
-  hasAttribute(k) { return k === "class" ? !!this.className : this.attrs.has(k); }
-  removeAttribute(k) { this.attrs.delete(k); }
-  append(...nodes) { for (let n of nodes) { if (typeof n === "string") n = new Text(this.ownerDocument, n); if (n.parentElement) n.parentElement.children = n.parentElement.children.filter((c) => c !== n); n.parentElement = this; this.children.push(n); } }
-  get lastChild() { return this.children[this.children.length - 1] || null; }
-  get textContent() { return this.children.map((c) => c.textContent).join(""); }
-  set textContent(v) { this.children = []; if (v !== "" && v != null) this.append(new Text(this.ownerDocument, v)); }
-  get elements() { return this.children.filter((c) => c.nodeType === 1); }
-  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
-  removeEventListener() {}
-  dispatch(type, init = {}) { const e = { type, target: this, key: init.key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} }; for (const fn of this.listeners[type] || []) fn(e); return e; }
-  click() { return this.dispatch("click"); }
-  focus() { this.ownerDocument.activeElement = this; }
-  scrollIntoView() {} scrollTo() {}
-  matches(sel) { return sel.split(",").some((s) => simple(this, s.trim())); }
-  closest(sel) { for (let at = this; at && at.nodeType === 1; at = at.parentElement) if (at.matches(sel)) return at; return null; }
-  querySelectorAll(sel) { const out = []; const walk = (n) => n.elements.forEach((c) => { if (c.matches(sel)) out.push(c); walk(c); }); walk(this); return out; }
-  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-}
-/** One compound selector: tag, .class, [attr] and [attr="value"], with no combinators (these Views use none). */
-function simple(el, s) {
-  const m = /^([a-z0-9-]*)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)$/i.exec(s);
-  if (!m) throw new Error(`stand-in DOM: selector ${s}`);
-  if (m[1] && el.tagName.toLowerCase() !== m[1].toLowerCase()) return false;
-  for (const c of m[2].split(".").filter(Boolean)) if (!el.classList.contains(c)) return false;
-  for (const [, k, v] of m[3].matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)) { if (!el.hasAttribute(k)) return false; if (v !== undefined && el.getAttribute(k) !== v) return false; }
-  return true;
-}
-class Doc {
-  constructor() { this.documentElement = new El(this, "html"); this.body = new El(this, "body"); this.documentElement.append(this.body); this.listeners = {}; this.scrollingElement = { scrollTop: 0 }; this.activeElement = null; }
-  createElement(t) { return new El(this, t); }
-  createTextNode(t) { return new Text(this, t); }
-  getElementById(id) { return this.documentElement.querySelectorAll("[id]").find((e) => e.id === id) || null; }
-  querySelectorAll(s) { return this.documentElement.querySelectorAll(s); }
-  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
-}
-/** The bundle's markup (its `<main>`), as elements: tags and attributes only, which is all of it. */
-function mountMarkup(doc, html) {
-  const main = html.slice(0, html.indexOf("<style>"));
-  const stack = [doc.body];
-  for (const [, close, tag, attrs, text] of main.matchAll(/<(\/?)([a-z0-9]+)([^>]*)>|([^<]+)/gi)) {
-    if (text !== undefined) { if (text.trim()) stack.at(-1).append(text.trim()); continue; }
-    if (close) { stack.pop(); continue; }
-    const el = doc.createElement(tag);
-    for (const [, k, v] of attrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) el.setAttribute(k, v ?? "");
-    stack.at(-1).append(el);
-    stack.push(el);
-  }
-}
-
 /* ---------------- a scripted `pill` ---------------- */
-function mount(slug, { width = 1440, slots = {}, writes = [], records = {} } = {}) {
+async function mount(slug, { width = 1440, slots = {}, writes = [], records = {}, holdCalls = false } = {}) {
   const html = read(slug, "index.html");
-  const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
-  const doc = new Doc();
-  mountMarkup(doc, html);
-  const h = { doc, calls: [], toasts: [], briefs: [], confirms: [], timelines: [], diffs: [], selects: [], selectPick: null, held: [], holdCalls: false, ready: 0, bar: null, subs: {}, slots, writes, refused: [], timers: [], records, menuPick: null, stored: {} };
+  const h = { calls: [], toasts: [], briefs: [], confirms: [], timelines: [], diffs: [], selects: [], selectPick: null, held: [], holdCalls, ready: 0, subs: {}, slots, writes, refused: [], timers: [], records, menuPick: null, stored: {} };
   const answer = (slot, op, input, opts) => {
     h.calls.push({ slot, op, input, opts });
     if (op === "list") {
@@ -305,16 +235,15 @@ function mount(slug, { width = 1440, slots = {}, writes = [], records = {} } = {
   };
   const pill = {
     ui: {
-      splitPane(el, o) { el.setAttribute("data-show", o.show || "list"); if (width < o.stack) el.setAttribute("data-stack", ""); return { show(w) { el.setAttribute("data-show", w); }, update() {} }; },
-      filterBar(el, o) { h.bar = { ...o }; return { update(u) { Object.assign(h.bar, u); } }; },
-      timeline(el, o) { h.timelines.push(o); },
+      timeline(el, o) { h.timelines.push(o); return { update() {}, destroy() {} }; },
       /* one changed row, as the kit draws a clause of one line against another */
       diffViewer(host, o) {
         h.diffs.push(o);
-        const make = (cls, ...kids) => { const e = doc.createElement("div"); e.className = cls; e.append(...kids); return e; };
+        const make = (cls, ...kids) => { const e = host.ownerDocument.createElement("div"); e.className = cls; e.append(...kids); return e; };
         const row = make("u-diff-row", make("u-diff-a", make("u-diff-line", o.before.text)), make("u-diff-b", make("u-diff-line", o.after.text)));
         row.setAttribute("data-kind", "change");
         host.append(row);
+        return { update() {}, destroy() {} };
       },
     },
     contract: { call: (...a) => Promise.resolve(answer(...a)), subscribe(slot, fn) { h.subs[slot] = fn; return () => {}; } },
@@ -325,24 +254,25 @@ function mount(slug, { width = 1440, slots = {}, writes = [], records = {} } = {
     call: (name, args) => { const out = { tool: name, read: true, answer: { rows: (h.records[args && args.collection] || []).map((r) => ({ ...r })), next_cursor: null } }; return h.holdCalls ? new Promise((go) => h.held.push(() => go(out))) : Promise.resolve(out); },
     open: () => Promise.resolve(), export: { csv: () => Promise.resolve() }, clipboard: { write: () => Promise.resolve(true) },
   };
-  const ctx = {
-    document: doc, pill, innerWidth: width, console,
-    CSS: { escape: (s) => String(s).replace(/["\\]/g, "\\$&") },
-    requestAnimationFrame: (fn) => setImmediate(fn), addEventListener() {},
-    setTimeout: (fn, ms) => (ms >= 1000 ? (h.timers.push({ fn, ms }), 0) : setTimeout(fn, ms)), Promise, Date, Math, JSON, Object, Array, String, Number, isNaN,
-  };
-  ctx.window = ctx;
-  vm.runInNewContext(script, ctx);
-  h.ids = () => doc.querySelectorAll("[data-id]").map((e) => e.getAttribute("data-id"));
+  // Long waits (the View's retries) are the test's to end; the rest pass by themselves.
+  const clock = { now: () => Date.now(), set: (fn, ms) => (ms >= 1000 ? (h.timers.push({ fn, ms }), 0) : setTimeout(fn, ms)), clear: clearTimeout };
+  const { doc, ui } = await runBundle(html, pill, { width, narrow: width < (slug === "review_grid" ? 1000 : 860), clock });
+  Object.assign(h, { doc, ui });
+  /** Redline Decisions is a grouped list the kit draws; the other two draw their own rows and cells. */
+  const list = ui.groupedLists[0];
+  h.rows = () => list.groups.flatMap((g) => g.rows);
+  h.row = (id) => (list ? h.rows().find((r) => r.id === id) : doc.querySelectorAll("[data-id]").find((e) => e.getAttribute("data-id") === id));
+  Object.defineProperty(h, "bar", { get: () => ui.tabs.find((t) => /^(rg|cr|rd)-tabs$/.test(t.el.id)).opts });
+  h.ids = () => (list ? h.rows().map((r) => r.id) : doc.querySelectorAll("[data-id]").map((e) => e.getAttribute("data-id")));
   h.text = (id) => doc.getElementById(id).textContent;
-  h.pick = (id) => doc.querySelectorAll("[data-id]").find((e) => e.getAttribute("data-id") === id).click();
+  h.pick = (id) => (list ? list.select(id) : h.row(id).click());
   /** Runs the long timers that waited `ms` (the View's retry backoff), as if that time passed. */
   h.after = async (ms) => { const due = h.timers.filter((t) => t.ms === ms); h.timers = h.timers.filter((t) => t.ms !== ms); due.forEach((t) => t.fn()); await flush(30); };
   /** A button by its words or its label, anywhere in the inspector. */
-  h.btn = (label, root = h.doc.body) => root.querySelectorAll(".u-btn").find((x) => x.textContent.trim() === label || x.getAttribute("aria-label") === label) || null;
+  h.btn = (label, root = h.doc.body) => root.querySelectorAll("button").find((x) => x.textContent.trim() === label || x.getAttribute("aria-label") === label) || null;
   h.patches = () => h.calls.filter((c) => c.op === "patch");
   h.act = (label) => {
-    const b = doc.querySelectorAll(".u-btn").find((x) => x.textContent.trim() === label && x.parentElement && x.parentElement.classList.contains("u-insp-acts"));
+    const b = doc.querySelectorAll(".u-btn").find((x) => x.textContent.trim() === label && x.parentElement && x.parentElement.classList.contains("u-acts"));
     assert.ok(b, `a ${label} action`);
     b.click();
   };
@@ -354,6 +284,8 @@ const liveOf = (slug, slot, n = 1, mapId = (id, i) => `${id}-${i}`) => {
   for (let i = 0; i < n; i++) for (const r of items) out.push(n === 1 ? JSON.parse(JSON.stringify(r)) : { ...JSON.parse(JSON.stringify(r)), id: mapId(r.id, i) });
   return out;
 };
+/** Over the list a live View's first word is Live; the sample's is a chip. */
+const saysLive = (h) => { const src = h.doc.querySelector(".sk-src"); return /^Live \u00b7 /.test(src.textContent) && !src.querySelector(".u-chip"); };
 const checkBrief = (b, at) => {
   assert.ok(typeof b.title === "string" && b.title.length >= 1 && b.title.length <= DISCUSS_MOST.title, `${at}: title`);
   for (const k of ["subject", "kind", "instruction", "prompt"]) if (k in b) assert.ok(typeof b[k] === "string" && b[k].length >= 1 && b[k].length <= DISCUSS_MOST[k], `${at}: ${k} ${b[k]?.length}`);
@@ -371,7 +303,7 @@ const RUNS = {
 
 for (const [slug, v] of Object.entries(RUNS)) {
   test(`${slug}: with no slot bound it draws its sample, says so, counts its tabs and says it is ready`, async () => {
-    const h = mount(slug);
+    const h = await mount(slug);
     await flush();
     assert.equal(h.ready, 1);
     assert.equal(h.ids().length, v.rows);
@@ -383,7 +315,7 @@ for (const [slug, v] of Object.entries(RUNS)) {
   });
 
   test(`${slug}: every sample record's Discuss brief fits DISCUSS_MOST and is never sent`, async () => {
-    const h = mount(slug);
+    const h = await mount(slug);
     await flush();
     for (const id of h.ids()) { h.pick(id); h.act("Discuss"); }
     await flush();
@@ -396,14 +328,14 @@ for (const [slug, v] of Object.entries(RUNS)) {
     const items = liveOf(slug, v.slot, n, slug === "review_grid" ? (id, i) => `${id}-${i}` : (id, i) => `${id}-${i}`);
     if (slug === "review_grid") items.forEach((r, k) => { r.cells.doc = `${r.cells.doc}-${Math.floor(k / 36)}`; });
     if (slug === "contract_register") items.forEach((r, k) => { if (r.cells.agreement) r.cells.agreement = `${r.cells.agreement}-${Math.floor(k / 22)}`; });
-    const h = mount(slug, { slots: { [v.slot]: { items } } });
+    const h = await mount(slug, { slots: { [v.slot]: { items } } });
     await flush(30);
     const lists = h.calls.filter((c) => c.op === "list" && c.slot === v.slot);
     assert.equal(lists.length, Math.ceil(items.length / LIST_MOST), "one read per page");
     assert.deepEqual(lists.map((c) => c.input.cursor ?? null), [null, ...lists.slice(1).map((_, i) => String((i + 1) * LIST_MOST))]);
     assert.deepEqual(h.refused, []);
     const words = h.doc.body.textContent;
-    assert.ok(words.includes("Kept in Pill") && !words.includes("Sample"), "says it is live");
+    assert.ok(saysLive(h) && !words.includes("Sample"), "says it is live");
     assert.ok(!words.includes(v.matter), "no sample heading in live mode");
     const drawn = h.ids().length;
     assert.ok(drawn > v.rows, `${drawn} live rows drawn`);
@@ -412,14 +344,14 @@ for (const [slug, v] of Object.entries(RUNS)) {
     h.subs[v.slot]();
     await flush(30);
     assert.equal(h.ids().length, drawn);
-    assert.ok(h.doc.body.textContent.includes("Kept in Pill"));
+    assert.ok(saysLive(h));
   });
 }
 
 test("contract register: a live write names its row's id with a fresh key and revision, and says only what happened", async () => {
   const items = liveOf("contract_register", "register");
   const writes = [{ ok: false, code: "denied" }, { ok: false, code: "unknown_outcome" }, { ok: false, code: "conflict" }, { ok: true, data: { rev: "7" } }];
-  const h = mount("contract_register", { slots: { register: { items } }, writes });
+  const h = await mount("contract_register", { slots: { register: { items } }, writes });
   await flush(20);
   const lists = () => h.calls.filter((c) => c.op === "list").length;
   const row = () => h.doc.querySelectorAll("[data-id]").find((e) => e.getAttribute("data-id") === "AGR-104");
@@ -452,7 +384,7 @@ test("contract register: a live write names its row's id with a fresh key and re
 });
 
 test("contract register: the notice date is its trigger less its notice days, in words and arithmetic", async () => {
-  const h = mount("contract_register");
+  const h = await mount("contract_register");
   await flush();
   h.pick("AGR-104");
   const words = h.text("cr-insp");
@@ -462,18 +394,18 @@ test("contract register: the notice date is its trigger less its notice days, in
 });
 
 test("review grid: a conflict shows both passages and a person says which governs; a phone opens on its question", async () => {
-  const h = mount("review_grid");
+  const h = await mount("review_grid");
   await flush();
   const insp = h.text("rg-insp");
   assert.ok(insp.includes("Liability cap") && insp.includes("\u00a79.2 \u00b7 p.12") && insp.includes("DPA \u00a77.4 \u00b7 p.6"), "the conflict opens first, both passages cited");
-  const phone = mount("review_grid", { width: 390 });
+  const phone = await mount("review_grid", { width: 390 });
   await flush();
   assert.ok(phone.text("rg-body").includes("Liability cap"), "the phone shows the conflict's question");
   assert.equal(phone.ids().length, 6, "one answer per document");
 });
 
 test("redline decisions: a clause whose text did not change is reopened by the definition it depends on", async () => {
-  const h = mount("redline_decisions");
+  const h = await mount("redline_decisions");
   await flush();
   h.pick("cl_02");
   const words = h.text("rd-insp");
@@ -487,7 +419,7 @@ const live = (slug, slot) => ({ [slot]: { items: liveOf(slug, slot) } });
 const insp = (h, id) => h.doc.getElementById(id).textContent;
 
 test("review grid: Governs writes the chosen passage's own reading, keeps the other as overruled, and Withdraw brings the conflict back", async () => {
-  const h = mount("review_grid", { slots: { ...live("review_grid", "answers"), tasks: { items: liveOf("review_grid", "tasks") } } });
+  const h = await mount("review_grid", { slots: { ...live("review_grid", "answers"), tasks: { items: liveOf("review_grid", "tasks") } } });
   await flush(20);
   h.pick("ans_14");
   h.btn("\u00a79.2 \u00b7 p.12 governs").click();
@@ -516,7 +448,7 @@ test("review grid: Governs writes the chosen passage's own reading, keeps the ot
 });
 
 test("review grid: Verify and a confirmed absence write as a person did them, and Withdraw restores what was there", async () => {
-  const h = mount("review_grid", { slots: live("review_grid", "answers") });
+  const h = await mount("review_grid", { slots: live("review_grid", "answers") });
   await flush(20);
   h.pick("ans_04");
   h.act("Verify");
@@ -539,7 +471,7 @@ test("review grid: Verify and a confirmed absence write as a person did them, an
 });
 
 test("redline decisions: Decide writes the disposition; a moved clause offers only Match and Discuss until matched", async () => {
-  const h = mount("redline_decisions", { slots: live("redline_decisions", "clauses") });
+  const h = await mount("redline_decisions", { slots: live("redline_decisions", "clauses") });
   await flush(20);
   h.pick("cl_03");
   h.menuPick = "accepted";
@@ -550,8 +482,8 @@ test("redline decisions: Decide writes the disposition; a moved clause offers on
   assert.equal(w.input.cells.disposition, "accepted");
   assert.equal(w.input.cells.decided_by, null);
   h.pick("cl_09");
-  const acts = h.doc.querySelectorAll(".u-insp-acts")[0];
-  assert.deepEqual(acts.elements.map((b) => b.textContent.trim()), ["Discuss", "Match"]);
+  const acts = h.doc.querySelectorAll(".u-acts")[0];
+  assert.deepEqual(acts.children.map((b) => b.textContent.trim()), ["Discuss", "Match"]);
   assert.equal(h.btn("Decide"), null, "no Decide anywhere for an unmatched clause");
   h.act("Match");
   await flush(20);
@@ -560,15 +492,23 @@ test("redline decisions: Decide writes the disposition; a moved clause offers on
   assert.ok(h.btn("Decide"), "Decide once matched");
 });
 
-test("redline decisions: Decide's chevron is drawn, never typed", () => {
-  const html = read("redline_decisions", "index.html");
-  assert.doesNotMatch(html, /\\u25be|\u25be/i);
-  assert.equal(html.match(/button\("Decide", "quiet rd-car", /g)?.length, 2, "the inspector's and the phone's foot");
-  assert.match(html, /\.rd-car::after \{ content: ""; [^}]*border: solid currentColor;/);
+test("redline decisions: Decide's chevron is an icon, its menu opens under it with today's decision checked, and choosing it again writes nothing", async () => {
+  const h = await mount("redline_decisions", { slots: live("redline_decisions", "clauses") });
+  await flush(20);
+  h.pick("cl_03");
+  const decide = h.btn("Decide");
+  assert.deepEqual([decide.querySelector("pill-icon").getAttribute("name"), decide.getAttribute("aria-haspopup")], ["chevron-down", "menu"]);
+  h.menuPick = "open";
+  h.act("Decide");
+  await flush(20);
+  const { items, anchor } = h.ui.menus.at(-1);
+  assert.equal(anchor, decide);
+  assert.deepEqual(items.map((i) => (i === "-" ? i : [i.id, i.checked])), [["accepted", false], ["fallback", false], ["rejected", false], "-", ["open", true]]);
+  assert.equal(h.patches().length, 0);
 });
 
 test("invariant 9: a passing tasks failure keeps the live tasks drawn and is retried after 1 s; a reset, unbound slot clears them", async () => {
-  const h = mount("review_grid", { slots: { ...live("review_grid", "answers"), tasks: { items: liveOf("review_grid", "tasks") } } });
+  const h = await mount("review_grid", { slots: { ...live("review_grid", "answers"), tasks: { items: liveOf("review_grid", "tasks") } } });
   await flush(20);
   h.pick("ans_14");
   const task = "Confirm Larkspur data breach carve-out with counsel";
@@ -587,7 +527,7 @@ test("invariant 9: a passing tasks failure keeps the live tasks drawn and is ret
 });
 
 test("invariant 9: a required slot that fails at first is retried 1, 2 and 4 s later and goes live when it answers", async () => {
-  const h = mount("contract_register", { slots: { register: { items: liveOf("contract_register", "register"), fail: "unavailable" } } });
+  const h = await mount("contract_register", { slots: { register: { items: liveOf("contract_register", "register"), fail: "unavailable" } } });
   await flush(20);
   assert.ok(h.doc.body.textContent.includes("Sample"));
   assert.deepEqual(h.timers.filter((t) => t.ms < 2500).map((t) => t.ms), [1000]);
@@ -595,14 +535,14 @@ test("invariant 9: a required slot that fails at first is retried 1, 2 and 4 s l
   assert.deepEqual(h.timers.filter((t) => t.ms < 2500).map((t) => t.ms), [2000], "backs off");
   delete h.slots.register.fail;
   await h.after(2000);
-  assert.ok(h.doc.body.textContent.includes("Kept in Pill"), "live once it answers");
+  assert.ok(saysLive(h), "live once it answers");
   assert.deepEqual(h.timers.filter((t) => t.ms < 2500), [], "no more retries");
 });
 
 test("sample \u2192 live: the sample's linked discussion and outcome never reach live rows", async () => {
   const records = { threads: [{ id: "thr_1", title: "Vendor MSA renewal review" }], outcomes: [{ id: "out_1", title: "Q1 vendor renewals signed" }] };
   for (const [slug, slot, id] of [["review_grid", "answers", "ans_14"], ["contract_register", "register", "AGR-104"], ["redline_decisions", "clauses", "cl_01"]]) {
-    const h = mount(slug, { records, slots: {} });
+    const h = await mount(slug, { records, slots: {} });
     await flush(20);
     const box = { review_grid: "rg-insp", contract_register: "cr-insp", redline_decisions: "rd-insp" }[slug];
     h.pick(id);
@@ -611,7 +551,7 @@ test("sample \u2192 live: the sample's linked discussion and outcome never reach
     h.subs[slot]();
     await flush(30);
     h.pick(id);
-    assert.ok(h.doc.body.textContent.includes("Kept in Pill"), `${slug}: live`);
+    assert.ok(saysLive(h), `${slug}: live`);
     assert.ok(!insp(h, box).includes("Vendor MSA renewal review") && !insp(h, box).includes("Q1 vendor renewals signed"), `${slug}: no sample links live`);
   }
 });
@@ -620,7 +560,7 @@ test("contract register: the notice date is computed; a stored date one day off 
   const items = liveOf("contract_register", "register");
   items.find((r) => r.id === "AGR-101").cells.notice_on = "2026-12-01";
   items.find((r) => r.id === "OBL-08").cells.due = "2000-01-15";
-  const h = mount("contract_register", { slots: { register: { items } } });
+  const h = await mount("contract_register", { slots: { register: { items } } });
   await flush(20);
   h.pick("AGR-101");
   const words = insp(h, "cr-insp");
@@ -631,14 +571,14 @@ test("contract register: the notice date is computed; a stored date one day off 
   // A reopened date can be confirmed once, from the action bar; the callout only says why.
   h.pick("AGR-104");
   assert.equal(h.btn("Confirm 16 Mar 2027"), null);
-  assert.equal(h.doc.getElementById("cr-insp").querySelectorAll(".u-btn").filter((b) => /^Confirm/.test(b.textContent.trim()) && !b.parentElement.classList.contains("cr-pfoot")).length, 1, "one Confirm on a desk (the phone foot holds its own)");
+  assert.equal(h.doc.getElementById("cr-insp").querySelectorAll(".u-btn").filter((b) => /^Confirm/.test(b.textContent.trim())).length, 1, "one Confirm, on a phone too: its foot is the same bar");
 });
 
 test("contract register: confirming an amended agreement with no renewal leaves it performing, its old term gone", async () => {
   const items = liveOf("contract_register", "register");
   Object.assign(items.find((r) => r.id === "AGR-104").cells, { renewal: "None" });
   items.find((r) => r.id === "AGR-101").cells.notice_on = "2026-12-01";
-  const h = mount("contract_register", { slots: { register: { items } } });
+  const h = await mount("contract_register", { slots: { register: { items } } });
   await flush(20);
   h.pick("AGR-104");
   h.act("Confirm date");
@@ -659,7 +599,7 @@ test("contract register: confirming an amended agreement with no renewal leaves 
 });
 
 test("a preview's edits stay with the member, apart from the live View's History", async () => {
-  const h = mount("redline_decisions");
+  const h = await mount("redline_decisions");
   await flush(20);
   h.pick("cl_03");
   h.menuPick = "rejected";
@@ -673,7 +613,7 @@ test("a preview's edits stay with the member, apart from the live View's History
 test("contract register: a stored date earlier than the computed one is the one listed, and Confirm asks which, never overwriting it", async () => {
   const items = liveOf("contract_register", "register");
   Object.assign(items.find((r) => r.id === "AGR-101").cells, { notice_on: "2026-11-28", notice_rule: "Three months before term end" });
-  const h = mount("contract_register", { slots: { register: { items } } });
+  const h = await mount("contract_register", { slots: { register: { items } } });
   await flush(20);
   const row = h.doc.querySelectorAll("[data-id]").find((e) => e.getAttribute("data-id") === "AGR-101");
   assert.ok(row.textContent.includes("28 Nov 2026"), "listed by the earlier, stored date");
@@ -692,7 +632,7 @@ test("contract register: a stored date earlier than the computed one is the one 
 });
 
 test("invariant 9: the sample's tasks never reach live rows when the tasks slot is unbound (unavailable)", async () => {
-  const h = mount("review_grid", { slots: {} });
+  const h = await mount("review_grid", { slots: {} });
   await flush(20);
   h.pick("ans_14");
   const task = "Confirm Larkspur data breach carve-out with counsel";
@@ -701,9 +641,9 @@ test("invariant 9: the sample's tasks never reach live rows when the tasks slot 
   h.subs.answers();
   await flush(30);
   h.pick("ans_14");
-  assert.ok(h.doc.body.textContent.includes("Kept in Pill"));
+  assert.ok(saysLive(h));
   assert.ok(!insp(h, "rg-insp").includes(task), "no sample task live");
-  const rd = mount("redline_decisions", { slots: {} });
+  const rd = await mount("redline_decisions", { slots: {} });
   await flush(20);
   rd.slots.clauses = { items: liveOf("redline_decisions", "clauses") };
   rd.subs.clauses();
@@ -714,13 +654,12 @@ test("invariant 9: the sample's tasks never reach live rows when the tasks slot 
 
 test("sample links that answer late never land on live rows", async () => {
   const records = { threads: [{ id: "thr_1", title: "Vendor MSA renewal review" }], outcomes: [{ id: "out_1", title: "Q1 vendor renewals signed" }] };
-  const h = mount("contract_register", { records, slots: { register: { items: liveOf("contract_register", "register"), fail: "unavailable" } } });
-  h.holdCalls = true;
+  const h = await mount("contract_register", { records, slots: { register: { items: liveOf("contract_register", "register"), fail: "unavailable" } }, holdCalls: true });
   await flush(20);
   assert.ok(h.held.length > 0, "the sample's link lookups are still out");
   delete h.slots.register.fail;
   await h.after(1000);
-  assert.ok(h.doc.body.textContent.includes("Kept in Pill"));
+  assert.ok(saysLive(h));
   h.held.splice(0).forEach((go) => go());
   await flush(30);
   h.pick("AGR-104");
@@ -731,7 +670,7 @@ test("review grid: a passage with no reading of its own cannot be said to govern
   const items = liveOf("review_grid", "answers");
   const c = items.find((r) => r.id === "ans_14").cells;
   delete c.quote_answer; delete c.alt_answer;
-  const h = mount("review_grid", { slots: { answers: { items } } });
+  const h = await mount("review_grid", { slots: { answers: { items } } });
   await flush(20);
   h.pick("ans_14");
   assert.ok(h.btn("\u00a79.2 \u00b7 p.12 governs").disabled && h.btn("DPA \u00a77.4 \u00b7 p.6 governs").disabled);
@@ -743,18 +682,64 @@ test("review grid: a passage with no reading of its own cannot be said to govern
 });
 
 /* ---------------- The craft pass: state in words, a real redline, a date basis, nothing hidden in a brief ---------------- */
-test("legal: a state is a word, never a badge: no state rule has a fill, a radius or an outline", () => {
-  for (const [slug, p] of [["review_grid", "rg"], ["contract_register", "cr"], ["redline_decisions", "rd"]]) {
-    const css = /<style>([\s\S]*)<\/style>/.exec(read(slug, "index.html"))[1];
-    const rules = [...css.matchAll(new RegExp(`([^{}]*\\.${p}-tok\\b[^{}]*)\\{([^}]*)\\}`, "g"))];
-    assert.ok(rules.length >= 2, `${slug}: state rules`);
-    for (const [, sel, body] of rules) assert.ok(!/background|border|padding|box-shadow/.test(body), `${slug}: ${sel.trim()} is type alone`);
-    assert.ok(!/background[^;]*--u-fault/.test(css), `${slug}: the fault never fills a surface`);
+test("legal: a state is a word and an icon, never a badge: no View fills, rings or shadows one of its own, nor draws a rule beside a callout", () => {
+  for (const slug of Object.keys(VIEWS)) {
+    const css = /<style>([\s\S]*)<\/style>/.exec(ownOf(read(slug, "index.html")))[1];
+    assert.ok(!/--u-(fault|warn|info|merged|ok)\b/.test(css), `${slug}: a tone is said by data-tone, never by a rule of its own`);
+    assert.ok(!/box-shadow|border-inline-start:\s*2px|(?:^|[;{\s])border:\s*1px/.test(css), `${slug}: no ring, shadow or side rule`);
+  }
+});
+
+/** Each state's tone and icon, as the retrofit's blueprint has them: red is a date passed, a text gone or two that disagree. */
+test("legal, kit 3: what is behind is amber, what is broken red, what waits blue; each with its icon and its word", async () => {
+  const items = liveOf("contract_register", "register");
+  const cr = await mount("contract_register");
+  await flush();
+  const at = (id) => { const row = cr.row(id), i = row.querySelector("pill-icon"); return [row.querySelector(".sk-w").textContent, i.getAttribute("data-tone"), i.getAttribute("name"), i.getAttribute("label")]; };
+  assert.deepEqual(at("AGR-104"), ["Reopened", "warn", "alert-triangle", "Reopened"]);
+  assert.deepEqual(at("AGR-109"), ["In 4 days", "warn", "clock", "In 4 days"]);
+  assert.deepEqual(at("AGR-112"), ["To confirm", "info", "eye", "To confirm"]);
+  assert.deepEqual(at("AGR-101"), ["Window closed", "muted", "minus-circle", "Window closed"]);
+  // A date passed with something still to confirm is red: 1 Mar 2020 is behind any day this runs on.
+  Object.assign(items.find((r) => r.id === "AGR-112").cells, { term_end: "2020-03-31", notice_on: "2020-03-01" });
+  const live = await mount("contract_register", { slots: { register: { items } } });
+  await flush(20);
+  assert.equal(live.row("AGR-112").querySelector("pill-icon").getAttribute("data-tone"), "fault");
+  const rd = await mount("redline_decisions");
+  await flush();
+  const sign = (id) => { const { icon } = rd.row(id); return [icon.label, icon.tone, icon.name]; };
+  assert.deepEqual([sign("cl_02"), sign("cl_01"), sign("cl_04"), sign("cl_09")], [["Reopened", "warn", "alert-triangle"], ["Open", "info", "clock"], ["Deleted", "fault", "alert-circle"], ["Match needed", "fault", "alert-circle"]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rd.ui.groupedLists[0].groups.map((g) => [g.label, g.rows.length]))), [["Reopened", 2], ["Open", 4], ["Decided", 3]]);
+});
+
+test("review grid, kit 3: a conflict alone is tinted; Back on one pane goes to the cell it came from; its filters leave the rest in place, quiet", async () => {
+  const h = await mount("review_grid", { width: 834 });
+  await flush();
+  const tinted = h.doc.querySelectorAll(".rg-cell").filter((c) => !c.hasAttribute("data-fine"));
+  assert.deepEqual(tinted.map((c) => [c.getAttribute("data-state"), c.getAttribute("data-tone")]), [["conflict", "fault"], ["conflict", "fault"]]);
+  h.pick("ans_04");
+  h.doc.getElementById("rg-back").focus();
+  h.ui.splitPanes[0].opts.onBack();
+  await flush();
+  assert.equal(h.doc.activeElement.getAttribute("data-id"), "ans_04");
+  h.ui.tabs[0].pick("verified");
+  assert.equal(h.ids().length, 36);
+  assert.ok(h.doc.querySelectorAll('.rg-cell[data-state="unverified"]').every((c) => c.hasAttribute("data-dim") && c.hasAttribute("data-fine")));
+});
+
+test("legal, kit 3: each opens on the member's tab, and a section left out of its settings is not drawn", async () => {
+  const none = { ready() {}, toast() {}, store: { get: async () => null, set: async () => null } };
+  for (const [slug, start, gone, box] of [["review_grid", "conflict", "Details", "rg-insp"], ["contract_register", "reopened", "Terms", "cr-insp"], ["redline_decisions", "reopened", "Positions", "rd-insp"]]) {
+    const { doc, ui } = await runBundle(read(slug, "index.html").replace('{"v":1,', `{"v":1,"values":{"start":"${start}","sections":[]},`), none);
+    await flush(30);
+    assert.equal(ui.tabs.find((t) => /^(rg|cr|rd)-tabs$/.test(t.el.id)).active, start, slug);
+    const heads = doc.getElementById(box).querySelectorAll(".u-isec-t").map((t) => t.textContent);
+    assert.ok(heads.length > 0 && !heads.includes(gone), `${slug}: ${heads}`);
   }
 });
 
 test("review grid: a verified answer carries no word, an absence says Not found once, only a conflict is loud", async () => {
-  const h = mount("review_grid");
+  const h = await mount("review_grid");
   await flush();
   const cell = (id) => h.doc.querySelectorAll("[data-id]").find((e) => e.getAttribute("data-id") === id);
   assert.equal(cell("ans_03").textContent, "12 months90 days' notice", "each clause its own line, no word once verified");
@@ -766,7 +751,7 @@ test("review grid: a verified answer carries no word, an absence says Not found 
 });
 
 test("redline decisions: the words that went are struck, the words that came in underlined, and no text is lost", async () => {
-  const h = mount("redline_decisions");
+  const h = await mount("redline_decisions");
   await flush();
   const marks = (id, tag) => { h.pick(id); return h.doc.getElementById("rd-insp").querySelectorAll(tag).map((e) => e.textContent); };
   assert.deepEqual([marks("cl_03", "del"), marks("cl_03", "ins")], [["twelve (12)"], ["six (6)"]]);
@@ -790,7 +775,7 @@ test("contract register: confirming the stored date settles the Mismatch until t
   const items = liveOf("contract_register", "register");
   const cells = items.find((r) => r.id === "AGR-101").cells;
   Object.assign(cells, { notice_on: "2026-11-28", notice_rule: "Three months before term end" });
-  const h = mount("contract_register", { slots: { register: { items } } });
+  const h = await mount("contract_register", { slots: { register: { items } } });
   await flush(20);
   const row = () => h.doc.querySelectorAll("[data-id]").find((e) => e.getAttribute("data-id") === "AGR-101").textContent;
   const reread = async () => { h.subs.register(); await flush(30); h.pick("AGR-101"); };
@@ -824,7 +809,7 @@ test("contract register: confirming the stored date settles the Mismatch until t
 });
 
 test("legal: what a brief carries is in the words the member sees: the passages, both drafts, what is still owed", async () => {
-  const said = async (slug, id) => { const h = mount(slug); await flush(); h.pick(id); h.act("Discuss"); await flush(); return h.briefs.at(-1).instruction; };
+  const said = async (slug, id) => { const h = await mount(slug); await flush(); h.pick(id); h.act("Discuss"); await flush(); return h.briefs.at(-1).instruction; };
   const grid = await said("review_grid", "ans_14");
   assert.ok(grid.includes("\u00a79.2 \u00b7 p.12: \u201c") && grid.includes("DPA \u00a77.4 \u00b7 p.6: \u201c"));
   const line = await said("redline_decisions", "cl_03");
@@ -840,10 +825,12 @@ test("legal: a redraw nobody asked for leaves the keyboard where it was, on the 
   const held = (h) => h.doc.body.querySelectorAll("[data-id], button").includes(h.doc.activeElement);
   for (const [slug, id, box] of [["review_grid", "ans_14", "rg-insp"], ["contract_register", "AGR-104", "cr-insp"], ["redline_decisions", "cl_01", "rd-insp"]]) {
     for (const where of ["row", "control"]) {
-      const h = mount(slug);
+      const h = await mount(slug);
       await flush(30);
       h.pick(id);
-      const find = () => (where === "row" ? h.doc.querySelectorAll("[data-id]").find((e) => e.getAttribute("data-id") === id) : h.doc.getElementById(box).querySelectorAll(".u-btn")[3]);
+      // Redline's rows are the kit's own list, which keeps the keyboard over an update (its own test holds that).
+      if (where === "row" && slug === "redline_decisions") continue;
+      const find = () => (where === "row" ? h.row(id) : h.doc.getElementById(box).querySelectorAll(".u-btn").at(-1));
       const was = find();
       was.focus();
       assert.ok(h.timers.some((t) => t.ms === 1000), `${slug}: the unbound slot is read again after 1 s`);
@@ -853,14 +840,14 @@ test("legal: a redraw nobody asked for leaves the keyboard where it was, on the 
     }
   }
   // An obligation opened from the keyboard keeps it; a control its own action takes away hands it to the row.
-  const h = mount("contract_register");
+  const h = await mount("contract_register");
   await flush(30);
   h.pick("AGR-104");
   const ob = () => h.doc.getElementById("cr-insp").querySelectorAll(".cr-ob")[0];
   ob().focus();
   ob().click();
   assert.ok(ob().getAttribute("aria-expanded") === "true" && h.doc.activeElement === ob());
-  const confirm = h.doc.querySelectorAll(".u-insp-acts")[0].querySelectorAll(".u-btn")[1];
+  const confirm = h.doc.querySelectorAll(".u-acts")[0].querySelectorAll(".u-btn")[1];
   assert.equal(confirm.textContent, "Confirm date");
   confirm.focus();
   confirm.click();
@@ -878,37 +865,37 @@ test("legal: a live cell may be a number or a boolean: every View still draws it
       for (const k of Object.keys(cells).filter((x) => x !== "kind" && x !== "q")) {
         const items = liveOf(slug, slot);
         items.find((r) => r.id === id).cells[k] = v;
-        const h = mount(slug, { slots: { [slot]: { items } } });
+        const h = await mount(slug, { slots: { [slot]: { items } } });
         await flush(20);
         const at = `${slug} ${id}.${k} = ${v}`;
-        assert.ok(h.doc.body.textContent.includes("Kept in Pill") && h.ids().includes(id), `${at}: drawn live`);
+        assert.ok(saysLive(h) && h.ids().includes(id), `${at}: drawn live`);
         h.pick(id);
-        assert.ok(h.doc.getElementById(box).querySelectorAll(".u-insp-acts").length, `${at}: opens`);
+        assert.ok(h.doc.getElementById(box).querySelectorAll(".u-acts").length, `${at}: opens`);
         h.act("Discuss");
       }
     }
   }
   const items = liveOf("review_grid", "answers");
   items.find((r) => r.id === "ans_06").cells.answer = 72;
-  const h = mount("review_grid", { slots: { answers: { items } } });
+  const h = await mount("review_grid", { slots: { answers: { items } } });
   await flush(20);
   assert.equal(h.doc.querySelectorAll("[data-id]").find((e) => e.getAttribute("data-id") === "ans_06").textContent, "72");
 });
 
 test("legal: what left Details is still said: the version on a phone, the passage that governs, a date still to confirm", async () => {
-  const phone = mount("review_grid", { width: 390 });
+  const phone = await mount("review_grid", { width: 390 });
   await flush();
   phone.pick("ans_14");
-  assert.equal(phone.doc.querySelectorAll(".rg-pid")[0].textContent, "MSA-0421 v4", "a phone hides the head's own line, so its bar carries the version");
+  assert.match(phone.doc.querySelector(".sk-lead").textContent, /^MSA-0421 v4 \u00b7 /, "the detail's first line carries the version, on a phone too");
   const items = liveOf("review_grid", "answers");
   Object.assign(items.find((r) => r.id === "ans_14").cells, { state: "verified", governs: "alt", alt_quote: null });
-  const h = mount("review_grid", { slots: { answers: { items } } });
+  const h = await mount("review_grid", { slots: { answers: { items } } });
   await flush(20);
   h.pick("ans_14");
   assert.equal(h.doc.querySelectorAll(".rg-searched")[0].textContent, "DPA \u00a77.4 \u00b7 p.6", "the governing passage, never the overruled one");
   const reg = liveOf("contract_register", "register");
   Object.assign(reg.find((r) => r.id === "AGR-112").cells, { notice_days: 0, notice_on: "", date_state: "proposed" });
-  const cr = mount("contract_register", { slots: { register: { items: reg } } });
+  const cr = await mount("contract_register", { slots: { register: { items: reg } } });
   await flush(20);
   cr.pick("AGR-112");
   assert.equal(cr.doc.querySelectorAll(".cr-big")[0].textContent, "No noticeTo confirm");

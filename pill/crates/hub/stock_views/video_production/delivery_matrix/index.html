@@ -1,203 +1,260 @@
-<main class="u-page dm" id="dm" data-layout="full">
-<header class="dm-top">
-<div class="dm-kpis" id="dm-kpis" role="group" aria-label="Filter by state"></div>
-<div class="dm-src"><span id="dm-src"></span><button type="button" class="u-btn quiet" id="dm-csv">Export CSV</button></div>
-</header>
-<div class="dm-attn" id="dm-attn" role="status" hidden></div>
-<div class="dm-split" id="dm-split">
-<section class="u-split-list dm-list" aria-label="Deliveries"><div class="dm-tool"><div id="dm-filter"></div><div class="dm-setup" id="dm-setup"></div></div><div class="dm-grid" id="dm-grid" role="grid" aria-label="Destinations by language"></div></section>
-<aside class="u-split-detail u-insp dm-insp" id="dm-insp" aria-label="Selected delivery"></aside>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["missing","Missing"],["stale","Stale"],["open","Unchecked"],["ok","Checked"]],"default":"all"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["evidence","Evidence"],["spec","Specification"]],"default":["evidence","spec"]}
+]}
+</script>
+<main class="u-page u-wb sk dm" id="dm" data-layout="full">
+<div id="dm-split">
+<section class="u-split-list u-pane" id="dm-list" aria-label="Deliveries">
+<div class="u-bar">
+<div id="dm-tabs"></div>
+<div class="u-bar-q" id="dm-find" hidden><input class="u-input" id="dm-q" type="search" aria-label="Search destination, language, file" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="dm-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="dm-csv" aria-label="Export CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-bar dm-bar"><div class="dm-setup" id="dm-setup"></div><span class="u-grow"></span><div class="sk-src sk-wide" id="dm-src2"></div></div>
+<div class="u-pane-body"><div class="sk-src sk-slim" id="dm-src"></div><div class="sk-attn" id="dm-attn" hidden></div><div id="dm-grid" hidden></div><div id="dm-rows"></div><p class="u-empty" id="dm-none" hidden></p></div>
+</section>
+<section class="u-split-detail u-pane" id="dm-insp" aria-label="Selected delivery">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="dm-back" aria-label="Back to all deliveries"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="dm-sign"></span><h2 class="u-bar-t" id="dm-title"></h2><button type="button" class="u-ib" id="dm-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="dm-foot" data-foot><div class="u-acts" id="dm-acts"></div></div>
+<div class="u-pane-body" id="dm-body" data-pad></div>
+</section>
 </div>
 </main>
 <style>
-/* Delivery Matrix: each destination and language against the current master; a missing file is never a stale one. What
-   is checked recedes into the ground; what still needs work keeps a surface. */
-.u-page.dm { gap: 12px; padding-bottom: 0; }
-.dm-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
-.dm-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
-.dm-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); font: inherit; cursor: pointer; }
-.dm-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.dm-kpi:hover, .dm-kpi:focus-visible { color: var(--u-text); }
-.dm-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
-.dm-kpi:focus-visible { background: var(--u-step); }
-.dm-src { display: flex; align-items: center; gap: 12px; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
-.dm-src .u-btn { color: var(--u-text-2); }
-.dm-src .u-btn:hover { color: var(--u-text); }
-.dm-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-variant-numeric: tabular-nums; }
-.dm-mark { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text-2); font: 500 11.5px/1 var(--u-sans); }
-.dm-code { margin-inline: 2px; font-family: var(--u-mono); font-size: 0.94em; font-variant-numeric: tabular-nums; white-space: nowrap; }
-
-.dm-attn { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; padding: 6px 0; border-bottom: 1px solid var(--u-rule); }
-.dm-attn[hidden] { display: none; }
-.dm-attn-k { flex: none; color: var(--u-text); font: 600 12px/16px var(--u-sans); }
-.dm-attn-w { display: flex; flex-wrap: wrap; gap: 2px 14px; min-width: 0; color: var(--u-text-2); font-variant-numeric: tabular-nums; }
-.dm-attn-a { display: flex; gap: 6px; margin-inline-start: auto; flex: none; }
-.dm-attn-a > .u-btn.quiet { color: var(--u-text-2); }
-.dm-attn-a > .u-btn.quiet:hover { color: var(--u-text); }
-
-/* The tools over the matrix: tabs; the search as one soft capsule with setting up beside it; its form on a line of its own. */
-.dm-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
-.dm-tool { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: minmax(180px, 1fr) auto auto; align-items: center; gap: 10px 0; padding-bottom: 8px; background: var(--u-ground); }
-.dm-tool .u-filterbar { display: contents; }
-.dm-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.dm-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.dm-tool .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
-.dm-tool .u-filterbar-q > .u-input { min-height: max(36px, var(--u-tap)); padding: 0 40px 0 38px; border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.dm-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
-.dm-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; border: 0; background: var(--u-step); }
-.dm-tool .u-filterbar-count { display: none; }
-.dm-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; margin-inline-start: 4px; }
-.dm-tool .u-btn.quiet { color: var(--u-text-2); }
-.dm-tool .u-btn.quiet:hover { color: var(--u-text); }
-.dm-setup { grid-column: 3; grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-inline-start: 4px; }
-.dm-setup:empty { display: none; }
-.dm-setup[data-form] { grid-column: 1 / -1; grid-row: 3; justify-content: stretch; margin-inline-start: 0; }
-/* A list beside its inspector is measured by its own width: once setting up would squeeze the search, it takes a line of
-   its own, a cell scrolled to clears the taller bar, and the cells give their words the room their sides had: four
-   languages, all unchecked, stand beside their destinations with nothing sideways. */
-.dm:not([data-narrow]) .dm-list { container: dm-list / inline-size; }
-@container dm-list (max-width: 560px) {
-  .dm-setup:not([data-form]) { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; margin: -6px 0 -4px; }
-  .dm-list .dm-cell { scroll-margin-top: 152px; }
-  .dm-list .dm-grid { grid-template-columns: minmax(108px, 2.6fr) repeat(var(--dm-langs, 4), minmax(min-content, 1fr)); scroll-padding-inline-start: 112px; }
-  .dm-list .dm-dest { column-gap: 8px; }
-  .dm-list .dm-cell, .dm-list .dm-na, .dm-list .dm-hr:not(:first-child) { padding-inline: 6px; }
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit, the same in all of them. */
+/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* skDots: a line breaks between facts, never at a dot. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing is beside the list, so nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
 }
-.dm-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; padding: 6px; border-radius: 16px; background: var(--u-panel); }
-.dm-in { min-height: var(--u-tap); min-width: 0; padding: 0 12px; border: 0; border-radius: var(--u-r-pill); background: transparent; color: var(--u-text); font-family: var(--u-sans); }
-.dm-form input.dm-in { flex: 1 1 14ch; }
-.dm-in::placeholder { color: var(--u-text-2); opacity: 1; }
-.dm-in:focus-visible { background: var(--u-step); }
-
-/* The matrix: destinations down, each in its own picture shape; languages across, with how many are checked. A language
-   is never narrower than its longest state; more of them than fit go sideways under their destinations, which stay, the
-   matrix alone (`flex: none`: it never scrolls down inside the list, which does). */
-.dm-row { display: contents; }
-.dm-grid { display: grid; flex: none; grid-template-columns: minmax(120px, 2.6fr) repeat(var(--dm-langs, 4), minmax(min-content, 1fr)); gap: 4px; padding-bottom: 24px; overflow-x: auto; scrollbar-width: thin; scroll-padding-inline-start: 124px; }
-.dm-hr { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px 6px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
-.dm-hr:first-child { padding-inline-start: 0; }
-.dm-hr:first-child, .dm-dest { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--u-ground); }
-.dm-hr > b { color: var(--u-text); font-weight: 600; }
-.dm-hr > .u-num { font-size: 12px; }
-.dm-dest { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; column-gap: 12px; min-width: 0; padding: 8px 4px 8px 0; }
-.dm-ar { display: grid; place-items: center; width: 28px; height: 28px; }
-.dm-ar > i { display: block; border-radius: 0; background: color-mix(in srgb, var(--u-text) 26%, var(--u-ground)); }
-.dm-dm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.dm-dn { color: var(--u-text); font-weight: 600; overflow-wrap: break-word; }
-.dm-ds { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.dm-cell { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-width: 0; min-height: 56px; margin: 0; padding: 8px 12px; border: 0; border-radius: 12px; background: var(--u-panel); color: var(--u-text); font: inherit; text-align: start; scroll-margin: 104px 0 12px; cursor: pointer; }
-.dm-cell[data-st="ok"] { background: transparent; }
-.dm-cell:hover { background: color-mix(in srgb, var(--u-step) 60%, var(--u-panel)); }
-.dm-cell[aria-selected="true"] { background: var(--u-step); }
-.dm-cell[aria-selected="true"] > .dm-tok:not([data-st="missing"]), .dm-cell[aria-selected="true"] > .dm-cs, .dm-cell[aria-selected="true"] > .dm-cl { color: var(--u-text); }
-.dm-cell[data-dim] { opacity: 0.32; }
-.dm-cl { display: none; color: var(--u-text-2); font: 500 12px/16px var(--u-mono); }
-.dm-cs { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.dm-cs[data-none] { white-space: nowrap; }
-.dm-na { display: flex; align-items: center; padding: 8px 12px; color: var(--u-text-2); }
-.dm-none { grid-column: 1 / -1; color: var(--u-text-2); padding: 24px 0; }
-
-/* State said in words with a tone step; never a dot, never a box. */
-.dm-tok { display: inline-flex; align-items: center; gap: 4px; font: 500 12.5px/18px var(--u-sans); white-space: nowrap; color: var(--u-text-2); }
-.dm-tok[data-st="missing"] { color: var(--u-fault); font-weight: 600; }
-.dm-tok[data-st="stale"], .dm-tok[data-st="open"], .dm-tok[data-st="blocked"] { color: var(--u-text); font-weight: 600; }
-.dm-tok > pill-icon { width: 12px; height: 12px; }
-
-/* Inspector, on the kit's .u-insp. */
-.dm-insp { padding: 0 12px 24px 24px; }
-.dm-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
-.dm-ihl .dm-more { margin-inline-start: auto; margin-inline-end: -8px; }
-.dm-more { min-width: var(--u-tap); }
-.dm-insp .u-insp-acts > .dm-do.u-btn.quiet { color: var(--u-text); }
-/* Set up, its actions keep one line: where Export would fall onto a second, it is in More alone. */
-.dm:not([data-narrow]) .dm-insp { container: dm-insp / inline-size; }
-@container dm-insp (max-width: 420px) {
-  .dm-insp .u-insp-acts > .dm-do ~ .dm-exp { display: none; }
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
 }
-.dm-note { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
-.dm-note-h { color: var(--u-text); font-weight: 600; }
-.dm-note-r { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 4px 16px; margin: 0; }
-.dm-note-r > div { display: contents; }
-.dm-note-r dt { color: var(--u-text-2); font-size: 12px; line-height: 20px; }
-.dm-note-r dd { margin: 0; min-width: 0; color: var(--u-text); font: 400 12px/20px var(--u-mono); font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
-.dm-note-r .dm-code { margin: 0; font-size: inherit; }
-
-/* The spec sheet: what was measured beside what is required, figures on one face with their units a tone back. */
-.dm-mr { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); align-items: baseline; gap: 9px 12px; margin: 0; }
-.dm-mr > * { min-width: 0; overflow-wrap: anywhere; }
-.dm-mr > .dm-mh, .dm-mr > .dm-mk { color: var(--u-text-2); font-size: 12px; line-height: 18px; }
-.dm-mr > .dm-mv { color: var(--u-text); font: 400 12px/18px var(--u-mono); font-variant-numeric: tabular-nums; }
-.dm-mr > .dm-mv > .dm-mu { color: var(--u-text-2); }
-.dm-mr > .dm-mv[data-want] { color: var(--u-text-2); }
-.dm-mr > .dm-mv[data-off], .dm-mr > .dm-mv[data-off] > .dm-mu { color: var(--u-fault); font-weight: 600; }
-
-/* Evidence: aligned rows, no lines; every value one size and one face, on a phone too, as the sheet above it. */
-.dm-ev { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: baseline; gap: 9px 12px; margin: 0; }
-.dm-ev > div { display: contents; }
-.dm-ev dt { color: var(--u-text-2); font-size: 12px; line-height: 18px; }
-.dm-ev dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin: 0; min-width: 0; }
-.dm-ev dd > .dm-evv, .dm-ev dd > .dm-cs, .dm-ev dd > .dm-tok { min-width: 0; font: 400 12px/18px var(--u-mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.dm-ev dd > .dm-evv[data-file] { word-break: break-all; }
-/* The receipt line by line: the signs carry the change, never a tinted band. */
-.dm-rcpt { position: relative; } /* holds the words said for assistive tech inside the pane, so the page never grows by them */
-.dm-rcpt .u-diff { padding: 8px 0; border-radius: 12px; }
-.dm-rcpt .u-diff-head { display: none; }
-.dm-rcpt .u-diff-a, .dm-rcpt .u-diff-b { padding: 3px 14px; }
-.dm-rcpt .u-diff-row:not([data-kind="same"]) > .u-diff-a:not([data-blank]), .dm-rcpt .u-diff-row:not([data-kind="same"]) > .u-diff-b:not([data-blank]) { background: transparent; }
-
-/* Phone: each destination its own group, its languages as rows under it. */
-.dm-pbar, .dm-pfoot { display: none; }
-.dm[data-narrow] .dm-top { padding: 0 0 10px; row-gap: 8px; }
-.dm[data-narrow] .dm-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
-.dm[data-narrow] .dm-kpi { justify-content: flex-start; align-items: center; padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
-.dm[data-narrow] .dm-kpi:first-child { grid-column: 1 / -1; }
-.dm[data-narrow] .dm-kpi > .u-num { font-size: 18px; line-height: 24px; }
-.dm[data-narrow] .dm-kpi[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
-.dm[data-narrow] .dm-src { margin-inline-start: 0; white-space: normal; }
-.dm[data-narrow] .dm-src .u-btn { display: none; }
-.dm[data-narrow] .dm-attn { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 6px 0; }
-.dm[data-narrow] .dm-attn[hidden] { display: none; }
-.dm[data-narrow] .dm-attn-w { gap: 0 12px; font-size: 13px; line-height: 20px; }
-.dm[data-narrow] .dm-attn-a { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
-.dm[data-narrow] .dm-attn-a > .u-btn { margin-inline-end: -14px; font-size: 13px; }
-.dm[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 4px; width: 100%; }
-.dm[data-narrow] .u-filterbar-tab { gap: 4px; min-width: 44px; font-size: 13px; }
-.u-page.dm[data-narrow][data-detail] { padding-top: 0; }
-.dm[data-narrow] .dm-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.dm[data-narrow] .dm-list { padding-inline-end: 0; }
-.dm[data-narrow] .dm-insp { padding: 0 0 8px; }
-.dm[data-narrow] .dm-ih { position: static; padding-top: 16px; }
-.dm[data-narrow] .dm-ih .u-insp-meta, .dm[data-narrow] .dm-ih .u-insp-acts { display: none; }
-.dm[data-narrow] .dm-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.dm[data-narrow] .dm-pbar > .dm-pid { font: 600 13px/1 var(--u-mono); }
-.dm[data-narrow] .dm-pbar > :first-child { justify-self: start; }
-.dm[data-narrow] .dm-pbar > :last-child { justify-self: end; }
-.dm[data-narrow] .dm-pfoot { display: flex; flex-wrap: nowrap; }
-.dm[data-narrow] .dm-pfoot > .u-btn { flex: 0 0 auto; }
-.dm[data-narrow] .dm-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.dm[data-narrow][data-detail] .dm-top, .dm[data-narrow][data-detail] > .dm-attn { display: none; }
-@container u-page (max-width: 560px) {
-  .dm[data-narrow] .dm-setup { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; margin: -6px 0 -8px -14px; }
-  .dm[data-narrow] .dm-setup[data-form] { margin: 0; }
-  .dm[data-narrow] .dm-grid { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-  .dm[data-narrow] .dm-hr { display: none; }
-  .dm[data-narrow] .dm-dest { padding: 18px 0 6px; }
-  .dm[data-narrow] .dm-cell { display: grid; grid-template-columns: 4ch minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; min-height: var(--u-tap); padding: 6px 12px; background: none; }
-  .dm[data-narrow] .dm-cell[aria-selected="true"] { background: var(--u-panel); }
-  .dm[data-narrow] .dm-cl { display: inline; }
-  .dm[data-narrow] .dm-cs { justify-self: end; }
-  .dm[data-narrow] .dm-cell::after { content: "\203a"; color: var(--u-text-2); font-size: 18px; line-height: 1; }
-  .dm[data-narrow] .dm-na { display: none; }
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 }
-/* In focus, the kit's own tone and the red that reads on it: after every layout's own tones, so it shows on a chosen cell too. */
-.dm-cell:focus-visible, .dm[data-narrow] .dm-cell:focus-visible { background: var(--_lit, var(--u-step)); }
-.dm-cell:focus-visible > .dm-tok[data-st="missing"] { color: var(--_fault-lit, var(--u-fault)); }
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Delivery Matrix's own. It scrolls in its own frame, its languages and destinations staying; a cell is its state over the
+   master it was checked on. Under a filter what does not match stays, quiet. */
+.u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
+.dm-bar { flex-wrap: wrap; padding-block: 4px; }
+.dm-setup { display: flex; flex-wrap: wrap; gap: 4px; }
+.dm-setup > .u-btn { padding-inline: 12px; }
+.dm-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px; border-radius: 16px; }
+.dm-form > .u-input { flex: 1 1 130px; width: auto; min-width: 0; }
+#dm-list[data-mode="matrix"] > .u-pane-body { display: flex; flex-direction: column; overflow: hidden; }
+#dm-list[data-mode="matrix"] #dm-grid { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding: 34px 0 0 calc(max(200px, 30cqi) + 4px); scrollbar-width: thin; }
+.dm-mx { min-width: calc(200px + 104px * var(--dm-langs, 4)); font-variant-numeric: tabular-nums; }
+.dm-mx thead th { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
+.dm-mx thead th > .u-num { margin-inline-start: 6px; font-size: 12px; }
+.dm-mx thead th:first-child { inset-inline-start: 0; z-index: 3; width: max(200px, 30cqi); }
+.dm-mx tbody th { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--u-ground); overflow-wrap: anywhere; }
+.dm-dest { display: grid; grid-template-columns: 30px minmax(0, 1fr); align-items: center; column-gap: 10px; }
+.dm-ar { display: grid; place-items: center; width: 30px; }
+.dm-ar > i { display: block; border-radius: var(--u-r-s); background: color-mix(in srgb, var(--u-text) 26%, transparent); }
+.dm-cs { display: block; font-family: var(--u-mono); }
+.dm-cs[data-none] { font-family: var(--u-sans); white-space: nowrap; }
+.dm-na { display: block; padding: 4px 8px 4px 30px; color: var(--u-text-3); }
+.dm-cell[data-fine]:is([data-tone="fault"], [data-tone="warn"], [data-tone="info"]):not([data-dim]) b { color: var(--u-text); }
+.dm-cell[data-dim]:not([aria-current="true"], :focus-visible) { color: var(--u-text-3); }
+.dm-mr { width: 100%; border-spacing: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.dm-mr :is(th, td) { padding: 3px 12px 3px 0; font-weight: 400; line-height: 20px; text-align: start; vertical-align: baseline; overflow-wrap: anywhere; }
+.dm-mr :is(th, .dm-mu, [data-want]) { color: var(--u-text-2); }
+.dm-mr thead th { font-size: 12px; line-height: 16px; }
+.dm-mr th:first-child { width: 88px; }
+.dm-mr [data-off] { color: var(--u-fault); }
+.dm-mr [data-off] > pill-icon { margin-inline-end: 6px; vertical-align: -2px; }
+.dm-code { font-family: var(--u-mono); }
 </style>
 <script>
 (function () {
 "use strict";
-/* The sample it shows until a source fills its slots: sample.json, word for word. */
 var SAMPLE = /*sample:begin*/{"links":{"discussion":"Night Ferry delivery","outcome":"Night Ferry teaser delivered"},"matrix":{"episode":"Night Ferry teaser","master":{"current":"m7","previous":"m6","locked":"2026-12-20T18:10:00Z","change":"Recut 00:00:31:04 to 00:00:33:16","duration":"00:00:45:00","previous_duration":"00:00:44:12"},"languages":["EN","FR","DE","AR"],"destinations":[{"id":"youtube","name":"YouTube","format":"H.264 MP4","frame":"3840×2160","aspect":"16:9","audio":"Stereo","loudness":"−14 LUFS","peak":"−1.0 dBTP","captions":"VTT sidecar","langs":["EN","FR","DE","AR"]},{"id":"reels","name":"Instagram Reels","format":"H.264 MP4","frame":"1080×1920","aspect":"9:16","audio":"Stereo","loudness":"−14 LUFS","peak":"−1.0 dBTP","captions":"Burned in","langs":["EN","FR","DE","AR"]},{"id":"broadcast","name":"Broadcast","format":"ProRes 422 HQ","frame":"1920×1080","aspect":"16:9","audio":"5.1 + Stereo","loudness":"−23 LUFS","peak":"−2.0 dBTP","captions":"SCC sidecar","langs":["EN","FR"]},{"id":"festival","name":"Festival screener","format":"H.264 MP4","frame":"1920×1080","aspect":"16:9","audio":"Stereo","loudness":"−24 LUFS","peak":"−1.0 dBTP","captions":"SRT sidecar","langs":["EN","FR","DE"]},{"id":"press","name":"Press kit","format":"H.264 MP4","frame":"1080×1080","aspect":"1:1","audio":"Stereo","loudness":"−16 LUFS","peak":"−1.0 dBTP","captions":"Burned in","langs":["EN","FR","DE"]},{"id":"archive","name":"Archive master","format":"ProRes 4444","frame":"3840×2160","aspect":"16:9","audio":"Stems","loudness":"−23 LUFS","peak":"−1.0 dBTP","captions":"Textless","langs":["EN"]}],"cells":[{"dest":"youtube","lang":"EN","output":"out-youtube-en","check":"qc-youtube-en","checked_on":"m7","measured":{"loudness":"−14.0 LUFS","peak":"−1.0 dBTP","frame":"3840×2160","duration":"00:00:45:00","captions":"EN VTT"},"receipt":"rcpt-youtube-en-m7"},{"dest":"youtube","lang":"FR","output":"out-youtube-fr","check":"qc-youtube-fr","checked_on":"m6","measured":{"loudness":"−14.2 LUFS","peak":"−1.3 dBTP","frame":"3840×2160","duration":"00:00:44:12","captions":"FR VTT"},"receipt":"rcpt-youtube-fr-m6"},{"dest":"youtube","lang":"DE","output":"out-youtube-de","check":"qc-youtube-de","checked_on":"m7","measured":{"loudness":"−14.4 LUFS","peak":"−1.6 dBTP","frame":"3840×2160","duration":"00:00:45:00","captions":"DE VTT"},"receipt":"rcpt-youtube-de-m7"},{"dest":"youtube","lang":"AR","output":null,"check":null,"checked_on":null,"measured":null,"receipt":null},{"dest":"reels","lang":"EN","output":"out-reels-en","check":"qc-reels-en","checked_on":"m7","measured":{"loudness":"−14.3 LUFS","peak":"−1.5 dBTP","frame":"1080×1920","duration":"00:00:45:00","captions":"EN Burned in"},"receipt":"rcpt-reels-en-m7"},{"dest":"reels","lang":"FR","output":"out-reels-fr","check":"qc-reels-fr","checked_on":"m7","measured":{"loudness":"−14.0 LUFS","peak":"−1.1 dBTP","frame":"1080×1920","duration":"00:00:45:00","captions":"FR Burned in"},"receipt":"rcpt-reels-fr-m7"},{"dest":"reels","lang":"DE","output":"out-reels-de","check":"qc-reels-de","checked_on":"m6","measured":{"loudness":"−14.2 LUFS","peak":"−1.4 dBTP","frame":"1080×1920","duration":"00:00:44:12","captions":"DE Burned in"},"receipt":"rcpt-reels-de-m6"},{"dest":"reels","lang":"AR","output":null,"check":null,"checked_on":null,"measured":null,"receipt":null},{"dest":"broadcast","lang":"EN","output":"out-broadcast-en","check":"qc-broadcast-en","checked_on":"m7","measured":null,"receipt":null},{"dest":"broadcast","lang":"FR","output":"out-broadcast-fr","check":"qc-broadcast-fr","checked_on":"m6","measured":{"loudness":"−23.3 LUFS","peak":"−1.6 dBTP","frame":"1920×1080","duration":"00:00:44:12","captions":"FR SCC"},"receipt":"rcpt-broadcast-fr-m6"},{"dest":"festival","lang":"EN","output":"out-festival-en","check":"qc-festival-en","checked_on":"m7","measured":{"loudness":"−24.0 LUFS","peak":"−1.2 dBTP","frame":"1920×1080","duration":"00:00:45:00","captions":"EN SRT"},"receipt":"rcpt-festival-en-m7"},{"dest":"festival","lang":"FR","output":"out-festival-fr","check":"qc-festival-fr","checked_on":"m7","measured":{"loudness":"−24.2 LUFS","peak":"−1.5 dBTP","frame":"1920×1080","duration":"00:00:45:00","captions":"FR SRT"},"receipt":"rcpt-festival-fr-m7"},{"dest":"festival","lang":"DE","output":"out-festival-de","check":"qc-festival-de","checked_on":"m7","measured":{"loudness":"−24.4 LUFS","peak":"−1.1 dBTP","frame":"1920×1080","duration":"00:00:45:00","captions":"DE SRT"},"receipt":"rcpt-festival-de-m7"},{"dest":"press","lang":"EN","output":"out-press-en","check":"qc-press-en","checked_on":"m7","measured":{"loudness":"−16.1 LUFS","peak":"−1.4 dBTP","frame":"1080×1080","duration":"00:00:45:00","captions":"EN Burned in"},"receipt":"rcpt-press-en-m7"},{"dest":"press","lang":"FR","output":"out-press-fr","check":"qc-press-fr","checked_on":"m6","measured":{"loudness":"−16.3 LUFS","peak":"−1.0 dBTP","frame":"1080×1080","duration":"00:00:44:12","captions":"FR Burned in"},"receipt":"rcpt-press-fr-m6"},{"dest":"press","lang":"DE","output":null,"check":null,"checked_on":null,"measured":null,"receipt":null},{"dest":"archive","lang":"EN","output":"out-archive-en","check":"qc-archive-en","checked_on":"m7","measured":{"loudness":"−23.2 LUFS","peak":"−1.6 dBTP","frame":"3840×2160","duration":"00:00:45:00","captions":"None"},"receipt":"rcpt-archive-en-m7"}]},"outputs":{"items":[{"id":"out-youtube-en","rev":"m7","title":"night-ferry_teaser_youtube_en_m7.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-youtube-fr","rev":"m6","title":"night-ferry_teaser_youtube_fr_m6.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-youtube-de","rev":"m7","title":"night-ferry_teaser_youtube_de_m7.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-reels-en","rev":"m7","title":"night-ferry_teaser_reels_en_m7.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-reels-fr","rev":"m7","title":"night-ferry_teaser_reels_fr_m7.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-reels-de","rev":"m6","title":"night-ferry_teaser_reels_de_m6.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-broadcast-en","rev":"m7","title":"night-ferry_teaser_broadcast_en_m7.mov","mime":"video/quicktime","preview_ref":null},{"id":"out-broadcast-fr","rev":"m6","title":"night-ferry_teaser_broadcast_fr_m6.mov","mime":"video/quicktime","preview_ref":null},{"id":"out-festival-en","rev":"m7","title":"night-ferry_teaser_festival_en_m7.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-festival-fr","rev":"m7","title":"night-ferry_teaser_festival_fr_m7.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-festival-de","rev":"m7","title":"night-ferry_teaser_festival_de_m7.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-press-en","rev":"m7","title":"night-ferry_teaser_press_en_m7.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-press-fr","rev":"m6","title":"night-ferry_teaser_press_fr_m6.mp4","mime":"video/mp4","preview_ref":null},{"id":"out-archive-en","rev":"m7","title":"night-ferry_teaser_archive_en_m7.mov","mime":"video/quicktime","preview_ref":null}]},"checks":{"items":[{"id":"qc-youtube-en","rev":"1","title":"QC YouTube EN m7","state":"done"},{"id":"qc-youtube-fr","rev":"1","title":"QC YouTube FR m6","state":"done"},{"id":"qc-youtube-de","rev":"1","title":"QC YouTube DE m7","state":"done"},{"id":"qc-reels-en","rev":"1","title":"QC Instagram Reels EN m7","state":"done"},{"id":"qc-reels-fr","rev":"1","title":"QC Instagram Reels FR m7","state":"done"},{"id":"qc-reels-de","rev":"1","title":"QC Instagram Reels DE m6","state":"done"},{"id":"qc-broadcast-en","rev":"1","title":"QC Broadcast EN m7","state":"open"},{"id":"qc-broadcast-fr","rev":"1","title":"QC Broadcast FR m6","state":"done"},{"id":"qc-festival-en","rev":"1","title":"QC Festival screener EN m7","state":"done"},{"id":"qc-festival-fr","rev":"1","title":"QC Festival screener FR m7","state":"done"},{"id":"qc-festival-de","rev":"1","title":"QC Festival screener DE m7","state":"blocked"},{"id":"qc-press-en","rev":"1","title":"QC Press kit EN m7","state":"done"},{"id":"qc-press-fr","rev":"1","title":"QC Press kit FR m6","state":"done"},{"id":"qc-archive-en","rev":"1","title":"QC Archive master EN m7","state":"done"}]}}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 var LINKS = {};
 var page = document.getElementById("dm");
 /* What is to be delivered (destinations, languages, the master and each cell's evidence) is the View's own: the sample's
@@ -211,21 +268,19 @@ var LIVE_KEY = STORE_KEY + ":live";
 var ASPECTS = ["16:9", "9:16", "1:1", "4:5", "2.39:1"];
 var SLOTS = ["outputs", "checks"];
 var NAMES = { EN: "English", FR: "French", DE: "German", AR: "Arabic", ES: "Spanish", IT: "Italian", JA: "Japanese", PT: "Portuguese" };
-var state = { q: "", tab: "all", sel: null, live: false, partial: false, links: {}, rev: 0, form: null };
+var state = { q: "", tab: skPrefs.now.start || "all", sel: null, live: false, partial: false, links: {}, rev: 0, form: null, sections: skPrefs.now.sections };
 var OUT = {}, CHK = {}, CELLS = [];
 var TABS = [["all", "All"], ["missing", "Missing"], ["stale", "Stale"], ["open", "Unchecked"], ["ok", "Checked"]];
 var WORD = { missing: "Missing", stale: "Stale", open: "Unchecked", blocked: "Blocked", ok: "Checked", waiting: "Waiting" };
-
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var byId = function (id) { return document.getElementById("dm-" + id); }, el = skEl;
+/* The forms' buttons: Discuss alone is the strong one. */
+var button = function (label, cls, run) { return skButton(label, cls === "pri" ? "" : cls, run); };
 /* Words that may hold a timecode: the timecode in the mono face, the rest as it is. */
 var coded = function (tag, text) {
   var s = el(tag);
   String(text).split(/(\d\d:\d\d:\d\d:\d\d)/).forEach(function (x, i) { if (x) s.append(i % 2 ? el("span", "dm-code", x) : document.createTextNode(x)); });
   return s;
 };
-var spans = function (cls, parts) { var s = el("span", cls); parts.forEach(function (p) { if (p !== null && p !== undefined && p !== "") s.append(typeof p === "string" ? coded("span", p) : p); }); return s; };
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
 var keyOf = function (c) { return c.dest + ":" + c.lang; };
 var destOf = function (id) { return DEST.filter(function (d) { return d.id === id; })[0] || null; };
@@ -254,36 +309,60 @@ var inTab = function (c, t) { return t === "all" || group(c.st) === t; };
 var count = function (t) { return CELLS.filter(function (c) { return inTab(c, t); }).length; };
 var matches = function (c) { var q = state.q.trim().toLowerCase(); return !q || ((c.d ? c.d.name + " " + (c.d.format || "") : "") + " " + c.lang + " " + (NAMES[c.lang] || "") + " " + (c.out ? c.out.title : "")).toLowerCase().indexOf(q) >= 0; };
 var shown = function () { return CELLS.filter(function (c) { return inTab(c, state.tab) && matches(c); }); };
-
-/* ---- summary strip, source line and the master change ---- */
-var kpis = document.getElementById("dm-kpis");
-var drawKpis = function () {
-  kpis.textContent = "";
-  [["all", CELLS.length, "Deliveries"], ["ok", count("ok"), M.master.current ? "Checked on " + M.master.current : "Checked"], ["stale", count("stale"), "Stale"], ["missing", count("missing"), "Missing"], ["open", count("open"), "Unchecked"]].forEach(function (k) {
-    var b = el("button", "dm-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
-    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
-    b.addEventListener("click", function () { setTab(state.tab === k[0] ? "all" : k[0]); });
-    kpis.append(b);
+/* ---- the parts a list and its detail are drawn from ---- */
+var tone = function (e, t) { if (t && t !== "muted") e.setAttribute("data-tone", t); return e; };
+/* A state is a word, in its tone where that needs a look: [word, tone, icon]. */
+var wordOf = function (s) { return tone(skEl("span", "sk-w", s[0]), s[1]); };
+var iconOf = function (s, size) { return skIcon(s[2], s[1] || "muted", s[0], size); };
+var chip = function (words, t) { var c = skEl("span", "u-chip", words); c.setAttribute("data-tone", t); c.setAttribute("data-tint", ""); return c; };
+var facts = function (pairs) { var dl = skEl("dl", "sk-dl"); pairs.forEach(function (p) { if (!p) return; var dd = skEl("dd", p[2] || null); dd.append(p[1]); dl.append(skEl("dt", null, p[0]), dd); }); return dl; };
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
+/* The same detail drawn again: a section folded stays folded, and the keyboard goes back to the control it was on. */
+var keeping = function (draw) {
+  var folded = function () { return Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; }); };
+  var named = function (b) { var g = b.closest('[role="group"]'); return (g ? g.getAttribute("aria-label") + " " : "") + (b.getAttribute("aria-label") || b.textContent); }, all = function () { return Array.prototype.slice.call(insp.querySelectorAll("button")); };
+  return function () {
+    var shut = folded(), before = all(), at = before.indexOf(document.activeElement), had = at < 0 ? null : named(before[at]);
+    draw();
+    Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
+    if (had !== null && all().indexOf(before[at]) < 0) { var to = all().filter(function (b) { return named(b) === had; })[0] || byId("acts").children[0]; if (to) to.focus(); }
+  };
+};
+var linked = function () {
+  if (!LINKS.thread && !LINKS.outcome) return;
+  var rows = skEl("div", "u-insp-links");
+  [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].forEach(function (l) {
+    if (!l[3]) return;
+    var r = skEl("button", "u-insp-link"); r.type = "button";
+    r.append(skEl("span", null, l[0]), skEl("span", null, l[1]), skIcon("chevron-right", null, null, 14));
+    r.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
+    rows.append(r);
   });
-  var src = document.getElementById("dm-src");
-  src.textContent = "";
-  src.append(spans("dm-meta", [M.episode, M.master.current ? "Master " + M.master.current : null, M.master.locked ? when(M.master.locked) : null, state.live ? "Live" : el("span", "dm-mark", "Sample data"), state.partial ? el("span", "dm-mark", "Partial") : null]));
+  skSec(body, "Linked in Pill").append(rows);
+};
+var past = function (label, events) { if (!events.length || !shows("history")) return; var tl = skEl("div"); skSec(body, "History", String(events.length)).append(tl); pill.ui.timeline(tl, { label: label, events: events }); };
+/* How a delivery stands: a fault has no file or is stopped, a warning was checked on an earlier master, the rest waits for its check. */
+var SIGN = { missing: ["fault", "alert-circle"], blocked: ["fault", "alert-circle"], stale: ["warn", "clock"], open: ["info", "eye"], waiting: ["muted", "clock"], ok: ["muted", "check"] };
+var signOf = function (st) { return [WORD[st], SIGN[st][0], SIGN[st][1]]; };
+
+/* ---- where it is from, and the master change ---- */
+var drawSrc = function () {
+  var ok = count("ok");
+  [byId("src"), byId("src2")].forEach(function (src) {
+    src.textContent = "";
+    if (!state.live) src.append(chip("Sample", "muted")); else if (state.partial) src.append(chip("Partial", "warn"));
+    src.append(skDots(skEl("span"), [state.live ? "Live" : "", ok + " of " + CELLS.length + " checked", M.master.current ? "Master " + M.master.current : "", M.master.locked ? when(M.master.locked) : "", M.episode].filter(Boolean)));
+  });
   drawSetup();
 };
-var call = document.getElementById("dm-attn");
 var drawCall = function () {
   var stale = CELLS.filter(function (c) { return c.st === "stale"; });
-  call.textContent = "";
-  if (!stale.length) { call.setAttribute("hidden", ""); return; }
-  call.removeAttribute("hidden");
-  var a = el("span", "dm-attn-a");
-  a.append(button("Show stale", "quiet", function () { setTab("stale"); }));
-  call.append(el("span", "dm-attn-k", "Master " + M.master.current), spans("dm-attn-w", [M.master.change, word(stale.length, "check", "checks") + " on " + (M.master.previous || "an earlier master")]), a);
+  skAttn(byId("attn"), stale.length ? { verb: "Show stale", title: "Master " + M.master.current, note: [M.master.change, word(stale.length, "check", "checks") + " on " + (M.master.previous || "an earlier master")].filter(Boolean), icon: "clock", tone: "warn", open: function () { setTab("stale"); } } : null);
 };
 
-/* ---- the matrix ---- */
-var grid = document.getElementById("dm-grid");
-var tok = function (st) { var t = el("span", "dm-tok"); t.setAttribute("data-st", st); if (st === "stale") t.append(icon("clock")); t.append(document.createTextNode(WORD[st])); return t; };
+/* ---- the matrix; where the list is 640px or less, a group for each destination ---- */
+var grid = byId("grid"), listEl = byId("list"), rowsEl = byId("rows"), insp = byId("insp"), body = byId("body");
+var asList = function () { return (listEl.clientWidth || innerWidth) <= 640; };
 /* A destination's picture shape, drawn from its aspect ("9:16"), each of the same area so none weighs more. */
 var shape = function (aspect) {
   var box = el("span", "dm-ar"), m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(String(aspect || "")), w = m ? +m[1] : 0, h = m ? +m[2] : 0;
@@ -291,45 +370,49 @@ var shape = function (aspect) {
   if (w > 0 && h > 0) { var i = el("i"), k = Math.min(Math.sqrt(360 / (w * h)), 28 / Math.max(w, h)); i.style.width = Math.max(4, Math.round(w * k)) + "px"; i.style.height = Math.max(4, Math.round(h * k)) + "px"; box.append(i); }
   return box;
 };
+var groups = pill.ui.groupedList(rowsEl, { label: "Deliveries by destination", groups: [], onSelect: function (id) { select(id, true); } });
+var under = function (c) { return c.st === "missing" ? "No file" : c.on || "No check"; };
 var drawGrid = function () {
-  grid.textContent = "";
-  grid.style.setProperty("--dm-langs", String(LANGS.length));
-  var rows = shown();
-  if (!rows.length) { grid.append(el("div", "dm-none", CELLS.length ? "No deliveries match" : "No deliveries set up")); return; }
-  var hr = el("div", "dm-row"); hr.setAttribute("role", "row"); grid.append(hr);
+  var rows = shown(), was = state.sel, slim = asList(), none = byId("none"); grid.textContent = "";
+  none.hidden = !!rows.length; none.textContent = rows.length ? "" : CELLS.length ? "No deliveries match" : "No deliveries set up";
+  listEl.setAttribute("data-mode", slim || !rows.length ? "list" : "matrix"); grid.hidden = slim || !rows.length; rowsEl.hidden = !slim || !rows.length;
+  if (!rows.length) return;
   if (!rows.some(function (c) { return keyOf(c) === state.sel; }) && !narrow()) state.sel = keyOf(rows[0]);
-  var h = el("div", "dm-hr", "Destination"); h.setAttribute("role", "columnheader"); hr.append(h);
+  if (state.sel !== was) drawInsp();
+  if (slim) return groups.update({ selected: state.sel, follow: !narrow(), groups: DEST.map(function (d) {
+    var mine = rows.filter(function (c) { return c.dest === d.id; }), all = CELLS.filter(function (c) { return c.dest === d.id; });
+    return { id: d.id, label: d.name + " \u00b7 " + all.filter(function (c) { return c.st === "ok"; }).length + " of " + all.length + " checked", count: false, rows: mine.map(function (c) { var s = signOf(c.st); return { id: keyOf(c), title: NAMES[c.lang] || c.lang, icon: { name: s[2], tone: s[1], label: s[0] }, meta: [s[1] === "muted" ? s[0] : { text: s[0], tone: s[1] }, c.st === "missing" ? "No file" : c.on ? "On " + c.on : "No check"] }; }) };
+  }) });
+  // Over a third would be tinted: then an icon alone says what needs a look.
+  var loud = CELLS.filter(function (c) { return SIGN[c.st][0] !== "muted"; }).length * 3 > CELLS.length;
+  var table = skEl("table", "sk-mx dm-mx"), thead = skEl("thead"), hr = skEl("tr"), tb = skEl("tbody"), h = skEl("th", null, "Destination"); table.setAttribute("aria-label", "Deliveries by destination and language");
+  table.style.setProperty("--dm-langs", String(LANGS.length)); h.scope = "col"; hr.append(h);
   LANGS.forEach(function (l) {
-    var x = el("div", "dm-hr"), mine = CELLS.filter(function (c) { return c.lang === l; }), done = mine.filter(function (c) { return c.st === "ok"; }).length;
-    x.setAttribute("role", "columnheader"); x.setAttribute("data-lang", l); x.title = (NAMES[l] || l) + ", " + done + " of " + mine.length + " checked";
-    x.append(el("b", null, l), el("span", "u-num", done + "/" + mine.length)); hr.append(x);
+    var x = skEl("th", null, l), mine = CELLS.filter(function (c) { return c.lang === l; }), done = mine.filter(function (c) { return c.st === "ok"; }).length;
+    x.scope = "col"; x.setAttribute("data-lang", l); x.title = (NAMES[l] || l) + ", " + done + " of " + mine.length + " checked"; x.append(skEl("span", "u-num", done + "/" + mine.length)); hr.append(x);
   });
   DEST.forEach(function (d) {
     var mine = CELLS.filter(function (c) { return c.dest === d.id; });
     if (!mine.some(function (c) { return inTab(c, state.tab) && matches(c); })) return;
-    var row = el("div", "dm-row"); row.setAttribute("role", "row"); grid.append(row);
-    var dh = el("div", "dm-dest"); dh.setAttribute("role", "rowheader");
-    var dw = el("div", "dm-dm"); dw.append(el("span", "dm-dn", d.name), spans("dm-ds", [d.aspect, d.format, d.audio]));
-    dh.append(shape(d.aspect), dw);
-    row.append(dh);
+    var row = skEl("tr"), th = skEl("th"), dh = skEl("span", "dm-dest"), dw = skEl("span"); th.scope = "row";
+    dw.append(skEl("span", "dm-dn", d.name), skEl("small", null, [d.aspect, d.format, d.audio].filter(Boolean).join(" \u00b7 "))); dh.append(shape(d.aspect), dw); th.append(dh); row.append(th);
     LANGS.forEach(function (l) {
-      var c = mine.filter(function (x) { return x.lang === l; })[0];
-      if (!c) { var na = el("div", "dm-na", "\u2013"); na.setAttribute("role", "gridcell"); na.setAttribute("aria-label", d.name + " " + l + " not required"); row.append(na); return; }
-      var b = el("button", "dm-cell"); b.type = "button";
-      b.setAttribute("role", "gridcell");
-      b.setAttribute("data-id", keyOf(c));
-      b.setAttribute("aria-selected", String(keyOf(c) === state.sel));
-      b.setAttribute("aria-label", d.name + " " + (NAMES[l] || l) + " " + WORD[c.st]);
-      b.tabIndex = keyOf(c) === state.sel ? 0 : -1;
-      b.setAttribute("data-st", c.st);
-      if (!(inTab(c, state.tab) && matches(c))) b.setAttribute("data-dim", "");
-      var on = el("span", "dm-cs", c.st === "missing" ? "No file" : c.on || "No check"); if (c.st === "missing" || !c.on) on.setAttribute("data-none", "");
-      b.append(el("span", "dm-cl", l), tok(c.st), on);
+      var td = skEl("td"), c = mine.filter(function (x) { return x.lang === l; })[0]; row.append(td);
+      if (!c) { var na = skEl("span", "dm-na", "\u2013"); td.setAttribute("aria-label", d.name + " " + l + " not required"); td.append(na); return; }
+      var b = skEl("button", "sk-cell dm-cell"), s = signOf(c.st), dim = !(inTab(c, state.tab) && matches(c)), w = skEl("span"), on = skEl("span", "dm-cs", under(c)); b.type = "button";
+      b.setAttribute("data-id", keyOf(c)); b.setAttribute("data-st", c.st); b.setAttribute("data-tone", s[1]); b.setAttribute("aria-label", d.name + " " + (NAMES[l] || l) + " " + WORD[c.st]);
+      if (dim) b.setAttribute("data-dim", ""); if (dim || loud || s[1] === "muted") b.setAttribute("data-fine", "");
+      if (c.st === "missing" || !c.on) on.setAttribute("data-none", "");
+      w.append(skEl("b", null, s[0]), on); b.append(skIcon(s[2], dim ? null : s[1]), w);
       b.addEventListener("click", function () { select(keyOf(c), true); });
-      row.append(b);
+      td.append(b);
     });
+    tb.append(row);
   });
+  thead.append(hr); table.append(thead, tb); grid.append(table); mark();
 };
+/* One cell is Tab's: the one chosen, else the first. */
+var mark = function () { var all = cellsEls(), stop = all.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0] || all[0]; all.forEach(function (x) { x.setAttribute("aria-current", String(x.getAttribute("data-id") === state.sel)); x.tabIndex = x === stop ? 0 : -1; }); };
 var cellsEls = function () { return Array.prototype.slice.call(grid.querySelectorAll(".dm-cell")); };
 grid.addEventListener("keydown", function (e) {
   var all = cellsEls(); if (!all.length) return;
@@ -347,8 +430,7 @@ grid.addEventListener("keydown", function (e) {
   var now = grid.querySelector('.dm-cell[data-id="' + cssId(state.sel) + '"]'); if (now) now.focus();
 });
 
-/* ---- the inspector ---- */
-var insp = document.getElementById("dm-insp");
+/* ---- the detail ---- */
 var title = function (c) { return c.d.name + " " + (NAMES[c.lang] || c.lang); };
 var discuss = function (c) {
   var facts = [["Destination", c.d.name + " " + c.d.aspect], ["Language", NAMES[c.lang] || c.lang], ["State", WORD[c.st]], ["Master", M.master.current], ["Checked on", c.on || "None"], ["Output", c.out ? c.out.title : "None"], ["Check", c.chk ? c.chk.title + " " + c.chk.state : "None"]];
@@ -371,17 +453,16 @@ var exportCsv = function (rows, name) {
   Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(body) })).catch(function () {});
 };
 var summary = function (c) { var m = c.measured || {}; return [title(c), WORD[c.st], "master " + M.master.current, "checked on " + (c.on || "none"), c.out ? c.out.title : "no output", m.loudness, m.peak, c.receipt].filter(Boolean).join(" | "); };
-var moreMenu = function (c) {
-  Promise.resolve(pill.menu([{ id: "copy", label: "Copy delivery summary" }, { id: "rcpt", label: "Copy receipt ID", disabled: !c.receipt }, { id: "csv", label: "Export destination CSV" }])).then(function (id) {
+var linkOf = function (c) { var next = c.st === "open" ? "check" : "output"; return [next, next === "check" ? "output" : "check"]; };
+var moreMenu = function (c, at) {
+  // At 350px the third action hides, so with one pane the menu has it too.
+  var third = state.live && narrow() ? linkOf(c)[1] : null;
+  skMenu(at, [{ id: "copy", label: "Copy delivery summary" }, { id: "rcpt", label: "Copy receipt ID", disabled: !c.receipt }, { id: "csv", label: "Export destination CSV" }].concat(third ? ["-", { id: "link", label: "Link " + third }] : [])).then(function (id) {
     if (id === "copy") Promise.resolve(pill.clipboard.write(summary(c))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
     else if (id === "rcpt") Promise.resolve(pill.clipboard.write(c.receipt)).then(function (ok) { pill.toast(ok ? "Receipt ID copied" : "Copy did not work"); });
     else if (id === "csv") exportCsv(CELLS.filter(function (x) { return x.dest === c.dest; }), c.dest + ".csv");
-  }).catch(function () {});
-};
-var section = function (label, extra) {
-  var sec = el("section", "u-insp-sec");
-  var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (extra) h.append(extra);
-  sec.append(h); return sec;
+    else if (id === "link") linkTo(c, third);
+  });
 };
 /* Measured against required: loudness within 1 LU of its target, true peak at or under its ceiling, frame and duration exact. */
 var num = function (v) { var m = /[-\u2212]?\d+(?:\.\d+)?/.exec(String(v || "")); return m ? parseFloat(m[0].replace("\u2212", "-")) : null; };
@@ -394,27 +475,17 @@ var off = function (k, got, want) {
 /* A value as it is measured: its figure in ink, its unit (LUFS, dBTP) a tone back. */
 var figure = function (v) { var e = el("span", "dm-mv"), m = /^([-\u2212]?\d+(?:\.\d+)?)( [A-Za-z]+)$/.exec(v); if (m) e.append(document.createTextNode(m[1]), el("span", "dm-mu", m[2])); else e.textContent = v; return e; };
 var receiptText = function (c, on, duration) { var m = c.measured || {}; return ["master    " + on, "duration  " + duration, "frame     " + (m.frame || c.d.frame), "loudness  " + (m.loudness || "\u2013"), "peak      " + (m.peak || "\u2013"), "captions  " + (m.captions || "\u2013")].join("\n"); };
-var drawInsp = function () {
-  insp.textContent = "";
-  var c = cellOf(state.sel);
-  if (!c) { insp.append(el("p", "dm-none", CELLS.length ? "Pick a delivery" : "No deliveries yet")); return; }
+var drawInsp = keeping(function () {
+  var c = cellOf(state.sel), acts = byId("acts"), sign = byId("sign");
+  body.textContent = acts.textContent = sign.textContent = ""; byId("more").hidden = byId("foot").hidden = !c;
+  if (!c) { byId("title").textContent = CELLS.length ? "Pick a delivery" : "No deliveries yet"; return; }
   var m = c.measured || null;
-  var bar = el("div", "dm-pbar");
-  var more = button("\u22ef", "quiet dm-more", function () { moreMenu(c); }); more.setAttribute("aria-label", "More for " + title(c));
-  bar.append(button("\u2039 All deliveries", "quiet", function () { back(); }), el("span", "dm-pid", c.lang), more);
-  var head = el("header", "u-insp-head dm-ih");
-  var line = spans("u-insp-meta dm-ihl", [c.d.aspect, c.lang, M.master.current ? "Master " + M.master.current : null]);
-  var more2 = button("\u22ef", "quiet dm-more", function () { moreMenu(c); }); more2.setAttribute("aria-label", "More for " + title(c));
-  line.append(more2);
-  var acts = el("div", "u-insp-acts");
-  acts.append(button("Discuss", "pri", function () { discuss(c); }, "message"));
-  /* In ink, what it needs next: its check once its file is there, its file till then. */
-  var next = c.st === "open" ? "check" : "output", link = function (what) { return button("Link " + what + " \u25be", what === next ? "quiet dm-do" : "quiet", function () { linkTo(c, what); }); };
-  if (state.live) acts.append(link("output"), link("check"));
-  else if (c.receipt) acts.append(button("Copy receipt", "quiet dm-do", function () { Promise.resolve(pill.clipboard.write(c.receipt)).then(function (ok) { pill.toast(ok ? "Receipt ID copied" : "Copy did not work"); }); }));
-  acts.append(button("Export", state.live ? "quiet dm-exp" : "quiet", function () { exportCsv(CELLS.filter(function (x) { return x.dest === c.dest; }), c.dest + ".csv"); }));
-  head.append(line, el("h2", "u-insp-title", title(c)), acts);
-  insp.append(bar, head);
+  var s = signOf(c.st); sign.append(iconOf(s)); byId("title").textContent = title(c); byId("more").setAttribute("aria-label", "More for " + title(c));
+  acts.append(skButton("Discuss", "pri", function () { discuss(c); }, { icon: "message" }));
+  /* First what it needs next: its check once its file is there, its file till then. */
+  if (state.live) linkOf(c).forEach(function (what, i) { acts.append(skButton("Link " + what, i ? "quiet" : "quiet dm-do", function () { linkTo(c, what); }, { menu: true })); });
+  else if (c.receipt) acts.append(skButton("Copy receipt", "quiet dm-do", function () { Promise.resolve(pill.clipboard.write(c.receipt)).then(function (ok) { pill.toast(ok ? "Receipt ID copied" : "Copy did not work"); }); }));
+  body.append(skDots(skEl("p", "sk-lead"), [c.d.aspect, c.lang, M.master.current ? "Master " + M.master.current : ""].filter(Boolean)));
   var why = {
     missing: [["Output", "No file"], ["Master", M.master.current]],
     stale: [["Checked on", c.on], ["Master now", M.master.current], ["Change", M.master.change]],
@@ -422,67 +493,31 @@ var drawInsp = function () {
     blocked: [["Check", c.chk ? c.chk.title : "None"], ["Master", M.master.current]],
     waiting: [["Outputs", "Not read yet"]],
   }[c.st];
-  if (why) {
-    var ns = el("section", "u-insp-sec"), note = el("div", "dm-note"), rows0 = el("dl", "dm-note-r");
-    why.forEach(function (r) { if (!r[1]) return; var w = el("div"); w.append(el("dt", null, r[0]), coded("dd", r[1])); rows0.append(w); });
-    note.append(el("span", "dm-note-h", WORD[c.st]), rows0); ns.append(note); insp.append(ns);
-  }
+  if (why) skCall(body, s[1], s[2], WORD[c.st]).append(facts(why.filter(function (r) { return r[1]; }).map(function (r) { return [r[0], coded("span", r[1])]; })));
 
-  var ms = section("Measured against required");
-  var mr = el("div", "dm-mr"); mr.setAttribute("role", "table");
-  ["", "Measured", "Required"].forEach(function (t) { var hh = el("span", "dm-mh", t); hh.setAttribute("role", "columnheader"); mr.append(hh); });
+  var mr = skEl("table", "dm-mr"), hd = skEl("thead"), hr = skEl("tr"), bd = skEl("tbody"); hr.append(skEl("td")); ["Measured", "Required"].forEach(function (t) { var x = skEl("th", null, t); x.scope = "col"; hr.append(x); }); hd.append(hr);
   var req = { Loudness: c.d.loudness, "True peak": c.d.peak, Frame: c.d.frame, Duration: M.master.duration, Captions: c.d.captions };
   var got = m ? { Loudness: m.loudness, "True peak": m.peak, Frame: m.frame, Duration: m.duration, Captions: m.captions } : {};
   Object.keys(req).forEach(function (k) {
-    mr.append(el("span", "dm-mk", k));
-    var g = figure(got[k] || "\u2013"), r = figure(req[k] || "Not set");
-    if (got[k] && req[k] && off(k, got[k], req[k])) g.setAttribute("data-off", "");
-    r.setAttribute("data-want", "");
-    mr.append(g, r);
+    var tr = skEl("tr"), th = skEl("th", null, k), g = skEl("td"), r = skEl("td"); th.scope = "row"; g.append(figure(got[k] || "\u2013")); r.append(figure(req[k] || "Not set")); r.setAttribute("data-want", "");
+    if (got[k] && req[k] && off(k, got[k], req[k])) { g.setAttribute("data-off", ""); g.prepend(skIcon("alert-circle", "fault", "Outside its limit", 14)); }
+    tr.append(th, g, r); bd.append(tr);
   });
-  ms.append(mr); insp.append(ms);
+  mr.append(hd, bd); skSec(body, "Measured against required").append(mr);
 
-  var es = section("Evidence");
-  var ev = el("dl", "dm-ev");
-  [["Output", c.out ? c.out.title : "None", c.out && String(c.out.title).indexOf(c.out.rev) < 0 ? c.out.rev : null, !!c.out], ["Check", c.chk ? c.chk.title : "None", c.chk ? tok(c.st === "ok" ? "ok" : c.chk.state === "blocked" ? "blocked" : c.chk.state === "done" ? "ok" : "open") : null, false], ["Receipt", c.receipt || "None", null, !!c.receipt]].forEach(function (r) {
-    var row = el("div");
-    var dd = el("dd"), val = el("span", "dm-evv", r[1]); if (r[3]) val.setAttribute("data-file", ""); dd.append(val);
-    var tail = r[2]; if (typeof tail === "string") dd.append(el("span", "dm-cs", tail)); else if (tail) dd.append(tail);
-    row.append(el("dt", null, r[0]), dd);
-    ev.append(row);
-  });
-  es.append(ev); insp.append(es);
+  if (shows("evidence")) {
+    var file = skEl("span", c.out ? "u-mono" : null, c.out ? c.out.title + (String(c.out.title).indexOf(c.out.rev) < 0 ? " " + c.out.rev : "") : "None"), chk = skEl("span", null, c.chk ? c.chk.title + " " : "None");
+    if (c.chk) chk.append(wordOf(signOf(c.st === "ok" ? "ok" : c.chk.state === "blocked" ? "blocked" : c.chk.state === "done" ? "ok" : "open")));
+    skSec(body, "Evidence").append(facts([["Output", file], ["Check", chk], ["Receipt", c.receipt || "None", c.receipt ? "u-mono" : null]]));
+  }
 
   if (c.st === "stale" && m) {
-    var rs = section("Receipt against master " + M.master.current); rs.classList.add("dm-rcpt");
-    var dv = el("div"); rs.append(dv); insp.append(rs);
+    var dv = skEl("div"); skSec(body, "Receipt against master " + M.master.current).append(dv);
     pill.ui.diffViewer(dv, { label: "Receipt on " + c.on + " against master " + M.master.current, before: { label: c.on, text: receiptText(c, c.on, m.duration) }, after: { label: M.master.current, text: receiptText(c, M.master.current, M.master.duration) } });
   }
-
-  if (LINKS.thread || LINKS.outcome) {
-    var lk = section("Linked in Pill");
-    var rows = el("div", "u-insp-links");
-    [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].forEach(function (x) {
-      if (!x[3]) return;
-      var r = el("button", "u-insp-link"); r.type = "button";
-      r.append(el("span", null, x[0]), el("span", null, x[1]), el("span", null, "\u203a"));
-      r.addEventListener("click", function () { Promise.resolve(pill.open({ kind: x[2], id: x[3] })).catch(function () {}); });
-      rows.append(r);
-    });
-    lk.append(rows); insp.append(lk);
-  }
-
-  var ds = section("Specification");
-  var facts = el("dl", "u-insp-kv");
-  [["Format", c.d.format], ["Audio", c.d.audio], ["Aspect", c.d.aspect], ["Languages", (c.d.langs || []).join(" ")]].forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1] || "Not set")); facts.append(w); });
-  ds.append(facts); insp.append(ds);
-
-  var foot = el("div", "u-actionbar dm-pfoot");
-  foot.append(button("Discuss", "pri", function () { discuss(c); }, "message"));
-  if (c.receipt) foot.append(button("Copy receipt", "quiet", function () { Promise.resolve(pill.clipboard.write(c.receipt)).then(function (ok) { pill.toast(ok ? "Receipt ID copied" : "Copy did not work"); }); }));
-  insp.append(foot);
-};
-
+  linked();
+  if (shows("spec")) skSec(body, "Specification").append(facts([["Format", c.d.format], ["Audio", c.d.audio], ["Aspect", c.d.aspect], ["Languages", (c.d.langs || []).join(" ")]].map(function (f) { return [f[0], f[1] || "Not set"]; })));
+});
 /* ---- setting up: the matrix is the View's own (destinations, languages, the master, which output and check each cell names), changed by compare-and-set ---- */
 var setup = document.getElementById("dm-setup");
 var slug = function (t) { return String(t).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "dest"; };
@@ -507,18 +542,18 @@ var linkTo = function (c, what) {
     editMatrix(function (m) { var x = cellIn(m, c); x[what] = id; if (what === "check") x.checked_on = m.master.current || null; return m; }, title(c) + " \u00b7 " + what + " linked");
   }).catch(function () {});
 };
-var field = function (ph, label, value) { var i = el("input", "dm-in"); i.type = "text"; i.placeholder = ph; i.setAttribute("aria-label", label); i.value = value || ""; return i; };
+var field = function (ph, label, value) { var i = skEl("input"); i.type = "text"; i.placeholder = ph; i.setAttribute("aria-label", label); i.value = value || ""; return i; };
 /* Never rebuilt while its form is open (a reload must not take what is being typed); focus moves only as a form opens. */
 var drawSetup = function (opening) {
   if (state.form && !opening && setup.getAttribute("data-form") === state.form) return;
   setup.textContent = "";
   if (state.form) setup.setAttribute("data-form", state.form); else setup.removeAttribute("data-form");
-  if (!state.live) { setup.append(button("Set up for this project", "quiet", function () { editMatrix(function (m) { return m; }, "Delivery matrix set up"); })); return; }
+  if (!state.live) { setup.append(skButton("Set up for this project", "quiet", function () { editMatrix(function (m) { return m; }, "Delivery matrix set up"); })); return; }
   if (!state.form) {
-    setup.append(button("+ Destination", "quiet", function () { state.form = "dest"; drawSetup(true); }), button("+ Language", "quiet", function () { state.form = "lang"; drawSetup(true); }), button(M.master.current ? "Master " + M.master.current : "Set master", "quiet", function () { state.form = "master"; drawSetup(true); }));
+    setup.append(skButton("Destination", "quiet", function () { state.form = "dest"; drawSetup(true); }, { icon: "plus" }), skButton("Language", "quiet", function () { state.form = "lang"; drawSetup(true); }, { icon: "plus" }), skButton(M.master.current ? "Master " + M.master.current : "Set master", "quiet", function () { state.form = "master"; drawSetup(true); }));
     return;
   }
-  var form = el("div", "dm-form"); form.setAttribute("role", "group");
+  var form = skEl("div", "u-panel dm-form"); form.setAttribute("role", "group");
   var cancel = button("Cancel", "quiet", function () { state.form = null; drawSetup(true); });
   if (state.form === "dest") {
     form.setAttribute("aria-label", "Add a destination");
@@ -545,42 +580,44 @@ var drawSetup = function (opening) {
       editMatrix(function (m) { if (m.master.current && m.master.current !== v) m.master.previous = m.master.current; m.master.current = v; m.master.change = clip(why.value, 160); m.master.locked = nowIso(); return m; }, "Master " + v);
     }), cancel);
   }
+  Array.prototype.forEach.call(form.querySelectorAll("input, select"), function (x) { x.className = "u-input"; });
   setup.append(form);
   if (opening) { var f0 = form.querySelector("input"); if (f0) f0.focus(); }
 };
 
 /* ---- the frame of it all ---- */
-var split = pill.ui.splitPane(document.getElementById("dm-split"), { label: "Deliveries", detail: innerWidth < 1200 ? 400 : 440, min: 340, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
-var narrow = function () { return document.getElementById("dm-split").hasAttribute("data-stack"); };
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
-var back = function () { page.removeAttribute("data-detail"); split.show("list"); var r = grid.querySelector('.dm-cell[data-id="' + cssId(state.sel) + '"]'); if (r) { r.focus(); r.scrollIntoView({ block: "nearest" }); } };
+var split = pill.ui.splitPane(byId("split"), { label: "Deliveries", detail: innerWidth < 1200 ? 400 : 440, min: 340, max: 560, fill: true, stack: 900, show: "list", onBack: function () {
+  // Back to its cell, once the kit has looked for a row.
+  Promise.resolve().then(function () { var b = grid.querySelector('[aria-current="true"]'); if (b) b.focus(); });
+} });
+var narrow = function () { return byId("split").hasAttribute("data-stack"); };
 var select = function (k, openIt) {
-  state.sel = k;
-  cellsEls().forEach(function (x) { var on = x.getAttribute("data-id") === k; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
-  drawInsp();
-  if (insp.scrollTo) insp.scrollTo({ top: 0 });
-  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); if (scrollTo) scrollTo({ top: 0 }); var b0 = insp.querySelector(".dm-pbar .u-btn"); if (b0) b0.focus(); }
+  state.sel = k; if (asList()) groups.update({ selected: k }); else mark(); drawInsp(); body.scrollTop = 0;
+  if (narrow() && openIt) { split.show("detail"); if (document.activeElement !== document.body) byId("back").focus(); }
 };
 var bar = null;
-var setTab = function (t) { state.tab = t; if (bar) bar.update({ active: t }); drawKpis(); drawGrid(); if (!narrow()) drawInsp(); };
+var tabsNow = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var setTab = function (t) { state.tab = t; if (bar) bar.update({ active: t }); drawGrid(); };
 var redraw = function () {
   if (state.sel === null || !cellOf(state.sel)) { var first = CELLS.filter(function (c) { return c.st === "stale"; })[0] || CELLS[0]; state.sel = first ? keyOf(first) : null; }
-  if (bar) bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) });
-  markNarrow(); drawKpis(); drawCall(); drawGrid(); drawInsp(); split.update({});
+  if (bar) bar.update({ tabs: tabsNow(), active: state.tab });
+  drawSrc(); drawCall(); drawGrid(); drawInsp(); split.update({});
 };
 var start = function () {
-  markNarrow();
-  addEventListener("resize", markNarrow);
-  bar = pill.ui.filterBar(document.getElementById("dm-filter"), {
-    label: "Deliveries", placeholder: narrow() ? "Search deliveries" : "Search destination, language, file\u2026", shortcut: "/",
-    tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
-    onChange: function (v) { state.q = v.query; state.tab = v.tab || "all"; drawKpis(); drawGrid(); if (!narrow()) drawInsp(); }
-  });
-  document.getElementById("dm-csv").addEventListener("click", function () { exportCsv(shown(), "deliveries.csv"); });
+  bar = pill.ui.tabs(byId("tabs"), { label: "Deliveries", tabs: tabsNow(), active: state.tab, onChange: setTab });
+  skSearch({ field: byId("find"), tabs: byId("tabs"), input: byId("q"), button: byId("search"), onInput: function (q) { state.q = q; drawGrid(); } });
+  byId("more").addEventListener("click", function () { var c = cellOf(state.sel); if (c) moreMenu(c, byId("more")); });
+  byId("csv").addEventListener("click", function () { exportCsv(shown(), "deliveries.csv"); });
+  var shape = function () { return narrow() + "," + asList(); }, wasShape = shape();
+  addEventListener("resize", function () { var now = shape(); if (now !== wasShape) { wasShape = now; drawGrid(); } });
+  // A setting changed while it is open: that one alone, so what was filtered here since stays.
+  var prefs = skPrefs.now;
+  skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; state.sections = p.sections; prefs = p; redraw(); });
   document.addEventListener("keydown", function (e) {
     var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "d") { var c = cellOf(state.sel); if (c) { e.preventDefault(); discuss(c); } }
+    // An arrow's move is told late: `d` is of the row lit.
+    if (e.key === "d") { var lit = asList() && rowsEl.querySelector('.u-wrow[aria-selected="true"]'), c = cellOf(lit ? lit.getAttribute("data-key") : state.sel); if (c) { e.preventDefault(); discuss(c); } }
   });
   // The matrix another member or an agent sets up or changes is shown as it lands.
   try { if (pill.store && pill.store.subscribe) pill.store.subscribe(LIVE_KEY, function (ch) { if (!ch || ch.removed) return; var m = valid(ch.value && ch.value.matrix); if (!m) return; state.rev = typeof ch.entry_rev === "number" ? ch.entry_rev : state.rev; var was = state.live; state.live = true; useMatrix(m); state.links = (ch.value && ch.value.links) || state.links; place(LIVE.outputs, LIVE.checks); redraw(); if (!was) findLinks(); }); } catch (e) {}

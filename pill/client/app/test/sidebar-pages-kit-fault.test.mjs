@@ -178,14 +178,15 @@ test("Creative Matrix: a list's row shows its focus when chosen, and its missing
 
 test("Delivery Matrix: a missing file reads on every tone its cell takes, at every width, and focus shows on the one chosen", () => {
   const id = "video_production.delivery_matrix";
-  const focus = ".dm-cell:focus-visible, .dm[data-narrow] .dm-cell:focus-visible";
-  assert.equal(only(id, focus, "background"), TONE);
-  assert.equal(only(id, '.dm-cell:focus-visible > .dm-tok[data-st="missing"]', "color"), INK);
-  reads(INK, "var(--_lit)", "in focus");
-  // Every other tone keeps the plain red, so no layout needs an ink of its own (#64890 P2-1).
-  const tones = view(id).filter(([s, body]) => /\.dm-cell(?:\[aria-selected="true"\]|:hover)?$/.test(s) && declOf(body, "background"));
-  assert.ok(tones.length >= 4, String(tones.length));
-  for (const [sel, body] of tones) if (!/^(?:none|transparent)$/.test(declOf(body, "background"))) reads("var(--u-fault)", declOf(body, "background"), sel);
-  // After the narrow layout's own tones, which weigh the same.
-  for (const [i, [s, body]] of view(id).entries()) if (/\.dm-cell/.test(s) && declOf(body, "background")) assert.ok(i <= at(id, focus), s);
+  // Its cells are the shared sheet's (fixtures/stock-kit3/sheet.css): the word in the text's ink, its icon in the red.
+  const chosen = '.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover', focus = '.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible';
+  assert.equal(only(id, focus, "background"), "var(--_lit)");
+  assert.equal(only(id, ':is(.sk-row, .sk-cell):focus-visible [data-tone="fault"]', "color"), "var(--_fault-lit)");
+  assert.ok(at(id, focus) > at(id, chosen), "focus shows on the one chosen");
+  reads("var(--_fault-lit)", "var(--_lit)", "in focus");
+  reads("var(--u-text)", "var(--_lit)", "its word in focus");
+  for (const sel of [chosen, ".sk-cell[data-fine]:hover"]) reads("var(--u-fault)", only(id, sel, "background"), sel);
+  reads("var(--u-fault)", "var(--u-ground)", "at rest");
+  // The View paints no cell itself, so no layout needs an ink of its own (#64890 P2-1).
+  assert.deepEqual(view(id).filter(([s, body]) => /\.dm-cell/.test(s) && declOf(body, "background")), []);
 });

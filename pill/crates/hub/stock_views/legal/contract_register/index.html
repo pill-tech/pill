@@ -1,141 +1,257 @@
-<main class="u-page cr" id="cr" data-layout="full">
-<header class="cr-top">
-<h2 class="cr-matter" id="cr-matter"></h2>
-<dl class="cr-meta" id="cr-meta"></dl>
-<button type="button" class="u-btn quiet cr-csv" id="cr-csv">Export CSV</button>
-</header>
-<div class="cr-split" id="cr-split">
-<section class="u-split-list cr-list" aria-label="Contract register">
-<div class="cr-tool"><div id="cr-filter"></div></div>
-<ul class="cr-rows" id="cr-rows" role="listbox" aria-label="Agreements"></ul>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["soon","Upcoming"],["confirm","To confirm"],["reopened","Reopened"]],"default":"all"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["terms","Terms"],["history","History"]],"default":["terms","history"]}
+]}
+</script>
+<main class="u-page u-wb sk cr" id="cr" data-layout="full">
+<div id="cr-split">
+<section class="u-split-list u-pane" id="cr-list" aria-label="Contract register">
+<div class="u-bar">
+<div id="cr-tabs"></div>
+<div class="u-bar-q" id="cr-find" hidden><input class="u-input" id="cr-q" type="search" aria-label="Search counterparty, law, obligation" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="cr-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="cr-csv" aria-label="Export CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-pane-body"><div class="sk-src" id="cr-src"></div><div class="sk-cols" id="cr-cols" aria-hidden="true"><span></span><span>Agreement</span><span class="u-num">Notice by</span></div><div id="cr-rows" role="listbox" aria-label="Agreements"></div><p class="u-empty" id="cr-none" hidden>No agreements match</p></div>
 </section>
-<aside class="u-split-detail u-insp cr-insp" id="cr-insp" aria-label="Selected agreement"></aside>
+<section class="u-split-detail u-pane" id="cr-insp" aria-label="Selected agreement">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="cr-back" aria-label="Back to all contracts"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="cr-sign"></span><h2 class="u-bar-t" id="cr-title"></h2><button type="button" class="u-ib" id="cr-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="cr-foot" data-foot><div class="u-acts" id="cr-acts"></div></div>
+<div class="u-pane-body" id="cr-body" data-pad></div>
+</section>
 </div>
 </main>
 <style>
-/* Contract Register: executed agreements by their next notice date; each opens to its notice arithmetic and what is still owed.
-   The date leads and its state sits under it in words; the one red word is a date a person has to look at again. */
-.u-page.cr { gap: 12px; padding-bottom: 0; }
-.cr-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 24px; padding: 2px 0 10px; border-bottom: 1px solid var(--u-rule); }
-.cr-matter { font: 600 15px/1.35 var(--u-sans); color: var(--u-text); }
-.cr-meta { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
-.cr-meta > div { display: inline-flex; align-items: baseline; gap: 6px; }
-.cr-meta dt { color: var(--u-text-2); font-size: 12px; }
-.cr-meta dd { margin: 0; color: var(--u-text); font-size: 13px; font-variant-numeric: tabular-nums; }
-.cr-csv { margin-inline-start: auto; color: var(--u-text-2); }
-.cr-csv:hover { color: var(--u-text); }
-
-.cr-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
-.cr-tool { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; padding-bottom: 10px; background: var(--u-ground); }
-.cr-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 0; }
-.cr-tool .u-filterbar-clear:not([hidden]) { margin-inline-start: 8px; }
-.cr-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.cr-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.cr-tool .u-filterbar-q > .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.cr-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
-.cr-tool .u-filterbar-kbd { border-color: transparent; background: var(--u-step); }
-.cr-tool .u-filterbar-count { display: none; }
-.cr-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
-.cr-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.cr-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 16px; padding: 12px 14px; border-radius: 12px; cursor: pointer; }
-.cr-row:hover { background: var(--u-step); }
-.cr-row[aria-selected="true"] { background: var(--u-panel); }
-.cr-row:focus-visible { background: var(--u-step); }
-.cr-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.cr-rt { font: 600 13.5px/19px var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
-.cr-rt > span { color: var(--u-text-2); font-weight: 400; }
-.cr-rs { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--u-text-2); font-size: 12px; line-height: 17px; }
-.cr-rs > .u-mono { font-size: 11.5px; }
-.cr-rd, .cr-ob-r { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
-.cr-date { font: 500 13.5px/19px var(--u-sans); font-variant-numeric: tabular-nums; color: var(--u-text); white-space: nowrap; }
-.cr-date[data-past] { color: var(--u-text-2); font-weight: 400; }
-.cr-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
-.cr-none { color: var(--u-text-2); padding: 24px 14px; }
-.cr-obls > .cr-none { padding: 4px 8px; }
-
-/* State in words under its date, never a dot or a badge. */
-.cr-tok { color: var(--u-text-2); font: 400 12px/17px var(--u-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.cr-tok[data-tok="soon"], .cr-tok[data-tok="proposed"] { color: var(--u-text); font-weight: 500; }
-.cr-tok[data-tok="overdue"], .cr-tok[data-tok="reopened"] { color: var(--u-fault); font-weight: 600; }
-
-/* Inspector: the kit's minimal inspector (.u-insp-*): the notice date reads first, then its arithmetic.
-   Its right padding is room for the link rows' own bleed; the margin gives it back. */
-.cr-insp { padding: 0 12px 24px 24px; margin-inline-end: -8px; scrollbar-gutter: stable; }
-.cr-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
-.cr-ik .cr-more { margin-inline-start: auto; }
-.cr-is { margin-top: -4px; color: var(--u-text-2); font-size: 13px; line-height: 1.45; }
-.cr .u-insp-kv > .cr-wide { grid-column: 1 / -1; }
-.cr .u-insp-kv dd { font-variant-numeric: tabular-nums; }
-.cr-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
-.cr-big > b { font: 600 22px/28px var(--u-sans); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; color: var(--u-text); }
-.cr-big > .cr-tok { font-size: 13px; line-height: 20px; }
-.cr-mis { flex-basis: 100%; color: var(--u-text-2); font: 400 12.5px/18px var(--u-sans); font-variant-numeric: tabular-nums; }
-.cr-call { display: flex; flex-direction: column; gap: 6px; padding: 1px 0 1px 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); } /* taste-skill-ignore: the spec's citation rule and decision accent */
-.cr-call-h { font-weight: 600; }
-.cr-call-w { color: var(--u-text-2); font-size: 13px; line-height: 1.5; text-wrap: pretty; }
-.cr-call > .u-insp-kv { padding-top: 8px; }
-.cr-obls { list-style: none; margin: -4px -8px -8px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.cr-ob { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; width: 100%; min-height: var(--u-tap); padding: 9px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
-.cr-ob:hover, .cr-ob:focus-visible, .cr-ob[aria-expanded="true"] { background: var(--u-panel); }
-.cr-ob-m { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.cr-ob-t { font: 600 13px/19px var(--u-sans); overflow-wrap: break-word; }
-.cr-ob-s { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 17px; }
-.cr-ob-s > .u-mono { font-size: 11.5px; }
-.cr-ob-r > .cr-date { font-size: 13px; }
-.cr-ob-x { display: flex; flex-direction: column; gap: 10px; padding: 12px 8px 16px; }
-.cr-quote { margin: 0; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); font: 400 13.5px/1.6 var(--u-sans); text-wrap: pretty; } /* taste-skill-ignore: the spec's citation rule and decision accent */
-.cr-proof { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding-inline-start: 16px; font-size: 13px; }
-.cr-proof > span:first-child { color: var(--u-text-2); font-size: 12px; }
-
-.cr .u-insp-link { grid-template-columns: 64px minmax(0, 1fr) auto; padding-block: 6px; border-radius: 12px; }
-.cr .u-insp-link > :nth-child(2) { white-space: normal; text-wrap: pretty; line-height: 1.4; }
-
-/* Keyboard focus is a tone step (the kit draws no rings), said on a chosen row too. */
-.cr .u-btn.quiet:focus-visible, .cr .u-insp-link:focus-visible { background: var(--u-step); color: var(--u-text); }
-.cr .u-btn.soft:focus-visible { background: var(--u-step); }
-.cr .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 82%, var(--u-ground)); }
-
-/* Phone: the register alone; an agreement opens on its own screen. */
-.cr-pbar, .cr-pfoot { display: none; }
-.cr .cr-more { min-width: var(--u-tap); padding: 0; }
-.cr[data-narrow] .cr-csv { display: none; }
-.cr[data-narrow] .cr-list { padding-inline-end: 0; }
-.cr[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
-.cr[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; min-width: var(--u-tap); justify-content: center; }
-.cr[data-narrow] .u-filterbar-tab:first-child { justify-content: flex-start; }
-@container u-page (min-width: 421px) { .cr[data-narrow] .cr-tool .u-filterbar-tabs { justify-content: flex-start; gap: 24px; } }
-.cr[data-narrow] .cr-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 12px; }
-.cr[data-narrow] .cr-chev { display: inline; align-self: center; }
-/* On a phone the title takes its own line and the law waits for the agreement's own screen. */
-@container u-page (max-width: 420px) { .cr-rt > span { display: block; font-size: 13.5px; } .cr-rs > .cr-law { display: none; } }
-.u-page.cr[data-narrow][data-detail] { padding-top: 0; }
-.cr[data-narrow][data-detail] .cr-top { display: none; }
-.cr[data-narrow] .cr-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.cr[data-narrow] .cr-insp { padding: 0 0 8px; margin: 0; }
-.cr[data-narrow] .cr-ih { position: static; padding-top: 16px; }
-.cr[data-narrow] .cr-ik, .cr[data-narrow] .cr-acts { display: none; }
-.cr[data-narrow] .cr-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.cr[data-narrow] .cr-pbar > :first-child { justify-self: start; }
-.cr[data-narrow] .cr-pbar > :last-child { justify-self: end; }
-.cr[data-narrow] .cr-pid { font: 600 13px/1 var(--u-mono); }
-.cr[data-narrow] .cr-pfoot { display: flex; flex-wrap: nowrap; }
-.cr[data-narrow] .cr-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.cr[data-narrow] .cr-pfoot > .u-btn:not(.pri) { flex: 0 0 auto; }
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit, the same in all of them. */
+/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* skDots: a line breaks between facts, never at a dot. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing is beside the list, so nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+}
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Contract Register's own: the notice date leads, over what it means; its arithmetic is said whole, never cut. */
+.sk { --sk-cols: max(112px, calc(var(--u-fs) * 6.71)); }
+/* Beside the detail the list is measured by its own width: a landscape iPad leaves it a phone's columns. */
+.u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
+.u-split[data-stack] .sk-cols { top: var(--_bar); }
+.sk-m .u-sep { margin-inline-end: 3px; }
+@container u-page (max-width: 480px) { .cr-own { display: none; } }
+@container u-page (max-width: 400px) { .cr-id { display: none; } #cr-rows .sk-t { white-space: normal; } }
+.cr-past { color: var(--u-text-2); }
+.cr-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+.cr-big > .sk-w { font-family: var(--u-sans); font-weight: 500; }
+.cr-sum { margin: 0 0 8px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.cr-said { margin: 0; line-height: 20px; overflow-wrap: anywhere; }
+.cr-ob { grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto 14px; min-height: var(--_wrow); padding-block: 4px; border-radius: 12px; }
+.cr-ob-t { display: block; line-height: 20px; overflow-wrap: anywhere; }
+.cr-ob-s { display: block; margin-bottom: 0; }
+/* A fact too long for its line goes on under its own first word, clear of the dot's clip. */
+.cr-ob-s > .sk-f:not(:first-child) { max-width: 100%; padding-inline-start: 14px; text-indent: -14px; }
+.cr-ob-s > .sk-f > :first-child { text-indent: 0; }
+.cr-ob-x { padding: 6px 8px 14px; padding-inline-start: calc(18px + var(--_lead-w)); }
+.cr-ob-x > .u-prose { margin-bottom: 10px; }
 </style>
 <script>
 (function () {
 "use strict";
 var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","matter":"Executed vendor contracts","links":{"discussion":"Vendor MSA renewal review","outcome":"Q1 vendor renewals signed"},"slots":{"register":{"items":[{"id":"AGR-101","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","executed":"2025-03-01","law":"England and Wales","owner":"J. Alvarez","term_end":"2027-02-28","renewal":"12 months","notice_days":90,"notice_rule":"90 days before term end","zone":"Europe/London","notice_on":"2026-11-30","date_state":"confirmed","confirmed_by":"J. Alvarez","state":"Renewing"}},{"id":"AGR-104","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4 · Amendment 2","executed":"2024-07-15","law":"England and Wales","owner":"S. Lindqvist","term_end":"2027-07-14","renewal":"12 months","notice_days":120,"notice_rule":"120 days before term end","zone":"Europe/London","notice_on":"2027-03-16","date_state":"proposed","state":"Amended","reopened":"Amendment 2 §3.1 extends the Initial Term to 36 months","prior_term_end":"2026-07-14","prior_notice_on":"2026-03-16"}},{"id":"AGR-109","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","executed":"2026-01-20","law":"New York","owner":"M. Haddad","term_end":"2027-01-24","renewal":"12 months","notice_days":30,"notice_rule":"30 days before renewal","zone":"America/New_York","notice_on":"2026-12-25","date_state":"confirmed","confirmed_by":"M. Haddad","state":"Notice due"}},{"id":"AGR-112","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","executed":"2026-04-01","law":"Delaware","owner":"M. Haddad","term_end":"2027-03-31","renewal":"12 months","notice_days":30,"notice_rule":"30 days before term end","zone":"America/New_York","notice_on":"2027-03-01","date_state":"proposed","state":"Renewing"}},{"id":"AGR-115","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","executed":"2024-02-01","law":"England and Wales","owner":"J. Alvarez","term_end":"2027-08-31","renewal":"36 months","notice_days":180,"notice_rule":"180 days before term end","zone":"Europe/London","notice_on":"2027-03-04","date_state":"confirmed","confirmed_by":"J. Alvarez","state":"Renewing"}},{"id":"AGR-118","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","executed":"2025-09-01","law":"Ireland","owner":"R. Okafor","term_end":"2026-12-31","renewal":"None","notice_days":0,"notice_rule":"Expires at term end","zone":"Europe/Dublin","notice_on":"","date_state":"none","state":"Expiring"}},{"id":"AGR-121","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Quillon Legal Data","title":"Database Licence","version":"v1","executed":"2026-06-10","law":"England and Wales","owner":"R. Okafor","term_end":"2027-06-09","renewal":"12 months","notice_days":60,"notice_rule":"60 days before term end","zone":"Europe/London","notice_on":"2027-04-10","date_state":"proposed","state":"Performing"}},{"id":"AGR-124","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Harrow & Finch Couriers","title":"Framework Agreement","version":"v2","executed":"2025-11-03","law":"Scotland","owner":"J. Alvarez","term_end":"2028-11-02","renewal":"None","notice_days":0,"notice_rule":"No renewal","zone":"Europe/London","notice_on":"","date_state":"none","state":"Performing"}},{"id":"OBL-01","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-101","title":"Annual service credit report","party":"Northbeam","trigger":"Each 31 Jan","due":"2027-01-31","quote":"The Supplier shall deliver an annual report of Service Credits within thirty (30) days after each contract year.","locator":"Sch. 3 ¶5","proof":"","state":"Due"}},{"id":"OBL-02","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-101","title":"Insurance certificate","party":"Northbeam","trigger":"On renewal","due":"2027-03-01","quote":"The Supplier shall provide evidence of the insurance required by clause 11 on each renewal.","locator":"§11.3","proof":"","state":"Due"}},{"id":"OBL-03","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-101","title":"Q3 volume forecast","party":"Halden","trigger":"Quarterly","due":"2026-10-01","quote":"The Customer shall provide a non-binding volume forecast before each quarter.","locator":"§6.1","proof":"Sent 28 Sep · forecast-q3.pdf","state":"Done"}},{"id":"OBL-04","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-104","title":"Annual DPA audit report","party":"Larkspur","trigger":"Each 15 Jul","due":"2027-07-15","quote":"The Processor shall make available an independent audit report once in each contract year.","locator":"DPA §9.1","proof":"","state":"Due"}},{"id":"OBL-05","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-104","title":"Sub-processor list update","party":"Larkspur","trigger":"30 days before change","due":"2027-01-05","quote":"The Processor shall give at least thirty (30) days' notice of any new Sub-processor.","locator":"DPA §5.3","proof":"Notice received 2 Dec · subproc-v7.pdf","state":"Done"}},{"id":"OBL-06","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-104","title":"Renewal pricing proposal","party":"Larkspur","trigger":"150 days before term end","due":"2027-02-14","quote":"The Supplier shall propose renewal Charges no later than one hundred and fifty (150) days before the end of the Term.","locator":"§3.4","proof":"","state":"Proposed"}},{"id":"OBL-07","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-109","title":"Cancel or renew decision","party":"Halden","trigger":"30 days before renewal","due":"2026-12-25","quote":"Subscriptions renew automatically unless cancelled at least thirty (30) days before renewal.","locator":"§4.3","proof":"","state":"Due"}},{"id":"OBL-08","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-109","title":"SOC 2 Type II report","party":"Corvid","trigger":"On request","due":"2027-01-15","quote":"Provider will make its most recent SOC 2 Type II report available on request.","locator":"§9.4","proof":"","state":"Due"}},{"id":"OBL-09","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-112","title":"Usage true-up","party":"Halden","trigger":"Each 31 Mar","due":"2027-03-31","quote":"Customer will report actual usage annually and pay any overage at the then-current rate.","locator":"Order Form ¶5","proof":"","state":"Proposed"}},{"id":"OBL-10","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-115","title":"Penetration test summary","party":"Brightwater","trigger":"Each 1 Feb","due":"2027-02-01","quote":"The Supplier shall provide a summary of its annual penetration test.","locator":"Sch. 4 ¶6","proof":"","state":"Due"}},{"id":"OBL-11","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-115","title":"Business continuity test","party":"Brightwater","trigger":"Annually","due":"2026-09-30","quote":"The Supplier shall test its business continuity plan at least annually and share the results.","locator":"§17.2","proof":"Results received 24 Sep · bcp-2026.pdf","state":"Done"}},{"id":"OBL-12","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-118","title":"Return of materials","party":"Tessellate","trigger":"On expiry","due":"2027-01-30","quote":"Within thirty (30) days after expiry the Supplier shall return or destroy all Customer Materials.","locator":"§14.2","proof":"","state":"Due"}},{"id":"OBL-13","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-121","title":"Seat count statement","party":"Halden","trigger":"Each 10 Jun","due":"2027-06-10","quote":"The Licensee shall confirm the number of Authorised Users on each anniversary.","locator":"§4.2","proof":"","state":"Proposed"}},{"id":"OBL-14","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-124","title":"Quarterly service review","party":"Both","trigger":"Quarterly","due":"2027-01-15","quote":"The parties shall meet quarterly to review service levels.","locator":"§8.1","proof":"","state":"Due"}}]}}}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 var STORE_KEY = "legal_contract_register_v1";
 var page = document.getElementById("cr");
 var ROWS = [], LINKS = {};
-var state = { q: "", tab: "all", sel: null, open: {} };
+var state = { q: "", tab: skPrefs.now.start || "all", sel: null, open: {}, sections: skPrefs.now.sections };
 var TABS = [["all", "All"], ["soon", "Upcoming"], ["confirm", "To confirm"], ["reopened", "Reopened"]];
 var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 var HORIZON = 90;
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var byId = function (id) { return document.getElementById(id); };
 var C = function (r) { return r.cells || {}; };
 var day = function (iso) { var p = String(iso || "").split("-"); return p.length === 3 ? Date.UTC(+p[0], +p[1] - 1, +p[2]) : NaN; };
 var fmt = function (iso) { var t = day(iso); if (isNaN(t)) return "\u2014"; var d = new Date(t); return d.getUTCDate() + " " + MONTHS[d.getUTCMonth()] + " " + d.getUTCFullYear(); };
@@ -167,17 +283,24 @@ var shown = function () {
   var q = state.q.trim().toLowerCase();
   return agreements().filter(function (r) { var c = C(r); return inTab(r, state.tab) && (!q || (r.id + " " + c.counterparty + " " + c.title + " " + c.law + " " + c.owner + " " + obligations(r.id).map(function (o) { return C(o).title; }).join(" ")).toLowerCase().indexOf(q) >= 0); }).sort(function (a, b) { return order(a) - order(b); });
 };
-var noticeTok = function (c) {
-  var d = daysTo(nd(c)), t = el("span", "cr-tok");
-  if (mismatch(c)) { t.setAttribute("data-tok", "overdue"); t.textContent = "Mismatch"; return t; }
-  if (c.reopened && c.date_state === "proposed") { t.setAttribute("data-tok", "reopened"); t.textContent = "Reopened"; return t; }
-  if (c.date_state === "proposed") { t.setAttribute("data-tok", "proposed"); t.textContent = "To confirm"; return t; }
-  if (d === null) { t.setAttribute("data-tok", "quiet"); t.textContent = c.renewal === "None" ? "Ends \u00b7 no renewal" : "Ends \u00b7 no notice"; return t; }
-  if (d < 0) { t.setAttribute("data-tok", "quiet"); t.textContent = "Window closed"; return t; }
-  t.setAttribute("data-tok", d <= 30 ? "soon" : "quiet"); t.textContent = d === 0 ? "Today" : "In " + d + (d === 1 ? " day" : " days"); return t;
+/* What a notice date comes to: its word, tone and icon. Red is a date passed with something still to do, or two dates that disagree. */
+var noticeOf = function (c) {
+  var d = daysTo(nd(c));
+  if (mismatch(c)) return ["Mismatch", "fault", "alert-circle"];
+  if (c.date_state === "proposed") {
+    var w = c.reopened ? "Reopened" : "To confirm";
+    return d !== null && d < 0 ? [w, "fault", "alert-circle"] : c.reopened ? [w, "warn", "alert-triangle"] : [w, "info", "eye"];
+  }
+  if (d === null) return [c.renewal === "None" ? "Ends \u00b7 no renewal" : "Ends \u00b7 no notice", "muted", "minus-circle"];
+  if (d < 0) return ["Window closed", "muted", "minus-circle"];
+  return [d === 0 ? "Today" : "In " + d + (d === 1 ? " day" : " days"), d <= 30 ? "warn" : "muted", "clock"];
 };
 var oState = function (x) { return x.state !== "Done" && x.due && daysTo(x.due) < 0 ? "Overdue" : x.state || "Due"; };
-var oblTok = function (o) { var s = oState(C(o)), t = el("span", "cr-tok", s); t.setAttribute("data-tok", s === "Done" ? "done" : s === "Overdue" ? "overdue" : s === "Proposed" ? "proposed" : "quiet"); return t; };
+var OBL = { Overdue: ["fault", "alert-circle"], Proposed: ["info", "eye"], Done: ["muted", "check"] };
+var oblOf = function (o) { var s = oState(C(o)), t = OBL[s] || ["muted", "clock"]; return [s, t[0], t[1]]; };
+/* A state is a word, in its tone where that needs a look, and an icon. */
+var wordOf = function (s) { var t = skEl("span", "sk-w", s[0]); if (s[1] !== "muted") t.setAttribute("data-tone", s[1]); return t; };
+var iconOf = function (s) { return skIcon(s[2], s[1], s[0]); };
 
 var SLOTS = ["register"];
 /* This View's rows in its own table (each View's storage.table@1 is its own). */
@@ -349,32 +472,33 @@ var findLinks = function () {
   });
 };
 
-
-/* ---- header and register ---- */
+/* ---- where it is from, and the register ---- */
 var drawTop = function () {
-  document.getElementById("cr-matter").textContent = MODE === "live" ? "Contract register" : SAMPLE.matter || "Contract register";
-  var meta = document.getElementById("cr-meta"); meta.textContent = "";
-  [["Agreements", String(agreements().length)], ["Open obligations", String(openObls())], ["As of", fmt(new Date(asOf()).toISOString().slice(0, 10))], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]].concat(PARTIAL ? [["Rows", "Partial"]] : []).forEach(function (m) { var d = el("div"); d.append(el("dt", null, m[0]), el("dd", null, m[1])); meta.append(d); });
+  var src = byId("cr-src"), chip = MODE !== "live" ? "Sample" : PARTIAL ? "Partial" : "", n = agreements().length, owed = openObls();
+  src.textContent = "";
+  if (chip) { var c = skEl("span", "u-chip", chip); c.setAttribute("data-tone", MODE === "live" ? "warn" : "muted"); c.setAttribute("data-tint", ""); src.append(c); }
+  src.append(skDots(skEl("span"), [MODE === "live" ? "Live" : "", "As of " + fmt(new Date(asOf()).toISOString().slice(0, 10)), n + (n === 1 ? " agreement" : " agreements"), owed + (owed === 1 ? " open obligation" : " open obligations"), MODE === "live" ? "" : SAMPLE.matter].filter(Boolean)));
 };
-var rowsEl = document.getElementById("cr-rows");
+var rowsEl = byId("cr-rows");
+var mark = function () { var all = items(), stop = all.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0] || all[0]; all.forEach(function (x) { x.setAttribute("aria-selected", String(x.getAttribute("data-id") === state.sel)); x.tabIndex = x === stop ? 0 : -1; }); };
 var drawList = function () {
-  var rows = shown(); rowsEl.textContent = "";
-  if (!rows.length) { rowsEl.append(el("li", "cr-none", "No agreements match")); return; }
+  var rows = shown(), was = state.sel; rowsEl.textContent = "";
+  byId("cr-none").hidden = !!rows.length; rowsEl.hidden = byId("cr-cols").hidden = !rows.length;
+  if (!rows.length) return;
   if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
   rows.forEach(function (r) {
-    var c = C(r), li = el("li", "cr-row");
-    li.setAttribute("role", "option"); li.setAttribute("data-id", r.id); li.setAttribute("aria-selected", String(r.id === state.sel)); li.tabIndex = r.id === state.sel ? 0 : -1;
-    var m = el("div", "cr-rm"), t = el("span", "cr-rt", c.counterparty + " "); t.append(el("span", null, c.title));
-    var s = el("span", "cr-rs"); s.append(el("span", "u-mono", r.id), el("span", "cr-law", c.law), el("span", null, c.owner));
-    m.append(t, s);
-    var d = el("div", "cr-rd"), n0 = nd(c), dt = el("span", "cr-date", n0 ? fmt(n0) : fmt(c.term_end));
-    if (!n0 || daysTo(n0) < 0) dt.setAttribute("data-past", "");
+    var c = C(r), li = skEl("div", "sk-row cr-row"), n = skEl("span", "u-clip"), m = skEl("span", "sk-m"), e = skEl("span", "sk-e"), s = noticeOf(c), n0 = nd(c), dt = skEl("span", "u-num", fmt(n0 || c.term_end));
+    li.setAttribute("role", "option"); li.setAttribute("data-id", r.id);
+    [[c.title], [c.law, "sk-wide"], [c.owner, "cr-own"], [skEl("span", "u-mono", r.id), "cr-id"]].forEach(function (f, i) { if (!f[0]) return; var w = skEl("span", f[1]); if (i) w.append(skEl("span", "u-sep"), " "); w.append(f[0]); m.append(w); });
+    n.append(skEl("span", "sk-t", c.counterparty), m);
+    if (!n0 || daysTo(n0) < 0) dt.classList.add("cr-past");
     dt.setAttribute("aria-label", (n0 ? "Notice by " : "Term ends ") + fmt(n0 || c.term_end));
-    d.append(dt, noticeTok(c));
-    li.append(m, d, el("span", "cr-chev", "\u203a"));
+    e.append(dt, wordOf(s)); li.append(iconOf(s), n, e);
     li.addEventListener("click", function () { select(r.id, true); });
     rowsEl.append(li);
   });
+  mark();
+  if (state.sel !== was) drawInsp();
 };
 var items = function () { return Array.prototype.slice.call(rowsEl.querySelectorAll(".cr-row")); };
 var step = function (by) { var all = items(); if (!all.length) return; var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; }); var to = all[Math.max(0, Math.min(all.length - 1, at + by))]; select(to.getAttribute("data-id"), false); var now = rowsEl.querySelector('.cr-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); } };
@@ -430,19 +554,19 @@ var exportCsv = function () {
   var rows = shown().map(function (r) { var c = C(r); return [r.id, c.counterparty, c.title, c.version, c.law, c.owner, c.term_end, c.renewal, nd(c), c.date_state, c.notice_rule, c.zone]; });
   Promise.resolve(pill.export.csv({ filename: "contract-register.csv", rows: [head].concat(rows) })).catch(function () {});
 };
-var moreMenu = function (r) {
+var moreMenu = function (r, at) {
   var c = C(r);
-  Promise.resolve(pill.menu([{ id: "copy", label: "Copy notice calculation" }, { id: "csv", label: "Export register CSV" }, { id: "owner", label: "Change owner" }])).then(function (id) {
+  skMenu(at, [{ id: "copy", label: "Copy notice calculation" }, { id: "csv", label: "Export register CSV" }, "-", { id: "owner", label: "Change owner" }]).then(function (id) {
     if (id === "copy") Promise.resolve(pill.clipboard.write(r.id + " " + c.counterparty + " \u00b7 " + c.notice_rule + " \u00b7 " + arithmetic(c) + " \u00b7 " + c.zone + " \u00b7 " + (c.date_state === "proposed" ? "proposed" : "confirmed"))).then(function (ok) { say(ok ? "Calculation copied" : "Copy did not work"); });
     else if (id === "csv") exportCsv();
     else if (id === "owner") assign(r);
-  }).catch(function () {});
+  });
 };
 
-/* ---- inspector ---- */
-var insp = document.getElementById("cr-insp");
-var sec = function (label, n) { var s = el("section", "u-insp-sec cr-sec"); if (label) { var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (n !== undefined) h.append(el("span", "u-insp-lab u-num", String(n))); s.append(h); } return s; };
-var facts = function (pairs, wide) { var dl = el("dl", "u-insp-kv"); pairs.forEach(function (p) { var w = el("div", wide && wide.indexOf(p[0]) >= 0 ? "cr-wide" : null); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w); }); return dl; };
+/* ---- the detail ---- */
+var insp = byId("cr-insp"), body = byId("cr-body");
+var facts = function (pairs) { var dl = skEl("dl", "sk-dl"); pairs.forEach(function (p) { dl.append(skEl("dt", null, p[0]), skEl("dd", null, p[1] || "\u2014")); }); return dl; };
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
 var historyOf = function (r) {
   var c = C(r), h = [{ id: "h1", at: fmt(c.executed), title: "Executed", detail: String(c.version || "").split(" \u00b7 ")[0] }];
   if (MODE !== "live") {
@@ -452,78 +576,58 @@ var historyOf = function (r) {
   return h.concat(logged(r));
 };
 var drawInsp = function () {
-  insp.textContent = "";
-  var r = row(state.sel);
-  if (!r) { insp.append(el("p", "cr-none", "Pick an agreement")); return; }
-  var c = C(r);
-  var pbar = el("div", "cr-pbar"), m1 = button("\u22ef", "quiet cr-more", function () { moreMenu(r); }); m1.setAttribute("aria-label", "More for " + r.id);
-  pbar.append(button("\u2039 All contracts", "quiet", function () { goBack(); }), el("span", "cr-pid", r.id), m1);
-  var head = el("header", "u-insp-head cr-ih"), k = el("div", "u-insp-meta cr-ik"), more = button("\u22ef", "quiet cr-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + r.id);
-  k.append(el("span", null, r.id + " " + c.version), more);
-  var acts = el("div", "u-insp-acts cr-acts");
-  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
-  if (c.date_state === "proposed" || mismatch(c)) acts.append(button("Confirm date", "quiet", function () { confirmDate(r); }, "calendar"));
-  acts.append(button("Owner", "quiet", function () { assign(r); }, "users"));
-  head.append(k, el("h2", "u-insp-title cr-it", c.counterparty), el("p", "cr-is", c.title), acts);
-  insp.append(pbar, head);
+  // A section the member folded stays folded as the detail is drawn again.
+  var shut = Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+  var r = row(state.sel), sign = byId("cr-sign"), acts = byId("cr-acts"), more = byId("cr-more");
+  body.textContent = sign.textContent = acts.textContent = "";
+  more.hidden = byId("cr-foot").hidden = !r;
+  if (!r) { byId("cr-title").textContent = "Pick an agreement"; return; }
+  var c = C(r), s = noticeOf(c), due = nd(c);
+  sign.append(iconOf(s)); byId("cr-title").textContent = c.counterparty; more.setAttribute("aria-label", "More for " + r.id);
+  acts.append(skButton("Discuss", "pri", function () { discuss(r); }, { icon: "message" }));
+  if (c.date_state === "proposed" || mismatch(c)) acts.append(skButton("Confirm date", "quiet", function () { confirmDate(r); }));
+  acts.append(skButton("Owner", "quiet", function () { assign(r); }));
 
-  if (c.reopened) {
-    var rs = sec(null), call = el("div", "cr-call");
-    call.append(el("span", "cr-call-h", "Notice date reopened"), el("span", "cr-call-w", c.reopened));
-    call.append(facts([["Before", fmt(c.prior_notice_on)], ["Now", fmt(nd(c)) + " \u00b7 proposed"]]));
-    rs.append(call); insp.append(rs);
-  }
+  var big = skEl("p", "sk-big cr-big", due ? fmt(due) : c.renewal === "None" ? "No renewal" : "No notice");
+  if (due || s[1] !== "muted") big.append(wordOf(s)); /* with no date, the heading already says why; what is left to do is still said */
+  body.append(big);
+  if (computed(c)) body.append(skEl("p", "cr-sum", arithmetic(c)));
+  if (differs(c)) body.append(skEl("p", "cr-sum u-muted", "Stored " + fmt(c.notice_on) + " \u00b7 Computed " + fmt(computed(c))));
+  body.append(skDots(skEl("p", "sk-lead"), [r.id, c.title, c.version].filter(Boolean)));
+  if (c.reopened) skCall(body, "warn", "alert-triangle", "Notice date reopened").append(skEl("p", "cr-said", c.reopened), facts([["Before", fmt(c.prior_notice_on)], ["Now", fmt(due) + " \u00b7 proposed"]]));
 
-  var ns = sec("Notice"), big = el("div", "cr-big");
-  big.append(el("b", null, nd(c) ? fmt(nd(c)) : c.renewal === "None" ? "No renewal" : "No notice"));
-  var tk = noticeTok(c); if (nd(c) || tk.getAttribute("data-tok") !== "quiet") big.append(tk); /* with no date, the heading already says why; what is left to do is still said */
-  if (differs(c)) big.append(el("span", "cr-mis", "Stored " + fmt(c.notice_on) + " \u00b7 Computed " + fmt(computed(c))));
-  ns.append(big);
-  if (c.notice_days > 0) ns.append(facts([["Rule", c.notice_rule], ["Trigger", "Term ends " + fmt(c.term_end)], ["Zone", c.zone], ["Arithmetic", arithmetic(c)], ["Date", c.date_state === "proposed" ? "Proposed" : "Confirmed" + (settled(c) ? " \u00b7 stored date" : "") + (c.confirmed_by ? " \u00b7 " + c.confirmed_by : c.confirmed_on ? " \u00b7 " + fmt(c.confirmed_on) : "")]], ["Rule", "Arithmetic"]));
-  else ns.append(facts([["Rule", c.notice_rule], ["Term ends", fmt(c.term_end)]]));
-  insp.append(ns);
+  skSec(body, "Notice").append(facts(c.notice_days > 0
+    ? [["Rule", c.notice_rule], ["Trigger", "Term ends " + fmt(c.term_end)], ["Zone", c.zone], ["Date", c.date_state === "proposed" ? "Proposed" : "Confirmed" + (settled(c) ? " \u00b7 stored date" : "") + (c.confirmed_by ? " \u00b7 " + c.confirmed_by : c.confirmed_on ? " \u00b7 " + fmt(c.confirmed_on) : "")]]
+    : [["Rule", c.notice_rule], ["Term ends", fmt(c.term_end)]]));
 
-  var obs = obligations(r.id), os = sec("Obligations", obs.length), ul = el("ul", "cr-obls");
+  var obs = obligations(r.id), ul = skEl("ul", "u-ledger"), into = skSec(body, "Obligations", obs.length ? String(obs.length) : "");
   obs.forEach(function (o) {
-    var x = C(o), li = el("li", "cr-obl"), b = el("button", "cr-ob"); b.type = "button";
-    var open = !!state.open[o.id]; b.setAttribute("aria-expanded", String(open));
-    var m = el("span", "cr-ob-m"), s = el("span", "cr-ob-s"); s.append(el("span", null, x.party), el("span", null, x.trigger), el("span", "u-mono", x.locator));
-    m.append(el("span", "cr-ob-t", x.title), s);
-    var rr = el("span", "cr-ob-r"); rr.append(el("span", "cr-date", fmt(x.due)), oblTok(o));
-    b.append(m, rr);
+    var x = C(o), t = oblOf(o), li = skEl("li"), b = skEl("button", "u-lrow cr-ob"), m = skEl("span"), e = skEl("span", "sk-e"), open = !!state.open[o.id];
+    b.type = "button"; b.setAttribute("aria-expanded", String(open));
+    m.append(skEl("span", "cr-ob-t", x.title), skDots(skEl("span", "sk-lead cr-ob-s"), [x.party, x.trigger, x.locator].filter(Boolean)));
+    e.append(skEl("span", "u-num", fmt(x.due)), wordOf(t));
+    b.append(iconOf(t), m, e, skIcon("chevron-down", null, null, 14));
     b.addEventListener("click", function () { state.open[o.id] = !state.open[o.id]; drawInsp(); });
     li.append(b);
-    if (open) {
-      var xx = el("div", "cr-ob-x"); xx.append(el("blockquote", "cr-quote", "\u201c" + x.quote + "\u201d"));
-      var pf = el("div", "cr-proof"); pf.append(el("span", null, "Proof"), el("span", null, x.proof || "None yet")); xx.append(pf);
-      li.append(xx);
-    }
+    if (open) { var xx = skEl("div", "cr-ob-x"); xx.append(skEl("p", "u-prose", "\u201c" + x.quote + "\u201d"), facts([["Proof", x.proof || "None yet"]])); li.append(xx); }
     ul.append(li);
   });
-  if (!obs.length) ul.append(el("li", "cr-none", "No obligations recorded"));
-  os.append(ul); insp.append(os);
+  into.append(obs.length ? ul : skEl("p", "cr-said u-muted", "No obligations recorded"));
 
-  var ts = sec("Terms");
-  ts.append(facts([["Governing law", c.law], ["Owner", c.owner], ["Executed", fmt(c.executed)], ["Term ends", fmt(c.term_end)], ["Renewal", c.renewal], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]]));
-  insp.append(ts);
+  if (shows("terms")) skSec(body, "Terms").append(facts([["Governing law", c.law], ["Owner", c.owner], ["Executed", fmt(c.executed)], ["Term ends", fmt(c.term_end)], ["Renewal", c.renewal]]));
 
   if (LINKS.thread || LINKS.outcome) {
-    var ls = sec("Linked in Pill"), wrap = el("div", "u-insp-links");
+    var wrap = skEl("div", "u-insp-links");
     [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].forEach(function (l) {
       if (!l[3]) return;
-      var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a"));
+      var b = skEl("button", "u-insp-link"); b.type = "button"; b.append(skEl("span", null, l[0]), skEl("span", null, l[1]), skIcon("chevron-right", null, null, 14));
       b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
       wrap.append(b);
     });
-    ls.append(wrap); insp.append(ls);
+    skSec(body, "Linked in Pill").append(wrap);
   }
-  var hs = sec("History"), tl = el("div"); hs.append(tl); insp.append(hs);
-  pill.ui.timeline(tl, { label: "History for " + r.id, events: historyOf(r) });
-  var foot = el("div", "u-actionbar cr-pfoot");
-  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
-  if (c.date_state === "proposed" || mismatch(c)) foot.append(button("Confirm date", "quiet", function () { confirmDate(r); }));
-  else foot.append(button("Owner", "quiet", function () { assign(r); }));
-  insp.append(foot);
+  if (shows("history")) { var h = historyOf(r), tl = skEl("div"); skSec(body, "History", String(h.length)).append(tl); pill.ui.timeline(tl, { label: "History for " + r.id, events: h }); }
+  Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
 };
 
 /* ---- the keyboard's place ---- */
@@ -545,27 +649,20 @@ drawList = keeping(rowsEl, drawList);
 drawInsp = keeping(insp, drawInsp);
 
 /* ---- frame ---- */
-var split = pill.ui.splitPane(document.getElementById("cr-split"), { label: "Contract register", detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
-var listY = 0;
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
-var goBack = function () {
-  page.removeAttribute("data-detail"); split.show("list");
-  requestAnimationFrame(function () { var se = document.scrollingElement; if (se) se.scrollTop = listY; var s = rowsEl.querySelector('[data-id="' + escId(state.sel) + '"]'); if (s) s.focus({ preventScroll: true }); });
-};
+var split = pill.ui.splitPane(byId("cr-split"), { label: "Contract register", detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, show: "list" });
 var select = function (id, open) {
-  state.sel = id;
-  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
-  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
-  if (narrow() && open) { var se = document.scrollingElement; listY = se ? se.scrollTop : 0; page.setAttribute("data-detail", ""); split.show("detail"); if (se) se.scrollTop = 0; }
+  state.sel = id; mark(); drawInsp(); body.scrollTop = 0;
+  if (narrow() && open) { split.show("detail"); if (document.activeElement !== document.body) byId("cr-back").focus(); }
 };
-var bar = pill.ui.filterBar(document.getElementById("cr-filter"), {
-  label: "Agreements", placeholder: "Search counterparty, law, obligation\u2026", shortcut: "/",
-  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
-  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
-});
-document.getElementById("cr-csv").addEventListener("click", exportCsv);
-var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawTop(); drawList(); drawInsp(); split.update({}); markNarrow(); };
-addEventListener("resize", markNarrow);
+var tabList = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.tabs(byId("cr-tabs"), { label: "Agreements", tabs: tabList(), active: state.tab, onChange: function (t) { state.tab = t; drawList(); } });
+skSearch({ field: byId("cr-find"), tabs: byId("cr-tabs"), input: byId("cr-q"), button: byId("cr-search"), onInput: function (q) { state.q = q; drawList(); } });
+byId("cr-csv").addEventListener("click", exportCsv);
+byId("cr-more").addEventListener("click", function () { var r = row(state.sel); if (r) moreMenu(r, byId("cr-more")); });
+var redraw = function () { bar.update({ tabs: tabList(), active: state.tab }); drawTop(); drawList(); drawInsp(); split.update({}); };
+// A setting changed while it is open: that one alone, so what was filtered here since stays.
+var prefs = skPrefs.now;
+skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; state.sections = p.sections; prefs = p; redraw(); });
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -574,7 +671,6 @@ document.addEventListener("keydown", function (e) {
   else if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
 });
 /* First draw: the store's own preview edits and log, then one read that decides sample or live; ready once drawn. */
-markNarrow();
 redraw();
 var readied = false;
 var ready = function () { if (readied) return; readied = true; pill.ready(); };

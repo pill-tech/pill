@@ -1,172 +1,254 @@
-<main class="u-page dv al" id="dv" data-layout="full"><header class="dv-top"><div class="dv-kpis" id="dv-kpis" role="group" aria-label="Filter by summary"></div><div class="dv-src" id="dv-src"></div></header><div class="dv-attn" id="dv-attn" hidden></div><div class="dv-split" id="dv-split"><section class="u-split-list dv-list" aria-label="Asset register"><div class="dv-tool"><div id="dv-filter"></div></div><div id="dv-body"></div></section><aside class="u-split-detail u-insp dv-insp" id="dv-insp" aria-label="Selected asset"></aside></div><style>
-/* Page: the summary (its figures filter the list), the one decision waiting, then the list and its inspector. */
-/* --dv-th: the toolbar's height, under which a list's own heads stay. */
-.u-page.dv { --dv-th: calc(var(--u-tap) + 18px); gap: 12px; padding-bottom: 0; }
-.dv-top { display: flex; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
-.dv-kpis { flex: none; display: flex; gap: 28px; }
-.dv-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
-.dv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
-.dv-kpi:hover { color: var(--u-text); }
-.dv-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
-.dv-kpi:focus-visible { background: var(--u-step); }
-.dv-src { display: flex; align-items: center; gap: 4px 12px; min-width: 0; margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
-.dv-src .u-btn { font-family: var(--u-sans); }
-.dv-src > :not([data-path]) { flex: none; }
-.dv-src-w[data-path] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dv-src-k, .dv-src-p { font: 500 12px/16px var(--u-sans); color: var(--u-text); }
-.dv .u-btn.quiet { color: var(--u-text-2); }
-.dv .u-btn.quiet:hover, .dv .u-btn.quiet:focus-visible { color: var(--u-text); background: var(--u-step); }
-
-/* The one decision waiting: one line on the ground, its word first, its actions quiet. Never a box. */
-.dv-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 4px 10px; border-bottom: 1px solid var(--u-rule); }
-.dv-attn[hidden] { display: none; }
-.dv-attn-k { flex: none; color: var(--u-fault); font: 600 12px/16px var(--u-sans); }
-.dv-attn-id { flex: none; font: 500 12px/16px var(--u-mono); color: var(--u-text); }
-.dv-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
-.dv-attn-a { display: flex; gap: 2px; margin-inline-start: auto; flex: none; }
-
-/* List pane, reflowing by its own width: one soft toolbar, then the view's own body. On a desk the summary's figures are the filter; stacked,
-   the tabs are (never both: they hold the same counts). */
-.dv-list { container-type: inline-size; container-name: dv-list; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
-.dv-tool { position: sticky; top: 0; z-index: 2; padding: 8px 0 10px; background: var(--u-ground); }
-.dv-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0; }
-.dv-tool .u-filterbar-tabs { display: none; grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.dv-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.dv-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
-.dv-tool .u-filterbar-q > .u-input { padding-inline-start: 36px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.dv-tool .u-filterbar-q > .u-input:hover, .dv-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
-.dv-tool .u-filterbar-kbd { inset-inline-end: 10px; border: 0; background: var(--u-ground); }
-.dv-tool .u-filterbar-count { display: none; }
-.dv-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; margin-inline-start: 4px; }
-.dv-tool-x { grid-column: 3; grid-row: 2; display: flex; }
-.dv-tool-x > * { margin-inline-start: 8px; }
-.dv-none { color: var(--u-text-2); padding: 24px 14px; }
-
-/* States are words set to the end of their row: no fill, no outline, no mark. The fault hue is the word's alone. */
-.dv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
-.dv-tok[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
-.dv-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
-
-/* Inspector, on the kit's .u-insp: clear of the divider, its head and actions stay, one primary and the rest quiet. */
-.dv-insp { min-width: 0; padding: 0 14px 24px 24px; }
-.dv-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding: 8px 0 16px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
-.dv-insp > .u-insp-head + .u-insp-sec { border-top: 0; }
-.dv .u-insp-acts > .u-btn.quiet { padding: 0 8px; }
-.u-insp-meta > .dv-more { margin-inline: auto -14px; }
-/* The decision on this item: a hairline at its start, its word, aligned facts, quiet actions. */
-.dv-call { display: flex; flex-direction: column; gap: 10px; padding-inline-start: 14px; border-inline-start: 2px solid var(--u-text-2); }
-.dv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
-.dv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-weight: 600; color: var(--u-text); }
-.dv-call-h > .u-mono { font: 400 12px/16px var(--u-mono); color: var(--u-text-2); }
-.dv-call-r { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
-.dv-call-r dt { color: var(--u-text-2); }
-.dv-call-r dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.dv-call-a { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-start: -14px; }
-.u-insp-kv > .dv-wide { grid-column: 1 / -1; }
-.dv-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.dv-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 14px; min-height: var(--u-tap); padding: 8px 0; border-top: 1px solid var(--u-rule); }
-.dv-line:first-child { border-top: 0; padding-top: 0; }
-.dv-line-m { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.dv-line-t { color: var(--u-text); overflow-wrap: anywhere; }
-.dv-line-s { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-
-/* Stacked and phone: the list alone; an item opens on its own screen with a bar at the top and its actions at the foot. */
-.dv-pbar, .dv-pfoot { display: none; }
-.u-page.dv[data-narrow] { --dv-th: calc(2 * var(--u-tap) + 19px); }
-.dv[data-narrow] .dv-top { padding: 0 0 10px; }
-.dv[data-narrow] .dv-kpis { display: none; }
-.dv[data-narrow] .dv-src { flex-wrap: wrap; margin-inline-start: 0; }
-.dv[data-narrow] .dv-src .u-btn { display: none; }
-.dv[data-narrow] .dv-attn { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 10px; margin-top: -8px; padding: 0 0 12px; }
-.dv[data-narrow] .dv-attn-w > span { display: inline-block; max-width: 100%; }
-.dv[data-narrow] .dv-attn-k { font-size: 13px; }
-.dv[data-narrow] .dv-attn-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.dv[data-narrow] .dv-attn-w { grid-row: 2; grid-column: 1 / -1; white-space: normal; font-size: 13px; line-height: 18px; }
-.dv[data-narrow] .dv-attn-a { grid-row: 1; grid-column: 3; margin: 0 -14px 0 0; }
-.dv[data-narrow] .dv-attn-a > .u-btn { font-size: 13px; }
-.dv[data-narrow] .dv-tool { padding-top: 0; }
-.dv[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; margin-bottom: 8px; }
-.dv[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
-.u-page.dv[data-narrow][data-detail] { padding-top: 0; }
-.dv[data-narrow] .dv-split[data-show="detail"] { row-gap: 0; }
-.dv[data-narrow] .dv-list { padding-inline-end: 0; }
-.dv[data-narrow] .dv-insp { padding: 0 0 8px; }
-.dv[data-narrow] .dv-insp > .u-insp-head { position: static; padding: 16px 0; }
-.dv[data-narrow] .u-insp-meta, .dv[data-narrow] .u-insp-acts { display: none; }
-.dv[data-narrow] .dv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr minmax(0, auto) 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.dv[data-narrow] .dv-pbar > .dv-pid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/18px var(--u-mono); }
-.dv[data-narrow] .dv-pbar > :first-child { justify-self: start; }
-.dv[data-narrow] .dv-pbar > :last-child { justify-self: end; }
-.dv[data-narrow] .dv-pfoot { display: flex; flex-wrap: nowrap; gap: 8px; }
-.dv[data-narrow] .dv-pfoot > .u-btn { flex: 0 0 auto; }
-.dv[data-narrow] .dv-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.dv[data-narrow][data-detail] .dv-top, .dv[data-narrow][data-detail] .dv-attn { display: none; }
-
-/* Rows: two lines, the title wraps and is never cut mid-word. */
-.dv-row { display: grid; align-items: center; column-gap: 16px; padding: 10px 14px; border-radius: 12px; cursor: pointer; }
-.dv-row:hover { background: var(--u-step); }
-.dv-row[aria-selected="true"] { background: var(--u-panel); }
-/* The keyboard's focus comes last, so it shows on the one chosen too. */
-.dv-row:focus-visible { background: var(--_lit, var(--u-step)); }
-.dv-row:focus-visible .dv-tok[data-tone="fault"] { color: var(--_fault-lit, var(--u-fault)); }
-.dv-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.dv-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
-.dv-rs { display: flex; flex-wrap: wrap; column-gap: 10px; row-gap: 2px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.dv-rs .u-mono { font-size: 11.5px; }
-.dv-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
-.dv[data-narrow] .dv-row { padding: 12px; }
-.dv[data-narrow] .dv-chev { display: inline; }
-
-/* The register: what needs settling first, on one grid with its captions; a clear asset reads quieter. */
-.al-g + .al-g { margin-top: 18px; }
-.al { --al-end: ; }
-.al[data-narrow] { --al-end: 8px; }
-.al-gh, .al .dv-row { --al-cols: minmax(0, 1fr) 124px 88px 104px; display: grid; grid-template-columns: var(--al-cols) var(--al-end); column-gap: 16px; }
-.al-gh { position: sticky; top: var(--dv-th); z-index: 1; align-items: baseline; padding: 4px 14px 8px; background: var(--u-ground); color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
-.al-gh > :first-child { color: var(--u-text); font-weight: 600; }
-.al-gh .u-num { margin-inline-start: 6px; color: var(--u-text-2); font-weight: 400; }
-.al-gh > :nth-child(4) { text-align: end; }
-.al-lic, .al-end { min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.al-end[data-on] { color: var(--u-text); }
-.al-st { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
-.al .dv-row[data-clear] .dv-rt { font-weight: 500; }
-.al-m-end { display: none; }
-.dv[data-narrow] .al-gh { padding-inline: 12px; }
-@container dv-list (max-width: 600px) {
-  .al-gh, .al .dv-row { --al-cols: minmax(0, 1fr) 88px 104px; }
-  .al-lic, .al-c-lic { display: none; }
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["proof","No proof"],["expiry","Expiry"],["outside","Outside grant"]],"default":"all"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["details","Details"],["history","History"]],"default":["details","history"]}
+]}
+</script>
+<main class="u-page u-wb sk dv al" id="dv" data-layout="full">
+<div id="dv-split">
+<section class="u-split-list u-pane" id="dv-list" aria-label="Asset licences">
+<div class="u-bar">
+<div id="dv-tabs"></div>
+<div class="u-bar-q" id="dv-find" hidden><input class="u-input" id="dv-q" type="search" aria-label="Search asset, licensor, grant" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="dv-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="dv-csv" aria-label="Export credits"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-pane-body"><div class="sk-src" id="dv-src"></div><div class="sk-attn" id="dv-attn" hidden></div><div id="dv-rows"></div><p class="u-empty" id="dv-none" hidden></p></div>
+</section>
+<section class="u-split-detail u-pane" id="dv-insp" aria-label="Selected asset">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="dv-back" aria-label="Back to all assets"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="dv-sign"></span><h2 class="u-bar-t" id="dv-title"></h2><button type="button" class="u-ib" id="dv-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="dv-foot" data-foot><div class="u-acts" id="dv-acts"></div></div>
+<div class="u-pane-body" id="dv-body" data-pad></div>
+</section>
+</div>
+</main>
+<style>
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit, the same in all of them. */
+/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* skDots: a line breaks between facts, never at a dot. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing is beside the list, so nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
 }
-@container dv-list (max-width: 520px) {
-  .al-gh, .al .dv-row { column-gap: 12px; }
-  .al-m-use { display: none; }
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
 }
-@container dv-list (max-width: 440px) {
-  .al-gh, .al .dv-row { --al-cols: minmax(0, 1fr) auto; }
-  .al-gh > :not(:first-child), .al .dv-row > .al-end { display: none; }
-  .al-m-end, .al-m-use { display: inline; }
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 }
-
-/* The grant, mapped: territories down, media across. Granted is a tile, a use deepens it, and a use past the grant's
-   edge has no tile under it. */
-.al-map-w { overflow-x: auto; margin: 0 -4px; }
-.al-map { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 4px; font-variant-numeric: tabular-nums; }
-.al-map th { padding: 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: center; white-space: nowrap; }
-.al-map tr > :first-child { width: 64px; text-align: start; }
-.al-map tbody td { height: 36px; padding: 0; border-radius: 8px; color: var(--u-text); font: 500 12px/16px var(--u-sans); text-align: center; white-space: nowrap; }
-.al-map td[data-k="granted"] { background: color-mix(in srgb, var(--u-text) 8%, transparent); }
-.al-map td[data-k="used"] { background: color-mix(in srgb, var(--u-text) 22%, transparent); }
-.al-map td[data-k="outside"] { color: var(--u-fault); font-weight: 600; }
-</style><script>(function () {
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Asset Licences' own: what an asset still needs, and its grant as a map of where it holds. */
+/* Beside the detail the list is measured by its own width: a landscape iPad leaves it a phone's columns. */
+.u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
+.u-split[data-stack] .sk-cols { top: var(--_bar); }
+.sk-m .u-sep { margin-inline-end: 3px; }
+.dv-line { grid-template-columns: auto minmax(0, 1fr) auto; min-height: var(--_wrow); padding-block: 4px; border-radius: 12px; }
+.dv-line-t { display: block; line-height: 20px; overflow-wrap: anywhere; }
+.dv-line .sk-lead { display: block; margin-bottom: 0; }
+.dv-line-e { display: flex; align-items: center; gap: 4px; }
+.sk { --sk-cols: 120px 104px 104px; }
+@container u-page (max-width: 640px) { .sk-cols, .sk-gh, .sk-row { --sk-cols: max-content; } }
+@container u-page (max-width: 350px) { .al-id { display: none; } }
+.al-c { overflow: hidden; color: var(--u-text-2); line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.al-c[data-on] { color: var(--u-text); }
+.al-map-w { overflow-x: auto; margin-inline: -8px; }
+.al-map { padding: 0; }
+.al-map :is(th:first-child, td:first-child) { width: 84px; }
+.al-map tbody th { font-weight: 500; overflow-wrap: anywhere; }
+.al-map .sk-cell { display: flex; justify-content: center; min-height: 32px; padding: 4px; color: var(--u-text); text-align: center; cursor: default; }
+.al-map .sk-cell[data-fine]:hover { background: none; }
+.al-map [data-k="granted"] > .sk-cell { color: var(--u-text-2); }
+</style>
+<script>
+(function () {
 "use strict";
 var SAMPLE = /*sample:begin*/{"today":"2026-12-21","register":{"file":"rights/asset-register.csv","rev":"r31","updated":"2026-12-19"},"links":{"discussion":"Spring campaign rights audit","outcome":"Spring EMEA launch kit"},"licences":[{"id":"AL-004","asset":"Harbour at dawn, wide","kind":"Photo","licensor":"Northlight Images","licence":"Rights-managed","grant":"GR-2291","territory":["EU","UK"],"media":["Web","Social"],"expires":"2027-03-31","proof":"grant-2291.pdf","credit":"Photo: L. Varga / Northlight Images","uses":[{"deliverable":"Spring hero web","market":"EU","medium":"Web"},{"deliverable":"Spring social set","market":"US","medium":"Social"},{"deliverable":"Spring social set","market":"UK","medium":"Social"}]},{"id":"AL-011","asset":"Founder portrait, studio","kind":"Photo","licensor":"M. Osei","licence":"Custom grant","grant":"GR-2307","territory":["Global"],"media":["Web","Print","Social"],"expires":null,"proof":null,"credit":"Photo: M. Osei","uses":[{"deliverable":"About page","market":"Global","medium":"Web"},{"deliverable":"Press kit","market":"Global","medium":"Print"}]},{"id":"AL-002","asset":"Tide pattern loop","kind":"Footage","licensor":"Framepool","licence":"Royalty-free","grant":"GR-2214","territory":["Global"],"media":["Web","Social","Broadcast"],"expires":"2026-11-30","proof":"framepool-inv-88412.pdf","credit":"Footage: Framepool","uses":[{"deliverable":"Spring launch film","market":"Global","medium":"Broadcast"},{"deliverable":"Spring social set","market":"EU","medium":"Social"}]},{"id":"AL-009","asset":"Market crowd, evening","kind":"Photo","licensor":"Northlight Images","licence":"Editorial only","grant":"GR-2296","territory":["Global"],"media":["Web"],"expires":"2027-06-30","proof":"grant-2296.pdf","credit":"Photo: Northlight Images","uses":[{"deliverable":"Spring retail banner","market":"EU","medium":"Print"},{"deliverable":"Journal post","market":"Global","medium":"Web"}]},{"id":"AL-014","asset":"Ambient score, Shoreline","kind":"Music","licensor":"Audio Network","licence":"Sync licence","grant":"GR-2318","territory":["EU","UK","MENA"],"media":["Web","Social","Broadcast"],"expires":"2027-01-15","proof":"an-sync-2318.pdf","credit":"Music: Shoreline / Audio Network","uses":[{"deliverable":"Spring launch film","market":"EU","medium":"Broadcast"},{"deliverable":"Spring launch film","market":"MENA","medium":"Web"}]},{"id":"AL-006","asset":"Grotesk display family","kind":"Font","licensor":"Kilotype","licence":"Desktop + web","grant":"GR-2240","territory":["Global"],"media":["Web","Print","Packaging"],"expires":null,"proof":"kilotype-eula-2240.pdf","credit":null,"uses":[{"deliverable":"Packaging tin","market":"Global","medium":"Packaging"},{"deliverable":"Spring hero web","market":"Global","medium":"Web"}]},{"id":"AL-017","asset":"Coastline aerial, north","kind":"Footage","licensor":"Skyframe","licence":"Royalty-free","grant":null,"territory":[],"media":[],"expires":null,"proof":null,"credit":"Footage: Skyframe","uses":[{"deliverable":"Spring launch film","market":"Global","medium":"Broadcast"}]},{"id":"AL-001","asset":"Lumen lamp product stills","kind":"Photo","licensor":"In-house","licence":"First-party","grant":"GR-2201","territory":["Global"],"media":["Web","Print","Social","Packaging"],"expires":null,"proof":"shoot-brief-2201.pdf","credit":null,"uses":[{"deliverable":"Spring hero web","market":"Global","medium":"Web"},{"deliverable":"Packaging tin","market":"Global","medium":"Packaging"},{"deliverable":"Spring social set","market":"Global","medium":"Social"}]},{"id":"AL-003","asset":"Wayfinding icon set","kind":"Illustration","licensor":"Studio Halde","licence":"Work for hire","grant":"GR-2205","territory":["Global"],"media":["Web","Print"],"expires":null,"proof":"halde-sow-2205.pdf","credit":null,"uses":[{"deliverable":"Store signage","market":"EU","medium":"Print"}]},{"id":"AL-005","asset":"Kitchen table, morning","kind":"Photo","licensor":"Stocksy","licence":"Royalty-free","grant":"GR-2233","territory":["Global"],"media":["Web","Social","Print"],"expires":null,"proof":"stocksy-lic-2233.pdf","credit":"Photo: Stocksy","uses":[{"deliverable":"Spring social set","market":"Global","medium":"Social"}]},{"id":"AL-007","asset":"Hands with lamp, close","kind":"Photo","licensor":"Stocksy","licence":"Royalty-free","grant":"GR-2234","territory":["Global"],"media":["Web","Social","Print"],"expires":null,"proof":"stocksy-lic-2234.pdf","credit":"Photo: Stocksy","uses":[{"deliverable":"Spring retail banner","market":"EU","medium":"Print"}]},{"id":"AL-008","asset":"Serif text family","kind":"Font","licensor":"Commercial Type","licence":"Web only","grant":"GR-2250","territory":["Global"],"media":["Web"],"expires":null,"proof":"ct-web-2250.pdf","credit":null,"uses":[{"deliverable":"Journal post","market":"Global","medium":"Web"},{"deliverable":"Press kit","market":"Global","medium":"Print"}]},{"id":"AL-010","asset":"Studio voice-over, EN","kind":"Voice","licensor":"R. Hale","licence":"Buyout","grant":"GR-2299","territory":["Global"],"media":["Web","Social","Broadcast"],"expires":"2027-12-31","proof":"hale-buyout-2299.pdf","credit":null,"uses":[{"deliverable":"Spring launch film","market":"Global","medium":"Broadcast"}]},{"id":"AL-012","asset":"Studio voice-over, FR","kind":"Voice","licensor":"C. Morel","licence":"Buyout","grant":"GR-2308","territory":["EU"],"media":["Web","Social","Broadcast"],"expires":"2027-12-31","proof":null,"credit":null,"uses":[{"deliverable":"Spring launch film","market":"EU","medium":"Broadcast"}]},{"id":"AL-013","asset":"Paper texture scans","kind":"Illustration","licensor":"Textures.com","licence":"Royalty-free","grant":"GR-2312","territory":["Global"],"media":["Web","Print","Packaging"],"expires":null,"proof":"tx-inv-2312.pdf","credit":null,"uses":[{"deliverable":"Packaging tin","market":"Global","medium":"Packaging"}]},{"id":"AL-015","asset":"Ferry crossing, dusk","kind":"Photo","licensor":"Northlight Images","licence":"Rights-managed","grant":"GR-2320","territory":["EU"],"media":["Web","Social"],"expires":"2027-02-08","proof":"grant-2320.pdf","credit":"Photo: Northlight Images","uses":[{"deliverable":"Spring social set","market":"EU","medium":"Social"}]},{"id":"AL-016","asset":"City night timelapse","kind":"Footage","licensor":"Framepool","licence":"Royalty-free","grant":"GR-2321","territory":["Global"],"media":["Web","Social","Broadcast"],"expires":null,"proof":"framepool-inv-88590.pdf","credit":"Footage: Framepool","uses":[{"deliverable":"Spring launch film","market":"Global","medium":"Broadcast"}]},{"id":"AL-018","asset":"Ceramic glaze close-ups","kind":"Photo","licensor":"A. Lindqvist","licence":"Custom grant","grant":"GR-2325","territory":["EU","UK","US"],"media":["Web","Social"],"expires":"2027-09-30","proof":"lindqvist-2325.pdf","credit":"Photo: A. Lindqvist","uses":[{"deliverable":"Journal post","market":"EU","medium":"Web"},{"deliverable":"Spring social set","market":"US","medium":"Social"}]}],"history":{"AL-004":[{"id":"h1","at":"Nov 02","title":"Grant GR-2291 recorded","detail":"EU · UK · Web, Social"},{"id":"h2","at":"Dec 12","title":"Added to Spring social set","detail":"US · UK cut"},{"id":"h3","at":"Dec 19","title":"Register r31","detail":"Territory unchanged"}]}}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 var D = JSON.parse(JSON.stringify(SAMPLE));
-var state = { q: "", tab: "all", sel: null, log: {}, live: false, partial: false, decided: null, stored: { live: null, sample: null } };
+var state = { q: "", tab: skPrefs.now.start || "all", sel: null, log: {}, live: false, partial: false, decided: null, stored: { live: null, sample: null }, sections: skPrefs.now.sections };
 var PAGES_MOST = 10, LOG_MOST = 20;
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
-var button = function (label, cls, run, aria) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (cls === "pri") { var i = el("pill-icon"); i.setAttribute("name", "message"); i.setAttribute("aria-hidden", "true"); b.append(i); } b.append(document.createTextNode(label)); if (aria) b.setAttribute("aria-label", aria); b.addEventListener("click", function (e) { e.stopPropagation(); run(e); }); return b; };
+var el = skEl;
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
-/* A state is a word: `fault` for what breaks a rule, `strong` for what still needs someone, else calm. */
-var tok = function (text, tone) { var t = el("span", "dv-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
 var safe = function (run) { try { return Promise.resolve(run()).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); } };
 var toast = function (text) { try { pill.toast(text); } catch (e) {} };
 var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(s)) : String(s).split('"').join(""); };
@@ -242,9 +324,7 @@ var load = function () {
   }, function () { loading = false; });
 };
 
-/* ---- the inspector's parts: the kit's de-boxed sections ---- */
-var sec = function (label, aside) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (aside) h.append(aside); s.append(h); return s; };
-var kv = function (pairs) { var dl = el("dl", "u-insp-kv"); pairs.forEach(function (p) { if (p[1] === null || p[1] === undefined || p[1] === "") return; var w = el("div", p[3] ? "dv-wide" : null); w.append(el("dt", null, p[0]), el("dd", p[2] ? "u-mono" : null, p[1])); dl.append(w); }); return dl; };
+/* ---- the detail's parts ---- */
 var TITLES = { thread: {}, outcome: {} };
 var findTitles = function () {
   var each = function (collection, kind) {
@@ -262,61 +342,48 @@ var findTitles = function () {
   };
   return Promise.all([each("threads", "thread"), each("outcomes", "outcome")]);
 };
-var linksSec = function (r) {
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
+/* Label and value pairs, the empty ones left out; a third says it is a code. */
+var facts = function (pairs) { var dl = skEl("dl", "sk-dl"); pairs.forEach(function (p) { if (!p || p[1] === null || p[1] === undefined || p[1] === "") return; dl.append(skEl("dt", null, p[0]), skEl("dd", p[2] ? "u-mono" : null, p[1])); }); return dl; };
+/* A state is a word, in its tone where that needs a look: [word, tone, icon]. */
+var wordOf = function (s, cls) { var t = skEl("span", "sk-w" + (cls ? " " + cls : ""), s[0]); if (s[1] && s[1] !== "muted") t.setAttribute("data-tone", s[1]); return t; };
+var iconOf = function (s, size) { return skIcon(s[2], s[1] || "muted", s[0], size); };
+/* One line of a list in the detail: what leads it, its words over its facts, and what stands at its end. */
+var line = function (into, lead, title, more, ends, run) {
+  var li = skEl("li"), b = skEl(run ? "button" : "div", "u-lrow dv-line"), m = skEl("span"), e = skEl("span", "dv-line-e");
+  if (run) { b.type = "button"; b.addEventListener("click", run); }
+  m.append(skEl("span", "dv-line-t", title), skDots(skEl("span", "sk-lead"), more.filter(Boolean))); ends.forEach(function (x) { if (x) e.append(x); });
+  b.append(lead, m, e); li.append(b); into.append(li); return b;
+};
+var links = function (r) {
   var want = [["Discussion", "thread", (r && r.discussion) || (!state.live && D.links && D.links.discussion)], ["Outcome", "outcome", (r && r.outcome) || (!state.live && D.links && D.links.outcome)]];
   var rows = want.filter(function (w) { return w[2] && TITLES[w[1]][w[2]]; });
-  if (!rows.length) return null;
-  var s = sec("Linked in Pill"); var box = el("div", "u-insp-links");
+  if (!rows.length) return;
+  var box = skEl("div", "u-insp-links");
   rows.forEach(function (l) {
-    var b = el("button", "u-insp-link"); b.type = "button";
-    b.append(el("span", "u-insp-link-k", l[0]), el("span", "u-insp-link-v", l[2]), el("span", "u-insp-link-c", "\u203a"));
+    var b = skEl("button", "u-insp-link"); b.type = "button";
+    b.append(skEl("span", null, l[0]), skEl("span", null, l[2]), skIcon("chevron-right", null, null, 14));
     b.addEventListener("click", function () { safe(function () { return pill.open({ kind: l[1], id: TITLES[l[1]][l[2]] }); }); });
     box.append(b);
   });
-  s.append(box); return s;
+  skSec(body, "Linked in Pill").append(box);
 };
-/* The decision on an item: its word, what it names, then aligned facts and quiet actions. */
-var call = function (kind, ref, pairs, tone, acts) {
-  var s = el("section", "u-insp-sec"), c = el("div", "dv-call"), h = el("div", "dv-call-h"); if (tone) c.setAttribute("data-tone", tone);
-  h.append(el("span", null, kind)); if (ref) h.append(el("span", "u-mono", ref)); c.append(h);
-  var dl = el("dl", "dv-call-r"); pairs.forEach(function (p) { if (p) dl.append(el("dt", null, p[0]), el("dd", null, p[1])); }); if (dl.children.length) c.append(dl);
-  var on = (acts || []).filter(Boolean); if (on.length) { var a = el("div", "dv-call-a"); on.forEach(function (b) { a.append(b); }); c.append(a); }
-  s.append(c); return s;
-};
-var head = function (meta, title, acts, more) {
-  var h = el("header", "u-insp-head");
-  var m = el("div", "u-insp-meta"); meta.forEach(function (x) { if (x) m.append(el("span", null, x)); });
-  if (more) m.append(button("\u22ef", "quiet dv-more", more, "More"));
-  var a = el("div", "u-insp-acts"); acts.forEach(function (x) { if (x) a.append(x); });
-  h.append(m, el("h2", "u-insp-title", title), a);
-  return h;
-};
-var phoneBar = function (id, more) {
-  var bar = el("div", "dv-pbar");
-  bar.append(button("\u2039 All " + NOUN, "quiet", function () { back(); }), el("span", "dv-pid", id), more ? button("\u22ef", "quiet", more, "More for " + id) : el("span"));
-  return bar;
-};
-var phoneFoot = function (buttons) { var f = el("div", "u-actionbar dv-pfoot"); buttons.forEach(function (b) { if (b) f.append(b); }); return f; };
-var timelineSec = function (label, id, base) { var ev = historyOf(id, base); if (!ev.length) return null; var s = sec(label); var t = el("div"); s.append(t); pill.ui.timeline(t, { label: label + " for " + id, events: ev }); return s; };
-var add = function (parent, child) { if (child) parent.append(child); };
+var past = function (id, base) { var ev = historyOf(id, base); if (!ev.length || !shows("history")) return; var t = skEl("div"); skSec(body, "History", String(ev.length)).append(t); pill.ui.timeline(t, { label: "History for " + id, events: ev }); };
 
-/* ---- the frame: summary, attention, split, filter ---- */
-var page = document.getElementById("dv");
-var insp = document.getElementById("dv-insp");
-var bodyEl = document.getElementById("dv-body");
-var kpisEl = document.getElementById("dv-kpis");
-var attnEl = document.getElementById("dv-attn");
-var srcEl = document.getElementById("dv-src");
+/* ---- the frame: its bars, the one thing that needs a look, the list, the detail ---- */
+var dom = function (id) { return document.getElementById("dv-" + id); };
+var page = document.getElementById("dv"), insp = dom("insp"), body = dom("body"), listEl = dom("list"), bodyEl = dom("rows");
 var split, bar;
-var narrow = function () { return document.getElementById("dv-split").hasAttribute("data-stack"); };
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
-var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = bodyEl.querySelector('[data-id="' + esc(state.sel) + '"]'); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var narrow = function () { return dom("split").hasAttribute("data-stack"); };
 var options = function () { return Array.prototype.slice.call(bodyEl.querySelectorAll("[data-id]")); };
-var mark = function () { options().forEach(function (x) { var on = x.getAttribute("data-id") === state.sel; var role = x.getAttribute("role"); x.setAttribute(role === "option" || role === "row" ? "aria-selected" : "aria-current", String(on)); x.tabIndex = on ? 0 : -1; }); };
+/* One of them is Tab's: the one chosen, else the first. */
+var mark = function () {
+  var all = options(), stop = all.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0] || all[0];
+  all.forEach(function (x) { x.setAttribute(x.getAttribute("role") === "option" ? "aria-selected" : "aria-current", String(x.getAttribute("data-id") === state.sel)); x.tabIndex = x === stop ? 0 : -1; });
+};
 var select = function (id, openIt) {
-  state.sel = id; mark(); drawInspector();
-  if (insp.scrollTo) insp.scrollTo({ top: 0 });
-  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); if (typeof scrollTo === "function") scrollTo(0, 0); }
+  state.sel = id; mark(); drawInspector(); body.scrollTop = 0;
+  if (narrow() && openIt) { split.show("detail"); if (document.activeElement !== document.body) dom("back").focus(); }
 };
 var step = function (by) {
   var all = options(); if (!all.length) return;
@@ -325,52 +392,52 @@ var step = function (by) {
   select(to.getAttribute("data-id"), false);
   to.focus(); to.scrollIntoView({ block: "nearest" });
 };
-var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); keepSelection(); };
 var tabsNow = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
-var drawKpis = function () {
-  var held = !!(kpisEl.contains && kpisEl.contains(document.activeElement)), on = null;
-  kpisEl.textContent = "";
-  kpis().forEach(function (k) {
-    var b = el("button", "dv-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
-    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
-    b.addEventListener("click", function () { setTab(state.tab === k[0] && k[0] !== "all" ? "all" : k[0]); });
-    if (state.tab === k[0]) on = b;
-    kpisEl.append(b);
-  });
-  if (held && on) on.focus();
-};
-kpisEl.addEventListener("keydown", function (e) {
-  var by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!by) return;
-  var all = Array.prototype.slice.call(kpisEl.children), to = all[all.indexOf(e.target) + by]; if (to) { e.preventDefault(); to.focus(); }
-});
+var drawBar = function () { bar.update({ tabs: tabsNow(), active: state.tab }); };
 var drawAttn = function () {
-  var a = attn(); attnEl.textContent = "";
-  if (!a) { attnEl.setAttribute("hidden", ""); return; }
-  attnEl.removeAttribute("hidden");
-  var acts = el("span", "dv-attn-a"), what = el("span", "dv-attn-w");
-  a.what.split(" \u00b7 ").forEach(function (w, i) { if (i) what.append(document.createTextNode(" \u00b7 ")); what.append(el("span", null, w)); });
-  acts.append(button("Inspect", "quiet", function () { select(a.id, true); }), button("Discuss", "quiet", a.discuss));
-  attnEl.append(el("span", "dv-attn-k", a.kind), el("span", "dv-attn-id", a.label || a.id), what, acts);
+  var a = attn();
+  skAttn(dom("attn"), a && { verb: "Inspect", title: a.kind + " \u00b7 " + (a.label || a.id), note: a.what, icon: attnSign(a)[1], tone: attnSign(a)[0], open: function () { select(a.id, true); }, discuss: a.discuss });
 };
 var drawSrc = function () {
-  srcEl.textContent = "";
-  srcEl.append(el("span", "dv-src-k", state.live ? "Kept in Pill" : "Sample"));
-  if (state.partial) srcEl.append(el("span", "dv-src-p", "Partial"));
-  SOURCE().forEach(function (s) { if (s) { var w = el("span", "dv-src-w", s); w.title = s; if (String(s).indexOf("/") >= 0) w.setAttribute("data-path", ""); srcEl.append(w); } });
-  EXPORTS.forEach(function (x) { srcEl.append(button(x[0], "quiet", x[1])); });
+  var chip = !state.live ? "Sample" : state.partial ? "Partial" : "";
+  [dom("src"), dom("src2")].forEach(function (src) {
+    if (!src) return; src.textContent = "";
+    if (chip) { var c = skEl("span", "u-chip", chip); c.setAttribute("data-tone", state.live ? "warn" : "muted"); c.setAttribute("data-tint", ""); src.append(c); }
+    src.append(skDots(skEl("span"), [state.live ? "Live" : ""].concat(SOURCE()).filter(Boolean)));
+  });
 };
+/* Nothing to list: said once, under the bars. */
+var none = function (words) { dom("none").textContent = words || ""; dom("none").hidden = !words; };
 var keepSelection = function () {
   var ids = options().map(function (x) { return x.getAttribute("data-id"); });
   if (ids.length && ids.indexOf(state.sel) < 0 && !narrow()) state.sel = ids[0];
   mark(); drawInspector();
 };
-var drawInspector = function () {
-  insp.textContent = "";
-  var r = byId(state.sel);
-  if (!r) { insp.append(el("p", "dv-none", state.live && !ROWS().length ? "Nothing kept yet" : "Pick one on the left")); return; }
-  drawInsp(r);
+/* What the bar over the detail says and does: the item's state, its name, its first actions and the rest. */
+var MORE = null;
+var face = function (sign, title, acts, more) {
+  if (sign) dom("sign").append(iconOf(sign));
+  dom("title").textContent = title; dom("more").hidden = !more; dom("more").setAttribute("aria-label", "More for " + title); MORE = more;
+  acts.forEach(function (b) { if (b) dom("acts").append(b); });
 };
-var redraw = function () { bar.update({ tabs: tabsNow() }); drawKpis(); drawAttn(); drawSrc(); drawBody(); keepSelection(); markNarrow(); };
+var drawInspector = function () {
+  // A section the member folded stays folded as the detail is drawn again, and the keyboard goes back to the control it was on.
+  var shut = Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+  var named = function (b) { return b.getAttribute("aria-label") || b.textContent; }, all = function () { return Array.prototype.slice.call(insp.querySelectorAll("button")); };
+  var before = all(), at = before.indexOf(document.activeElement), had = at < 0 ? null : named(before[at]);
+  var r = byId(state.sel);
+  body.textContent = dom("sign").textContent = dom("acts").textContent = "";
+  dom("more").hidden = dom("foot").hidden = !r;
+  if (!r) {
+    dom("title").textContent = state.live && !ROWS().length ? "Nothing kept yet" : "Pick one on the left";
+    if (narrow() && dom("split").getAttribute("data-show") === "detail") split.show("list"); // what was open on one pane is gone from its source
+    return;
+  }
+  drawInsp(r);
+  Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
+  if (had !== null && all().indexOf(before[at]) < 0) { var to = all().filter(function (b) { return named(b) === had; })[0] || dom("acts").children[0]; if (to) to.focus(); }
+};
+var redraw = function () { drawBar(); drawAttn(); drawSrc(); drawBody(); keepSelection(); split.update({}); };
 var onOption = function (node, id) { node.setAttribute("data-id", id); node.addEventListener("click", function () { select(id, true); }); };
 bodyEl.addEventListener("keydown", function (e) {
   if (e.target && e.target.closest && e.target.closest("button:not([data-id]), input")) return;
@@ -384,14 +451,12 @@ document.addEventListener("keydown", function (e) {
   if (e.key === "j") { e.preventDefault(); step(1); }
   else if (e.key === "k") { e.preventDefault(); step(-1); }
   else if (e.key === "d") { var r = byId(state.sel); if (r) { e.preventDefault(); briefOf(r); } }
-  else if (e.key === "Escape" && page.hasAttribute("data-detail")) { e.preventDefault(); back(); }
+  else if (e.key === "Escape" && narrow() && dom("split").getAttribute("data-show") === "detail") { e.preventDefault(); dom("back").click(); }
 });
 var count = function (t) { return ROWS().filter(function (r) { return inTab(r, t); }).length; };
 var shown = function () { var q = state.q.trim().toLowerCase(); return ROWS().filter(function (r) { return inTab(r, state.tab) && (!q || match(r).toLowerCase().indexOf(q) >= 0); }); };
 
-
 var NOUN = "assets", STORE_KEY = "asset_licences_v2", LABEL = "Asset licences", GRID = false;
-var SEARCH = ["Search assets", "Search asset, licensor, grant\u2026"];
 var SLOTS = ["register"], OWN = ["register"];
 var TABS = [["all", "All"], ["proof", "No proof"], ["expiry", "Expiry"], ["outside", "Outside grant"]];
 var REQUESTED = {};
@@ -405,10 +470,7 @@ function inTab(r, t) { return t === "all" || (t === "proof" && !r.proof) || (t =
 function match(r) { return [r.id, r.asset, r.kind, r.licensor, r.licence, r.grant || "", (r.uses || []).map(function (u) { return u.deliverable; }).join(" ")].join(" "); }
 function rank(r) { var i = issues(r); return (i.length ? 0 : 1) * 100 - i.length * 10 + (r.expires ? Math.max(-9, Math.min(9, Math.round(daysTo(r.expires) / 60))) : 9); }
 function pickFirst() { var a = attn(); if (a) return a.id; var s = D.licences.slice().sort(function (x, y) { return rank(x) - rank(y); }); return s.length ? s[0].id : null; }
-function kpis() { return [["all", D.licences.length, "Assets"], ["proof", count("proof"), "No proof"], ["expiry", count("expiry"), "Expiry"], ["outside", count("outside"), "Outside grant"]]; }
 function SOURCE() { return state.live ? [word(D.licences.length, "row", "rows")] : [D.register.file, D.register.rev]; }
-var EXPORTS = [["Export credits", function () { exportCredits(shown()); }]];
-function TOOLS() { return []; }
 function exportCredits(rows) { csv("asset-credits.csv", ["ID", "Asset", "Credit", "Licence", "Grant", "Deliverables"], rows.filter(function (r) { return r.credit; }).map(function (r) { return [r.id, r.asset, r.credit, r.licence, r.grant || "", (r.uses || []).map(function (u) { return u.deliverable; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join("; ")]; })); }
 function exportRegister(rows, name) { csv(name, ["ID", "Asset", "Kind", "Licensor", "Licence", "Grant", "Territory", "Media", "Expires", "Proof", "Issues"], rows.map(function (r) { return [r.id, r.asset, r.kind, r.licensor, r.licence, r.grant || "", (r.territory || []).join(" "), (r.media || []).join(" "), r.expires || "", r.proof || "", issues(r).join("; ")]; })); }
 function attn() {
@@ -435,8 +497,10 @@ function requestProof(r) {
     if (!ok) return; REQUESTED[r.id] = new Date().toISOString(); log(r.id, "Proof requested", r.licensor); save(); redraw(); toast(r.id + " \u00b7 proof requested");
   });
 }
-function moreMenu(r) {
-  safe(function () { return pill.menu([{ id: "credit", label: "Copy credit line", disabled: !r.credit }, { id: "proof", label: "Log proof request", disabled: !!r.proof }, { id: "csv", label: "Export row CSV" }, { id: "all", label: "Export register CSV" }]); }).then(function (id) {
+var STACK = 860, BACK = function () {}, EXPORT = function () { exportCredits(shown()); };
+var attnSign = function () { return ["fault", "alert-circle"]; };
+function moreMenu(r, at) {
+  skMenu(at, [{ id: "credit", label: "Copy credit line", disabled: !r.credit }, { id: "proof", label: "Log proof request", disabled: !!r.proof }, "-", { id: "csv", label: "Export row CSV" }, { id: "all", label: "Export register CSV" }]).then(function (id) {
     if (id === "credit") copy(r.credit, "Credit copied"); else if (id === "proof") requestProof(r); else if (id === "csv") exportRegister([r], String(r.id).toLowerCase() + ".csv"); else if (id === "all") exportRegister(D.licences, "asset-register.csv");
   });
 }
@@ -459,40 +523,34 @@ function liveData(got) {
 
 var MEDIA = ["Web", "Social", "Print", "Broadcast", "Packaging"];
 var uniq = function (xs) { return xs.filter(function (x, i) { return x && xs.indexOf(x) === i; }); };
-/* What an asset still needs, as [word, tone]; the first is the one its row leads with. */
+/* What an asset still needs, as [word, tone, icon]; the first is the one its row leads with. */
 function needs(r) {
-  return issues(r).map(function (w) { return w.indexOf("Expires in ") === 0 ? [word(daysTo(r.expires), "day left", "days left"), "strong"] : [w, w === "No proof" ? "strong" : "fault"]; })
+  return issues(r).map(function (w) { return w.indexOf("Expires in ") === 0 ? [word(daysTo(r.expires), "day left", "days left"), "warn", "clock"] : w === "No proof" ? [w, "warn", "alert-triangle"] : [w, "fault", "alert-circle"]; })
     .sort(function (a, b) { return (a[1] === "fault" ? 0 : 1) - (b[1] === "fault" ? 0 : 1); });
 }
-function stateCell(r) {
-  var n = needs(r), c = el("div", "al-st");
-  if (!n.length) { c.append(tok("Clear")); return c; }
-  n.forEach(function (x, i) { c.append(tok(x[0], i ? null : x[1])); }); return c;
-}
+var CLEAR = ["Clear", "muted", "check"];
 function drawBody() {
   bodyEl.textContent = "";
   var rows = shown().sort(function (a, b) { return rank(a) - rank(b); });
-  if (!rows.length) { bodyEl.append(el("p", "dv-none", state.live && !D.licences.length ? "Nothing kept yet" : "No assets match")); return; }
-  var box = el("div"); box.setAttribute("role", "listbox"); box.setAttribute("aria-label", "Assets");
+  none(rows.length ? "" : state.live && !D.licences.length ? "Nothing kept yet" : "No assets match"); if (!rows.length) return;
+  var box = skEl("div"), hd = skEl("div", "sk-cols"); box.setAttribute("role", "listbox"); box.setAttribute("aria-label", "Assets");
+  hd.setAttribute("aria-hidden", "true"); hd.append(skEl("span"), skEl("span", null, "Asset"), skEl("span", "sk-wide", "Licence"), skEl("span", "sk-wide", "Ends"), skEl("span", "u-num", "State"));
   var open = rows.filter(function (r) { return issues(r).length; }), clear = rows.filter(function (r) { return !issues(r).length; });
-  [["To settle", open], ["Clear", clear]].filter(function (g) { return g[1].length; }).forEach(function (g, at) {
-    var gr = el("div", "al-g"); gr.setAttribute("role", "group"); gr.setAttribute("aria-label", g[0] + ", " + g[1].length);
-    var gh = el("div", "al-gh"); gh.setAttribute("aria-hidden", "true"); var gn = el("span", null, g[0]); gn.append(el("span", "u-num", String(g[1].length)));
-    gh.append(gn); if (!at) gh.append(el("span", "al-c-lic", "Licence"), el("span", null, "Ends"), el("span", null, "State"));
-    gr.append(gh);
+  [["To settle", open], ["Clear", clear]].filter(function (g) { return g[1].length; }).forEach(function (g) {
+    var gr = skEl("div"), gh = skEl("div", "sk-gh"), n = skEl("span", "u-num", String(g[1].length)); gr.setAttribute("role", "group"); gr.setAttribute("aria-label", g[0] + ", " + g[1].length);
+    gh.setAttribute("aria-hidden", "true"); n.style.gridColumnEnd = "-1"; gh.append(skEl("span", null, g[0]), n); gr.append(gh);
     g[1].forEach(function (r) {
-      var li = el("div", "dv-row"); li.setAttribute("role", "option"); if (g[1] === clear) li.setAttribute("data-clear", ""); onOption(li, r.id);
-      var m = el("div", "dv-rm"), s = el("span", "dv-rs"), past = r.expires && daysTo(r.expires) < 0, ends = r.expires ? (past ? "Ended " : "") + dateWord(r.expires) : "No end date";
-      s.append(el("span", "u-mono", r.id), el("span", null, r.kind), el("span", null, r.licensor), el("span", "al-m-use", word((r.uses || []).length, "use", "uses")));
-      if (r.expires) s.append(el("span", "al-m-end", past ? ends : "Ends " + ends));
-      m.append(el("span", "dv-rt", r.asset), s);
-      var end = el("span", "al-end", r.grant ? ends : "\u2014"); if (expiry(r)) end.setAttribute("data-on", "");
-      li.append(m, el("span", "al-lic", r.licence), end, stateCell(r), el("span", "dv-chev", "\u203a"));
-      gr.append(li);
+      var li = skEl("div", "sk-row dv-row"), all = needs(r), s = all[0] || CLEAR, m = skEl("span", "u-clip"), at = skEl("span", "sk-m"); li.setAttribute("role", "option"); onOption(li, r.id);
+      var past = r.expires && daysTo(r.expires) < 0, ends = r.expires ? (past ? "Ended " : "") + dateWord(r.expires) : "No end date";
+      [[r.kind], [r.licensor, "sk-wide"], [r.expires ? (past ? ends : "Ends " + ends) : word((r.uses || []).length, "use", "uses"), "sk-slim"], [word((r.uses || []).length, "use", "uses"), "sk-wide"], [skEl("span", "u-mono", r.id), "al-id"]].forEach(function (f, i) { var w = skEl("span", f[1]); if (i) w.append(skEl("span", "u-sep"), " "); w.append(f[0]); at.append(w); });
+      m.append(skEl("span", "sk-t", r.asset), at);
+      var end = skEl("span", "al-c sk-wide", r.grant ? ends : "\u2014"), e = skEl("span", "sk-e"); if (expiry(r)) end.setAttribute("data-on", "");
+      (all.length ? all : [CLEAR]).forEach(function (x) { e.append(wordOf(x)); });
+      li.append(iconOf(s), m, skEl("span", "al-c sk-wide", r.licence), end, e); gr.append(li);
     });
     box.append(gr);
   });
-  bodyEl.append(box);
+  bodyEl.append(hd, box);
 }
 /* The grant as a map: its territories (and any market it is used in) down, its media (and any it is used in) across. */
 function grantMap(r) {
@@ -501,61 +559,58 @@ function grantMap(r) {
   var cols = uniq(m.concat(us.map(function (u) { return u.medium; }))).sort(function (a, b) { return at(a) - at(b); });
   var rows = uniq(t.concat(us.map(function (u) { return u.market; }))).sort(function (a, b) { return (a === "Global" ? 0 : 1) - (b === "Global" ? 0 : 1); });
   if (!r.grant || !cols.length || !rows.length) return null;
-  var tb = el("table", "al-map"); tb.setAttribute("aria-label", "Where grant " + r.grant + " applies, and each use");
-  if (cols.length > 5) tb.style.minWidth = 64 + cols.length * 72 + "px";
-  var hd = el("thead"), hr = el("tr"); hr.append(el("td")); cols.forEach(function (c) { var th = el("th", null, c); th.setAttribute("scope", "col"); hr.append(th); }); hd.append(hr);
-  var bd = el("tbody");
+  var tb = skEl("table", "sk-mx al-map"); tb.setAttribute("aria-label", "Where grant " + r.grant + " applies, and each use");
+  if (cols.length > 4) tb.style.minWidth = 84 + cols.length * 64 + "px";
+  var hd = skEl("thead"), hr = skEl("tr"), bd = skEl("tbody"); hr.append(skEl("td")); cols.forEach(function (c) { var th = skEl("th", null, c); th.setAttribute("scope", "col"); th.style.textAlign = "center"; hr.append(th); }); hd.append(hr);
   rows.forEach(function (w) {
-    var tr = el("tr"), th = el("th", null, w); th.setAttribute("scope", "row"); tr.append(th);
+    var tr = skEl("tr"), th = skEl("th", null, w); th.setAttribute("scope", "row"); tr.append(th);
     cols.forEach(function (c) {
       var n = us.filter(function (u) { return u.market === w && u.medium === c; }).length, ok = covers(r, { market: w, medium: c });
-      var td = el("td", null, n ? (ok ? word(n, "use", "uses") : "Outside") : ""); if (ok || n) td.setAttribute("data-k", ok ? (n ? "used" : "granted") : "outside");
-      td.setAttribute("aria-label", w + " " + c + ", " + (ok ? (n ? "granted, " + word(n, "use", "uses") : "granted, not used") : n ? "outside the grant, " + word(n, "use", "uses") : "not granted")); tr.append(td);
+      var td = skEl("td"), s = skEl("span", "sk-cell", n ? (ok ? word(n, "use", "uses") : "Outside") : ok ? "Granted" : ""); if (ok || n) td.setAttribute("data-k", ok ? (n ? "used" : "granted") : "outside");
+      if (ok || !n) s.setAttribute("data-fine", ""); else s.setAttribute("data-tone", "fault");
+      td.setAttribute("aria-label", w + " " + c + ", " + (ok ? (n ? "granted, " + word(n, "use", "uses") : "granted, not used") : n ? "outside the grant, " + word(n, "use", "uses") : "not granted")); td.append(s); tr.append(td);
     });
     bd.append(tr);
   });
-  tb.append(hd, bd); var w = el("div", "al-map-w"); w.append(tb); return w;
+  tb.append(hd, bd); var box = skEl("div", "al-map-w"); box.append(tb); return box;
 }
 function drawInsp(r) {
-  var more = function () { moreMenu(r); };
-  var credit = function () { var b = button("Copy credit", "quiet", function () { copy(r.credit, "Credit copied"); }); if (!r.credit) b.disabled = true; return b; };
-  add(insp, phoneBar(r.id, more));
-  insp.append(head([r.id, r.kind, D.register.rev], r.asset, [button("Discuss", "pri", function () { briefOf(r); }), credit(), r.proof || REQUESTED[r.id] ? null : button("Log proof request", "quiet", function () { requestProof(r); })], more));
-  var n = needs(r), o = r.grant ? outside(r) : [];
+  var n = needs(r), o = r.grant ? outside(r) : [], asks = !r.proof && !REQUESTED[r.id];
+  var credit = skButton("Copy credit", "quiet", function () { copy(r.credit, "Credit copied"); }); if (!r.credit) credit.disabled = true;
+  face(n[0] || CLEAR, r.asset, [skButton("Discuss", "pri", function () { briefOf(r); }, { icon: "message" }), credit], function (at) { moreMenu(r, at); });
+  body.append(skDots(skEl("p", "sk-lead"), [r.id, r.kind, r.licensor, D.register.rev].filter(Boolean)));
   if (n.length) {
-    var facts = [];
-    o.forEach(function (u) { facts.push(["Used", u.deliverable + ", " + u.market + " " + u.medium]); });
-    if (expiry(r)) facts.push([expiry(r) === "expired" ? "Ended" : "Ends", dateWord(r.expires)]);
-    if (!r.grant) facts.push(["Grant", "None on file"]);
-    if (!r.proof) facts.push(["Proof", REQUESTED[r.id] ? "Requested " + dateWord(REQUESTED[r.id]) : "Not requested"]);
-    insp.append(call(n[0][0], r.grant, facts, n[0][1]));
+    var said = [];
+    o.forEach(function (u) { said.push(["Used", u.deliverable + ", " + u.market + " " + u.medium]); });
+    if (expiry(r)) said.push([expiry(r) === "expired" ? "Ended" : "Ends", dateWord(r.expires)]);
+    if (!r.grant) said.push(["Grant", "None on file"]);
+    if (!r.proof) said.push(["Proof", REQUESTED[r.id] ? "Requested " + dateWord(REQUESTED[r.id]) : "Not requested"]);
+    var c = skCall(body, n[0][1], n[0][2], n[0][0], r.grant || null), a = skEl("div", "sk-acts"); c.append(facts(said));
+    if (asks) { a.append(skButton("Log proof request", "", function () { requestProof(r); })); c.append(a); }
   }
-  var gm = grantMap(r); if (gm) { var ms = sec("Grant map", expiry(r) === "expired" ? tok("Ended " + dateWord(r.expires), "strong") : null); ms.append(gm); insp.append(ms); }
   /* Inside its territory and media, but past its end: not covered any more. */
-  var ended = expiry(r) === "expired";
-  var us = sec("Uses", el("span", "u-insp-lab", String((r.uses || []).length))); var ul = el("ul", "dv-lines");
+  var gm = grantMap(r), ended = expiry(r) === "expired", us = skEl("ul", "u-ledger");
+  if (gm) skSec(body, "Grant map", ended ? "Ended " + dateWord(r.expires) : "").append(gm);
   (r.uses || []).forEach(function (u) {
-    var li = el("li", "dv-line"); var m = el("div", "dv-line-m"); var s = el("span", "dv-line-s"); s.append(el("span", null, u.market), el("span", null, u.medium));
-    m.append(el("span", "dv-line-t", u.deliverable), s);
-    li.append(m, !r.grant ? tok("No grant") : !covers(r, u) ? tok("Outside grant", "fault") : ended ? tok("Grant ended", "strong") : tok("Covered")); ul.append(li);
+    var s = !r.grant ? ["No grant", "fault", "alert-circle"] : !covers(r, u) ? ["Outside grant", "fault", "alert-circle"] : ended ? ["Grant ended", "fault", "alert-circle"] : ["Covered", "muted", "check"];
+    line(us, iconOf(s), u.deliverable, [u.market, u.medium], [wordOf(s)]);
   });
-  us.append(ul); insp.append(us);
-  add(insp, linksSec(r));
-  var g = sec("Details"); g.append(kv([["Licence", r.licence], ["Grant", r.grant || "None on file", !!r.grant], ["Licensor", r.licensor], ["Expires", r.expires ? dateWord(r.expires) : r.grant ? "No end date" : "\u2014"], ["Territory", (r.territory || []).join(", ") || "\u2014"], ["Media", (r.media || []).join(", ") || "\u2014"], ["Proof", r.proof || "Missing", !!r.proof], ["Credit", r.credit || "Not required"]])); insp.append(g);
-  add(insp, timelineSec("History", r.id, (D.history && D.history[r.id]) || []));
-  insp.append(phoneFoot([button("Discuss", "pri", function () { briefOf(r); }), credit()]));
+  skSec(body, "Uses", String((r.uses || []).length)).append(us);
+  links(r);
+  if (shows("details")) skSec(body, "Details").append(facts([["Licence", r.licence], ["Grant", r.grant || "None on file", !!r.grant], ["Expires", r.expires ? dateWord(r.expires) : r.grant ? "No end date" : "\u2014"], ["Territory", (r.territory || []).join(", ") || "\u2014"], ["Media", (r.media || []).join(", ") || "\u2014"], ["Proof", r.proof || "Missing", !!r.proof], ["Credit", r.credit || "Not required"]]));
+  past(r.id, (D.history && D.history[r.id]) || []);
 }
 
-
-split = pill.ui.splitPane(document.getElementById("dv-split"), { label: LABEL, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
-markNarrow();
-addEventListener("resize", function () { var was = page.hasAttribute("data-narrow"); markNarrow(); if (was !== page.hasAttribute("data-narrow")) redraw(); });
-bar = pill.ui.filterBar(document.getElementById("dv-filter"), {
-  label: LABEL, placeholder: narrow() ? SEARCH[0] : SEARCH[1], shortcut: "/",
-  tabs: tabsNow(), active: "all",
-  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); keepSelection(); }
-});
-var tool = el("div", "dv-tool-x"); TOOLS().forEach(function (b) { tool.append(b); }); document.getElementById("dv-filter").append(tool);
+split = pill.ui.splitPane(dom("split"), { label: LABEL, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: STACK, show: "list", onBack: function () { BACK(); } });
+bar = pill.ui.tabs(dom("tabs"), { label: LABEL, tabs: tabsNow(), active: state.tab, onChange: function (t) { state.tab = t; drawBody(); keepSelection(); } });
+skSearch({ field: dom("find"), tabs: dom("tabs"), input: dom("q"), button: dom("search"), onInput: function (q) { state.q = q; drawBody(); keepSelection(); } });
+dom("more").addEventListener("click", function () { if (MORE) MORE(dom("more")); });
+dom("csv").addEventListener("click", function () { EXPORT(); });
+var shape = function () { return narrow() + "," + ((listEl.clientWidth || innerWidth) <= 640); }, wasShape = shape();
+addEventListener("resize", function () { var now = shape(); if (now !== wasShape) { wasShape = now; drawBody(); keepSelection(); } });
+// A setting changed while it is open: that one alone, so what was filtered here since stays.
+var prefs = skPrefs.now;
+skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; state.sections = p.sections; prefs = p; redraw(); });
 state.sel = pickFirst();
 redraw();
 pill.ready();
@@ -566,4 +621,5 @@ Promise.all([safe(function () { return pill.store.get(STORE_KEY); }), safe(funct
   redraw();
   load();
 });
-})();</script></main>
+})();
+</script>
