@@ -770,7 +770,14 @@ impl Git {
         } else {
             format!("`git rebase -i --rebase-merges {from}` and mark each named commit `edit` (for a merge, add a `break` line after its `merge` line), them alone: every other commit keeps its author, and commits merged in from origin stay as they are")
         };
-        let steps = ["set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned(), mark, stop];
+        let mut steps = vec!["set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned(), mark, stop];
+        // Only messages and people change, so the files must not: a merge
+        // above a rewritten commit is made again, and what was edited by hand
+        // in one that had no conflict is gone with no stop to say so.
+        if !straight {
+            let old = short(commit);
+            steps.push(format!("before you publish, check that `git diff {old} HEAD` is empty: the rebase makes the merges above a rewritten commit again, dropping without a stop any edit made by hand in one. If it is not, put the files back with `git restore --source={old} --staged --worktree :/` and commit that"));
+        }
         let steps: Vec<String> = steps.iter().enumerate().map(|(n, step)| format!("  {}. {step}", n + 1)).collect();
         let then = match going {
             Going::Onto(branch) | Going::Over(branch) => format!("Then publish the branch again and push it. branch_push only fast-forwards unless told to replace: if origin's {branch} already holds a commit you rewrote, pass `force_with_lease` (origin's commit there; never a protected or default branch), or push the rewritten commits to a new wip/<slug> branch instead."),

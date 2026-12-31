@@ -905,6 +905,19 @@ export function aiAttribution(git, range) {
     });
 }
 
+const AI_REWRITE = `set -o pipefail
+. "$1" || exit 2
+trailers="$(wip_ai_trailers "$2..$3")" || exit 3
+identities="$(wip_ai_identities "$2..$3")" || exit 3
+wip_rewrite_advice "$2" origin/main "$3" "$trailers" "$identities"`;
+
+/** How to rewrite the commits aiAttribution finds in `<base>..<head>`, by wip-common.sh's own wip_rewrite_advice: one numbered step a line. */
+export function aiRewriteAdvice(git, base, head) {
+  const res = run("bash", ["-c", AI_REWRITE, "pill-merge-train", WIP_COMMON, base, head], { cwd: git.repo, env: git.env });
+  if (res.code !== 0) throw new Error(`AI attribution advice for ${base}..${head} failed (${res.code}): ${(res.stderr || res.stdout || String(res.error || "")).trim()}`);
+  return res.stdout.split("\n").filter(Boolean);
+}
+
 /** wip-common.sh's AI author/committer test over `<role> <name> <email>` lines on stdin: prints the AI ones as `<role>: <name> <email>`. */
 const AI_IDENTITY_SCAN = `set -o pipefail
 . "$1" || exit 2
@@ -1061,7 +1074,7 @@ export function stackBranches(git, base, cands, resolved, { lane } = {}) {
         kind: "ai-attribution",
         files: [],
         findings: ai.map((f) => `${f.commit} ${f.text}`),
-        identity: ai.some((f) => f.kind === "identity"),
+        rewrite: aiRewriteAdvice(git, tip, sha),
         reason: `carries AI attribution (${aiSummary(ai)}); re-cut it cleanly without AI attribution (CONTRIBUTING.md, \`no_ai_attribution\`)`,
       });
       continue;
@@ -4810,15 +4823,16 @@ function ejectBody(entry, e) {
   if (e.kind === "ai-attribution") {
     const shown = e.findings.slice(0, 20);
     lines.push("", "AI attribution on the branch (commit, then the trailer or the `author:`/`committer:`):", ...shown.map((f) => `- ${codeSpan(f)}`));
-    if (e.findings.length > shown.length) lines.push(`- (and ${e.findings.length - shown.length} more)`);
-    lines.push("", "Reword those commits to drop the AI trailers");
-    if (e.identity) {
-      // Onto origin/main, never from the oldest hit: that would replay (and re-author) main's own commits a merge of
-      // main brought into the branch.
-      lines[lines.length - 1] +=
-        "; set `user.name` and `user.email` to yours and re-author the branch's commits (an AI author or committer is on them) with `git fetch origin && git rebase origin/main --exec 'git commit --amend --no-edit --reset-author'`";
+    if (e.findings.length > shown.length) {
+      // Only the commits named are rewritten, so the rest are named too, by id alone.
+      const ids = (findings) => new Set(findings.map((f) => f.split(" ", 1)[0]));
+      const said = ids(shown);
+      const rest = [...ids(e.findings)].filter((id) => !said.has(id));
+      const on = rest.length === 0 ? "" : `, also on ${rest.slice(0, 200).join(", ")}${rest.length > 200 ? " and others the next run names" : ""}`;
+      lines.push(`- (and ${e.findings.length - shown.length} more${on})`);
     }
-    lines[lines.length - 1] += ". Push with `pill/scripts/wip-push.sh` (it refuses AI attribution), then set the root back to `status=ready` with the new `commit` (Review 1 approved the old one: say what changed).";
+    lines.push("", "To fix, rewrite the named commits alone, in one pass on the branch:", "", ...e.rewrite);
+    lines.push("", "Push with `pill/scripts/wip-push.sh` (it refuses AI attribution), then set the root back to `status=ready` with the new `commit` (Review 1 approved the old one: say what changed).");
     return lines.join("\n");
   }
   if (entry.files.length > 0) lines.push("", "Conflicting files:", ...entry.files.map((f) => `- \`${f}\``));
