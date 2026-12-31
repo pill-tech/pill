@@ -52,8 +52,8 @@ const SPINS = [30, 60, 90, 30, 60, 90];
 const SPINS_APART = [30, 60, 90, 300, 600];
 /** So many times the app stood still with it, it is the app's own thread. */
 const TOGETHER = 3;
-/** So many frames that said nothing though the host has their page, it is this browser that will not have them. */
-const MUTE = 3;
+/** So many frames in a row that said nothing though the host has their page, it is this browser that will not have them. */
+const SILENT_MOST = 2;
 /** How much longer than the frame was busy the app may have stood still, for that to be why. */
 const SLACK_MS = 25;
 
@@ -90,6 +90,8 @@ export function threadOf(ran: readonly number[], from: number, to: number): "apa
 
 /** The host has no page for the frame, and will have none for as long as this one is open: it is from before it. */
 class Missing extends Error {}
+/** The host has the page, and the frame said nothing: its own request for it failed just then, or it is never let have it. */
+class Silent extends Error {}
 /** What a host answers that is only starting, or has too much to do. */
 const passing = (status: number): boolean => status >= 500 || status === 408 || status === 429;
 /** What the frame's page says, and no other: that it is there. */
@@ -186,8 +188,7 @@ function raise(code: string): { made: Frame; up: Promise<void> } {
     if (there || shut) return;
     const page = await fetch(DRAW_PATH, { cache: "no-store" }).then(async (r) => (passing(r.status) ? null : r.ok ? await r.text() : ""), () => null);
     if (there || shut) return;
-    const its = page?.includes(READY) ?? false;
-    made.close(page === null || (its && ++mute < MUTE) ? new Unread("The drawing frame did not start") : new Missing());
+    made.close(page === null ? new Unread("The drawing frame did not start") : page.includes(READY) ? new Silent() : new Missing());
   };
   el.addEventListener("load", () => setTimeout(() => void silent(), READY_MOST_MS), { once: true });
   addEventListener("message", hear);
@@ -233,8 +234,6 @@ let frame: Frame | null = null;
 /** What this browser is known to be, for as long as the page is open: one whose frames run apart, or one that draws files here. */
 let proven = false;
 let here = false;
-/** How many frames have said nothing though their page was there. */
-let mute = 0;
 let line: Promise<unknown> = Promise.resolve();
 let idle: ReturnType<typeof setTimeout> | undefined;
 
@@ -243,8 +242,8 @@ const letGo = (why: Error): void => {
   frame = null;
 };
 
-/** A frame that runs apart; null where this browser has none. Throws where that is not known yet, or its tile has gone. */
-async function apart(signal: AbortSignal): Promise<Frame | null> {
+/** A frame that runs apart; null where this browser has none. Throws where that is not known yet, or its tile has gone. `tried`: how many before it were silent. */
+async function apart(signal: AbortSignal, tried = 0): Promise<Frame | null> {
   // The development server hands the script over in parts, which a frame that may ask for nothing can't put together.
   if (here || import.meta.env.DEV) return null;
   if (frame) return frame;
@@ -260,7 +259,9 @@ async function apart(signal: AbortSignal): Promise<Frame | null> {
     if (is === null || away || proven) throw new Unread("Where the drawing frame runs can't be told");
   } catch (e) {
     made.close(e as Error);
-    if (!(e instanceof Missing) || proven) throw e instanceof Unread || signal.aborted ? e : new Unread("The drawing frame stopped");
+    // Asked for again at once: what was only the moment's is over, and the file never waited for more than that.
+    if (e instanceof Silent && !proven && tried + 1 < SILENT_MOST) return apart(signal, tried + 1);
+    if (!(e instanceof Missing || e instanceof Silent) || proven) throw e instanceof Unread || signal.aborted ? e : new Unread("The drawing frame stopped");
   }
   made.close(new Error("Not apart"));
   here = true;

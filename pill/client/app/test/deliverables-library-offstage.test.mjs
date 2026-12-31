@@ -505,19 +505,20 @@ test("a host that has the frame's page but did not send it just then is asked ag
   // Asked whether it has the page, it says yes; the frame alone is told to come back later.
   let once = true;
   const p = await serve({ page: (req) => req.headers["sec-fetch-dest"] === "iframe" && once && ((once = false), 503) });
-  assert.match(String(await told(p)), /did not start/);
-  assert.equal(await told(p), true);
+  assert.equal(await told(p), true, "asked for again at once");
+  assert.equal(once, false, "and it was refused the first time");
   await p.close();
   // The page itself cannot be had, whoever asks, though it is said to be there.
   let down = true;
   const q = await serve({ page: (req) => req.method === "GET" && down && 503 });
-  for (let i = 0; i < 4; i++) assert.match(String(await told(q)), /did not start/);
+  for (let i = 0; i < 3; i++) assert.match(String(await told(q)), /did not start/);
   down = false;
   assert.equal(await told(q), true);
   await q.close();
   const never = await serve({ page: (req) => req.headers["sec-fetch-dest"] === "iframe" && 503 });
-  assert.match(String([await told(never), await told(never)]), /did not start.*did not start/);
+  const from = Date.now();
   assert.equal(await told(never), false, "it is drawn by the app");
+  assert.ok(Date.now() - from < 5_000, `known in ${Date.now() - from} ms: the first file waits for it`);
   assert.ok((await draw(never, "svg", "After", PLAIN)).src);
   await never.close();
 });
