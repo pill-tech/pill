@@ -13,8 +13,8 @@ import { deskShell } from "./desk-shell.mjs";
 
 const J = JSON.stringify;
 const DIST = resolve(fileURLToPath(new URL(".", import.meta.url)), "../dist");
-/** The Chinese files the page asked for: a language's words (`zh-CN`), and its integrations' names (`zh-CN-integrations`). */
-const chunks = `performance.getEntriesByType('resource').map((e) => /\\/assets\\/i18n-(zh-(?:CN|TW)(?:-integrations)?)-/.exec(e.name)?.[1]).filter(Boolean).sort()`;
+/** The Chinese files the page asked for: a language's words (`zh-CN`), and its integrations' names (`zh-CN-integrations`), each once. */
+const chunks = `[...new Set(performance.getEntriesByType('resource').map((e) => /\\/assets\\/i18n-(zh-(?:CN|TW)(?:-integrations)?)-/.exec(e.name)?.[1]).filter(Boolean))].sort()`;
 const kept = `Object.keys(localStorage).filter((k) => k.startsWith('pill.locale.'))`;
 const HEAD = `document.querySelector('.gate h1')?.textContent.trim()`;
 const STANDS = `({ lang: document.documentElement.lang, head: ${HEAD}, kept: ${kept}, chunks: ${chunks} })`;

@@ -10,7 +10,8 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import postcss from "postcss";
 import { bootGraph, staticImports } from "../tools/boot-graph.mjs";
-import { AFTER, CASCADE, cascade, quietSync, rankOf } from "../chunks.ts";
+import { AFTER, CASCADE, cascade, chunkFileNames, quietSync, rankOf } from "../chunks.ts";
+import { catalogFailed } from "../src/i18n/catalogs.ts";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(APP, "src");
@@ -228,4 +229,27 @@ test("built: the first screen's files and bytes are within budget, its sheets in
   // Every sheet of a run is in it, whichever screen it comes with: one file a run.
   const runs = readdirSync(join(dist, "assets")).filter((f) => /^s\d\d-.*\.css$/.test(f));
   assert.equal(runs.length, CASCADE.length, runs.join(", "));
+});
+
+const notLoaded = (file) => new TypeError(`Failed to fetch dynamically imported module: https://app.pill.link/assets/${file}`);
+
+test("the file in front of a Chinese is named as its words are, and no other is", () => {
+  const named = (facadeModuleId) => chunkFileNames({ facadeModuleId });
+  assert.equal(named(join(SRC, "i18n/catalogs/zh-CN/index.ts")), "assets/i18n-zh-CN-[hash].js");
+  assert.equal(named("C:\\app\\src\\i18n\\catalogs\\zh-TW\\index.ts"), "assets/i18n-zh-TW-[hash].js");
+  assert.equal(named(join(SRC, "settings/integrations/said/zh-TW.ts")), "assets/i18n-zh-TW-integrations-[hash].js");
+  for (const other of [null, undefined, join(SRC, "settings/Settings.tsx"), join(APP, "node_modules/player/i18n/zh-CN.js")]) assert.equal(named(other), "assets/[name]-[hash].js");
+});
+
+test("built: whichever file of a Chinese does not load, it is known for one, so the page is not loaded again", (t) => {
+  const assets = join(APP, "dist/assets");
+  if (!existsSync(assets)) return t.skip("no dist");
+  const files = readdirSync(assets).filter((f) => f.endsWith(".js"));
+  const words = files.filter((f) => /^i18n-zh-/.test(f));
+  for (const l of ["zh-CN", "zh-TW"]) for (const of of [`i18n-${l}-`, `i18n-${l}-integrations-`]) assert.ok(words.some((f) => f.startsWith(of)), of);
+  // A browser names the file `import()` asked for, whichever of those behind it did not come.
+  const asked = new Set(files.flatMap((f) => [...readFileSync(join(assets, f), "utf8").matchAll(/\bimport\([`"']\.\/([^`"']+\.js)[`"']\)/g)].map((m) => m[1])));
+  const leads = [...asked].filter((f) => words.includes(f) || staticImports(readFileSync(join(assets, f), "utf8")).some((s) => words.includes(s.slice(2))));
+  assert.ok(leads.length >= 4, leads.join(", "));
+  assert.deepEqual(leads.filter((f) => !catalogFailed(notLoaded(f))), []);
 });
