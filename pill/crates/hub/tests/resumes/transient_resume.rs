@@ -399,6 +399,59 @@ async fn a_silent_turn_whose_unread_message_is_lost_is_never_told_to_carry_on() 
     no_turn(&mut node).await;
 }
 
+/// #56225: a member steers while a run again waits its moment, so their words
+/// go into the hub's carry-on, and that run too is never answered. Its harness
+/// never read them, and they are nowhere else: the next run has them, once,
+/// whether the thread's list showed them or not, told of that end or reading
+/// it as the hub starts again. Written into its session, they are the
+/// session's, and the next run is only told to carry on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_words_in_a_carry_on_never_read_go_into_the_next_run() {
+    for (name, listed, restart, persisted) in [("unlisted", false, false, false), ("listed", true, false, false), ("restart", true, true, false), ("persisted", true, false, true)] {
+        let scratch = Scratch::new(&format!("silence-folded-{name}"));
+        let dropped = scratch.dir.join("dropped-ends");
+        std::fs::create_dir_all(&dropped).unwrap();
+        let dropped_env = dropped.display().to_string();
+        let (mut hub, mut client, mut node, thread, tid, node_id, key) = a_thread_with(&scratch, &[("PILL_HUB_RETRY_LEAST_MS", "1500"), ("PILL_HUB_TEST_DROP_END_MARKS", dropped_env.as_str())]).await;
+        faulted_twice(&mut client, &mut node, &thread, &tid).await;
+        run_again_waits(&mut client, &thread);
+        client.done("thread.steer", json!({ "thread": thread, "text": "Skip the docs" }));
+        let carried = a_turn(&mut node).await;
+        assert!(carried.message.id.starts_with("again-") && carries_on(&carried), "{name}: {:?}", carried.message);
+        assert_eq!(carried.message.text.matches("Skip the docs").count(), 1, "{name}: {:?}", carried.message.text);
+        node.applied(&carried.id).await;
+        let mut seq = 7;
+        if listed {
+            node.send(&NodeFrame::Entry(message_piece(&tid, seq, &carried.message.text))).await;
+            seq += 1;
+        }
+        if restart {
+            std::fs::write(dropped.join(tid.as_str()), b"").unwrap();
+        }
+        shown(&mut node, &tid, seq, silent(persisted)).await;
+        if restart {
+            drop(node);
+            hub.stop();
+            std::fs::remove_file(dropped.join(tid.as_str())).unwrap();
+            hub.start_again();
+            client = hub.client();
+            (node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+        }
+        let next = a_turn(&mut node).await;
+        if persisted {
+            assert!(carries_on_after_silence(&next) && !next.message.text.contains("Skip the docs"), "{name}: {:?}", next.message.text);
+        } else {
+            assert_eq!(next.message.text.matches("Skip the docs").count(), 1, "{name}: {:?}", next.message.text);
+        }
+        node.applied(&next.id).await;
+        shown(&mut node, &tid, seq + 2, ended(TurnOutcome::Completed)).await;
+        let row = at_rest(&mut client, &thread);
+        assert_eq!(row["last_turn"]["how"], "completed", "{name}: {row}");
+        assert!(queued_texts(&row).is_empty(), "{name}: {row}");
+        no_turn(&mut node).await;
+    }
+}
+
 /// #56225 m3: a turn whose message was listed while the one before it ran
 /// shows none of its own, so a lone steer in it is no opener: it is left to
 /// the engine, as any steered turn is.

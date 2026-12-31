@@ -1930,6 +1930,15 @@ impl Runner {
         others_held(&self.again_steered, thread, message)
     }
 
+    /// Whether `message`, a run again of `thread`'s (an `AGAIN` id), holds
+    /// more than the hub's own prompts: someone else's words
+    /// ([`Runner::holds_others`]), files, or any words that are none of those
+    /// prompts. What is noted of whose words it holds is gone after a restart;
+    /// what it says is not.
+    pub(super) fn carries_words(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
+        self.holds_others(thread, message) || !message.attachments.is_empty() || hub_prompt_rest_for(&message.text, &self.run_again_prompts(), true).is_none_or(|rest| !rest.is_empty())
+    }
+
     /// The summary noted for the message `id` of `thread`'s that holds
     /// someone else's words folded into the hub's ([`Runner::again_steered`]).
     pub(super) fn steered_summary(&self, thread: &ThreadId, id: &str) -> Option<&'static str> {

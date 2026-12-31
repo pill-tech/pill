@@ -4950,9 +4950,14 @@ impl Runner {
         // The message from its queue the turn is handed, kept until its end
         // says whether its harness took it ([`Runner::unanswered`]). A
         // carry-on of the hub's own is in no queue.
-        // A held turn run again with its own message keeps it.
-        if message.id.starts_with(AGAIN) {
-            if !self.in_flight.get(thread).is_some_and(|flight| flight.held && message.id.starts_with(&format!("{AGAIN}retry-"))) {
+        // A held turn run again with its own message keeps it. A carry-on
+        // with someone's words in it is kept as a queued message is: they
+        // are nowhere else, and one its harness never read would lose them
+        // (#56225).
+        let hubs_alone = message.id.starts_with(AGAIN) && !self.carries_words(thread, &message);
+        let held_again = message.id.starts_with(&format!("{AGAIN}retry-")) && self.in_flight.get(thread).is_some_and(|flight| flight.held);
+        if hubs_alone || held_again {
+            if !held_again {
                 self.in_flight.remove(thread);
                 self.forget_in_flight(thread);
                 // A carry-on of the hub's own, in no queue: kept by its id
@@ -4987,7 +4992,7 @@ impl Runner {
             self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: taken, requeued: None, held: false, requeues, since_seq });
             self.keep_in_flight(thread);
         }
-        if !message.id.starts_with(AGAIN) {
+        if !hubs_alone && !held_again {
             self.carry_on_flight.remove(thread);
         }
         // The turn's first model request can come before the record's
@@ -7482,8 +7487,12 @@ impl Runner {
                     // what is noted for a run again other than a held
                     // turn's (`retry-`); a held turn's note moved onto the
                     // unread message in flight already
-                    // ([`Runner::carry_run_again_onto_unread`]).
-                    self.clear_steered(&thread, rest);
+                    // ([`Runner::carry_run_again_onto_unread`]). One kept in
+                    // flight for the words in it keeps whose they are, until
+                    // its turn's end.
+                    if self.in_flight.get(&thread).is_none_or(|flight| flight.message.id != rest) {
+                        self.clear_steered(&thread, rest);
+                    }
                     self.chunked.preps.hop_of(&thread, frame_turn, Hop::Applied);
                     let now_running = self.taken(&thread, frame_turn, rest).await;
                     // In no queue: nothing is to leave one.

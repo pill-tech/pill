@@ -2722,9 +2722,14 @@ fn a_turns_steers_are_read_from_the_record() {
         event(EventKind::ThreadPeerAsked, serde_json::json!({ "turn": turn, "text": "Which port?", "queued": false })),
         event(EventKind::ThreadPeerAsked, serde_json::json!({ "turn": null, "text": "Queued", "queued": true })),
         event(EventKind::ThreadSteered, serde_json::json!({ "turn": "trn_01ARZ3NDEKTSV4RRFFQ69G5FAW", "text": "Another turn's", "ephemeral": false })),
+        // What came back for the turn's own questions, told as it is steered
+        // in; one that waits as a message went into no turn.
+        event(EventKind::ThreadPeerAnswered, serde_json::json!({ "turn": turn, "question": "q1", "by": "thr_b", "text": "8080", "queued": false })),
+        event(EventKind::ThreadPeerUnanswered, serde_json::json!({ "turn": turn, "question": "q2", "by": "thr_b", "text": "No answer", "queued": false })),
+        event(EventKind::ThreadPeerAnswered, serde_json::json!({ "turn": null, "question": "q3", "by": "thr_b", "text": "Late", "queued": true })),
     ];
     let steers = TurnSteers::of(&events, &turn, "Say where things stand");
-    assert_eq!(steers.durable, ["Skip the docs", "Old steer"]);
+    assert_eq!(steers.durable, ["Skip the docs", "Old steer", peer_answer_text("q1", "thr_b", true, "8080").as_str(), peer_answer_text("q2", "thr_b", false, "No answer").as_str()]);
     assert_eq!(steers.turn_only, ["Say where things stand", "Register", "Old reminder", "Which port?"]);
 }
 

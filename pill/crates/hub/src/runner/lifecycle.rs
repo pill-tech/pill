@@ -201,10 +201,15 @@ pub(super) struct TurnSteers {
 }
 
 impl TurnSteers {
-    /// Those the record's `events` of a thread ([`EventKind::ThreadSteered`],
-    /// [`EventKind::ThreadPeerAsked`]) say went into `turn`, and the hub's
-    /// own `nudge`, which the record holds no words of. One not said to be
-    /// only for its turn is durable ([`ephemeral_of`]).
+    /// The kinds of the record's events that say so ([`Self::of`]).
+    pub(super) const KINDS: [EventKind; 4] = [EventKind::ThreadSteered, EventKind::ThreadPeerAsked, EventKind::ThreadPeerAnswered, EventKind::ThreadPeerUnanswered];
+
+    /// Those the record's `events` of a thread ([`Self::KINDS`]) say went
+    /// into `turn`, and the hub's own `nudge`, which the record holds no
+    /// words of. One not said to be only for its turn is durable
+    /// ([`ephemeral_of`]). So is what came back for a question the turn
+    /// asked, listed in the words the hub steers it in
+    /// ([`peer_answer_text`]): the event keeps the bare answer.
     pub(super) fn of(events: &[pill_proto::Event], turn: &TurnId, nudge: &str) -> TurnSteers {
         let mut steers = TurnSteers { turn_only: vec![nudge.to_owned()], ..TurnSteers::default() };
         for event in events.iter().filter(|event| event.detail["turn"].as_str() == Some(turn.as_str())) {
@@ -212,6 +217,10 @@ impl TurnSteers {
             match event.kind {
                 EventKind::ThreadSteered if !ephemeral_of(&event.detail) => steers.durable.push(text),
                 EventKind::ThreadSteered | EventKind::ThreadPeerAsked => steers.turn_only.push(text),
+                EventKind::ThreadPeerAnswered | EventKind::ThreadPeerUnanswered => {
+                    let said = |key: &str| event.detail[key].as_str().unwrap_or_default();
+                    steers.durable.push(peer_answer_text(said("question"), said("by"), event.kind == EventKind::ThreadPeerAnswered, &text));
+                }
                 _ => {}
             }
         }
@@ -2548,7 +2557,10 @@ impl Runner {
         };
         let other_turn = flight.turn.is_some() && flight.turn != row.turn;
         let stop_asked = stop_asked_for(self.stop_asked.get(thread), row.turn.as_ref());
-        if other_turn || stop_asked || row.queued.iter().any(|queued| queued.id == flight.message.id) {
+        // A carry-on with someone's words in it, its node's answer to it not
+        // read yet: still the thread's run again, which the next one takes in.
+        let still_held = self.again.get(thread).is_some_and(|again| again.id == flight.message.id);
+        if other_turn || stop_asked || still_held || row.queued.iter().any(|queued| queued.id == flight.message.id) {
             self.let_go_unread(thread);
             return None;
         }
@@ -3208,7 +3220,9 @@ impl Runner {
     /// hub's to run again: the hub handed the running turn what opened it, a
     /// message its harness wrote into its session (`prompt_persisted`, as
     /// that end says) or the hub's own carry-on ([`AGAIN`]), and nothing was
-    /// done in it nor steered into it since ([`silent_untouched`]). Any other
+    /// done in it nor steered into it since ([`silent_untouched`]). A carry-on
+    /// with someone's words in it is a message of its own to put back
+    /// ([`Runner::carries_words`]), so it never comes here unread. Any other
     /// message was never read and is not in hand (it waits in its queue, say):
     /// told to carry on, the agent would never see it.
     ///
@@ -3238,7 +3252,7 @@ impl Runner {
             return false;
         }
         let row = pill_proto::RowRef::new(pill_proto::RowKind::Thread, thread.as_str());
-        let Ok(events) = self.record.read(move |store| store.events_of_kinds(&row, &[EventKind::ThreadSteered, EventKind::ThreadPeerAsked])).await else { return false };
+        let Ok(events) = self.record.read(move |store| store.events_of_kinds(&row, &TurnSteers::KINDS)).await else { return false };
         let steers = TurnSteers::of(&events, &turn, &self.config.nudge);
         let shown_before = view.sent_silent.as_deref() == Some(view.sent.as_str());
         let after = started.saturating_sub(OPENER_WITHIN + 1);
