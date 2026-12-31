@@ -5564,7 +5564,7 @@ impl McpHub {
         // 2026-07-28 too, each request says so itself, so it is spoken to as
         // that; else it stays as it opened.
         let sessionless = |posted: &crate::remote_mcp::McpPosted| posted.session_id.is_none() && !posted.unauthorized() && !posted.session_gone() && answered_with_a_result(posted.answers.iter().find(|answer| answer.get("id") == mcp_request_id(message)));
-        if opening && posted.as_ref().is_ok_and(sessionless) && Instant::now() < deadline && self.holds_remote(key, instance) {
+        if opening && !opened_as.stateless() && posted.as_ref().is_ok_and(sessionless) && Instant::now() < deadline && self.holds_remote(key, instance) {
             let bearer = tokens.as_ref().map(|tokens| tokens.access_token.as_str());
             if let Some(discovered) = Box::pin(self.also_stateless(plan, &transport, &client, forms, bearer, deadline)).await {
                 opened_as = McpEra::Stateless2026;
@@ -5730,8 +5730,20 @@ impl McpHub {
                     // Its server took the call and may have begun on it: the
                     // guard keeps its outcome unknown.
                     Err(refused) => {
+                        // Or it said, by its code, what it was not told it
+                        // could ask for: no answer to give, but one to tell.
+                        let code = asked.pointer("/error/code").and_then(Value::as_i64);
+                        let why = posted.as_ref().ok().filter(|posted| posted.refused_code().is_some()).map(crate::remote_mcp::McpPosted::refusal);
+                        if let Some(why) = &why {
+                            failed(sends, false, why);
+                        }
                         if let Some(settle) = outward_settle.take() {
-                            Box::pin(settle.finish(None)).await;
+                            let told = why.as_deref().map(crate::remote_mcp::failure::told).or_else(|| code.map(|code| format!("JSON-RPC error {code}")));
+                            match told {
+                                Some(told) if mrtr_started => Box::pin(settle.unconfirmed(&format!("the server took it, then refused it ({told})"))).await,
+                                Some(told) => Box::pin(settle.unconfirmed(&format!("the server answered with an error ({told})"))).await,
+                                None => Box::pin(settle.finish(None)).await,
+                            }
                         }
                         return Exchanged::Refused(refused);
                     }
@@ -5824,7 +5836,7 @@ impl McpHub {
             return Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY));
         }
         let refused_code = posted.refused_code();
-        let refusal = refused_code.map(|_| crate::remote_mcp::failure::told(&posted.refusal()));
+        let refusal = refused_code.map(|_| posted.refusal());
         // A policy made from the token the answer came under.
         let shape = shape.map(|shape| Shape { policy: policy_of(tokens.as_ref()), ..shape });
         for mut notice in posted.notices.into_iter().take(NOTICES_PER_SECOND as usize) {
@@ -5847,7 +5859,7 @@ impl McpHub {
         // so its outcome is unknown, though its caller reads the refusal.
         let answered_code = answer.as_ref().and_then(|answer| answer.pointer("/error/code")).and_then(Value::as_i64);
         let in_doubt = mrtr_started && (refused_code.is_some() || answered_code.is_some_and(|code| matches!(code, MCP_INVALID_PARAMS | crate::remote_mcp::HEADER_MISMATCH)));
-        let doubt = in_doubt.then(|| refusal.unwrap_or_else(|| format!("JSON-RPC error {}", answered_code.unwrap_or_default())));
+        let doubt = in_doubt.then(|| refusal.as_deref().map_or_else(|| format!("JSON-RPC error {}", answered_code.unwrap_or_default()), crate::remote_mcp::failure::told));
         // Whatever its server speaks, what it asks for first is never a
         // harness's to read, or answer.
         if answer.as_ref().is_some_and(crate::remote_mcp::asks_for_input) {
@@ -5916,9 +5928,19 @@ impl McpHub {
             return Exchanged::Refused(refused);
         }
         if let Some(settle) = outward_settle.take() {
-            match &doubt {
-                Some(refusal) => Box::pin(settle.unconfirmed(&format!("the server took it, then refused it ({refusal})"))).await,
-                None => Box::pin(settle.finish(shaped_answer.as_ref())).await,
+            match (&doubt, &refusal) {
+                (Some(told), _) => Box::pin(settle.unconfirmed(&format!("the server took it, then refused it ({told})"))).await,
+                // Turned away by its status: told as any such failure is, by
+                // its kind and code, never in its server's words.
+                (None, Some(why)) => {
+                    let told = crate::remote_mcp::failure::told(why);
+                    if crate::remote_mcp::failure::never_ran(why) {
+                        Box::pin(settle.not_sent(&format!("the server refused the request ({told})"))).await;
+                    } else {
+                        Box::pin(settle.unconfirmed(&format!("the server answered with an error ({told})"))).await;
+                    }
+                }
+                (None, None) => Box::pin(settle.finish(shaped_answer.as_ref())).await,
             }
         }
         match shaped_answer {
@@ -20337,7 +20359,7 @@ mod tests {
         /// The draft sent with `tool`, refused: with which code, and what
         /// its caller reads.
         async fn call(&self, tool: &str, ask: &pill_proto::AskId) -> (i64, String) {
-            let mut arguments = serde_json::json!({});
+            let mut arguments = if tool == "create_event" { invited() } else { serde_json::json!({}) };
             arguments[outward_email_cal::DRAFT_ARG] = serde_json::json!({ "ask": ask, "part": "p1" });
             let message = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
             let mut called = Called::default();
@@ -20418,14 +20440,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_approved_email_refused_after_a_round_is_not_confirmed() {
         let doubted = |how: &str| format!("Not confirmed: the server took it, then refused it ({how})");
-        for (n, (status, code, said)) in [(400, -32020, doubted("http_4xx, JSON-RPC error -32020")), (400, -32021, doubted("http_4xx, JSON-RPC error -32021")), (400, -32602, doubted("http_4xx, JSON-RPC error -32602")), (200, -32602, doubted("JSON-RPC error -32602")), (200, -32000, "Not sent: ".to_owned())].into_iter().enumerate() {
+        for (n, (status, code, said)) in [(400, -32020, doubted("http_4xx, JSON-RPC error -32020")), (400, -32021, doubted("http_4xx, JSON-RPC error -32021")), (200, -32021, doubted("JSON-RPC error -32021")), (400, -32602, doubted("http_4xx, JSON-RPC error -32602")), (200, -32602, doubted("JSON-RPC error -32602")), (200, -32000, "Not sent: ".to_owned())].into_iter().enumerate() {
             let after = move |id: &serde_json::Value| crate::remote_mcp::HttpResponse { status, headers: vec![("content-type".into(), "application/json".into())], body: serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": "no" } }).to_string().into_bytes() };
             let server = Arc::new(Refusing { strict: Strict::new(vec![mails_plain()], sends_when_asked_again), after: Box::new(after) });
             let mailing = Mailing::new(&format!("mcp-proxy-stateless-mail-round-{n}"), &server).await;
             mailing.open(mails_plain());
             let ask = mailing.approve("Accepted.").await;
             let got = mailing.send(&ask).await;
-            assert!(matches!(&got, Exchanged::Answer(answer) if answer["error"]["code"] == code), "{status} {code}: {got:?}");
+            // One that would have to ask for more is stopped here.
+            let told = if code == -32021 { matches!(&got, Exchanged::Refused((MCP_ACCESS_DENIED, ASKS_FOR_MORE))) } else { matches!(&got, Exchanged::Answer(answer) if answer["error"]["code"] == code) };
+            assert!(told, "{status} {code}: {got:?}");
             assert_eq!(server.strict.bodies("tools/call").len(), 2, "{status} {code}: sent no more");
             let (used, stands, summary) = mailing.settled(&ask).await;
             assert!(used && stands == "cancelled" && summary.starts_with(&said), "{status} {code}: {summary}");
@@ -20513,6 +20537,12 @@ mod tests {
             "attendees": { "type": "array", "items": { "type": "object", "properties": { "email": text(), "optionalAttendee": { "type": "boolean" } } } } } } })]
     }
 
+    /// What a call of it says beside the draft it names: guests, which make
+    /// it an invite, but not the draft's.
+    fn invited() -> serde_json::Value {
+        serde_json::json!({ "summary": "Other", "attendees": [{ "email": "eve@x.example" }] })
+    }
+
     /// Asks the owner first, by a choice, as Google does before it tells
     /// anyone of an event.
     fn creates_once_confirmed(params: &serde_json::Value, _: usize) -> serde_json::Value {
@@ -20547,7 +20577,7 @@ mod tests {
         }
 
         let ask = mailing.approve_invite().await;
-        let mut arguments = serde_json::json!({});
+        let mut arguments = invited();
         arguments[outward_email_cal::DRAFT_ARG] = serde_json::json!({ "ask": ask, "part": "p1" });
         let calling = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "create_event", "arguments": arguments } });
         let confirming = async {
@@ -20650,6 +20680,42 @@ mod tests {
             assert_eq!(server.strict.bodies("tools/call").len(), 1, "{what}: sent once");
             assert_eq!(mailing.settled(&ask).await, (true, "cancelled".into(), summary), "{what}");
             assert_eq!(mailing.mail.state().remote.contains_key(&mailing.key), what != "capability", "{what}: let go");
+            let _ = std::fs::remove_dir_all(&mailing.dir);
+        }
+    }
+
+    /// [`Strict`], but for every call: answered as `calls` says.
+    struct Turned {
+        strict: Strict,
+        calls: Fails,
+    }
+
+    impl crate::remote_mcp::Transport for Turned {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let answer = self.strict.send(request).await?;
+            if body["method"] == "tools/call" { (self.calls)() } else { Ok(answer) }
+        }
+    }
+
+    /// So of a server spoken to as 2026-07-28: one that refused the message
+    /// before any round was not sent; any other code, that it would have had
+    /// to ask for more among them, is not confirmed. Either way its outward
+    /// action says the kind and the code, never its server's words.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_email_a_stateless_server_refused_says_how_and_never_its_words() {
+        let not_sent = |code: i64| format!("Not sent: the server refused the request (http_4xx, JSON-RPC error {code})");
+        let doubted = |code: i64| format!("Not confirmed: the server answered with an error (http_4xx, JSON-RPC error {code})");
+        for (n, (code, summary)) in [(-32602, not_sent(-32602)), (-32600, not_sent(-32600)), (-32000, doubted(-32000)), (-32021, doubted(-32021))].into_iter().enumerate() {
+            let server = Arc::new(Turned { strict: Strict::new(vec![mails_plain()], |_, _| says("never")), calls: Box::new(move || Ok(refusing(400, code))) });
+            let mailing = Mailing::new(&format!("mcp-proxy-stateless-refused-{n}"), &server).await;
+            mailing.open(mails_plain());
+            let ask = mailing.approve("Accepted.").await;
+            let got = mailing.send(&ask).await;
+            let told = if code == -32021 { matches!(&got, Exchanged::Refused((MCP_ACCESS_DENIED, ASKS_FOR_MORE))) } else { matches!(&got, Exchanged::Answer(answer) if answer["error"]["code"] == code) };
+            assert!(told, "{code}: {got:?}");
+            assert_eq!(server.strict.bodies("tools/call").len(), 1, "{code}: sent once");
+            assert_eq!(mailing.settled(&ask).await, (true, "cancelled".into(), summary), "{code}");
             let _ = std::fs::remove_dir_all(&mailing.dir);
         }
     }
