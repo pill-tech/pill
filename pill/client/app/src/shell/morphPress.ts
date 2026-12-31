@@ -4,8 +4,9 @@
 // to what is under it, as if it had come down there.
 //
 // What follows it is the browser's own, but for a mouse's `mousedown` and `click`, which it had settled on `<html>`: those
-// are handed on too. A finger's, it settles as the finger lifts, so they are right by themselves. (A finger's touch events
-// stay with `<html>`: a drag begun in that moment that reads those alone is not taken, and the next one is.)
+// are handed on too. A finger's, it settles as the finger lifts, so a tap is right by itself. A finger's drag begun in that
+// moment is not taken, and the next one is: its touch events stay with `<html>`, and so does what the browser may do with
+// it (`touch-action`), so Chromium makes a pan of it within a move or two and ends its pointer (`pointercancel`).
 
 /** The innermost element drawn at a point, in open shadow roots too (a video's own controls). */
 function under(x: number, y: number): Element | null {
@@ -27,11 +28,30 @@ function around(el: Node): Node[] {
 /** Whether a mouse on `el` is on a control that is off: the browser sends it neither `mousedown` nor `click`. */
 const off = (el: EventTarget): boolean => el instanceof Element && !!el.closest(":is(button, input, select, textarea):disabled");
 
+/** A box typed in that is no field (the composer's): it takes focus with no `tabindex`, and what is inside it does not. */
+const typedIn = (el: HTMLElement): boolean => el.isContentEditable && !el.parentElement?.isContentEditable;
+
 /** Focus as a mouse's press gives it: to the nearest thing that takes it, else away from what had it. */
-function focusFrom(el: Element): void {
-  const to = around(el).find((n): n is HTMLElement => n instanceof HTMLElement && (n.tabIndex >= 0 || n.hasAttribute("tabindex")));
-  if (to) to.focus({ preventScroll: true });
-  else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+function focusFrom(el: Element, e: MouseEvent): void {
+  const to = around(el).find((n): n is HTMLElement => n instanceof HTMLElement && (n.tabIndex >= 0 || n.hasAttribute("tabindex") || typedIn(n)));
+  if (!to) {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    return;
+  }
+  to.focus({ preventScroll: true });
+  if (e.button === 0 && typedIn(to)) caretTo(to, e.clientX, e.clientY);
+}
+
+/** The caret in `box` where it was pressed: focus alone leaves it at the start, or where it last was. */
+function caretTo(box: HTMLElement, x: number, y: number): void {
+  const d = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  const p = d.caretPositionFromPoint?.(x, y);
+  const r = p ? null : d.caretRangeFromPoint?.(x, y);
+  const node = p?.offsetNode ?? r?.startContainer;
+  if (node && box.contains(node)) document.getSelection()?.collapse(node, p?.offset ?? r?.startOffset ?? 0);
 }
 
 /** Hands a press that comes while the page is held to what is under it, once `end` has let the page go. Returns what stops it. */
@@ -75,11 +95,12 @@ function follow(to: Element, root: Element): void {
       e.stopImmediatePropagation();
       // The browser's own answer to it would be for `<html>`: focus taken from everything.
       e.preventDefault();
-      if (!off(to) && to.dispatchEvent(new MouseEvent("mousedown", e)) && to.isConnected) focusFrom(to);
+      if (!off(to) && to.dispatchEvent(new MouseEvent("mousedown", e)) && to.isConnected) focusFrom(to, e);
     },
     at,
   );
-  window.addEventListener("mouseup", (e) => e.isTrusted && (up = e.composedPath()), at);
+  // Its `pointerup`: a control that cancels `pointerdown` (a chip in the composer) is sent no `mouseup`, and a click all the same.
+  window.addEventListener("pointerup", (e) => e.isTrusted && (up = e.composedPath()), at);
   window.addEventListener(
     "click",
     (e) => {
