@@ -4,6 +4,19 @@
    window's own pixels; scoped under the host, so it wins over the deck's rules (design/unified.css, toast-rich.css)
    whatever order the sheets load in. Undo is its one button and the rest are words: the filled button under it is the
    next ask's answer. */
+/* The place is the card's alone: inherited, each move of it would style everything drawn in the card again. */
+@property --u-toast-fx {
+  syntax: "*";
+  inherits: false;
+}
+@property --u-toast-fy {
+  syntax: "*";
+  inherits: false;
+}
+@property --u-toast-fw {
+  syntax: "*";
+  inherits: false;
+}
 .u-toasts .u-toast-item[data-dock] {
   position: fixed;
   top: 0;

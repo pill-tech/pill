@@ -83,7 +83,8 @@ export interface FootHost {
   up(): boolean;
   /**
    * Makes the room a line took last in a bar just come on screen, before anything is measured: the ask an answer brought
-   * is laid out once in its first frame, not again for the room. Once for each bar; what `room` is told next is what stands.
+   * is laid out once in its first frame, not again for the room. It only writes, so it may be asked at any time. Once for
+   * each bar; what `room` is told next is what stands.
    */
   ready(): void;
   /** What is at its foot, measured; null once there is none. */

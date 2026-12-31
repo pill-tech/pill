@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
 const { footPlace, lineRanks, FOOT_GAP, FOOT_OFF, FOOT_PILL, FOOT_CARD } = await load("kit/toastFoot");
@@ -79,7 +80,7 @@ function askPage({ phone = false, below: at = 0, controls = true, rows = 54 } = 
   });
   const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
   const wide = phone ? 390 : 718;
-  const room = () => (bar.dataset.said === undefined ? 0 : parseInt(bar.vars["--akb-said"], 10) + FOOT_GAP);
+  const room = () => (bar.dataset.said === undefined ? 0 : parseInt(bar.vars["--akb-said"] ?? "32", 10) + FOOT_GAP);
   const bar = el(() => (phone ? box(0, 844 + below - rows, wide, 844 + below + room()) : box(0, 900 - rows - room(), wide, 900)));
   bar.style.of = bar;
   bar.firstElementChild = controls ? {} : null;
@@ -96,7 +97,8 @@ test("the bar an answer brings has its room before anything is measured, once, a
     show(one);
     ASK_FOOT.ready();
     assert.equal(one.bar.dataset.said, "");
-    assert.equal(one.bar.vars["--akb-said"], "32px");
+    // A line's own height is the style's (`--akb-said`'s fallback): written, all that is in the bar would be styled again.
+    assert.equal(one.bar.vars["--akb-said"], undefined);
     // Measured with the room in it, it says the same place, and nothing is written again.
     const at = footPlace(ASK_FOOT.read(), 32);
     assert.deepEqual([at.on, at.room, at.top], ["bar", 40, 900 - 54 - 40 + 10]);
@@ -147,4 +149,14 @@ test("the bar an answer brings has its room before anything is measured, once, a
   } finally {
     delete globalThis.document;
   }
+});
+
+test("placing a toast at the foot styles the card and the bar again, never all that is in them", () => {
+  const read = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
+  const sheet = read("kit/toast-foot.css");
+  for (const p of ["fx", "fy", "fw"]) assert.match(sheet, new RegExp(`@property --u-toast-${p} \\{\\n {2}syntax: "\\*";\\n {2}inherits: false;\\n\\}`), p);
+  // The bar's room for a line's own height is the sheet's, so nothing its rows inherit is written for it.
+  const line = /const LINE = (\d+);/.exec(read("asks/askFoot.ts"))[1];
+  assert.ok(read("asks/ask-view.css").includes(`height:var(--akb-said,${line}px)`));
+  assert.ok(sheet.includes(`min-height: ${line}px;`));
 });

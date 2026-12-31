@@ -194,14 +194,23 @@ function leaveFoot(): void {
 }
 
 /**
+ * The ask an answer brought has its room for the toast about it made as that toast is raised or changed, before anything
+ * lays the ask out (a focus given, the pointer's own look at what is under it): it is laid out once, its room in it.
+ */
+function readyFoot(): void {
+  const first = live().find((t) => t.foot);
+  if (first && !first.open) toastFoot()?.ready();
+}
+
+/**
  * The toasts about an answer at the open ask's foot (`toastFoot.ts`): the newest in its place, any under it held unseen.
  * With no ask open, or a sheet or dialog over it (whose own buttons are at the foot), they are the deck's.
  */
 function layoutFoot(): void {
   const foot = toastFoot();
   const mine = live().filter((t) => t.foot);
-  // Before the first thing measured here (`modalOpen` measures too).
-  if (mine[0] && !mine[0].open) foot?.ready();
+  // An ask come since, before the first thing measured here (`modalOpen` measures too).
+  readyFoot();
   const page = foot && mine.length && !modalOpen() ? foot.read() : null;
   if (!!page !== standsAtFoot) setFoot(!!page);
   for (const t of items()) {
@@ -1041,6 +1050,7 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
       clearTimeout(morphTimer);
       el.dataset.morph = "1";
       morphTimer = setTimeout(() => delete el.dataset.morph, 300);
+      readyFoot();
       relayout();
     },
   );
@@ -1153,6 +1163,7 @@ function ToastHost(): JSX.Element {
         setHover(false);
         setFocused(false);
       }
+      readyFoot();
       relayout();
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncFocus);
     },

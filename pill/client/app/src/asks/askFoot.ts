@@ -16,6 +16,8 @@ const OVER = ".akp-file:is([data-placement=compare],[data-placement=fullpage])";
 const MEASURE = 752;
 const SIDE = 16;
 const LEAD = 10;
+/** A line's own height, which the bar's room is with nothing said (`--akb-said`'s fallback, ask-view.css). */
+const LINE = 32;
 /** The bar's room given back: its own ease (ask-view.css), and a moment. */
 const EASE_MS = 260;
 
@@ -25,8 +27,8 @@ const barOf = (p: HTMLElement): HTMLElement | null => p.querySelector<HTMLElemen
 /** The bar last read, and the one with room in it now, and how much. */
 let bar: HTMLElement | null = null;
 let held: { el: HTMLElement; px: number; guess?: boolean } | null = null;
-/** What a line took last (its own 32px, and the gap), and the bar that was made ready for one. */
-let last = 32 + FOOT_GAP;
+/** What a line took last (its own height, and the gap), and the bar that was made ready for one. */
+let last = LINE + FOOT_GAP;
 let tried: HTMLElement | null = null;
 
 function clear(el: HTMLElement): void {
@@ -73,7 +75,9 @@ function read(): FootPage | null {
 function make(el: HTMLElement, px: number, guess: boolean): void {
   if (held && held.el !== el) clear(held.el);
   held = { el, px, guess };
-  el.style.setProperty("--akb-said", `${px - FOOT_GAP}px`);
+  // Written only for a taller one: everything in the bar inherits it, and would be styled again for a height it has.
+  if (px - FOOT_GAP === LINE) el.style.removeProperty("--akb-said");
+  else el.style.setProperty("--akb-said", `${px - FOOT_GAP}px`);
   el.dataset.said = "";
 }
 
