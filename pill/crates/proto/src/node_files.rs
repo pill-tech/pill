@@ -509,7 +509,20 @@ fn thread_workspace(path: &str) -> Option<(String, String)> {
     }
     // As if read from the thread's folder too (`<thread>/~/.p\u{200B}ill`).
     let inside = normal_path(path)?.strip_prefix(root.as_str())?.trim_start_matches('/').to_owned();
-    as_read(&inside).is_none_or(|inside| !path_is_secret(&inside)).then_some((thread, root))
+    if secret_as_read(&inside) || inside_as_read(&inside).is_some_and(|inside| path_is_secret(&inside)) {
+        return None;
+    }
+    Some((thread, root))
+}
+
+/// What lies inside a thread's own folder (`inside`, relative to it) as a
+/// drive that folds letters reads it from there ([`as_read`]): still
+/// relative where its first part is nothing once folded, so
+/// `<thread>/\u{200B}/~/.pill` is held to what `<thread>/~/.pill` is.
+/// Told beside [`secret_as_read`], never in its place: a caller refuses by
+/// either.
+fn inside_as_read(inside: &str) -> Option<String> {
+    as_read(inside).map(|read| read.trim_start_matches('/').to_owned())
 }
 
 /// The thread whose own folder a path lies in by its shape alone
@@ -646,7 +659,8 @@ pub fn own_thread_workspace_root_under(path: &str, thread: &str, threads_dir: Op
     if crate::wire::folded(inside).split('/').any(|part| part == "..") {
         return None;
     }
-    if !inside.is_empty() && (secret_as_read(inside) || host_read(inside) == HostRead::Never || secret_as_read(&path) || host_read(&path) == HostRead::Never) {
+    let read = inside_as_read(inside);
+    if !inside.is_empty() && [Some(inside), read.as_deref(), Some(path.as_str())].into_iter().flatten().any(|path| secret_as_read(path) || host_read(path) == HostRead::Never) {
         return None;
     }
     Some(format!("{threads}/{named}"))
@@ -661,14 +675,14 @@ pub fn own_thread_workspace_path_under(path: &str, thread: &str, threads_dir: Op
 
 /// Whether `path` is where a node keeps its threads' own folders
 /// (`threads_dir`, held to [`threads_dir_ok`] again here) or lies in it, by
-/// whatever name it goes: without regard to case, with the letters a drive
-/// takes for others folded in ([`crate::wire::folded`]), behind the data
+/// whatever name it goes: without regard to case, with both as a drive that
+/// folds letters reads them ([`as_read`]), behind the data
 /// volume's other names or `/private` ([`one_name`]), and under `~` where the
 /// node's lie under a home. Told to keep others' folders out, never to let
 /// one in: a path that only may be there counts.
 fn in_threads_dir(path: &str, threads_dir: Option<&str>) -> bool {
     let Some(threads) = threads_dir.and_then(threads_dir_ok) else { return false };
-    lies_in(path, &threads) || lies_in(&crate::wire::folded(path), &crate::wire::folded(&threads))
+    lies_in(path, &threads) || as_read(path).zip(as_read(&threads)).is_some_and(|(path, threads)| lies_in(&path, &threads))
 }
 
 /// [`in_threads_dir`], of the two as they are given.
@@ -2643,6 +2657,11 @@ mod tests {
             ".\u{17F}sh/id_ed25519", ".aw\u{17F}", "repo/.g\u{200B}it/hooks", ".\u{200B}./x", "~/.p\u{200B}ill/x", "Library/Keychain\u{17F}",
             // A part that is `.`, or nothing, once folded.
             ".git/.\u{200B}/hooks", ".config/\u{200B}./gh", ".config/\u{200B}/gcloud", "~/.\u{200B}/.pill/x", ".s\u{200E}sh/id_ed25519",
+            // Its first part nothing once folded: still read from there, as
+            // `~/.pill/x` and `~/Library/Keychains` are.
+            "~/.pill/x", "\u{200B}/~/.pill/x", "\u{200B}/\u{200B}/~/.pill/x", "\u{200B}/.\u{200B}/~/.p\u{200B}ill/x", "\u{200B}/\u{200B}/~/.ssh/id_ed25519", "\u{200B}/~/Library/Keychains",
+            // Refused as an absolute path is, as before.
+            "\u{200B}/etc/shadow",
         ] {
             for (path, said) in [(format!("~/.pill/node/threads/{SELF}/{inside}"), None), (format!("/srv/pill/threads/{SELF}/{inside}"), Some("/srv/pill/threads"))] {
                 assert!(!own_thread_workspace_path_under(&path, SELF, said), "{path:?}");
@@ -2651,6 +2670,11 @@ mod tests {
             assert!(task_paths_ok_for(std::slice::from_ref(&path), Some(SELF)).is_err(), "{path:?}");
             // Whose it is is still told, to keep others out.
             assert_eq!(thread_workspace_named(&path).as_deref(), Some(SELF), "{path:?}");
+        }
+        for inside in ["sub/file", "\u{200B}/sub/file", "\u{200B}/~/notes", "\u{200B}"] {
+            for (path, said) in [(format!("~/.pill/node/threads/{SELF}/{inside}"), None), (format!("/srv/pill/threads/{SELF}/{inside}"), Some("/srv/pill/threads"))] {
+                assert!(own_thread_workspace_path_under(&path, SELF, said), "{path:?}");
+            }
         }
         // Keys, whole homes and climbs are never a task's by a lookalike
         // either; a name that only holds such letters is.
@@ -2825,6 +2849,26 @@ mod tests {
         let home = Some("/home/ana/pill-node/threads");
         assert!(anothers_thread_folder(&format!("~/pill-node/threads/{other}"), SELF, home, &[]));
         assert!(!anothers_thread_folder("~/pill-node/other", SELF, home, &[]));
+    }
+
+    /// The same where the node's own path has a part that is `.`, or
+    /// nothing, once folded: told by either name, the thread's own only as
+    /// the node writes it.
+    #[test]
+    fn a_nodes_threads_folder_with_a_part_that_folds_away_is_told_by_either_name() {
+        for said in ["/srv/pill/.\u{200B}/threads", "/srv/pill/\u{200B}/threads", "/srv/\u{200B}./pill/threads"] {
+            assert_eq!(threads_dir_ok(said).as_deref(), Some(said), "the premise: {said:?}");
+            let anothers = |path: &str| anothers_thread_folder(path, SELF, Some(said), &[]);
+            for threads in [said, "/srv/pill/threads", "/srv/./pill/threads", "/srv/pi\u{200B}ll/.\u{200B}/threads", "/Srv/pill/Threads"] {
+                for path in [threads.to_owned(), format!("{threads}/{OTHER}"), format!("{threads}/{OTHER}/repo")] {
+                    assert!(anothers(&path), "{said:?}: {path:?}");
+                }
+            }
+            assert!(!anothers(&format!("{said}/{SELF}/out")), "{said:?}: its own");
+            for path in ["/srv/pill", "/srv/pill/threads-old/x", "/srv/data", "\u{200B}", ""] {
+                assert!(!anothers(path), "{said:?}: {path:?}");
+            }
+        }
     }
 
     /// What a node says is never taken as it is: a broad, shared, relative,

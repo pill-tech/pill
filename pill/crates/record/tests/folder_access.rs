@@ -436,8 +436,9 @@ fn a_sandbox_job_takes_only_allowed_folders_off_a_fine_grained_machine() {
 
 /// Where a machine said it keeps its threads' own folders, a wide folder
 /// the member allowed that holds them all lets out only the job's thread's
-/// own: another thread's there is asked for, by its Hive too, with every
-/// folder allowed or held to folders alike.
+/// own: another thread's there is refused, by its Hive too, with every
+/// folder allowed or held to folders alike, and nothing is asked: its
+/// machine would never pack it, whatever the member said.
 #[test]
 fn a_wide_folder_allowed_lets_no_other_threads_folder_off_its_machine() {
     let mut w = World::new();
@@ -451,18 +452,20 @@ fn a_wide_folder_allowed_lets_no_other_threads_folder_off_its_machine() {
     let worker = on_machine(&mut w, &p, "Cut the trailer", Some("/srv/cuts"), &studio);
     let other = on_machine(&mut w, &p, "Grade it", Some("/srv/grade"), &studio);
     w.ok(w.member(), allow(&worker, "/srv/pill-node", Some(&studio)));
-    let asked = |w: &mut World, by: &ThreadId, folder: &str| {
-        let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false });
-        matches!(w.ok(World::agent(by), job).output, Output::Raised { .. })
-    };
+    let job = |folder: &str| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false });
     for mode in [AllFolders, FineGrained] {
         w.ok(w.member(), on_node(&studio, Some(mode)));
         for by in [&hive, &worker] {
             for folder in [threads.to_owned(), format!("{threads}/{other}"), format!("{threads}/{other}/repo")] {
-                assert!(asked(&mut w, by, &folder), "{mode:?} {folder}");
+                let before = asks(&w);
+                match w.refused(World::agent(by), job(&folder)) {
+                    Rejected::Invalid { reason } => assert!(reason.contains("nothing is sent from there") && !reason.contains(threads), "{mode:?} {folder}: {reason}"),
+                    refused => panic!("{mode:?} {folder}: {refused:?}"),
+                }
+                assert_eq!(asks(&w), before, "{mode:?} {folder}: nothing asked");
             }
             for folder in [format!("{threads}/{worker}/out"), "/srv/pill-node/data/logs".to_owned()] {
-                assert!(!asked(&mut w, by, &folder), "{mode:?} {folder}");
+                assert!(!matches!(w.ok(World::agent(by), job(&folder)).output, Output::Raised { .. }), "{mode:?} {folder}");
             }
         }
     }

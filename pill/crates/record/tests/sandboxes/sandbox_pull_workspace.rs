@@ -79,10 +79,23 @@ impl Bench {
     /// A thread the member started, in `folder` when one is given, that runs
     /// in a sandbox of the provider that runs threads.
     fn thread(&mut self, folder: Option<&str>) -> ThreadId {
+        self.thread_as(None, folder)
+    }
+
+    /// [`Bench::thread`], in `role`: one in a role the hub starts, as a member
+    /// names none.
+    fn thread_as(&mut self, role: Option<RoleId>, folder: Option<&str>) -> ThreadId {
         let mut create = new_thread(None, "Build");
+        create.role = role;
         create.model = Some(CAREFUL.into());
         create.folder = folder.map(str::to_owned);
-        let thread: ThreadId = made(&self.w.ok(self.w.member(), Command::ThreadCreate(create)));
+        let by = if create.role.is_some() {
+            create.origin = Some(ThreadOrigin::Hub { why: "Dispatched".into(), hidden: false, scope: None });
+            Actor::Hub
+        } else {
+            self.w.member()
+        };
+        let thread: ThreadId = made(&self.w.ok(by, Command::ThreadCreate(create)));
         self.target(&thread);
         thread
     }
@@ -174,14 +187,21 @@ fn a_folder_the_thread_was_given_is_never_widened_to_the_sandbox_workspace() {
 
 /// A thread moved to a cloud sandbox works in its workspace there, never in
 /// the folder a machine gave it: another thread's own folder left on its row
-/// refuses no pull that names none.
+/// refuses no pull that names none, and no job that sends the workspace. Nor
+/// for a thread that only reads, which on a machine would share that folder
+/// and be refused the pull.
 #[test]
-fn anothers_folder_left_on_a_thread_in_a_cloud_sandbox_refuses_no_pull() {
+fn anothers_folder_left_on_a_thread_in_a_cloud_sandbox_refuses_no_pull_nor_upload() {
     let mut b = bench();
     let other = b.thread(None);
-    let t = b.thread(Some(&format!("~/.pill/node/threads/{other}/tree")));
-    b.runs_in(&t, Some("/workspace"));
-    assert_ne!(b.tried(&t, pull(&["dist"], None)), "refused");
+    let reads = b.w.role("Reader", |role| role.reads_only = true);
+    for role in [None, Some(reads)] {
+        let only_reads = role.is_some();
+        let t = b.thread_as(role, Some(&format!("~/.pill/node/threads/{other}/tree")));
+        b.runs_in(&t, Some("/workspace"));
+        assert_ne!(b.tried(&t, pull(&["dist"], None)), "refused", "only reads: {only_reads}");
+        assert_ne!(b.tried(&t, JobSandbox::default()), "refused", "only reads: {only_reads}");
+    }
 }
 
 /// A pull asked for in such a turn is told the sandbox's workspace among
