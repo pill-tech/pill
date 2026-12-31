@@ -3479,6 +3479,7 @@ impl VmManager {
         let vm = self.by_key(key)?;
         let meta = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let shim = self.shim_at(key).ok()?.to_string_lossy().into_owned();
+        let networked = self.network_now(&meta).on;
         let mut env = BTreeMap::from([
             ("SHELL".to_owned(), shim.clone()),
             ("CLAUDE_CODE_SHELL".to_owned(), shim),
@@ -3489,10 +3490,15 @@ impl VmManager {
             // whole run goes, where its egress proxy listens, and where the
             // isolation it got is written.
             ("PILL_VM_SOCKET".to_owned(), self.exec_socket().to_string_lossy().into_owned()),
-            // None with the VM's network off: the guest has no way to it.
-            ("PILL_VM_EGRESS".to_owned(), if self.network_of(&meta).on { self.egress_socket(&meta.id).to_string_lossy().into_owned() } else { String::new() }),
+            // None where the VM has no network: the guest has no way to it.
+            ("PILL_VM_EGRESS".to_owned(), if networked { self.egress_socket(&meta.id).to_string_lossy().into_owned() } else { String::new() }),
             ("PILL_VM_MODE_FILE".to_owned(), vm.dir.join(MODE_FILE).to_string_lossy().into_owned()),
         ]);
+        // It is to have one, and the driver gives none: a refusal says that, and
+        // not that someone turned it off.
+        if self.network_of(&meta).on && !networked {
+            env.insert(exec::NO_NET_DRIVER_VAR.to_owned(), "1".to_owned());
+        }
         // What the engine starts each harness by: with its VM, in the one map,
         // so no run is told one without the other. (On Windows the node's own
         // variables say it of Claude Code and Codex, `exec::install_launchers`.)

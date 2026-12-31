@@ -33,7 +33,7 @@ pub struct MockDriver {
     /// The kind it says it is (`Mock` unless set), to tell drivers apart.
     pub named: Option<VmDriverKind>,
     /// The network program it would give VMs a device through (None: it
-    /// gives none).
+    /// gives none). [`MockDriver::new`] names one, which is never run.
     pub net: Option<std::path::PathBuf>,
     /// Each boot's network device and kernel command line, in order.
     pub networks: Arc<Mutex<Vec<Booted>>>,
@@ -78,7 +78,7 @@ pub struct Crash {
 
 impl MockDriver {
     pub fn new() -> Self {
-        Self { can_save: true, ..Self::default() }
+        Self { can_save: true, net: Some("/opt/pill/pill-vm-net".into()), ..Self::default() }
     }
 
     pub fn did(&self) -> Vec<Did> {

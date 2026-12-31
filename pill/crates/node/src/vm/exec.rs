@@ -445,6 +445,7 @@ fn kept_out(name: &str) -> bool {
     const MACHINE: &[&str] = &["PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_", "CLAUDE_CODE_SHELL", "SSH_AUTH_SOCK", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH", "LD_PRELOAD"];
     let upper = name.to_ascii_uppercase();
     MACHINE.contains(&upper.as_str())
+        || upper == NO_NET_DRIVER_VAR
         || upper.starts_with("PILL_NODE")
         || upper.starts_with("__CF")
         || upper.starts_with("XPC_")
@@ -771,6 +772,11 @@ pub fn read_mode(file: &Path) -> Option<ModeRecord> {
 /// The variable a thread's run names its own folder of skills in, when its
 /// VM shares that folder read only (`super::VmManager::env_for`).
 pub const SKILLS_VAR: &str = "PILL_VM_SKILLS";
+
+/// Set for a run whose VM is to have a network and gets none, as this machine's
+/// driver gives its VMs no network device (`super::VmManager::env_for`). For
+/// `vm-exec` alone, to say why it refuses: never passed on to the guest.
+pub const NO_NET_DRIVER_VAR: &str = "PILL_VM_NO_NET_DRIVER";
 
 /// What a harness in the VM is given of its variables: what any command
 /// takes ([`request_env`]), less what names a place on the machine the VM
@@ -1707,7 +1713,7 @@ fn harness(socket: &Path, vm: &str, mut args: HarnessArgs, argv: Vec<String>) ->
         if plan.routes.is_empty() {
             return Err(NO_CREDENTIAL.to_owned());
         }
-        let path = args.egress.as_ref().ok_or(NO_NETWORK)?;
+        let path = args.egress.as_ref().ok_or_else(|| no_network(&vars))?;
         // For the one harness that needs it, and no other.
         let intercept = plan.intercepts.then(super::intercept::Intercept::new).transpose().map_err(|err| format!("the VM's egress proxy has no authority of its own ({err:#})"))?;
         let authority = intercept.as_ref().map(|made| made.certificate().to_owned());
@@ -1917,6 +1923,17 @@ fn ended(args: &HarnessArgs, name: &str, in_a_shell: bool, outcome: Result<Outco
 /// Why a run in a VM with its network off does not run: the harness is in the VM,
 /// and its models are not.
 const NO_NETWORK: &str = "its Isolated VM's network is off, and it reaches its models through that alone (turn the network on for this thread, its project or this machine)";
+
+/// As [`NO_NETWORK`], where the network is on and the driver gives VMs none:
+/// there is nothing to turn on. A turn refused so is not run again, on the node
+/// and the hub, by its words `cannot run an Isolated VM` (`process::VM_REFUSED`,
+/// and `pill-hub`'s `runner::recovery::VM_REFUSED`).
+const NO_NETWORK_DRIVER: &str = "this machine cannot run an Isolated VM with a network (its VM driver provides no network device), and it reaches its models through that alone (a driver with pill-vm-net networking is required)";
+
+/// Why the run whose variables are `vars` has no way to its models.
+fn no_network(vars: &std::collections::BTreeMap<String, String>) -> &'static str {
+    if vars.get(NO_NET_DRIVER_VAR).is_some_and(|said| !said.is_empty()) { NO_NETWORK_DRIVER } else { NO_NETWORK }
+}
 
 /// The harness did not run in the VM, and nothing of it did: it does not run at
 /// all. On the machine its own tools would read and write the machine's files,
@@ -3417,7 +3434,7 @@ mod tests {
     /// `told` is given the run's signals once it started, and `ends` has the
     /// guest say its exit once it is passed one. How the run ended, the signals
     /// the guest was passed until its exit, or else the connection's end, and how
-    /// long after the first it ended.
+    /// long after it was told it ended.
     async fn told_to_end(grace: std::time::Duration, ends: bool, told: impl FnOnce(&Told)) -> (Result<Outcome, String>, Vec<String>, std::time::Duration) {
         let dir = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3450,10 +3467,12 @@ mod tests {
         let run = run_harness(&socket, &launch, signals, || {}, None, None, None);
         let stop = async {
             started.await.unwrap();
+            // Before it is told, by the clock its time to end is set by.
+            let stopped = tokio::time::Instant::now();
             told(&sent);
-            std::time::Instant::now()
+            stopped
         };
-        let both = async { tokio::join!(async { (run.await, std::time::Instant::now()) }, stop) };
+        let both = async { tokio::join!(async { (run.await, tokio::time::Instant::now()) }, stop) };
         let ((outcome, ended), stopped) = tokio::time::timeout(std::time::Duration::from_secs(30), both).await.expect("the run ends");
         // (Where the guest said no exit: the connection is closed, or this never ends.)
         let passed = tokio::time::timeout(std::time::Duration::from_secs(30), guest).await.expect("the guest is told it is gone").unwrap();
@@ -3478,6 +3497,19 @@ mod tests {
         let (outcome, passed, _) = told_to_end(long, true, |told| told.take("TERM", 15, true)).await;
         assert!(matches!(outcome, Ok(Outcome::Exit(exit)) if exit.shell_code() == 9));
         assert_eq!(passed, ["TERM"]);
+    }
+
+    /// Why there is no network is `vm-exec`'s to say, and no word of it reaches the
+    /// guest, with a harness or with a command.
+    #[test]
+    fn a_driver_with_no_network_is_said_by_the_refusal_and_never_to_the_guest() {
+        let vars = |said: &str| std::collections::BTreeMap::from([(NO_NET_DRIVER_VAR.to_owned(), said.to_owned()), ("PILL_VM".to_owned(), "vm-1".to_owned())]);
+        assert_eq!((no_network(&vars("1")), no_network(&vars("")), no_network(&Default::default())), (NO_NETWORK_DRIVER, NO_NETWORK, NO_NETWORK));
+        for env in [request_env(vars("1").into_iter()), harness_env(&vars("1"), &[])] {
+            assert_eq!(env.into_keys().collect::<Vec<_>>(), ["PILL_VM"]);
+        }
+        // A turn it ended is never taken for a crash, and run again.
+        assert!(!crate::process::is_crash(&format!("Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: {NO_NETWORK_DRIVER}")));
     }
 
     /// An interrupt typed at a terminal is the harness's to take as it likes;
