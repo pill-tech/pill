@@ -1745,6 +1745,38 @@ test("#57752 m1: Compare queued on a way back that is given up writes over no ot
   });
 });
 
+test("#54367: Compare picked once a way back is given up, then the file left: Back and Forward say the address the browser holds", async () => {
+  const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
+  const raw = P("prj_1", { kind: "deliverable", id: "del_a", rev: "2" });
+  const R = await routeAt("#/");
+  for (const [how, leave] of [
+    ["the browser's Back", () => history.back()],
+    ["the browser's Forward, past the file", () => history.go(2)],
+    ["a go", () => R.go(thread("new"))],
+  ]) {
+    reopened();
+    await clocked("order", 1, async (clock) => {
+      const { urls } = await fileAmong(R, clock, ["s", "t"], ["x"]);
+      let yes = false;
+      const off = R.beforeLeave(() => yes);
+      history.back();
+      clock.lost = Infinity;
+      await clock.run();
+      R.replacePlace(compare);
+      R.replacePlace(raw);
+      flush();
+      assert.deepEqual(R.place(), raw, `${how}: shown`);
+      assert.deepEqual(stack.map((e) => e.url), urls, `${how}: the browser off the file's entry, nothing written`);
+      clock.lost = 0;
+      yes = true;
+      leave();
+      await clock.run();
+      agrees(R, stack.map((e) => e.url), how);
+      off();
+    });
+  }
+});
+
 /** `move` made as a refused Back of the browser's lands, its step back still to land; then what `check` finds. */
 const onTheWayBack = (R, kind, seed, guard, move, check) => (reopened(), clocked(kind, seed, async (clock) => {
   const { D, urls } = await fileAmong(R, clock, ["s", "t"], ["x"]);

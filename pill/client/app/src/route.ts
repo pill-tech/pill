@@ -1446,8 +1446,11 @@ interface Return {
   then: Array<() => void>;
   /** The address the moves in `then` were asked over: a `replacePlace` among them is dropped once a `go` left it. */
   over?: string;
-  /** Whether `replacePlace` gave the screen another address once given up: written over `home` when the browser is there. */
-  readdressed?: boolean;
+  /**
+   * Set once `replacePlace` gave the screen another address after the way back was given up, to be written over `home` when
+   * the browser is there: the address the browser's own entry still holds.
+   */
+  readdressed?: string;
 }
 let restoring: Return | null = null;
 /** How long a step back is given to land before it is taken again, twice as long each time, and the longest given. */
@@ -1487,10 +1490,16 @@ function overdue(): void {
   // one the guards let through (`guarded`), so a no still knows the entry to come back to.
   if (!asking) for (const move of r.then.splice(0)) move();
 }
+/** The shown screen's entry let go before the browser was on it again: `entries` says the address the browser holds there. */
+function unreaddressed(r: Return): void {
+  if (r.readdressed !== undefined && r.home >= base && r.home < base + entries.length) entries[r.home - base] = r.readdressed;
+  r.readdressed = undefined;
+}
 /** The way back is over: the moves asked meanwhile, in order. */
 function cameBack(): void {
   const r = restoring;
   if (!r) return;
+  unreaddressed(r);
   clearTimeout(r.timer);
   restoring = null;
   for (const move of r.then) move();
@@ -1562,9 +1571,9 @@ function applyLocation(pop: boolean, e?: Event): void {
     clearTimeout(appStepTimer);
   }
   // On the shown screen's entry again, its address changed meanwhile (`replacePlace`): written over it now, before it is read.
-  if (restoring?.readdressed && ours()?.pillIdx === restoring.home) {
+  if (restoring?.readdressed !== undefined && ours()?.pillIdx === restoring.home) {
     cursor = restoring.home;
-    restoring.readdressed = false;
+    restoring.readdressed = undefined;
     history.replaceState(stamp(shown), "", shown);
   }
   const next = parse(location.hash);
@@ -1691,10 +1700,10 @@ function revertTo(was: number): void {
 function accepted(was: number): void {
   const r = restoring;
   if (!r) return arrive(parse(location.hash), steppedFrom(was), was);
+  unreaddressed(r);
   r.home = r.went;
   r.wait = RETURN_MS;
   r.then = [];
-  r.readdressed = false;
   arrive(parse(entryAt(r.home)!), r.home - was, was);
   if (restoring !== r) return;
   if (cursor !== r.home) comeBack();
@@ -2148,8 +2157,8 @@ export function replacePlace(to: Place): void {
   show(next);
   const at = write(next);
   if (restoring && cursor !== restoring.home) {
+    restoring.readdressed ??= entryAt(restoring.home);
     entries[restoring.home - base] = at;
-    restoring.readdressed = true;
     return void told();
   }
   if (stepping?.left) {
