@@ -459,6 +459,9 @@ pub(crate) enum Onto {
     /// Any of the machines that reach it, one of them another than its
     /// starter's.
     Any,
+    /// None yet: let go of where it was while no machine reaches it
+    /// ([`let_loose`]), it waits for one.
+    Waits,
 }
 
 /// What `caller` would put on another machine by making or moving a thread
@@ -488,9 +491,12 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
         }
         Lands::Pool => {
             let machines = machines_reaching(ctx, after)?;
-            let crosses = match (&home, before) {
+            if machines.is_empty() {
                 // No machine may take it yet.
-                (home, Some(before)) if machines.is_empty() => let_loose(ctx, before, home.as_ref())?,
+                let loose = before.map(|before| let_loose(ctx, before, home.as_ref())).transpose()?.unwrap_or(false);
+                return Ok(loose.then_some(Onto::Waits));
+            }
+            let crosses = match (&home, before) {
                 // The caller's own machine alone may take it.
                 (Some(home), Some(before)) if machines.iter().all(|m| m.id == *home) => was_off(ctx, before, home)?,
                 (home, _) => machines.iter().any(|m| Some(&m.id) != home.as_ref()),
@@ -511,10 +517,9 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
 /// sandbox next: such a move taken back brings nothing there. Only what says
 /// its turn is off that machine, or was left off it, counts then
 /// ([`super::containment::kept_now`], `containment::left_off_machines`), or a
-/// turn let in that the hub has not said it placed ([`Thread::turn_unsaid`]):
-/// that one runs, or is about to, where the thread is set to, whatever machine
-/// its row names from the turn before. One set to run in an Isolated VM next
-/// lives on none.
+/// turn let in that the hub has not said it placed ([`unsaid_off`]), whatever
+/// machine its row names from the turn before. One set to run in an Isolated VM
+/// next lives on none.
 ///
 /// Its row must name `machine` itself (`Thread::node`): one with no more than a
 /// place there may have run on a server it was let go of since, so it is read
@@ -531,7 +536,7 @@ fn was_off(ctx: &Ctx, before: &Thread, machine: &NodeId) -> R<bool> {
         })
     };
     if there && before.node.is_some() {
-        return Ok(containment::kept_now(ctx, before)?.is_some() || containment::left_off_machines(before) || (before.turn_unsaid && lands_off()?));
+        return Ok(containment::kept_now(ctx, before)?.is_some() || containment::left_off_machines(before) || unsaid_off(ctx, before, machine, lands_off)?);
     }
     if (home.is_some() && !there) || in_sandbox(before) || containment::kept(ctx, before)?.is_some() {
         return Ok(true);
@@ -539,15 +544,41 @@ fn was_off(ctx: &Ctx, before: &Thread, machine: &NodeId) -> R<bool> {
     lands_off()
 }
 
+/// Whether a turn of `before` let in, that the hub has not said it placed
+/// ([`Thread::turn_unsaid`]), may be off `machine`.
+///
+/// One the hub sends runs, or is about to, where the thread is set to
+/// (`lands_off`). One its parent's harness runs is where that parent is
+/// (`containment::beside_parent_off`), wherever the thread is set to run next,
+/// and the hub may say nothing of it as long as it runs: so a parent takes back
+/// a move of the helper beside it that no turn made yet.
+///
+/// A helper names the turn of its parent's it was asked for in
+/// (`Thread::helper_of_turn`), but for one its parent waits on by name since,
+/// and a message that waits may be what the hub is sending it. Where the two
+/// leave open whose turn it is, it is off where either would be.
+fn unsaid_off(ctx: &Ctx, before: &Thread, machine: &NodeId, lands_off: impl Fn() -> R<bool>) -> R<bool> {
+    if !before.turn_unsaid {
+        return Ok(false);
+    }
+    let helps = before.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
+    let (asked, waits) = (helps && before.helper_of_turn.is_some(), !before.queued.is_empty());
+    let hubs = !asked || waits;
+    let parents = asked || (helps && !waits);
+    Ok((hubs && lands_off()?) || (parents && super::containment::beside_parent_off(ctx, before, machine)?))
+}
+
 /// Whether a thread that stood as `before`, let go to wait for a machine while
 /// none reaches it, was somewhere its caller, on `home`, could not have put it
-/// unweighed: off that machine ([`was_off`]); or, for a caller on none, off
-/// every one of the owner's, as any machine that takes the thread later is
-/// another's than such a caller's.
+/// unweighed: off that machine ([`was_off`]); or, for a caller on none,
+/// anywhere at all, on a machine of the owner's (by its row, its target or the
+/// place it is pinned to) as much as off every one: such a caller puts nothing
+/// on any machine unweighed, and once the thread waits, whoever moves it next
+/// is told nothing of where it was. One that waited already was nowhere.
 fn let_loose(ctx: &Ctx, before: &Thread, home: Option<&NodeId>) -> R<bool> {
     match home {
         Some(home) => was_off(ctx, before, home),
-        None => Ok(in_sandbox(before) || super::containment::kept(ctx, before)?.is_some() || lands(ctx, before)? == Lands::Away),
+        None => Ok(home_node(ctx, before)?.is_some() || in_sandbox(before) || super::containment::kept(ctx, before)?.is_some() || lands(ctx, before)? != Lands::Pool),
     }
 }
 
@@ -593,7 +624,7 @@ pub(crate) fn check_move(ctx: &Ctx, before: Option<&Thread>, after: &Thread) -> 
     match crossing(ctx, &caller, before, after)? {
         None => Ok(()),
         Some(Onto::Machine(dest)) => check_exec_target(ctx, &caller, before, &dest, Exec::Thread).map(|_| ()),
-        Some(Onto::Any) => {
+        Some(Onto::Any | Onto::Waits) => {
             caller_walls(ctx, &caller, before, Exec::Thread)?;
             some_machine_on(ctx, Some(&caller), after)
         }
@@ -844,7 +875,7 @@ pub(crate) fn check_discussion(ctx: &Ctx, after: &Thread) -> R<()> {
             Some(row) if !row.remote_commands => not_allowed(off_words(ctx, Some(&caller), &[dest])),
             _ => Ok(()),
         },
-        Some(Onto::Any) => some_machine_on(ctx, Some(&caller), after),
+        Some(Onto::Any | Onto::Waits) => some_machine_on(ctx, Some(&caller), after),
         None => Ok(()),
     }
 }
@@ -1008,11 +1039,11 @@ pub(crate) fn asks_everything(ctx: &Ctx, thread: &Thread) -> R<bool> {
 
 /// Whether a command may put a thread on another machine: what a thread
 /// whose approvals ask everything is asked for first, where it would
-/// (`setting::exec_by_thread`).
+/// (`setting::exec_by_thread`). One unpinned too: it goes wherever the hub
+/// sends it from then.
 pub(crate) fn moves_threads(command: &Command) -> bool {
     match command {
-        Command::ThreadCreate(_) | Command::ThreadSetTarget(_) | Command::DiscussionCreate(_) | Command::ThreadMove(_) => true,
-        Command::ThreadPinPlace(a) => a.place.is_some(),
+        Command::ThreadCreate(_) | Command::ThreadSetTarget(_) | Command::DiscussionCreate(_) | Command::ThreadMove(_) | Command::ThreadPinPlace(_) => true,
         Command::ThreadHandoff(a) => a.place.is_some(),
         _ => false,
     }

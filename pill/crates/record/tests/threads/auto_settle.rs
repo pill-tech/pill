@@ -1811,6 +1811,90 @@ fn a_move_is_held_to_where_a_settled_thread_under_it_would_come_back() {
     }
 }
 
+/// The member's own move of the thread over one the hub settled unbinds it from
+/// the place, the account and the integration that no longer reach it, as one not
+/// settled, and leaves whose word it runs on. One archived by hand under the same
+/// thread stays as it was, whoever moves it: nothing but the member brings it
+/// back, and a thread that only reads is held to nothing for it.
+#[test]
+fn a_move_unbinds_a_thread_the_hub_settled_and_none_archived_by_hand() {
+    for by_hand in [false, true] {
+        for by_member in [true, false] {
+            if !by_hand && !by_member {
+                continue;
+            }
+            let mut r = Rec::on(&format!("unbinds-{by_hand}-{by_member}"), HOUR);
+            let member = r.w.member();
+            let node: NodeId = made(&r.w.ok(member.clone(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+            r.w.ok(member.clone(), Command::NodePair(NodePair { id: None, name: "MacBook".into(), public_key: format!("sha256:{}", "01".repeat(32)) }));
+            let place = r.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&node)).expect("its place").id;
+            r.w.account("theirs");
+            let inbox: ConnectionId = made(&r.w.ok(
+                member.clone(),
+                Command::ConnectionMake(ConnectionMake {
+                    id: None,
+                    name: "Work email".into(),
+                    reader: "blob:reader-1".into(),
+                    runs_on: RunsOn::Kind { kind: "any".into() },
+                    declares: Declares { reads: vec![Readable { what: "inbox".into(), options: Vec::new() }], ..Declares::default() },
+                    credential: Some("mail/work".into()),
+                    kind: None,
+                    backend: ConnectionBackend::Reader,
+                    summary: None,
+                    use_when: None,
+                    reach: None,
+                    reader_text: None,
+                }),
+            ));
+            let office = r.w.project("Office");
+            let writing = r.home("Writing");
+            let mut reads = new_thread(None, "Reading");
+            reads.role = Some(r.w.role("Reader", |role| role.reads_only = true));
+            let reading: ThreadId = made(&r.w.ok(World::agent(&writing), Command::ThreadCreate(reads)));
+            let mut over = new_thread(None, "Parent");
+            over.role = Some(r.w.role("Working", |_| ()));
+            let parent: ThreadId = made(&r.w.ok(World::agent(&writing), Command::ThreadCreate(over)));
+            let mut under = new_thread(None, "Under it");
+            under.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Handoff });
+            let under: ThreadId = made(&r.w.ok(World::agent(&parent), Command::ThreadCreate(under)));
+            r.w.ok(member.clone(), Command::ThreadPinPlace(ThreadPinPlace { thread: under.clone(), place: Some(place.clone()) }));
+            let chosen = Integration::Connection { connection: inbox };
+            r.set_json(&under, "$.account", json!({ "name": "theirs", "since": START }));
+            r.set_json(&under, "$.integration_choices", json!([IntegrationChoice { kind: "email".into(), among: vec![chosen.clone()], ask: None, chosen: Some(chosen.clone()) }]));
+            // Kept to threads outside projects: each reaches it until the move.
+            let outside = Reach { projects: ProjectReach::None, threads: ThreadReach::AllOutside, ..Reach::nowhere() };
+            for target in [ReachTarget::Place { place: place.clone() }, ReachTarget::Account { account: "theirs".into() }, ReachTarget::from(&chosen)] {
+                r.w.ok(member.clone(), Command::ReachSet(ReachSet { inherit: false, target, reach: Some(outside.clone()), force: false }));
+            }
+            for kept in [&writing, &reading, &parent] {
+                r.w.ok(member.clone(), Command::ThreadSetAutoSettle(ThreadSetAutoSettle { thread: kept.clone(), auto_settle: false }));
+            }
+            if by_hand {
+                r.w.ok(member.clone(), Command::ThreadArchive(OnThread { thread: under.clone() }));
+            } else {
+                r.tick_at(START + 2 * HOUR);
+            }
+            let before = r.row(&under);
+            assert!(before.state == ThreadState::Archived && !r.settled(&parent), "by hand {by_hand}: the premise");
+            assert!(before.pinned_place.is_some() && before.account.is_some() && before.integration_choices.len() == 1, "by hand {by_hand}: the premise: {before:?}");
+
+            let by = if by_member { member.clone() } else { World::agent(&reading) };
+            let moved = r.w.ok(by, Command::ThreadMove(ThreadMove { thread: parent.clone(), project: Some(office.clone()) }));
+            assert_eq!(r.row(&parent).project, Some(office), "by hand {by_hand}, by the member {by_member}");
+            let (after, told) = (r.row(&under), events_of(&moved.events, EventKind::ThreadReachMoved));
+            if by_hand {
+                assert_eq!(after, before, "by the member {by_member}: left as it was");
+                assert!(told.iter().all(|event| event.row.id != under.as_str()), "{told:?}");
+                continue;
+            }
+            assert_eq!((after.state, &after.pinned_place, &after.account, after.integration_choices.len()), (ThreadState::Archived, &None, &None, 0), "let go of all three, settled still");
+            assert_eq!(after.placed_by, before.placed_by, "on whose word it was");
+            let said = told.iter().find(|event| event.row.id == under.as_str()).expect("said of it");
+            assert_eq!((&said.detail["account"], &said.detail["place"], &said.detail["integrations"]), (&json!(true), &json!(true), &json!(["email"])));
+        }
+    }
+}
+
 /// Marks a project archived in the record's file, its threads left as they
 /// are (`project.archive` would settle those it holds itself).
 fn archive_project(r: &Rec, project: &ProjectId) {

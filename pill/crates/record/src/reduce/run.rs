@@ -10060,6 +10060,13 @@ fn settled_with_parent(conn: &rusqlite::Connection, thread: &ThreadId) -> R<bool
 /// [`helper_again`]). Whether it could come back now is [`revivable`]'s to say:
 /// what keeps it settled (its project archived, an ancestor settled by hand)
 /// may be over by the time it does.
+///
+/// So are the idle helpers the member's own Settle idle settles
+/// (`auto_settle::settle_idle`), by [`AUTO_SETTLED_WITH_PARENT`], though it
+/// settles the thread over them as by hand, and those under a thread archived
+/// by hand since. Only the member brings that one back, and them with it, but
+/// this says so of them all the same: a move that would put one on another
+/// machine is weighed as if it could come back, never let by.
 pub(crate) fn settled_by_hub(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     Ok(matches!(settle_reason(ctx.conn, thread)?.as_deref(), Some(AUTO_SETTLED | AUTO_SETTLED_WITH_PARENT)))
 }

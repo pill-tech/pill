@@ -5367,14 +5367,30 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
         return Ok(out);
     }
     mark.undo(ctx)?;
-    // The one machine all of it goes to, else none named.
+    // The one machine all of it goes to, else none named. What is let go to
+    // wait for one goes to none yet, and is said so.
     let mut all = onto.iter().chain(under.iter().map(|(_, onto)| onto));
     let first = all.next();
-    let machine = match first.filter(|first| all.all(|other| other == *first)) {
+    let same = first.filter(|first| all.all(|other| other == *first));
+    let machine = match same {
         Some(onto) => onto_text(ctx, onto)?,
         None => ONE_OF_YOURS.to_owned(),
     };
     let machine = machine.as_str();
+    let waits = |onto: &super::remote::Onto| *onto == super::remote::Onto::Waits;
+    let all_wait = same.is_some_and(waits);
+    let some_wait = onto.iter().chain(under.iter().map(|(_, onto)| onto)).any(waits);
+    // How the title ends, for what moves itself, and for what a move brings along.
+    let (to, on) = match (all_wait, some_wait) {
+        (true, _) => (" to wait for a machine".to_owned(), None),
+        (false, true) => (String::new(), Some(String::new())),
+        (false, false) => (format!(" to {machine}"), Some(format!(" on {machine}"))),
+    };
+    let brings = |who: &str| match &on {
+        None => format!("which leaves {who} waiting for a machine"),
+        Some(on) if on.is_empty() => format!("which moves {who} too"),
+        Some(on) => format!("which puts {who}{on}"),
+    };
     let (title, was, will) = match (command, &before) {
         (Command::ThreadCreate(a), _) => {
             let opens = a.first_message.as_deref().map(str::trim).filter(|text| !text.is_empty());
@@ -5385,24 +5401,24 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
             let named = on_one_line(&moved.title);
             let named = if named.is_empty() { "this thread" } else { named.as_str() };
             match (&onto, under.as_slice()) {
-                (Some(onto), []) => (format!("Move {named} to {machine}"), runs_text(ctx, moved)?, format!("On {}, directly", onto_text(ctx, onto)?)),
+                (Some(onto), []) => (format!("Move {named}{to}"), runs_text(ctx, moved)?, then_text(ctx, onto, true)?),
                 (None, [(helper, onto)]) => {
-                    let title = format!("Move {named}, which puts {} on {machine}", helper_text(ctx, helper)?);
+                    let title = format!("Move {named}, {}", brings(&helper_text(ctx, helper)?));
                     // Where one it does not see runs is not told it either.
                     let was = if super::run::actor_sees_thread(ctx, helper)? { runs_text(ctx, helper)? } else { RUNS_NOW.to_owned() };
-                    (title, was, format!("On {}, directly", onto_text(ctx, onto)?))
+                    (title, was, then_text(ctx, onto, true)?)
                 }
                 (moves, _) => {
                     let title = match moves {
-                        Some(_) => format!("Move {named} and {} under it to {machine}", counted(under.len())),
-                        None => format!("Move {named}, which puts {} under it on {machine}", counted(under.len())),
+                        Some(_) => format!("Move {named} and {} under it{to}", counted(under.len())),
+                        None => format!("Move {named}, {}", brings(&format!("{} under it", counted(under.len())))),
                     };
                     let mut lines = Vec::new();
                     if let Some(onto) = moves {
-                        lines.push(format!("{named}: on {}, directly", onto_text(ctx, onto)?));
+                        lines.push(format!("{named}: {}", then_text(ctx, onto, false)?));
                     }
                     for (helper, onto) in under.iter().take(HELPERS_NAMED) {
-                        lines.push(format!("{}: on {}, directly", helper_text(ctx, helper)?, onto_text(ctx, onto)?));
+                        lines.push(format!("{}: {}", helper_text(ctx, helper)?, then_text(ctx, onto, false)?));
                     }
                     if let Some(more) = under.len().checked_sub(HELPERS_NAMED).filter(|more| *more > 0) {
                         lines.push(format!("and {more} more"));
@@ -5473,9 +5489,21 @@ fn counted(threads: usize) -> String {
 fn onto_text(ctx: &Ctx, onto: &super::remote::Onto) -> R<String> {
     let name = match onto {
         super::remote::Onto::Machine(node) => super::plain::machine_name(ctx, node.as_str(), false, super::plain::sight_of(ctx)?.as_ref())?,
-        super::remote::Onto::Any => None,
+        super::remote::Onto::Any | super::remote::Onto::Waits => None,
     };
     Ok(name.unwrap_or_else(|| ONE_OF_YOURS.to_owned()))
+}
+
+/// Where a thread would run then, in the words of the ask: on the machine it is
+/// put on, or on none until one reaches it. By itself, or (`alone` false) after
+/// its name.
+fn then_text(ctx: &Ctx, onto: &super::remote::Onto, alone: bool) -> R<String> {
+    Ok(match (onto, alone) {
+        (super::remote::Onto::Waits, true) => "Waiting for a machine that can take it".to_owned(),
+        (super::remote::Onto::Waits, false) => "waiting for a machine that can take it".to_owned(),
+        (onto, true) => format!("On {}, directly", onto_text(ctx, onto)?),
+        (onto, false) => format!("on {}, directly", onto_text(ctx, onto)?),
+    })
 }
 
 /// Where `moved` runs now, in the words of the ask: nothing of a machine or

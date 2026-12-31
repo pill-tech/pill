@@ -1287,6 +1287,45 @@ fn beside_parent(ctx: &Ctx, row: &Thread) -> R<Beside> {
     Ok(Beside { on, top: Top::Unsaid })
 }
 
+/// Whether a run of helper `row` that its parent's harness has may be off
+/// `machine`, by where that harness is: its parent's row names another machine
+/// or none, or says it is in an Isolated VM or a cloud sandbox, or was left in
+/// one. A parent whose own harness another runs in turn is looked past to that
+/// one ([`placed_on_its_node`]), at most [`HELPER_WALK_LIMIT`] of them.
+///
+/// Its parent's row says where the run is only while it is of the very turn
+/// the helper was asked for in (`Thread::helper_of_turn`, where it names one):
+/// the run goes on though its parent's next turn is placed elsewhere. Fails
+/// closed: off where that is another turn, or a parent is not there.
+pub(crate) fn beside_parent_off(ctx: &Ctx, row: &Thread, machine: &NodeId) -> R<bool> {
+    let mut at = row.clone();
+    for _ in 0..HELPER_WALK_LIMIT {
+        let Some(up) = helped(&at).map(|up| ctx.get::<Thread>(up.as_str())).transpose()?.flatten() else { return Ok(true) };
+        let own = helped(&up).is_none() || placed_on_its_node(&up);
+        // The turn its row says the place of: the hub says nothing of one its
+        // own parent's harness runs, and of any other once it placed it.
+        let of = match up.state == ThreadState::Running && !(own && up.turn_unsaid) {
+            true => up.turn.as_ref(),
+            false => up.last_turn.as_ref().filter(|_| own).map(|last| &last.turn),
+        };
+        if at.helper_of_turn.is_some() && at.helper_of_turn.as_ref() != of {
+            return Ok(true);
+        }
+        let elsewhere = match &up.node {
+            Some(node) => node != machine,
+            None => own,
+        };
+        if elsewhere || kept_now(ctx, &up)?.is_some() || left_off_machines(&up) {
+            return Ok(true);
+        }
+        if own {
+            return Ok(false);
+        }
+        at = up;
+    }
+    Ok(true)
+}
+
 /// Where a job runs, or takes files from: the machine it names, else its
 /// thread's. A job in a sandbox that sends and brings back nothing touches
 /// none, nor does the caller's own, which runs where it does.

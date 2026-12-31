@@ -659,14 +659,25 @@ fn among(ctx: &Ctx, thread: &Thread, which: Among) -> R<bool> {
 }
 
 /// A thread and every thread under it, archived or not, by id.
+/// Read by each one's parent alone ([`parents_of_all`]), walked as [`parents`]
+/// walks them.
 pub(crate) fn threads_under(ctx: &Ctx, thread: &ThreadId) -> R<BTreeSet<ThreadId>> {
-    let mut out = BTreeSet::new();
-    for row in ctx.list::<Thread>("1", &[])? {
-        if among(ctx, &row, Among::Under(thread))? {
-            out.insert(row.id);
+    let line = parents_of_all(ctx)?;
+    let under = |id: &ThreadId| {
+        let mut seen = vec![id];
+        let mut at = id;
+        while at != thread {
+            match line.get(at).and_then(|(parent, _)| parent.as_ref()) {
+                Some(up) if seen.len() <= ROOT_DEPTH && !seen.contains(&up) && line.contains_key(up) => {
+                    seen.push(up);
+                    at = up;
+                }
+                _ => return false,
+            }
         }
-    }
-    Ok(out)
+        true
+    };
+    Ok(line.iter().filter(|(id, (_, there))| *there && under(id)).map(|(id, _)| id.clone()).collect())
 }
 
 /// Every thread's parent, archived or removed ones too, and whether it is
@@ -697,9 +708,18 @@ pub(crate) fn parents_of_all(ctx: &Ctx) -> R<HashMap<ThreadId, (Option<ThreadId>
 /// leaves those out; a seal or a move does not.
 fn strands(ctx: &Ctx, which: Among, check_no_place: bool) -> R<Vec<Strand>> {
     let mut out = Vec::new();
-    let of = if matches!(which, Among::Under(_)) { "1" } else { "state != 'archived'" };
-    for thread in ctx.list::<Thread>(of, &[])? {
-        if !among(ctx, &thread, which)? {
+    let threads = match which {
+        Among::Under(id) => {
+            let mut under = Vec::new();
+            for id in threads_under(ctx, id)? {
+                under.extend(ctx.get::<Thread>(id.as_str())?);
+            }
+            under
+        }
+        Among::All | Among::Project(_) => ctx.list::<Thread>("state != 'archived'", &[])?,
+    };
+    for thread in threads {
+        if !matches!(which, Among::Under(_)) && !among(ctx, &thread, which)? {
             continue;
         }
         if thread.state == ThreadState::Archived && !super::run::settled_by_hub(ctx, &thread.id)? {
