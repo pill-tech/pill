@@ -821,13 +821,13 @@ async fn skills_that_keep_coming_are_waited_for() {
     let blobs = Blobs::default();
 
     let cache = Cache::new(dir.join("files"));
-    let notes = small_files(&blobs, "notes", 9);
+    let notes = small_files(&blobs, "notes", 8);
     let (began, line) = (Instant::now(), Trickle::new(every, usize::MAX));
     let got = fetch_all(&cache, std::slice::from_ref(&notes), |req| line.bring(blobs.answer(req)), never, up).await;
     let (at, fetched) = got[0].1.as_ref().unwrap();
     assert!(*fetched);
-    assert_eq!(cached_bundle_files(at), 9);
-    assert!(began.elapsed() >= every * 9 && began.elapsed() > LAY_OUT_WITHIN * 2, "{:?}", began.elapsed());
+    assert_eq!(cached_bundle_files(at), 8);
+    assert!(began.elapsed() >= every * 8 && began.elapsed() > LAY_OUT_WITHIN * 2, "{:?}", began.elapsed());
 
     let cache = Cache::new(dir.join("archive"));
     cache.hub_packs(true);
@@ -902,14 +902,15 @@ async fn skills_that_come_too_slowly_are_given_up_at_the_most_a_turn_waits() {
     let cache = Cache::new(dir.join(SKILL_CACHE));
     let blobs = Blobs::default();
     let (small, large) = (small_files(&blobs, "small", 1), small_files(&blobs, "large", 40));
-    // Thirteen answers by the 117th second, the next past the end.
-    let (began, line) = (Instant::now(), Trickle::new(Duration::from_secs(9), usize::MAX));
+    // Eleven answers by the 88th second, the next past the end.
+    let (began, line) = (Instant::now(), Trickle::new(Duration::from_secs(8), usize::MAX));
     let got = fetch_all(&cache, &[small, large], |req| line.bring(blobs.answer(req)), never, up).await;
     assert!(got[0].1.is_ok(), "{:?}", got[0].1);
     assert!(got[1].1.as_ref().unwrap_err().contains("did not all come"), "{:?}", got[1].1);
     let took = began.elapsed();
     assert!(took >= LAY_OUT_MAX_WITHIN && took < LAY_OUT_MAX_WITHIN + Duration::from_secs(1), "{took:?}");
-    assert_eq!(blobs_kept(&cache), 13, "what came is kept");
+    assert!(took + Duration::from_secs(29) < Duration::from_secs(120), "well under the hub's `ghost_turn_ms`: {took:?}");
+    assert_eq!(blobs_kept(&cache), 11, "what came is kept");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -925,13 +926,15 @@ async fn skills_come_as_they_can_and_are_handed_on_in_order() {
     given.extend((0..7).map(|n| small_files(&blobs, &format!("s{n}"), 1)));
     let late = given[0].files[0].sha256.clone();
     let (came, line) = (Mutex::new(Vec::new()), Trickle::new(Duration::from_secs(10), usize::MAX));
+    // Past the time a hub that sends nothing is given, after all the others,
+    // whichever is found missing, and so asked for, first.
+    let late_at = Instant::now() + Duration::from_secs(75);
     let got = fetch_all(&cache, &given, |req| {
         let (sha, answer) = (req.sha256.clone(), blobs.answer(req));
         let (late, line, came) = (&late, &line, &came);
         async move {
-            // Past the time a hub that sends nothing is given.
             if sha == *late {
-                tokio::time::sleep(Duration::from_secs(75)).await;
+                tokio::time::sleep_until(late_at).await;
             } else {
                 line.bring(()).await;
             }
@@ -942,6 +945,122 @@ async fn skills_come_as_they_can_and_are_handed_on_in_order() {
     assert!(got.iter().all(|(_, came)| came.is_ok()), "{got:?}");
     assert_eq!(got.iter().map(|(skill, _)| skill.slug.as_str()).collect::<Vec<_>>(), given.iter().map(|skill| skill.slug.as_str()).collect::<Vec<_>>());
     assert_eq!(came.lock().unwrap().last(), Some(&late), "the first given came last, holding back none");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Turns that wait for one skill at once are all waited for while it comes,
+/// file by file or as an archive, though only one of them asks for it; when
+/// it stops coming, all are given up in the time one alone is.
+#[tokio::test(start_paused = true)]
+async fn what_comes_of_a_fetch_is_heard_by_every_turn_that_waits_for_it() {
+    let dir = scratch("shared");
+    let blobs = Blobs::default();
+    let notes = small_files(&blobs, "notes", 7);
+    let turn = std::slice::from_ref(&notes);
+    // How many answers come, ten seconds apart.
+    for (what, answers) in [("comes whole", usize::MAX), ("stops coming", 5)] {
+        let cache = Cache::new(dir.join(what));
+        let (began, line) = (Instant::now(), Trickle::new(Duration::from_secs(10), answers));
+        let none = |req: ReadSkillBlob| -> std::future::Ready<Result<SkillBlobPiece, String>> { panic!("asked for again: {req:?}") };
+        let (first, second) = tokio::join!(fetch_all(&cache, turn, |req| line.bring(blobs.answer(req)), never, up), fetch_all(&cache, turn, none, never, up));
+        let took = began.elapsed();
+        if answers == usize::MAX {
+            assert!(first[0].1.as_ref().unwrap().1, "{what}: fetched by the first");
+            assert!(!second[0].1.as_ref().unwrap().1, "{what}: found by the second");
+            assert!(took >= Duration::from_secs(70), "{what}: {took:?}");
+        } else {
+            for got in [first, second] {
+                assert!(got[0].1.as_ref().unwrap_err().contains("nothing of the turn's skills came"), "{what}: {:?}", got[0].1);
+            }
+            assert!(took >= LAY_OUT_WITHIN + Duration::from_secs(50) && took < LAY_OUT_WITHIN + Duration::from_secs(51), "{what}: {took:?}");
+        }
+    }
+
+    // An archive of five pieces or more, which keeps nothing until it is whole.
+    let cache = Cache::new(dir.join("archive"));
+    cache.hub_packs(true);
+    let mut files = vec![(SKILL_MD.to_owned(), b"# Large\n".to_vec())];
+    files.extend((0..5).map(|n| (format!("data{n}.bin"), noise(SKILL_BLOB_PIECE_MOST as usize, 7 + n))));
+    for (_, bytes) in &files {
+        blobs.keep(bytes);
+    }
+    let large = skill("large", files.iter().map(|(path, bytes)| entry(path, bytes, false)).collect());
+    let turn = std::slice::from_ref(&large);
+    let packed = Packed::new(archive(&said(&large, &blobs)));
+    let none = |req: ReadSkillBlob| -> std::future::Ready<Result<SkillBlobPiece, String>> { panic!("asked for a file: {req:?}") };
+    let (began, line) = (Instant::now(), Trickle::new(Duration::from_secs(10), usize::MAX));
+    let (first, second) = tokio::join!(fetch_all(&cache, turn, none, |req| line.bring(packed.answer(req)), up), fetch_all(&cache, turn, none, never, up));
+    assert!(first[0].1.is_ok() && second[0].1.is_ok(), "{first:?} {second:?}");
+    assert!(began.elapsed() > LAY_OUT_WITHIN, "{:?}", began.elapsed());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Once a turn has given up, nothing more is asked of the hub for it: not by
+/// the files that waited for those given up first to let go of the line.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_has_given_up_asks_the_hub_for_nothing_more() {
+    let dir = scratch("given-up");
+    let cache = Cache::new(dir.join(SKILL_CACHE));
+    let blobs = Blobs::default();
+    let given = ["one", "two"].map(|slug| small_files(&blobs, slug, BLOB_FETCH_AT_ONCE));
+    const { assert!(2 * BLOB_FETCH_AT_ONCE > PIECES_AT_ONCE, "some wait") };
+    let (asked, first_asked) = (AtomicUsize::new(0), tokio::sync::Notify::new());
+    let silent = |_: ReadSkillBlob| {
+        if asked.fetch_add(1, Ordering::SeqCst) + 1 == BLOB_FETCH_AT_ONCE {
+            first_asked.notify_one();
+        }
+        std::future::pending::<Result<SkillBlobPiece, String>>()
+    };
+    // Two turns out of time at once, the clock standing still while the first
+    // asks: the one that holds the most of the line is always given up first
+    // (`join`, unlike `tokio::join!`, looks at them in this order each time).
+    let (first, second) = futures::future::join(fetch_all(&cache, &given[..1], silent, never, up), async {
+        first_asked.notified().await;
+        fetch_all(&cache, &given[1..], silent, never, up).await
+    })
+    .await;
+    for (_, came) in first.iter().chain(&second) {
+        assert!(came.as_ref().is_err_and(|why| why.contains("nothing of the turn's skills came")), "{came:?}");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), PIECES_AT_ONCE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Skills on the disk already are found though more than are fetched at once
+/// never come, given before them, and are handed on in the order given (two
+/// of one name too): by the process that put them there, and by the next,
+/// which reads them through first.
+#[tokio::test(start_paused = true)]
+async fn skills_already_here_never_wait_behind_ones_that_do_not_come() {
+    let dir = scratch("kept-first");
+    let blobs = Blobs::default();
+    let here: Vec<ResolvedSkill> = [("twice", 2), ("other", 1), ("twice", 3)].into_iter().map(|(slug, count)| small_files(&blobs, slug, count)).collect();
+    let cache = Cache::new(dir.join(SKILL_CACHE));
+    let got = fetch_all(&cache, &here, |req| std::future::ready(blobs.answer(req)), never, up).await;
+    assert!(got.iter().all(|(_, came)| came.is_ok()), "{got:?}");
+
+    let mut given: Vec<ResolvedSkill> = (0..FETCH_AT_ONCE + 1).map(|n| small_files(&blobs, &format!("gone{n}"), 1)).collect();
+    given.extend(here);
+    for (what, cache) in [("this process", cache), ("the next", Cache::new(dir.join(SKILL_CACHE)))] {
+        let began = Instant::now();
+        let asked = AtomicUsize::new(0);
+        let silent = |_: ReadSkillBlob| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<Result<SkillBlobPiece, String>>()
+        };
+        let got = fetch_all(&cache, &given, silent, never, up).await;
+        assert_eq!(asked.load(Ordering::SeqCst), FETCH_AT_ONCE, "{what}");
+        assert!(began.elapsed() >= LAY_OUT_WITHIN && began.elapsed() < LAY_OUT_WITHIN + Duration::from_secs(1), "{what}: {:?}", began.elapsed());
+        assert_eq!(got.iter().map(|(skill, _)| &skill.bundle_hash).collect::<Vec<_>>(), given.iter().map(|skill| &skill.bundle_hash).collect::<Vec<_>>(), "{what}");
+        for (n, (skill, came)) in got.iter().enumerate() {
+            if n <= FETCH_AT_ONCE {
+                assert!(came.is_err(), "{what}: {}", skill.slug);
+            } else {
+                let (at, fetched) = came.as_ref().unwrap_or_else(|why| panic!("{what}: {}: {why}", skill.slug));
+                assert_eq!((cached_bundle_files(at), *fetched), (skill.files.len(), false), "{what}");
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
