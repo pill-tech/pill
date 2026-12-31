@@ -2998,7 +2998,7 @@ async fn answer_node_diagnostics(record: &Record, with: &ReadWith<'_>, sight: Bo
 /// `settings.defaults`, for [`read_seen_here`].
 async fn answer_settings_defaults(record: &Record, with: &ReadWith<'_>, name: &str, args: Value) -> Result<Value, String> {
     let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
-    let (ws, harnesses, models, roles, accounts, runnable, needing, assistant_runs, assistant_own_runs) = record
+    let (ws, harnesses, models, roles, accounts, runnable, runs_on, needing, assistant_runs, assistant_own_runs) = record
         .read(|store| {
             Ok((
                 store.find::<Workspace>(WORKSPACE_KEY)?,
@@ -3011,6 +3011,7 @@ async fn answer_settings_defaults(record: &Record, with: &ReadWith<'_>, name: &s
                 // a harness added), so Auto never names one whose
                 // harness is not added yet.
                 store.workspace_default()?,
+                store.new_work_runs_on()?,
                 store.harnesses_needing_a_model()?,
                 store.assistant_resolves()?,
                 store.assistant_own_runs()?,
@@ -3061,8 +3062,9 @@ async fn answer_settings_defaults(record: &Record, with: &ReadWith<'_>, name: &s
         "default_model": default_model,
         // What new work that names no model runs on now: the default
         // where one was picked, else the model last used, else the
-        // hub's pick; null where nothing runs.
-        "runs_on": runnable,
+        // hub's pick; null where nothing runs. Its harness is named
+        // wherever an added one runs it, as the app sends it back.
+        "runs_on": runs_on,
         // Whether the hub was given a harness of its own
         // (`PILL_HUB_HARNESS`): it runs a thread that names nothing.
         "own_harness": with.way.is_some_and(|way| way.default_harness.is_some()),

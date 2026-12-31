@@ -3,7 +3,8 @@
 //! on, needs no account; switched off, disconnected, with no harness added,
 //! with none put on it, or one it never reaches, an account (a provider or
 //! an account) is still needed. A default model pill-router serves reads
-//! the same; one that names a harness not added does not count as one.
+//! the same; one that names a harness not added does not count as one. With
+//! none set, the app is told a model and the harness it runs in.
 //!
 //! Run with `cargo test -p pill-record --test projects setup_needs_pill_router::`.
 
@@ -156,59 +157,60 @@ fn a_default_model_in_a_harness_taken_off_pill_router_is_not_ready() {
     assert_eq!(needs(&w), ["account"], "on its own sign-in, with no account");
 }
 
-fn default_in(w: &mut World, model: &str, harness: &str) {
-    w.ok(w.member(), Command::WorkspaceSetDefaultModel(SetDefaultModel { model: model.into(), harness: Some(harness.into()), effort: None, speed: None }));
-}
-
-fn take_out(w: &mut World, harness: &str) {
-    w.ok(w.member(), Command::HarnessRemove(OnHarness { harness: harness.into() }));
-    let kept = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().and_then(|ws| ws.default_model).and_then(|d| d.harness);
-    assert_eq!(kept.as_deref(), Some(harness), "the premise: the default still names it");
-}
-
-/// A default model that names a harness no longer added never stands in for
-/// one: with no other harness added, one is needed, whether pill-router or
-/// an account serves the model. Another added and put on pill-router is
-/// ready on its own.
+/// A default model that names a harness only offered, never added, does not
+/// stand in for one, though an account serves the model: with no harness
+/// added, one is needed. One added and put on pill-router is ready on its
+/// own, whatever the default names.
 #[test]
 fn a_default_model_naming_a_harness_not_added_still_needs_one() {
-    let mut w = ready_on_pill_router();
-    sync(&mut w, &["glm-5"]);
-    default_in(&mut w, "glm-5", "opencode");
-    assert_eq!(needs(&w), Vec::<&str>::new());
-    take_out(&mut w, "opencode");
-    assert_eq!(needs(&w), ["harness", "account"], "served by pill-router");
-    w.harness("pi");
-    on_pill_router(&mut w, "pi");
-    assert_eq!(needs(&w), Vec::<&str>::new(), "another harness on pill-router");
-
     let mut w = World::new();
+    w.ok(w.member(), Command::HarnessAdd(HarnessAdd { name: "offered".into(), icon: None, version: "1".into(), from: String::new(), settings: Default::default(), available: true }));
     w.account("mine");
-    w.runs_on("mine");
-    w.ok(w.member(), Command::ModelAdd(ModelAdd { name: "everyday".into(), names: ModelNames::default(), efforts: Vec::new(), accounts: vec!["mine".into()] }));
-    default_in(&mut w, "everyday", "a harness");
+    let names = ModelNames { harnesses: vec![HarnessName { harness: "offered".into(), name: "everyday".into() }], ..Default::default() };
+    w.ok(w.member(), Command::ModelAdd(ModelAdd { name: "everyday".into(), names, efforts: Vec::new(), accounts: vec!["mine".into()] }));
+    w.ok(w.member(), Command::WorkspaceSetDefaultModel(SetDefaultModel { model: "everyday".into(), harness: Some("offered".into()), effort: None, speed: None }));
+    assert_eq!(needs(&w), ["harness"]);
+
+    // The same with no account serving it, and pill-router the only provider.
+    let mut w = World::new();
+    w.ok(w.member(), Command::HarnessAdd(HarnessAdd { name: "offered".into(), icon: None, version: "1".into(), from: String::new(), settings: Default::default(), available: true }));
+    let names = ModelNames { harnesses: vec![HarnessName { harness: "offered".into(), name: "everyday".into() }], ..Default::default() };
+    w.ok(w.member(), Command::ModelAdd(ModelAdd { name: "everyday".into(), names, efforts: Vec::new(), accounts: Vec::new() }));
+    w.ok(w.member(), Command::WorkspaceSetDefaultModel(SetDefaultModel { model: "everyday".into(), harness: Some("offered".into()), effort: None, speed: None }));
+    connect(&mut w);
+    assert_eq!(needs(&w), ["harness", "account"]);
+    w.harness("opencode");
+    assert_eq!(needs(&w), ["account"], "added, and not on pill-router");
+    on_pill_router(&mut w, "opencode");
     assert_eq!(needs(&w), Vec::<&str>::new());
-    take_out(&mut w, "a harness");
-    assert_eq!(needs(&w), ["harness"], "served by an account");
 }
 
-/// With no default model set and nothing ever run, new work starts on the
-/// hub's own pick: a model pill-router serves, in the one harness on it. So
-/// a first Home thread that names nothing has something to run on, with no
-/// account, until pill-router is switched off.
+/// With no default model set and nothing ever run, the app is told a model
+/// pill-router serves and the harness it runs in, the oldest added where
+/// two do. Sent back as told, or naming nothing, the first Home thread has
+/// a harness to start in.
 #[test]
-fn with_no_default_model_new_work_runs_on_the_one_harness_on_pill_router() {
+fn with_no_default_model_new_work_is_told_a_harness_on_pill_router() {
     let mut w = ready_on_pill_router();
-    let picked = |w: &World| w.store.workspace_default().unwrap().map(|d| (d.model, d.harness));
-    assert_eq!(picked(&w), None, "pill-router serves nothing yet");
+    let told = |w: &World| w.store.new_work_runs_on().unwrap().map(|on| (on.model, on.harness));
+    assert_eq!(told(&w), None, "pill-router serves nothing yet");
     sync(&mut w, &["glm-5"]);
-    assert!(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().default_model.is_none(), "none set");
-    assert_eq!(picked(&w), Some(("glm-5".to_owned(), Some("opencode".to_owned()))));
+    let on_opencode = Some(("glm-5".to_owned(), Some("opencode".to_owned())));
+    assert_eq!(told(&w), on_opencode, "the only one");
+    w.harness("pi");
+    on_pill_router(&mut w, "pi");
+    assert_eq!(told(&w), on_opencode, "the oldest of two");
 
-    let created = w.ok(w.member(), Command::ThreadCreate(new_thread(None, "Plan my week")));
-    let home: ThreadId = made(&created);
-    assert!(!w.store.no_model_resolves(&home).unwrap(), "a Home thread that names nothing runs on it");
+    let mut starts_in = |model: Option<String>, harness: Option<String>| {
+        let made: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(ThreadCreate { model, harness, ..new_thread(None, "Plan my week") })));
+        let row = w.store.find::<Thread>(made.as_str()).unwrap().unwrap();
+        (row.model, row.harness)
+    };
+    let (model, harness) = on_opencode.clone().unwrap();
+    assert_eq!(starts_in(Some(model.clone()), None), (Some(model.clone()), None), "the premise: with none named, two run it and neither is picked");
+    assert_eq!(starts_in(Some(model.clone()), harness.clone()), (Some(model.clone()), harness.clone()), "as told");
+    assert_eq!(starts_in(None, None), (Some(model), harness), "naming nothing");
+
     switch(&mut w, false);
-    assert_eq!(picked(&w), None, "switched off");
-    assert!(w.store.no_model_resolves(&home).unwrap(), "switched off");
+    assert_eq!(told(&w), None, "switched off");
 }
