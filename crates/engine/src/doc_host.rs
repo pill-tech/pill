@@ -107,6 +107,8 @@ enum CancelSeam {
     Claiming,
     /// It has looked, and not yet let go of the lock it looked under.
     Looked,
+    /// A relayed prompt has its turn, and has not yet looked for its row.
+    Relayed,
 }
 #[cfg(test)]
 type CancelSeamHook = Arc<dyn Fn(CancelSeam) + Send + Sync>;
@@ -7287,6 +7289,8 @@ impl DocHost {
         } else {
             None
         };
+        #[cfg(test)]
+        self.at_seam(CancelSeam::Relayed);
         let commands = handle.doc.read_commands()?;
         let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
         let relayed = handle.relayed_ahead_of_rows(&commands);
@@ -12615,10 +12619,10 @@ mod sent_message_tests {
             }
             let held_back = rig.handle.command_drain_lock.lock().await;
             let agents = Rig::agents(run(2000, "c-1", "m-1", "AGENTS"));
-            // Its row comes as its relay runs: no drain in line before finds it.
+            // Its row comes as its relay has its turn: no drain runs it before.
             let (rows, row, once) = (rig.handle.clone(), agents.clone(), AtomicBool::new(false));
             *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
-                if seam == CancelSeam::Claiming && !once.swap(true, Ordering::AcqRel) {
+                if seam == CancelSeam::Relayed && !once.swap(true, Ordering::AcqRel) {
                     rows.doc.queue_command(&row).unwrap();
                 }
             }));
