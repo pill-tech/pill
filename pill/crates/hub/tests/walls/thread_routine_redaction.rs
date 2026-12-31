@@ -29,6 +29,9 @@ async fn start(name: &str, t0: i64) -> (Scratch, Hub, Client, MemberId) {
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock).await.unwrap();
+    // Made before any thread is: the runner, making the list of tools for its
+    // first turn, seats no new thread (so none's token is good) until it is.
+    hub.tools.digest();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     member.harness("a-harness");
     (scratch, hub, member, owner)

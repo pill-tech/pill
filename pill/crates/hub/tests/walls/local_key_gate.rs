@@ -498,6 +498,14 @@ async fn a_demo_hubs_seat_says_only_what_became_of_a_denied_payment() {
     for ask in [&link, &by_hand] {
         client.done("ask.answer", json!({ "ask": ask, "part": "spend", "value": { "kind": "no" }, "through": "the app" }));
     }
+    // The hub carries their no out by itself and, with no machine that keeps
+    // the Link account, says the cancel is not confirmed. It reads the ask,
+    // then writes: what the seat said between the two was written over. So the
+    // seat speaks once the hub has.
+    wait("the hub to say what came of the no", SOON, || {
+        let link = ask(&mut client, "Pay with Link?");
+        (link["parts"][0]["spec"]["next_action"]["kind"] == "cancel_unconfirmed").then_some(())
+    });
     // Denied: never that it was paid, and nothing of an ask that is no provider's.
     for paid in ["approved", "completed", "succeeded", " Approved "] {
         refuses(ended(&link, paid));
