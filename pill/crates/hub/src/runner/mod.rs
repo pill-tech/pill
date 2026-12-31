@@ -414,6 +414,11 @@ pub enum Msg {
     /// The threads the record holds running are looked over for one its
     /// node, connected, shows no turn of (`stale_running`).
     StaleSweep,
+    /// Nodes may dial in now: the hub is ready, its node socket listening
+    /// and its machine's node started. A node or sandbox link gone across a
+    /// restart is set away from here ([`Runner::away_at_start`]), so its
+    /// whole away wait is one it could have come back in.
+    NodesListening,
     /// A stop of `turn` was carried out by its node: if no turn is open
     /// there and none began since `started_seq`, the turn is ended.
     StopCheck { thread: ThreadId, turn: String, started_seq: u64 },
@@ -602,6 +607,7 @@ impl Msg {
             Msg::HandoffBrief { .. } => "msg:handoff_brief",
             Msg::GhostCheck { .. } => "msg:ghost_check",
             Msg::StaleSweep => "msg:stale_sweep",
+            Msg::NodesListening => "msg:nodes_listening",
             Msg::StopCheck { .. } => "msg:stop_check",
             Msg::RefusedTurnCheck { .. } => "msg:refused_turn_check",
             Msg::RewindEnded { .. } => "msg:rewind_ended",
@@ -2531,6 +2537,11 @@ impl Runner {
                 // Taken a slice at a time; the next is armed once it is done.
                 Msg::StaleSweep => Box::pin(self.start_stale_sweep()).await,
                 Msg::StaleSweepStep { generation } => Box::pin(self.stale_sweep_step(generation)).await,
+                // A node already gone as the hub started, and never back, is
+                // let go as any node that goes is: its turns never hold their
+                // rooms for good. Only once nodes may dial in, never while
+                // the hub's start still kept them out.
+                Msg::NodesListening => Box::pin(self.away_at_start()).await,
                 Msg::ReconcileStep { generation } => Box::pin(self.reconcile_step(generation)).await,
                 Msg::OrphanHandoffsSwept { node, conn, generation, looked, last } => self.on_orphan_handoffs_swept(&node, conn, generation, looked, last),
                 Msg::OrphanSweepDue { node, conn, generation } => self.on_orphan_sweep_due(&node, conn, generation),

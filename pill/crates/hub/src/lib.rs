@@ -2498,6 +2498,9 @@ impl Hub {
         // sweep above, however long the start took since.
         if !shadow {
             jobs.arm_reattach_deadlines();
+            // So is the away wait of a node gone across the restart whose
+            // turns the record holds running.
+            let _ = tx.send(Msg::NodesListening);
         }
         // The same of the noes found above that this hub was carrying out at
         // Stripe Link as it stopped (none but where it runs): each waits a while

@@ -4944,6 +4944,22 @@ fn a_node_away_is_settled_once_and_no_longer_kept_as_away() {
     assert!(!settle_away(&mut away, &node, 5_000, false), "settled once only");
 }
 
+/// As the hub starts, a node or sandbox link that runs a turn running in
+/// the record is set away when it is not connected and not away already:
+/// once however many turns it runs, so a node gone before a restart and
+/// never back has its turns let go as any node that goes away has.
+#[test]
+fn a_node_gone_before_the_hub_started_is_set_away_once() {
+    let mut ids = IdGen::new();
+    let (gone, back, already): (NodeId, NodeId, NodeId) = (ids.id(1_000), ids.id(2_000), ids.id(3_000));
+    let away: HashMap<NodeId, Millis> = HashMap::from([(already.clone(), 500)]);
+    let runners = [gone.clone(), back.clone(), gone.clone(), already.clone()];
+    let set = gone_at_start(runners, |node| node == &back, &away);
+    assert_eq!(set.into_iter().collect::<Vec<_>>(), vec![gone], "only the one not connected and not away already, once");
+    assert!(gone_at_start(Vec::new(), |_| false, &away).is_empty(), "no turn running: nobody is set away");
+    assert!(gone_at_start([back], |_| true, &HashMap::new()).is_empty(), "connected: not away");
+}
+
 /// A turn that ran on a node gone away, or was handed there, is that
 /// node's to end (HC-R2 C6, FU-2); one never there is spared when it began
 /// after the node went, waits for a node or a sandbox's wake, rests in a
