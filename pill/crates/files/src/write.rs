@@ -283,6 +283,8 @@ pub struct Leads {
     by: Vec<(Step, PathBuf)>,
     /// Why it could not be resolved, when it could not.
     failed: Option<std::io::Error>,
+    /// Given up on before its end ([`Leads::cut`]).
+    cut: bool,
 }
 
 impl Leads {
@@ -296,6 +298,16 @@ impl Leads {
     /// Where it leads: resolved, or as far as it is there, the rest as named.
     pub fn at(&self) -> &Path {
         &self.at
+    }
+
+    /// Whether the way was given up on, for too many links or places on it
+    /// ([`LINKS_MOST`], [`LEFT_MOST`]): it is then not resolved, and
+    /// [`Leads::at`] is where it was left, which may be a link not followed.
+    /// Nothing is looked at by a name put after that one, nor after any of its
+    /// [`Leads::steps`]: the system would follow the link, and say what is past
+    /// it.
+    pub fn cut(&self) -> bool {
+        self.cut
     }
 
     /// Where it leads, there and resolved, else what the system said. Only
@@ -415,7 +427,7 @@ fn leads_within(path: &Path, most: usize) -> Leads {
     if !cut {
         match std::fs::canonicalize(path) {
             // Resolved by the system when it is there, as its drive spells it.
-            Ok(real) => return Leads { at: real, by, failed: None },
+            Ok(real) => return Leads { at: real, by, failed: None, cut },
             // In the system's own words, which may differ from what stopped the
             // walk: a `..` out of a file, or (as some systems say it) out of a
             // folder shut before what is missing.
@@ -429,7 +441,7 @@ fn leads_within(path: &Path, most: usize) -> Leads {
             *step = Step::Astray;
         }
     }
-    Leads { at, by, failed }
+    Leads { at, by, failed, cut }
 }
 
 /// What the system says of links that lead in a circle.
@@ -3110,6 +3122,10 @@ fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Refusal) -> Re
     if let Some(why) = refused_on_the_way(&leads, refused) {
         return Err(never(why));
     }
+    // (Of a name past a link not followed nothing is asked: [`Leads::cut`].)
+    if leads.cut {
+        return Err(io(path, leads.found().err().unwrap_or_else(too_many_links)));
+    }
     if whole(&full) {
         return Err(too_much());
     }
@@ -3406,6 +3422,11 @@ pub fn delete_entry(
             let holds = std::fs::read_dir(&entry.path).map_err(|err| io(path, err))?.next().is_some();
             if holds {
                 return Err(WriteError::Refused(format!("{path} is not empty: delete its files first")));
+            }
+            // Asked again now it is known to be empty: of one that was not,
+            // `refused` may have left that to be said here.
+            if let Some(why) = refused.place(&entry.path, true) {
+                return Err(WriteError::Refused(format!("{path} is never changed: {why}")));
             }
             entry.recheck()?.remove_dir(entry.name()).map_err(|err| io(path, err))?;
             let _ = sync_dir(&entry.parent);
@@ -5468,26 +5489,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A link at `at` to the folder `to`, there or not. On Windows a junction
+    /// where this user may make no symbolic link: either is one here.
+    fn link_to(to: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(to, at).is_err() {
+            let plain = |path: &Path| crate::shown_path(path.to_path_buf());
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(plain(at)).arg(plain(to)).output().unwrap();
+            assert!(made.status.success(), "mklink /J {} {}: {made:?}", at.display(), to.display());
+        }
+    }
+
     /// Of a way by more links than are followed, only what is held to is looked at:
     /// where the last leads, there or not, is told by none of it, whatever came
-    /// before that link or after, and however many more a system follows itself.
-    #[cfg(unix)]
+    /// before that link or after, and however many more a system follows itself
+    /// (Windows 63).
     #[test]
     fn a_way_by_too_many_links_says_nothing_of_where_it_leads() {
-        use std::os::unix::fs::symlink;
         let (root, work, _) = scratch("leads-cut");
         let theirs = root.join("theirs");
         std::fs::create_dir(&theirs).unwrap();
         std::fs::write(work.join("file"), b"x").unwrap();
+        // (Named as one is on Windows, with no `\\?\`: a `..` joined to a path
+        // with that is taken back as it is.)
+        let named = crate::shown_path(work.clone());
+        let too_many = too_many_links();
         // (`few`: as many as every system follows, as Windows does 41.)
         for (name, most) in [("few", 4), ("many", LINKS_MOST)] {
-            symlink(theirs.join(name), work.join(format!("{name}-0"))).unwrap();
+            link_to(&theirs.join(name), &work.join(format!("{name}-0")));
             for n in 1..=most {
-                symlink(work.join(format!("{name}-{}", n - 1)), work.join(format!("{name}-{n}"))).unwrap();
+                link_to(&work.join(format!("{name}-{}", n - 1)), &work.join(format!("{name}-{n}")));
             }
             let last = format!("{name}-{most}");
             let said = |way: &str| {
-                let led = leads_within(&work.join(way), most);
+                let led = leads_within(&named.join(way), most);
+                assert!(led.cut(), "{way}");
                 let why = led.failed.expect(way);
                 (led.at, led.by, why.kind(), why.raw_os_error())
             };
@@ -5498,13 +5536,18 @@ mod tests {
                 match there {
                     "file" => std::fs::write(&to, b"x").unwrap(),
                     "folder" => std::fs::create_dir_all(to.join("in")).unwrap(),
-                    _ => symlink(&work, &to).unwrap(),
+                    _ => link_to(&work, &to),
+                }
+                if cfg!(windows) && there == "folder" {
+                    assert!(std::fs::canonicalize(work.join(&last)).is_ok(), "followed by the system, or this proves less");
                 }
                 for (way, missing) in ways.iter().zip(&missing) {
                     assert_eq!(said(way), *missing, "{way}: {there}");
                 }
-                let _ = std::fs::remove_file(&to);
-                let _ = std::fs::remove_dir_all(&to);
+                // (A link to a folder is one to `remove_dir` on Windows: never
+                // left to be emptied.)
+                let _ = std::fs::remove_file(&to).or_else(|_| std::fs::remove_dir(&to)).or_else(|_| std::fs::remove_dir_all(&to));
+                assert!(to.symlink_metadata().is_err() && work.join("file").is_file(), "{there} taken away alone");
             }
             for (way, (at, by, kind, os)) in ways.iter().zip(&missing) {
                 assert_eq!(*at, work.join(format!("{name}-0")), "{way}: where it stops");
@@ -5512,13 +5555,14 @@ mod tests {
                 assert_eq!(by.iter().filter(|(step, _)| *step == Step::Astray).count(), most, "{way}");
                 // What stopped the way first is why.
                 match way.split('/').next().unwrap() {
-                    "absent" => assert_eq!(*os, Some(libc::ENOENT), "{way}"),
+                    "absent" => assert_eq!(*kind, std::io::ErrorKind::NotFound, "{way}"),
                     "file" => assert_eq!(*kind, std::io::ErrorKind::NotADirectory, "{way}"),
-                    _ => assert_eq!(*os, Some(libc::ELOOP), "{way}"),
+                    _ => assert_eq!((*kind, *os), (too_many.kind(), too_many.raw_os_error()), "{way}"),
                 }
             }
             // One link fewer is followed to its end.
-            assert_eq!(leads_within(&work.join(format!("{name}-{}", most - 1)), most).at, theirs.join(name));
+            let led = leads_within(&named.join(format!("{name}-{}", most - 1)), most);
+            assert_eq!((led.at.as_path(), led.cut()), (theirs.join(name).as_path(), false));
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -5857,6 +5901,32 @@ mod tests {
             assert_eq!(not_inside(&within, &shown, &folder), within.inside(&shown).err(), "{shown}");
             assert!(within.inside(&shown).is_err());
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A folder that is emptied as it is asked of is asked of again before it goes:
+    /// of one that was not empty, whoever holds it may have said nothing.
+    #[test]
+    fn a_folder_found_empty_is_asked_of_again_before_it_is_deleted() {
+        let (root, work, history) = scratch("asked-again");
+        let folder = work.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("file"), b"x").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let refused = |path: &Path, itself: bool| -> Option<String> {
+            if !itself || path != folder {
+                return None;
+            }
+            asked.set(asked.get() + 1);
+            // (As it is named, then as its drive names it: someone else empties it
+            // once it was let through by both.)
+            if asked.get() == 2 {
+                std::fs::remove_file(folder.join("file")).unwrap();
+            }
+            (asked.get() > 2).then(|| "it is held".to_owned())
+        };
+        let why = delete_entry(&text(&folder), &history, ACTOR, None, None, None, &refused).unwrap_err().to_string();
+        assert!(why.ends_with("is never changed: it is held") && folder.is_dir() && asked.get() == 3, "{why}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
