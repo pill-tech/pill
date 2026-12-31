@@ -1,10 +1,11 @@
 // The Video Production Views in a split pane narrower than a desk's (`itm_01MAEWPA9H4KW9VAZTD632N1RK`), measured in
 // Chrome in the real app on a real hub, its split 920 px wide (about the least that stands side by side beside the
-// app's own sidebar; 880 inside the gutters it had before Kit 3), 1000 and a desk's 1100, and on an iPad's 1194×834
-// (coarse, where it stacks): a shot's words keep their room beside its takes, Delivery's search keeps its own beside
-// Close and over its setup buttons (the sample's one and a set up matrix's three), each delivery's state ends inside
-// its own cell (six languages go sideways, the matrix alone) or, where its list is 640 px or less and so no matrix, in
-// its own row, and a two-line caption is shown whole where an engine has no `field-sizing`.
+// app's own sidebar; 880 inside the gutters it had before Kit 3; Delivery's matrix keeps the whole pane there), 1010
+// (just past where that stacks; a split is found to 1 px) and a desk's 1100, and on an iPad's 1194×834 (coarse, where
+// it stacks): a shot's words keep their room beside its takes, Delivery's search keeps its own beside Close and over
+// its setup buttons (the sample's one and a set up matrix's three), each delivery's state ends inside its own cell
+// (six languages go sideways, the matrix alone) or, where its list is 640 px or less and so no matrix, in its own
+// row, and a two-line caption is shown whole where an engine has no `field-sizing`.
 //
 //   CHROME=… [SHOTS=<folder>] node --test test/stock-views-video-production-browser.test.mjs
 //
@@ -29,13 +30,15 @@ const SHOTS = process.env.SHOTS ? resolve(process.env.SHOTS) : null;
 const cmdId = (made) => J(made).match(/"(thr_[0-9A-HJKMNP-TV-Z]{26})"/)[1];
 /** The View's split this wide (the app's window found for it), or a device's window as it is. */
 const SIZES = [
-  { name: "pane920", split: 920, height: 900, touch: false },
-  { name: "pane1000", split: 1000, height: 900, touch: false },
+  { name: "pane920", split: 920, height: 900, touch: false, matrix: true },
+  { name: "pane1010", split: 1010, height: 900, touch: false },
   { name: "pane1100", split: 1100, height: 900, touch: false, matrix: true },
   { name: "ipad-landscape", width: 1194, height: 834, touch: true, matrix: true },
 ];
+/** The least split each stands in side by side; under it, one pane. */
+const STACK = { "selects-board": 860, "caption-timing": 860, "delivery-matrix": 1000 };
 /** The narrowest of them where Delivery is a matrix beside its inspector. */
-const MATRIX = SIZES.find((s) => s.matrix && s.split);
+const MATRIX = SIZES.find((s) => s.matrix && s.split >= STACK["delivery-matrix"]);
 
 test("in Chrome: from 920 to 1100 px the shots keep their words, Delivery its search, and a caption both its lines", { skip, timeout: 900_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
@@ -79,7 +82,7 @@ test("in Chrome: from 920 to 1100 px the shots keep their words, Delivery its se
         await go(slug);
       }
       const at = await inFrame(`({ frame: innerWidth, split: Math.round(document.querySelector(".u-split").getBoundingClientRect().width), stacked: !!document.querySelector(".u-split[data-stack]"), list: document.querySelector(".u-split-list").clientWidth, over: document.documentElement.scrollWidth - innerWidth })`);
-      if (size.split) assert.ok(Math.abs(at.split - size.split) <= 1 && !at.stacked, `${slug} ${size.name}: ${J(at)}`);
+      if (size.split) assert.ok(Math.abs(at.split - size.split) <= 1 && at.stacked === (size.split < STACK[slug]), `${slug} ${size.name}: ${J(at)}`);
       assert.ok(at.over <= 0, `${slug} ${size.name}: nothing sideways`);
       return at;
     };
@@ -218,7 +221,11 @@ test("in Chrome: from 920 to 1100 px the shots keep their words, Delivery its se
         assert.ok(bar.search >= 180 && !bar.over && !bar.out, `${s.name}: ${J(bar)}`);
         await heldAt(s, `${s.name} ${mode}, set up`);
         if (s.split) {
+          // On one pane its actions are behind the delivery: opened as a person does, and Back again.
+          const one = s.split < STACK["delivery-matrix"];
+          if (one) await inFrame(`(async () => { (document.querySelector('.dm-cell[aria-current="true"]') ?? document.querySelector(".dm-cell")).click(); await new Promise((r) => setTimeout(r, 300)); return document.querySelector(".u-split").dataset.show; })()`);
           const acts = await inFrame(ACTS);
+          if (one) await inFrame(`(async () => { document.getElementById("dm-back").click(); await new Promise((r) => setTimeout(r, 300)); return true; })()`);
           console.log(`MEASURE delivery-matrix-acts ${s.name} ${mode} ${J(acts)}`);
           assert.ok(acts.lines === 1 && acts.used <= acts.room && acts.shown.length >= 3, `${s.name}: ${J(acts)}`);
           assert.match(acts.next, /^Link output/, `${s.name}: a missing file is what is linked next`);

@@ -234,7 +234,7 @@ async function mount(slug, { live = {}, writes = [], stored = {}, failLists = ()
   };
   // Time passes by itself here: a retry is waited for.
   const clock = { now: () => Date.now(), set: (fn, ms) => setTimeout(fn, ms), clear: clearTimeout };
-  const { doc, ui } = await runBundle(html, pill, { width, narrow: width < (slug === "component_states" ? 900 : 860), clock });
+  const { doc, ui } = await runBundle(html, pill, { width, narrow: width < (slug === "component_states" ? 1000 : 860), clock });
   await settle();
   /** The tabs over the list, each its count and its word: the summary strip that said the same is gone. */
   const tabs = () => ui.tabs.find((t) => t.el.id === "dv-tabs").opts.tabs.map((t) => `${t.count}${t.label}`).join("");

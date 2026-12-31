@@ -25,11 +25,11 @@
 </main>
 <style>
 /*sheet:begin*/
-/* What every Kit 3 stock View adds to the kit, the same in all of them. */
-/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
 .sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
 .sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
-/* skDots: a line breaks between facts, never at a dot. */
+/* A line breaks between facts. */
 .sk-f, .sk-dot { display: inline-block; }
 .sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
 .sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
@@ -42,7 +42,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-attn-go > :last-child { color: var(--u-text-2); }
 .sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn .sk-t { font-weight: 600; }
-.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .sk-attn .sk-m > span { height: 16px; white-space: normal; }
 .sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
@@ -66,6 +66,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 :is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
 .sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .sk-e > .u-num { line-height: 20px; }
 .sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
@@ -97,7 +98,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-cell[data-fine]:hover { background: var(--u-panel); }
 .sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
 .sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
-/* One pane: nothing is beside the list, so nothing reads as chosen. */
+/* One pane: nothing reads as chosen. */
 .u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
 .u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
 .sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
@@ -108,13 +109,13 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 }
 @container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
 @container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
   .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
   .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
 }
 @container u-page (max-width: 350px) {
   .sk .u-acts > :nth-child(n+3) { display: none; }
-  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 }
 @media (forced-colors: active) {
   :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
@@ -136,13 +137,17 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 @container u-page (max-width: 350px) { .al-id { display: none; } }
 .al-c { overflow: hidden; color: var(--u-text-2); line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .al-c[data-on] { color: var(--u-text); }
-.al-map-w { overflow-x: auto; margin-inline: -8px; }
+.al-map-w { overflow-x: auto; margin-inline: -10px -2px; }
 .al-map { padding: 0; }
 .al-map :is(th:first-child, td:first-child) { width: 84px; }
 .al-map tbody th { font-weight: 500; overflow-wrap: anywhere; }
 .al-map .sk-cell { display: flex; justify-content: center; min-height: 32px; padding: 4px; color: var(--u-text); text-align: center; cursor: default; }
 .al-map .sk-cell[data-fine]:hover { background: none; }
 .al-map [data-k="granted"] > .sk-cell { color: var(--u-text-2); }
+/* A fact that does not fit goes whole, with its dot. */
+.sk-src > :last-child { height: 16px; white-space: normal; }
+.sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
+.u-split:not([data-stack]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 </style>
 <script>
 (function () {
@@ -244,6 +249,8 @@ var skPrefs = (function () {
   return p;
 })();
 /*parts:end*/
+/* A mid-dot typed in a title or a note takes the width the facts' dots have. */
+var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent.split(" \u00b7 "); if (w.length < 2 || n.children.length) return; n.textContent = ""; w.forEach(function (x, i) { if (i) n.append(skEl("span", "sk-dot", " \u00b7 ")); n.append(x); }); }); };
 var D = JSON.parse(JSON.stringify(SAMPLE));
 var state = { q: "", tab: skPrefs.now.start || "all", sel: null, log: {}, live: false, partial: false, decided: null, stored: { live: null, sample: null }, sections: skPrefs.now.sections };
 var PAGES_MOST = 10, LOG_MOST = 20;
@@ -251,7 +258,6 @@ var el = skEl;
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
 var safe = function (run) { try { return Promise.resolve(run()).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); } };
 var toast = function (text) { try { pill.toast(text); } catch (e) {} };
-var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(s)) : String(s).split('"').join(""); };
 var freshKey = function () { return "k" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); };
 var realToday = function () { return new Date().toISOString().slice(0, 10); };
 var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -368,7 +374,7 @@ var links = function (r) {
   });
   skSec(body, "Linked in Pill").append(box);
 };
-var past = function (id, base) { var ev = historyOf(id, base); if (!ev.length || !shows("history")) return; var t = skEl("div"); skSec(body, "History", String(ev.length)).append(t); pill.ui.timeline(t, { label: "History for " + id, events: ev }); };
+var past = function (id, base) { var ev = historyOf(id, base); if (!ev.length || !shows("history")) return; var t = skEl("div"); skSec(body, "History", String(ev.length)).append(t); pill.ui.timeline(t, { label: "History for " + id, events: ev }); evenDots(t, ".u-tl-d"); };
 
 /* ---- the frame: its bars, the one thing that needs a look, the list, the detail ---- */
 var dom = function (id) { return document.getElementById("dv-" + id); };
@@ -396,7 +402,7 @@ var tabsNow = function () { return TABS.map(function (t) { return { id: t[0], la
 var drawBar = function () { bar.update({ tabs: tabsNow(), active: state.tab }); };
 var drawAttn = function () {
   var a = attn();
-  skAttn(dom("attn"), a && { verb: "Inspect", title: a.kind + " \u00b7 " + (a.label || a.id), note: a.what, icon: attnSign(a)[1], tone: attnSign(a)[0], open: function () { select(a.id, true); }, discuss: a.discuss });
+  skAttn(dom("attn"), a && { verb: "Inspect", title: a.kind + " \u00b7 " + (a.label || a.id), note: a.what, icon: attnSign(a)[1], tone: attnSign(a)[0], open: function () { select(a.id, true); }, discuss: a.discuss }); evenDots(dom("attn"), ".sk-t");
 };
 var drawSrc = function () {
   var chip = !state.live ? "Sample" : state.partial ? "Partial" : "";
@@ -443,7 +449,7 @@ bodyEl.addEventListener("keydown", function (e) {
   if (e.target && e.target.closest && e.target.closest("button:not([data-id]), input")) return;
   if (e.key === "ArrowDown" || (e.key === "ArrowRight" && GRID)) { e.preventDefault(); step(1); }
   else if (e.key === "ArrowUp" || (e.key === "ArrowLeft" && GRID)) { e.preventDefault(); step(-1); }
-  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(state.sel, true); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); var z = e.target.closest("[data-id]"); select(z ? z.getAttribute("data-id") : state.sel, true); }
 });
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
@@ -456,7 +462,7 @@ document.addEventListener("keydown", function (e) {
 var count = function (t) { return ROWS().filter(function (r) { return inTab(r, t); }).length; };
 var shown = function () { var q = state.q.trim().toLowerCase(); return ROWS().filter(function (r) { return inTab(r, state.tab) && (!q || match(r).toLowerCase().indexOf(q) >= 0); }); };
 
-var NOUN = "assets", STORE_KEY = "asset_licences_v2", LABEL = "Asset licences", GRID = false;
+var STORE_KEY = "asset_licences_v2", LABEL = "Asset licences", GRID = false;
 var SLOTS = ["register"], OWN = ["register"];
 var TABS = [["all", "All"], ["proof", "No proof"], ["expiry", "Expiry"], ["outside", "Outside grant"]];
 var REQUESTED = {};

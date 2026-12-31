@@ -276,7 +276,7 @@ for (const [device, width, height, finger, band] of DEVICES) {
           }
           const wide = await f.run(`(() => { const e = document.querySelector('.u-page'), c = getComputedStyle(e); return Math.round(e.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight)); })()`);
           hold(here, `${id}: a missing one is there, and chosen`, chosen === true, { key, chosen, back, wide });
-          if (band && id === "video_production.delivery_matrix") hold(here, `${id}: the View is 561 to 899px wide, and stacks`, wide >= 561 && wide <= 899 && back, { wide, back });
+          if (band && id === "video_production.delivery_matrix") hold(here, `${id}: the View is 561 to 999px wide, and stacks`, wide >= 561 && wide <= 999 && back, { wide, back });
           await f.run(`(document.querySelector('[data-now="h"]').scrollIntoView({ block: 'center' }), document.activeElement?.blur(), true)`);
           await wait(350);
           const still = await sample(f, '[data-now="w"]');

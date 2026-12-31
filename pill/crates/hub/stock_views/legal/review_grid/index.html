@@ -25,11 +25,11 @@
 </main>
 <style>
 /*sheet:begin*/
-/* What every Kit 3 stock View adds to the kit, the same in all of them. */
-/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
 .sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
 .sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
-/* skDots: a line breaks between facts, never at a dot. */
+/* A line breaks between facts. */
 .sk-f, .sk-dot { display: inline-block; }
 .sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
 .sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
@@ -42,7 +42,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-attn-go > :last-child { color: var(--u-text-2); }
 .sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn .sk-t { font-weight: 600; }
-.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .sk-attn .sk-m > span { height: 16px; white-space: normal; }
 .sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
@@ -66,6 +66,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 :is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
 .sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .sk-e > .u-num { line-height: 20px; }
 .sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
@@ -97,7 +98,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-cell[data-fine]:hover { background: var(--u-panel); }
 .sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
 .sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
-/* One pane: nothing is beside the list, so nothing reads as chosen. */
+/* One pane: nothing reads as chosen. */
 .u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
 .u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
 .sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
@@ -108,13 +109,13 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 }
 @container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
 @container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
   .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
   .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
 }
 @container u-page (max-width: 350px) {
   .sk .u-acts > :nth-child(n+3) { display: none; }
-  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 }
 @media (forced-colors: active) {
   :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
@@ -153,6 +154,24 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .rg-pass + .rg-pass { margin-top: 8px; }
 /* A task named here is not opened from here. */
 div.rg-link, div.rg-link:hover { background: none; cursor: default; }
+/* A fact that does not fit goes whole, with its dot. */
+.sk-src > :last-child { height: 16px; white-space: normal; }
+.sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
+/* What two passages dispute is never cut: `data uncapped` is the conflict. */
+.rg-cell[data-state="conflict"] .rg-a { display: block; overflow: visible; }
+.rg-mx thead th { padding-inline-end: 0; }
+/* A narrow row says its answer on one line where it fits, and stands apart from the next. */
+.rg-row { padding-block: 10px; }
+.rg-row .rg-a { display: block; margin-inline-start: -14px; overflow: visible; clip-path: inset(0 0 0 14px); }
+.rg-row .rg-a:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.rg-row .rg-a > .sk-f { display: inline-block; }
+.rg-row .rg-a > .sk-f:first-child { padding-inline-start: 14px; }
+/* Where it reads takes a second line sooner than it loses its page. */
+.rg-row .sk-m { height: auto; }
+.rg-row .sk-m > span { margin-inline-start: -14px; white-space: normal; clip-path: inset(0 0 0 14px); }
+.rg-row .sk-m > span:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.rg-row .sk-m > span > .sk-f:first-child { padding-inline-start: 14px; }
+.u-insp-link > :nth-child(2) { white-space: normal; }
 </style>
 <script>
 (function () {
@@ -254,6 +273,8 @@ var skPrefs = (function () {
   return p;
 })();
 /*parts:end*/
+/* A dot typed in a note takes the width the facts' dots have. */
+var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent; if (n.children.length || w.indexOf(" \u00b7 ") < 0) return; n.textContent = ""; skDots(n, w); }); };
 var STORE_KEY = "legal_review_grid_v1";
 var page = document.getElementById("rg");
 var ROWS = [], TASKS = {}, LINKS = {};
@@ -520,7 +541,7 @@ var drawByQuestion = function () {
     var c = C(r), li = skEl("div", "sk-row rg-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", r.id); li.setAttribute("aria-selected", String(r.id === state.sel)); li.tabIndex = r.id === state.sel || (!rows.some(function (x) { return x.id === state.sel; }) && r === rows[0]) ? 0 : -1;
     var m = skEl("span", "u-clip"), w = skEl("span", "sk-w", worded(c) ? TOKEN[c.state] : "");
     if (worded(c)) w.setAttribute("data-tone", SIGN[c.state][0]);
-    var at = skEl("span", "sk-m"); at.append(skDots(skEl("span"), [c.doc, c.locator].filter(Boolean))); m.append(skEl("span", "sk-t", c.counterparty), answerNode(c), at);
+    var at = skEl("span", "sk-m"); at.append(skDots(skEl("span"), [String(c.doc || "")].concat(String(c.locator || "").split(" \u00b7 ")).filter(Boolean))); m.append(skEl("span", "sk-t", c.counterparty), skDots(skEl("span", "rg-a"), String(answerText(c))), at);
     li.append(signOf(c.state), m, w);
     li.addEventListener("click", function () { select(r.id, true); });
     ul.append(li);
@@ -635,7 +656,7 @@ var drawInsp = function () {
   acts.append(skButton("Discuss", "pri", function () { discuss(r); }, { icon: "message" }));
   if (c.state !== "verified" && c.state !== "conflict") acts.append(skButton(c.state === "not_found" ? "Confirm not found" : "Verify", "quiet", function () { verify(r); }));
 
-  detail.append(skDots(skEl("p", "sk-lead"), [c.doc + " " + c.version, c.counterparty, c.title].filter(Boolean)), skEl("p", "rg-ans", answerText(c)));
+  detail.append(skDots(skEl("p", "sk-lead"), [c.doc + " " + c.version, c.counterparty, c.title].filter(Boolean)), skDots(skEl("p", "rg-ans"), String(answerText(c))));
   if (c.state === "conflict") {
     var call = skCall(detail, "fault", "alert-circle", "Conflict", "2 passages"), passages = skEl("div");
     [{ which: "primary", quote: c.quote, locator: c.locator, answer: c.quote_answer }, { which: "alt", quote: c.alt_quote, locator: c.alt_locator, answer: c.alt_answer }].forEach(function (p) {
@@ -643,17 +664,17 @@ var drawInsp = function () {
       gov.setAttribute("aria-label", p.locator + " governs");
       /* a passage with no reading of its own has no answer to stand for: Discuss it instead */
       if (!p.answer) { gov.disabled = true; gov.setAttribute("aria-disabled", "true"); }
-      pass.append(skEl("span", "rg-loc", p.locator), gov, skEl("p", "u-prose", "\u201c" + (p.quote || "") + "\u201d"));
+      pass.append(skDots(skEl("span", "rg-loc"), p.locator || ""), gov, skEl("p", "u-prose", "\u201c" + (p.quote || "") + "\u201d"));
       if (p.answer) pass.append(facts([["Reads", p.answer]]));
       passages.append(pass);
     });
     call.append(passages);
   } else if (cited(c).quote) {
-    var cite = function (cls, at, quote) { var q = skEl("div", "rg-cite" + cls); q.append(skEl("span", "rg-loc", at), skEl("p", "u-prose", "\u201c" + quote + "\u201d")); detail.append(q); };
+    var cite = function (cls, at, quote) { var q = skEl("div", "rg-cite" + cls); q.append(skDots(skEl("span", "rg-loc"), at || ""), skEl("p", "u-prose", "\u201c" + quote + "\u201d")); detail.append(q); };
     var on = cited(c), off = overruled(c);
     cite("", on.locator, on.quote);
     if (off) cite(" rg-over", "Overruled \u00b7 " + off.locator, off.quote || "");
-  } else detail.append(skEl("p", "rg-loc rg-searched", cited(c).locator));
+  } else detail.append(skDots(skEl("p", "rg-loc rg-searched"), cited(c).locator || ""));
 
   if (shows("details")) skSec(detail, "Details").append(facts([["State", TOKEN[c.state]], ["Reviewer", c.reviewer], ["Checked", c.checked]]));
 
@@ -665,7 +686,7 @@ var drawInsp = function () {
   if (wrap.children.length) skSec(detail, "Linked in Pill").append(wrap);
 
   var h = historyOf(r);
-  if (h.length && shows("history")) { var tl = skEl("div"); skSec(detail, "History", String(h.length)).append(tl); pill.ui.timeline(tl, { label: "History for " + c.doc + " " + c.question, events: h }); }
+  if (h.length && shows("history")) { var tl = skEl("div"); skSec(detail, "History", String(h.length)).append(tl); pill.ui.timeline(tl, { label: "History for " + c.doc + " " + c.question, events: h }); evenDots(tl, ".u-tl-d"); }
   Array.prototype.forEach.call(detail.querySelectorAll(".u-isec-t"), function (x) { if (shut.indexOf(x.textContent) >= 0) x.click(); });
 };
 
@@ -706,7 +727,10 @@ byId("rg-csv").addEventListener("click", exportCsv);
 byId("rg-more").addEventListener("click", function () { var r = row(state.sel); if (r) moreMenu(r, byId("rg-more")); });
 var redraw = function () { bar.update({ tabs: tabList(), active: state.tab }); drawTop(); drawList(); drawInsp(); split.update({}); };
 var wasList = asList();
-addEventListener("resize", function () { var now = asList(); if (now !== wasList) { wasList = now; drawList(); } });
+var fit = function () { var now = asList(); if (now !== wasList) { wasList = now; drawList(); } };
+addEventListener("resize", fit);
+// The separator moves the list with no resize of the window; out of sight it has no width to go by.
+if (typeof ResizeObserver === "function") new ResizeObserver(function () { requestAnimationFrame(function () { if (listEl.clientWidth) fit(); }); }).observe(listEl);
 // A setting changed while it is open: that one alone, so what was filtered here since stays.
 var prefs = skPrefs.now;
 skPrefs.follow(function (p) { if (p.start !== prefs.start) state.tab = p.start; state.sections = p.sections; prefs = p; redraw(); });

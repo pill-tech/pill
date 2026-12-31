@@ -27,11 +27,11 @@
 </main>
 <style>
 /*sheet:begin*/
-/* What every Kit 3 stock View adds to the kit, the same in all of them. */
-/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
 .sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
 .sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
-/* skDots: a line breaks between facts, never at a dot. */
+/* A line breaks between facts. */
 .sk-f, .sk-dot { display: inline-block; }
 .sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
 .sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
@@ -44,7 +44,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-attn-go > :last-child { color: var(--u-text-2); }
 .sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn .sk-t { font-weight: 600; }
-.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .sk-attn .sk-m > span { height: 16px; white-space: normal; }
 .sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
@@ -68,6 +68,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 :is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
 .sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .sk-e > .u-num { line-height: 20px; }
 .sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
@@ -99,7 +100,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-cell[data-fine]:hover { background: var(--u-panel); }
 .sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
 .sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
-/* One pane: nothing is beside the list, so nothing reads as chosen. */
+/* One pane: nothing reads as chosen. */
 .u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
 .u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
 .sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
@@ -110,13 +111,13 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 }
 @container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
 @container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
   .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
   .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
 }
 @container u-page (max-width: 350px) {
   .sk .u-acts > :nth-child(n+3) { display: none; }
-  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 }
 @media (forced-colors: active) {
   :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
@@ -129,6 +130,12 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .rv-line-t { display: block; line-height: 20px; overflow-wrap: anywhere; }
 .rv-line .sk-lead { display: block; margin-bottom: 0; }
 .rv-lab { color: var(--u-text-2); font-size: 12px; }
+/* A fact that does not fit goes whole, with its dot. */
+.sk-src > :last-child { height: 16px; white-space: normal; }
+.sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
+.or-id { white-space: nowrap; }
+.u-split:not([data-stack]) > .u-split-list { container: or-list / inline-size; }
+@container or-list (max-width: 480px) { .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; } }
 </style>
 <script>
 (function () {
@@ -230,6 +237,8 @@ var skPrefs = (function () {
   return p;
 })();
 /*parts:end*/
+/* A mid-dot typed in a title or a note takes the width the facts' dots have. */
+var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent.split(" \u00b7 "); if (w.length < 2 || n.children.length) return; n.textContent = ""; w.forEach(function (x, i) { if (i) n.append(skEl("span", "sk-dot", " \u00b7 ")); n.append(x); }); }); };
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
 var parts = function (list) { return list.filter(function (p) { return p !== null && p !== undefined && p !== ""; }); };
 var dotted = function (list) { return parts(list).join(" \u00b7 "); };
@@ -368,7 +377,7 @@ var V = {
   item: function (r) { return { title: r.role, meta: [said(signOf(r)), r.target ? r.late ? { text: fmtMonth(r.target), tone: "warn" } : fmtMonth(r.target) : null, width() <= 400 ? null : r.owner, r.postings ? word(r.postings, "posting", "postings") : null, r.alias] }; },
   attn: function (rows) {
     var u = rows.filter(function (r) { return r.unposted; });
-    if (u.length) return { k: "Unposted", hot: true, id: u.map(function (r) { return r.alias; }).join(", "), what: [word(u.length, "approved seat", "approved seats") + " with no posting yet"], row: u[0] };
+    if (u.length) return { k: "Unposted", hot: true, id: u.map(function (r) { return r.alias; }).join(", "), what: [word(u.length, "approved seat", "approved seats") + ", no posting"], row: u[0] };
     var m = rows.filter(function (r) { return r.multi; })[0];
     return m ? { k: "Counted once", id: m.alias, what: [word(m.postings, "posting", "postings") + " for one seat"], row: m } : null;
   },
@@ -614,7 +623,7 @@ var drawSrc = function () {
 };
 var drawAttn = function () {
   var a = V.attn(ROWS), s = a && V.attnSign(a);
-  skAttn(byId("attn"), a && { verb: "Inspect", title: dotted([a.k, a.id]), note: parts(a.what), icon: s[1], tone: s[0], open: function () { state.view = "overview"; select(a.row.id, true); }, discuss: function () { discussWith(V.brief(a.row)); } });
+  skAttn(byId("attn"), a && { verb: "Inspect", title: dotted([a.k, a.id]), note: parts(a.what), icon: s[1], tone: s[0], open: function () { state.view = "overview"; select(a.row.id, true); }, discuss: function () { discussWith(V.brief(a.row)); } }); var said = a && byId("attn").querySelector(".sk-t"); if (said) { said.textContent = ""; said.append(a.k, skEl("span", "sk-dot", " \u00b7 ")); a.id.split(", ").forEach(function (x, i, all) { if (i) said.append(" "); said.append(skEl("span", "or-id", x + (i < all.length - 1 ? "," : ""))); }); }
 };
 
 /* ---- the register: rows in their groups ---- */
@@ -726,9 +735,9 @@ var drawInsp = function (soft) {
   }
   var ev = V.history(r).concat(logged(r));
   if (views) {
-    n.history = ev.length; if (ev.length) pill.ui.timeline(PANELS.history, { label: "History of " + h.id, events: ev }); else PANELS.history.append(skEl("p", "u-muted", "No history yet"));
+    n.history = ev.length; if (ev.length) { pill.ui.timeline(PANELS.history, { label: "History of " + h.id, events: ev }); evenDots(PANELS.history, ".u-tl-d"); } else PANELS.history.append(skEl("p", "u-muted", "No history yet"));
     views.update({ tabs: viewList(n), active: state.view });
-  } else if (ev.length && shows("history")) { var tl = skEl("div"); skSec(o, "History", String(ev.length)).append(tl); pill.ui.timeline(tl, { label: "History of " + h.id, events: ev }); }
+  } else if (ev.length && shows("history")) { var tl = skEl("div"); skSec(o, "History", String(ev.length)).append(tl); pill.ui.timeline(tl, { label: "History of " + h.id, events: ev }); evenDots(tl, ".u-tl-d"); }
   Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
   if (had !== null && all().indexOf(before[at]) < 0) { var to = all().filter(function (b) { return named(b) === had; })[0] || acts.children[0]; if (to) to.focus(); }
 };

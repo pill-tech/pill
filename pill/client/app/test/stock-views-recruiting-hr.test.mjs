@@ -298,7 +298,7 @@ test("browser: each View says ready, draws its sample with its inspector, and no
         const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).display !== "none"; };
         const seen = (c) => !/rgba\(\d+, \d+, \d+, 0\)|transparent/.test(c);
         const boxed = [...document.querySelectorAll(".rv *")].filter(vis).filter((e) => !e.matches("kbd")).filter((e) => { const cs = getComputedStyle(e); return ["Top", "Right", "Bottom", "Left"].every((s) => parseFloat(cs["border" + s + "Width"]) > 0 && cs["border" + s + "Style"] !== "none" && seen(cs["border" + s + "Color"])); }).map((e) => e.className || e.tagName);
-        const square = [...document.querySelectorAll(".rv .u-btn, .rv .u-ib, .rv [role=tab], .rv .u-input")].filter(vis).filter((e) => { const r = e.getBoundingClientRect(); return parseFloat(getComputedStyle(e).borderTopLeftRadius) < Math.min(8, r.height / 2) - 0.5; }).map((e) => (e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 20));
+        const square = [...document.querySelectorAll(".rv button, .rv [role=tab], .rv .u-input")].filter(vis).filter((e) => !e.matches(".rv-line, .u-insp-link, .rv-row, .u-split-sep, .sk-attn-go")).filter((e) => { const r = e.getBoundingClientRect(); return parseFloat(getComputedStyle(e).borderTopLeftRadius) < r.height / 2 - 0.5; }).map((e) => (e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 20));
         // A word is on no fill but two: the chip that says the rows are made up, and a matrix's cell that needs a look.
         const badges = [...document.querySelectorAll(".rv .sk-w, .rv .rv-c, .rv .sk-f, .rv .sk-f > *, .rv .sk-attn .sk-t, .rv .sk-call *:not(.sk-acts *), .rv .rv-level, .rv .u-wrow-t")].filter(vis).filter((e) => seen(getComputedStyle(e).backgroundColor)).map((e) => (e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 20));
         const top = document.querySelector("#rv-list > .u-bar"), mid = (e) => { const b = e.getBoundingClientRect(); return b.top + b.height / 2; }, src = document.getElementById("rv-src").lastElementChild;
@@ -309,7 +309,7 @@ test("browser: each View says ready, draws its sample with its inspector, and no
       assert.deepEqual(shape.boxed, [], `${slug} outlined boxes`);
       const faultFills = await page.evaluate(() => { const probe = document.createElement("i"); probe.style.color = "var(--u-fault)"; document.body.append(probe); const fault = getComputedStyle(probe).color; probe.remove(); return [...document.querySelectorAll(".rv *")].filter((e) => { const bg = getComputedStyle(e).backgroundColor; return bg === fault; }).map((e) => e.className); });
       assert.deepEqual(faultFills, [], `${slug} --u-fault only on a word, never a fill`);
-      assert.deepEqual(shape.square, [], `${slug} controls with square corners`);
+      assert.deepEqual(shape.square, [], `${slug} controls that are not pills`);
       for (const b of shape.badges) assert.match(b, /ob-c:(Blocked|Late)$/, `${slug} words on a fill: ${b}`);
       assert.ok(shape.oneLine, `${slug} its header is one line, whole`);
       assert.equal(shape.edges.length, 1, `${slug} one left text edge: ${shape.edges}`);
@@ -969,8 +969,9 @@ const geometry = () => {
 };
 
 test("browser: a matrix is one grid: header and rows on the same lines at every width, and column one keeps to itself", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
-  // A View's own widths: 1100 is a 1440px window beside the app's sidebar, 760 a 1100px one (the register alone), 1600 a wide one.
-  for (const [slug, columns, rows] of [["onboarding", 9, 6], ["interview_debrief", 6, 6]]) for (const width of [760, 1100, 1240, 1600]) {
+  // A View's own widths: 1100 is a 1440px window beside the app's sidebar, 760 a 1100px one (the register alone), 1600 a wide one;
+  // Interview Debrief's is alone at 940 and just beside its inspector at 1010.
+  for (const [slug, columns, rows] of [["onboarding", 9, 6], ["interview_debrief", 6, 6]]) for (const width of slug === "interview_debrief" ? [760, 940, 1010, 1100, 1240, 1600] : [760, 1100, 1240, 1600]) {
     const page = await mount(slug, { width });
     const g = await page.evaluate(geometry);
     assert.deepEqual({ shown: g.shown, rows: g.rows, columns: g.columns }, { shown: true, rows, columns }, `${slug} at ${width}`);
@@ -998,7 +999,7 @@ test("browser: a matrix is one grid: header and rows on the same lines at every 
     await page.close();
   }
   // No room for the columns beside the inspector: words, never a squeezed grid. Seven milestones ask for the page itself sooner.
-  for (const [slug, width] of [["onboarding", 640], ["interview_debrief", 940]]) {
+  for (const [slug, width] of [["onboarding", 640], ["interview_debrief", 640]]) {
     const page = await mount(slug, { width });
     assert.equal((await page.evaluate(geometry)).shown, false, slug);
     assert.equal((await facts(page)).overflowX, 0);
@@ -1022,6 +1023,76 @@ test("browser: a matrix is one grid: header and rows on the same lines at every 
   page = await mount("hiring_pipeline", { width: 1100 });
   assert.ok((await page.evaluate(geometry)).ragged < 0.05, "a name starts on one line down the register");
   await page.close();
+});
+
+/** What holds the keyboard: a row's id, else what it says of itself. */
+const holder = (page) => page.evaluate(() => { const e = document.activeElement; return e.dataset.id ?? e.dataset.key ?? `${e.getAttribute("role") ?? e.tagName} ${e.textContent.trim().slice(0, 30)}`; });
+
+test("browser: Enter opens the matrix row that has the keyboard, and Back gives it back to that row, never to a tab", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
+  for (const slug of ["interview_debrief", "onboarding"]) {
+    // One pane at a tablet's width, nothing chosen yet: Tab stops on the first row, and Enter opens that one.
+    let page = await mount(slug, { width: 834, height: 1100 });
+    const ids = await page.evaluate(() => [...document.querySelectorAll(".rv-row")].map((r) => r.dataset.id));
+    const chosen = () => page.evaluate(() => [...document.querySelectorAll('.rv-row[aria-selected="true"], .u-wrow[aria-selected="true"]')].map((r) => r.dataset.id ?? r.dataset.key));
+    const showing = () => page.evaluate(() => document.getElementById("rv-split").dataset.show);
+    assert.equal(await page.evaluate(() => document.querySelector('.rv-row[tabindex="0"]').dataset.id), (await chosen())[0] ?? ids[0], slug);
+    for (const id of [ids[0], ids[3], ids[1]]) {
+      await page.focus(row(id));
+      await page.keyboard.press("Enter");
+      assert.deepEqual([await showing(), await chosen()], ["detail", [id]], `${slug}: Enter on ${id}`);
+      assert.doesNotMatch(await page.textContent("#rv-title"), /^Pick a/, `${slug}: ${id} is what the detail shows`);
+      assert.equal(await page.evaluate(() => document.activeElement.id), "rv-back");
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(80);
+      assert.deepEqual([await showing(), await holder(page)], ["list", id], `${slug}: Back from ${id}`);
+    }
+    await page.close();
+    // A phone's rows are the kit's own.
+    page = await mount(slug, { width: 390, height: 844, frame: "phone" });
+    const key = await page.evaluate(() => [...document.querySelectorAll(".u-wrow[data-key]")][2].dataset.key);
+    await page.tap(row(key));
+    await page.click("#rv-back");
+    await page.waitForTimeout(80);
+    assert.deepEqual([await showing(), await holder(page)], ["list", key], `${slug}: Back on a phone`);
+    await page.close();
+  }
+});
+
+test("browser: a matrix follows the separator: a list once it is 640px or less, a matrix again past that, its keys and its mark with it", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
+  for (const slug of ["interview_debrief", "onboarding"]) {
+    const page = await mount(slug, { width: 1180 });
+    const drawn = () => page.evaluate(() => { const seen = (q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length); return { wide: document.getElementById("rv-list").clientWidth > 640, matrix: seen(".rv-row").length, list: seen(".u-wrow[data-key]").length, chosen: seen('.rv-row[aria-selected="true"], .u-wrow[aria-selected="true"]').map((r) => r.dataset.id ?? r.dataset.key) }; });
+    const drag = async (by) => { const s = await page.locator(".u-split-sep").boundingBox(), x = Math.floor(s.x); await page.mouse.move(x, 400); await page.mouse.down(); await page.mouse.move(x + by / 2, 400); await page.mouse.move(x + by, 400); await page.mouse.up(); await page.waitForTimeout(120); };
+    let d = await drawn();
+    assert.ok(d.wide && d.matrix === 6 && d.list === 0, `${slug} at first: ${JSON.stringify(d)}`);
+    await drag(-260);
+    d = await drawn();
+    assert.ok(!d.wide && d.matrix === 0 && d.list > 0, `${slug} dragged narrow: ${JSON.stringify(d)}`);
+    // The row pressed is the one marked, and the arrows move that mark.
+    const keys = await page.evaluate(() => [...document.querySelectorAll(".u-wrow[data-key]")].map((r) => r.dataset.key));
+    await page.click(`${row(keys[1])} >> visible=true`);
+    assert.deepEqual((await drawn()).chosen, [keys[1]], slug);
+    // Past a group's heading, where one stands between.
+    for (let i = 0; i < 2 && (await holder(page)) !== keys[2]; i++) await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(400);
+    assert.deepEqual([(await drawn()).chosen, await holder(page)], [[keys[2]], keys[2]], `${slug}: an arrow after the drag`);
+    await drag(260);
+    d = await drawn();
+    assert.ok(d.wide && d.matrix === 6 && d.list === 0, `${slug} dragged wide: ${JSON.stringify(d)}`);
+    assert.deepEqual(d.chosen, [keys[2]], slug);
+    await page.close();
+  }
+});
+
+test("browser: an anchor in Interview Debrief's matrix takes the lines it needs, none cut", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
+  for (const width of [1180, 1194, 834]) {
+    const page = await mount("interview_debrief", { width });
+    const lines = await page.evaluate(() => [...document.querySelectorAll(".rv-row .sk-m")].map((m) => { const g = document.createRange(); g.selectNodeContents(m); return { tall: Math.round(g.getBoundingClientRect().height), room: Math.round(m.getBoundingClientRect().height), cut: m.scrollHeight > m.clientHeight + 1 || [...m.querySelectorAll("*")].some((e) => e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).display !== "inline") }; }));
+    assert.equal(lines.length, 6);
+    assert.ok(lines.every((l) => !l.cut && l.tall <= l.room + 1), `at ${width}: ${JSON.stringify(lines)}`);
+    if (width < 1190) assert.ok(lines.some((l) => l.room > 20), `at ${width}: one wraps, or this proves nothing: ${JSON.stringify(lines)}`);
+    await page.close();
+  }
 });
 
 test("browser: on a phone every action is reachable: the first at the foot, the rest under More", { skip: !LIVE && "set CHROME for the browser lane" }, async () => {
