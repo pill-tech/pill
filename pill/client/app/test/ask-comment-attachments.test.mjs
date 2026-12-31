@@ -191,7 +191,7 @@ test("a file going up shows itself as its preview only when it is a raster pictu
   assert.equal(U.previewsItself("image/png", 10), true);
   assert.equal(U.previewsItself("image/jpeg", U.THUMB_MOST), true);
   assert.equal(U.previewsItself("image/png", U.THUMB_MOST + 1), false, "too large to hold for a thumbnail");
-  for (const mime of ["image/svg+xml", "IMAGE/SVG+XML", "application/pdf", ""]) assert.equal(U.previewsItself(mime, 10), false, mime);
+  for (const mime of ["image/svg+xml", "IMAGE/SVG+XML", "image/svg+xml; charset=utf-8", "image/vnd.dxf", "Image/X-DWG", "image/dwg", "application/pdf", ""]) assert.equal(U.previewsItself(mime, 10), false, mime);
 });
 
 test("a row of Needs you: no tick while the comment's file goes up, and its own words say the comment goes", async () => {

@@ -5,15 +5,15 @@
 import { For } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { isPictureType } from "../deliverables/adapters/routing";
 
 export type FileTab = { id: string; name: string; media: string };
 
 const ICONS: ReadonlyArray<[RegExp, string]> = [
-  [/^image\//, "i-img"],
   [/csv|sheet|excel/, "i-tbl"],
   [/^video\//, "i-play"],
 ];
-export const fileIcon = (media: string): string => ICONS.find(([re]) => re.test(media))?.[1] ?? "i-doc";
+export const fileIcon = (media: string): string => (isPictureType(media) ? "i-img" : (ICONS.find(([re]) => re.test(media))?.[1] ?? "i-doc"));
 
 export function FileTabs(props: { files: readonly FileTab[]; at: string | null; label: string; panel: (id: string) => string; onPick: (id: string) => void }): JSX.Element {
   let line: HTMLDivElement | undefined;

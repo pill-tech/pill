@@ -10,6 +10,7 @@ import { localeNow } from "../i18n/current";
 import { dayWords, timeWords } from "../i18n/timeWords";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/chat";
+import { isCadImage, isPictureType } from "../deliverables/adapters/routing";
 import { readFeedCard } from "./cards";
 import type { FeedCard } from "./cards";
 
@@ -338,7 +339,7 @@ export function readFeed(raw: unknown): Feed {
       if (!id) return [];
       const media = s(o.media_type);
       const src = s(o.src);
-      return [{ id, name: s(o.name), media_type: media, image: o.image === true || (o.image === undefined && media.startsWith("image/")), ...(/^(data|blob):/.test(src) ? { src } : {}) }];
+      return [{ id, name: s(o.name), media_type: media, image: o.image === true ? !isCadImage(media) : o.image === undefined && isPictureType(media), ...(/^(data|blob):/.test(src) ? { src } : {}) }];
     });
   const messages: FeedMessage[] = (Array.isArray(a.messages) ? a.messages : []).flatMap((m) => {
     const o = (m && typeof m === "object" ? m : {}) as Record<string, unknown>;

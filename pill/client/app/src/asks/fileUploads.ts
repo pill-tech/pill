@@ -12,6 +12,7 @@ import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { plainReason } from "../attach/format";
 import { UploadStopped, inTurn, uploadFile } from "../attach/transfer";
+import { isPictureType, mimeOf } from "../deliverables/adapters/routing";
 import { heldNow, hold, holdFrom, onLetGo, revokeThumb } from "./held";
 import type { HeldFile } from "./held";
 import { FILE_PART_MOST } from "./fileWords";
@@ -44,12 +45,12 @@ export type Upload = {
 export const THUMB_MOST = 20 * 1024 * 1024;
 
 /**
- * Whether a file going up shows itself as its preview: a picture of at most `THUMB_MOST`, never an SVG (drawn from a
- * `blob:` address, opened in a tab of its own, it would run its scripts as the app: `md/imageRef.ts`).
+ * Whether a file going up shows itself as its preview: a picture of at most `THUMB_MOST`, never a CAD drawing (no browser
+ * draws one) or an SVG (drawn from a `blob:` address, opened in a tab of its own, it would run its scripts as the app:
+ * `md/imageRef.ts`).
  */
 export function previewsItself(mime: string, size: number): boolean {
-  const m = mime.trim().toLowerCase();
-  return m.startsWith("image/") && m !== "image/svg+xml" && size <= THUMB_MOST;
+  return isPictureType(mime) && mimeOf(mime) !== "image/svg+xml" && size <= THUMB_MOST;
 }
 
 const [list, setList] = createSignal<readonly Upload[]>([], { ownedWrite: true });

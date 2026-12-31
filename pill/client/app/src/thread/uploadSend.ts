@@ -15,6 +15,7 @@ import { directUpload, hubPipelinesUploads, relayFragment } from "../files/strea
 import { plainReason } from "../attach/format";
 import type { InlineCarried, PendingNote, PendingRef } from "../attach/format";
 import { DIRECT_UPLOAD_MIN, UploadStopped, inTurn, pieceBytes, uploadFile } from "../attach/transfer";
+import { isPictureType } from "../deliverables/adapters/routing";
 import { holdReload } from "../shell/unsaved";
 import type { Unsaved } from "../shell/unsaved";
 import { announce } from "../shell/Announcer";
@@ -224,7 +225,7 @@ export class UploadHandle {
 
   private hold(f: File): void {
     localFiles.set(this.resolved()?.id ?? this.id, f);
-    if (!this.thumb() && f.type.startsWith("image/") && f.size <= THUMB_MOST) {
+    if (!this.thumb() && isPictureType(f.type) && f.size <= THUMB_MOST) {
       const url = URL.createObjectURL(f);
       this.set.thumb(url);
       thumbs.set(this.id, url);

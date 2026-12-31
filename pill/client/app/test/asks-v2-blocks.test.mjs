@@ -80,6 +80,7 @@ test("media and places in words, as pure functions: what may be shown, what it i
   assert.equal(M.mediaKindOf({ src: "a/b.bin", media_kind: "audio" }), "audio", "as it says first");
   assert.equal(M.mediaKindOf({ src: `sha256:${"ab".repeat(32)}` }), "image");
   assert.equal(M.mediaKindOf({ src: "a/b.bin" }), null);
+  for (const src of ["a/plan.dxf", `sha256:${"ab".repeat(32)}`]) assert.equal(M.mediaKindOf({ src, mime: "image/vnd.dxf" }), null, `a drawing no browser draws: ${src}`);
   assert.equal(M.mediaName({ src: `sha256:${"ab".repeat(32)}` }), "Picture", "never a hash");
   assert.equal(M.mediaName({ src: "pill-att://att_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "Clip"), "Clip", "never an attachment's id");
   assert.equal(M.mediaName({ src: "shots/hero.png" }), "hero.png");

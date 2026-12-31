@@ -78,6 +78,9 @@ const MIME: Record<string, MediaKind> = {
 /** A DXF or DWG typed as the picture it is by type alone (`image/vnd.dxf`, `image/vnd.dwg` and their kin): no browser draws one. */
 export const isCadImage = (mime: string): boolean => /^image\/(vnd\.|x-)?(dxf|dwg)$/.test(mimeOf(mime));
 
+/** Whether a type is a picture's, for a chip's mark or preview: any `image/` type but a CAD drawing's (`isCadImage`). */
+export const isPictureType = (mime: string): boolean => mimeOf(mime).startsWith("image/") && !isCadImage(mime);
+
 /**
  * The adapter kind for a file, by extension first (a hub may name a file `application/octet-stream`), then MIME type.
  * Office files (and anything else) are none here: DL-2B1's Office adapter and the surface's own fallback take them.

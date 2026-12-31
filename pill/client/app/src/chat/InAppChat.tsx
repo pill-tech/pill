@@ -36,6 +36,7 @@ import { decideLowBandwidth } from "../lowBandwidth";
 import { LocalImage } from "../md/LocalImage";
 import { imageRef } from "../md/imageRef";
 import { uploadFile } from "../attach/transfer";
+import { isPictureType } from "../deliverables/adapters/routing";
 import { appendDraft, consumeInAppDraft, onShareHandoff } from "../platform/shareHandoff";
 import { InAppCard } from "./InAppCard";
 import { ChatApproval } from "./ChatApproval";
@@ -322,7 +323,7 @@ export function InAppChat(): JSX.Element {
     if (paused()) return;
     for (const file of Array.from(list ?? [])) {
       const key = `f${++made}`;
-      const image = file.type.startsWith("image/");
+      const image = isPictureType(file.type);
       const local = image && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
       setFiles((fs) => [...fs, { key, id: "", name: file.name || t("assistant.file"), media_type: file.type || "application/octet-stream", image, local, up: true }]);
       if (usingStandIn()) {

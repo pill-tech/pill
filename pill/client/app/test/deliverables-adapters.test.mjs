@@ -117,7 +117,7 @@ test("CAD is no adapter's, whatever type it is given: the fallback card has its 
     igs: ["model/iges"],
     dxf: ["image/vnd.dxf", "image/x-dxf", "image/dxf", "application/dxf"],
     // By its type it says it is a picture, which no browser draws (#59269 minor 3).
-    dwg: ["image/vnd.dwg", "image/x-dwg"],
+    dwg: ["image/vnd.dwg", "image/x-dwg", "image/dwg"],
   };
   for (const [ext, mimes] of Object.entries(CAD)) {
     // By its name, whatever type it was sent as (a STEP file is plain text); and by its own type, with no name to go by.
@@ -125,6 +125,9 @@ test("CAD is no adapter's, whatever type it is given: the fallback card has its 
     assert.equal(R.kindFor("", `.${ext.toUpperCase()}`), null, ext);
     for (const mime of mimes) assert.equal(R.kindFor(mime, ""), null, mime);
   }
+  // Nor a picture, for a chip's mark or its preview.
+  for (const mime of [...CAD.dxf, ...CAD.dwg, "Image/Vnd.DXF; charset=utf-8", "application/pdf", ""]) assert.equal(R.isPictureType(mime), false, mime);
+  for (const mime of ["image/png", "IMAGE/JPEG; q=1", "image/svg+xml", "image/heic", "image/tiff"]) assert.equal(R.isPictureType(mime), true, mime);
   // Nor any other model three.js has no loader for here.
   for (const mime of ["model/vnd.usdz+zip", "model/3mf"]) assert.equal(R.kindFor(mime, ""), null, mime);
   for (const f of ["Model3dAdapter.tsx", "safety.ts", "routing.ts"]) assert.doesNotMatch(code(f), /being prepared|converted|Check again|derived|NotReady/i, f);
