@@ -24,15 +24,43 @@ export function cutTo(text: string, most: number, f: Limited): string {
   return text.slice(0, end);
 }
 
-/** Holds what is typed or pasted in `el` to `f`'s `max_len`, as `maxlength` does: what is put in is cut, not what follows it. */
+/**
+ * `now` as the edit of `was` that left the caret at `caret`: the words put in, and those before and after them, which `was`
+ * begins and ends with. A browser may leave the caret elsewhere (WebKit, after a drop): then by the words alone.
+ */
+function put(was: string, now: string, caret: number): { before: string; given: string; after: string } {
+  const [a, b] = [[...was], [...now]];
+  const short = Math.min(a.length, b.length);
+  let head = 0;
+  while (head < short && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < short && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const same = Math.min(head + tail, short);
+  const rest = Math.min(tail, [...now.slice(caret)].length);
+  const end = same - rest <= head ? rest : same - head;
+  return { before: b.slice(0, same - end).join(""), given: b.slice(same - end, b.length - end).join(""), after: b.slice(b.length - end).join("") };
+}
+
+/**
+ * Holds what is typed or pasted in `el` to `f`'s `max_len`, as `maxlength` does: what is put in is cut, never what was there,
+ * even a value already longer.
+ */
 export function holdToMaxLen(el: HTMLInputElement | HTMLTextAreaElement, f: Limited): void {
   const most = f.max_len;
   if (most == null || most < 0) return;
+  /** The field before the edit under way: before all of an input method's words, not each of its steps. */
+  let was = { value: el.value, start: 0, end: 0 };
+  let composing = false;
+  const keep = () => void (was = { value: el.value, start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0 });
   // Cut before it goes in, so the field's own undo still works (setting `value` empties it).
   el.addEventListener("beforeinput", (e) => {
-    if (!(e instanceof InputEvent) || !e.cancelable || e.isComposing || e.data == null || (e.inputType !== "insertText" && e.inputType !== "insertFromPaste")) return;
-    const kept = el.value.slice(0, el.selectionStart ?? 0) + el.value.slice(el.selectionEnd ?? 0);
-    const given = e.data.replace(/\r\n?/g, "\n");
+    if (!(e instanceof InputEvent) || e.isComposing || composing) return;
+    keep();
+    // Enter in a box of several lines has no `data`.
+    const words = e.inputType === "insertLineBreak" && el instanceof HTMLTextAreaElement ? "\n" : e.inputType === "insertText" || e.inputType === "insertFromPaste" ? e.data : null;
+    if (!e.cancelable || words == null) return;
+    const kept = was.value.slice(0, was.start) + was.value.slice(was.end);
+    const given = words.replace(/\r\n?/g, "\n");
     const fits = cutTo(given, most - count(kept, f), f);
     if (fits === given) return;
     e.preventDefault();
@@ -40,17 +68,29 @@ export function holdToMaxLen(el: HTMLInputElement | HTMLTextAreaElement, f: Limi
   });
   // What can't be cut before: an input method's words once they are settled, a drop, a keyboard's correction.
   const cut = (): boolean => {
-    const over = count(el.value, f) > most;
-    if (over) {
-      const at = el.selectionEnd ?? el.value.length;
-      const after = el.value.slice(at);
-      const before = cutTo(el.value.slice(0, at), most - count(after, f), f);
-      el.value = before + after;
-      el.setSelectionRange(before.length, before.length);
+    const now = el.value;
+    const had = count(was.value, f);
+    // Over, but no longer than it was: letters deleted, or an input method's words taken back.
+    if (count(now, f) <= Math.max(most, had)) return false;
+    if (had > most) {
+      el.value = was.value;
+      el.setSelectionRange(was.start, was.end);
+      return true;
     }
-    return over;
+    const { before, given, after } = put(was.value, now, el.selectionEnd ?? now.length);
+    const kept = before + cutTo(given, most - count(before + after, f), f);
+    el.value = kept + after;
+    el.setSelectionRange(kept.length, kept.length);
+    return true;
   };
+  el.addEventListener("compositionstart", () => {
+    keep();
+    composing = true;
+  });
   // Captured: cut before the field's own `input` listener reads it.
-  el.addEventListener("input", (e) => void (e instanceof InputEvent && !e.isComposing && e.inputType.startsWith("insert") && cut()), true);
-  el.addEventListener("compositionend", () => void (cut() && el.dispatchEvent(new Event("input", { bubbles: true }))));
+  el.addEventListener("input", (e) => void (e instanceof InputEvent && !e.isComposing && !composing && e.inputType.startsWith("insert") && cut()), true);
+  el.addEventListener("compositionend", () => {
+    composing = false;
+    if (cut()) el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }

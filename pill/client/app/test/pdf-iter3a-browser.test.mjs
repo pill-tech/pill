@@ -38,10 +38,11 @@ const HAVE_ENGINE = existsSync(resolve(SRC, "deliverables/pdf/wasm/pill_pdf_wasm
  * An application form of three pages, written by hand as a form-filling app writes one: on page 1 two 12pt text fields
  * (a name and a city), a tall multi-line field, a 10pt checkbox and a two-button radio group (each with its on and off
  * appearances); pages 2 and 3 a chapter each; and bookmarks (Application, with Terms under it, Pricing, Appendix).
- * `most`: the text fields take that many characters, and the city is a password.
+ * `most`: the text fields take that many characters, and the city is a password. `held`: what the name and the notes hold.
  */
-function formPdf({ most = 0 } = {}) {
+function formPdf({ most = 0, held = "" } = {}) {
   const limit = most ? `/MaxLen ${most}` : "";
+  const value = held && `/V(${held})`;
   const page = (words) => `BT /F1 20 Tf 72 740 Td (${words}) Tj ET BT /F1 11 Tf 72 716 Td (Name) Tj ET BT /F1 11 Tf 72 696 Td (City) Tj ET`;
   const c1 = `${page("Application form")} BT /F1 11 Tf 90 521 Td (I agree to the terms) Tj ET BT /F1 11 Tf 90 501 Td (Basic) Tj ET BT /F1 11 Tf 168 501 Td (Premium) Tj ET`;
   const c2 = "BT /F1 20 Tf 72 740 Td (Chapter 2: Pricing) Tj ET BT /F1 12 Tf 72 700 Td (Basic 40 a month, Premium 90 a month.) Tj ET";
@@ -55,9 +56,9 @@ function formPdf({ most = 0 } = {}) {
     /* 3 */ "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
     /* 4 */ "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 5 0 R/Annots[6 0 R 7 0 R 8 0 R 9 0 R 13 0 R 14 0 R]>>",
     /* 5 */ stream(c1),
-    /* 6 */ `<</Type/Annot/Subtype/Widget/FT/Tx${limit}/T(applicant.name)/Rect[120 712 360 724]/P 4 0 R/DA(/Helv 10 Tf 0 g)/F 4>>`,
+    /* 6 */ `<</Type/Annot/Subtype/Widget/FT/Tx${limit}${value}/T(applicant.name)/Rect[120 712 360 724]/P 4 0 R/DA(/Helv 10 Tf 0 g)/F 4>>`,
     /* 7 */ `<</Type/Annot/Subtype/Widget/FT/Tx${limit && `${limit}/Ff 8192`}/T(applicant.city)/Rect[120 692 360 704]/P 4 0 R/DA(/Helv 10 Tf 0 g)/F 4>>`,
-    /* 8 */ `<</Type/Annot/Subtype/Widget/FT/Tx/Ff 4096${limit}/T(notes)/Rect[72 560 540 660]/P 4 0 R/DA(/Helv 10 Tf 0 g)/F 4>>`,
+    /* 8 */ `<</Type/Annot/Subtype/Widget/FT/Tx/Ff 4096${limit}${value}/T(notes)/Rect[72 560 540 660]/P 4 0 R/DA(/Helv 10 Tf 0 g)/F 4>>`,
     /* 9 */ `<</Type/Annot/Subtype/Widget/FT/Btn/T(agree)/V/Off/Rect[72 518 82 528]/P 4 0 R/F 4${ap("Yes")}>>`,
     /* 10 */ stream(on, "/Type/XObject/Subtype/Form/BBox[0 0 10 10]"),
     /* 11 */ stream("", "/Type/XObject/Subtype/Form/BBox[0 0 10 10]"),
@@ -124,6 +125,7 @@ function w9Pdf() {
 const FILES = {
   "/f/form.pdf": formPdf(),
   "/f/limits.pdf": formPdf({ most: 8 }),
+  "/f/over.pdf": formPdf({ most: 8, held: "ABCDEFGHIJKL" }),
   // Its second text field a name too, of another party (as many letters, so the file's offsets hold).
   "/f/parties.pdf": Buffer.from(Buffer.from(formPdf()).toString("latin1").replace("(applicant.city)", "(recipient.name)"), "latin1"),
   "/f/w9.pdf": w9Pdf(),
@@ -244,6 +246,15 @@ async function openChrome(url, flags = []) {
     for (let i = 1; i <= text.length; i++) await send("Input.imeSetComposition", { text: text.slice(0, i), selectionStart: i, selectionEnd: i }, sessionId);
     await type(text);
   };
+  /** An input method's words taken back before they are settled. */
+  const composeAndCancel = async (text) => {
+    for (const t of [text, ""]) await send("Input.imeSetComposition", { text: t, selectionStart: t.length, selectionEnd: t.length }, sessionId);
+  };
+  /** `text` dragged in from another app and dropped at `p`. */
+  const drop = async (text, p) => {
+    const data = { items: [{ mimeType: "text/plain", data: text }], dragOperationsMask: 1 };
+    for (const type of ["dragEnter", "dragOver", "drop"]) await send("Input.dispatchDragEvent", { type, x: p.x, y: p.y, data }, sessionId);
+  };
   const shot = async (path) => {
     const g = await send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: viewport.width, height: viewport.height, scale: 1 } }, sessionId);
     writeFileSync(path, Buffer.from(g.data, "base64"));
@@ -266,7 +277,7 @@ async function openChrome(url, flags = []) {
   };
   /** The mouse moved with no button held: what it is over is pointed at (hover). */
   const hover = (p) => mouse("mouseMoved", p.x, p.y, { button: "none" });
-  return { run, until, drag, click, doubleClick, press, moveTo, release, hover, touchDrag, key, type, command, paste, compose, shot, size, close, said, requests };
+  return { run, until, drag, click, doubleClick, press, moveTo, release, hover, touchDrag, key, type, command, paste, compose, composeAndCancel, drop, shot, size, close, said, requests };
 }
 
 const ENTRY = `import { render } from "@solidjs/web";
@@ -630,6 +641,73 @@ describe("Iter 3A PDF Acrobat parity in Chrome (a mouse)", { skip: RUN }, () => 
       await enter("applicant.city");
       await page.paste("\u200EABCDEFGH");
       assert.equal(await held(), "\u200EABCDEFG", "in a password each counts");
+      assert.deepEqual(page.said, []);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("a field already past its `/MaxLen` keeps its words: what is put in goes, never what was there; Enter in a full one keeps its undo", async () => {
+    const h = await harness(FINE_FLAGS);
+    const { page } = h;
+    try {
+      const open = async (file) => {
+        await openEditor(page, { placement: "fullpage", theme: "dark", fileUrl: file });
+        await chooseTool(page, "Fill form");
+        await page.until(`document.querySelectorAll(".pdfe-overlay [data-field]").length === 6`);
+      };
+      const enter = async (name) => {
+        await page.click(await centerOf(page, `.pdfe-overlay [data-field="${name}"]`));
+        await page.until(`document.activeElement?.dataset.field === "${name}"`);
+      };
+      const held = () => page.run(`document.activeElement.value`);
+      const select = (from, to = from) => page.run(`(document.activeElement.setSelectionRange(${from}, ${to}), true)`);
+      const caret = () => page.run(`document.activeElement.selectionStart`);
+      /** Among the field's first letters. */
+      const among = (name) => page.run(`(() => { const r = document.querySelector('.pdfe-overlay [data-field="${name}"]').getBoundingClientRect(); return { x: r.left + 24, y: r.top + Math.min(r.height / 2, 9) }; })()`);
+      const long = "ABCDEFGHIJKL";
+      await open("/f/over.pdf");
+      for (const name of ["applicant.name", "notes"]) {
+        await enter(name);
+        assert.equal(await held(), long);
+        await select(2);
+        await page.compose("かき");
+        assert.deepEqual([await held(), await caret()], [long, 2], `${name}: composed`);
+        await page.composeAndCancel("か");
+        assert.deepEqual([await held(), await caret()], [long, 2], `${name}: composed and taken back`);
+        await page.drop("wxyz", await among(name));
+        assert.equal(await held(), long, `${name}: dropped`);
+        await select(2);
+        await page.type("Z");
+        await page.paste("yz");
+        assert.equal(await held(), long, `${name}: typed and pasted`);
+        await page.run(`(document.activeElement.blur(), true)`);
+        await new Promise((r) => setTimeout(r, 300));
+        assert.equal(await page.run(`window.__staged()`), false, `${name}: nothing to save`);
+        // Letters still go, though it stays too long.
+        await enter(name);
+        await select(3);
+        await page.key("Backspace");
+        assert.equal(await held(), "ABDEFGHIJKL");
+        await page.run(`(document.activeElement.blur(), true)`);
+        await page.until(`window.__staged()`);
+        await page.run(`window.__btn("Undo").click()`);
+        await page.until(`!window.__staged()`);
+      }
+      await open("/f/limits.pdf");
+      for (const name of ["applicant.name", "notes"]) {
+        await enter(name);
+        await page.type("ABCDEF");
+        await page.drop("wxyz", await among(name));
+        assert.match(await held(), /^A.*wx.*F$/, `${name}: dropped among its letters`);
+        assert.equal((await held()).replace("wx", ""), "ABCDEF", `${name}: only what was dropped is cut`);
+      }
+      await page.run(`(document.activeElement.select(), true)`);
+      await page.type("ABCDEFGH");
+      await page.key("Enter");
+      assert.equal(await held(), "ABCDEFGH", "Enter in a full field");
+      await page.command("undo");
+      assert.notEqual(await held(), "ABCDEFGH", "what was typed is still undone");
       assert.deepEqual(page.said, []);
     } finally {
       await h.close();
