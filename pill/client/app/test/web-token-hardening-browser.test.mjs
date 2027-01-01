@@ -385,8 +385,86 @@ test("over https: paired by a link, its cookie is this host's alone and never se
   assert.deepEqual(await page.run(`__pill.the().status.authLost`), [], "by its session");
   await chrome.cdp.send("Storage.clearCookies", {});
   await reload(page);
-  assert.deepEqual(await page.run(`__pill.the().status.authLost`), ["session"], "by its key");
+  // The session is given up as soon as the line is up, there being no token to ask for another with: lost, or let go of.
+  assert.ok(await page.run(`__pill.the().status.authLost.includes('session') || !(${AUTH})?.session`), "by its key");
   await close(page);
+  await forget(at);
+});
+
+/** The hub over https, as a proxy in front of it gives it: its address. */
+async function secured() {
+  const { cert, key } = makeTestTls(mkdtempSync(join(dir, "tls-")), { quiet: true });
+  return `https://pill.localhost:${await fronted((on) => createTls({ cert: readFileSync(cert), key: readFileSync(key) }, on), "127.0.0.1")}`;
+}
+
+/** Pairs by a link this hub makes, in `page` (one on its sign-in page already) or a page of its own. */
+async function paired(at, page = null) {
+  const link = cmd("device.pair_link", { via: "local" });
+  const to = `${at}/#k=${link.hub_key}&t=${link.token}`;
+  if (page) await page.run(`(location.href = ${J(to)}, true)`);
+  else page = await open(to);
+  await page.until(`document.querySelector('.gpw[data-pairing]')?.dataset.pairing === 'waiting'`, 30_000);
+  const [request] = rows("workspace")[0].pairing_requests.filter((r) => r.state === "waiting");
+  cmd("device.approve_pairing", { request: request.id });
+  return page;
+}
+
+/** "Disconnect & sign out this device", as a person does it: in Settings, and its confirm. */
+async function signOut(page) {
+  // Gone to until it is there: a page that only now paired may still be settling where it is.
+  const to = J("#/settings/general");
+  await page.until(`(location.hash === ${to} || (location.hash = ${to}), !!document.querySelector('[data-sign-out-here] button'))`, 30_000);
+  await page.run(`(document.querySelector('[data-sign-out-here] button').click(), true)`);
+  const ok = `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign out')`;
+  await page.until(`!!${ok}`, 15_000);
+  await page.run(`(${ok}.click(), true)`);
+  await page.until(SIGNED_OUT, 30_000);
+}
+
+/** The devices whose keys the browser holds, read on a connection of its own; longer than `ms` is a store held up. */
+const keysKept = (page, ms = 5_000) =>
+  page.run(`new Promise((r, j) => { setTimeout(() => j(new Error('pill-auth held up')), ${ms}); const o = indexedDB.open('pill-auth'); o.onerror = () => j(o.error); o.onsuccess = () => { const db = o.result; const end = (v) => (db.close(), r(v)); if (!db.objectStoreNames.contains('devices')) return end([]); const g = db.transaction('devices').objectStore('devices').getAll(); g.onsuccess = () => end(g.result.map((k) => k.device)); g.onerror = () => end(null); }; })`);
+
+test("signed out with a second tab open, and paired again beside it: signed in, and again once reloaded, its keys read at once", async () => {
+  const at = await secured();
+  const one = await paired(at);
+  await one.until(UP, 30_000);
+  const was = await hardened(one, null, ["session", "key", "sealed"]);
+  const two = await open(`${at}/`);
+  await two.until(UP, 30_000);
+  await signOut(one);
+  await two.until(`!!__pill.the().status.signedOut`, 15_000);
+  for (const page of [one, two]) {
+    await page.navigate(`${at}/`);
+    await page.until(SIGNED_OUT, 30_000);
+  }
+  assert.deepEqual(await keysKept(one), [], "nothing is left of the device signed out");
+  assert.ok(rows("device").find((d) => d.id === was.device)?.revoked, "the hub has it signed out");
+
+  // The second tab stays on its sign-in page throughout.
+  await paired(at, one);
+  await one.until(UP, 30_000);
+  const now = await hardened(one, null, ["session", "key", "sealed"]);
+  assert.notEqual(now.device, was.device);
+  // The record its key was made beside goes last: loaded again before that, it would stay until it is swept (`sweepKeys`).
+  await until(async () => (await keysKept(one)).length === 1, "one record of the device's keys");
+  await one.navigate(`${at}/`);
+  await one.until(UP, 30_000);
+  assert.deepEqual(await one.run(`__pill.the().status.authLost`), []);
+  for (const page of [one, two]) assert.deepEqual(await keysKept(page), [now.device]);
+  assert.equal(await two.run(SIGNED_OUT), true, "not reloaded, it is where it was");
+  // By its key too, which is read from that store: with no cookie, and no token sealed, there is no other way in.
+  assert.equal(await one.run(DROP_SEALED), 1);
+  await chrome.cdp.send("Storage.clearCookies", {});
+  await one.navigate(`${at}/`);
+  await one.until(UP, 30_000);
+  assert.equal(await one.run(`__pill.the().status.device`), now.device);
+  // And the second tab, once it is loaded again, is the device the first one paired.
+  await two.navigate(`${at}/`);
+  await two.until(UP, 30_000);
+  assert.equal(await two.run(`__pill.the().status.device`), now.device);
+  await close(one);
+  await close(two);
   await forget(at);
 });
 
