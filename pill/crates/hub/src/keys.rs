@@ -276,6 +276,10 @@ pub struct Keys {
     /// Each password manager's lock on the names of its items
     /// ([`crate::vault_sync::names_held`]).
     pub(crate) provider_names: Mutex<HashMap<VaultProvider, Arc<tokio::sync::Mutex<()>>>>,
+    /// How many have asked for a lock of `provider_names` and are not in its
+    /// queue yet. Counted up with `provider_names` held, as they ask.
+    #[cfg(test)]
+    pub(crate) names_unqueued: std::sync::atomic::AtomicUsize,
     /// What the Vault password has unlocked now (VP-1): one item for one
     /// use by one thread, and Settings while it is open. In memory alone.
     pub(crate) unlocks: crate::vault_unlock::Unlocks,
@@ -825,6 +829,8 @@ impl Keys {
             scrub_owed: AtomicBool::new(false),
             moving: std::sync::OnceLock::new(),
             provider_names: Mutex::default(),
+            #[cfg(test)]
+            names_unqueued: Default::default(),
             unlocks: crate::vault_unlock::Unlocks::default(),
         })
     }

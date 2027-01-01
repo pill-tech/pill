@@ -504,10 +504,14 @@ async fn a_cancel_racing_the_commit_is_either_called_off_whole_or_swapped_whole(
             }
         };
         let plan = tokio::time::timeout(Duration::from_secs(60), update::run_cancellable(&ctx, &the_order, &report, drain, &cancel)).await.expect("the update ends");
+        // Looked for before it is waited for: an update that failed before its
+        // drain made none, and nothing else would come to `ended`.
+        let canceller = canceller.lock().unwrap().take();
+        let canceller = canceller.unwrap_or_else(|| panic!("{race:?}: the drain never began: {:?}", said.lock().unwrap()));
         if race == Race::PastTheCommit {
             ended.wait();
         }
-        canceller.lock().unwrap().take().expect("the drain began").join().unwrap();
+        canceller.join().unwrap();
         update::end(&id);
         let said = said.into_inner().unwrap();
         let answer = answer.lock().unwrap().expect("the cancel was made");

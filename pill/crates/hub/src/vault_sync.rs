@@ -218,10 +218,33 @@ impl Running {
 pub(crate) async fn names_held(keys: &Keys, providers: BTreeSet<v::VaultProvider>) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
     let mut held = Vec::with_capacity(providers.len());
     for provider in providers {
-        let names = keys.provider_names.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(provider).or_default().clone();
-        held.push(names.lock_owned().await);
+        let names = {
+            let mut all = keys.provider_names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(test)]
+            keys.names_unqueued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            all.entry(provider).or_default().clone()
+        };
+        let turn = names.lock_owned();
+        #[cfg(test)]
+        let turn = telling_once_queued(turn, &keys.names_unqueued);
+        held.push(turn.await);
     }
     held
+}
+
+/// `turn`, a wait for a lock, counted out of `unqueued` once it has the lock
+/// or its place in the lock's queue: its first poll gives it one or the
+/// other. Unconstrained, since a task that has used up its budget is put off
+/// by that poll without a place.
+#[cfg(test)]
+async fn telling_once_queued<T>(turn: impl std::future::Future<Output = T>, unqueued: &std::sync::atomic::AtomicUsize) -> T {
+    let mut turn = std::pin::pin!(tokio::task::unconstrained(turn));
+    let first = std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(turn.as_mut(), cx))).await;
+    unqueued.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    match first {
+        std::task::Poll::Ready(got) => got,
+        std::task::Poll::Pending => turn.await,
+    }
 }
 
 /// A source's write-back runs that failed, in a row.

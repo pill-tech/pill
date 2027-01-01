@@ -5428,20 +5428,29 @@ async fn queued_up(queued: tokio::sync::oneshot::Receiver<()>) {
 }
 
 /// Waits until `many` of `h`'s pulls, sweeps and deletes are at the names of
-/// 1Password's items: one holds them, and the rest wait their turn behind it.
-/// Told by the lock's own count: each keeps it from when it asks until it is
-/// done ([`names_held`]). That one has them is told by the lock itself: one
-/// that has only asked is counted too, and would let the next past it.
+/// 1Password's items: one holds them, and the rest are in the lock's queue
+/// behind it, so whoever asks next comes after them all. Told by the lock's
+/// own count: each keeps it from when it asks until it is done
+/// ([`names_held`]). One that has only asked is counted too, and would let the
+/// next past it, so none may be short of the queue (`names_unqueued`); and
+/// that one has them is told by the lock itself.
 async fn at_the_names(h: &Hub, many: usize) {
-    let (mut at, mut held) = (0, false);
+    let keys = &h.hub.way.keys;
+    let (mut at, mut held, mut unqueued) = (0, false, 0);
     for _ in 0..3_000 {
-        (at, held) = h.hub.way.keys.provider_names.lock().unwrap().get(&VaultProvider::OnePassword).map_or((0, false), |names| (Arc::strong_count(names) - 1, names.try_lock().is_err()));
-        if at == many && held {
+        {
+            // Both counts under the one lock each asks with: none is in the
+            // first and not yet in the second.
+            let all = keys.provider_names.lock().unwrap();
+            (at, held) = all.get(&VaultProvider::OnePassword).map_or((0, false), |names| (Arc::strong_count(names) - 1, names.try_lock().is_err()));
+            unqueued = keys.names_unqueued.load(std::sync::atomic::Ordering::SeqCst);
+        }
+        if at == many && held && unqueued == 0 {
             return;
         }
         later(20).await;
     }
-    panic!("{at} at the names, not {many} (held: {held})");
+    panic!("{at} at the names, not {many} (held: {held}, not queued yet: {unqueued})");
 }
 
 /// Two hubs in one process, as every test's here are, share no names.

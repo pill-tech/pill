@@ -4425,8 +4425,10 @@ mod tests {
     /// to bind. It is chosen below the kernel's ephemeral range
     /// ([`ports_below_ephemeral`]), so no sibling test's `bind(:0)` (nor
     /// [`listening`]'s own fallback) is ever handed it meanwhile, and never
-    /// twice in this process. Each process starts at a random place in the
-    /// range, so test processes run side by side rarely meet either.
+    /// twice in this process. Nor do test processes run side by side share
+    /// one: each is claimed for this process until it ends
+    /// ([`ports::claimed`]). Each process starts at a random place in the
+    /// range, so they seldom look at the same ports.
     ///
     /// It is looked at by connecting, never by binding: a socket bound
     /// here and let go is still held, listening, by any child another
