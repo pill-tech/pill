@@ -5614,6 +5614,11 @@ fn recorded_at<'a>(record: &'a BTreeMap<String, BTreeMap<String, CopyId>>, dir: 
 /// - a tool may have done that since in one moved in, too: but a file
 ///   changed last before `copy` was there was never written in it. (Where
 ///   the disk keeps no time of making, only the first tells.)
+///
+/// One case is not told: a copy of a project's skill updated in place was
+/// made before `since`. A folder whose files changed last between the two,
+/// moved in after `since` and then left something by a tool, still passes
+/// for the node's.
 fn nothing_since(copy: &Dir, since: std::time::SystemTime) -> bool {
     let made = copy.try_clone().and_then(|copy| std::fs::File::from(copy).metadata()).and_then(|copy| copy.created()).ok();
     let written_here = |changed: std::time::SystemTime| changed <= since && made.is_none_or(|made| made <= changed);
@@ -5744,12 +5749,14 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
                 continue;
             }
             let Some(id) = mine.get(key).copied() else { continue };
-            let now = at::stat(&held, name);
-            if !now.as_ref().is_ok_and(|now| now.kind == at::Kind::Dir && same_copy(&id, &now.id)) {
-                // Something else in its place: the member's.
-                mine.remove(key);
-                continue;
-            }
+            let now = match at::stat(&held, name) {
+                Ok(now) if now.kind == at::Kind::Dir && same_copy(&id, &now.id) => now.id,
+                _ => {
+                    // Something else in its place: the member's.
+                    mine.remove(key);
+                    continue;
+                }
+            };
             let Some(mark) = hub_mark(&held, name) else {
                 mine.remove(key);
                 continue;
@@ -5757,10 +5764,12 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
             let place = owned.folder_real.join(dir).join(key);
             let keep = active
                 && wanted.get(key).is_some_and(|(skill, _)| {
-                    let checked = hub_copy_checked(&place, id, skill);
+                    // By the id it has now: on a volume mounted anew since it
+                    // was checked, its bytes are read again.
+                    let checked = hub_copy_checked(&place, now, skill);
                     let intact = mark == hub_mark_of(skill) && hub_skill_intact(&held, name, skill, !checked);
                     if intact && !checked {
-                        note_hub_copy_checked(place.clone(), id, skill);
+                        note_hub_copy_checked(place.clone(), now, skill);
                     }
                     intact
                 });
@@ -10307,6 +10316,18 @@ pub(crate) mod tests {
         let next = [hub_skill(&data.join("made-for-tests"), "wiki", "v2")];
         let laid = put_hub_skills(&layout(&next, &claude, &[]), &folder, &["thr_n"], false, &paths).unwrap();
         assert_eq!((laid.slugs, laid.changed), (vec!["wiki".to_owned()], true), "updated, not taken for the member's");
+        // Numbered anew while the node runs: what it knew of the bytes was of
+        // the volume as it was, so they are read again, and ones that changed
+        // laid out again.
+        let (file, place) = (hub.join("SKILL.md"), std::fs::canonicalize(&hub).unwrap());
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("v2", "v9")).unwrap();
+        let again = || put_hub_skills(&layout(&next, &claude, &[]), &folder, &["thr_n"], false, &paths).unwrap().changed;
+        assert!(!again(), "the same size, and known: not read");
+        as_if(7, 0);
+        HUB_COPIES_CHECKED.lock().unwrap().get_mut(&place).unwrap().0[0] += 7;
+        assert!(again());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         as_if(5, 0);
         assert!(put_hub_skills(&layout(&[], &claude, &[]), &folder, &["thr_n"], false, &paths).unwrap().changed && !hub.exists());
         let harness = harness_ag_project();

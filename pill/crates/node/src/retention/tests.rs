@@ -1669,9 +1669,13 @@ fn a_note_in_a_threads_own_pill_folder_keeps_it() {
         thread(&[STAGED, &beside]),
         thread(&[".pill/sandbox-job_A.tgz/notes.md"]),
         thread(&[]),
+        thread(&[&beside]),
     ];
     session(&members[1]);
     std::fs::write(Path::new(&members[6].folder).join(&list), "photo.png\n").unwrap();
+    // A list of copies that can't be read: a lone file beside it is no copy.
+    std::fs::write(Path::new(&members[9].folder).join(&list), b"\xff\xfe\n").unwrap();
+    assert!(!nodes_pill(Path::new(&members[9].folder)));
     let linked = Path::new(&members[8].folder).join(".pill");
     std::fs::remove_dir(&linked).unwrap();
     write(&fake.data.join("elsewhere").join(STAGED), 10);

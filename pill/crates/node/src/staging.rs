@@ -1148,41 +1148,68 @@ struct Owned {
     others: bool,
 }
 
-/// Looks in one file's folder: removes its `.part` files and converter
-/// work folders at least `part_stale` old (counted in `swept`), and says
-/// what else is staging's own there. No link is followed.
-fn look_in(dir: &Path, now: SystemTime, part_stale: Duration, swept: &mut Swept) -> Option<Owned> {
-    let stale = |meta: &std::fs::Metadata| now.duration_since(meta.modified().unwrap_or(now)).unwrap_or_default() >= part_stale;
+/// What [`look_in`] does with the `.part` files and converter work folders
+/// it comes upon.
+enum Parts<'a> {
+    /// Leaves every one, however old: nothing at all is removed.
+    Leave,
+    /// Removes those at least `stale` old, counted in `swept`.
+    Remove { stale: Duration, swept: &'a mut Swept },
+}
+
+/// Looks in one file's folder and says what is staging's own there, and
+/// whether anything else is; its `.part` files and converter work folders
+/// go or stay as `parts` says. What cannot be looked at, and every file
+/// beside a list that cannot be read, is never taken for staging's. None
+/// for a folder that cannot be read through. No link is followed.
+fn look_in(dir: &Path, now: SystemTime, mut parts: Parts<'_>) -> Option<Owned> {
+    let old = |meta: &std::fs::Metadata, stale: Duration| now.duration_since(meta.modified().unwrap_or(now)).unwrap_or_default() >= stale;
     let listed = staged_list(dir);
     let mut plain: Vec<(String, std::fs::Metadata)> = Vec::new();
     let mut others = false;
     let mut list = false;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    for entry in std::fs::read_dir(dir).ok()? {
+        let Ok(entry) = entry else { return None };
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             others = true;
             continue;
         };
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let meta = match std::fs::symlink_metadata(entry.path()) {
+            Ok(meta) => meta,
+            // Gone meanwhile.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                others = true;
+                continue;
+            }
+        };
         let kind = meta.file_type();
         if name == STAGED_LIST && kind.is_file() {
             list = true;
         } else if kind.is_file() && is_part(&name) {
-            if stale(&meta) && std::fs::remove_file(entry.path()).is_ok() {
-                swept.parts += 1;
-                swept.bytes += meta.len();
-            } else {
-                others = true;
+            match &mut parts {
+                Parts::Remove { stale, swept } if old(&meta, *stale) && std::fs::remove_file(entry.path()).is_ok() => {
+                    swept.parts += 1;
+                    swept.bytes += meta.len();
+                }
+                _ => others = true,
             }
         } else if kind.is_dir() && is_preview_work(&name) {
             // A guest may write here, as deep as it likes.
-            if !(stale(&meta) && pill_platform::sealed_root::at::remove_tree(&entry.path()).is_ok()) {
-                others = true;
+            match &parts {
+                Parts::Remove { stale, .. } if old(&meta, *stale) && pill_platform::sealed_root::at::remove_tree(&entry.path()).is_ok() => {}
+                _ => others = true,
             }
         } else if kind.is_file() {
             plain.push((name, meta));
         } else {
             others = true;
         }
+    }
+    // A list is there and can't be read (no right to, too long, not text):
+    // which files are staging's can't be told, so none is, a lone one too.
+    if list && listed.is_none() {
+        others = true;
     }
     let ours = |name: &str| match &listed {
         Some(listed) => listed.iter().any(|kept| kept == name),
@@ -1223,7 +1250,7 @@ pub(crate) fn only_staged(root: &Path) -> bool {
         let named = entry.file_name().to_str().is_some_and(|name| pill_proto::AttachmentId::parse(name).is_ok_and(|id| id.as_str() == name));
         named
             && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && look_in(&entry.path(), SystemTime::now(), Duration::MAX, &mut Swept::default()).is_some_and(|owned| !owned.others)
+            && look_in(&entry.path(), SystemTime::now(), Parts::Leave).is_some_and(|owned| !owned.others)
     })
 }
 
@@ -1287,7 +1314,7 @@ pub fn sweep(root: &Path, now: SystemTime, keep: &Keep) -> Swept {
             continue;
         }
         let Some(_sweeping) = Sweeping::take(&dir) else { continue };
-        let Some(owned) = look_in(&dir, now, keep.part_stale, &mut swept) else { continue };
+        let Some(owned) = look_in(&dir, now, Parts::Remove { stale: keep.part_stale, swept: &mut swept }) else { continue };
         let unused = owned.used.is_none_or(|used| now.duration_since(used).unwrap_or_default() >= keep.unused_for);
         if unused {
             if remove_owned(&dir, &owned) && !owned.files.is_empty() {
@@ -1309,7 +1336,7 @@ pub fn sweep(root: &Path, now: SystemTime, keep: &Keep) -> Swept {
         }
         // Looked at again: a turn may have used it since.
         let Some(_sweeping) = Sweeping::take(&folder.path) else { continue };
-        let Some(owned) = look_in(&folder.path, now, Duration::MAX, &mut swept) else { continue };
+        let Some(owned) = look_in(&folder.path, now, Parts::Leave) else { continue };
         let used = owned.used.unwrap_or(now);
         if now.duration_since(used).unwrap_or_default() >= keep.at_least && remove_owned(&folder.path, &owned) {
             swept.folders += 1;
@@ -2426,6 +2453,81 @@ mod tests {
             let swept = sweep(&root, SystemTime::now(), &keep);
             assert_eq!(swept, Swept::default(), "round {round}: nothing more is staging's");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A list that is there and can't be read tells nothing of what is
+    /// staging's: a lone file beside it is not taken for the copy of a
+    /// folder staged before lists were kept.
+    #[test]
+    fn a_lone_file_beside_a_list_that_cannot_be_read_is_not_stagings() {
+        let keep = Keep { most_bytes: 0, at_least: Duration::ZERO, ..Keep::default() };
+        let long = "notes.md\n".repeat(STAGED_LIST_MOST as usize / 9 + 1);
+        for (what, list) in [("not text", &b"notes.md\n\xff\xfe\n"[..]), ("too long", long.as_bytes())] {
+            let (dir, root) = copies_root("sweep-bad-list");
+            let held = folder(&root);
+            aged(&held.join("notes.md"), 20, 90 * DAY);
+            assert!(only_staged(&root), "{what}: with no list, its one file is the copy");
+            std::fs::write(held.join(STAGED_LIST), list).unwrap();
+            assert!(staged_list(&held).is_none(), "{what}: or this proves nothing");
+            assert!(!only_staged(&root), "{what}");
+            assert_eq!(sweep(&root, SystemTime::now(), &keep), Swept::default(), "{what}");
+            assert_eq!(names(&held), [STAGED_LIST, "notes.md"], "{what}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// What can't be looked at is not staging's, nor is a folder that can't
+    /// be read through.
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_looked_at_is_not_stagings() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, root) = copies_root("sweep-no-right");
+        let held = folder(&root);
+        aged(&held.join("photo.jpg"), 20, 90 * DAY);
+        keep_staged_at(&held, &["photo.jpg"], 90 * DAY);
+        assert!(only_staged(&root));
+        let mode = |at: &Path, mode: u32| std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        // Its names can be read and nothing of them (root may do both).
+        mode(&held, 0o400);
+        if std::fs::symlink_metadata(held.join("photo.jpg")).is_err() {
+            assert!(!only_staged(&root), "names alone");
+            mode(&held, 0o000);
+            assert!(!only_staged(&root), "nothing at all");
+            mode(&held, 0o700);
+            mode(&held.join(STAGED_LIST), 0o000);
+            assert!(!only_staged(&root), "its list");
+        }
+        mode(&held, 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// [`only_staged`] only looks: what a sweep would take as left over, it
+    /// leaves, and says something else is there.
+    #[test]
+    fn asking_whether_only_stagings_is_there_removes_nothing() {
+        let (dir, root) = copies_root("only-staged-looks");
+        let (part, work) = (folder(&root), folder(&root));
+        aged(&part.join(".89abcdef.part"), 100, 400 * DAY);
+        aged(&work.join(".preview-1/page.png"), 100, 400 * DAY);
+        for at in [&part, &work] {
+            aged(&at.join("photo.jpg"), 20, 400 * DAY);
+            keep_staged_at(at, &["photo.jpg"], 400 * DAY);
+        }
+        for held in [&part, &work] {
+            let owned = look_in(held, SystemTime::now() + 400 * DAY, Parts::Leave).unwrap();
+            assert!(owned.others && owned.files == [held.join("photo.jpg")]);
+        }
+        assert!(!only_staged(&root));
+        assert_eq!(names(&part), [".89abcdef.part", STAGED_LIST, "photo.jpg"]);
+        assert_eq!(names(&work), [STAGED_LIST, ".preview-1", "photo.jpg"]);
+        assert_eq!(names(&work.join(".preview-1")), ["page.png"]);
+        // A sweep takes them, and then only staging's is there.
+        let keep = Keep { unused_for: Duration::MAX, part_stale: Duration::ZERO, ..Keep::default() };
+        assert_eq!(sweep(&root, SystemTime::now(), &keep), Swept { folders: 0, parts: 1, bytes: 100 });
+        assert!(only_staged(&root));
+        assert_eq!((names(&part), names(&work)), (vec![STAGED_LIST.to_owned(), "photo.jpg".to_owned()], vec![STAGED_LIST.to_owned(), "photo.jpg".to_owned()]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
