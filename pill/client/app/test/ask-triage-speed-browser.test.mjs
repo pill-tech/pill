@@ -55,7 +55,8 @@ test("a pinned file's approval goes on at once and is sent once the file is chec
     await sleep(800);
 
     step("gone on from while its file is still being checked");
-    await app.run(L.LINE(700));
+    // Held long enough that a slow machine has asked the hub before the yes can reach it.
+    await app.run(L.LINE(2500));
     const took = await L.timed(app, () => L.clickAt(app, PRIMARY));
     assert.equal(took.to, moved.ask);
     assert.ok(took.press < 400, `the next takes a press before the hub said anything: ${J(took)}`);
@@ -709,6 +710,8 @@ test("a wide window's Inbox opens the first thing that waits beside the list, on
     const go = (screen, p = project) => app.run(`(__pill.go({ project: ${J(p)}, screen: ${J(screen)} }), true)`);
     // It opened by itself: a key meant for the list as it opens answers nothing.
     await app.run(`(() => { const f = () => (${SHOWN} ? (window.__atOnce = __pillFocus.pressCounts('ask:' + ${SHOWN}, performance.now())) : requestAnimationFrame(f)); f(); return true; })()`);
+    // Both are here before the Inbox is: come to with only one of them, it opens that one, and rightly stays on it.
+    await app.until(`[${J(first)}, ${J(second)}].every((id) => !!__pill.the().row('ask', id))`, 20_000);
     await go({ kind: "needs" });
     await app.until(`${SHOWN} === ${J(first)} && !!document.querySelector('.app.ib-on') && !document.querySelector('.main.akn').hidden`, 20_000);
     assert.equal(await app.run(`window.__atOnce`), false, "guarded as anything that comes by itself");
