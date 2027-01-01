@@ -251,7 +251,11 @@ test("craft: no boolean draggable or spellcheck; rings only on :focus-visible; h
   // Every :hover in Iter 1.6's rules stands inside `@media (hover:hover){…}`: with those blocks taken out, none is left.
   const bare = iter16.replace(/@media \(hover:hover\)\{[^{}]*\{[^{}]*\}\}/g, "");
   assert.doesNotMatch(bare, /:hover\b/, "a :hover outside (hover:hover)");
-  for (const m of iter16.matchAll(/([^{}]+)\{([^{}]*outline:2px[^{}]*)\}/g)) assert.match(m[1], /:focus-visible/, `a ring outside :focus-visible: ${m[1]}`);
+  // In forced colours alone a 2px outline also marks the page in view (`[data-current]`), which a shadow says elsewhere.
+  const FORCED = /@media \(forced-colors:active\)\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/g;
+  const rings = (rules) => [...rules.matchAll(/([^{}]+)\{([^{}]*outline:2px[^{}]*)\}/g)].map((m) => m[1].trim());
+  for (const on of rings(iter16.replace(FORCED, ""))) assert.match(on, /:focus-visible/, `a ring outside :focus-visible: ${on}`);
+  for (const on of rings((iter16.match(FORCED) ?? []).join(""))) assert.match(on, /:focus-visible|\[data-current\]/, `a ring in forced colours on neither the focus nor the page in view: ${on}`);
 });
 
 // ------------------------------------------------------------------------------------------------ rendered (SSR)

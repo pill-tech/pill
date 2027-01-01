@@ -64,9 +64,11 @@ const appOn = async (env, signal) => {
   }
 };
 const FRAMES = { desktop: [1440, 900, false], iPad: [834, 1194, true], phone: [390, 844, true] };
+/** A 13-inch iPad, where General's "Snooze intervals" is on the screen with the page at its top (on the iPad above it is under the fold). */
+const TALL = { "iPad Pro": [1024, 1366, true] };
 /** The same page at another frame, a finger's or a mouse's. */
 const frameAs = async (name, path = "general") => {
-  const [width, height, finger] = FRAMES[name];
+  const [width, height, finger] = { ...FRAMES, ...TALL }[name];
   await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
   await app.send("Emulation.setEmulatedMedia", { features: finger ? [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] : [] });
   await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: name === "phone" });
@@ -504,7 +506,7 @@ test("Back is to where the page was left though its rows come in after it: Voice
 
 test("a page read to its foot once and opened again is at its top, and Back to it is too, not to where it was the time before", opts, async () => {
   try {
-    for (const [frame, path, title, row] of [["desktop", "places", "Places", `document.querySelector('.pls-nodes li.ndr button.pnm-in')`], ["desktop", "models", "Models", rowOf("Antigravity")], ["iPad", "models", "Models", rowOf("Antigravity")], ["iPad", "general", "General", rowOf("Snooze intervals")], ["phone", "models", "Models", rowOf("Antigravity")]]) {
+    for (const [frame, path, title, row] of [["desktop", "places", "Places", `document.querySelector('.pls-nodes li.ndr button.pnm-in')`], ["desktop", "models", "Models", rowOf("Antigravity")], ["iPad", "models", "Models", rowOf("Antigravity")], ["iPad Pro", "general", "General", rowOf("Snooze intervals")], ["phone", "models", "Models", rowOf("Antigravity")]]) {
       const what = `${frame}: ${title}`;
       await frameAs(frame, "skills");
       await open(path, title);

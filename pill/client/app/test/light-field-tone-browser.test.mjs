@@ -146,9 +146,10 @@ test("Request changes on a pull request, in focus and empty, on an ask's page an
   }
 });
 
-/** The iOS app as the page sees it: Capacitor's global and Face ID (as ni-w4-vault-lease-shots.mjs has it). */
+/** The iOS app as the page sees it: Capacitor's global and Face ID (as ni-w4-vault-lease-shots.mjs has it). Notifications
+ * are answered already: unasked, the app's one-time "Turn on notifications" sheet comes up over the page and keeps the focus. */
 const IOS = `(() => {
-  const plugin = { biometricsAvailable: async () => ({ kind: "face", secure: true }), biometricsAuthenticate: async () => ({ ok: true }), pushPermission: async () => ({ state: "prompt" }), qrScan: async () => ({ text: null }), keyboardInset: async () => ({ height: 0 }), appUrlOpen: async () => ({ url: null }), quickAnswersTake: async () => ({ answers: [] }), getPendingShare: async () => ({ share: null }), addListener: () => ({ remove() {} }) };
+  const plugin = { biometricsAvailable: async () => ({ kind: "face", secure: true }), biometricsAuthenticate: async () => ({ ok: true }), pushPermission: async () => ({ state: "denied" }), qrScan: async () => ({ text: null }), keyboardInset: async () => ({ height: 0 }), appUrlOpen: async () => ({ url: null }), quickAnswersTake: async () => ({ answers: [] }), getPendingShare: async () => ({ share: null }), addListener: () => ({ remove() {} }) };
   window.Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios", registerPlugin: () => plugin };
 })();`;
 /** What a member types there: made up. */
@@ -187,6 +188,7 @@ test("a vault's credential, in focus, on an ask's page and on its card: its labe
               await app.run(`(() => { const f = ${field}; ${box}.scrollIntoView({ block: 'center' }); f.focus({ preventScroll: true }); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(f, ${J(CREDENTIAL)}); f.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
               await sleep(400);
             }
+            if (when === "focus") assert.equal(await app.run(`${box}.matches(':focus-within')`), true, `${at}: in focus`);
             seen[when] = await app.run(tone(box));
             const label = await app.run(tone(q(`${root} .nip-cred-k`)));
             if (label.words < 4.5) faults.push(`${at} ${when}: the label ${label.words}`);

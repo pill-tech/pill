@@ -13,6 +13,7 @@ import { existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLEAN, HOLD, RECORD, knob } from "./n9d-motion-lib.mjs";
+import { TEAM } from "./np-team.mjs";
 import { load } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -407,12 +408,12 @@ test("ways out: the model picker and Settings' confirm leave as they stood; a sh
   const app = await moving(t);
   try {
     const { project } = await firstThread(app);
-    // New project: the kit's sheet, a model picker in it.
+    // New project: the kit's sheet, a model picker in it, under its "Team & models" fold.
     await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
     const NEW = `[...document.querySelectorAll('.rail .npr, [aria-label="New project"]')].find((e) => e.getClientRects().length)`;
     await app.until(`!!${NEW}`, 20_000);
     await app.run(`${NEW}.click()`);
-    await app.until(`!!document.querySelector('.u-sheet .u-mp-chip')`, 10_000);
+    await app.until(`${TEAM} && !!document.querySelector('.u-sheet .u-mp-chip')`, 10_000);
     await sleep(400);
     // A real press: a scripted click never gives the chip the focus it is to get back.
     await press(app, `document.querySelector('.u-sheet .u-mp-chip')`);
@@ -722,6 +723,9 @@ test("the engine's own way out, on windows of the test's: one still open is give
 test("a finger's swiped row keeps its own ease, whichever way it went; a trackpad's lift on an iPad keeps its", { skip }, async (t) => {
   const app = await moving(t, { width: 834, height: 1194, realistic: true }, { touch: true });
   try {
+    // The snoozed row read below is one line's: a longer name wraps to two beside its wake time (sidebar-ux.css), which a stand-in can't know.
+    const { cmd, rows } = await import("./deliverables-seed.mjs");
+    cmd(app.hub, "thread.rename", { thread: rows(app.hub, "thread").find((r) => r.title === "Gym membership").id, title: "Gym" });
     const LI = `[...document.querySelectorAll('.col li.trw')].find((l) => l.querySelector(':scope > .row')?.getClientRects().length)`;
     await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
     await app.until(`!!${LI}`, 30_000);
