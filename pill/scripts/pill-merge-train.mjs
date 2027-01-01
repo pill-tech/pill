@@ -2603,6 +2603,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/fal-ai/", ["pill/crates/plugin/tests/mcp_triggers_w3a.rs"]],
   ["pill/plugins/integrations/fal-ai/pill-plugin.json", ["pill/crates/plugin/tests/fal_ai_integration.rs"]],
   ["pill/plugins/integrations/ffmpeg/", ["pill/crates/plugin/tests/response_file_expansion.rs"]],
+  ["pill/plugins/integrations/ffmpeg/AUDIT.md", ["pill/crates/plugin/tests/integration_manifest.rs"]],
   ["pill/plugins/integrations/ffmpeg/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/figma/pill-plugin.json", ["pill/crates/plugin/tests/design_3d_cad_builtins.rs"]],
   ["pill/plugins/integrations/firebase/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/routine_triggers.rs"]],
