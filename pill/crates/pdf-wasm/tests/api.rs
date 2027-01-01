@@ -2049,6 +2049,25 @@ fn a_letters_marks_share_its_cell() {
             "р\u{301}ом\u{301}",
             vec![(0, "р\u{301}"), (1, "о"), (2, "м\u{301}")],
         ),
+        // A letter drawn as one glyph with its mark, which no word of the line
+        // has alone, or joined alone: Persian's khaneh-ye, Quran, Ahmad.
+        (
+            "خانه\u{654}",
+            vec![(4, "ه\u{654}"), (5, "ن"), (6, "ا"), (7, "خ")],
+        ),
+        (
+            "قرا\u{653}ن",
+            vec![(4, "ن"), (5, "ا\u{653}"), (6, "ر"), (7, "ق")],
+        ),
+        (
+            "ا\u{654}حمد",
+            vec![(4, "د"), (5, "م"), (6, "ح"), (7, "ا\u{654}")],
+        ),
+        // A bracket, which is the other one in a line read right to left.
+        (
+            "\u{5E9}\u{5B8}(\u{5DD}",
+            vec![(5, "\u{5DD}"), (6, "("), (7, "\u{5B8}\u{5E9}")],
+        ),
         // `/MaxLen` counts marks: the last letter is the ninth character.
         (
             "\u{5DE}\u{5B6}\u{5DC}\u{5B6}\u{5DE}\u{5B6}\u{5DC}\u{5B6}\u{5DC}",
@@ -2069,6 +2088,149 @@ fn a_letters_marks_share_its_cell() {
         assert_eq!(seen[blank..], want, "{text:?}");
         assert!(blank == 0 || blank + want.len() == 8, "{seen:?}");
     }
+}
+
+/// Letters the face draws as one glyph with a mark, where the line has no glyph
+/// of theirs alone: a comb field refused each.
+#[test]
+fn a_letter_that_is_one_glyph_with_its_mark_fills_a_cell() {
+    let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
+    let hamza_above = "اهويہےە".chars().map(|c| (c, '\u{654}'));
+    let hamza_below = "اآأ".chars().map(|c| (c, '\u{655}'));
+    for (letter, mark) in hamza_above.chain(hamza_below).chain([('ا', '\u{653}')]) {
+        for text in [format!("ن{letter}{mark}ن"), format!("{letter}{mark}")] {
+            let out = fill(&comb, text.as_str());
+            assert_eq!(stored(&out), text);
+            all_in(&out, "+Vazirmatn-Regular");
+            let sorted = |t: &str| {
+                let mut t: Vec<char> = t.chars().collect();
+                t.sort_unstable();
+                t
+            };
+            let seen = seats(&out, 8);
+            let seen = seen.iter().filter(|(_, t)| t != " ");
+            let seen: Vec<_> = seen.map(|(i, t)| (*i, sorted(t))).collect();
+            let cell = sorted(&format!("{letter}{mark}"));
+            let want = match text.starts_with('ن') {
+                true => vec![(5, vec!['ن']), (6, cell), (7, vec!['ن'])],
+                false => vec![(7, cell)],
+            };
+            assert_eq!(seen, want, "{text:?}");
+        }
+    }
+}
+
+/// A list is drawn from the choice it is scrolled to (`/TI`), and copied as the
+/// choices in view, however alike the others are.
+#[test]
+fn a_scrolled_list_is_copied_as_the_choices_in_view() {
+    let latin = ["1", "2", "3", "4", "5", "6", "7", "р\u{301}"];
+    let hebrew = [
+        "יום א׳",
+        "יום ב׳",
+        "יום ג׳",
+        "יום ד׳",
+        "יום ה׳",
+        "\u{5E9}\u{5B7}\u{5D1}",
+    ];
+    for (labels, rtl) in [(&latin[..], false), (&hebrew[..], true)] {
+        let options: Vec<Value> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| json!({ "export": i.to_string(), "display": label }))
+            .collect();
+        let list = field_pdf(json!({ "list": { "options": options } }), None);
+        for top in 0..labels.len() + 2 {
+            let mut d = reopen(&list);
+            let field = forms::fields(&d)[0].field;
+            let mut fd = d.get_dict(field).unwrap();
+            fd.set("TI", Obj::Int(top as i64));
+            d.set(field, Obj::Dict(fd));
+            let scrolled = d.to_bytes(&SaveOptions::default()).unwrap();
+            // Three have room.
+            let view = labels.iter().skip(top).take(3);
+            let view = view.map(|l| if rtl { reversed(l) } else { l.to_string() });
+            let out = fill(&scrolled, "0");
+            assert_eq!(drawn(&out), view.collect::<String>(), "{top}");
+        }
+    }
+}
+
+/// The grapheme joiner (U+034F), a mark that isn't seen, is drawn as the space's
+/// glyph: every space was copied as it. It reads as a space, as the joiners do,
+/// and as itself where there is no space.
+#[test]
+fn spaces_by_a_mark_not_seen_are_copied_as_spaces() {
+    for (text, want) in [
+        ("a\u{34F}\u{301} b c", "a \u{301} b c"),
+        ("a\u{34F}\u{301}b", "a\u{34F}\u{301}b"),
+        ("a b\u{34F} c", "a b  c"),
+    ] {
+        let out = fill(&text_field(), text);
+        assert_eq!(stored(&out), text);
+        assert_eq!(drawn(&out), want, "{text:?}");
+        all_in(&out, "+LiberationSans");
+    }
+    // As the Bible spells Jerusalem: its lamed has two vowels, kept in order by
+    // the joiner between them.
+    let yerushalaim = "\u{5D9}\u{5B0}\u{5E8}\u{5D5}\u{5BC}\u{5E9}\u{5B8}\u{5C1}\u{5DC}\u{5B7}\u{34F}\u{5B4}\u{5DD}";
+    let text = format!("עיר {yerushalaim}");
+    let out = fill(&text_field(), text.as_str());
+    assert_eq!(stored(&out), text);
+    let sorted = |t: &str| {
+        let mut t: Vec<char> = t.chars().collect();
+        t.sort_unstable();
+        t
+    };
+    let seen = drawn(&out);
+    assert_eq!(sorted(&seen), sorted(&text.replace('\u{34F}', " ")));
+    assert!(seen.ends_with(&reversed("עיר ")), "{seen:?}");
+    // In cells too, where the empty ones are spaces.
+    let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 16 } }), None);
+    let out = fill(&comb, yerushalaim);
+    assert_eq!(stored(&out), yerushalaim);
+    let seen = seats(&out, 16);
+    assert!(seen[..10].iter().all(|(_, t)| t == " "), "{seen:?}");
+    let lamed = sorted("\u{5DC}\u{5B7} \u{5B4}");
+    assert_eq!((seen[11].0, sorted(&seen[11].1)), (11, lamed));
+    assert!(!drawn(&out).contains('\u{34F}'));
+}
+
+/// A font with only CFF2 outlines is drawn by other codes, of one byte: letters
+/// with marks can't be put in cells by them, so that is refused, not misdrawn.
+#[test]
+fn marks_in_cells_are_refused_in_a_font_of_one_byte_codes() {
+    let liberation = include_bytes!("../assets/LiberationSans-Regular.ttf.z");
+    let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
+    let cff2 = |pdf: &[u8]| {
+        let mut d = reopen(&with_own_font(pdf, liberation));
+        let field = d.get_dict(forms::fields(&d)[0].field).unwrap();
+        let file = field.get(b"ReaderFontFile").unwrap().as_ref().unwrap();
+        let Some(Obj::Stream(s)) = d.get(file) else {
+            panic!("no font")
+        };
+        // Its outlines' table by the other's name, in its place in the order.
+        let mut face = d.stream_decoded(&s).unwrap();
+        let tables = usize::from(u16::from_be_bytes([face[4], face[5]]));
+        let directory = &mut face[12..12 + 16 * tables];
+        let mut records: Vec<Vec<u8>> = directory.chunks(16).map(<[u8]>::to_vec).collect();
+        let outlines = records.iter_mut().find(|r| r.starts_with(b"glyf"));
+        outlines.unwrap()[..4].copy_from_slice(b"CFF2");
+        records.sort();
+        directory.copy_from_slice(&records.concat());
+        let data = Data::Bytes(face.as_slice().into());
+        let dict = Dict::new();
+        d.set(file, Obj::Stream(Box::new(StreamObj { dict, data })));
+        d.to_bytes(&SaveOptions::default()).unwrap()
+    };
+    let ops = json!([{ "op": "set_field", "name": "f", "value": MELEKH }]);
+    let r = refusal(api::apply_pdf_ops_json(&cff2(&comb), &ops.to_string()));
+    assert_eq!(r["code"], "invalid");
+    let why = r["message"].as_str().unwrap();
+    assert!(why.contains("letters with marks in its cells"), "{why}");
+    // Without cells, or without marks, it is drawn as Darkline draws it.
+    assert_eq!(stored(&fill(&cff2(&text_field()), MELEKH)), MELEKH);
+    assert_eq!(stored(&fill(&cff2(&comb), "שלום")), "שלום");
 }
 
 #[test]

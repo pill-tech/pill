@@ -20,6 +20,13 @@ pub(crate) fn mark(c: char) -> bool {
     unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM
 }
 
+/// Whether `c` is a mark that isn't seen, such as the grapheme joiner: shaped
+/// with its letter like any other, then drawn as the space's glyph, of no width.
+pub(crate) fn hidden(c: char) -> bool {
+    matches!(c, '\u{34F}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180D}'
+        | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
 /// A glyph as it is shaped, its measures in thousandths of an em.
 struct Glyph {
     gid: u16,
@@ -42,9 +49,14 @@ pub(crate) struct Face<'a> {
 }
 
 impl<'a> Face<'a> {
+    /// None for a font Darkline can't embed as a subset, having neither of these
+    /// outlines: it draws that one's glyphs by other codes, of one byte.
     pub(crate) fn new(bytes: &'a [u8], index: u32) -> Option<Self> {
         let font = harfrust::FontRef::from_index(bytes, index).ok()?;
         let metrics = skrifa::FontRef::from_index(bytes, index).ok()?;
+        [b"glyf", b"CFF "]
+            .iter()
+            .find_map(|tag| metrics.table_data(skrifa::Tag::new(tag)))?;
         let upem = metrics.metrics(Size::unscaled(), LocationRef::default());
         Some(Self {
             shaping: harfrust::ShaperData::new(&font),
@@ -135,11 +147,18 @@ impl<'a> Face<'a> {
                 None => rest.push(c),
             }
         }
-        // A mark's glyph takes no width.
+        // A mark's glyph takes no width. Nor does the space's, where it stands for
+        // a mark that isn't seen: no other's, or every space would read as it.
+        let space = charmap.map(' ').map(|g| g.to_u32() as u16);
+        let blank = |g: &Glyph| g.adv == 0.0 && Some(g.gid) == space;
         let mut raised = None;
         for c in rest {
-            let of_marks = mark(c);
-            let like = |&i: &usize| (all[i].adv == 0.0) == of_marks;
+            let (of_marks, unseen) = (mark(c), hidden(c));
+            if let Some(at) = free.iter().position(|&i| unseen && blank(&all[i])) {
+                all[free.remove(at)].text.push(c);
+                continue;
+            }
+            let like = |&i: &usize| (all[i].adv == 0.0) == of_marks && !blank(&all[i]);
             let next = free.iter().position(like).map(|at| free.remove(at));
             let i = if of_marks {
                 raised = next.or(raised);
@@ -178,11 +197,15 @@ pub(crate) fn to_seat(cells: &[String]) -> String {
 /// Darkline draws one.
 pub(crate) fn seat(content: &str, face: &Face, cells: &[String]) -> Option<String> {
     // A subset numbers its glyphs as they are first used: in the words as one
-    // line, before any cell is drawn.
+    // line, then in each cell's character alone, which may have a glyph the line
+    // doesn't (a letter joined to the next there, and one with its mark after).
+    let letter = |cell: &String| cell.chars().take(1).collect::<String>();
     let mut codes = HashMap::from([(0, 0)]);
-    for g in face.lay(&to_seat(cells)) {
-        let next = codes.len() as u16;
-        codes.entry(g.gid).or_insert(next);
+    for line in std::iter::once(to_seat(cells)).chain(cells.iter().map(letter)) {
+        for g in face.lay(&line) {
+            let next = codes.len() as u16;
+            codes.entry(g.gid).or_insert(next);
+        }
     }
     let code = |g: &Glyph| codes.get(&g.gid).copied();
     let mut out = String::with_capacity(content.len() * 2);
@@ -195,7 +218,7 @@ pub(crate) fn seat(content: &str, face: &Face, cells: &[String]) -> Option<Strin
         let Some(cell) = left.next() else {
             continue;
         };
-        let letter: String = cell.chars().take(1).collect();
+        let letter = letter(cell);
         let bare = face.lay(&letter);
         if bare.iter().map(code).collect::<Option<Vec<u16>>>()? != drawn {
             return None;
@@ -235,7 +258,7 @@ pub(crate) fn seat(content: &str, face: &Face, cells: &[String]) -> Option<Strin
 
 /// The lines words are drawn in.
 pub(crate) enum Lines<'a> {
-    /// These, or as many of them as are in sight: a list's choices.
+    /// These, a line each, as many of them as there is room for.
     Each(Vec<&'a str>),
     /// These, broken at spaces to fit.
     Broken(Vec<&'a str>),
@@ -247,9 +270,9 @@ pub(crate) fn reads(content: &str, face: &Face, lines: &Lines) -> Option<BTreeMa
     let shown: Vec<Vec<u16>> = content.lines().filter_map(shown).collect();
     match lines {
         Lines::Each(lines) => {
+            let lines = lines.get(..shown.len())?;
             let laid: Vec<Vec<Glyph>> = lines.iter().map(|line| face.lay(line)).collect();
-            laid.windows(shown.len().max(1))
-                .find_map(|laid| paired(&shown, laid))
+            paired(&shown, &laid)
         }
         Lines::Broken(paras) => {
             let mut laid = Vec::new();

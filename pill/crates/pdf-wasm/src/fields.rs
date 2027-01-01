@@ -9,7 +9,7 @@
 //! field only while it is drawn. Letters no face has are refused.
 
 use crate::api::{edit_stream, invalid, text_string};
-use crate::marks::{self, Face, Lines, mark};
+use crate::marks::{self, Face, Lines, hidden, mark};
 use reader_ops::edit::forms::{FormField, Kind, Value};
 use reader_ops::edit::{EditDoc, FontSpec, Op, StandardFont, measure_text};
 use reader_ops::pdf::{Data, Dict, Obj, Ref, StreamObj};
@@ -32,6 +32,12 @@ const HOOK: [&[u8]; 3] = [b"ReaderFontFile", b"ReaderFontIndex", b"ReaderFontFam
 /// the joiners, the direction marks. Each is drawn as the space's glyph, of no
 /// width.
 const UNSEEN: [char; 5] = ['\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}'];
+
+/// Whether `c` is drawn as the space's glyph, of no width: those, a soft hyphen
+/// and a mark that isn't seen.
+fn blank(c: char) -> bool {
+    UNSEEN.contains(&c) || c == '\u{AD}' || hidden(c)
+}
 
 /// Characters that only steer text or pick an emoji's look, which fonts lack:
 /// left out of what is drawn (`tidy`).
@@ -301,7 +307,7 @@ fn close_strings(content: &[u8]) -> Vec<u8> {
 fn unseen_as_spaces(map: &[u8], words: &str, faced: bool) -> Vec<u8> {
     let spaced = words.contains(' ');
     let reads = |text: &str| -> String {
-        let seen = text.replace(UNSEEN, "").replace('\u{AD}', "");
+        let seen = text.replace(blank, "");
         match text {
             "\u{200E}" | "\u{200F}" => " ".into(),
             _ if !spaced => text.replace("\u{200B}\u{200D}", "\u{200D}"),
@@ -469,7 +475,12 @@ fn set_marks(d: &mut EditDoc, f: &FormField, drawn: &Drawn, (bytes, index): (&[u
         (_, Kind::Text { comb: true, .. }) if f.max_len.is_some() => {
             Lines::Each(words.split("").filter(|c| !c.is_empty()).collect())
         }
-        _ => Lines::Each(words.split('\n').collect()),
+        // A list's choices, from the one it is scrolled to.
+        (_, Kind::List { .. }) => {
+            let top = f.top_index.unwrap_or(0);
+            Lines::Each(words.split('\n').skip(top).collect())
+        }
+        _ => Lines::Each(vec![words]),
     };
     for n in appearances(d, f) {
         let Some(Obj::Stream(s)) = d.get(n) else {
@@ -584,7 +595,7 @@ pub(crate) fn set(
         let words = drawn.cells.as_ref().map(|cells| cells.concat());
         let words = words.as_ref().unwrap_or(&drawn.words);
         for n in appearances(d, f) {
-            if words.contains(UNSEEN) || words.contains('\u{AD}') {
+            if words.contains(blank) {
                 for map in face_maps(d, n) {
                     edit_stream(d, map, |map| unseen_as_spaces(map, words, faced));
                 }

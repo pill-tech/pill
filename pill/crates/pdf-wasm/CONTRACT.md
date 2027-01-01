@@ -132,17 +132,20 @@ face has, is drawn as U+200F where the value has Arabic or Persian digits: a
 pasted `U+061C -٤٥` has its minus on the right, `٤٥-`. Elsewhere it is left out,
 so a Latin value keeps the form's font.
 
-In a face compiled in, each of these, and a soft hyphen, is drawn as the
-space's glyph, and a glyph reads as one thing when copied. A direction mark
-reads as a space. The others do where the value (or a list's choices) has a
-space, so `کتاب را می‌خواهم` is copied with its spaces and one more for its
-joiner (two for a U+200D where the words have any right-to-left character, a
-Persian or Arabic digit among them); with no space, as in `می‌خواهم`, a joiner
-reads as itself. The stored value has them all as given, but where `/MaxLen`
-leaves no room for them (below).
+In a face compiled in, each of these, a soft hyphen and the grapheme joiner
+(U+034F, a mark that isn't seen), is drawn as the space's glyph, and a glyph
+reads as one thing when copied. A direction mark reads as a space. The others do
+where the value (or a list's choices) has a space, so `کتاب را می‌خواهم` is
+copied with its spaces and one more for its joiner (two for a U+200D where the
+words have any right-to-left character, a Persian or Arabic digit among them);
+with no space, as in `می‌خواهم`, a joiner reads as itself. The stored value has
+them all as given, but where `/MaxLen` leaves no room for them (below).
 
 In a comb field a letter's marks are in its cell, on it: `שָׁלוֹם`, seven
-characters, fills four cells.
+characters, fills four cells. A field's own font (`/ReaderFontFile`) can be one
+that can't be done in, such as one with only CFF2 outlines. A value with marks is
+then refused (`invalid`, "this field's font can't draw letters with marks in its
+cells"), and the ops sent with it.
 
 In a font file of the field's own (`/ReaderFontFile`) U+200D is drawn as given,
 and one glyph stands for the letter before it and the joiner together. In
