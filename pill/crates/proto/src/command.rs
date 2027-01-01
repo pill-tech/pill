@@ -8253,7 +8253,8 @@ pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 ///
 /// Held by `node::lazy_tools`'s and `hub/tests/tool_budgets.rs`'s golden
 /// tests: the tools a Hive's opening says, on both surfaces, `item.file`
-/// and `job.start` too on the tiered one.
+/// and `job.start` too on the tiered one, but for a check-in's, which says
+/// [`HIVE_CHECK_IN_FIRST_REACHED`] in the room of `job.start`.
 pub const HIVE_FIRST_REACHED: &[&str] = &[
     "board.read",
     "board.post",
