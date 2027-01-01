@@ -5671,17 +5671,22 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
     Ok(Gated { warning: package_warning(&audit), after: result.bytes, recalc_on_load: result.recalc_on_load, preservation: result.preservation, changes })
 }
 
+/// A refused patch, said on one short line however long the text it quotes
+/// (the document's own, the caller's `expect_text`): each reason, and each
+/// issue, as [`clipped_plain`] cuts it. `pill_office` cuts each quote in a
+/// reason first, so what is there and what was expected are both said.
 fn patch_error(err: PatchError) -> ToolError {
+    let refused = |code, patch_index: usize, reason: String| ToolError::new(code, clipped_plain(&format!("patch {patch_index}: {reason}"))).with("patch_index", patch_index);
     match err {
-        PatchError::PreconditionFailed { patch_index, reason } => ToolError::new("precondition_failed", format!("patch {patch_index}: {reason}")).with("patch_index", patch_index),
-        PatchError::TargetNotFound { patch_index, reason } => ToolError::new("target_not_found", format!("patch {patch_index}: {reason}")).with("patch_index", patch_index),
-        PatchError::Unsupported { patch_index, reason } => ToolError::new("unsupported_patch", format!("patch {patch_index}: {reason}")).with("patch_index", patch_index),
-        PatchError::InvalidPatch { patch_index, reason } => ToolError::new("invalid_arguments", format!("patch {patch_index}: {reason}")).with("patch_index", patch_index),
+        PatchError::PreconditionFailed { patch_index, reason } => refused("precondition_failed", patch_index, reason),
+        PatchError::TargetNotFound { patch_index, reason } => refused("target_not_found", patch_index, reason),
+        PatchError::Unsupported { patch_index, reason } => refused("unsupported_patch", patch_index, reason),
+        PatchError::InvalidPatch { patch_index, reason } => refused("invalid_arguments", patch_index, reason),
         PatchError::KindMismatch { patch_index, expected, found } => ToolError::new("invalid_arguments", format!("patch {patch_index} is for a {} but the deliverable is a {}", kind_word(expected), kind_word(found))).with("patch_index", patch_index),
-        PatchError::ProtectedPackage(why) => ToolError::new("protected_package", format!("the package is {why}: rewriting it would break it")),
-        PatchError::PreservationFailed(issues) => ToolError::new("preservation_failed", "the patched package changed more than its patches").with("issues", issues),
-        PatchError::Office(err) => ToolError::new("unreadable_package", err.to_string()),
-        other => ToolError::new("patch_failed", other.to_string()),
+        PatchError::ProtectedPackage(why) => ToolError::new("protected_package", format!("the package is {}: rewriting it would break it", clipped_plain(&why))),
+        PatchError::PreservationFailed(issues) => ToolError::new("preservation_failed", "the patched package changed more than its patches").with("issues", issues.iter().map(|issue| clipped_plain(issue)).collect::<Vec<_>>()),
+        PatchError::Office(err) => ToolError::new("unreadable_package", clipped_plain(&err.to_string())),
+        other => ToolError::new("patch_failed", clipped_plain(&other.to_string())),
     }
 }
 

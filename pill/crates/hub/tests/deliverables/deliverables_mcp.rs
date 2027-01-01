@@ -442,21 +442,39 @@ async fn a_kept_inline_patch_that_does_not_read_is_said_short_and_plain() {
     w.hub.stop().await;
 }
 
+const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/// A Word document whose first block reads `text`.
+fn letter(text: &str) -> Vec<u8> {
+    let patches = serde_json::from_value::<Vec<pill_office::OfficePatch>>(json!([{ "op": "docx_insert_paragraph_after", "text": text }])).unwrap();
+    pill_office::apply_patches(&pill_office::blank_docx(), &patches).unwrap().bytes
+}
+
+/// What a paragraph holds, what a patch expected of it, and how a refusal
+/// quotes each: whole where short, else its first 64 characters (an escape
+/// as long as it is written, never split) and a `…`.
+fn mismatched() -> [(String, String, String, String); 4] {
+    let (x, y) = ("x".repeat(64), "y".repeat(64));
+    let pay = "Pay within 30 days.".to_owned();
+    // 17 characters each time, written out: three, and 9 of the fourth's.
+    let odd = format!("{}…", r"`\n\u{1b}\u{2028}".repeat(3) + r"`\n\u{1b}");
+    [
+        (pay.clone(), "x".repeat(100_000), pay.clone(), format!("{x}…")),
+        (pay.clone(), "`\n\u{1b}\u{2028}".repeat(1_000), pay.clone(), odd),
+        ("y".repeat(100_000), pay.clone(), format!("{y}…"), pay),
+        ("y".repeat(100_000), "x".repeat(100_000), format!("{y}…"), format!("{x}…")),
+    ]
+}
+
 /// A kept inline patch that reads but does not apply says why in one short
-/// line, however long the words it expected (a patch may hold up to 256 KiB
-/// of them), whatever they hold.
+/// line, however long the paragraph and the words it expected (a patch may
+/// hold up to 256 KiB of them), whatever they hold, and quotes both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kept_inline_patch_that_no_longer_applies_is_said_short_and_plain() {
     let mut w = world("inline-patch-unapplied").await;
     let (writer, member) = (w.writer.clone(), w.member.clone());
-    let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    let paragraph = |text: &str| {
-        let patches = serde_json::from_value::<Vec<pill_office::OfficePatch>>(json!([{ "op": "docx_insert_paragraph_after", "text": text }])).unwrap();
-        pill_office::apply_patches(&pill_office::blank_docx(), &patches).unwrap().bytes
-    };
-    let long = "y".repeat(100_000);
-    for (at, (holds, expects)) in [("Pay within 30 days.", "x".repeat(100_000)), ("Pay within 30 days.", "`\n\u{1b}\u{2028}".repeat(1_000)), (long.as_str(), "Pay".to_owned())].into_iter().enumerate() {
-        let (deal, r1) = w.register(&format!("Deal {at}.docx"), docx, &format!("/work/deal-{at}.docx"), Some(&writer), paragraph(holds)).await;
+    for (at, (holds, expects, reads, expected)) in mismatched().into_iter().enumerate() {
+        let (deal, r1) = w.register(&format!("Deal {at}.docx"), DOCX, &format!("/work/deal-{at}.docx"), Some(&writer), letter(&holds)).await;
         let patches = json!([{ "op": "docx_replace_paragraph", "block_index": 0, "expect_text": expects, "new_text": "Pay now." }]);
         let patch_json = json!({ "format": "pill-office-patch/1", "base_revision": r1, "patches": patches }).to_string();
         let args = json!({
@@ -472,10 +490,35 @@ async fn a_kept_inline_patch_that_no_longer_applies_is_said_short_and_plain() {
         assert_eq!(refused["code"], "bytes_unavailable", "{refused}");
         let why = refused["message"].as_str().unwrap_or_else(|| panic!("no message: {refused}"));
         let said = why.strip_prefix(&format!("revision {bad}'s inline patch no longer applies: ")).unwrap_or_else(|| panic!("{why}"));
-        assert!(said.starts_with("patch 0: precondition failed: block 0 reads \"") && said.ends_with('…'), "{said}");
-        assert_eq!(said.chars().count(), 257, "256 characters and the `…`: {said}");
-        assert!(!said.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')), "{said}");
+        assert_eq!(said, format!("patch 0: precondition failed: block 0 reads \"{reads}\", expected \"{expected}\""));
+        assert!(said.chars().count() <= 256, "{said}");
     }
+    w.hub.stop().await;
+}
+
+/// A thread's own patch refused for what the document holds is told why as
+/// short, and both what is there and what it expected; nothing is recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_patch_refused_is_said_short_with_both_quotes() {
+    let mut w = world("live-patch-refused").await;
+    let writer = w.writer.clone();
+    for (at, (holds, expects, reads, expected)) in mismatched().into_iter().enumerate() {
+        let (deal, r1) = w.register(&format!("Deal {at}.docx"), DOCX, &format!("/work/deal-{at}.docx"), Some(&writer), letter(&holds)).await;
+        for tool in ["deliverable_patch", "deliverable_propose"] {
+            let patches = json!([{ "op": "docx_replace_paragraph", "block_index": 0, "expect_text": expects, "new_text": "Pay now." }]);
+            let refused = w.call(&writer, tool, json!({ "deliverable": deal, "base_revision": r1, "patches": patches, "summary": "Pay now" })).await.unwrap_err();
+            assert_eq!((&refused["code"], &refused["patch_index"]), (&json!("precondition_failed"), &json!(0)), "{refused}");
+            assert_eq!(refused["message"], format!("patch 0: block 0 reads \"{reads}\", expected \"{expected}\""));
+        }
+        assert_eq!(w.deliverable(&deal).await.revision_count, 1);
+    }
+    // A reason that quotes the caller once is cut too.
+    let (deal, r1) = w.register("Deal.docx", DOCX, "/work/deal.docx", Some(&writer), letter("Pay within 30 days.")).await;
+    let patches = json!([{ "op": "docx_resolve_comment", "comment_id": "7".repeat(100_000), "resolved": true }]);
+    let refused = w.call(&writer, "deliverable_patch", json!({ "deliverable": deal, "base_revision": r1, "patches": patches, "summary": "Resolved" })).await.unwrap_err();
+    let why = refused["message"].as_str().unwrap_or_else(|| panic!("no message: {refused}"));
+    assert!(refused["code"] == "target_not_found" && why.starts_with("patch 0: ") && why.ends_with('…'), "{refused}");
+    assert_eq!(why.chars().count(), 257, "256 characters and the `…`: {why}");
     w.hub.stop().await;
 }
 
@@ -492,8 +535,7 @@ async fn an_agent_redlines_and_comments_on_a_word_document() {
     )
     .unwrap()
     .bytes;
-    let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    let (deal, r1) = w.register("Deal.docx", docx, "/work/deal.docx", Some(&writer), first).await;
+    let (deal, r1) = w.register("Deal.docx", DOCX, "/work/deal.docx", Some(&writer), first).await;
 
     let marked = w
         .call(

@@ -9,7 +9,7 @@ use crate::pptx;
 use crate::xml::{escape_attr, escape_text, Document, Element, Splice};
 
 use super::docx_ops::{font_name, highlight, Highlight};
-use super::util::{self, check_hash, prefix_for, q, rebuild_element, sha256_str};
+use super::util::{self, check_hash, prefix_for, q, rebuild_element, sha256_str, Quoted};
 use super::{
     check_text, invalid, precondition, unsupported, Alignment, PatchError, Patcher, RunFormat,
     ShapeSelector, ShapeStyle,
@@ -353,7 +353,11 @@ impl Patcher {
         if have != expect_text {
             return Err(precondition(
                 i,
-                format!("paragraph {paragraph_index} reads {have:?} at {start}..{end}, expected {expect_text:?}"),
+                format!(
+                    "paragraph {paragraph_index} reads {:?} at {start}..{end}, expected {:?}",
+                    Quoted(&have),
+                    Quoted(expect_text)
+                ),
             ));
         }
         if start == end && new_text.is_empty() {

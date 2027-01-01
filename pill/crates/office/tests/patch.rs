@@ -4,10 +4,11 @@ mod common;
 
 use common::*;
 use pill_office::{
-    apply_patches, audit_package, inspect_docx, inspect_pptx, inspect_xlsx, read_range,
+    apply_patches, audit_package, blank_docx, inspect_docx, inspect_pptx, inspect_xlsx, read_range,
     verify_preservation, CellExpectation, CellValue, OfficeKind, OfficePatch, PatchError,
     PreservationExpectations, SheetSelector,
 };
+use serde_json::json;
 
 fn sales() -> SheetSelector {
     SheetSelector::Name("Sales".into())
@@ -1509,4 +1510,104 @@ fn a_commented_out_ext_lst_does_not_hide_later_formulas() {
     .unwrap();
     assert!(out.recalc_on_load);
     assert!(entry_text(&out.bytes, "xl/workbook.xml").contains(r#"fullCalcOnLoad="1""#));
+}
+
+/// A refusal says what is there and what was expected, each cut to its first
+/// characters, however long both are: never one pushed out by the other.
+#[test]
+fn a_mismatch_quotes_both_texts_and_stays_short() {
+    let (long, wrong) = ("y".repeat(30_000), "x".repeat(100_000));
+    let sum = vec!["1"; 2_000].join("+");
+    let paragraph = json!({ "op": "docx_insert_paragraph_after", "text": long });
+    let cell = json!({ "op": "docx_set_table_cell_text", "block_index": 4, "row": 0, "col": 0, "expect_text": "Q1", "new_text": long });
+    let text = json!({ "type": "text", "value": long });
+    let value = json!({ "op": "xlsx_set_cell_value", "sheet": { "name": "Sales" }, "cell": "H9", "value": text });
+    let formula = json!({ "op": "xlsx_set_cell_formula", "sheet": { "name": "Sales" }, "cell": "H9", "formula": sum });
+    let shape = json!({ "op": "pptx_replace_text", "slide_index": 0, "shape_index": 1, "expect_text": "Point one\nPoint two", "new_text": long });
+    let notes = json!({ "op": "pptx_set_speaker_notes", "slide_index": 0, "new_text": long });
+    let (word, table, book, deck) = (blank_docx(), docx(false), xlsx(), pptx());
+    // The text put there, then an operation that expects another.
+    let cases = [
+        (
+            &word,
+            &paragraph,
+            json!({ "op": "docx_replace_paragraph", "block_index": 0, "expect_text": wrong, "new_text": "z" }),
+        ),
+        (
+            &word,
+            &paragraph,
+            json!({ "op": "docx_replace_paragraph", "block_index": 0, "expect_text": wrong, "new_text": "z", "track_changes": true, "author": "Ada" }),
+        ),
+        (
+            &word,
+            &paragraph,
+            json!({ "op": "docx_replace_text_range", "block_index": 0, "start": 0, "end": 10_000, "expect_text": wrong, "new_text": "z" }),
+        ),
+        (
+            &word,
+            &paragraph,
+            json!({ "op": "docx_set_run_format", "block_index": 0, "start": 0, "end": 10_000, "expect_text": wrong, "format": { "bold": true } }),
+        ),
+        (
+            &word,
+            &paragraph,
+            json!({ "op": "docx_set_hyperlink", "block_index": 0, "start": 0, "end": 10_000, "expect_text": wrong, "url": "https://pill.dev" }),
+        ),
+        (
+            &word,
+            &paragraph,
+            json!({ "op": "docx_delete_paragraph", "block_index": 0, "expect_text": wrong }),
+        ),
+        (
+            &word,
+            &paragraph,
+            json!({ "op": "docx_add_comment", "block_index": 0, "start": 0, "end": 10_000, "expect_text": wrong, "author": "Ada", "text": "Why?" }),
+        ),
+        (
+            &table,
+            &cell,
+            json!({ "op": "docx_set_table_cell_text", "block_index": 4, "row": 0, "col": 0, "expect_text": wrong, "new_text": "z" }),
+        ),
+        (
+            &book,
+            &value,
+            json!({ "op": "xlsx_set_cell_value", "sheet": { "name": "Sales" }, "cell": "H9", "value": { "type": "empty" }, "expect": { "value": { "type": "text", "value": wrong } } }),
+        ),
+        (
+            &book,
+            &formula,
+            json!({ "op": "xlsx_set_cell_value", "sheet": { "name": "Sales" }, "cell": "H9", "value": { "type": "empty" }, "expect": { "formula": wrong } }),
+        ),
+        (
+            &deck,
+            &shape,
+            json!({ "op": "pptx_replace_text", "slide_index": 0, "shape_index": 1, "expect_text": wrong, "new_text": "z" }),
+        ),
+        (
+            &deck,
+            &shape,
+            json!({ "op": "pptx_replace_text_range", "slide_index": 0, "shape": { "index": 1 }, "paragraph_index": 0, "start": 0, "end": 10_000, "expect_text": wrong, "new_text": "z" }),
+        ),
+        (
+            &deck,
+            &notes,
+            json!({ "op": "pptx_set_speaker_notes", "slide_index": 0, "expect_text": wrong, "new_text": "z" }),
+        ),
+    ];
+    for (before, put, op) in cases {
+        let name = op["op"].clone();
+        let batch: Vec<OfficePatch> = serde_json::from_value(json!([put, op])).unwrap();
+        let err = apply_patches(before, &batch).unwrap_err();
+        assert!(
+            matches!(err, PatchError::PreconditionFailed { patch_index: 1, .. }),
+            "{name}: {}",
+            err.to_string().chars().take(500).collect::<String>()
+        );
+        let why = err.to_string();
+        let there = if *put == formula { &sum } else { &long };
+        for text in [there, &wrong] {
+            assert!(why.contains(&format!("{}…", &text[..64])), "{name}: {why}");
+        }
+        assert!(why.chars().count() <= 256, "{name}: {why}");
+    }
 }
