@@ -174,27 +174,27 @@
   "triggers_policy": "none",
   "triggers_none_reason": "sensitive_or_owner_opt_out",
   "agent_hints": {
-    "summary_line": "Bitwarden: find vault items, read passwords and TOTP codes, create and edit items and Sends.",
-    "recommend_when": "Use when you need a login, password, TOTP code or secure note from the member's Bitwarden vault, or to create, edit or share items and Sends; the member unlocks the vault in Inbox for one item at a time. Not for infrastructure secrets or TLS certificates (OpenBao).",
+    "summary_line": "Bitwarden: use one vault item the member approves in Inbox (a password, TOTP code or note), or make a password.",
+    "recommend_when": "Use when you need one login, password, TOTP code or secure note from the member's Bitwarden vault; the member unlocks the vault in Inbox for one item at a time. Not for adding, changing or sharing items, nor for infrastructure secrets (OpenBao).",
     "capability_tags": [
       "passwords",
       "secrets",
       "totp",
       "vault",
-      "sends",
       "logins"
     ],
     "quick_examples": [
-      "bw list items --search github",
-      "bw get password github.com",
-      "bw get totp github.com",
-      "bw sync"
+      "bw status",
+      "bw generate --length 24 -ulns",
+      "bw receive https://send.bitwarden.com/#<id>/<key>"
     ],
     "safety_notes": [
+      "The vault is locked in every ordinary call, at every level: `list`, `get`, `create`, `edit`, `delete`, `export` and making a Send all fail. `status`, `sync`, `generate` and `receive` (a Send someone shared by link) work.",
+      "To use an item, call `ask_raise` with a `secret_lease` part: `vault_integration: \"bitwarden\"`, `item_name`, `target_host`, `env` (the variable the run reads it from, in capitals: for `integration_exec`, one ending in KEY, TOKEN, SECRET, PASSWORD, PASSPHRASE or PAT, or `LEASED_VALUE`) and `why`. End `item_name` with `#username`, `#totp`, `#notes` or `#field:<name>` for that part; without one it is the password. Once approved, give its `ask` and `lease_id` to one run: `secret_lease` on `integration_exec`, or `secret_leases` (with the `target_host`) on `job_start`. The value is in that run's environment alone, and works once.",
+      "One approval is one item: ask again for the next. Never ask for the master password: the member types it in Inbox.",
       "Never print or paste a password or TOTP code into a chat: pass it straight to where it is needed.",
-      "Read-only runs `status`, `sync` and the names of folders, collections and organizations, and `list org-members` (each member's email and whether two-step login is on); it never reads an item or a Send.",
-      "`bw export` writes the whole vault, unencrypted unless asked otherwise: only when the member asks. Pass --output /absolute/path/... on the machine that keeps it: without it the file lands in the working folder, a fresh, empty folder deleted when the call ends.",
-      "Deleting, editing or moving items changes the member's vault: confirm first. Blocked: `serve` (a local web server), `update`, `config server` and `logout` (they would redirect or drop the sign-in)."
+      "Read-only refuses `generate` and `receive` too; an approved item can still be used.",
+      "Blocked: `serve` (a local web server), `update`, `config server` and `logout` (they would redirect or drop the sign-in)."
     ]
   },
   "permissions": {

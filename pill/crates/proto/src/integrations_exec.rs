@@ -2748,8 +2748,8 @@ impl SeedFile {
 }
 
 /// A site's own check of a profile's sign-in, made by the hosting node
-/// over HTTPS (WordPress's `GET /wp-json/wp/v2/users/me`, Jira's
-/// `/rest/api/3/myself`, Figma's `/v1/me`): the address and user are the
+/// over HTTPS (Nextcloud's `PROPFIND /remote.php/dav/`, Figma's
+/// `/v1/me`): the address and user are the
 /// profile's own non-secret values or the service's fixed ones, the secret
 /// the profile's, read on the node alone. Only a public `https://` address
 /// is reached, at an address resolved and checked once and then pinned, and
@@ -3159,7 +3159,7 @@ pub enum IntegrationOp {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cleanup_args: Vec<String>,
         /// The site's own check, where the way in has no test of the
-        /// program's (WordPress's site and password).
+        /// program's (a CalDAV server's address and password).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         http: Option<HttpProbe>,
         /// A stdio MCP server's own check, in place of `run.argv`: its

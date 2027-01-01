@@ -9250,6 +9250,7 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("tesseract-ocr", Before::SetAside),
     ("vhs", Before::SetAside),
     ("whisper-cpp", Before::SetAside),
+    ("wp-cli", Before::SetAside),
     ("yara-x", Before::SetAside),
     ("zizmor", Before::SetAside),
 ];

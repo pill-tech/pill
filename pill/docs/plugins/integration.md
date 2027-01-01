@@ -2884,8 +2884,8 @@ whole sign-in of its own flow, with the keys above:
   for `remote_mcp`.
 - A way that is `api_key_guided` may leave out `test_args` when the
   program has no call that proves the key, and the hub proves it with a
-  probe of its own (WordPress's site: `GET {site}/wp-json/wp/v2/users/me`
-  with the application password). A single way always gives one,
+  probe of its own (`SITE_CHECKS` in `crates/hub/src/integrations.rs`). A
+  single way always gives one,
   or, for a `stdio_mcp` server, `test_mcp_tool`. Every `api_key_guided`
   way of a `remote_mcp` server gives `test_mcp_tool`, and never
   `test_args` (see **A hosted MCP server's key check** above).

@@ -365,7 +365,7 @@ const canDo = (entry, tier, { places = [], provider, grants = [] } = {}) => {
   hubSays = async () => ({ ok: true });
   const draw = () => {
     cell = 0;
-    const all = shown(CD.__CanDo({ entry: shipped(entry), p: prof({ id: "ipf_1", name: "Work", capability_tier: tier, ...(provider ? { provider } : {}) }), places }));
+    const all = shown(CD.__CanDo({ entry: typeof entry === "string" ? shipped(entry) : entry, p: prof({ id: "ipf_1", name: "Work", capability_tier: tier, ...(provider ? { provider } : {}) }), places }));
     return { level: all.find((n) => n.tag === "LRow" && n.props.name === "Level")?.props, seg: all.find((n) => n.tag === CD.__SegRow), confirm: all.find((n) => n.tag === "Confirm" && n.props.ok !== "Lower").props, lowering: all.find((n) => n.tag === "Confirm" && n.props.ok === "Lower").props, limits: all.some((n) => n.tag === "Menu" && n.props.label === "Add a limit in"), lower: all.find((n) => n.tag === "p")?.kids.join(""), says: all.find((n) => n.tag === "Scopes").props.lines };
   };
   return draw;
@@ -562,7 +562,7 @@ test("a lower level refused late is said as a raise is, and never in a raise's c
 
 test("where an integration has several ways in, the one the profile took says whether its raise signs in", async () => {
   for (const [provider, ok] of [["site", "Sign in again"], ["local", "Raise"]]) {
-    const draw = canDo("wp-cli", "read_only", { provider });
+    const draw = canDo(MIXED, "read_only", { provider });
     await draw().seg.props.onChange("admin");
     assert.equal(draw().confirm.ok, ok, provider);
     draw().confirm.onOk();
@@ -863,12 +863,21 @@ test("#25097 m3: the kit's Confirm draws no lead, and is described by none, wher
   for (const [from, signs, along] of [["Mac Studio", 0, []], ["", 1, []], ["", 0, ["Slack"]]]) assert.ok(D.moveSays(byId("ffmpeg"), from, "Build box", signs, along).lead);
 });
 
-/** WordPress has both kinds of way in: a site's own password, or a folder on the machine, with nothing to sign in to. */
+/** Both kinds of way in at once, as a member's own plugin may have: a site's own password, or a folder on the machine, with nothing to sign in to. */
+const MIXED = C.toEntry({
+  ...BUNDLED_MANIFESTS.find((m) => m.folder === "wp-cli"),
+  auth: {
+    providers: [
+      { id: "site", name: "Site and password", flow: "api_key_guided", secrets: [{ name: "app_password", env: "BLOG_PASSWORD", label: "Password" }] },
+      { id: "local", name: "Folder", flow: "none" },
+    ],
+  },
+});
 const SITE = { name: "Site", provider: "site" };
 const FOLDER = { name: "Folder", provider: "local" };
 
 test("Disconnect says a sign-in goes only where there is one, and where it is kept", () => {
-  const says = (id, profiles, host, k) => D.leaveSays(byId(id), k, profiles, host);
+  const says = (id, profiles, host, k) => D.leaveSays(id === "mixed" ? MIXED : byId(id), k, profiles, host);
   const one = [prof({ provider: undefined })];
   // Hosted, with nothing to sign in to: on no machine and no sign-in, so the title and what stops say it all.
   for (const id of ["coingecko", "kiwi"]) {
@@ -882,10 +891,10 @@ test("Disconnect says a sign-in goes only where there is one, and where it is ke
   assert.deepEqual(says("notion", one, "this hub"), { title: "Disconnect Notion?", lead: "Its sign-in is removed from this hub.", ok: "Disconnect" });
   assert.equal(says("notion", [...one, ...one], "Home server").lead, "Its 2 sign-ins are removed from Home server.");
   // Both kinds at once: only the profiles that sign in are counted, by their own way, else their connection's.
-  assert.equal(says("wp-cli", [SITE, FOLDER], "Mac Studio").lead, "Its sign-in is removed from Mac Studio.");
-  assert.equal(says("wp-cli", [SITE, FOLDER, SITE], "Mac Studio").lead, "Its 2 sign-ins are removed from Mac Studio.");
-  assert.equal(says("wp-cli", [FOLDER, FOLDER], "Mac Studio").lead, "This removes it from Mac Studio.");
-  assert.equal(says("wp-cli", [{ name: "Old" }, SITE], "Mac Studio", { way: "local" }).lead, "Its sign-in is removed from Mac Studio.");
+  assert.equal(says("mixed", [SITE, FOLDER], "Mac Studio").lead, "Its sign-in is removed from Mac Studio.");
+  assert.equal(says("mixed", [SITE, FOLDER, SITE], "Mac Studio").lead, "Its 2 sign-ins are removed from Mac Studio.");
+  assert.equal(says("mixed", [FOLDER, FOLDER], "Mac Studio").lead, "This removes it from Mac Studio.");
+  assert.equal(says("mixed", [{ name: "Old" }, SITE], "Mac Studio", { way: "local" }).lead, "Its sign-in is removed from Mac Studio.");
   // The hub by its name, else in a sentence's own case: never the connection's machine, nor one that is gone.
   assert.equal(C.hubIn([mac("m", "Mac Studio"), { ...mac("h", "Home server"), hub: true }]), "Home server");
   assert.equal(C.hubIn([mac("m", "Mac Studio")]), "this hub");
@@ -1125,9 +1134,9 @@ test("a profile's sign-in: its words, and never a secret", () => {
   assert.equal(P.signInTitle(byId("imessage"), {}), "Permission");
   for (const id of ["notion", "github"]) assert.equal(P.signInTitle(byId(id), {}), "Sign-in", id);
   // One that signs in to nothing has no sign-in to head its rows: Health, as the integration's page calls them.
-  for (const id of ["coingecko", "kiwi", "docker", "tailscale"]) assert.equal(P.signInTitle(byId(id), {}), "Health", id);
-  assert.deepEqual([SITE, FOLDER].map((p) => P.signInTitle(byId("wp-cli"), p)), ["Sign-in", "Health"], "by the profile's own way");
-  assert.equal(P.signInTitle(byId("wp-cli"), {}, { way: "local" }), "Health", "else its connection's");
+  for (const id of ["coingecko", "kiwi", "docker", "tailscale", "wp-cli"]) assert.equal(P.signInTitle(byId(id), {}), "Health", id);
+  assert.deepEqual([SITE, FOLDER].map((p) => P.signInTitle(MIXED, p)), ["Sign-in", "Health"], "by the profile's own way");
+  assert.equal(P.signInTitle(MIXED, {}, { way: "local" }), "Health", "else its connection's");
   assert.match(profile, /<LSection name=\{title\(\)\} id="int-sign-in" action=\{action\(\)\}>\s*<LRows label=\{title\(\)\}>/);
   const way = { fields: [{ name: "server", label: "Server", type: "host" }, { name: "user", label: "Username" }], secrets: [{ name: "user" }, { name: "password" }] };
   assert.deepEqual(P.fieldFacts(way, { server: "mail.example.com", user: "sam", password: "hunter2" }), [{ name: "Server", value: "mail.example.com", code: true }]);
@@ -1172,15 +1181,15 @@ test("removing a profile: the last one disconnects, a browser's pairing is revok
   assert.equal(P.removeSays(shipped("dia"), undefined, { name: "Work" }, true, "Mac Studio").lead, "Work is its only profile. Its sign-in is removed from Mac Studio.");
   assert.equal(P.removeSays(byId("docker"), undefined, { name: "Docker" }, true, "Studio").lead, "Docker is its only profile.");
   // One that signs in to nothing: no sign-in is said to go, hosted or on a machine.
-  const lead = (id, p, last, here, k) => P.removeSays(byId(id), k, p, last, here).lead;
+  const lead = (id, p, last, here, k) => P.removeSays(id === "mixed" ? MIXED : byId(id), k, p, last, here).lead;
   assert.deepEqual(P.removeSays(byId("coingecko"), undefined, { name: "Personal" }, true, "this hub"), { title: "Disconnect CoinGecko?", lead: "Personal is its only profile.", ok: "Disconnect" });
   assert.deepEqual(P.removeSays(byId("coingecko"), undefined, { name: "Personal" }, false, "this hub"), { title: "Remove the Personal profile?", lead: "Other CoinGecko profiles stay.", ok: "Remove" });
   assert.equal(lead("docker", { name: "Studio" }, true, "Studio"), "Studio is its only profile.");
   assert.equal(lead("docker", { name: "Studio" }, false, "Studio"), "Other Docker profiles stay.");
   assert.equal(lead("notion", { name: "Personal" }, true, "this hub"), "Personal is its only profile. Its sign-in is removed from this hub.");
   assert.equal(lead("notion", { name: "Personal" }, false, "Home server"), "Its sign-in is removed from Home server. Other Notion profiles stay.");
-  assert.equal(lead("wp-cli", FOLDER, false, "Studio"), "Other WordPress profiles stay.");
-  assert.equal(lead("wp-cli", SITE, false, "Studio"), "Its sign-in is removed from Studio. Other WordPress profiles stay.");
+  assert.equal(lead("mixed", FOLDER, false, "Studio"), "Other WordPress profiles stay.");
+  assert.equal(lead("mixed", SITE, false, "Studio"), "Its sign-in is removed from Studio. Other WordPress profiles stay.");
   // Revoked by the browser_id the row's fields keep, then its secrets forgotten, then its row (P1-2, P1-4).
   assert.match(profile, /const paired = pair\(\);[^]*?await removeProfile\(entry\.id, p, \{ pair: paired, node \}\)/, "read before the call");
   assert.match(profile, /label=\{rows\.profilesLoaded\(\) && last\(\) \? `Disconnect \$\{goesAs\(props\.entry, props\.p, others\(\)\)\}` : pair\(\) \? "Revoke pairing" : "Remove profile"\}/, "the last one by what its confirm asks");

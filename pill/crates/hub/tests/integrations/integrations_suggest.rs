@@ -97,7 +97,7 @@ const GOLDEN: &[(&str, &[&str])] = &[
     ("triage the top crash errors and stack traces", &["sentry"]),
     ("feature flag rollout and funnel analytics", &["posthog"]),
     ("get a password and TOTP code from my vault", &["bitwarden"]),
-    ("issue a TLS certificate from Vault PKI", &["openbao"]),
+    ("read a KV secret from our HashiCorp Vault server", &["openbao"]),
     ("evaluate a Rego policy against a Kubernetes manifest", &["opa"]),
     ("plan and apply terraform infrastructure changes", &["opentofu"]),
     ("install a helm chart on the kubernetes cluster", &["helm"]),

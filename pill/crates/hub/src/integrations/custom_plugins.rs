@@ -905,7 +905,7 @@ async fn one_owner_step(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args:
     }
     // The host's check runs as `integration.profile_test` does: its
     // test, then its cleanup whatever the test did (Blender's
-    // `session.shutdown`), or the site's own check (WordPress).
+    // `session.shutdown`), or the site's own check (Resend).
     if step == OwnerStep::Probe {
         // The profile's way in, else the one the owner names (as
         // `login` takes it), checked as `profile_test` checks it.

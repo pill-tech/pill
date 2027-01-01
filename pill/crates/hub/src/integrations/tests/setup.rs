@@ -849,9 +849,9 @@ fn a_profiles_values_are_checked_against_its_manifest_when_saved() {
     assert!(check_profile_values_of(aws, None, &fields(&[("access_key_id", "AKIA\rX")])).is_err(), "a control character");
     assert!(check_profile_values_of(aws, None, &fields(&[("secret_access_key", "x")])).is_err(), "a secret is never a field");
     assert!(check_profile_values_of(aws, Some("nope"), &BTreeMap::new()).unwrap_err().contains("ways in"));
-    let wp = catalog.get("wp-cli").unwrap();
-    assert!(check_profile_values_of(wp, Some("site"), &fields(&[("site", "https://blog.example.com"), ("username", "octo")])).is_ok());
-    assert!(check_profile_values_of(wp, Some("site"), &fields(&[("site", "http://127.0.0.1"), ("username", "octo")])).is_err(), "a url field is a public https address");
+    let calendars = catalog.get("vdirsyncer").unwrap();
+    assert!(check_profile_values_of(calendars, Some("nextcloud"), &fields(&[("server", "https://cloud.example.com"), ("username", "octo")])).is_ok());
+    assert!(check_profile_values_of(calendars, Some("nextcloud"), &fields(&[("server", "http://127.0.0.1"), ("username", "octo")])).is_err(), "a url field is a public https address");
     // A hosted server that is the member's own (Splunk): its address,
     // filled in as the hub will call it, is checked when it is saved.
     let splunk = catalog.get("splunk").unwrap();

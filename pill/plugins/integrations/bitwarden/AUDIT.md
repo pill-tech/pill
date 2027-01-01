@@ -78,4 +78,6 @@ Left out:
 - **Sign-in and the session.** `login`, `lock` and `unlock` (`--raw` prints the session key). Setup's own `login --check` is the host's step and is not held to the list.
 - `generate` prints a new password, and `encode` reads standard input, which Read-only refuses.
 
+**The vault stays locked in an ordinary run.** Every `list`, `get` (`get template` too), `create`, `edit`, `delete`, `export` and Send command but `receive` and `send template` starts with `exitIfLocked` (`base-program.ts`, `vault.program.ts`, `send.program.ts`), and Pill gives no ordinary run a `BW_SESSION`: they answer "Vault is locked." at every level, the folder and collection names above among them. An item is used by its lease alone (`crates/node/src/integrations/vault_lease.rs`), and the agent hints say so.
+
 Not run against a live vault.

@@ -728,7 +728,7 @@ pub(super) fn field_host(value: &str) -> Option<String> {
 
 /// The public hosts a profile's own `url` and `host` fields name, under
 /// the way in it signs in with (its own values, else the way's defaults):
-/// a self-hosted GitLab's server, a WordPress site.
+/// a self-hosted GitLab's server, a Nextcloud one.
 fn profile_hosts(manifest: &IntegrationManifest, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Vec<String> {
     let (Ok(way), Ok(values)) = (manifest.way(provider), manifest.profile_values(provider, fields)) else { return Vec::new() };
     way.fields.iter().filter(|field| names_a_host(field)).filter_map(|field| values.get(&field.name)).filter_map(|value| field_host(value)).collect()
@@ -812,6 +812,13 @@ pub fn plan_profile_with_provider(entry: &Entry, row: Option<&IntegrationProfile
     let fields = row.map_or(&empty, |row| &row.fields);
     let name = entry.name();
     pill_proto::profile_field_check(fields).map_err(|why| format!("{name}'s profile: {why}"))?;
+    // A program that signs in to nothing and asks for nothing leaves out
+    // what a profile still keeps from when it did (WordPress's site and
+    // user): it changes nothing of whom the run acts as. Anywhere else a
+    // value the way in does not declare is refused below.
+    let asks_nothing = manifest.way(provider).is_ok_and(|way| way.flow == pill_plugin::integration::AuthFlow::None && way.fields.is_empty() && way.secrets.is_empty());
+    let declared = if asks_nothing { manifest.declared_profile_fields(provider, fields) } else { BTreeMap::new() };
+    let fields = if asks_nothing { &declared } else { fields };
     // A profile from before its way in was kept, of a manifest with more
     // than one, names none: it has no values to give.
     let unchosen = provider.is_none() && manifest.auth.providers.len() > 1;
@@ -980,7 +987,7 @@ fn plan_telegram_auth(entry: &Entry, provider: Option<&str>, run: &mut Integrati
 }
 
 /// Where a [`SiteProbe`] goes: under the address a profile's value gives
-/// (its own `site` or `server`, or a way's preset `caldav_url`), at a path;
+/// (its own `server` or `caldav_url`, or a way's preset one), at a path;
 /// or a service's own fixed address.
 pub(super) enum SiteAt {
     Value { key: &'static str, path: &'static str },
@@ -1019,22 +1026,17 @@ pub(super) struct SiteProbe {
 }
 
 impl SiteProbe {
-    const fn basic(id: &'static str, provider: Option<&'static str>, key: &'static str, path: &'static str, user: &'static str, secret: &'static str) -> Self {
-        Self { id, provider, at: SiteAt::Value { key, path }, user: Some(user), secret, header: None, method: HttpProbeMethod::Get, also_ok: &[], billed_2xx: false }
-    }
-
     const fn keyed(id: &'static str, url: &'static str, secret: &'static str, header: &'static str, bearer: bool) -> Self {
         Self { id, provider: None, at: SiteAt::Fixed(url), user: None, secret, header: Some((header, bearer)), method: HttpProbeMethod::Get, also_ok: &[], billed_2xx: false }
     }
 
     /// A CalDAV server's own check: `PROPFIND` of its root, Basic auth.
     const fn dav(provider: &'static str, key: &'static str, path: &'static str, user: &'static str) -> Self {
-        Self { method: HttpProbeMethod::Propfind, ..Self::basic("vdirsyncer", Some(provider), key, path, user, "password") }
+        Self { id: "vdirsyncer", provider: Some(provider), at: SiteAt::Value { key, path }, user: Some(user), secret: "password", header: None, method: HttpProbeMethod::Propfind, also_ok: &[], billed_2xx: false }
     }
 }
 
 pub(super) const SITE_CHECKS: &[SiteProbe] = &[
-    SiteProbe::basic("wp-cli", Some("site"), "site", "/wp-json/wp/v2/users/me", "username", "app_password"),
     // Every read refuses a sending access key with 401 `restricted_api_key`,
     // which only a real key gets: a key that is none, or was revoked, gets
     // another refusal.

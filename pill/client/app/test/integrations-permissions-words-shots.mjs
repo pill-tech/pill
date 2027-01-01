@@ -17,6 +17,8 @@
 //   - Fly.io's browser sign-in, Better Stack's and Bitwarden's at each level, and OpenBao's and Docker's at Read-only and
 //     Standard: held the same at Standard and Admin.
 //   - Fly.io's API token, PlanetScale's service token and AWS's IAM Identity Center at Standard: one way of several.
+//   - OpenBao's and WordPress's own page, what each says it does, and WordPress's Add sheet: nothing to sign in to, so no
+//     level is asked.
 //   - Resend's and Stripe's at Read-only and Standard (Stripe's Read-only with its sign-in's own line under it), Microsoft
 //     365's, Stripe Link's, WhatsApp's and Replicate's: a key, a device code and a QR, each with words of its own.
 //   - DefectDojo's, and Stripe Link's with Financial insights alone: a list short enough to look thin.
@@ -144,6 +146,31 @@ async function connectSheet(app, id, name, levels, tag, way = "", key = id, then
   await wait(300);
 }
 
+/** An integration's own page, not connected: its intro. */
+async function intro(app, id, name, tag) {
+  if (!wants(id)) return;
+  await settings(app, id);
+  await shot(app, `page-${id}-${tag}`, `${TITLE} === ${J(name)} && !!document.querySelector('.us-page .um-int-intro .um-int-connect')`, `document.querySelector('.us-page .um-int-intro')`);
+}
+
+/** The Add sheet of an integration with nothing to sign in to, opened from its page: one that asks a level is missed. */
+async function addSheet(app, id, name, tag) {
+  if (!wants(id)) return;
+  await settings(app, id);
+  const add = `document.querySelector('.us-page .um-int-intro .um-int-connect')`;
+  try {
+    await app.until(`${TITLE} === ${J(name)} && !!${add}`, 15_000);
+    await app.run(`${add}.click()`);
+  } catch (e) {
+    missed.push(`add-${id}-${tag}: ${String(e.message ?? e).slice(0, 200)}`);
+    return;
+  }
+  await shot(app, `add-${id}-${tag}`, `[...(${SHEET}?.querySelectorAll('button') ?? [])].some((b) => b.textContent.trim() === 'Add')`, SHEET);
+  if (await app.run(`!!(${CAN})`)) missed.push(`add-${id}-${tag}: it asks for a level`);
+  await app.run(`document.querySelector('.um-int-sheet .u-sheet-x')?.click()`).catch(() => {});
+  await wait(300);
+}
+
 const PROFILE = `document.getElementById('int-can')?.closest('section')`;
 async function profile(app, id, slug, name, tag) {
   if (!wants(id)) return;
@@ -206,6 +233,9 @@ for (const [view, width, height, finger] of VIEWS) {
       await connectSheet(app, "bitwarden", "Bitwarden", [RO, ST, AD], tag);
       await connectSheet(app, "openbao", "OpenBao", [RO, ST], tag);
       await connectSheet(app, "docker", "Docker", [RO, ST], tag);
+      await intro(app, "openbao", "OpenBao", tag);
+      await intro(app, "wp-cli", "WordPress", tag);
+      await addSheet(app, "wp-cli", "WordPress", tag);
       await connectSheet(app, "resend", "Resend", [RO, ST], tag);
       await connectSheet(app, "stripe", "Stripe", [RO, ST], tag);
       await connectSheet(app, "microsoft-365", "Microsoft 365", [RO, ST], tag);

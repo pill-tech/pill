@@ -5870,7 +5870,7 @@
       ]
     },
     "auth_provider": {
-      "description": "One way in among several: a whole sign-in of one flow. Its `id` is unique in the integration and never changes once shipped. An `api_key_guided` way may leave out `test_args` where the hub proves it with a probe of its own (WordPress's site), or, for a `stdio_mcp` server, with its `test_mcp_tool`.",
+      "description": "One way in among several: a whole sign-in of one flow. Its `id` is unique in the integration and never changes once shipped. An `api_key_guided` way may leave out `test_args` where the hub proves it with a probe of its own (a CalDAV server), or, for a `stdio_mcp` server, with its `test_mcp_tool`.",
       "type": "object",
       "propertyNames": {
         "enum": [

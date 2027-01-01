@@ -4,8 +4,7 @@
   "name": "OpenBao",
   "aliases": [
     "HashiCorp Vault",
-    "KV",
-    "PKI"
+    "KV"
   ],
   "version": "0.2.1",
   "kind": "integration",
@@ -18,13 +17,8 @@
     "secrets",
     "vault",
     "kv",
-    "pki",
     "hashicorp",
-    "secrets-vault",
-    "tokens",
-    "certificates",
-    "encryption",
-    "tls"
+    "secrets-vault"
   ],
   "setup_url": "https://openbao.org/docs/commands/",
   "setup_note": "Enter your OpenBao server address.",
@@ -213,28 +207,25 @@
     }
   ],
   "agent_hints": {
-    "summary_line": "OpenBao: read and write secrets (KV), issue certificates (PKI), encrypt (transit), manage tokens and policies.",
-    "recommend_when": "Use when a team's secrets live in OpenBao or HashiCorp Vault: read and write KV secrets, issue TLS certificates (PKI), encrypt and decrypt with transit, manage tokens and policies. Not for personal passwords (Bitwarden).",
+    "summary_line": "OpenBao: use one KV secret the member approves in Inbox, and see whether the server is up and unsealed.",
+    "recommend_when": "Use when you need one KV secret from a team's OpenBao or HashiCorp Vault server: the member approves each secret in Inbox. Not for writing secrets, issuing certificates, encrypting data or managing tokens and policies, nor for personal passwords (Bitwarden).",
     "capability_tags": [
       "secrets",
       "kv",
-      "pki",
-      "transit",
-      "tokens",
-      "policies",
-      "certificates",
-      "encryption"
+      "vault",
+      "hashicorp"
     ],
     "quick_examples": [
-      "bao kv get -format=json secret/app",
-      "bao kv list secret/",
-      "bao token lookup -format=json",
-      "bao status -format=json"
+      "bao status -format=json",
+      "bao version"
     ],
     "safety_notes": [
+      "Pill gives an ordinary call no token, at every level: `status` works without one, and the server refuses to list, read or write anything. `operator init` and `operator unseal` need no token either: never run them unless the member asks.",
+      "To use a secret, call `ask_raise` with a `secret_lease` part: `vault_integration: \"openbao\"`, `item_name` (its KV path and the field, as `secret/app#api_key`), `target_host`, `env` (the variable the run reads it from, in capitals: for `integration_exec`, one ending in KEY, TOKEN, SECRET, PASSWORD, PASSPHRASE or PAT, or `LEASED_VALUE`) and `why`. Once approved, give its `ask` and `lease_id` to one run: `secret_lease` on `integration_exec`, or `secret_leases` (with the `target_host`) on `job_start`. The value is in that run's environment alone, and works once.",
+      "One approval is one secret: ask again for the next. Never ask for the token: the member types it in Inbox.",
       "Never print a secret's value into a chat: pass it straight to where it is needed.",
-      "Read-only lists names and settings and never reads a secret or a token. `kv list` is refused there: use `list secret/metadata/` (KV v2) or `list secret/` (KV v1).",
-      "Writing or deleting secrets, changing policies, `operator` commands and revoking leases change shared infrastructure: confirm first.",
+      "Read-only refuses every command that could print a secret or a token, `kv list` among them; an approved secret can still be used.",
+      "`operator` commands change shared infrastructure: confirm first.",
       "TLS verification always stays on. Blocked: `server`, `agent`, `proxy` (long-running listeners), `login` (keeps a token on disk), `unwrap` (opens a wrapped secret with no approval), `-header` (sends a token with no approval)."
     ]
   },

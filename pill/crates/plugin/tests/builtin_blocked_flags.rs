@@ -1536,9 +1536,8 @@ fn a_member_sign_in_never_leaves_read_only_to_the_vendor() {
     for folder in ["aws", "azure", "bitwarden", "imessage", "openbao", "uber", "vercel", "wacli"] {
         assert!(held.contains(&folder), "{folder} is looked at: {held:?}");
     }
-    // Docker, Helm, WP-CLI and NotesMD sign in to nothing (or, WP-CLI's site,
-    // with a password that reads and writes), so no vendor holds Read-only
-    // for them either (`itm_01MAKFTZASDR5QAC7JQZCZE7GG`).
+    // Docker, Helm, WP-CLI and NotesMD sign in to nothing, so no vendor holds
+    // Read-only for them either (`itm_01MAKFTZASDR5QAC7JQZCZE7GG`).
     for folder in ["docker", "helm", "notesmd", "wp-cli"] {
         let runtime = &all[folder].runtime;
         assert!(runtime.capability_tiers.contains(&CapabilityTier::ReadOnly), "{folder} offers Read-only");

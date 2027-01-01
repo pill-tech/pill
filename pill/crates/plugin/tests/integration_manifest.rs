@@ -6958,8 +6958,8 @@ fn the_shipped_fixes_are_in_place() {
     let all = shipped();
     let by: BTreeMap<&str, &IntegrationManifest> = all.iter().map(|(f, m)| (f.as_str(), m)).collect();
     assert!(by["vdirsyncer"].auth.providers.iter().all(|way| way.test_args == strings(&["--version"])), "vdirsyncer's test never writes state or prompts");
-    let site = by["wp-cli"].auth.providers.iter().find(|way| way.id == "site").unwrap();
-    assert!(site.test_args.is_empty(), "the hub proves WordPress's site with its own probe");
+    let wordpress = by["wp-cli"].auth.ways();
+    assert!(wordpress.len() == 1 && wordpress[0].flow == integ::AuthFlow::None && wordpress[0].secrets.is_empty() && wordpress[0].fields.is_empty(), "WP-CLI signs in to nothing: it never reads an application password");
     assert_eq!(by["blender"].auth.test_cleanup_args, strings(&["--session", "pill-setup", "session.shutdown"]));
     let read_only = by["your-browser"].runtime.tier_subcommands.as_ref().and_then(|levels| levels.read_only.as_ref()).unwrap();
     for prefix in read_only {
@@ -11065,6 +11065,34 @@ fn a_status_test_that_exits_zero_signed_out_is_held_to_its_json() {
     for folder in ["wacli", "uber", "bitwarden"] {
         let manifest = &all.iter().find(|(f, _)| f == folder).unwrap_or_else(|| panic!("{folder} ships")).1;
         assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
+    }
+}
+
+/// Bitwarden and OpenBao lend one approved item a run, and an ordinary call
+/// finds the vault locked (`crates/node/src/integrations/vault_lease.rs`):
+/// what agents are told names the way to ask for one, and no example or tag
+/// is of a call that needs the vault open.
+#[test]
+fn a_vaults_hints_promise_one_approved_item() {
+    let all = shipped();
+    for (folder, opens) in [("bitwarden", &["bw list", "bw get", "bw create", "bw edit", "bw delete", "bw export", "bw send", "bw sync"][..]), ("openbao", &["bao kv", "bao read", "bao write", "bao list", "bao token", "bao pki", "bao policy"])] {
+        let manifest = &all.iter().find(|(f, _)| f == folder).unwrap_or_else(|| panic!("{folder} ships")).1;
+        let hints = &manifest.agent_hints;
+        assert!(hints.summary_line.contains("approves"), "{folder}: {:?}", hints.summary_line);
+        let when = hints.recommend_when.as_deref().unwrap_or_default();
+        assert!(when.contains("in Inbox") && when.contains(" one "), "{folder}: {when:?}");
+        assert!(!hints.quick_examples.is_empty(), "{folder}");
+        for example in &hints.quick_examples {
+            assert!(!opens.iter().any(|call| example.starts_with(call)), "{folder}: {example}");
+        }
+        let notes = hints.safety_notes.join("\n");
+        for word in ["`ask_raise`", "`secret_lease`", "`target_host`", "`env`", "`integration_exec`", "`job_start`", &format!("`vault_integration: \"{folder}\"`")] {
+            assert!(notes.contains(word), "{folder}: how to ask for an item ({word})");
+        }
+        for tag in ["sends", "pki", "transit", "tokens", "policies", "certificates", "encryption", "tls"] {
+            assert!(!hints.capability_tags.iter().any(|said| said == tag), "{folder}: {tag}");
+            assert!(!manifest.tags.iter().chain(&manifest.aliases).any(|said| said.eq_ignore_ascii_case(tag)), "{folder}: found by {tag}");
+        }
     }
 }
 

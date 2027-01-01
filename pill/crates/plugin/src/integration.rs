@@ -10017,8 +10017,8 @@ impl IntegrationManifest {
                     needs(&format!("{at}.secrets"), wrong);
                 }
                 // One of several ways may leave its proof to the hub's own
-                // probe (WordPress's site: A3 calls its REST API with the
-                // password), since the program has no call that proves it.
+                // probe (a CalDAV server, asked who the password signs in
+                // as), since the program has no call that proves it.
                 // A stdio MCP server proves it with a tool call instead
                 // (`test_mcp_tool`): its program may ignore its arguments.
                 if self.runtime.mode == RuntimeMode::RemoteMcp {

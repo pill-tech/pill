@@ -984,9 +984,9 @@ fn a_profile_adds_its_values_folders_seeds_and_file_secrets_to_a_run() {
     let plain = plan_profile(&github, Some(&profile(2, "Old")), plan_run(&github, "old", &[]).unwrap()).unwrap();
     assert!(!plain.profile_env.contains_key("GH_HOST"));
     // A provider's manifest: a profile with values names its way in.
-    let wp = bundled().get("wp-cli").unwrap().clone();
-    assert!(plan_profile(&wp, Some(&with_values(3, "wp-cli", None, &[("username", "bob")])), plan_setup(&wp, "work").unwrap()).unwrap_err().contains("names no way in"));
-    assert!(plan_profile(&wp, Some(&profile(3, "Old")), plan_setup(&wp, "old").unwrap()).is_ok(), "an older profile with none still runs");
+    let calendars = bundled().get("vdirsyncer").unwrap().clone();
+    assert!(plan_profile(&calendars, Some(&with_values(3, "vdirsyncer", None, &[("username", "bob")])), plan_setup(&calendars, "work").unwrap()).unwrap_err().contains("names no way in"));
+    assert!(plan_profile(&calendars, Some(&profile(3, "Old")), plan_setup(&calendars, "old").unwrap()).is_ok(), "an older profile with none still runs");
 }
 
 /// `itm_01M9WWM33KTA16SVVZEGMHQER2`: an AWS profile that kept no key ID
@@ -1695,7 +1695,7 @@ fn a_forges_token_is_planned_for_the_server_its_profile_names() {
         assert_eq!(run.forge_token, Some(pill_proto::integrations_exec::ForgeTokenUse { host: String::new(), checked: Some(false) }));
     }
     // No other integration's.
-    let site = with_values(8, "wp-cli", Some("site"), &[("site", "https://site.example.org"), ("username", "ana")]);
+    let site = with_values(8, "vdirsyncer", Some("nextcloud"), &[("server", "https://cloud.example.org"), ("username", "ana")]);
     assert_eq!(saved_for(&site), Vec::<String>::new());
     assert_eq!(planned(&with_values(8, "vercel", None, &[])), None);
 }
@@ -1762,8 +1762,7 @@ fn a_run_names_the_secrets_its_way_in_requires() {
     assert_eq!(required("vdirsyncer", Some("icloud")), v(&["VDIRSYNCER_PASSWORD"]));
     assert_eq!(required("vdirsyncer", Some("google")), v(&["VDIRSYNCER_GOOGLE_CLIENT_SECRET"]));
     assert!(required("vdirsyncer", None).is_empty(), "no secret every way requires");
-    assert_eq!(required("wp-cli", Some("site")), v(&["WP_APPLICATION_PASSWORD"]));
-    assert!(required("wp-cli", Some("local")).is_empty() && required("wp-cli", None).is_empty());
+    assert!(required("wp-cli", None).is_empty(), "WP-CLI signs in to nothing");
     assert_eq!(required("emails", Some("gmail")), v(&["HIMALAYA_PASSWORD"]));
     assert_eq!(required("emails", None), v(&["HIMALAYA_PASSWORD"]), "every way that names none requires it");
     // A way the hub signs in (`oauth_pkce`) requires its access token
@@ -1915,10 +1914,10 @@ fn said_as_probed(http: &HttpProbe, status: u16, body: &str) -> IntegrationResul
 
 /// Wave 2E: the ways in whose program cannot prove a sign-in are proved
 /// by the service's own read of who the secret signs in as, in place of
-/// their test: WordPress's site (Basic auth, the profile's username and
-/// application password), Resend's, Figma's and Zotero's API (the key in
-/// a header; a Resend sending access key's `restricted_api_key` refusal
-/// proves it), and vdirsyncer's CalDAV server (`PROPFIND`).
+/// their test: vdirsyncer's CalDAV server (`PROPFIND`, Basic auth, the
+/// profile's username and password), and Resend's, Figma's and Zotero's
+/// API (the key in a header; a Resend sending access key's
+/// `restricted_api_key` refusal proves it).
 #[test]
 fn a_site_proves_the_ways_their_program_cannot() {
     let catalog = bundled();
@@ -1930,19 +1929,19 @@ fn a_site_proves_the_ways_their_program_cannot() {
     };
 
     // Basic auth at the profile's own site, a port of its own kept.
-    let site = with_values(1, "wp-cli", Some("site"), &[("site", "https://blog.example.com:8443"), ("username", "octo")]);
-    let (http, run, cleanup) = planned("wp-cli", Some(&site));
-    assert_eq!(http, HttpProbe { url: "https://blog.example.com:8443/wp-json/wp/v2/users/me".into(), user: "octo".into(), password_env: "WP_APPLICATION_PASSWORD".into(), ..HttpProbe::default() });
+    let site = with_values(1, "vdirsyncer", Some("nextcloud"), &[("server", "https://cloud.example.com:8443"), ("username", "octo")]);
+    let (http, run, cleanup) = planned("vdirsyncer", Some(&site));
+    assert_eq!(http, HttpProbe { url: "https://cloud.example.com:8443/remote.php/dav/".into(), user: "octo".into(), password_env: "VDIRSYNCER_PASSWORD".into(), method: HttpProbeMethod::Propfind, ..HttpProbe::default() });
     assert!(run.argv.is_empty() && cleanup.is_empty(), "its program's test is not run: {:?}", run.argv);
-    let entry = catalog.get("wp-cli").unwrap();
-    let no_user = with_values(2, "wp-cli", Some("site"), &[("site", "https://blog.example.com")]);
+    let entry = catalog.get("vdirsyncer").unwrap();
+    let no_user = with_values(2, "vdirsyncer", Some("nextcloud"), &[("server", "https://cloud.example.com")]);
     assert!(plan_probe(entry, Some(&no_user), 10_000).unwrap_err().contains("gives no username"));
     // A site open to anonymous access answers a wrong secret as
     // anonymous: held to words its answer must have, only one naming
     // the account passes. No built-in's site needs it today.
     let named = HttpProbe { ok_body_contains: Some("accountId".into()), ..http };
     assert!(http_probe_check(&named).is_ok());
-    let found = |status: u16, body: &str| health::classify(entry, Some("site"), &said_as_probed(&named, status, body), false);
+    let found = |status: u16, body: &str| health::classify(entry, Some("nextcloud"), &said_as_probed(&named, status, body), false);
     assert_eq!(found(200, r#"{"type":"known","accountId":"5b10ac8d82e05b22cc7d4ef5"}"#), health::Found::Ok);
     assert!(matches!(found(200, r#"{"type":"anonymous","displayName":"Anonymous"}"#), health::Found::Broken { state: ProfileAuthState::Expired, .. }));
 
@@ -2025,7 +2024,7 @@ fn a_site_proves_the_ways_their_program_cannot() {
         assert!(plan_probe(vdirsyncer, Some(&private), 10_000).is_err(), "{server}: never this machine's network");
     }
     let refused = IntegrationResult::Refused { reason: "the site's address is private, loopback or link-local: only a public site is checked".into() };
-    for (id, provider) in [("vdirsyncer", Some("nextcloud")), ("vdirsyncer", Some("custom")), ("wp-cli", Some("site"))] {
+    for (id, provider) in [("vdirsyncer", Some("nextcloud")), ("vdirsyncer", Some("custom"))] {
         let entry = catalog.get(id).unwrap();
         for background in [false, true] {
             let found = health::classify(entry, provider, &refused, background);
@@ -2426,30 +2425,39 @@ fn a_probe_runs_the_test_then_its_cleanup_or_the_sites_own_check() {
     let IntegrationOp::Probe { run, cleanup_args, http, timeout_ms, mcp, .. } = plan_probe(&github, None, 9_999_999).unwrap() else { panic!("a probe") };
     assert_eq!((run.argv, cleanup_args, http, timeout_ms, mcp), (v(&["api", "user"]), v(&["auth", "status", "--hostname", "github.com"]), None, EXEC_TIMEOUT_MOST_MS, None));
 
-    // WordPress's site proves itself: its REST API with the profile's
-    // user and the password kept on the host.
-    let wp = bundled().get("wp-cli").unwrap().clone();
-    let site = with_values(4, "wp-cli", Some("site"), &[("site", "https://blog.example.com/"), ("username", "bob")]);
-    let IntegrationOp::Probe { http, .. } = plan_probe(&wp, Some(&site), 10_000).unwrap() else { panic!("a probe") };
-    assert_eq!(http, Some(HttpProbe { url: "https://blog.example.com/wp-json/wp/v2/users/me".into(), user: "bob".into(), password_env: "WP_APPLICATION_PASSWORD".into(), ..HttpProbe::default() }));
+    // A Nextcloud server proves itself: its CalDAV root with the
+    // profile's user and the password kept on the host.
+    let calendars = bundled().get("vdirsyncer").unwrap().clone();
+    let site = with_values(4, "vdirsyncer", Some("nextcloud"), &[("server", "https://cloud.example.com/"), ("username", "bob")]);
+    let IntegrationOp::Probe { http, .. } = plan_probe(&calendars, Some(&site), 10_000).unwrap() else { panic!("a probe") };
+    assert_eq!(http, Some(HttpProbe { url: "https://cloud.example.com/remote.php/dav/".into(), user: "bob".into(), password_env: "VDIRSYNCER_PASSWORD".into(), method: HttpProbeMethod::Propfind, ..HttpProbe::default() }));
     // Never to this machine or its network, whatever the profile says.
-    for bad in ["https://127.0.0.1", "https://10.0.0.5", "https://wp.local", "http://blog.example.com"] {
-        let site = with_values(4, "wp-cli", Some("site"), &[("site", bad), ("username", "bob")]);
-        assert!(plan_probe(&wp, Some(&site), 10_000).is_err(), "{bad}");
+    for bad in ["https://127.0.0.1", "https://10.0.0.5", "https://cloud.local", "http://cloud.example.com"] {
+        let site = with_values(4, "vdirsyncer", Some("nextcloud"), &[("server", bad), ("username", "bob")]);
+        assert!(plan_probe(&calendars, Some(&site), 10_000).is_err(), "{bad}");
     }
-    let local = with_values(5, "wp-cli", Some("local"), &[]);
-    let IntegrationOp::Probe { http, .. } = plan_probe(&wp, Some(&local), 10_000).unwrap() else { panic!("a probe") };
-    assert_eq!(http, None, "a folder or SSH has no site to ask");
+    // WordPress signs in to nothing: no site is asked, whatever a
+    // profile from when it took a site and a password still keeps.
+    let wp = bundled().get("wp-cli").unwrap().clone();
+    for kept in [with_values(5, "wp-cli", None, &[]), with_values(5, "wp-cli", None, &[("site", "https://blog.example.com"), ("username", "bob")])] {
+        let IntegrationOp::Probe { http, run, .. } = plan_probe(&wp, Some(&kept), 10_000).unwrap() else { panic!("a probe") };
+        assert_eq!((http, run.secret_envs, run.required_secret_envs), (None, v(&[]), v(&[])), "a folder or SSH has no site to ask");
+    }
+    // One that signs in to nothing but may keep a key asks for
+    // something: a value it does not declare is refused, never dropped.
+    let browser = bundled().get("agent-browser").unwrap().clone();
+    let kept = with_values(7, "agent-browser", None, &[("agent_browser_provider", "browseruse")]);
+    assert!(plan_profile(&browser, Some(&kept), plan_run(&browser, "work", &v(&["open", "https://example.com"])).unwrap()).unwrap_err().contains("not a field"));
 
     // Track 1b R2: with more than one way in, a check runs under the
     // one named, or is refused; never passed for want of a test.
-    let missing = plan_probe_with_provider(&wp, None, None, 10_000).unwrap_err();
+    let missing = plan_probe_with_provider(&calendars, None, None, 10_000).unwrap_err();
     assert!(missing.contains("more than one") || missing.contains("way in"), "{missing}");
-    assert!(plan_probe(&wp, Some(&with_values(6, "wp-cli", None, &[])), 10_000).is_err(), "a profile from before that names none");
-    assert!(plan_probe_with_provider(&wp, None, Some("nope"), 10_000).unwrap_err().contains("nope"));
-    let site_alone = plan_probe_with_provider(&wp, None, Some("site"), 10_000).unwrap_err();
+    assert!(plan_probe(&calendars, Some(&with_values(6, "vdirsyncer", None, &[])), 10_000).is_err(), "a profile from before that names none");
+    assert!(plan_probe_with_provider(&calendars, None, Some("nope"), 10_000).unwrap_err().contains("nope"));
+    let site_alone = plan_probe_with_provider(&calendars, None, Some("nextcloud"), 10_000).unwrap_err();
     assert!(site_alone.contains("name the profile"), "a site's check needs the profile's site: {site_alone}");
-    let IntegrationOp::Probe { http, run, .. } = plan_probe_with_provider(&wp, None, Some("local"), 10_000).unwrap() else { panic!("a probe") };
+    let IntegrationOp::Probe { http, run, .. } = plan_probe_with_provider(&calendars, None, Some("google"), 10_000).unwrap() else { panic!("a probe") };
     assert_eq!((http, run.profile.as_str()), (None, DEFAULT_PROFILE));
     // One with no ways in of its own checks under its only one, named or not.
     assert!(plan_probe_with_provider(&github, None, None, 10_000).is_ok());
@@ -2662,11 +2670,11 @@ fn inbodys_probe_holds_its_test_tools_answer_to_its_json_check() {
 #[test]
 fn a_json_check_is_refused_beside_a_sites_check_or_a_bare_handshake() {
     let expect = BTreeMap::from([("status".to_owned(), json!("success"))]);
-    // WordPress's site way in proves itself on its REST API.
-    let mut wp = bundled().get("wp-cli").unwrap().clone();
-    wp.manifest.auth.providers.iter_mut().find(|way| way.id == "site").expect("its site way in").test_json_match = expect.clone();
-    let site = with_values(4, "wp-cli", Some("site"), &[("site", "https://blog.example.com/"), ("username", "bob")]);
-    let refused = plan_probe(&wp, Some(&site), 10_000).unwrap_err();
+    // vdirsyncer's Nextcloud way in proves itself on its server.
+    let mut calendars = bundled().get("vdirsyncer").unwrap().clone();
+    calendars.manifest.auth.providers.iter_mut().find(|way| way.id == "nextcloud").expect("its Nextcloud way in").test_json_match = expect.clone();
+    let site = with_values(4, "vdirsyncer", Some("nextcloud"), &[("server", "https://cloud.example.com/"), ("username", "bob")]);
+    let refused = plan_probe(&calendars, Some(&site), 10_000).unwrap_err();
     assert!(refused.contains("checks a test's JSON and names no test that prints it"), "{refused}");
     // Perplexity's server with no test tool: its handshake alone.
     let mut bare = bundled().get("perplexity").unwrap().clone();

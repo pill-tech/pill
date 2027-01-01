@@ -3351,7 +3351,7 @@ test("a tool with nothing to sign in to is added once: opened on a profile it ha
 
 test("several ways in and none of them known is never read as nothing to sign in to: the wait's title, and the sheet's", async () => {
   const several = BUNDLED_MANIFESTS.map((m) => C.toEntry(m)).filter((e) => (e.setup.providers?.length ?? 0) > 1);
-  for (const id of ["aws", "emails", "telegram", "vdirsyncer", "wp-cli"]) assert.ok(several.some((e) => e.id === shipped(id).id), id);
+  for (const id of ["aws", "emails", "telegram", "vdirsyncer"]) assert.ok(several.some((e) => e.id === shipped(id).id), id);
   const row = (o = {}) => ({ id: "ipf_1", name: "Work", capability_tier: "read_only", ...o });
   for (const e of several) {
     // The wait: the ways listed so far lack the profile's own, or it names none.
@@ -3361,7 +3361,7 @@ test("several ways in and none of them known is never read as nothing to sign in
     for (const w of e.setup.providers) assert.equal(/^(Raise|Update) /.test(S.waitTitle(e, row({ provider: w.id }), true, "admin")), S.kindOf(w) === "none", `${e.id}, ${w.id}`);
   }
   // Known, and nothing to sign in to (WordPress on this machine; OpenTofu's one way): its level, or its values.
-  assert.equal(S.waitTitle(shipped("wp-cli"), row({ provider: "local", capability_tier: "admin" }), true), `Update ${shipped("wp-cli").name}`);
+  assert.equal(S.waitTitle(shipped("wp-cli"), row({ capability_tier: "admin" }), true), `Update ${shipped("wp-cli").name}`);
   assert.equal(S.waitTitle(shipped("opentofu"), row(), true, "standard"), "Raise Work to Standard");
   // The sheet: the hub cleared a way its catalog dropped. It says so with nothing to press but Close, never "Save".
   // The way in is what is picked (`onPick`); Runs on may be `fixed` too, and is changed (`onChange`).
@@ -3526,7 +3526,7 @@ test("every way a person signs in by says what each level lets it do, but a vend
   // whose sign-in asks for no scopes: its tools are the vendor's to change, and no list here would stay true of them.
   const plain = ({ way }) => (way.flow ?? "none") === "none" || (way.flow === "remote_mcp_oauth" && !way.remote_mcp_oauth?.scopes);
   const signed = WAYS.filter((w) => !plain(w));
-  assert.ok(signed.length >= 139, `${signed.length} ways`);
+  assert.ok(signed.length >= 138, `${signed.length} ways`);
   for (const { at, tiers, way } of signed) assert.deepEqual(LEVELS.filter((l) => way.permissions?.[l]?.length), LEVELS.filter((l) => tiers.includes(l)), `${at}: a list for each level it offers`);
 });
 
@@ -3560,7 +3560,7 @@ test("a way held the same at Standard and Admin says so in its own words, never 
   // The catalog's own two lines ("Reads and makes changes", "Full access") say Standard may do less. Where nothing keeps
   // it from what Admin may do, only the manifest's words can say what that is.
   const alike = WAYS.filter((w) => w.tiers.includes("standard") && w.tiers.includes("admin") && heldTo(w, "standard") === heldTo(w, "admin"));
-  assert.ok(alike.length >= 41, `${alike.length} ways`);
+  assert.ok(alike.length >= 40, `${alike.length} ways`);
   for (const { at, way } of alike) {
     assert.ok(way.permissions?.standard?.length, `${at}: Standard is held to no less than Admin, and has no words of its own`);
     assert.deepEqual(way.permissions.admin, way.permissions.standard, at);

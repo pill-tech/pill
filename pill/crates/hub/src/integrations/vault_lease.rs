@@ -2753,7 +2753,7 @@ mod tests {
         for (id, host) in [("cloudflare", "api.cloudflare.com"), ("cloudflare", " API.Cloudflare.com:443 "), ("github", "raw.githubusercontent.com")] {
             assert_eq!(of(id, host), None, "{id}: {host}");
         }
-        for (id, host, reaches) in [("cloudflare", "cloudflare.com", "api.cloudflare.com"), ("cloudflare", "api.cloudflare.com.example.com", "api.cloudflare.com"), ("cloudflare", "192.0.2.7:443", "api.cloudflare.com"), ("cloudflare", "[2001:db8::7]:443", "api.cloudflare.com"), ("github", "githubusercontent.com", "*.githubusercontent.com")] {
+        for (id, host, reaches) in [("cloudflare", "cloudflare.com", "api.cloudflare.com"), ("cloudflare", "api.cloudflare.com.example.com", "api.cloudflare.com"), ("cloudflare", "192.0.2.7:443", "api.cloudflare.com"), ("cloudflare", "[2001:db8::7]:443", "api.cloudflare.com"), ("github", "githubusercontent.com", "*.githubusercontent.com"), ("wp-cli", "blog.example.com", "api.wordpress.org")] {
             let said = of(id, host).unwrap_or_else(|| panic!("{id}: {host}"));
             assert!(said.contains(&format!("for {host},")) && said.contains(reaches) && said.contains("`job_start`"), "{said}");
         }
@@ -2767,7 +2767,7 @@ mod tests {
         assert!(of("biomcp", "api.example.com").is_some_and(|why| why.contains(&format!(" and {} more)", biomcp.len() - HOSTS_SAID)) && !why.contains(&biomcp[HOSTS_SAID])));
         // One whose profile may name its server is its run's to refuse, as
         // is a plugin of the owner's; a host that is none is the record's.
-        for id in ["gitlab", "forgejo", "argocd", "emails", "wp-cli", "aws"] {
+        for id in ["gitlab", "forgejo", "argocd", "emails", "vdirsyncer", "aws"] {
             assert_eq!(of(id, "git.example.com"), None, "{id}");
         }
         for owned in [|m: &mut IntegrationManifest| m.built_in = false, |m: &mut IntegrationManifest| m.tier = super::super::IntegrationTier::Custom] {

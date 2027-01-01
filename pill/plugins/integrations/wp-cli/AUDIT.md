@@ -37,7 +37,7 @@ WP-CLI checks for new versions on its own once a day, only on a TTY and only whe
 
 ## Credentials
 
-**`none`, not `api_key_guided`.** WP-CLI has no API key: it works on a WordPress folder on the node (`--path`) or over SSH (`--ssh=`, with the node's own SSH setup). WordPress application passwords are for the REST API, which WP-CLI does not use. A secret it never reads would only make setup look like it works.
+**`none`, not `api_key_guided`.** WP-CLI has no API key: it works on a WordPress folder on the node (`--path`) or over SSH (`--ssh=`, with the node's own SSH setup). WordPress application passwords are for the REST API, which WP-CLI does not use. A secret it never reads would only make setup look like it works. The pinned phar was searched again on 2026-12-28: `WP_APPLICATION_PASSWORD` is nowhere in it. Its `user application-password` commands manage a site's application passwords, from a folder or over SSH; none signs in with one.
 
 ## Blocked subcommands
 
@@ -54,21 +54,23 @@ WP-CLI checks for new versions on its own once a day, only on a TTY and only whe
 
 `triggers_policy: "none"` (`no_upstream_read_api`, the nearest of the reasons there are). WP-CLI can list posts and comments as JSON (`wp post list --format=json`), but no trigger can point it at a site:
 
-- **Site and password.** WP-CLI does not read an application password (see [Credentials](#credentials)), so this way in gives it no site.
 - **Folder.** A trigger runs in a new, empty folder. The site's own is an absolute `--path`, and a trigger's parameter that names a path outside its folder is refused.
 - **SSH.** `--ssh` starts the machine's own `ssh` with the member's keys. A trigger runs in the sandbox a call from elsewhere has, which starts no program but the integration's own and cannot read the member's home.
 
-Reading a site's posts through its REST API, as the sign-in check already does, would be another integration's work.
+Reading a site's posts through its REST API would be another integration's work.
 
 ## Known gaps
 
 - `--exec=<php>` and `--require=<file>` run or load arbitrary PHP on any command, and `--ssh-args=` can start any program. `runtime.blocked_flags` refuses all three.
 - `~/.wp-cli/packages` and `require:` lines in the node user's `config.yml` still load whatever PHP that user installed; pill installs none. So does a `wp-cli.yml` or `wp-cli.local.yml` in the run's folder or any parent folder: its `require:` loads PHP, and pill does not check for one.
+- A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run: on Linux `~/.wp-cli` is in the profile's own home, and a `require:` line or a package such a call left there would load PHP in a later run on the machine itself. So it finds no site saved there with `wp cli alias add`, and keeps none. The node's first start that does this moves the profile's folder to `integrations/set-aside/wp-cli-<id>` in its data, never deleting it: save again the sites you need, and delete the old folder. Removing the profile deletes its part of it too. On macOS `~/.wp-cli` is the person's own and is not moved.
 - Profiles stay single: WP-CLI keeps its config in `~/.wp-cli` (or `WP_CLI_CONFIG_PATH`, a file path, not a folder), so pill cannot give each profile its own.
 
-## Sign-in sheet (2026-12-14)
+## Sign-in sheet (2026-12-28)
 
-Two ways in: **Site and password** (`api_key_guided`: site address, username, and an application password made at `https://{site}/wp-admin/profile.php#application-passwords-section`, `WP_APPLICATION_PASSWORD`) and **Folder or SSH** (`flow: none`, WP-CLI's own way). WP-CLI has no core command that signs in to a remote site with an application password, so the site way has no `test_args` (by design: no call that only proves `wp` runs). Its sign-in is proved by a site probe: the hub plans it (`SITE_PROBES`) and the hosting node sends `GET {site}/wp-json/wp/v2/users/me` with HTTP Basic authentication (the username and the `WP_APPLICATION_PASSWORD` kept on that machine), which answers 200 with the user for a good password and 401 otherwise.
+One way in, `flow: none`: a WordPress folder on the machine (`--path=`) or a site over SSH (`--ssh=`, which runs the `wp` installed on that server), each named by the call.
+
+From 2026-12-14 the sheet also offered **Site and password** (a site address, a username and an application password, proved by the hub's own `GET {site}/wp-json/wp/v2/users/me`). The probe passed, but no `wp` command ever used the password, so a site connected that way could not be managed. It was removed, and the probe with it. A profile made either way keeps working: the hub clears its way in at its next start (`hub.integration_sync_catalog`) and never marks it signed out, as WP-CLI signs in to nothing. A password kept for one is given to no run, and goes when the profile is removed.
 
 ## Blocked flags (`runtime.blocked_flags`)
 

@@ -166,7 +166,8 @@ test("an entry reads as a member reads it: display_name first, the tool under Wh
   assert.equal(byId("notion").runs.host, "mcp.notion.com");
   assert.equal(C.licenseSays(byId("your-browser")), "Open source, MIT");
   // Several ways in.
-  for (const id of ["gitlab", "emails", "wp-cli"]) assert.equal(byId(id).auth, "providers", id);
+  for (const id of ["gitlab", "emails", "vdirsyncer"]) assert.equal(byId(id).auth, "providers", id);
+  assert.equal(byId("wp-cli").auth, "none", "WP-CLI reads no password: a folder or SSH, with nothing to sign in to");
   // Every kind the catalog uses is one of the ten, or several ways in.
   const kinds = new Set(CAT.map((e) => e.auth));
   for (const k of kinds) assert.ok(k === "providers" || ["none", "oauth_pkce", "device_code", "api_key_guided", "session_vault", "remote_mcp_oauth", "browser_session", "qr_code", "local_permission", "extension_pair"].includes(k), k);

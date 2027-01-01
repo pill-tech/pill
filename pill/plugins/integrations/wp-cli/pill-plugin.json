@@ -21,7 +21,7 @@
     "themes"
   ],
   "setup_url": "https://make.wordpress.org/cli/handbook/guides/installing/",
-  "setup_note": "Needs PHP on the machine. WP-CLI works on a WordPress folder on the machine (--path) or over SSH (--ssh=).",
+  "setup_note": "Needs PHP on the machine. Works on a WordPress folder there, or over SSH on a server with WP-CLI.",
   "category": "business_finance",
   "subcategory": "marketing_web_customers",
   "tier": "open_source_cli",
@@ -176,84 +176,28 @@
     "default_profile": "default"
   },
   "auth": {
-    "providers_label": "How to connect",
-    "providers": [
-      {
-        "id": "site",
-        "name": "Site and password",
-        "note": "A site address, your username and an application password",
-        "flow": "api_key_guided",
-        "fields": [
-          {
-            "name": "site",
-            "label": "Site address",
-            "type": "url",
-            "placeholder": "https://example.com"
-          },
-          {
-            "name": "username",
-            "label": "Username"
-          }
-        ],
-        "secrets": [
-          {
-            "name": "app_password",
-            "env": "WP_APPLICATION_PASSWORD",
-            "label": "Application password",
-            "create_url": "https://{site}/wp-admin/profile.php#application-passwords-section",
-            "create_note": "On your profile, under Application Passwords. Name it Pill."
-          }
-        ],
-        "permissions": {
-          "read_only": [
-            "Read posts, pages, comments and menus",
-            "See plugins, themes and their updates",
-            "See roles, super admins, scheduled tasks and languages"
-          ],
-          "standard": [
-            "Create, change and delete posts, pages, media and comments",
-            "Manage users, their roles and passwords",
-            "Install, update and delete plugins and themes",
-            "Change settings, and rewrite text across the site",
-            "Export, import, change or reset the database"
-          ],
-          "admin": [
-            "Create, change and delete posts, pages, media and comments",
-            "Manage users, their roles and passwords",
-            "Install, update and delete plugins and themes",
-            "Change settings, and rewrite text across the site",
-            "Export, import, change or reset the database"
-          ]
-        }
-      },
-      {
-        "id": "local",
-        "name": "Folder or SSH",
-        "note": "A WordPress folder on this machine, or one reached over SSH",
-        "flow": "none",
-        "permissions": {
-          "read_only": [
-            "Read posts, pages, comments and menus",
-            "See plugins, themes and their updates",
-            "See roles, super admins, scheduled tasks and languages"
-          ],
-          "standard": [
-            "Create, change and delete posts, pages, media and comments",
-            "Manage users, their roles and passwords",
-            "Install, update and delete plugins and themes",
-            "Change settings, and rewrite text across the site",
-            "Export, import, change or reset the database"
-          ],
-          "admin": [
-            "Create, change and delete posts, pages, media and comments",
-            "Manage users, their roles and passwords",
-            "Install, update and delete plugins and themes",
-            "Change settings, and rewrite text across the site",
-            "Export, import, change or reset the database"
-          ]
-        }
-      }
-    ]
+    "flow": "none",
+    "permissions": {
+      "read_only": [
+        "Read posts, pages, comments and menus",
+        "See plugins, themes and their updates",
+        "See roles, super admins, scheduled tasks and languages"
+      ],
+      "standard": [
+        "Create, change and delete posts, pages, media and comments",
+        "Manage users, their roles and passwords",
+        "Install, update and delete plugins and themes",
+        "Change settings, and rewrite text across the site",
+        "Export, import, change or reset the database"
+      ],
+      "admin": [
+        "Create, change and delete posts, pages, media and comments",
+        "Manage users, their roles and passwords",
+        "Install, update and delete plugins and themes",
+        "Change settings, and rewrite text across the site",
+        "Export, import, change or reset the database"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "no_upstream_read_api",

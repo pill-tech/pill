@@ -461,13 +461,13 @@ test("the setup page is linked only where the member connects to a brand, never 
   // Held-back ones too, read as they will be once they are offered.
   const ALL = BUNDLED_MANIFESTS.map(C.toEntry).filter(Boolean);
   const any = (id) => ALL.find((e) => e.id === id);
-  for (const id of ["your-browser", "dia", "agent-browser", "ffmpeg", "apple-notes", "imessage", "emails", "inbody", "flighty", "amazon-sp"]) {
+  for (const id of ["your-browser", "dia", "agent-browser", "ffmpeg", "apple-notes", "imessage", "emails", "inbody", "flighty", "amazon-sp", "wp-cli"]) {
     assert.ok(C.setupHref(any(id).setupUrl), `${id} has a page that is safe to link`);
     assert.deepEqual(chip(any(id)), [], id);
   }
   // Calendar & Contacts names no page at all: each of its ways links its own.
   assert.deepEqual([any("vdirsyncer").setupUrl ?? "", chip(any("vdirsyncer"))], ["", []]);
-  for (const id of ["google-workspace", "stripe", "exa", "github", "gitlab", "telegram", "nextcloud-files", "wp-cli"]) assert.deepEqual(chip(byId(id)), [C.setupHref(byId(id).setupUrl)], id);
+  for (const id of ["google-workspace", "stripe", "exa", "github", "gitlab", "telegram", "nextcloud-files"]) assert.deepEqual(chip(byId(id)), [C.setupHref(byId(id).setupUrl)], id);
   let linked = 0;
   for (const e of ALL) {
     const [href] = chip(e);

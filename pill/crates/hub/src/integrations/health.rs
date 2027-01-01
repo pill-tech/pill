@@ -1746,7 +1746,7 @@ mod tests {
         // Google's calendars sign in with OAuth.
         assert_eq!(entry("vdirsyncer").manifest.way(Some("google")).unwrap().flow, AuthFlow::OauthPkce);
         every("vdirsyncer", Some("google"), SERVER_EVERY);
-        every("wp-cli", Some("local"), LOCAL_EVERY);
+        every("wp-cli", None, LOCAL_EVERY);
         every("github", None, LOCAL_EVERY);
     }
 
@@ -1772,12 +1772,12 @@ mod tests {
             assert!(due(&entry, &row, minutes(35), None), "{id}: at a server's");
         }
         assert!(due(&entry("github"), &row("github"), between, None), "a local tool's own");
-        let mut wp = entry("wp-cli");
-        let legacy = row("wp-cli");
-        assert!(due(&wp, &legacy, between, None), "no way in named: no site's check");
-        wp.manifest.auth.legacy_provider = Some("site".into());
-        assert_eq!(wp.provider_of(Some(&legacy)), Some("site"));
-        assert!(!due(&wp, &legacy, between, None), "its legacy way in is its site's");
+        let mut calendars = entry("vdirsyncer");
+        let legacy = row("vdirsyncer");
+        assert!(due(&calendars, &legacy, between, None), "no way in named: no site's check");
+        calendars.manifest.auth.legacy_provider = Some("nextcloud".into());
+        assert_eq!(calendars.provider_of(Some(&legacy)), Some("nextcloud"));
+        assert!(!due(&calendars, &legacy, between, None), "its legacy way in is its site's");
     }
 
     /// Scenario 2: a 503, a timeout, Uber's slow keychain and `wacli`'s

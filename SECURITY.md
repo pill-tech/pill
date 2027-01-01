@@ -391,8 +391,6 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   or later (by you or an agent), and in the background health check, about every 30 minutes (hourly
   once it is found signed out), never while the integration is paused or disconnected. The node that
   hosts the profile makes it, with the secret it keeps for that profile:
-  - WordPress (WP-CLI), signed in to a site: `GET <your site>/wp-json/wp/v2/users/me`, with your
-    username and application password as Basic auth.
   - Resend: `GET https://api.resend.com/domains`, with the API key as `Authorization: Bearer`.
   - Figma and Figma Code Connect: `GET https://api.figma.com/v1/me`, with the token in
     `X-Figma-Token`.
@@ -1110,14 +1108,14 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   confines it, may load code, settings or templates from its profile's folder. So a call from
   elsewhere of a CLI that has no sign-in and keeps nothing its calls need there gets empty folders
   of its own in place of it, its temporary one too, all gone with the call, and is refused if its
-  manifest would lead it there or have a file written there for it. There are 42: actionlint, Agent
+  manifest would lead it there or have a file written there for it. There are 43: actionlint, Agent
   Browser, auto-editor, Beancount, Betterleaks, Bruno, CadQuery, CiteURL, Conftest, diff-pdf,
   DuckDB, Excalidraw, FFmpeg, glTF Transform, ImageMagick, Jupyter, kubectl, Lean, Lighthouse,
   marimo, MediaInfo, Mustang, NCBI Datasets, OCRmyPDF, OPA, OpenColorIO, Opengrep, OpenTimelineIO,
   OpenTofu, Pandoc, qpdf, Quarto, samtools, ScanCode, SeqKit, Squawk, Tailscale, Tesseract, VHS,
-  whisper.cpp, YARA-X and zizmor. What earlier calls could have left in such a folder is moved out
-  of every run's way once, as the node first starts with the tool on this list (and again once an
-  update that did it is past its trial): whole, to `integrations/set-aside/<tool>-<id>` in the
+  whisper.cpp, WordPress, YARA-X and zizmor. What earlier calls could have left in such a folder is
+  moved out of every run's way once, as the node first starts with the tool on this list (and again
+  once an update that did it is past its trial): whole, to `integrations/set-aside/<tool>-<id>` in the
   node's data, where no run looks. It is not deleted, as you may have kept something there (DuckDB's
   persistent secrets, Quarto's publishing accounts, a credential plugin's sign-in under that home
   folder): take back only what you know you made, and delete the rest. Removing the profile deletes

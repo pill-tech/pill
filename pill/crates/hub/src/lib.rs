@@ -4516,7 +4516,7 @@ mod catalog_sync_startup_tests {
         let (before, keys, clock) = earlier(&dir).await;
         let ways = |integration: &str| integrations::catalog().get(integration).unwrap().manifest.auth.providers.iter().map(|way| way.id.clone()).collect::<Vec<_>>();
         let mut ids = BTreeMap::new();
-        for (integration, way) in [("emails", "a-way-it-dropped".to_owned()), ("wp-cli", "a-way-it-dropped".to_owned()), ("gitlab", ways("gitlab").remove(0))] {
+        for (integration, way) in [("emails", "a-way-it-dropped".to_owned()), ("vdirsyncer", "a-way-it-dropped".to_owned()), ("gitlab", ways("gitlab").remove(0))] {
             let entry = integrations::catalog().get(integration).unwrap();
             assert!(entry.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli && entry.manifest.way(None).is_err(), "the premise: {integration} is a CLI no check of which can be planned with no way named");
             before.connected(integration, IntegrationTier::OpenSourceCli, &entry.offered_tiers()).await;
@@ -4525,27 +4525,55 @@ mod catalog_sync_startup_tests {
             before.record.apply(Envelope::new(format!("way-{integration}"), Actor::Member { member: before.owner.clone() }, update)).await.unwrap();
             ids.insert(integration, id);
         }
-        let paused = rows(&before.record, "wp-cli").await.0.id;
+        let paused = rows(&before.record, "vdirsyncer").await.0.id;
         let pause = pill_proto::IntegrationUpdate { label: None, connection: paused, default_node: None, way: None, vault: None, enabled: Some(false), proxy_allowed: None, clear: Vec::new(), reset_unchecked: Vec::new() };
         before.record.apply(Envelope::new("pause", Actor::Member { member: before.owner.clone() }, Command::IntegrationUpdate(pause))).await.unwrap();
         let kept = rows(&before.record, "gitlab").await;
         clock.advance(FIVE_MINUTES);
 
         let did = integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await;
-        assert!(did.synced && did.expired.len() == 2 && did.expired.contains(&ids["emails"]) && did.expired.contains(&ids["wp-cli"]), "{did:?}");
+        assert!(did.synced && did.expired.len() == 2 && did.expired.contains(&ids["emails"]) && did.expired.contains(&ids["vdirsyncer"]), "{did:?}");
         let (connection, emails) = rows(&before.record, "emails").await;
         assert_eq!(connection.default_node_id, Some(before.node.clone()), "it still runs on its machine");
         assert_eq!((emails.provider.as_deref(), emails.auth_state, emails.health_incident_epoch, emails.health_notified_epoch), (None, ProfileAuthState::Expired, 1, 0));
         let why = emails.auth_reason.as_deref().unwrap();
         assert!(why.ends_with("no longer signs in the way this profile did — sign in again in Settings → Integrations"), "{why}");
-        let (_, wp) = rows(&before.record, "wp-cli").await;
-        assert_eq!((wp.auth_state, wp.health_incident_epoch), (ProfileAuthState::Expired, wp.health_notified_epoch), "paused: nothing left to tell");
+        let (_, calendars) = rows(&before.record, "vdirsyncer").await;
+        assert_eq!((calendars.auth_state, calendars.health_incident_epoch), (ProfileAuthState::Expired, calendars.health_notified_epoch), "paused: nothing left to tell");
         assert_eq!(rows(&before.record, "gitlab").await, kept);
 
         clock.advance(FIVE_MINUTES);
         assert_eq!(integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await, integrations::CatalogSync::default());
         assert_eq!(rows(&before.record, "emails").await.1, emails);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// WordPress was once offered a site and an application password, which
+    /// WP-CLI never read, beside a folder or SSH. A profile made either way
+    /// loses the way's name at the start and goes on working: WP-CLI signs
+    /// in to nothing, so none is said to be signed out.
+    #[tokio::test]
+    async fn a_wordpress_profile_from_when_it_took_a_password_goes_on_working() {
+        for way in ["site", "local"] {
+            let dir = dir(&format!("wordpress-{way}"));
+            let (before, keys, clock) = earlier(&dir).await;
+            let entry = integrations::catalog().get("wp-cli").unwrap();
+            before.connected("wp-cli", IntegrationTier::OpenSourceCli, &entry.offered_tiers()).await;
+            let id = before.good("wp-cli", entry.offered_tiers()[0]).await;
+            let fields = if way == "site" { serde_json::json!({ "site": "https://blog.example.com", "username": "octo" }) } else { serde_json::json!({}) };
+            let update: Command = serde_json::from_value(serde_json::json!({ "name": "integration.profile_update", "args": { "profile": id, "provider": way, "fields": fields } })).unwrap();
+            before.record.apply(Envelope::new("way", Actor::Member { member: before.owner.clone() }, update)).await.unwrap();
+            assert_eq!(rows(&before.record, "wp-cli").await.1.provider.as_deref(), Some(way), "the premise");
+            clock.advance(FIVE_MINUTES);
+
+            assert_eq!(integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await, integrations::CatalogSync { synced: true, expired: Vec::new() }, "{way}");
+            let (_, profile) = rows(&before.record, "wp-cli").await;
+            assert_eq!((profile.provider.as_deref(), profile.auth_state, profile.health_incident_epoch), (None, ProfileAuthState::Ok, 0), "{way}");
+            assert!(integrations::plan_probe(entry, Some(&profile), 10_000).is_ok(), "{way}: what it still keeps stops nothing");
+            clock.advance(FIVE_MINUTES);
+            assert_eq!(integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await, integrations::CatalogSync::default(), "{way}: once");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A sync the record refuses changed nothing, so nothing is said to have
