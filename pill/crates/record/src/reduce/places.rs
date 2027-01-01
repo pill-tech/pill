@@ -1016,13 +1016,10 @@ fn prune_requests(ctx: &Ctx, row: &mut Workspace, now: Millis) -> R<()> {
 }
 
 /// The device an approved request made, while it has its access and has
-/// never connected. None for a reviewer link's screen: that link ends with
-/// every screen it let in ([`revoke_joined`]).
+/// never connected: only one the record would know of if it had
+/// ([`PairingRequest::claimable`]).
 fn unclaimed(ctx: &Ctx, enrollments: &[Enrollment], request: &PairingRequest) -> R<Option<Device>> {
-    let (PairingState::Approved, Some(device)) = (request.state, &request.device) else { return Ok(None) };
-    if enrollments.iter().any(|e| e.id == request.enrollment && e.review) {
-        return Ok(None);
-    }
+    let Some(device) = request.claimable(enrollments) else { return Ok(None) };
     Ok(ctx.get::<Device>(device.as_str())?.filter(|device| !device.revoked && device.last_seen.is_none()))
 }
 
@@ -1081,6 +1078,7 @@ pub(crate) fn pairing_requested(ctx: &mut Ctx, a: &PairingRequested) -> R<Output
         decided_by: None,
         decided_at: None,
         device: None,
+        claim_tracked: false,
     };
     let detail = json!({ "request": request.id, "enrollment": request.enrollment, "name": request.name, "os": request.os, "client": request.client, "expires_at": request.expires_at });
     row.pairing_requests.push(request);
@@ -1139,6 +1137,7 @@ pub(crate) fn approve_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     held.decided_by = Some(member.clone());
     held.decided_at = Some(now);
     held.device = Some(id.clone());
+    held.claim_tracked = true;
     ctx.put(&mut row)?;
     let about = super::pairing::About { os: &request.os, client: &request.client };
     let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None)?;
@@ -1281,6 +1280,7 @@ fn review_approved(ctx: &mut Ctx, mut row: Workspace, enrollment: EnrollmentId, 
         decided_by: Some(member.clone()),
         decided_at: Some(now),
         device: Some(id.clone()),
+        claim_tracked: false,
     };
     row.pairing_requests.push(request.clone());
     ctx.put(&mut row)?;

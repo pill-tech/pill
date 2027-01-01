@@ -467,12 +467,29 @@ pub struct PairingRequest {
     /// Once approved: the device it was paired as.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceId>,
+    /// A member approved it on a hub that keeps when a device was last seen
+    /// and revokes one that never connects. Absent on a request approved
+    /// before, whose device may have connected with nothing kept of it
+    /// (`Device::last_seen`). A hub from before drops it as it writes the
+    /// row, which leaves the device alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub claim_tracked: bool,
 }
 
 impl PairingRequest {
     /// Still waiting for an answer at `now`.
     pub fn open(&self, now: Millis) -> bool {
         self.state == PairingState::Waiting && now < self.expires_at
+    }
+
+    /// The device it was approved as, where one never seen is one that never
+    /// took its token, and may be revoked for it. None for a request approved
+    /// before that was kept (`claim_tracked`), and none for a reviewer link's
+    /// screen: that link ends with every screen it let in. The one rule for
+    /// the hub that looks for such devices and the record that revokes them.
+    pub fn claimable(&self, enrollments: &[Enrollment]) -> Option<&DeviceId> {
+        let reviewer = || enrollments.iter().any(|e| e.id == self.enrollment && e.review);
+        self.device.as_ref().filter(|_| self.state == PairingState::Approved && self.claim_tracked && !reviewer())
     }
 }
 
@@ -484,8 +501,10 @@ pub const PAIRING_KEPT_MS: Millis = 10 * 60_000;
 /// its token: the device is revoked. A screen connects as soon as it has its
 /// token; this leaves room for a phone put away at that moment.
 pub const PAIRING_UNCLAIMED_MS: Millis = 60 * 60_000;
-/// An approved request is kept this long while its device has not connected,
-/// so a hub that was off still finds it.
+/// An approved request is kept at least this long while its device has not
+/// connected, so a hub that was off still finds it. Not a limit on when that
+/// device may be revoked: a request past it is dropped only as the next link
+/// or request is made, and until then its device is still looked for.
 pub const PAIRING_UNCLAIMED_KEPT_MS: Millis = 7 * 24 * 60 * 60_000;
 
 /// A single-use token lasts this long.
@@ -3035,6 +3054,50 @@ pub fn os_release(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a request a member approved on a hub that keeps when a device was
+    /// last seen may have its device revoked for never connecting: not one
+    /// from before, nor a reviewer link's.
+    #[test]
+    fn only_a_tracked_approval_of_a_plain_link_has_a_device_to_claim() {
+        let mut ids = crate::IdGen::new();
+        let device: DeviceId = ids.id(1);
+        let link = Enrollment { id: ids.id(1), kind: EnrollKind::Device, digest: String::new(), multi: false, made_at: 1, expires_at: 2, max_uses: None, uses: 1, revoked: false, joined: Vec::new(), via: None, by: None, agent_managed: None, review: false };
+        let approved = PairingRequest {
+            id: ids.id(1),
+            enrollment: link.id.clone(),
+            name: "Phone".into(),
+            os: String::new(),
+            client: String::new(),
+            public_key: String::new(),
+            asked_at: 1,
+            expires_at: 2,
+            state: PairingState::Approved,
+            decided_by: None,
+            decided_at: Some(1),
+            device: Some(device.clone()),
+            claim_tracked: true,
+        };
+        let links = [link.clone()];
+        assert_eq!(approved.claimable(&links), Some(&device));
+        assert_eq!(approved.claimable(&[]), Some(&device), "its spent link was dropped");
+        assert_eq!(approved.claimable(&[Enrollment { review: true, ..link }]), None);
+        for state in [PairingState::Waiting, PairingState::Denied, PairingState::Ended] {
+            assert_eq!(PairingRequest { state, ..approved.clone() }.claimable(&links), None, "{state:?}");
+        }
+        let before = PairingRequest { claim_tracked: false, ..approved.clone() };
+        assert_eq!(before.claimable(&links), None);
+
+        // A row from before reads as not tracked, and one that is not tracked
+        // is written as it was before. A field a hub does not know is let be,
+        // so a hub from before reads the row of a tracked one.
+        let mut row = serde_json::to_value(&approved).unwrap();
+        assert_eq!(row["claim_tracked"], true);
+        row.as_object_mut().unwrap().remove("claim_tracked");
+        assert_eq!(serde_json::to_value(&before).unwrap(), row);
+        row["not_known_here"] = true.into();
+        assert_eq!(serde_json::from_value::<PairingRequest>(row).unwrap(), before);
+    }
 
     /// A detail that opens with the check's own name is said once: a member
     /// read `describe: describe: the plugin did not answer in JSON`.

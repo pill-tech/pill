@@ -924,6 +924,63 @@ fn a_request_whose_device_never_connected_is_kept_a_week() {
     assert!(!kept(&w, &never));
 }
 
+/// A request approved before the hub kept when a device was last seen says
+/// nothing of whether its device connected: that device is never revoked for
+/// it, and the request is dropped as soon as any other. Nor is a reviewer
+/// link's screen, whatever its request says.
+#[test]
+fn a_device_approved_before_its_coming_was_kept_is_left_alone() {
+    let dir = std::env::temp_dir().join(format!("pill-pairing-from-before-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    local_hub(&mut w);
+    let end = |request: &PairingId| Command::HubPairingEnded(PairingEnded { request: request.clone(), why: "it never connected".into(), gone: true });
+    let tracked = |tracked: bool| {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let text: String = raw.query_row("SELECT body FROM r_workspace WHERE id = ?", [WORKSPACE_KEY], |row| row.get(0)).unwrap();
+        let mut body: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for request in body["pairing_requests"].as_array_mut().unwrap() {
+            let request = request.as_object_mut().unwrap();
+            request.remove("claim_tracked");
+            if tracked {
+                request.insert("claim_tracked".into(), true.into());
+            }
+        }
+        raw.execute("UPDATE r_workspace SET body = ? WHERE id = ?", [body.to_string(), WORKSPACE_KEY.to_owned()]).unwrap();
+    };
+    // Another device, so none of these is the last.
+    w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Desk".into(), public_key: digest(0x99), node: None }));
+    link(&mut w, 0xd1);
+    let request = screen_shows(&mut w, 0xd1, 0xa1).unwrap();
+    assert!(!request_of(&w, &request).claim_tracked, "not approved yet");
+    let phone: DeviceId = made(&w.ok(w.member(), Command::DeviceApprovePairing(OnPairing { request: request.clone() })));
+    assert!(request_of(&w, &request).claim_tracked);
+
+    tracked(false);
+    assert!(matches!(w.hub(end(&request)).unwrap().output, Output::Skipped { .. }));
+    assert_eq!((device(&w, &phone).revoked, device(&w, &phone).last_seen), (false, None));
+
+    // Its link lets in several, each at once, and none of them is ended alone.
+    review_link(&mut w, 0xd2, 30, 5).unwrap();
+    let reviewed = screen_shows_to(&mut w, 0xd2, 0xa2, true).unwrap();
+    let held = request_of(&w, &reviewed);
+    assert!(held.state == PairingState::Approved && !held.claim_tracked);
+    tracked(true);
+    assert!(matches!(w.hub(end(&reviewed)).unwrap().output, Output::Skipped { .. }));
+    assert!(!device(&w, &held.device.unwrap()).revoked);
+
+    tracked(false);
+    w.pass(PAIRING_WAIT_MS + PAIRING_KEPT_MS);
+    link(&mut w, 0xd3);
+    screen_shows(&mut w, 0xd3, 0xa3).unwrap();
+    assert!(workspace(&w).pairing_requests.iter().all(|r| r.id != request), "dropped as any other");
+    assert!(!device(&w, &phone).revoked);
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A new link revokes the one it replaces, unless a screen waits on it;
 /// another link (another screen's) is left alone.
 #[test]
