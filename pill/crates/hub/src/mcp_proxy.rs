@@ -19113,6 +19113,7 @@ mod tests {
     /// run on a machine).
     struct BoundHosted {
         hub: Arc<McpHub>,
+        me: pill_proto::Actor,
         server: Arc<Flaky>,
         thread: ThreadId,
         gmail: McpServerId,
@@ -19156,7 +19157,7 @@ mod tests {
             let runtime = EffectiveRuntime::Node { node: node.clone() };
             let resolved = hub.resolve_turn(&thread_row(&record, &thread).await, Some(&runtime), &node, false).await.unwrap();
             hub.give(&node, &thread, None, Some(&runtime), &resolved);
-            let mut at = BoundHosted { hub, server, thread, gmail: integration_server_id(GWS, &bundle_member_key(&profile, "gmail")), node, sent, token_key, dir };
+            let mut at = BoundHosted { hub, me, server, thread, gmail: integration_server_id(GWS, &bundle_member_key(&profile, "gmail")), node, sent, token_key, dir };
             at.server.serves(&["initialize"]);
             if let Some(discovered) = discovered {
                 at.server.then(crate::remote_mcp::DISCOVER, Step::Echo(discovered));
@@ -19184,14 +19185,9 @@ mod tests {
             crate::integrations::oauth_pkce::of_key(&self.token_key).map(|(_, profile)| profile).expect("its profile")
         }
 
-        /// What its thread is tainted with, as kept on disk: each
-        /// integration, and the profile of it.
+        /// What its thread is tainted with ([`taints_kept`]).
         async fn taints(&self) -> Vec<(String, String)> {
-            self.hub.transcripts.flush().await;
-            let db = rusqlite::Connection::open_with_flags(self.dir.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-            let mut read = db.prepare("SELECT integration_id, profile_id FROM thread_retention WHERE thread = ?1 ORDER BY integration_id, profile_id").unwrap();
-            let rows = read.query_map([self.thread.as_str()], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-            rows.collect::<Result<Vec<_>, _>>().unwrap()
+            taints_kept(&self.hub, &self.dir, &self.thread).await
         }
 
         /// Its thread tainted with its own profile's data, and nothing else.
@@ -19208,6 +19204,16 @@ mod tests {
     /// the id of [`asks`].
     fn holds_none() -> serde_json::Value {
         serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32601, "message": "Method not found" } })
+    }
+
+    /// What a thread is tainted with, as kept on disk: each integration, and
+    /// the profile of it.
+    async fn taints_kept(hub: &McpHub, dir: &std::path::Path, thread: &ThreadId) -> Vec<(String, String)> {
+        hub.transcripts.flush().await;
+        let db = rusqlite::Connection::open_with_flags(dir.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut read = db.prepare("SELECT integration_id, profile_id FROM thread_retention WHERE thread = ?1 ORDER BY integration_id, profile_id").unwrap();
+        let rows = read.query_map([thread.as_str()], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
     }
 
     /// The names a thread was seen calling its integrations by.
@@ -19843,6 +19849,60 @@ mod tests {
         }
     }
 
+    /// As [`what_a_hosted_server_says_during_the_hubs_own_call_in_a_threads_session_taints_it`],
+    /// by each other way its server's name is looked up
+    /// ([`McpHub::server_name_for`]), its caller's link a cloud sandbox's: for
+    /// a turn given other servers, as one is given it where that turn runs;
+    /// with what it was given forgotten, where the link's provider says. With
+    /// no provider known, or a record that could not be read, there is no
+    /// name: it taints all the same, with its integration and its profile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_server_whose_name_is_looked_up_or_not_found_taints_with_its_profile() {
+        const NOW: &str = "mcp:google-workspace_gmail";
+        let cases = [
+            // Nothing but its turn says where it runs.
+            ("given-others", true, false, true, Some(NOW)),
+            ("sandbox", false, true, true, Some(NOW)),
+            ("sandbox-unknown", false, false, true, None),
+            ("unread", false, true, false, None),
+        ];
+        for (case, given, provided, reads, named) in cases {
+            let mut at = BoundHosted::new(&format!("mcp-proxy-retention-hosted-notice-name-{case}")).await;
+            let add: pill_proto::Command = serde_json::from_value(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "custom", "plugin": "/opt/harbor", "name": "Harbor", "fields": {} } })).unwrap();
+            at.hub.record.apply(pill_proto::Envelope::new("sp-1".to_owned(), at.me.clone(), add)).await.unwrap();
+            let provider = at.hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
+            at.hub.set_link_provider(Box::new(move |_| provided.then(|| provider.clone())));
+            {
+                let mut state = at.hub.state();
+                state.speaks.get_mut(&at.node).expect("its link").sandbox = true;
+                if given {
+                    let noted = state.given.get_mut(&(at.node.clone(), at.thread.clone())).expect("given");
+                    noted.servers.retain(|server| server.id != at.gmail);
+                    assert!(!noted.servers.is_empty(), "the premise: given others");
+                } else {
+                    state.given.clear();
+                }
+            }
+            at.server.serves(&["tools/list"]);
+            at.server.then("tools/call", Step::Stream(Duration::ZERO, streamed(&[&telling_notice()])));
+            if !reads {
+                let record = rusqlite::Connection::open(at.dir.join("record.db")).unwrap();
+                record.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA legacy_alter_table = ON; ALTER TABLE r_thread RENAME TO its_away").unwrap();
+                let thread = at.thread.clone();
+                let read = at.hub.record.read(move |store| store.find::<Thread>(thread.as_str())).await;
+                assert!(read.is_err(), "the premise: it does not read");
+            }
+            let answer = at.hub.hub_read_tool_call(&at.thread, "google-workspace", Some(&at.profile()), "query", serde_json::json!({})).await;
+            assert!(answer.is_err(), "{case}: no answer came: {answer:?}");
+            assert_eq!(at.server.started("tools/call").len(), 1, "{case}");
+            assert_eq!(noticed(frames(&mut at.sent)), [telling_notice()], "{case}: in the thread's session, so passed on to its harness");
+            assert!(at.tainted(), "{case}");
+            assert_eq!(at.taints().await, at.its_own(), "{case}");
+            assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, named.into_iter().collect::<Vec<_>>(), "{case}");
+            let _ = std::fs::remove_dir_all(&at.dir);
+        }
+    }
+
     impl AwayHost {
         /// What the thread's server says of its own in its session `s`.
         fn says(&self, message: serde_json::Value) {
@@ -19892,6 +19952,22 @@ mod tests {
         at.says(telling_notice());
         assert_eq!(noticed(frames(&mut at.at_caller)), [telling_notice()]);
         assert!(at.tainted());
+        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, [format!("mcp:{BOUND_NAME}")]);
+    }
+
+    /// What a server run on a machine says of its own taints with the very
+    /// profile it runs as, not another of its integration's: as
+    /// [`BoundHosted::its_own`] says of a hosted one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relayed_servers_own_message_taints_with_the_profile_it_runs_as() {
+        let (mut at, profile) = AwayHost::bound_as("retention-relayed-notice-profile", "work").await;
+        let mut at_host = at.raise_host(2).await;
+        at.lists_resources(&mut at_host, "c-1", "resources/list", lists(serde_json::json!({ "resources": [] })), None).await;
+        assert!(!at.tainted(), "nothing said yet");
+        at.says(telling_notice());
+        assert_eq!(noticed(frames(&mut at.at_caller)), [telling_notice()]);
+        assert!(at.tainted());
+        assert_eq!(taints_kept(&at.hub, &at.dir, &at.thread).await, [("com.example.askdesk".to_owned(), profile.as_str().to_owned())]);
         assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, [format!("mcp:{BOUND_NAME}")]);
     }
 
@@ -23242,6 +23318,30 @@ mod tests {
             let mut manifest: serde_json::Value = serde_json::from_str(&custom_stdio_manifest("com.example.askdesk", &["Ask first."])).unwrap();
             manifest["retention"] = serde_json::json!({ "purge_on_disconnect": true, "derived_max_days": 30 });
             AwayHost::running(name, "com.example.askdesk", BOUND_NAME, Some(manifest.to_string())).await
+        }
+
+        /// As [`AwayHost::bound`], its integration with two profiles, `home`
+        /// and `work`, the server the one of `slug`: and that profile.
+        async fn bound_as(name: &str, slug: &str) -> (AwayHost, IntegrationProfileId) {
+            const ASKDESK: &str = "com.example.askdesk";
+            let mut at = AwayHost::bound(name).await;
+            let mut profile = None;
+            for each in ["home", "work"] {
+                let add: pill_proto::Command = serde_json::from_value(serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": ASKDESK, "name": each, "slug": each, "capability_tier": "read_only" } })).unwrap();
+                let pill_proto::Output::Created { row } = at.record.apply(pill_proto::Envelope::new(format!("pa-{each}"), at.me.clone(), add)).await.unwrap().output else { panic!("no profile") };
+                if each == slug {
+                    profile = Some(row.id.parse::<IntegrationProfileId>().unwrap());
+                }
+            }
+            let profile = profile.expect("one of the two");
+            at.hub.forget_admitted();
+            let runtime = EffectiveRuntime::Node { node: at.caller.clone() };
+            let resolved = at.hub.resolve_turn(&thread_row(&at.record, &at.thread).await, Some(&runtime), &at.caller, false).await.unwrap();
+            at.server = integration_server_id(ASKDESK, profile.as_str());
+            assert_eq!(resolved.iter().filter(|s| s.integration.as_deref() == Some(ASKDESK)).count(), 2, "one each: {resolved:?}");
+            assert!(resolved.iter().any(|s| s.id == at.server), "given: {resolved:?}");
+            at.hub.state().note_given((at.caller.clone(), at.thread.clone()), Given { runtime, servers: vec![GivenServer { id: at.server.clone(), name: BOUND_NAME.into() }], turn: None });
+            (at, profile)
         }
 
         /// `integration`'s server given as `given_name`: a built-in's, or the
