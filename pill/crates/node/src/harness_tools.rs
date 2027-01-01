@@ -3216,6 +3216,9 @@ fn exclude_of(folder: &Path) -> Result<Option<(PathBuf, String)>, String> {
 /// it is.
 const EXCLUDE_MAX_BYTES: u64 = 1 << 20;
 
+/// The exclude file's name in a git folder's `info`.
+const EXCLUDE_FILE: &str = "exclude";
+
 /// The folder git's exclude file is in, held open, and the file's name,
 /// from `said` (as git reaches it: [`exclude_of`]). A relative path is
 /// from the working folder where it really is, a `..` it begins with going
@@ -3263,11 +3266,65 @@ fn exclude_dir(said: &Path, owned: &Owned, made: Option<&MadeWorktree>) -> Resul
             _ => return Err(format!("{}: not a git folder's `info`; left as it is", whole.display())),
         },
     };
-    let held = held.map_err(|err| match sealed_root::is_link_or_not_dir(&err) {
+    Ok((held.map_err(|err| not_opened(&whole, &err))?, name.to_owned()))
+}
+
+/// Why the folder `whole` was not opened a part at a time, never through a
+/// link.
+fn not_opened(whole: &Path, err: &std::io::Error) -> String {
+    match sealed_root::is_link_or_not_dir(err) {
         true => format!("{}: it, or a folder on the way to it, is a link or not a folder; left as it is", whole.display()),
         false => format!("{}: {err}; left as it is", whole.display()),
-    })?;
-    Ok((held, name.to_owned()))
+    }
+}
+
+/// The git folder whose `info/exclude` counts for `folder`, where it really
+/// is; none outside a repository. For a folder that is not the node's own (a
+/// member's checkout a thread works in), which an Isolated VM may write:
+/// neither the `gitdir:` in its `.git` nor a `commondir` is taken at its
+/// word. One outside the checkout is only ever a repository that names the
+/// checkout back, by what is outside it ([`pill_git_confine::find_repo`]).
+pub(crate) fn exclude_git(folder: &Path) -> Result<Option<PathBuf>, String> {
+    Ok(exclude_of(folder)?.and_then(|(file, _)| Some(file.parent()?.parent()?.to_path_buf())))
+}
+
+/// The exclude file of a git folder, as it was read, its folder held open:
+/// what is written goes where it was read from. No other is changed by this
+/// node meanwhile ([`EXCLUDING`]).
+pub(crate) struct HeldExclude {
+    info: Dir,
+    shown: PathBuf,
+    text: String,
+    mode: u32,
+    _one: std::sync::MutexGuard<'static, ()>,
+}
+
+impl HeldExclude {
+    /// The exclude file of the git folder `git` (as [`exclude_git`] gives it:
+    /// where it really is), empty when it is not there. No link is followed,
+    /// one put on the way since `git` was found among them, and what cannot
+    /// be read whole as text is an error ([`read_exclude`]). An `info` not
+    /// there is made with `make`; without, there is none.
+    pub(crate) fn open(git: &Path, make: bool) -> Result<Option<HeldExclude>, String> {
+        let whole = git.join("info");
+        let info = match at::open_root(git).and_then(|git| at::open_under(&git, Path::new("info"), make)) {
+            Err(err) if !make && err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            opened => opened.map_err(|err| not_opened(&whole, &err))?,
+        };
+        let shown = whole.join(EXCLUDE_FILE);
+        let one = EXCLUDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (text, mode) = read_exclude(&info, OsStr::new(EXCLUDE_FILE), &shown)?;
+        Ok(Some(HeldExclude { info, shown, text, mode, _one: one }))
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Put `body` in its place.
+    pub(crate) fn write(self, body: &str) -> Result<(), String> {
+        write_at(&self.info, OsStr::new(EXCLUDE_FILE), body.as_bytes(), self.mode).map_err(io(&self.shown))
+    }
 }
 
 /// The worktree the node made for a thread, by the node's own store, where
@@ -5796,7 +5853,7 @@ fn keep_hub_skills_out_of_git(folder: &Path, owned: &Owned, made: Option<&MadeWo
 
 /// `path` (relative to `from`, or whole) with its `.` and `..` taken as
 /// they read, never through the disk.
-fn lexical_from(from: &Path, path: &Path) -> PathBuf {
+pub(crate) fn lexical_from(from: &Path, path: &Path) -> PathBuf {
     let whole = if path.is_absolute() { path.to_path_buf() } else { from.join(path) };
     let mut normal = PathBuf::new();
     for part in whole.components() {

@@ -3872,7 +3872,10 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // A thread that goes on from a past session: its copy where the harness
     // or the agent finds it (it was taken away if the thread was archived),
     // and for a session of the open format, the first turn opens with it.
-    node.sessions.place_again(row.thread.as_str())?;
+    // Off Tokio: the folder's repository is looked for, and what runs in the
+    // folder has a say in how long that takes.
+    let (placing, thread) = (node.clone(), row.thread.clone());
+    tokio::task::spawn_blocking(move || placing.sessions.place_again(thread.as_str())).await??;
     // The files the hub keeps that the message names: copied onto this
     // machine, and named by their copies, before anything is written of
     // it. One that could not be copied is never named as a local file.
