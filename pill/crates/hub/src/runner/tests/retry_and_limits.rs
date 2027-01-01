@@ -627,21 +627,33 @@ fn a_client_error_quoting_a_passing_status_is_no_limit() {
         "{\"message\":\"400 invalid_request_error: upstream 429\"}",
         "response body: 400 invalid_request_error: upstream 429",
         "sign-in 403 Forbidden: upstream 503",
-        // Quoted text before its colon that is no JSON key: an address, a
-        // model's name.
-        "POST \"https://api.anthropic.com/v1/messages\": 400 Bad Request {\"error\":{\"message\":\"upstream 429\"}}",
-        "POST \\\"https://api.anthropic.com/v1/messages\\\": 400 Bad Request (upstream 429)",
+        // A model's name quoted before its colon is no JSON key.
         "model \"gpt-6\": 400 invalid_request_error: upstream 429",
         "model \\\"gpt-6\\\": 400 invalid_request_error: upstream 429",
         "model 'gpt-6': 403 Forbidden: upstream 503",
         // A status and its reason, not a count of requests.
-        "400 request rejected; upstream 429",
         "403 Request not allowed: upstream 429",
-        "API Error: 400 request refused (429)",
-        "HTTP 400: 400 request rejected; upstream 429",
     ] {
         assert_eq!(failure_class(said), FailureClass::Permanent, "{said}");
         assert!(!retryable(said), "{said}");
+        assert!(!limit_of_account(said), "{said}");
+        assert_eq!(stop_kind_of(said), None, "{said}");
+    }
+    // A bare 400, with no provider's word for why, is classed as nothing
+    // either way; the 429 it quotes is still no limit, and nothing waits it
+    // out or runs it again.
+    for said in [
+        // An address quoted before its colon is no JSON key.
+        "POST \"https://api.anthropic.com/v1/messages\": 400 Bad Request {\"error\":{\"message\":\"upstream 429\"}}",
+        "POST \\\"https://api.anthropic.com/v1/messages\\\": 400 Bad Request (upstream 429)",
+        // A status and its reason, not a count of requests.
+        "400 request rejected; upstream 429",
+        "API Error: 400 request refused (429)",
+        "HTTP 400: 400 request rejected; upstream 429",
+    ] {
+        assert_eq!(failure_class(said), FailureClass::Unknown, "{said}");
+        assert!(!retryable(said), "{said}");
+        assert!(!transient_resume(said), "{said}");
         assert!(!limit_of_account(said), "{said}");
         assert_eq!(stop_kind_of(said), None, "{said}");
     }
