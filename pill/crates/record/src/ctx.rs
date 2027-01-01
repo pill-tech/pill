@@ -903,10 +903,8 @@ pub(crate) struct Ctx<'a> {
     /// he started himself (`setting::by_thread`'s `asked_by` path): never
     /// set beside `directed`, which carries his word to what it starts and
     /// holds more to the thread. This says only whose eyes a kept sandbox
-    /// is read by (`job::acting_thread`), whose turn a job was started on,
-    /// and that a refused `source.add` is told to a thread, so by the path
-    /// it gave (`setup::source_add`); every other check still reads the
-    /// member.
+    /// is read by (`job::acting_thread`) and whose turn a job was started
+    /// on; every other check still reads the member.
     pub in_turn: Option<ThreadId>,
     /// The owner's assistant thread whose answer is taken now as the
     /// member's (`ask::acting_as`): it reads what the answer is refused

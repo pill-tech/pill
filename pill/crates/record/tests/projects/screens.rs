@@ -170,8 +170,8 @@ fn paths_on(w: &World, node: &NodeId) -> Vec<String> {
 }
 
 /// A folder under a machine's home is one source, whether its path starts
-/// at `~/` or is written whole: added the other way it is refused as the one
-/// that is there.
+/// at `~/` or is written whole: added the other way it is refused, by the
+/// path it was added with.
 #[test]
 fn a_folder_under_a_machines_home_is_one_source_however_it_is_written() {
     let mut w = World::new();
@@ -183,7 +183,7 @@ fn a_folder_under_a_machines_home_is_one_source_however_it_is_written() {
         w.ok(w.member(), codex_at(&studio, first));
         for path in then {
             match w.refused(w.member(), codex_at(&studio, path)) {
-                Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:{first}")), "{path}: the one that is there"),
+                Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:{path}")), "{path}: as it was asked"),
                 other => panic!("{path}: {other:?}"),
             }
         }
@@ -227,9 +227,9 @@ fn a_thread_refused_a_folder_is_not_told_the_machines_home() {
         Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:~/.codex/sessions"))),
         other => panic!("{other:?}"),
     }
-    // The member himself is told the one that is there.
+    // So is the member: the refusal never says how the one there is written.
     match w.refused(w.member(), add) {
-        Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:/Users/ana/.codex/sessions"))),
+        Rejected::Exists { row } => assert_eq!(row, RowRef::new(RowKind::SessionSource, format!("{studio}:~/.codex/sessions"))),
         other => panic!("{other:?}"),
     }
     assert_eq!(paths_on(&w, &studio), ["/Users/ana/.codex/sessions"]);
@@ -256,6 +256,64 @@ fn a_thread_refused_a_folder_for_its_own_project_is_not_told_the_machines_home()
         other => panic!("{other:?}"),
     }
     assert_eq!(paths_on(&w, &studio), ["/Users/ana/.codex/sessions"]);
+}
+
+/// A yes to a folder that is there already has nothing left to add: the ask
+/// is closed, its yes spent, and the thread that asked told not to ask
+/// again. Nobody is told the path it is kept under (here one a sealed
+/// project's source has, with the home written out), the owner's assistant
+/// answering for him no more than the thread that asked.
+#[test]
+fn a_yes_to_a_folder_there_already_closes_its_ask_and_says_no_kept_path() {
+    let (short, whole) = ("~/.codex/sessions", "/Users/ana/.codex/sessions");
+    for by_assistant in [false, true] {
+        for kept in [whole, short] {
+            let case = format!("kept as {kept}, answered by the assistant: {by_assistant}");
+            let mut w = World::new();
+            w.harness("codex");
+            let studio = homed(&mut w, "Studio", "a", Some("/Users/ana"));
+            w.ok(w.member(), Command::ChannelAdd(ChannelAdd { name: "Line".into(), kind: "example".into(), assistant: true, ..ChannelAdd::default() }));
+            let assistant = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant thread");
+            let client = w.project("Client A");
+            let vault: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client A".into(), sealed: true })));
+            w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: client.clone(), compartment: Some(vault) }));
+            let launch = w.project("Spring launch");
+            let talk = w.discussion(&launch, "The press kit");
+
+            let asked = w.ok(World::agent(&talk), codex_at(&studio, short));
+            let Output::Raised { ask } = asked.output else { panic!("{case}: asked of the member: {:?}", asked.output) };
+            // There by the time he says yes.
+            w.ok(w.member(), Command::SourceAdd(SourceAdd { node: studio.clone(), path: kept.into(), name: "Codex".into(), format: SourceFormat::Harness { harness: "codex".into() }, project: Some(client.clone()) }));
+            let yes = Command::AskAnswer(AskAnswer {
+                retention_sources: Default::default(),
+                note_files: Vec::new(),
+                note_stored: Vec::new(),
+                note_refs: Vec::new(),
+                kept_files: Vec::new(),
+                ask: ask.id.clone(),
+                part: ask.parts[0].id.clone(),
+                value: AnswerValue::Yes,
+                through: "the app".into(),
+                note: String::new(),
+                expect_rev: None,
+            });
+            let by = if by_assistant { World::agent(&assistant) } else { w.member() };
+            let said = w.ok(by, yes);
+
+            let closed = w.ask(&ask.id);
+            assert_eq!(closed.state, AskState::Withdrawn, "{case}");
+            assert!(closed.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "{case}: the yes is spent");
+            let note = closed.withdrawn.as_ref().map(|w| w.note.clone()).unwrap_or_default();
+            assert!(note.contains("already added"), "{case}: {note}");
+            assert!(events_of(&said.events, EventKind::SettingChanged).is_empty(), "{case}: nothing changed");
+            let told: Vec<String> = w.store.find::<Thread>(talk.as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
+            assert!(told.iter().any(|text| text.starts_with("Your change (`source.add`) was not made: ")), "{case}: {told:?}");
+            for (what, words) in [("the note", note), ("the thread", told.join("\n")), ("the answer", format!("{:?} {:?}", said.output, said.events)), ("the ask", format!("{closed:?}"))] {
+                assert!(!words.contains("/Users/ana") && !words.contains("Client A"), "{case}: {what} says where it is kept: {words}");
+            }
+            assert_eq!(paths_on(&w, &studio), [kept], "{case}: not added again");
+        }
+    }
 }
 
 /// Only a machine's own home, as it said it, is its `~`: another account's

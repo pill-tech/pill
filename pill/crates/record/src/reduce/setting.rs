@@ -7666,6 +7666,16 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
         if let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &mut ask.parts[at].spec {
             **command = Command::ProjectCreate(made);
         }
+    } else if let Command::SourceAdd(_) = &command {
+        // A folder added since, or there all along with its path written
+        // another way: nothing is left to add, so the ask is closed, never
+        // left open on a yes that cannot run. `source.add` writes nothing
+        // before it refuses.
+        match super::run(ctx, &command) {
+            Ok(_) => {}
+            Err(Stop::No(Rejected::Exists { .. })) => return source_add_lapsed(ctx, ask, at, &command),
+            Err(other) => return Err(other),
+        }
     } else {
         let out = super::run(ctx, &command);
         told_to_answerer(ctx, &command, out)?;
@@ -8054,6 +8064,19 @@ fn routine_setting_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Co
         ),
     };
     lapsed(ctx, ask, at, &note, told, "routine-setting-refused")
+}
+
+/// A folder of past sessions whose yes came with that folder there already:
+/// not added again. The member is told so, and the thread that asked not to
+/// ask again. Neither is told the path it is kept under, which may write
+/// out the machine's home or be a sealed project's: the ask's note is the
+/// thread's to read too.
+fn source_add_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Command) -> R<()> {
+    let note = "This folder of past sessions was already added, so it was not added again.";
+    // Worded as `hub::reads_told` knows it.
+    let [head, tail] = crate::hub::CHANGE_NOT_MADE;
+    let told = format!("{head}{}{tail}that folder of past sessions was already added on that machine, perhaps with its path written another way. Do not ask for it again.", command.name());
+    lapsed(ctx, ask, at, note, told, "source-add-lapsed")
 }
 
 /// Whether dictation is no longer as a `dictation.set_transcription` part
