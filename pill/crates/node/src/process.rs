@@ -767,14 +767,27 @@ fn is_named_for(program: &str, script: &str) -> bool {
     // Linux says so of one replaced since it started, by an update.
     let program = program.trim_end_matches(" (deleted)");
     let (name, built_in) = (program_name(program), npm_package(program));
-    let is_build_of = |built: &str, wanted: &str| {
-        let system = built.strip_prefix(wanted).and_then(|rest| rest.strip_prefix('-'));
-        system.is_some_and(|system| ["linux", "darwin", "macos", "win32", "windows"].iter().any(|os| system.starts_with(os)))
-    };
+    let is_build_of = |built: &str, wanted: &str| built.strip_prefix(wanted).and_then(|rest| rest.strip_prefix(['-', '_'])).is_some_and(names_system);
     [Some(program_name(script)), npm_package(script)]
         .into_iter()
         .flatten()
         .any(|wanted| name == wanted || is_build_of(&name, &wanted) || built_in.as_deref().is_some_and(|package| is_build_of(package, &wanted)))
+}
+
+/// What may come before the system in the name of a build for it: the
+/// processor (`x86_64` is two words here) and, in a target triple, the vendor.
+const BEFORE_SYSTEM: &[&str] = &[
+    "x86", "64", "x64", "amd64", "i386", "i686", "ia32", "arm", "armv6", "armv7", "armv7l", "armhf", "arm64", "aarch64", "riscv64", "riscv64gc", "ppc64le", "powerpc64le", "s390x", "universal",
+    "universal2", "unknown", "pc", "apple",
+];
+
+/// Whether what ends a build's name, in lower case, says which system it is
+/// for: `linux-x64`, `win`, `linux_amd64`, `x86_64-unknown-linux-musl`. A
+/// processor alone does not.
+fn names_system(suffix: &str) -> bool {
+    let system = suffix.split(['-', '_']).find(|word| !BEFORE_SYSTEM.contains(word));
+    // `win` only as the whole word: others begin with it (`window`).
+    system.is_some_and(|system| system == "win" || ["linux", "darwin", "macos", "win32", "win64", "windows"].iter().any(|os| system.starts_with(os)))
 }
 
 /// The npm package a file is in, without its scope, in lower case.
@@ -1646,6 +1659,26 @@ mod tests {
             ("node /x/node_modules/.bin/docs-mcp", "server", "/x/node_modules/@acme/docs-mcp-macos-arm64/bin/server", true),
             ("node /x/node_modules/.bin/docs-mcp", "rg-linux-x64", "/x/node_modules/docs-mcp/vendor/rg-linux-x64", false),
             ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-watcher", "/x/node_modules/docs-mcp/bin/docs-mcp-watcher", false),
+            // Other ways to name that system: `win`, a target triple, underscores.
+            ("node C:\\x\\node_modules\\docs-mcp\\bin\\docs-mcp.js", "docs-mcp-win.exe", "C:\\x\\node_modules\\docs-mcp\\bin\\docs-mcp-win.exe", true),
+            ("node C:\\x\\node_modules\\docs-mcp\\bin\\docs-mcp.js", "docs-mcp-win-x64.exe", "C:\\x\\node_modules\\docs-mcp\\bin\\docs-mcp-win-x64.exe", true),
+            ("node C:\\x\\node_modules\\docs-mcp\\bin\\docs-mcp.js", "docs-mcp-x86_64-pc-windows-msvc.exe", "C:\\x\\node_modules\\docs-mcp\\bin\\docs-mcp-x86_64-pc-windows-msvc.exe", true),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-x86_64-unknown-linux-musl", "/x/node_modules/docs-mcp/bin/docs-mcp-x86_64-unknown-linux-musl", true),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-aarch64-apple-darwin", "/x/node_modules/docs-mcp/bin/docs-mcp-aarch64-apple-darwin", true),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp_linux_amd64", "/x/node_modules/docs-mcp/bin/docs-mcp_linux_amd64", true),
+            ("node /x/node_modules/@acme/docs-mcp/dist/cli.js", "docs-mcp_linux_amd64", "/x/node_modules/@acme/docs-mcp/bin/docs-mcp_linux_amd64", true),
+            ("node /x/node_modules/@acme/docs-mcp/dist/cli.js", "server", "/x/node_modules/@acme/docs-mcp-x86_64-unknown-linux-musl/bin/server", true),
+            ("node /x/node_modules/@acme/docs-mcp/dist/cli.js", "server.exe", "C:\\x\\node_modules\\@acme\\docs-mcp-win-x64\\server.exe", true),
+            // Another program of the package, or of another, whatever it is built for.
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-watcher-linux-x64", "/x/node_modules/docs-mcp/bin/docs-mcp-watcher-linux-x64", false),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-watcher-x86_64-unknown-linux-musl", "/x/node_modules/docs-mcp/bin/docs-mcp-watcher-x86_64-unknown-linux-musl", false),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp_watcher_amd64", "/x/node_modules/docs-mcp/bin/docs-mcp_watcher_amd64", false),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-x64-watcher", "/x/node_modules/docs-mcp/bin/docs-mcp-x64-watcher", false),
+            ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-winner", "/x/node_modules/docs-mcp/bin/docs-mcp-winner", false),
+            ("node /x/node_modules/.bin/docs-mcp", "rg_linux_amd64", "/x/node_modules/docs-mcp/bin/rg_linux_amd64", false),
+            ("node /x/node_modules/.bin/docs-mcp", "rg-x86_64-unknown-linux-musl", "/x/node_modules/docs-mcp/bin/rg-x86_64-unknown-linux-musl", false),
+            ("node /x/node_modules/.bin/docs-mcp", "rg-win.exe", "C:\\x\\node_modules\\docs-mcp\\bin\\rg-win.exe", false),
+            ("node /x/node_modules/@acme/docs-mcp/dist/cli.js", "server", "/x/node_modules/@acme/watcher-x86_64-unknown-linux-musl/bin/server", false),
             // Replaced since it started.
             ("node /x/node_modules/.bin/docs-mcp", "docs-mcp", "/x/node_modules/docs-mcp/bin/docs-mcp (deleted)", true),
             ("node /x/node_modules/.bin/docs-mcp", "docs-mcp-linux-x64", "/x/node_modules/docs-mcp/bin/docs-mcp-linux-x64 (deleted)", true),
