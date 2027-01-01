@@ -215,11 +215,32 @@ pub(super) fn turn_tried_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
     Ok(at)
 }
 
-/// [`runs_at`] of the thread with this id; nowhere for one that is gone. What
-/// is kept beside words of it that outlive where it runs now
-/// (`Fenced::tried`).
+/// [`runs_at`] of the thread with this id, and where the turn it runs may have
+/// been tried (`Thread::turn_tried`, nowhere with none running); nowhere for one
+/// that is gone. What is kept beside words of it that outlive where it runs now
+/// (`Fenced::tried`): said while that turn goes on, they may be of it, though its
+/// thread is set to run elsewhere since.
 pub(crate) fn thread_runs_at(ctx: &Ctx, thread: &ThreadId) -> R<Vec<ExecTarget>> {
-    Ok(ctx.get::<Thread>(thread.as_str())?.map(|thread| runs_at(ctx, &thread)).transpose()?.unwrap_or_default())
+    let Some(thread) = ctx.get::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
+    let mut at = runs_at(ctx, &thread)?;
+    also(&mut at, thread.turn_tried);
+    Ok(at)
+}
+
+/// The provider whose sandbox the machine `node` is, as where a turn is tried
+/// says it; none for a machine that is no provider's.
+fn sandbox_of(ctx: &Ctx, node: &NodeId) -> R<Option<ExecTarget>> {
+    Ok(ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox).map(|provider| ExecTarget::Sandbox { provider }))
+}
+
+/// The Isolated VM on `host`, as where a turn is tried says it: by that machine,
+/// a provider's sandbox by its provider, and where it is not known which, as one
+/// told to no work ([`ExecTarget::vm_not_known`]).
+pub(super) fn in_vm_of(ctx: &Ctx, host: &PlacedVmHost) -> R<ExecTarget> {
+    Ok(match host {
+        PlacedVmHost::On(host) => sandbox_of(ctx, host)?.unwrap_or_else(|| ExecTarget::Vm { node: host.clone() }),
+        PlacedVmHost::Unknown => ExecTarget::vm_not_known(),
+    })
 }
 
 /// Adds each of `more` that `at` does not hold yet.
@@ -250,17 +271,12 @@ pub(crate) fn current_runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> 
         Some(target) => any_sandbox(ctx, target, || reach::reaching(ctx, thread))?,
         None => Vec::new(),
     };
-    let sandbox = |node: &NodeId| -> R<Option<ExecTarget>> { Ok(ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox).map(|provider| ExecTarget::Sandbox { provider })) };
     let lives_on = match &thread.node {
-        Some(node) => Some(sandbox(node)?.unwrap_or_else(|| ExecTarget::Node { node: node.clone() })),
+        Some(node) => Some(sandbox_of(ctx, node)?.unwrap_or_else(|| ExecTarget::Node { node: node.clone() })),
         None => None,
     };
-    let in_vm_of = match &thread.turn_vm_host {
-        Some(PlacedVmHost::On(host)) => Some(sandbox(host)?.unwrap_or_else(|| ExecTarget::Vm { node: host.clone() })),
-        Some(PlacedVmHost::Unknown) => Some(ExecTarget::vm_not_known()),
-        None => None,
-    };
-    also(&mut at, lives_on.into_iter().chain(in_vm_of).chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })));
+    let in_vm = thread.turn_vm_host.as_ref().map(|host| in_vm_of(ctx, host)).transpose()?;
+    also(&mut at, lives_on.into_iter().chain(in_vm).chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })));
     Ok(at)
 }
 

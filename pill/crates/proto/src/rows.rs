@@ -6950,11 +6950,16 @@ pub struct Thread {
     /// Where the turn running now may be tried: where its thread was to run as
     /// the turn started, kept before the hub says where it placed it
     /// (`hub.turn_started`), which it never does of one whose sandbox did not
-    /// start. A target moved, or a provider removed, while the turn runs
-    /// changes nothing of it. As the turn ends, it is kept with where the
-    /// thread runs then ([`TurnOver::tried`]); gone once no turn runs. It says
-    /// nothing of the turn before, whose own is in `last_turn`. Told to the
-    /// member alone.
+    /// start. The first word of that says it anew: where the turn was placed,
+    /// and nowhere it was only wanted at. Each place found after is added, and
+    /// none let go of: where it is placed again, a sandbox its thread may run
+    /// in no more, one its harness began it over the link of, and the machine
+    /// whose Isolated VM it turns out to be in. A target moved, or a provider
+    /// removed, while the turn runs changes nothing of it. As the turn ends, it
+    /// is kept with where the thread runs then ([`TurnOver::tried`]), as it is
+    /// beside why a claim is taken back while the turn runs
+    /// ([`Fenced::tried`]); gone once no turn runs. It says nothing of the turn
+    /// before, whose own is in `last_turn`. Told to the member alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turn_tried: Vec<crate::targets::ExecTarget>,
     /// The turn running now was launched isolated from any machine: in its

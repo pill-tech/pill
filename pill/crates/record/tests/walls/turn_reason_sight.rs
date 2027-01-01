@@ -1285,6 +1285,149 @@ fn a_turn_begun_over_a_sandboxs_link_is_tried_at_its_provider_whatever_its_row_n
     }
 }
 
+/// A turn the hub placed at one provider and, its project moved, at another
+/// after may have failed at either: who is told of the second alone is not told
+/// why, nor is it kept on its routine's run. Who is told of both is.
+#[test]
+fn a_turn_placed_again_elsewhere_is_told_by_each_place_it_was_placed() {
+    for told in [false, true] {
+        let Two { mut w, launch, office, .. } = two(&format!("placed-again-{told}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        project_runs_at(&mut w, &office, &sandbox(&ids[0]));
+        let (worker, _) = worker(&mut w, &office);
+        let id = routine(&mut w, &office, RoutineWhen::Manual, turning());
+        let turning = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+        for thread in [&worker, &turning] {
+            turn_wanted(&mut w, thread);
+            placed_in(&mut w, thread, &ids[0]);
+            assert_eq!(row(&w, thread).turn_tried, [sandbox(&ids[0])], "as it is first placed");
+        }
+        project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+        provider_kept(&mut w, &ids[0], for_project(if told { &office } else { &launch }));
+        let mut events = Vec::new();
+        for thread in [&worker, &turning] {
+            let turn = row(&w, thread).turn;
+            placed_in(&mut w, thread, &ids[1]);
+            let runs = row(&w, thread);
+            assert_eq!((&runs.turn, runs.sandbox_provider.as_ref()), (&turn, Some(&ids[1])), "the premise: the same turn, its row naming the second alone");
+            assert_eq!(runs.turn_tried, [sandbox(&ids[0]), sandbox(&ids[1])], "as it is placed again");
+            events.push(over(&mut w, thread, HowEnded::Failed, Some(FULL)));
+            assert_eq!(tried(&w, thread), [sandbox(&ids[0]), sandbox(&ids[1])], "told {told}");
+        }
+        let hive = hive_told(&events[0], "A worker failed holding its claim");
+        assert!(hive.ends_with(&format!(": {}", if told { FULL } else { UNTOLD })), "told {told}: {hive}");
+        let [run] = runs(&w, &id).try_into().expect("one run");
+        assert_eq!(run.tried, [sandbox(&ids[0]), sandbox(&ids[1])], "told {told}");
+        let error = run.error.expect("it failed");
+        assert_eq!(error == format!("its turn failed: {FULL}"), told, "{error}");
+        assert_eq!(error.contains(FULL), told, "{error}");
+    }
+}
+
+/// A turn its harness began over the link of a sandbox its thread may not run
+/// in, and the hub then places on the machine its row names, was in that sandbox
+/// all the same: a parent told of the machine alone is not told why it failed.
+#[test]
+fn a_turn_placed_after_it_began_over_a_sandboxs_link_is_tried_there_still() {
+    let Two { mut w, launch, office, .. } = two("link-then-placed");
+    let ids = in_any_sandbox(&mut w, &office);
+    let shared: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Shared Box".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+    let on_box = ExecTarget::Node { node: shared.clone() };
+    project_runs_at(&mut w, &office, &on_box);
+    provider_kept(&mut w, &ids[0], for_project(&office));
+    let pairs = helped(&mut w, [&launch, &office], &office);
+    for (pair, told) in pairs.iter().zip([false, true]) {
+        let helper = &pair.1;
+        let on_the_box = |w: &mut World, turn: TurnId| {
+            w.hub(Command::HubTurnStarted(TurnStart { thread: helper.clone(), turn, node: Some(shared.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+        };
+        let first = turn_wanted(&mut w, helper);
+        on_the_box(&mut w, first);
+        completes(&mut w, helper);
+        w.hub(Command::HubTurnBegun(TurnBegun { thread: helper.clone(), person_waiting: false, node: None, sandbox_provider: Some(ids[0].clone()), sandbox_workspace: None, in_vm: false })).unwrap();
+        let begun = row(&w, helper);
+        assert_eq!((begun.node.as_ref(), &begun.sandbox_provider), (Some(&shared), &None), "the premise: its row does not say that sandbox");
+        assert_eq!(begun.turn_tried, [on_box.clone(), sandbox(&ids[0])], "as it begins");
+        on_the_box(&mut w, begun.turn.clone().expect("its turn"));
+        let placed = row(&w, helper);
+        assert_eq!((&placed.turn, &placed.turn_off_machines), (&begun.turn, &None), "the premise: the same turn, on the machine now");
+        assert_eq!(placed.turn_tried, [on_box.clone(), sandbox(&ids[0])], "as it is placed");
+        over(&mut w, helper, HowEnded::Failed, Some(FULL));
+        assert_eq!(tried(&w, helper), [on_box.clone(), sandbox(&ids[0])]);
+        let said = reported(&mut w, pair);
+        assert!(said.contains(&format!("({helper}) failed: {}", if told { FULL } else { UNTOLD })), "told {told}: {said}");
+        assert_eq!(said.contains(FULL), told, "{said}");
+    }
+}
+
+/// A helper given its task by a parent in a machine's Isolated VM, which the hub
+/// says only after that it placed on another machine: its row leaves it to its
+/// parent to say that VM, and says it no more itself. It is tried in there all
+/// the same, so its project's Hive is told why it failed only where it is told of
+/// that machine too, not of the one its row names alone.
+#[test]
+fn a_helper_left_to_its_parents_vm_is_told_by_that_machine_too() {
+    for told in [true, false] {
+        let Two { mut w, launch, office, mac, .. } = two(&format!("line-vm-{told}"));
+        vm_ready(&mut w, &mac);
+        let shared: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Shared Box".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+        let [on_box, in_vm] = [ExecTarget::Node { node: shared.clone() }, ExecTarget::Vm { node: mac.clone() }];
+        project_runs_at(&mut w, &office, &on_box);
+        let [(parent, helper)] = helped(&mut w, [&office], &office);
+        let outcome = w.outcome(&office, "The work");
+        let mut file = item_under(&outcome, "Draft it");
+        file.auto_dispatch = Some(false);
+        let (item, _) = w.file(w.member(), file);
+        w.ok(w.member(), Command::ItemClaim(ItemClaim { item, thread: Some(helper.clone()), lease: 50 * HOUR }));
+
+        let placed = |w: &mut World, thread: &ThreadId, node: &NodeId, in_vm: bool| {
+            let turn = row(w, thread).turn.expect("its turn");
+            w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm, node_begun: false })).unwrap();
+        };
+        w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: parent.clone(), target: Some(in_vm.clone()), continue_with: None }));
+        turn_wanted(&mut w, &parent);
+        placed(&mut w, &parent, &mac, true);
+        w.hub(Command::HubHelperWanted(HelperWanted { id: Some(helper.clone()), parent: parent.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap();
+        let asked = row(&w, &helper);
+        assert!(asked.state == ThreadState::Running && asked.turn.is_some() && asked.turn_placed_in_vm == asked.turn && !asked.turn_vm_marked, "the premise: marked by its task alone: {asked:?}");
+        assert_eq!(asked.turn_vm_host, Some(PlacedVmHost::On(mac.clone())), "the premise: in its parent's VM");
+
+        placed(&mut w, &helper, &shared, false);
+        let runs = row(&w, &helper);
+        assert_eq!((&runs.turn, runs.node.as_ref(), &runs.turn_vm_host, &runs.turn_placed_in_vm), (&asked.turn, Some(&shared), &None, &None), "the premise: its row says that VM no more");
+        assert_eq!(runs.turn_tried, [on_box.clone(), in_vm.clone()], "told {told}: as it is placed");
+        if !told {
+            let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&mac)).expect("its place").id;
+            w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": for_project(&launch), "force": true })));
+        }
+        assert!(row(&w, &parent).turn_in_vm, "the premise: its parent is in there yet");
+        let failed = w.hub(Command::HubTurnEnd(TurnEnd { thread: helper.clone(), turn: runs.turn, how: HowEnded::Failed, reason: Some(FULL.into()) })).unwrap();
+        assert_eq!(tried(&w, &helper), [on_box, in_vm], "told {told}");
+        let hive = hive_told(&failed.events, "A worker failed holding its claim");
+        assert!(hive.ends_with(&format!(": {}", if told { FULL } else { UNTOLD })), "told {told}: {hive}");
+    }
+}
+
+/// A claim taken from a thread as its turn runs is kept with where that turn may
+/// have been tried, though its project was moved since it started and nothing
+/// else of its row says where: beside where it is set to run now.
+#[test]
+fn a_claim_taken_while_its_turn_runs_keeps_where_that_turn_is_tried() {
+    let Two { mut w, office, .. } = two("fenced-running");
+    let ids = in_any_sandbox(&mut w, &office);
+    project_runs_at(&mut w, &office, &sandbox(&ids[0]));
+    let (worker, item) = worker(&mut w, &office);
+    turn_wanted(&mut w, &worker);
+    project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+    let runs = row(&w, &worker);
+    assert!(runs.state == ThreadState::Running && runs.sandbox_providers().next().is_none() && runs.last_turn.is_none(), "the premise: {runs:?}");
+    assert_eq!(runs.turn_tried, [sandbox(&ids[0])], "the premise: this alone says the first");
+    let hive = w.project_role(&office, ProjectRole::Hive);
+    w.ok(w.member(), command("item.hold", json!({ "item": item, "holder": { "kind": "agent", "role": hive }, "note": FULL })));
+    let fenced = w.item(&item).fenced.expect("fenced");
+    assert_eq!((&fenced.thread, fenced.tried.as_slice()), (&worker, [sandbox(&ids[1]), sandbox(&ids[0])].as_slice()), "{fenced:?}");
+}
+
 /// A machine whose row is not there at all: what a routine's run keeps of its
 /// turn says that no machine reaches the work, never the words, which may name
 /// it. One that is there, and told to the work, keeps them.

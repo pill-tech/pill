@@ -17137,6 +17137,39 @@ pub(crate) mod turn_reasons {
         assert!(crate::projection::brief_row_keys(RowCollection::Items).is_some_and(|keys| !keys.contains(&"fenced")));
     }
 
+    /// A claim taken back while its thread's turn runs, that thread's project
+    /// moved since the turn started: what was said as it was taken is told by
+    /// where that turn may have been tried too, so not to a thread told of
+    /// where it is set to run now alone.
+    #[test]
+    fn a_claim_taken_back_as_its_turn_runs_is_told_by_where_that_turn_was_tried() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let [lab, open] = in_any_sandbox(&mut two);
+        two.run("project.set_target", json!({ "project": office, "target": format!("sandbox:{lab}") }));
+        let worker = two.thread(&office, "Worker");
+        let item = two.made("item.file", json!({ "project": office, "title": "Add it up", "auto_dispatch": false }));
+        two.run("item.claim", json!({ "item": item, "thread": worker, "lease": 600_000 }));
+        two.starts(&worker);
+        kept_then_moved(&mut two, &lab, &open);
+        let [lab, open] = [lab, open].map(|provider| ExecTarget::Sandbox { provider });
+        assert_eq!(now_at(&two, &worker), [open.clone()], "the premise: where it runs says nothing of the first");
+        assert_eq!(two.row(&worker).turn_tried, [lab.clone()], "the premise: its turn does");
+
+        two.run("item.hold", json!({ "item": item, "holder": { "kind": "agent" }, "note": "its disk is full" }));
+        let fenced = two.store.find::<pill_proto::Item>(&item).unwrap().unwrap();
+        let why = fenced.fenced.as_ref().expect("fenced").why.clone();
+        assert_eq!(why, "handed on by `item_hold`: its disk is full");
+        assert_eq!(fenced.fenced.as_ref().expect("fenced").tried, [open, lab]);
+        let row = serde_json::to_value(&fenced).unwrap();
+        let read = read_by(&two, &worker, RowCollection::Items, &row);
+        for (read, told) in read.iter().zip([UNTOLD_FENCED, why.as_str(), why.as_str(), why.as_str()]) {
+            assert_eq!(read["fenced"]["why"], told, "{read}");
+        }
+        assert!(read[..3].iter().all(|read| read["fenced"].get("tried").is_none()), "told to the member alone");
+        assert_eq!(read[3]["fenced"], row["fenced"], "the member");
+    }
+
     /// A turn in the Isolated VM of another machine than its thread's row
     /// names is told by that machine too, as the record weighs it; and where
     /// it is not known which machine's it is, to no other thread.

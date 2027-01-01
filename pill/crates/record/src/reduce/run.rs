@@ -10646,7 +10646,9 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // for a later turn (a carry-on of the hub's own is in no queue, so all
     // of it is).
     // Said now: what it takes is the message named, or, naming none, nothing
-    // that waits in the queue.
+    // that waits in the queue. Whether anything was said of where this turn is
+    // before this word is read first: what it is tried at hangs on it (below).
+    let was_unsaid = row.turn_unsaid;
     row.turn_unsaid = false;
     // Only where the hub placed it: one its node began runs wherever its
     // harness does, on that node or in a VM or sandbox there.
@@ -10779,13 +10781,16 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // Where it is tried, said anew now that it is placed
     // (`Thread::turn_tried`): a thread moved since its last turn still lived
     // in the sandbox it was in as this one was wanted, and nothing of this
-    // turn ran there. Until this word it may have been tried at either. In a
-    // sandbox the row may not say, nothing is let go of: where it may have been
-    // tried stays, beside that provider.
+    // turn ran there. Until this word it may have been tried at either. Only by
+    // the first word of it, though: one placed already, or begun by its own
+    // harness ([`run_begun`]), ran where that said, and its words may be of
+    // there wherever it is sent next. Nor is anything let go of in a sandbox the
+    // row may not say: where it may have been tried stays, beside that provider.
     let now_at = super::targets::current_runs_at(ctx, &row)?;
-    match elsewhere {
-        Some(provider) => super::targets::also(&mut row.turn_tried, now_at.into_iter().chain([ExecTarget::Sandbox { provider: provider.clone() }])),
-        None => row.turn_tried = now_at,
+    if was_unsaid && elsewhere.is_none() {
+        row.turn_tried = now_at;
+    } else {
+        super::targets::also(&mut row.turn_tried, now_at.into_iter().chain(elsewhere.map(|provider| ExecTarget::Sandbox { provider: provider.clone() })));
     }
     // A version waiting for its first turn begins with this one: its own
     // pieces come after `after`, and the version that ran until now ends there.
@@ -10878,6 +10883,13 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
             super::targets::also(&mut row.turn_tried, now_at);
             ctx.put(&mut row)?;
         }
+    }
+    // Left to its line, its row says that VM no more, and its parent may leave it
+    // or settle before this turn is over: it is tried there all the same.
+    if let Some(host) = was_in.as_ref().filter(|_| same_host) {
+        let vm = super::targets::in_vm_of(ctx, host)?;
+        super::targets::also(&mut row.turn_tried, [vm]);
+        ctx.put(&mut row)?;
     }
     // Placed in the VM again or outside it, a helper of its turn before may run
     // on in there. So may one asked for in this turn before the hub said where it
