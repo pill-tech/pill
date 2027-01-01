@@ -576,6 +576,8 @@ test("no harness on any machine: Claude Code and Codex suggested, each staying p
   try {
     await unready(app);
     for (const h of rows(app.hub, "harness").filter((x) => x.state !== "available")) assert.ok(cmd(app.hub, "harness.remove", { harness: h.name }).ok, h.name);
+    // Gone from the page too before the guide opens: a row once in the list stays in it.
+    await app.until(`(() => { const p = __pill.the(), ids = p.list({ kind: 'harness', order: [{ field: 'name' }] }); return !!ids && ids.every((id) => (p.row('harness', id)?.state ?? 'available') === 'available'); })()`, 15_000);
 
     step("none installed: the two in the first list, and only there");
     await openOver([]);
