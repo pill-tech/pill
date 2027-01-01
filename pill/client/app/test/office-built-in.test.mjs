@@ -2164,12 +2164,40 @@ describe("a failed save is let go only by a change that stands (itm_01MAVEKNYF)"
     await v.history(false);
     assert.equal(v.session.dirty, false);
     assert.equal(v.env.failed, false, "an Undo that stands");
+    assert.equal(v.env.shown, null, "back to what is saved: no word of the failure, nor of the Undo refused before it");
     // Redo brings the edit back, and it saves by itself.
     v.sink.fail = false;
     await v.history(true);
     await wait(60);
     assert.deepEqual(v.sink.tries, [JSON.stringify(["A1"]), JSON.stringify(["A1"])]);
     assert.equal(v.session.dirty, false);
+  });
+
+  test("an Undo that leaves edits unsaved keeps the failure's words; back to what is saved, they go", async () => {
+    const v = await failedView();
+    // A2 tries the save again, which fails too: two edits wait, and the failure is said anew.
+    assert.equal(await v.put("A2"), true);
+    await wait(60);
+    assert.equal(v.sink.tries.length, 2);
+    assert.equal(v.env.failed, true);
+    await v.history(false);
+    assert.equal(v.session.dirty, true);
+    assert.equal(v.env.shown, FAILED, "A1 is still not saved");
+    await v.history(false);
+    assert.equal(v.session.dirty, false);
+    assert.equal(v.env.failed, false);
+    assert.equal(v.env.shown, null);
+    const tries = v.sink.tries.length;
+    await wait(60);
+    assert.equal(v.sink.tries.length, tries, "nothing left to save by itself");
+  });
+
+  test("an Undo back to what is saved leaves a notice that says nothing of the failure", async () => {
+    const v = await failedView();
+    v.env.shown = "Clear filters to sort";
+    await v.history(false);
+    assert.equal(v.session.dirty, false);
+    assert.equal(v.env.shown, "Clear filters to sort");
   });
 
   test("a notice that ends in no stop is closed before the failure's words follow it, in each language", async () => {

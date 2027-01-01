@@ -133,11 +133,16 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   };
   /** Held plainly as well, for the same reason: the next edit reads it right after a save failed. */
   let saveFailed = false;
-  /** The words the last failed save said (its notice), cleared once a save lands. */
+  /** The words the last failed save said (its notice), cleared once nothing they spoke of is unsaved. */
   let failMessage: string | null = null;
   const markFailed = (on: boolean) => {
     saveFailed = on;
     setFailed(on);
+  };
+  /** A save landed, or an Undo came back to what is saved: the notice no longer says the edits couldn't be saved. */
+  const dropFailMessage = () => {
+    if (failMessage !== null && untrack(notice)?.includes(failMessage)) setNotice(null);
+    failMessage = null;
   };
   /**
    * The revision the next save expects as the head (and its bytes' sha256): the one opened, then each one a save here
@@ -226,7 +231,10 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     if (saveFailed) markFailed(false);
     reportStaged(s);
     if (s.dirty) flow.schedule();
-    else flow.cancel();
+    else {
+      flow.cancel();
+      dropFailMessage();
+    }
   };
 
   // ------------------------------------------------------------------------------------------------ opening
@@ -511,8 +519,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
       if (r.version) expectHead = r.version;
       expectSha256 = r.sha256 ?? null;
       savedSha256 = r.sha256 ?? null;
-      if (failMessage !== null && untrack(notice)?.includes(failMessage)) setNotice(null);
-      failMessage = null;
+      dropFailMessage();
       markFailed(false);
       // The revision it made is this mount's own (the surface takes it in place); edits made while it uploaded wait
       // for the follow-up save.
