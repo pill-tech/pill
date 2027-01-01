@@ -5304,6 +5304,45 @@ mod tests {
         assert_eq!(marks_turn(merge.take()), both(&second));
     }
 
+    /// The same with the node started again between that end and the asking,
+    /// and again once the turn asked for now has ended too: it still knows the
+    /// last turn over by its name, whether or not the name of the one asked
+    /// for now is said just before.
+    #[test]
+    fn a_node_started_again_ends_a_turn_asked_for_as_its_messages_ended_only_once() {
+        let [first, second] = record_turns();
+        let both = |turn: &TurnId| [("started", Some(turn.clone())), ("ended", Some(turn.clone()))];
+        let older = older_than(&first);
+        for (was, said, cut) in [&first, &older].into_iter().flat_map(|was| [(was, false, false), (was, false, true), (was, true, false), (was, true, true)]) {
+            let what = format!("it was the ended turn: {}, its name said first: {said}, cut: {cut}", *was == first);
+            let asks = |merge: &mut Merge, who: &Who, was: &TurnId, now: &TurnId| {
+                if said {
+                    merge.note_waiting_turn("m1", Some(now.clone()), who);
+                }
+                let to_end = merge.turn_now("m1", Some(was), now.clone());
+                assert_eq!(names_waiting(merge), (None, None), "{what}: none waits");
+                assert!(marks_turn(merge.take()).is_empty(), "{what}: nothing ended by asking");
+                to_end
+            };
+            let (mut merge, who, thread) = setup();
+            who.turns.lock().unwrap().insert("m1".into(), first.clone());
+            merge.transcript(&user("m1", "hello", None), 1, &who);
+            merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
+            merge.journal(2, &done(), 3, &who);
+            assert_eq!(marks_turn(merge.take()), both(&first), "{what}");
+
+            let mut merge = reloaded(&merge, &thread);
+            assert!(!asks(&mut merge, &who, &older, &first), "{what}: ended as that one already");
+            assert!(asks(&mut merge, &who, was, &second), "{what}: the second has no end yet");
+            assert!(if cut { merge.cut_already("m1", "cut", 4, Some(second.clone())) } else { merge.answered_already("m1", 4, Some(second.clone())) });
+            assert_eq!(marks_turn(merge.take()), both(&second), "{what}");
+
+            let mut merge = reloaded(&merge, &thread);
+            assert!(!asks(&mut merge, &who, was, &second), "{what}: said once");
+            wakes_unnamed(&mut merge, &who, &what);
+        }
+    }
+
     /// A message shown already is asked for again and, before the engine
     /// begins it, once more: it waits by its name alone, and begins as the
     /// turn asked for last, never ended before it ran. Whether its first turn
