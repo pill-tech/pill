@@ -106,8 +106,8 @@ html[data-mode="paper"] .cxm-pv .cxm-chip{background:var(--u-float-step)}
 .cxm-pv-n span{font:var(--u-t-small);color:var(--u-text-2)}
 /* A window this short (a phone on its side, its keyboard up): the card keeps its name, and the menu gets the room. */
 @media (max-height:300px){.cxm-touch .cxm-pv-n{display:none}}
-/* Shorter still: its chips give way too, so the name is whole beside the menu. */
-@media (max-height:200px){.cxm-touch .cxm-pv-h{display:none}}
+/* Shorter still: its chips and its ID give way too, so the name is whole beside the menu. */
+@media (max-height:200px){.cxm-touch :is(.cxm-pv-h,.cxm-id){display:none}}
 
 /* A held target gives a little before its menu opens; it lets go at once when the finger moves. */
 [data-ctx-pressing]{transform:scale(.985);transition:transform 260ms var(--u-ease);will-change:transform}

@@ -461,7 +461,7 @@ test("the craft rules: [dir=\"rtl\"] only, string booleans, no dots, no orange, 
   const float = src("design/unified.css").match(/--u-shadow-float:\s*([^;]+);/)[1];
   assert.ok(css.includes(`.cxm-touch[data-side="below"][data-overlap] .cxm{\n  box-shadow:${float.replace(/0 (\d+px)/g, "0 -$1").replace(/,\s+/g, ",")}}`), float);
   assert.match(css, /@media \(max-height:300px\)\{\.cxm-touch \.cxm-pv-n\{display:none\}\}/, "a window this short: the card's counts give way to the menu");
-  assert.match(css, /@media \(max-height:200px\)\{\.cxm-touch \.cxm-pv-h\{display:none\}\}/, "shorter still: its chips too, never its name");
+  assert.match(css, /@media \(max-height:200px\)\{\.cxm-touch :is\(\.cxm-pv-h,\.cxm-id\)\{display:none\}\}/, "shorter still: its chips and its ID too, never its name");
   assert.match(css, /\.cxm-pv\{[^}]*transform-origin:var\(--cxm-ox,50%\) 50%/);
   assert.match(css, /@keyframes cxm-lift\{from\{transform:translate3d\(0,var\(--cxm-dy,0px\),0\) scale\(\.96\)\}to\{transform:translate3d\(0,0,0\) scale\(1\)\}\}/);
   for (const [, y1, y2] of css.matchAll(/cubic-bezier\([^,]+,([^,]+),[^,]+,([^)]+)\)/g)) assert.ok(+y1 <= 1 && +y2 <= 1, `no overshoot: ${y1} ${y2}`);
@@ -2255,7 +2255,7 @@ test("a tablet on its side: a sidebar row's card and menu from the row's own lea
   }
 });
 
-test("a phone on its side with its keyboard up: a project's card gives its counts up for the menu's room (667x220), then its chips (160), its name whole; shorter than both need (140), the menu over the card, every row of it seen and pressed; all of it back once there is room", { skip }, async (t) => {
+test("a phone on its side with its keyboard up: a project's card gives its counts up for the menu's room (667x220), then its chips (160; a reference's ID too), its name whole; shorter than both need (140), the menu over the card, every row of it seen and pressed; all of it back once there is room", { skip }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 667, height: 375, signal: t.signal });
   const metrics = async (height) => {
@@ -2278,12 +2278,12 @@ test("a phone on its side with its keyboard up: a project's card gives its count
     pv.style.pointerEvents = '';
     const side = layer.dataset.side;
     return { side, overlap: layer.dataset.overlap ?? null, z: getComputedStyle(pv).zIndex, shadow: getComputedStyle(menu).boxShadow, gap: side === 'below' ? m.top - p.bottom : p.top - m.bottom,
-      chips: pv.querySelector('.cxm-pv-h').offsetHeight, name: (() => { const t = pv.querySelector('.cxm-pv-t'), r = t.getBoundingClientRect(); return { h: r.height, whole: t.scrollHeight <= t.clientHeight && r.top >= p.top && r.bottom <= p.bottom && (side === 'below' ? r.bottom <= m.top : r.top >= m.bottom) }; })(),
+      chips: pv.querySelector('.cxm-pv-h').offsetHeight, id: pv.querySelector('.cxm-id')?.offsetHeight ?? null, name: (() => { const t = pv.querySelector('.cxm-pv-t'), r = t.getBoundingClientRect(); return { h: r.height, whole: t.scrollHeight <= t.clientHeight && r.top >= p.top && r.bottom <= p.bottom && (side === 'below' ? r.bottom <= m.top : r.top >= m.bottom) }; })(),
       counts: n ? { cells: n.children.length, h: n.offsetHeight } : null, menu: { top: m.top, bottom: m.bottom }, pv: { top: p.top, bottom: p.bottom }, vh: innerHeight, rows };
   })()`);
-  const pressed = (l, at) => {
+  const pressed = (l, at, least = 4) => {
     assert.ok(Math.min(l.menu.top, l.pv.top) >= 8 && Math.max(l.menu.bottom, l.pv.bottom) <= l.vh - 8, `inside the window: ${at}`);
-    assert.ok(l.rows.length >= 4 && l.rows.every((r) => r.h >= 44 && r.seen && r.top && r.mid && r.foot), `every row seen whole and pressed: ${at}`);
+    assert.ok(l.rows.length >= least && l.rows.every((r) => r.h >= 44 && r.seen && r.top && r.mid && r.foot), `every row seen whole and pressed: ${at}`);
   };
   try {
     await metrics(375);
@@ -2331,6 +2331,29 @@ test("a phone on its side with its keyboard up: a project's card gives its count
       // And back up: marked again.
       await metrics(140);
       assert.deepEqual([(await look()).overlap, (await look()).z], ["", "auto"]);
+      await app.run(`__pillContextMenu.close()`);
+      await app.until(`!document.querySelector('.cxm-layer')`, 3000);
+    }
+    // A reference in a message's words, whose card has an ID under its name and no counts: the ID goes as the chips do.
+    const ref = rows(app.hub, "thread").find((t) => t.title === "Client address in the dashboard");
+    for (const [side, top] of [["below", 8], ["above", 170]]) {
+      await metrics(220);
+      await app.run(`(() => { document.getElementById('cxm-at')?.remove(); const e = document.createElement('button'); e.id = 'cxm-at'; e.dataset.entity = ${J(ref.id)}; e.dataset.kind = 'thread'; e.style.cssText = 'position:fixed;z-index:5;left:64px;top:${top}px;width:44px;height:44px;opacity:0'; document.body.append(e); return true; })()`);
+      assert.equal(await app.run(`__pillContextMenu.open(document.getElementById('cxm-at'), { touch: true })`), true);
+      await app.until(`!!document.querySelector('.cxm-layer:not([data-u-leave]) .cxm[data-placed]') && !!document.querySelector('.cxm-pv .cxm-id')`, 10_000);
+      await sleep(450);
+      const up = await look();
+      let at = J({ side, up });
+      assert.ok(up.side === side && up.chips > 0 && up.id > 0, `220 high: its chips and its ID shown: ${at}`);
+      await metrics(160);
+      const named = await look();
+      at = J({ side, named });
+      assert.deepEqual([named.side, named.overlap, named.chips, named.id], [side, null, 0, 0], `its chips and its ID given up: ${at}`);
+      assert.ok(named.gap >= 5 && named.gap <= 11 && named.name.h >= 22 && named.name.whole, `its name whole, clear of the menu: ${at}`);
+      pressed(named, at, 3);
+      await metrics(375);
+      const tall = await look();
+      assert.ok(tall.chips > 0 && tall.id > 0, `both back: ${J({ side, tall })}`);
       await app.run(`__pillContextMenu.close()`);
       await app.until(`!document.querySelector('.cxm-layer')`, 3000);
     }
@@ -2416,14 +2439,74 @@ test("a toast where the column comes to rest, clear of where it starts: measured
 
 // ── The demo's Home server ────────────────────────────────────────────────────────────────────────────────────────
 
+/** What a test has running or on disk now that a signal would leave behind, each undone by a call. */
+const leftovers = new Set();
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+/** Undone at once, the last made first, and then the signal does what it does: this process ends by it. */
+const struck = (signal) => {
+  for (const undo of [...leftovers].reverse()) {
+    try {
+      undo();
+    } catch {}
+  }
+  leftovers.clear();
+  for (const s of SIGNALS) process.off(s, struck);
+  process.kill(process.pid, signal);
+};
 /**
- * The demo on a folder of its own that it keeps from one start to the next. `script` and `node`: what is run, and
- * Node's own options for it. It runs in a group of its own, with all it starts, so `kill` ends them all at once.
+ * `undo` runs if this process is ended by a signal (Ctrl-C, or what runs the tests stopping it) before the function
+ * answered is called. Node runs no test's `after` then, and a demo in a group of its own never hears of the Ctrl-C.
  */
-async function keptDemo(t, { script = resolve(here, "../demo/run.mjs"), node = [] } = {}) {
+function ifStruck(undo) {
+  if (!leftovers.size) for (const s of SIGNALS) process.on(s, struck);
+  leftovers.add(undo);
+  return () => {
+    if (leftovers.delete(undo) && !leftovers.size) for (const s of SIGNALS) process.off(s, struck);
+  };
+}
+/** A new folder, `name` and some letters, gone by `remove` or by a signal (`before` first, then). */
+function scratch(name, before = () => {}) {
+  const dir = mkdtempSync(name);
+  const remove = () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  const clear = ifStruck(() => (before(), remove()));
+  return { dir, remove: () => (remove(), clear()) };
+}
+
+/**
+ * The demo run from a tree of links to this one, for programs of the test's own in place of some: each of `own`, by its
+ * path from pill/, a shell script's text given the real one's path and the tree's.
+ */
+function demoTree(t, own) {
+  // Never in /dev/shm, often mounted noexec (browser.mjs, `demoEnv`): a program is run from it.
+  const { dir: tree, remove } = scratch(join(tmpdir(), "pill-demo-tree-"));
+  t.after(remove);
+  const pill = resolve(here, "../../..");
+  mkdirSync(join(tree, "client"));
+  mkdirSync(join(tree, "target/release/examples"), { recursive: true });
+  for (const p of ["client/app", "client/sync", "crates", "plugins", "target/release/pill-hub", "target/release/examples/stand_in_node"]) {
+    if (own[p]) writeFileSync(join(tree, p), `#!/bin/sh\n${own[p](join(pill, p), tree)}`, { mode: 0o755 });
+    else symlinkSync(join(pill, p), join(tree, p));
+  }
+  return tree;
+}
+
+/**
+ * The demo on a folder of its own that it keeps from one start to the next; `tree`: run from there (`demoTree`). It
+ * runs in a group of its own, with all it starts, so `kill` ends them all at once.
+ */
+async function keptDemo(t, { tree = null } = {}) {
+  const script = tree ? join(tree, "client/app/demo/run.mjs") : resolve(here, "../demo/run.mjs");
+  const node = tree ? ["--preserve-symlinks", "--preserve-symlinks-main"] : [];
   const { demoEnv, ephemeralTmpdir } = await import("./browser.mjs");
   const tmp = ephemeralTmpdir();
-  const dir = mkdtempSync(join(tmp, "pill-demo-kept-"));
+  /** The group of the demo last started, until its hub has stopped too. */
+  let group = null;
+  const killGroup = () => {
+    try {
+      if (group) process.kill(-group, "SIGKILL");
+    } catch {}
+  };
+  const { dir, remove } = scratch(join(tmp, "pill-demo-kept-"), killGroup);
   const hub = join(dir, "hub");
   const get = (what, args = {}) => JSON.parse(execFileSync(HUB, ["get", what, J(args), "--data", hub], { maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] }).toString()).result;
   let demo = null;
@@ -2442,13 +2525,14 @@ async function keptDemo(t, { script = resolve(here, "../demo/run.mjs"), node = [
       try {
         get("status");
       } catch {
+        group = null;
         return;
       }
       if (Date.now() > by) assert.fail("the demo's hub never stopped");
     }
   };
   const stop = () => ended((d) => d.kill("SIGTERM"));
-  const kill = () => ended((d) => process.kill(-d.pid, "SIGKILL"));
+  const kill = () => ended(killGroup);
   /** Waits for `ok`, the demo running; fails with what it said. */
   const until = async (ok, what, ms = 60_000) => {
     for (const by = Date.now() + ms; !ok(); await sleep(50)) if (!demo || demo.exitCode !== null || Date.now() > by) assert.fail(`${what} (${demo?.exitCode}): ${log.slice(-2000)}`);
@@ -2457,6 +2541,7 @@ async function keptDemo(t, { script = resolve(here, "../demo/run.mjs"), node = [
   const launch = () => {
     log = "";
     demo = spawn(process.execPath, [...node, script, "--port", "0", "--dir", dir, "--bare"], { env: demoEnv(tmp), stdio: ["ignore", "pipe", "pipe"], detached: true });
+    group = demo.pid;
     for (const out of [demo.stdout, demo.stderr]) out.on("data", (d) => (log += d));
   };
   /** That demo, up. */
@@ -2467,7 +2552,8 @@ async function keptDemo(t, { script = resolve(here, "../demo/run.mjs"), node = [
   };
   t.after(async () => {
     await kill().catch(() => {});
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    killGroup();
+    remove();
   });
   const home = () => JSON.parse(readFileSync(join(dir, "home-node.json"), "utf8")).node;
   return {
@@ -2477,6 +2563,7 @@ async function keptDemo(t, { script = resolve(here, "../demo/run.mjs"), node = [
     /** Each state the hub set the Home server to since `rev`, in order. */
     setSince: (rev) => hubEvents(hub, rev).filter((e) => e.kind === "node.state_set" && e.row.id === home()).map((e) => e.detail.state),
     /** The demo's own mark that the pause is its own. */
+    mark: join(dir, "home-paused"),
     marked: () => existsSync(join(dir, "home-paused")),
   };
 }
@@ -2499,31 +2586,20 @@ test("the demo on a folder it keeps: a Home server left paused or off is never t
 });
 
 test("the demo's Home server slow to go: resumed only after its line to the hub closes; the demo killed before that, resumed by the next start", { skip }, async (t) => {
-  // The demo run from a tree of links to this one, for a Home server of the test's own: told to stop, it says so
-  // (`asked`) and keeps its line to the hub until the test lets it go (`let-go`). Every other node is the real one.
-  // Its input stays open (`in`): the stand-in node goes by itself once that ends.
-  // Never in /dev/shm, often mounted noexec (browser.mjs, `demoEnv`): a program is run from it.
-  const tree = mkdtempSync(join(tmpdir(), "pill-demo-tree-"));
-  t.after(() => rmSync(tree, { recursive: true, force: true }));
-  const pill = resolve(here, "../../..");
-  mkdirSync(join(tree, "client"));
-  mkdirSync(join(tree, "target/release/examples"), { recursive: true });
-  for (const p of ["client/app", "client/sync", "crates", "plugins", "target/release/pill-hub"]) symlinkSync(join(pill, p), join(tree, p));
-  writeFileSync(
-    join(tree, "target/release/examples/stand_in_node"),
-    `#!/bin/sh
-real='${join(pill, "target/release/examples/stand_in_node")}'
-case "$*" in *"--os Ubuntu 24.04"*) ;; *) exec "$real" "$@" ;; esac
+  // A Home server of the test's own: told to stop, it says so (`asked`) and keeps its line to the hub until the test lets
+  // it go (`let-go`). Every other node is the real one. Its input stays open (`in`): the stand-in node goes by itself
+  // once that ends.
+  const tree = demoTree(t, {
+    "target/release/examples/stand_in_node": (real, tree) => `case "$*" in *"--os Ubuntu 24.04"*) ;; *) exec "${real}" "$@" ;; esac
 rm -f "${tree}/in"; mkfifo "${tree}/in"; exec 3<>"${tree}/in"
-"$real" "$@" <&3 &
+"${real}" "$@" <&3 &
 line=$!
 trap ': > "${tree}/asked"; while [ ! -e "${tree}/let-go" ]; do sleep 0.05; done; kill $line; exit 0' TERM
 wait $line
 `,
-    { mode: 0o755 },
-  );
+  });
   const asked = () => existsSync(join(tree, "asked"));
-  const d = await keptDemo(t, { script: join(tree, "client/app/demo/run.mjs"), node: ["--preserve-symlinks", "--preserve-symlinks-main"] });
+  const d = await keptDemo(t, { tree });
 
   d.launch();
   await d.until(asked, "the Home server was never told to stop");
@@ -2547,4 +2623,75 @@ wait $line
   d.launch();
   await d.up();
   assert.deepEqual([d.state(), d.setSince(revision), d.marked()], ["running", ["running"], false], "the next start resumes it");
+});
+
+test("the demo's own resume of its Home server refused: the next start resumes it, unless it was resumed and paused by hand since", { skip }, async (t) => {
+  const tree = demoTree(t, {
+    "target/release/pill-hub": (real, tree) => `if [ "$1 $2" = "cmd node.resume" ] && [ -e "${tree}/refuse" ]; then echo '{"ok":false,"error":"refused by the test"}'; exit 1; fi
+exec "${real}" "$@"
+`,
+  });
+  const d = await keptDemo(t, { tree });
+  const refuse = (on) => (on ? writeFileSync(join(tree, "refuse"), "") : rmSync(join(tree, "refuse")));
+  const again = async () => {
+    const { revision } = d.get("status");
+    await d.stop();
+    d.launch();
+    await d.up();
+    return [d.state(), d.setSince(revision), d.marked()];
+  };
+
+  refuse(true);
+  d.launch();
+  await d.up();
+  assert.deepEqual([d.state(), d.setSince(0), d.marked()], ["paused", ["paused"], true], "refused: still paused, and marked");
+  assert.deepEqual(await again(), ["paused", [], true], "refused once more: no second pause, and the mark stays");
+  refuse(false);
+  assert.deepEqual(await again(), ["running", ["running"], false], "taken: the pause was the demo's own");
+
+  refuse(true);
+  assert.deepEqual(await again(), ["paused", ["paused"], true]);
+  for (const name of ["node.resume", "node.pause"]) cmd(d.hub, name, { node: d.home() });
+  refuse(false);
+  assert.deepEqual(await again(), ["paused", [], false], "paused by hand since: left so, and no mark of the demo's");
+  assert.deepEqual(await again(), ["paused", [], false], "and the start after that");
+
+  // One an older demo left says only whose the pause was.
+  writeFileSync(d.mark, "");
+  assert.deepEqual(await again(), ["running", ["running"], false], "an empty mark");
+});
+
+test("Ctrl-C while the demo runs in a group of its own: the demo, its hub and its folder go with the tests", { skip }, async (t) => {
+  // This very file run on its own, as by hand, for the one test that keeps a demo; its folders in one of this test's.
+  const { dir: tmp, remove } = scratch(join(tmpdir(), "pill-demo-struck-"));
+  const env = { ...process.env, TMPDIR: tmp };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawn(process.execPath, ["--test-name-pattern=^the demo on a folder it keeps", fileURLToPath(import.meta.url)], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  for (const out of [run.stdout, run.stderr]) out.on("data", (d) => (log += d));
+  const ended = new Promise((r) => run.once("exit", (code, signal) => r([code, signal])));
+  /** What runs now: each one's group and words (one that has ended and is not collected yet does not). */
+  const running = () =>
+    execFileSync("ps", ["-A", "-ww", "-o", "pgid=,stat=,args="], { maxBuffer: 1 << 26 }).toString().split("\n")
+      .map((l) => /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l)).filter((m) => m && !m[2].startsWith("Z")).map((m) => ({ group: Number(m[1]), args: m[3] }));
+  const kept = () => readdirSync(tmp).filter((f) => f.startsWith("pill-demo-kept-"));
+  let group = null;
+  const inGroup = () => running().filter((p) => p.group === group).map((p) => p.args);
+  t.after(async () => {
+    run.kill("SIGKILL");
+    try {
+      if (group) process.kill(-group, "SIGKILL");
+    } catch {}
+    remove();
+  });
+  const up = () => {
+    group ??= running().find((p) => p.args.includes("demo/run.mjs") && p.args.includes(join(tmp, "pill-demo-kept-")))?.group ?? null;
+    return group !== null && inGroup().some((args) => args.startsWith(HUB)) && existsSync(join(tmp, kept()[0], "home-node.json"));
+  };
+  for (const by = Date.now() + 60_000; !up(); await sleep(100)) if (run.exitCode !== null || Date.now() > by) assert.fail(`no demo came up (${run.exitCode}): ${log.slice(-2000)}`);
+  run.kill("SIGINT");
+  assert.deepEqual(await ended, [null, "SIGINT"], `ended by the signal itself: ${log.slice(-2000)}`);
+  assert.deepEqual(kept(), [], "its folder is gone");
+  for (const by = Date.now() + 5_000; inGroup().length && Date.now() < by; ) await sleep(50);
+  assert.deepEqual(inGroup(), [], "and the demo, its hub, and all else it started");
 });

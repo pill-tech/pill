@@ -10,7 +10,8 @@
 //   card and menu from the row's own leading edge.
 //   A phone on its side, a project held by the window's top and by its foot: its keyboard up (667x220), the card's counts
 //   given up for the menu; shorter still (160), its chips too, its name whole; shorter than both need (140), the menu
-//   over the card; the keyboard gone (375), the chips and the counts back.
+//   over the card; the keyboard gone (375), the chips and the counts back. A reference held by its foot too (220, and 160,
+//   where its ID goes as the chips do).
 //   Motion (Phone, Dark): a top, a middle and a bottom row held, Snooze and Back, as context-menu-motion.mp4 (ffmpeg).
 // facts.json says of each: the side the menu took, where the held thing stood and its preview stands (`deltaY`, 0 for a
 // row), the 10px between the two, how far the preview is from where it should stand across (`offX`: the held thing's
@@ -222,7 +223,7 @@ async function closeMenu(app) {
  * What a shot shows, measured: the menu inside the window, its rows' heights, the preview 10px clear of it on the side
  * it took, and how far the preview is from the held thing's spot. `want`: the side expected, and the spot kept; `short`,
  * a window where the menu scrolls; `overlaps`, one too short for both, the menu over the card; `gap`, the least room
- * between the two where the menu's own least height takes some of the 10px; `chips`, whether the card's are shown.
+ * between the two where the menu's own least height takes some of the 10px; `chips` and `id`, whether the card's are shown.
  */
 async function measure(app, name, want = {}) {
   const f = await app.run(`(() => {
@@ -247,6 +248,7 @@ async function measure(app, name, want = {}) {
       sub: sub ? [...sub.querySelectorAll('.cxm-i')].map((b) => b.textContent.trim()) : null,
       checked: [...m.querySelectorAll('.cxm-i[aria-checked]')].map((b) => [b.dataset.id, b.getAttribute('aria-checked'), !!b.querySelector('.cxm-chk')]),
       chips: pv ? pv.querySelector('.cxm-pv-h').offsetHeight > 0 : null,
+      id: pv?.querySelector('.cxm-id') ? pv.querySelector('.cxm-id').offsetHeight > 0 : null,
       counts: pv?.querySelector('.cxm-pv-n') ? pv.querySelector('.cxm-pv-n').offsetHeight > 0 : null,
       preview: pv ? { gap: px(side === 'above' ? p.top - r.bottom : r.top - p.bottom), words: pv.textContent } : null,
       scrolls: m.scrollHeight > m.clientHeight,
@@ -258,6 +260,7 @@ async function measure(app, name, want = {}) {
     f.scrolls && !want.short && "scrolls",
     f.preview && !want.overlaps && !(f.preview.gap >= (want.gap ?? 10) - 1 && f.preview.gap <= 11) && `not ${want.gap ?? 10}px clear`,
     want.chips !== undefined && f.chips !== want.chips && `the card's chips ${f.chips ? "" : "not "}shown`,
+    want.id !== undefined && f.id !== want.id && `the card's ID ${f.id === null ? "never came" : f.id ? "shown" : "not shown"}`,
     f.overlaps !== !!want.overlaps && `the menu ${f.overlaps ? "" : "not "}marked over the card`,
     want.counts !== undefined && f.counts !== want.counts && `the card's counts ${f.counts === null ? "never came" : f.counts ? "shown" : "not shown"}`,
     f.covered.length && `rows under the card: ${f.covered.join(", ")}`,
@@ -416,6 +419,7 @@ async function tabletWide(mode) {
  * A phone on its side: a project held by the window's top and by its foot, its keyboard up (220 high), in windows
  * shorter still (160, and 140, too short for both), and once the keyboard is gone (375). Opened as a held finger opens
  * it, by the app's own hook, on an unseen button of that project where each needs one: the app's own are all by the top.
+ * A reference too, by the window's foot: its card has an ID under its name.
  */
 async function shortWindow(mode) {
   const app = await openApp({ width: 667, height: 375 });
@@ -425,6 +429,8 @@ async function shortWindow(mode) {
     await app.until(`innerHeight === ${height}`, 3000);
     await wait(500);
   };
+  /** Its menu opened as a held finger opens it: `as` says what the button is of. */
+  const held = (as, top) => app.run(`(() => { document.getElementById('cxm-at')?.remove(); const e = document.createElement('button'); e.id = 'cxm-at'; ${as}; e.style.cssText = 'position:fixed;z-index:5;left:64px;top:${top}px;width:44px;height:44px;opacity:0'; document.body.append(e); const r = e.getBoundingClientRect(); window.__anchor = { top: r.top, height: r.height, left: r.left, width: r.width }; return __pillContextMenu.open(e, { touch: true }); })()`);
   try {
     await metrics(375);
     await byTouch(app);
@@ -435,7 +441,7 @@ async function shortWindow(mode) {
     await app.shot(`${out}/short-${mode}-before.png`);
     for (const [side, top] of [["below", 8], ["above", 170]]) {
       await metrics(220);
-      await app.run(`(() => { document.getElementById('cxm-at')?.remove(); const e = document.createElement('button'); e.id = 'cxm-at'; e.dataset.project = ${J(project)}; e.style.cssText = 'position:fixed;z-index:5;left:64px;top:${top}px;width:44px;height:44px;opacity:0'; document.body.append(e); const r = e.getBoundingClientRect(); window.__anchor = { top: r.top, height: r.height, left: r.left, width: r.width }; return __pillContextMenu.open(e, { touch: true }); })()`);
+      await held(`e.dataset.project = ${J(project)}`, top);
       await app.until(`!!document.querySelector('.cxm-touch .cxm[data-placed]') && !!document.querySelector('.cxm-pv-n li')`, 10_000);
       await wait(450);
       await shot(app, `short-${mode}-220-${side}`, { side, short: true, counts: false, chips: true });
@@ -447,6 +453,15 @@ async function shortWindow(mode) {
       await shot(app, `short-${mode}-375-${side}`, { side, counts: true, chips: true });
       await closeMenu(app);
     }
+    const ref = rows(app.hub, "thread").find((t) => t.title === "Client address in the dashboard").id;
+    await metrics(220);
+    await held(`e.dataset.entity = ${J(ref)}; e.dataset.kind = 'thread'`, 170);
+    await app.until(`!!document.querySelector('.cxm-touch .cxm[data-placed]') && !!document.querySelector('.cxm-pv .cxm-id')`, 10_000);
+    await wait(450);
+    await shot(app, `short-${mode}-220-reference-above`, { side: "above", short: true, gap: 6, chips: true, id: true });
+    await metrics(160);
+    await shot(app, `short-${mode}-160-reference-above`, { side: "above", short: true, gap: 6, chips: false, id: false });
+    await closeMenu(app);
   } finally {
     await app.close();
   }
@@ -605,7 +620,7 @@ const SHEETS = [
   { name: "tablet-portrait", tile: 420, columns: 3, tiles: MODES.flatMap(([mode, name]) => [["thread-top-hold", "a row at the top"], ["thread-bottom-hold", "a row at the foot"], ["thread-bottom-snooze", "its Snooze times"]].map(([file, words]) => [`tablet-${mode}-${file}`, `${name}: ${words}`])) },
   { name: "tablet-landscape", tile: 720, columns: 2, tiles: MODES.flatMap(([mode, name]) => ["top", "bottom"].flatMap((at) => [["before", "before"], ["hold", "held"]].map(([file, words]) => [`tablet-wide-${mode}-thread-${at}-${file}`, `${name}: a row at the ${at === "top" ? "top" : "foot"}, ${words}`]))) },
   { name: "phone", tile: 300, columns: 4, tiles: MODES.flatMap(([mode, name]) => [["thread-top-before", "a row at the top, before"], ["thread-top-hold", "held"], ["thread-middle-before", "a row half way, before"], ["thread-middle-hold", "held"], ["thread-bottom-before", "a row at the foot, before"], ["thread-bottom-hold", "held"], ["thread-bottom-snooze", "its Snooze times"], ["deliverable-hold", "a file"]].map(([file, words]) => [`phone-${mode}-${file}`, `${name}: ${words}`])) },
-  { name: "short-window", tile: 600, columns: 2, tiles: both([[["short-*-before", "keyboard up, before"]], ...[["below", "its menu below"], ["above", "its menu above"]].flatMap(([side, words]) => [[[`short-*-220-${side}`, `keyboard up, a project held, ${words}`]], [[`short-*-160-${side}`, `an even shorter window, ${words}, the name alone`]], [[`short-*-140-${side}`, `the shortest, ${words}, over the card`]], [[`short-*-375-${side}`, `keyboard gone, ${words}, chips and counts back`]]])]) },
+  { name: "short-window", tile: 600, columns: 2, tiles: both([[["short-*-before", "keyboard up, before"]], ...[["below", "its menu below"], ["above", "its menu above"]].flatMap(([side, words]) => [[[`short-*-220-${side}`, `keyboard up, a project held, ${words}`]], [[`short-*-160-${side}`, `an even shorter window, ${words}, the name alone`]], [[`short-*-140-${side}`, `the shortest, ${words}, over the card`]], [[`short-*-375-${side}`, `keyboard gone, ${words}, chips and counts back`]]]), [["short-*-220-reference-above", "keyboard up, a reference held, its menu above"]], [["short-*-160-reference-above", "an even shorter window, its name alone"]]]) },
 ];
 async function sheets() {
   const app = await openApp({ bare: true });
