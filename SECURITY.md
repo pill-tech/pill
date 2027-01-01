@@ -1144,25 +1144,31 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   never copied back: Cosign its registry sign-ins (`config.json`), pdfcpu its settings, fonts and
   certificates (up to 64 MiB), and GitHub, Heroku and Netlify the file they are signed in by
   (GitHub's `hosts.yml`, Heroku's netrc and account name, Netlify's `config.json`), which none of
-  their calls renews. So what a call from elsewhere sets in one (`gh config set`) ends with it. Each
-  is a plain file of the profile's own: a link on the way or in its place, a hard link, or a folder
-  where a file belongs refuses the call. What earlier calls could have left in such a folder is
-  moved out of every run's way once, as the node first starts with the tool on this list (and again
-  once an update that did it is past its trial): whole, to `integrations/set-aside/<tool>-<id>` in
-  the node's data, where no run looks. Of GitHub's, Heroku's and Netlify's the file they are signed
-  in by stays, if it is a plain one, as it was: what it says is not checked, but it can name no
-  program to run. All else is moved, gh's aliases and extensions and Heroku's plugins among it.
-  Where something in such a profile can't be moved, or a folder holds more than 65,536 names (macOS
-  and Linux), all of it is, and you sign in to it again. So this machine's own runs of it start once
-  from an empty profile too: add Helm's repositories and Docker's contexts again, sign in to
-  Cosign's registries again, let Hugging Face download its models again and, but on macOS, where
-  they are not in the profile, install Playwright's browsers and add NotesMD's vaults again. Only
-  one with no file in it, nothing but the folders every run makes, is deleted. Any other is not, as
-  you may have kept something there (DuckDB's persistent secrets, Quarto's publishing accounts, an
-  hledger journal, a credential plugin's sign-in under that home folder): take back only what you
-  know you made, and delete the rest. Removing the profile deletes its part of it too. Jupyter's is
-  deleted instead, and what will not be deleted is moved to `integrations/left-behind`. Agent
-  Browser's stays.
+  their calls renews. So what a call from elsewhere keeps in one (an answer saved by `gh api
+  --cache`) ends with it. Each is a plain file of the profile's own: a link on the way or in its
+  place, a hard link, or a folder where a file belongs refuses the call. What earlier calls could
+  have left in such a folder is moved out of every run's way once, as the node first starts with the
+  tool on this list (and again once an update that did it is past its trial): whole, to
+  `integrations/set-aside/<tool>-<id>` in the node's data, where no run looks. Of GitHub's, Heroku's
+  and Netlify's the file they are signed in by stays, if it is a plain one. Heroku's and Netlify's
+  stay as they were, not checked: they name no program to run and no server. GitHub's can name the
+  server gh sends the token to (`api_host`), so it is written anew with its `github.com` users,
+  their tokens and its Git protocol alone; one gh did not write, or with no token for `github.com`
+  in it, is moved too, and you sign in to it again. All else is moved, gh's aliases and extensions
+  and Heroku's plugins among it. Where something in such a profile can't be moved, has a name
+  Windows refuses (on Windows), or a folder holds more than 65,536 names, all of it is, and you sign
+  in to it again; where the profile's own folder can't be (marked so on macOS, `chflags uchg`), all
+  of that tool's profiles are. A file another program holds open on Windows is tried again at the
+  next start, and so is all of it while a sign-in found on this machine, cut short, may still put a
+  profile back as it was. So this machine's own runs of it start once from an empty profile too: add
+  Helm's repositories and Docker's contexts again, sign in to Cosign's registries again, let Hugging
+  Face download its models again and, but on macOS, where they are not in the profile, install
+  Playwright's browsers and add NotesMD's vaults again. Only one with no file in it, nothing but the
+  folders every run makes, is deleted. Any other is not, as you may have kept something there
+  (DuckDB's persistent secrets, Quarto's publishing accounts, an hledger journal, a credential
+  plugin's sign-in under that home folder): take back only what you know you made, and delete the
+  rest. Removing the profile deletes its part of it too. Jupyter's is deleted instead, and what will
+  not be deleted is moved to `integrations/left-behind`. Agent Browser's stays.
 - **What still shares it.** Every other CLI's call from elsewhere may write in its profile's folder:
   those whose calls renew a sign-in kept there (GitLab, Azure, Shopify, Vercel and Cloudflare),
   others with a sign-in or an account of theirs that are still to be moved (Google Cloud,

@@ -1553,6 +1553,12 @@ fn put_back(runner: &Runner, at: &Path, record: &Record) -> Result<(), String> {
         moved(&live, &after)?;
     }
     if swap.had_folder && there(&before)? {
+        // The tool's folder may be gone with the profiles in it
+        // ([`super::clear_profiles`]).
+        let tools = live.parent().ok_or("no profiles folder")?;
+        for dir in tools.parent().into_iter().chain([tools]) {
+            super::private_dir(dir)?;
+        }
         moved(&before, &live)?;
     }
     flush(at);
@@ -1653,6 +1659,26 @@ fn under_way(data: &Path) -> Result<Vec<PathBuf>, String> {
 /// Those of [`under_way`] that are adoptions, not a read's scratch folder.
 fn adoptions(data: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(under_way(data)?.into_iter().filter(|at| !is_scratch(at)).collect())
+}
+
+/// Whether an adoption cut short may still put a profile of `integration` back as
+/// it was before ([`put_back`]): one whose record is open and not barred
+/// ([`bar`]). Not known is an error, never a no: where they cannot be listed, a
+/// record does not read, or a profile is kept with no record of whose it is.
+pub(super) fn has_open_adoption(data: &Path, integration: &str) -> Result<bool, String> {
+    if !adoptable(integration) {
+        return Ok(false);
+    }
+    let mut open = false;
+    for at in adoptions(data)? {
+        match Record::read(&at)? {
+            Some(Record { integration: of, swap: Some(swap), .. }) if of == integration && !swap.done => open |= !is_barred(&at, integration, &swap.profile)?,
+            Some(_) => {}
+            None if super::private_dir_there(&at.join(BEFORE))? => return Err("an adoption's folder holds a profile and has no record".into()),
+            None => {}
+        }
+    }
+    Ok(open)
 }
 
 /// Whether a sign-in found on a machine is ever adopted for it: nothing

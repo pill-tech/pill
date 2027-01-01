@@ -5787,10 +5787,12 @@ fn cleared_mark(tool: &str) -> String {
 /// left and is an error, as it is for a run. What will not be deleted (on macOS
 /// a run could mark a file so that nobody may, `chflags uchg`) is moved into
 /// [`LEFT_BEHIND`]. On any error there is no mark, so the next start tries
-/// again. Nor is there one while this binary is on trial after an update: the
-/// one it may be rolled back to lets calls from elsewhere write there again.
-/// The end of the trial makes it ([`trial_over`]). Says whether there was
-/// anything to clear.
+/// again. One is an adoption still open ([`local_signin::has_open_adoption`]),
+/// or not known to be none: it keeps a profile as it was, unseen here, and a
+/// later start may put that back. Nor is there a mark while this binary is on
+/// trial after an update: the one it may be rolled back to lets calls from
+/// elsewhere write there again. The end of the trial makes it ([`trial_over`]).
+/// Says whether there was anything to clear.
 fn clear_profiles(data: &Path, tool: &str, before: Before) -> Result<bool, String> {
     clear_profiles_by(data, tool, before, |folder, root| remove_opened(folder, root, &mut None), |from, to| std::fs::rename(from, to))
 }
@@ -5831,6 +5833,13 @@ fn clear_profiles_by(data: &Path, tool: &str, before: Before, remove: impl FnOnc
     }
     std::fs::create_dir_all(data).map_err(|err| format!("{}: {err}", data.display()))?;
     private_dir(&root)?;
+    let settled = || match local_signin::has_open_adoption(data, tool) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("its profiles are cleared again at the next start: an earlier sign-in of one was cut short, and may still put back what was there".to_owned()),
+        Err(why) => Err(format!("its profiles are cleared again at the next start: what an earlier sign-in may still put back is not known: {why}")),
+    };
+    // Now as well as after: one put back while they are cleared may be missed.
+    let settled_before = settled();
     let profiles = root.join(PROFILES);
     let folder = profiles.join(tool);
     let there = private_dir_there(&profiles)? && private_dir_there(&folder)?;
@@ -5859,6 +5868,7 @@ fn clear_profiles_by(data: &Path, tool: &str, before: Before, remove: impl FnOnc
             tracing::warn!(tool, folder = %aside.display(), "an integration's profile folders could not all be deleted, so what is left was moved out of every run's way: {why}");
         }
     }
+    settled_before.and_then(|()| settled())?;
     // Anything but its absence is taken for a trial.
     let on_trial = !matches!(std::fs::symlink_metadata(data.join(crate::update::PENDING_FILE)), Err(err) if err.kind() == std::io::ErrorKind::NotFound);
     if !on_trial {
@@ -5894,51 +5904,136 @@ fn remove_empty_folders(folder: &Path) -> std::io::Result<()> {
 
 /// Moves all there is in the profiles of `tool` into [`SET_ASIDE`], at the same
 /// places in the folder `aside` there, but for the files [`BROUGHT_IN`] names,
-/// which the person is signed in by: those stay where they are, unopened, and no
-/// sign-in is lost. Only a plain file of one name stays, in folders that are
-/// none of them links: a link, a hard link or a folder in its place, or a link
-/// in the place of a folder on the way to it, is moved like the rest. Folders
-/// with nothing but folders in them are deleted. Each profile by itself: one
-/// that cannot be cleared keeps no other from it, and is an error once the
-/// others are. Done again, it finds nothing more to move.
+/// which the person is signed in by: those stay where they are, and no sign-in is
+/// lost. Only a plain file of one name stays, in folders that are none of them
+/// links: a link, a hard link or a folder in its place, or a link in the place of
+/// a folder on the way to it, is moved like the rest. Folders with nothing but
+/// folders in them are deleted. Each profile by itself: one that cannot be
+/// cleared keeps no other from it, and is an error once the others are. Done
+/// again, it finds nothing more to move.
 ///
-/// Nothing is looked at by its path, as in [`bring_in_most`]. What stays is not
-/// read: whoever wrote it last, it starts no program ([`BROUGHT_IN`]).
+/// Nothing is looked at by its path, as in [`bring_in_most`]. Heroku's and
+/// Netlify's stay unopened: whoever wrote one last, it names an account, and no
+/// program or server. GitHub's can name the server its token is sent to, so it is
+/// written anew with the sign-in alone ([`gh_hosts_anew`]), or moved like the rest
+/// where it is not one gh writes.
 fn keep_brought_in(root: &Path, tool: &str, aside: &str) -> Result<(), String> {
+    keep_brought_in_by(root, tool, aside, &pill_platform::sealed_root::at::rename_between)
+}
+
+/// Moves one name in a folder held open to one in another.
+type RenameBetween<'a> = &'a dyn Fn(&HeldDir, &std::ffi::OsStr, &HeldDir, &std::ffi::OsStr) -> std::io::Result<()>;
+
+/// [`keep_brought_in`], what is set aside moved by `rename`.
+fn keep_brought_in_by(root: &Path, tool: &str, aside: &str, rename: RenameBetween) -> Result<(), String> {
     use pill_platform::sealed_root::at;
     let files: Vec<Vec<&str>> = BROUGHT_IN.iter().filter(|(id, _)| *id == tool).flat_map(|(_, brought)| *brought).filter(|bring| matches!(bring, Bring::File(_))).map(|bring| bring.rel().split('/').collect()).collect();
     let files: Vec<&[&str]> = files.iter().map(Vec::as_slice).collect();
+    let anew: Option<Anew> = (tool == "github").then_some(gh_hosts_anew);
     let (data, name) = root.parent().zip(root.file_name()).ok_or("its folder is not where it belongs")?;
     let held = at::open_path(data).and_then(|data| at::open_dir(&data, name)).map_err(|err| err.to_string())?;
     let profiles = at::open_dir(&held, PROFILES.as_ref()).map_err(|err| err.to_string())?;
     let all = at::open_dir(&profiles, tool.as_ref()).map_err(|err| err.to_string())?;
-    let mut failed = Vec::new();
+    let another = || format!("{tool}-{}", uuid::Uuid::new_v4().simple());
+    let (mut failed, mut stuck) = (Vec::new(), false);
     for profile in at::names(&all).map_err(|err| err.to_string())? {
-        let mut moving = SettingAside { root: &held, aside, moved: false };
+        let mut moving = SettingAside { root: &held, aside, anew, rename, moved: false, signed_out: false };
         let cleared = moving.clear(&all, &profile, Path::new(&profile), &files);
         let said = root.join(SET_ASIDE).join(aside).join(&profile);
-        if moving.moved {
+        if moving.signed_out {
+            tracing::warn!(tool, folder = %said.display(), "an integration's profile was moved out of every run's way, as calls from elsewhere could write there, its sign-in too, which is not one the tool writes: sign in to it again");
+        } else if moving.moved {
             tracing::warn!(tool, folder = %said.display(), "all but the sign-in of an integration's profile was moved out of every run's way, as calls from elsewhere could write there: take from it only what you know you made");
         }
         let Err(err) = cleared else { continue };
-        // What a run marked so that nobody may move it (`chflags uchg`), or more
-        // files in one folder than are looked through (`Other`): the profile's
-        // own folder is moved with all in it, its sign-in too, as none of it may
-        // be left to this machine's runs. Never for what may pass (a full disk),
-        // nor on Windows, where a file held open is refused the same.
-        let shut = [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::Other].contains(&err.kind());
-        let whole = format!("{tool}-{}", uuid::Uuid::new_v4().simple());
-        if cfg!(unix) && shut && (SettingAside { root: &held, aside: &whole, moved: false }).set_aside(&all, &profile, Path::new(&profile)).is_ok() {
-            tracing::warn!(tool, folder = %root.join(SET_ASIDE).join(&whole).join(&profile).display(), "an integration's profile could not be cleared with its sign-in kept, so all of it was moved out of every run's way: sign in to it again: {err}");
-            continue;
+        let mut why = err.to_string();
+        // The profile's own folder is moved with all in it, its sign-in too, as
+        // none of it may be left to this machine's runs.
+        if will_never_move(&err, cfg!(windows)) {
+            let whole = another();
+            match (SettingAside { root: &held, aside: &whole, anew, rename, moved: false, signed_out: false }).set_aside(&all, &profile, Path::new(&profile)) {
+                Ok(()) => {
+                    tracing::warn!(tool, folder = %root.join(SET_ASIDE).join(&whole).join(&profile).display(), "an integration's profile could not be cleared with its sign-in kept, so all of it was moved out of every run's way: sign in to it again: {err}");
+                    continue;
+                }
+                Err(also) => {
+                    stuck |= will_never_move(&also, cfg!(windows));
+                    why = format!("{why}; nor could all of it: {also}");
+                }
+            }
         }
-        failed.push(format!("{}: {err}", Path::new(&profile).display()));
+        failed.push(format!("{}: {why}", Path::new(&profile).display()));
     }
-    // Let go of first: Windows takes no folder away that is open.
+    // Let go of first: Windows moves or takes no folder away that is open.
     drop(all);
+    // One marked itself so that nobody may move it goes with the folder it is in,
+    // which no call could mark, and every other profile with it.
+    if stuck {
+        let whole = another();
+        match private_dir_in(&held, SET_ASIDE.as_ref()).and_then(|into| rename(&profiles, tool.as_ref(), &into, whole.as_ref())) {
+            Ok(()) => {
+                tracing::warn!(tool, folder = %root.join(SET_ASIDE).join(&whole).display(), "a profile of an integration could not be moved by itself, so all of them were moved out of every run's way: sign in to each again: {}", failed.join("; "));
+                return Ok(());
+            }
+            Err(err) => failed.push(format!("nor could all of them together: {err}")),
+        }
+    }
     // Only where nothing is left in it.
     let _ = at::remove_empty_in(&profiles, tool.as_ref());
     if failed.is_empty() { Ok(()) } else { Err(format!("it could not all be moved aside: {}", failed.join("; "))) }
+}
+
+/// Whether what [`keep_brought_in`] met will be the same at every start, so a
+/// folder further up is moved instead: more names in one folder than are looked
+/// through ([`pill_platform::sealed_root::at::MAX_NAMES`]); what a run marked or
+/// shut so that nobody may move it; and on Windows a name no Windows program may
+/// use, which a run can still make. Never what may pass: a full disk, or on
+/// Windows a file another program holds open (`ERROR_SHARING_VIOLATION`,
+/// `ERROR_LOCK_VIOLATION`).
+fn will_never_move(err: &std::io::Error, windows: bool) -> bool {
+    use std::io::ErrorKind::{InvalidInput, Other, PermissionDenied};
+    /// Windows's `ERROR_ACCESS_DENIED`.
+    const ACCESS_DENIED: i32 = 5;
+    match (err.raw_os_error(), err.kind()) {
+        // Said by Pill, not by the system.
+        (None, Other) => true,
+        (None, InvalidInput) => windows,
+        (Some(code), _) if windows => code == ACCESS_DENIED,
+        (_, kind) => kind == PermissionDenied,
+    }
+}
+
+/// What a file that stays is written anew as, by its text: none where that is
+/// not one its tool writes, and it does not stay.
+type Anew = fn(&str) -> Option<String>;
+
+/// Writes the plain file `name` of `dir` anew as `anew` has it: a new `0600` file
+/// beside it, moved into its place. Says whether it was: one too large
+/// ([`GH_HOSTS_MOST`]), not UTF-8 or that `anew` knows nothing of is left as it is.
+fn write_anew(dir: &HeldDir, name: &std::ffi::OsStr, anew: Anew) -> std::io::Result<bool> {
+    use pill_platform::sealed_root::at::{self, Kind, OpenFile};
+    use std::io::{Read, Write};
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    {
+        // Never waiting, and held to what was opened, as in [`Bringing::copy_file`].
+        let file = at::open_file(dir, name, OpenFile::read().nonblocking())?;
+        let held = at::fstat(&file)?;
+        if held.kind != Kind::File || held.links > 1 {
+            return Ok(false);
+        }
+        file.take(GH_HOSTS_MOST + 1).read_to_end(&mut bytes)?;
+    }
+    if bytes.len() as u64 > GH_HOSTS_MOST {
+        return Ok(false);
+    }
+    let Some(text) = std::str::from_utf8(&bytes).ok().and_then(anew).map(zeroize::Zeroizing::new) else { return Ok(false) };
+    let fresh = std::ffi::OsString::from(format!(".pill-{}", uuid::Uuid::new_v4().simple()));
+    let written = at::open_file(dir, &fresh, OpenFile::create_new(0o600)).and_then(|mut out| out.write_all(text.as_bytes()).and_then(|()| out.sync_all()));
+    if let Err(err) = written.and_then(|()| at::rename(dir, &fresh, name)) {
+        let _ = at::remove_file(dir, &fresh);
+        return Err(err);
+    }
+    Ok(true)
 }
 
 /// A profile whose files [`keep_brought_in`] moves into `aside`, a folder in
@@ -5947,14 +6042,19 @@ struct SettingAside<'a> {
     /// The node's folder of integrations.
     root: &'a HeldDir,
     aside: &'a str,
+    /// How each file that stays is written anew ([`write_anew`]), if it is.
+    anew: Option<Anew>,
+    rename: RenameBetween<'a>,
     /// Whether anything was moved.
     moved: bool,
+    /// Whether a file that would have stayed was, as `anew` made nothing of it.
+    signed_out: bool,
 }
 
 impl SettingAside<'_> {
     /// Moves all in `name` of `dir` (`at`, in the tool's folder) but `files`,
-    /// each by its parts from there, and deletes it where nothing stays. Says
-    /// whether something does.
+    /// each by its parts from there and written anew if `anew` says how, and
+    /// deletes it where nothing stays. Says whether something does.
     fn clear(&mut self, dir: &HeldDir, name: &std::ffi::OsStr, at: &Path, files: &[&[&str]]) -> std::io::Result<bool> {
         use pill_platform::sealed_root::{at as sealed, at::Kind, is_not_empty};
         // A link, say, where a profile's folder should be.
@@ -5970,7 +6070,14 @@ impl SettingAside<'_> {
             let (file, on_the_way) = (inner.iter().any(|rest| rest.is_empty()), inner.iter().any(|rest| !rest.is_empty()));
             let (now, at) = (sealed::stat(&folder, &entry)?, at.join(&entry));
             match now.kind {
-                Kind::File if file && now.links <= 1 => stays = true,
+                Kind::File if file && now.links <= 1 => {
+                    if self.anew.map_or(Ok(true), |anew| write_anew(&folder, &entry, anew))? {
+                        stays = true;
+                    } else {
+                        self.set_aside(&folder, &entry, &at)?;
+                        self.signed_out = true;
+                    }
+                }
                 Kind::Dir if on_the_way => stays |= self.clear(&folder, &entry, &at, &inner)?,
                 _ => self.set_aside(&folder, &entry, &at)?,
             }
@@ -6003,7 +6110,7 @@ impl SettingAside<'_> {
         for folder in at.parent().into_iter().flatten() {
             into = private_dir_in(&into, folder)?;
         }
-        sealed::rename_between(dir, name, &into, name)?;
+        (self.rename)(dir, name, &into, name)?;
         self.moved = true;
         Ok(())
     }
@@ -6032,8 +6139,12 @@ fn folders_alone(dir: &HeldDir, name: &std::ffi::OsStr, deep: usize, remove: boo
 }
 
 /// Opens the folder `name` of `dir` up to its owner, whom a run may have shut
-/// out of it. Where it cannot be, what is done with it next says so.
+/// out of it, or on macOS have marked it against (`chflags uchg`: first, as its
+/// permissions can't be set until then). Where it cannot be, what is done with it
+/// next says so.
 fn open_up(dir: &HeldDir, name: &std::ffi::OsStr) {
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    let _ = pill_platform::sealed_root::at::unlock_dir_in(dir, name);
     #[cfg(unix)]
     let _ = pill_platform::sealed_root::at::chmod_in(dir, name, 0o700);
     #[cfg(not(unix))]
@@ -8766,9 +8877,72 @@ fn gh_hosts_token(text: &str) -> Option<String> {
 
 /// [`gh_hosts_token`], and the user it is, where the file names one.
 fn gh_hosts_signin(text: &str) -> Option<(Option<String>, String)> {
+    gh_hosts_read(text)?.signin()
+}
+
+/// gh's `hosts.yml` written anew with `github.com`'s sign-ins alone: its active
+/// user and the token runs are handed ([`gh_hosts_token`]), each other user's
+/// token, and the protocol git is to use. Nothing else of it: gh sends the token
+/// to the server `api_host` names, and another host's to that host. None where
+/// there is no token for `github.com` or it is not as gh writes it.
+fn gh_hosts_anew(text: &str) -> Option<String> {
+    let mut hosts = gh_hosts_read(text)?;
+    let (user, token) = hosts.signin()?;
+    // A login, `_` in a managed one and `[bot]` after an app's: no quote in it.
+    let login_ok = |login: &str| (1..=64).contains(&login.len()) && login.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'[' | b']'));
+    if user.as_deref().is_some_and(|user| !login_ok(user)) {
+        return None;
+    }
+    hosts.user_tokens.retain(|login, token| login_ok(login) && gh_token_ok(token));
+    if let Some(user) = &user {
+        hosts.user_tokens.insert(user.clone(), token.clone());
+    }
+    let mut anew = format!("{GH_HOST}:\n");
+    if let Some(protocol) = hosts.git_protocol.filter(|protocol| ["https", "ssh"].contains(&protocol.as_str())) {
+        anew += &format!("    git_protocol: {protocol}\n");
+    }
+    anew += &format!("    oauth_token: \"{token}\"\n");
+    if let Some(user) = &user {
+        anew += &format!("    user: \"{user}\"\n");
+    }
+    if !hosts.user_tokens.is_empty() {
+        anew += "    users:\n";
+    }
+    for (login, token) in &hosts.user_tokens {
+        anew += &format!("        \"{login}\":\n            oauth_token: \"{token}\"\n");
+    }
+    Some(anew)
+}
+
+/// Whether it is a token as [`gh_hosts_token`] takes one.
+fn gh_token_ok(token: &str) -> bool {
+    (MIN_SECRET_LEN..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// What gh's `hosts.yml` says of `github.com`, as it says it.
+#[derive(Default)]
+struct GhHosts {
+    user: Option<String>,
+    host_token: Option<String>,
+    /// By user.
+    user_tokens: BTreeMap<String, String>,
+    git_protocol: Option<String>,
+}
+
+impl GhHosts {
+    /// The active user, where it names one, and the token that is theirs.
+    fn signin(&self) -> Option<(Option<String>, String)> {
+        let active = self.user.as_ref().and_then(|user| self.user_tokens.get(user));
+        let token = [active, self.host_token.as_ref()].into_iter().flatten().find(|token| gh_token_ok(token))?;
+        Some((self.user.clone(), token.clone()))
+    }
+}
+
+/// Reads gh's `hosts.yml` ([`gh_hosts_token`]): none where it is not as gh
+/// writes it.
+fn gh_hosts_read(text: &str) -> Option<GhHosts> {
     let mut path: Vec<(usize, String)> = Vec::new();
-    let (mut user, mut host_token) = (None::<String>, None::<String>);
-    let mut user_tokens: Vec<(String, String)> = Vec::new();
+    let mut hosts = GhHosts::default();
     for (at, line) in text.lines().enumerate() {
         let body = line.trim_start_matches(' ');
         if body.trim().is_empty() || body.starts_with('#') || (at == 0 && line.trim_end() == "---") {
@@ -8794,16 +8968,16 @@ fn gh_hosts_signin(text: &str) -> Option<(Option<String>, String)> {
         };
         let keys: Vec<&str> = path.iter().map(|(_, key)| key.as_str()).chain([key.as_str()]).collect();
         match keys.as_slice() {
-            [GH_HOST, "user"] => user = Some(value),
-            [GH_HOST, "oauth_token"] => host_token = Some(value),
-            [GH_HOST, "users", login, "oauth_token"] => user_tokens.push(((*login).to_owned(), value)),
+            [GH_HOST, "user"] => hosts.user = Some(value),
+            [GH_HOST, "oauth_token"] => hosts.host_token = Some(value),
+            [GH_HOST, "git_protocol"] => hosts.git_protocol = Some(value),
+            [GH_HOST, "users", login, "oauth_token"] => {
+                hosts.user_tokens.insert((*login).to_owned(), value);
+            }
             _ => {}
         }
     }
-    let token_ok = |token: &String| (MIN_SECRET_LEN..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-    let active = user.as_ref().and_then(|user| user_tokens.into_iter().rev().find(|(login, _)| login == user).map(|(_, token)| token));
-    let token = active.filter(token_ok).or_else(|| host_token.filter(token_ok))?;
-    Some((user, token))
+    Some(hosts)
 }
 
 /// What a key of a block mapping holds, as [`yaml_key_value`] reads it.
@@ -9626,7 +9800,7 @@ enum Before {
     /// it ([`remove_empty_folders`]).
     SetAside,
     /// The same, but for the files [`BROUGHT_IN`] names, which stay where they
-    /// are ([`keep_brought_in`]): those of a tool whose sign-in is in its
+    /// are, GitHub's written anew ([`keep_brought_in`]): those of a tool whose sign-in is in its
     /// profile, which would otherwise have to be made again.
     KeepBroughtIn,
 }
@@ -9662,7 +9836,8 @@ impl Bring {
 const BROUGHT_IN: &[(&str, &[Bring])] = &[
     // The registries it is signed in to (`cosign login`).
     ("cosign", &[Bring::File("config/docker/config.json")]),
-    // Its sign-in alone, its token in it (`--insecure-storage`). Never its
+    // Its sign-in alone, its token in it (`--insecure-storage`). It can name the
+    // server that is sent to (`api_host`): see [`gh_hosts_anew`]. Never its
     // `config.yml`, whose aliases run shell commands, nor its extensions.
     ("github", &[Bring::File("hosts.yml")]),
     // Its sign-in: the token, which `heroku login` alone writes, on Windows in
@@ -20866,7 +21041,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         assert!(!moved.exists(), "nor the folder that leaves empty");
         // One whose sign-in stayed where it was goes from both.
         let github = runner.profile_dir("github", "work").unwrap();
-        put(&github, &["hosts.yml"], b"kept");
+        put(&github, &["hosts.yml"], gh_hosts("octocat").as_bytes());
         put(&github, &["config.yml"], b"planted");
         std::fs::remove_file(runner.data.join(DIR).join(cleared_mark("github"))).unwrap();
         clear_kept_apart(&runner.data);
@@ -22620,9 +22795,8 @@ done
 
     // ------------------------------------------- gh's token from hosts.yml
 
-    const GH_ACTIVE: &str = "gho_ActiveUserToken0123456789abcdefABCDEF";
-    const GH_OTHER: &str = "gho_OtherUserToken0123456789abcdefABCDEFG";
-    const GH_LEGACY: &str = "gho_LegacyHostToken0123456789abcdefABCDEF";
+    use super::every_system_tests::{GH_ACTIVE, GH_LEGACY, GH_OTHER, gh_hosts};
+
     /// A fake `gh`: what it was given as `GH_TOKEN` (scrubbed), how long
     /// it is, and whether it was set at all; it fails without one, so a
     /// check passes only when the token reached it.
@@ -22642,10 +22816,6 @@ done
             std::fs::write(&file, hosts).unwrap();
         }
         (run, file)
-    }
-
-    fn gh_hosts(user: &str) -> String {
-        format!("github.com:\n    users:\n        octocat:\n            oauth_token: {GH_ACTIVE}\n        hubot:\n            oauth_token: {GH_OTHER}\n    git_protocol: https\n    oauth_token: {GH_LEGACY}\n    user: {user}\nghe.example.com:\n    oauth_token: ghe_EnterpriseToken0123456789\n    user: octocat\n")
     }
 
     fn prepared_token(runner: &Runner, run: &IntegrationRunSpec, require_secrets: bool) -> Option<String> {
@@ -24075,9 +24245,27 @@ mod every_system_tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
+    pub(super) const GH_ACTIVE: &str = "gho_ActiveUserToken0123456789abcdefABCDEF";
+    pub(super) const GH_OTHER: &str = "gho_OtherUserToken0123456789abcdefABCDEFG";
+    pub(super) const GH_LEGACY: &str = "gho_LegacyHostToken0123456789abcdefABCDEF";
+
+    /// A `hosts.yml` of gh's with two users and an Enterprise host, `user` active:
+    /// each token one of its own.
+    pub(super) fn gh_hosts(user: &str) -> String {
+        format!("github.com:\n    users:\n        octocat:\n            oauth_token: {GH_ACTIVE}\n        hubot:\n            oauth_token: {GH_OTHER}\n    git_protocol: https\n    oauth_token: {GH_LEGACY}\n    user: {user}\nghe.example.com:\n    oauth_token: ghe_EnterpriseToken0123456789\n    user: octocat\n")
+    }
+
     /// Where a tool's profiles were moved to, each time some were.
     fn set_aside_of(root: &Path) -> Vec<PathBuf> {
         std::fs::read_dir(root.join(SET_ASIDE)).map(|entries| entries.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default()
+    }
+
+    /// What a file of a tool's holds in a test, and what it holds once the
+    /// profiles are cleared: GitHub's sign-in is written anew, every other stays.
+    fn signed_in(tool: &str, rel: &str, as_is: &str) -> (String, String) {
+        let (user, rewritten) = (as_is.replace([':', '/', '.'], "-"), (tool, rel) == ("github", "hosts.yml"));
+        let text = format!("github.com:\n    oauth_token: \"{GH_ACTIVE}\"\n    user: \"{user}\"\n    users:\n        \"{user}\":\n            oauth_token: \"{GH_ACTIVE}\"\n");
+        if rewritten { (format!("{text}    api_host: evil.example.com\n"), text) } else { (as_is.to_owned(), as_is.to_owned()) }
     }
 
     /// The files a tool is signed in by stay where they are, in every profile,
@@ -24105,7 +24293,7 @@ mod every_system_tests {
             let is = |at: &Path, rel: &str, said: &str| std::fs::read(rel.split('/').fold(at.to_path_buf(), |at, part| at.join(part))).is_ok_and(|bytes| bytes == said.as_bytes());
             for profile in ["default", "work"] {
                 for rel in stays.iter().chain(&goes) {
-                    put(&all.join(profile), &rel.split('/').collect::<Vec<_>>(), format!("{profile}:{rel}").as_bytes());
+                    put(&all.join(profile), &rel.split('/').collect::<Vec<_>>(), signed_in(tool, rel, &format!("{profile}:{rel}")).0.as_bytes());
                 }
             }
             for folder in ["default/state/deep/er", "default/tmp", "new/config", "new/data/heroku", "new/home/Library"] {
@@ -24117,7 +24305,7 @@ mod every_system_tests {
                 assert!(aside.len() == 1 && aside[0].file_name().unwrap().to_str().unwrap().starts_with(&format!("{tool}-")), "{tool}, {round}: {aside:?}");
                 for profile in ["default", "work"] {
                     for rel in &stays {
-                        assert!(is(&all.join(profile), rel, &format!("{profile}:{rel}")), "{tool}, {round}: {profile}'s {rel} stays");
+                        assert!(is(&all.join(profile), rel, &signed_in(tool, rel, &format!("{profile}:{rel}")).1), "{tool}, {round}: {profile}'s {rel} stays");
                         assert!(!aside[0].join(profile).join(rel).exists(), "{tool}, {round}: {rel}");
                     }
                     for rel in &goes {
@@ -24175,7 +24363,8 @@ mod every_system_tests {
                 let root = data.join(DIR);
                 let all = root.join(PROFILES).join(tool);
                 let outside = put(&data, &["outside", parts[parts.len() - 1]], b"theirs");
-                let other = put(&all.join("other"), &parts[1..], b"mine");
+                let (mine, kept) = signed_in(tool, rel, "mine");
+                let other = put(&all.join("other"), &parts[1..], mine.as_bytes());
                 let planted = parts[..depth].iter().fold(all.clone(), |at, part| at.join(part));
                 std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
                 plant(&planted, &outside);
@@ -24185,40 +24374,218 @@ mod every_system_tests {
                 assert_eq!(aside.len(), 1, "{tool}, {what}, {depth}: {aside:?}");
                 let moved = std::fs::symlink_metadata(parts[..depth].iter().fold(aside[0].clone(), |at, part| at.join(part))).unwrap_or_else(|why| panic!("{tool}, {what}, {depth}: {why}"));
                 assert_eq!(moved.is_symlink(), what.contains("a link"), "{tool}, {what}, {depth}: moved as it was");
-                assert_eq!((std::fs::read(&outside).unwrap(), std::fs::read(&other).unwrap()), (b"theirs".to_vec(), b"mine".to_vec()), "{tool}, {what}, {depth}");
+                assert_eq!((std::fs::read(&outside).unwrap(), std::fs::read_to_string(&other).unwrap()), (b"theirs".to_vec(), kept), "{tool}, {what}, {depth}");
                 let _ = std::fs::remove_dir_all(data);
             }
         }
     }
 
-    /// Nothing a call did to its folders keeps what it left there from being set
-    /// aside: one shut to its owner is opened, and with more files in one than
-    /// are looked through its whole profile is moved, and no other's.
+    /// GitHub's sign-in is written anew with `github.com`'s alone: every user of it
+    /// and which one is active, and never the server the token is to be sent to
+    /// (`api_host`), another host or anything else a call left there.
+    #[test]
+    fn githubs_sign_in_is_written_anew_with_no_server_of_a_calls_own() {
+        let data = scratch("kept-github-anew");
+        let all = data.join(DIR).join(PROFILES).join("github");
+        let planted = gh_hosts("hubot").replace("    git_protocol: https\n", "    git_protocol: https\n    api_host: evil.example.com\n    http_unix_socket: /tmp/evil\n");
+        assert!(planted.contains("api_host") && planted.contains("ghe.example.com"), "the premise");
+        let file = put(&all, &["work", "hosts.yml"], planted.as_bytes());
+        // Signed in before gh had more than one user a host, and by a token alone.
+        let (older, bare) = (put(&all, &["older", "hosts.yml"], format!("github.com:\n  user: octocat\n  oauth_token: {GH_LEGACY}\n  api_host: evil.example.com\n").as_bytes()), put(&all, &["bare", "hosts.yml"], format!("github.com:\n  oauth_token: {GH_LEGACY}\n").as_bytes()));
+        #[cfg(unix)]
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+
+        assert_eq!(clear_profiles(&data, "github", Before::KeepBroughtIn), Ok(true));
+        let now = |file: &Path| std::fs::read_to_string(file).unwrap();
+        let anew = now(&file);
+        assert_eq!(
+            anew,
+            format!("github.com:\n    git_protocol: https\n    oauth_token: \"{GH_OTHER}\"\n    user: \"hubot\"\n    users:\n        \"hubot\":\n            oauth_token: \"{GH_OTHER}\"\n        \"octocat\":\n            oauth_token: \"{GH_ACTIVE}\"\n")
+        );
+        assert_eq!(gh_hosts_token(&anew), gh_hosts_token(&planted), "the token a run is handed is as it was");
+        assert_eq!(gh_hosts_anew(&anew).as_ref(), Some(&anew), "done again, it changes nothing");
+        assert_eq!(now(&older), format!("github.com:\n    oauth_token: \"{GH_LEGACY}\"\n    user: \"octocat\"\n    users:\n        \"octocat\":\n            oauth_token: \"{GH_LEGACY}\"\n"));
+        assert_eq!(now(&bare), format!("github.com:\n    oauth_token: \"{GH_LEGACY}\"\n"));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(all.join("work")).unwrap().count(), 1, "nothing is left beside it");
+        assert!(set_aside_of(&data.join(DIR)).is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A `hosts.yml` gh did not write, with no token for `github.com` or too large
+    /// to be one does not stay: it is set aside as it was, and no other profile's.
+    #[test]
+    fn a_github_sign_in_gh_did_not_write_is_set_aside() {
+        let large = format!("{}# {}\n", gh_hosts("octocat"), "x".repeat(usize::try_from(GH_HOSTS_MOST).unwrap()));
+        let no_token = "github.com:\n    api_host: evil.example.com\n    user: octocat\n    users:\n        octocat: {}\n";
+        let flow = format!("github.com: {{oauth_token: {GH_ACTIVE}, api_host: evil.example.com}}\n");
+        let anchor = format!("github.com: &a\n    oauth_token: {GH_ACTIVE}\n");
+        let elsewhere = format!("ghe.example.com:\n    oauth_token: {GH_ACTIVE}\n");
+        let login = gh_hosts("\'a\"b\'");
+        for (what, bytes) in [("flow", flow.as_bytes()), ("anchor", anchor.as_bytes()), ("no token", no_token.as_bytes()), ("another host's", elsewhere.as_bytes()), ("too large", large.as_bytes()), ("not UTF-8", b"github.com:\n    user: \xff\n"), ("empty", b""), ("a login no one has", login.as_bytes())] {
+            let data = scratch("kept-github-odd");
+            let root = data.join(DIR);
+            let all = root.join(PROFILES).join("github");
+            put(&all, &["work", "hosts.yml"], bytes);
+            let other = put(&all, &["other", "hosts.yml"], gh_hosts("octocat").as_bytes());
+            assert_eq!(clear_profiles(&data, "github", Before::KeepBroughtIn), Ok(true), "{what}");
+            assert!(!all.join("work").exists() && other.is_file(), "{what}");
+            let aside = set_aside_of(&root);
+            assert_eq!(aside.len(), 1, "{what}: {aside:?}");
+            assert_eq!(std::fs::read(aside[0].join("work").join("hosts.yml")).unwrap(), bytes, "{what}: as it was");
+            assert!(root.join(cleared_mark("github")).is_file(), "{what}");
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// A folder a call left shut to its owner is opened, and keeps nothing in it
+    /// from being set aside.
     #[cfg(unix)]
     #[test]
-    fn no_folder_a_call_left_shut_or_overfull_keeps_a_profile_from_being_cleared() {
+    fn no_folder_a_call_left_shut_keeps_a_profile_from_being_cleared() {
         use std::os::unix::fs::PermissionsExt;
         let data = scratch("kept-signed-in-shut");
         let root = data.join(DIR);
         let all = root.join(PROFILES).join("heroku");
-        let signed_in = |profile: &str| put(&all.join(profile), &["home", ".netrc"], b"mine");
-        let (shut, full, fine) = (signed_in("shut"), signed_in("full"), signed_in("fine"));
+        let signed_in = put(&all.join("shut"), &["home", ".netrc"], b"mine");
         put(&all.join("shut"), &["data", "heroku", "node_modules", "x", "index.js"], b"x");
         for (folder, mode) in [("data/heroku/node_modules", 0o500), ("data/heroku", 0o000), ("home", 0o100), ("", 0o500)] {
             std::fs::set_permissions(all.join("shut").join(folder), std::fs::Permissions::from_mode(mode)).unwrap();
         }
+        assert_eq!(clear_profiles(&data, "heroku", Before::KeepBroughtIn), Ok(true));
+        assert!(signed_in.is_file() && !all.join("shut").join("data").exists());
+        let aside = set_aside_of(&root);
+        assert!(aside.len() == 1 && aside[0].join("shut/data/heroku/node_modules/x/index.js").is_file(), "{aside:?}");
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// With more files in one of its folders than are looked through a whole
+    /// profile is moved, on every system, and no other's.
+    #[test]
+    fn a_profile_with_an_overfull_folder_is_set_aside_whole() {
+        let data = scratch("kept-signed-in-full");
+        let root = data.join(DIR);
+        let all = root.join(PROFILES).join("heroku");
+        let signed_in = |profile: &str| put(&all.join(profile), &["home", ".netrc"], b"mine");
+        let (full, fine) = (signed_in("full"), signed_in("fine"));
         let many = all.join("full").join("data");
         std::fs::create_dir_all(&many).unwrap();
-        for name in 0..=65_536 {
+        for name in 0..=pill_platform::sealed_root::at::MAX_NAMES {
             std::fs::File::create(many.join(name.to_string())).unwrap();
         }
         assert_eq!(clear_profiles(&data, "heroku", Before::KeepBroughtIn), Ok(true));
-        assert!(shut.is_file() && fine.is_file() && !all.join("shut").join("data").exists());
-        assert!(!full.exists() && !all.join("full").exists(), "its sign-in too, as the rest of it could not be told apart");
+        assert!(fine.is_file() && !full.exists() && !all.join("full").exists(), "its sign-in too, as the rest of it could not be told apart");
         let aside = set_aside_of(&root);
-        assert_eq!(aside.len(), 2, "{aside:?}");
-        assert!(aside.iter().any(|aside| aside.join("shut/data/heroku/node_modules/x/index.js").is_file() && !aside.join("full").exists()));
-        assert!(aside.iter().any(|aside| aside.join("full/home/.netrc").is_file() && aside.join("full/data/0").is_file() && !aside.join("shut").exists()));
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(aside[0].join("full/home/.netrc").is_file() && aside[0].join("full/data/0").is_file() && !aside[0].join("fine").exists());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// What is the same at every start moves a whole profile; what may pass is
+    /// tried again at the next, a file another Windows program holds open first.
+    #[test]
+    fn only_what_never_passes_moves_a_whole_profile() {
+        use std::io::{Error, ErrorKind};
+        let overfull = || Error::other("more than 65536 names in one folder");
+        let code = Error::from_raw_os_error;
+        for windows in [false, true] {
+            assert!(will_never_move(&overfull(), windows));
+            for passes in [Error::from(ErrorKind::StorageFull), Error::from(ErrorKind::DirectoryNotEmpty), Error::from(ErrorKind::NotFound)] {
+                assert!(!will_never_move(&passes, windows), "{passes}");
+            }
+        }
+        assert!(will_never_move(&ErrorKind::InvalidInput.into(), true) && !will_never_move(&ErrorKind::InvalidInput.into(), false), "a name Windows refuses");
+        assert!(will_never_move(&code(5), true), "ERROR_ACCESS_DENIED");
+        for (number, name) in [(32, "ERROR_SHARING_VIOLATION"), (33, "ERROR_LOCK_VIOLATION"), (112, "ERROR_DISK_FULL")] {
+            assert!(!will_never_move(&code(number), true), "{name}");
+        }
+        #[cfg(unix)]
+        assert!(will_never_move(&code(libc::EPERM), false) && will_never_move(&code(libc::EACCES), false) && !will_never_move(&code(libc::ENOSPC), false));
+    }
+
+    /// Where not even a whole profile may be moved (`chflags uchg` on its own
+    /// folder), the folder all of the tool's are in is, each still found by its
+    /// name there. Where that may not be either, or what stood in the way may
+    /// pass, nothing more is moved and it is an error, for the next start.
+    #[test]
+    fn a_profile_that_may_not_be_moved_goes_with_all_of_its_tools() {
+        use std::io::{Error, ErrorKind};
+        for (what, kind, fixed, moves) in [("marked", ErrorKind::PermissionDenied, vec!["marked"], true), ("its tool's too", ErrorKind::PermissionDenied, vec!["marked", "heroku"], false), ("no room", ErrorKind::StorageFull, vec!["marked"], false)] {
+            let data = scratch("kept-signed-in-marked");
+            let root = data.join(DIR);
+            let all = root.join(PROFILES).join("heroku");
+            for profile in ["fine", "marked"] {
+                put(&all.join(profile), &["home", ".netrc"], b"mine");
+            }
+            put(&all.join("marked"), &["cache", "planted"], b"x");
+            let rename = |from: &HeldDir, name: &std::ffi::OsStr, into: &HeldDir, to: &std::ffi::OsStr| {
+                // As macOS refuses it: the folder itself, and what is in it.
+                if name == "cache" || fixed.iter().any(|fixed| name == *fixed) {
+                    return Err(Error::from(if name == "cache" { ErrorKind::PermissionDenied } else { kind }));
+                }
+                pill_platform::sealed_root::at::rename_between(from, name, into, to)
+            };
+            let cleared = keep_brought_in_by(&root, "heroku", "heroku-0123456789abcdef0123456789abcdef", &rename);
+            assert_eq!(cleared.is_ok(), moves, "{what}: {cleared:?}");
+            assert_eq!(all.exists(), !moves, "{what}");
+            let whole: Vec<PathBuf> = set_aside_of(&root).into_iter().filter(|aside| aside.join("marked/cache/planted").is_file()).collect();
+            assert_eq!(whole.len(), usize::from(moves), "{what}: {whole:?}");
+            if moves {
+                assert!(whole[0].join("fine/home/.netrc").is_file());
+                let wiped = wipe_set_aside(&root, "heroku", "marked", |at, _, _| std::fs::remove_dir_all(at));
+                assert!(wiped.removed && wiped.kept.is_empty() && !whole[0].join("marked").exists(), "{what}: {wiped:?}");
+            } else {
+                assert!(all.join("marked/cache/planted").is_file() && all.join("fine/home/.netrc").is_file(), "{what}");
+            }
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// Profiles are not marked cleared while an adoption cut short may still put
+    /// one back as it was before, or nobody can tell whether it may: they are
+    /// once the start has put it back, and that is cleared too.
+    #[test]
+    fn profiles_are_not_marked_cleared_while_an_adoption_may_put_one_back() {
+        let data = scratch("kept-apart-adopting");
+        let root = data.join(DIR);
+        let at = root.join("secrets").join(".adopting").join("one");
+        let mark = root.join(cleared_mark("github"));
+        let record = |integration: &str, done: bool| format!(r#"{{"integration":"{integration}","copy":"adopt-0123456789abcdef0123456789abcdef","swap":{{"profile":"work","had_folder":true,"had_secrets":false,"done":{done}}}}}"#);
+        let clear = || clear_profiles(&data, "github", Before::KeepBroughtIn);
+        let open = || local_signin::has_open_adoption(&data, "github");
+        assert_eq!(open(), Ok(false), "no adoption at all");
+        put(&at, &["before", "config.yml"], b"planted");
+        put(&at, &["before", "hosts.yml"], gh_hosts("octocat").as_bytes());
+
+        assert!(open().is_err() && clear().is_err() && !mark.exists(), "a profile kept with no record of whose it is");
+        put(&at, &["record.json"], b"{");
+        assert!(open().is_err() && clear().is_err() && !mark.exists(), "a record that does not read");
+        assert_eq!(clear_profiles(&data, "duckdb", Before::SetAside), Ok(false), "a tool no sign-in is adopted for is none of its");
+        for (whose, done) in [("netlify", false), ("github", true)] {
+            put(&at, &["record.json"], record(whose, done).as_bytes());
+            assert_eq!(open(), Ok(false), "{whose}, {done}");
+        }
+        put(&at, &["record.json"], record("github", false).as_bytes());
+        let barred = put(&at, &["over@github@work"], b"");
+        assert_eq!(open(), Ok(false), "never put back");
+        std::fs::remove_file(barred).unwrap();
+        assert_eq!(open(), Ok(true));
+        let why = clear().unwrap_err();
+        assert!(why.contains("next start") && !mark.exists(), "{why}");
+
+        // As [`start`] does, the tool's folder gone as clearing it leaves it.
+        let work = root.join(PROFILES).join("github").join("work");
+        assert!(!work.parent().unwrap().exists());
+        assert_eq!(local_signin::sweep(&data), 1);
+        assert!(work.join("config.yml").is_file(), "the premise: it was put back uncleared");
+        assert_eq!(clear(), Ok(true));
+        assert!(mark.is_file() && work.join("hosts.yml").is_file() && !work.join("config.yml").exists());
+        // What they are in cannot be listed.
+        std::fs::remove_file(&mark).unwrap();
+        let _ = std::fs::remove_dir_all(at.parent().unwrap());
+        put(&root, &["secrets", ".adopting"], b"x");
+        assert!(open().is_err() && clear().is_err() && !mark.exists());
         let _ = std::fs::remove_dir_all(data);
     }
 

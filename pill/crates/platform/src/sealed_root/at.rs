@@ -571,6 +571,25 @@ mod unix {
         }
     }
 
+    /// Takes from the folder `name` in `dir` the flags its owner may have set so that
+    /// neither it nor what is in it is moved, or its permissions set ([`chmod_in`]):
+    /// `chflags uchg` and `uappnd`. Through the folder held open, never a link's.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
+    pub fn unlock_dir_in(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+        let held = open_dir(dir, name)?;
+        // SAFETY: plain data, filled in whole by the call before it is read.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: a descriptor held open.
+        done(unsafe { libc::fstat(held.as_raw_fd(), &mut st) })?;
+        let unlocked = st.st_flags & !((libc::UF_IMMUTABLE | libc::UF_APPEND) as u32);
+        if unlocked == st.st_flags {
+            return Ok(());
+        }
+        // SAFETY: as above.
+        done(unsafe { libc::fchflags(held.as_raw_fd(), unlocked.into()) })
+    }
+
     /// The file `name` in `dir`, to read and write, made (with permissions `mode`,
     /// less the umask) where there is none: a lock's. Never through a link, and
     /// never waiting: a pipe there opens at once, to be refused.
@@ -812,6 +831,32 @@ mod tests {
         for name in ["", ".", "..", "in/s", "/s"] {
             assert_eq!(bind_in(&dir, name.as_ref()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{name}");
         }
+    }
+
+    /// A folder marked so that nobody may move it, nor what is in it, is unmarked;
+    /// one a link leads to never is.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    #[test]
+    fn a_folder_marked_unmovable_is_unmarked_never_through_a_link() {
+        let world = World::new("unlock-in");
+        let (tree, outside) = (world.tree(), world.outside());
+        let dir = open_path(&tree).unwrap();
+        let mark = |at: &Path, flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(at).status().unwrap().success());
+        for flag in ["uchg", "uappnd"] {
+            let marked = tree.join(flag);
+            std::fs::create_dir(&marked).unwrap();
+            std::fs::write(marked.join("x"), b"x").unwrap();
+            mark(&marked, flag);
+            assert_eq!(rename(&dir, flag.as_ref(), "moved".as_ref()).unwrap_err().kind(), io::ErrorKind::PermissionDenied, "the premise");
+            unlock_dir_in(&dir, flag.as_ref()).unwrap();
+            rename(&open_dir(&dir, flag.as_ref()).unwrap(), "x".as_ref(), "y".as_ref()).unwrap();
+            rename(&dir, flag.as_ref(), format!("{flag}-moved").as_ref()).unwrap();
+        }
+        mark(&outside, "uchg");
+        std::os::unix::fs::symlink(&outside, tree.join("link")).unwrap();
+        let (linked, still) = (unlock_dir_in(&dir, "link".as_ref()), std::fs::write(outside.join("new"), b"x"));
+        mark(&outside, "nouchg");
+        assert!(linked.is_err() && still.is_err());
     }
 
     /// A socket's permissions are its own to have set, and a link's are nobody's;
