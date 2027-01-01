@@ -864,6 +864,8 @@ impl Hub {
             keys: keys.clone(),
             #[cfg(test)]
             start_swept: tokio::sync::watch::Sender::new(false),
+            #[cfg(test)]
+            sizing_weighed: way_in::sizing_tries::Weighed::default(),
             tokens: tokens.clone(),
             outbox: outbox.clone(),
             runner: tx.clone(),

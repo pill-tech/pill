@@ -987,6 +987,23 @@ pub struct SandboxAndroidSpec {
     pub template: Option<String>,
 }
 
+/// Why numbers asked of a provider that says no default for them, with no
+/// ceiling set, are refused, and which ceiling opens them: only one it takes
+/// (a Max vCPU or Max RAM only where it says its most of each), and only
+/// where that answers what was asked, else its Max job size, by name.
+fn no_default_said(name: &str, res: &SandboxResources, asked: &crate::sandbox_jobs::JobSandbox) -> String {
+    let (vcpu, ram) = (res.max_vcpu.is_some(), res.max_ram_gb.is_some());
+    let opened = (asked.vcpu.is_none() || vcpu) && (asked.ram_gb.is_none() || ram);
+    let (set, them) = match (opened, vcpu, ram) {
+        (true, true, true) => ("Max vCPU and Max RAM".to_owned(), "them"),
+        (true, true, false) => ("Max vCPU".to_owned(), "it"),
+        (true, false, true) => ("Max RAM".to_owned(), "it"),
+        _ if !res.sizes.is_empty() => (format!("Max job size (one of {})", res.size_names().join(", ")), "it"),
+        _ => return format!("{name} says no default size and takes no ceiling: leave out `vcpu` and `ram_gb`"),
+    };
+    format!("{name} says no default size: set its {set} in Settings → Places, or propose {them} with `sandbox_provider_update`")
+}
+
 /// CPUs or GiB of RAM a plugin said, kept only where they are sane.
 fn sane_size(n: Option<u32>) -> Option<u32> {
     n.filter(|n| (1..=crate::sandbox_jobs::SANDBOX_SIZE_MOST).contains(n))
@@ -1512,7 +1529,7 @@ impl SandboxProvider {
         // A number asked of a provider that says no default and whose
         // member set no ceiling: refused until one is (never open).
         if (asked.vcpu.is_some() && most_vcpu.is_none()) || (asked.ram_gb.is_some() && most_ram.is_none()) {
-            return Err(format!("{name} says no default size: set its Max vCPU and Max RAM in Settings → Places, or propose them with `sandbox_provider_update`"));
+            return Err(no_default_said(name, &res, asked));
         }
         let within = |v: Option<u32>, r: Option<RamGb>| v.zip(most_vcpu).is_none_or(|(v, m)| v <= m) && r.zip(most_ram).is_none_or(|(r, m)| r <= m);
         let past_ceiling = || format!("{name}'s max job size is {}: ask for less, raise it in Settings → Places, or propose a larger one with `sandbox_provider_update`", self.max_job_words());
@@ -4396,6 +4413,41 @@ mod tests {
         assert_eq!(lab.check_job_request(&four).unwrap_err(), "Lab says no default size: set its Max vCPU and Max RAM in Settings → Places, or propose them with `sandbox_provider_update`");
         lab.sizing.max_vcpu = Some(8);
         assert_eq!(lab.check_job_request(&four).unwrap().vcpu, Some(4));
+    }
+
+    /// The refusal of a number with no default names only a ceiling the
+    /// provider takes: Max vCPU or Max RAM only where it says its most of
+    /// that, and its Max job size where neither would do. Set, the ceiling
+    /// it names is the one that lets the same job through.
+    #[test]
+    fn a_number_with_no_default_is_told_only_a_ceiling_the_provider_takes() {
+        let sizes = || vec![SandboxSizeSpec::new("small", 2, 4), SandboxSizeSpec::new("big", 8, 16)];
+        let says = |ceiling: &str, them: &str| format!("Lab says no default size: set its {ceiling} in Settings → Places, or propose {them} with `sandbox_provider_update`");
+        let by_name = says("Max job size (one of small, big)", "it");
+        let (big, eight, sixteen) = (
+            SandboxJobSizing { max_size: Some("big".into()), ..Default::default() },
+            SandboxJobSizing { max_vcpu: Some(8), ..Default::default() },
+            SandboxJobSizing { max_ram_gb: Some(16), ..Default::default() },
+        );
+        for (what, resources, asked, said, set) in [
+            // Half a default and sizes, no most said: no number is taken.
+            ("RAM, by name", SandboxResources { sizes: sizes(), default_vcpu: Some(4), ..Default::default() }, numbers(None, Some(8)), by_name.clone(), big.clone()),
+            ("vCPUs, by name", SandboxResources { sizes: sizes(), default_ram_gb: Some(RamGb::gib(8)), ..Default::default() }, numbers(Some(4), None), by_name.clone(), big.clone()),
+            // A most of the other alone: setting that one would open nothing.
+            ("RAM, a most of vCPUs", SandboxResources { sizes: sizes(), default_vcpu: Some(4), max_vcpu: Some(16), ..Default::default() }, numbers(None, Some(8)), by_name, big),
+            // A most of what was asked alone.
+            ("vCPUs alone", SandboxResources { max_vcpu: Some(16), ..Default::default() }, numbers(Some(4), None), says("Max vCPU", "it"), eight),
+            ("RAM alone", SandboxResources { max_ram_gb: Some(32), ..Default::default() }, numbers(None, Some(8)), says("Max RAM", "it"), sixteen),
+        ] {
+            let mut lab = custom(resources);
+            assert_eq!(lab.check_job_request(&asked).unwrap_err(), said, "{what}");
+            lab.sizing = set;
+            lab.check_job_request(&asked).unwrap_or_else(|why| panic!("{what}: refused still: {why}"));
+        }
+        // No sizes and no most: no ceiling is named, since it takes none.
+        for (resources, asked) in [(SandboxResources::default(), numbers(Some(4), None)), (SandboxResources { default_vcpu: Some(4), ..Default::default() }, numbers(None, Some(8)))] {
+            assert_eq!(custom(resources).check_job_request(&asked).unwrap_err(), "Lab takes no `vcpu`/`ram_gb` for a sandbox");
+        }
     }
 
     /// A custom plugin that names a `default` size but says no default

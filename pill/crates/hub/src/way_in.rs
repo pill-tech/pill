@@ -82,6 +82,10 @@ pub struct WayIn {
     /// Whether the start's own [`WayIn::vault_orphans_swept`] is done.
     #[cfg(test)]
     pub(crate) start_swept: tokio::sync::watch::Sender<bool>,
+    /// What moves the workspace on between a yes to a sandbox provider's job
+    /// ceilings weighed and applied (`finish_held`).
+    #[cfg(test)]
+    pub(crate) sizing_weighed: sizing_tries::Weighed,
     pub(crate) tokens: Arc<Tokens>,
     pub(crate) outbox: Outbox,
     pub(crate) runner: mpsc::UnboundedSender<Msg>,
@@ -7937,6 +7941,8 @@ impl WayIn {
         // Set only on the workspace the ceilings were read on (`finish_held`).
         if let Some((_, rev)) = sizing {
             envelope = envelope.expecting(RowRef::new(RowKind::Workspace, WORKSPACE_KEY), rev);
+            #[cfg(test)]
+            self.sizing_weighed.passed(&self.record).await;
         }
         Ok(Some((envelope, Box::new(AfterYes { id, again, staged, job, spent, name, alone }))))
     }
@@ -16363,6 +16369,214 @@ mod assistant_finishing {
         }
         for name in ["account.add", "account.update", "provider.add"] {
             assert!(!refused_notice(true, name, false, detail()).contains("Vault"), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod sizing_tries {
+    //! A yes to a sandbox provider's job ceilings whose workspace moves on
+    //! between the ceilings weighed and the change applied (`finish_held`):
+    //! made to happen each time here, where
+    //! `a_job_ceilings_yes_racing_another_change_is_weighed_again` (the
+    //! `walls` tests) only races for it.
+    use super::*;
+
+    /// What is done to the record each time a yes is weighed, just before its
+    /// setting is applied, and how many times one was.
+    #[derive(Default)]
+    pub(crate) struct Weighed {
+        meanwhile: Mutex<std::collections::VecDeque<Envelope>>,
+        times: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Weighed {
+        /// A yes weighed: the next change is made, where one is left.
+        pub(super) async fn passed(&self, record: &Record) {
+            self.times.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let next = self.meanwhile.lock().unwrap().pop_front();
+            if let Some(change) = next {
+                let id = change.id.clone();
+                let made = record.apply(change).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+                assert!(matches!(made.output, pill_proto::Output::Done), "{id} moved nothing: {:?}", made.output);
+            }
+        }
+
+        fn times(&self) -> usize {
+            self.times.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn left(&self) -> usize {
+            self.meanwhile.lock().unwrap().len()
+        }
+    }
+
+    /// One more than a yes is weighed, so one is left where it is given up.
+    const ZONES: [&str; SIZING_TRIES + 1] = ["Europe/Paris", "Asia/Dubai", "Asia/Tokyo", "America/New_York", "Europe/Tallinn"];
+
+    /// A hub with a sandbox provider "Builds" (`default · 4c/8G`), and an ask
+    /// of a thread's to make its Max job size `xlarge`.
+    struct Proposed {
+        hub: crate::Hub,
+        owner: pill_proto::MemberId,
+        thread: String,
+        builds: String,
+        ask: String,
+        part: String,
+        dir: PathBuf,
+    }
+
+    impl Proposed {
+        async fn new(name: &str) -> Proposed {
+            let dir = std::env::temp_dir().join(format!("pill-hub-sizing-tries-{name}-{}-{}", std::process::id(), crate::now_ms()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            hub.keys.put_secret("insta-key", "ibk_0123456789abcdef0123456789", 1).unwrap();
+            let mut p = Proposed { hub, owner, thread: String::new(), builds: String::new(), ask: String::new(), part: String::new(), dir };
+            p.his("harness", "harness.add", json!({ "name": "a-harness", "version": "1" })).await.unwrap();
+            p.his("provider", "sandbox_provider.add", json!({ "kind": "integrated", "plugin": "instabox.sh", "name": "Builds", "credential": "insta-key" })).await.unwrap();
+            p.builds = p.workspace().await.sandbox_providers[0].id.to_string();
+            let thread = p.his("thread", "thread.create", json!({ "title": "Setting up", "harness": "a-harness" })).await.unwrap();
+            let pill_proto::Output::Created { row } = thread.output else { panic!("no thread: {:?}", thread.output) };
+            p.thread = row.id;
+            let asks = Actor::Thread { thread: ThreadId::parse(&p.thread).unwrap() };
+            let proposed = p.hub.way.apply(Envelope::new("proposed", asks, p.sizing("xlarge"))).await.unwrap();
+            let said = serde_json::to_value(&proposed.output).unwrap();
+            let part = said["ask"]["parts"].as_array().and_then(|parts| parts.iter().find(|part| part["spec"]["kind"] == "change")).unwrap_or_else(|| panic!("not asked: {said}"));
+            (p.ask, p.part) = (said["ask"]["id"].as_str().unwrap().to_owned(), part["id"].as_str().unwrap().to_owned());
+            p
+        }
+
+        fn command(name: &str, args: Value) -> Command {
+            serde_json::from_value(json!({ "name": name, "args": args })).unwrap()
+        }
+
+        fn sizing(&self, size: &str) -> Command {
+            Self::command("sandbox_provider.update", json!({ "provider": self.builds, "max_size": size }))
+        }
+
+        fn as_him(&self, id: &str, command: Command) -> Envelope {
+            Envelope::new(id, Actor::Member { member: self.owner.clone() }, command)
+        }
+
+        async fn his(&self, id: &str, name: &str, args: Value) -> Result<Applied, Rejected> {
+            self.hub.way.apply(self.as_him(id, Self::command(name, args))).await
+        }
+
+        fn a_yes(&self) -> Envelope {
+            self.as_him("yes", Self::command("ask.answer", json!({ "ask": self.ask, "part": self.part, "value": { "kind": "yes" } })))
+        }
+
+        /// `changes`, one made each time the yes is weighed.
+        fn meanwhile(&self, changes: Vec<Command>) {
+            let made = changes.into_iter().enumerate().map(|(n, change)| self.as_him(&format!("meanwhile-{n}"), change));
+            self.hub.way.sizing_weighed.meanwhile.lock().unwrap().extend(made);
+        }
+
+        /// A change of something else of the workspace's, each time.
+        fn zones(&self, most: usize) -> Vec<Command> {
+            ZONES[..most].iter().map(|zone| Self::command("workspace.set_timezone", json!({ "timezone": zone }))).collect()
+        }
+
+        async fn workspace(&self) -> Workspace {
+            self.hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().expect("the workspace")
+        }
+
+        async fn max_size(&self) -> Option<String> {
+            self.workspace().await.sandbox_providers[0].sizing.max_size.clone()
+        }
+
+        /// Whether the yes was spent, and what the thread was told was not
+        /// made.
+        async fn spent_and_told(&self) -> (bool, Vec<String>) {
+            let (ask, thread) = (self.ask.clone(), self.thread.clone());
+            let read = self.hub.record.read(move |store| Ok((store.find::<pill_proto::Ask>(&ask)?.expect("the ask"), store.find::<pill_proto::Thread>(&thread)?.expect("the thread"))));
+            let (ask, thread) = read.await.unwrap();
+            let spent = ask.parts.iter().find(|part| part.id == self.part).and_then(|part| part.answer.as_ref()).is_some_and(|answer| answer.used.is_some());
+            (spent, thread.queued.into_iter().map(|message| message.text).filter(|text| text.contains("was not made")).collect())
+        }
+
+        async fn notices(&self) -> String {
+            let notices = self.hub.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap();
+            serde_json::to_string(&notices).unwrap()
+        }
+
+        async fn over(self) {
+            self.hub.stop().await;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn names_it(said: &str) -> bool {
+        said.contains("Builds") || said.contains("instabox")
+    }
+
+    /// The workspace moved on by something else once the yes was weighed: the
+    /// record refuses it, it is weighed again, and it is done.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_yes_overtaken_by_a_change_of_something_else_is_done_on_the_next_try() {
+        for overtaken in [1, SIZING_TRIES - 1] {
+            let p = Proposed::new(&format!("else-{overtaken}")).await;
+            p.meanwhile(p.zones(overtaken));
+            p.hub.way.apply(p.a_yes()).await.unwrap_or_else(|why| panic!("overtaken {overtaken}: {why:?}"));
+            assert_eq!((p.hub.way.sizing_weighed.times(), p.hub.way.sizing_weighed.left()), (overtaken + 1, 0), "weighed again each time it was overtaken");
+            assert_eq!(p.max_size().await.as_deref(), Some("xlarge"), "overtaken {overtaken}");
+            assert_eq!(p.workspace().await.timezone, ZONES[overtaken - 1], "the other change stands");
+            assert_eq!(p.spent_and_told().await, (true, Vec::new()), "overtaken {overtaken}");
+            p.over().await;
+        }
+    }
+
+    /// Its ceilings moved once the yes was weighed: refused by the record, it
+    /// is weighed again, found stale and spent with nothing done. Neither he
+    /// nor the thread is told the provider's name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_yes_overtaken_by_a_change_of_its_ceilings_lapses_on_the_next_try() {
+        let p = Proposed::new("ceilings").await;
+        p.meanwhile(vec![p.sizing("large")]);
+        let refused = p.hub.way.apply(p.a_yes()).await.expect_err("a stale yes was done").to_string();
+        assert!(refused.contains("was not done: the provider was changed or removed after this was asked") && !names_it(&refused), "{refused}");
+        assert_eq!((p.hub.way.sizing_weighed.times(), p.hub.way.sizing_weighed.left()), (1, 0), "stale before it was applied again");
+        assert_eq!(p.max_size().await.as_deref(), Some("large"), "his own change stands");
+        let (spent, told) = p.spent_and_told().await;
+        assert!(spent, "the yes was not spent");
+        assert!(told.len() == 1 && told[0].contains(SIZING_MOVED) && !names_it(&told[0]), "{told:?}");
+        p.over().await;
+    }
+
+    /// Overtaken at each of its tries, a yes is given up: nothing done, and
+    /// spent, so no later start does it unseen. He is told it could not be
+    /// done and the thread that it was refused, neither by the provider's
+    /// name; so it is as the hub finishes it after a restart.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_yes_overtaken_at_every_try_is_spent_undone() {
+        for restarted in [false, true] {
+            let p = Proposed::new(&format!("every-{restarted}")).await;
+            p.meanwhile(p.zones(ZONES.len()));
+            if restarted {
+                // Taken by the record alone, the hub stopped before it did
+                // anything of it.
+                p.hub.record.apply(p.a_yes()).await.unwrap();
+                p.hub.way.finish_interrupted().await;
+            } else {
+                let refused = p.hub.way.apply(p.a_yes()).await.expect_err("done on a workspace that moved on").to_string();
+                assert!(refused.contains("could not be done: the hub could not do it") && !names_it(&refused), "{refused}");
+            }
+            assert_eq!((p.hub.way.sizing_weighed.times(), p.hub.way.sizing_weighed.left()), (SIZING_TRIES, 1), "restarted {restarted}");
+            assert_eq!(p.max_size().await, None, "restarted {restarted}: a change was made");
+            let (spent, told) = p.spent_and_told().await;
+            assert!(spent, "restarted {restarted}: the yes was not spent");
+            assert!(told.len() == 1 && told[0].contains(&format!(": {SETUP_REFUSED_OPAQUE}.")) && !names_it(&told[0]), "restarted {restarted}: {told:?}");
+            let notices = p.notices().await;
+            assert_eq!(notices.contains("could not be done after the hub restarted"), restarted, "{notices}");
+            assert!(!names_it(&notices), "{notices}");
+            // Nothing is left to do at the next start.
+            p.hub.way.finish_interrupted().await;
+            assert_eq!((p.hub.way.sizing_weighed.times(), p.max_size().await), (SIZING_TRIES, None), "restarted {restarted}: done again");
+            p.over().await;
         }
     }
 }
