@@ -404,6 +404,9 @@
     "quick_examples": [
       "link-cli payment-methods list --format json",
       "link-cli spend-request create --payment-method-id csmrpd_... --merchant-name \"Example Shop\" --merchant-url https://shop.example.com --amount 2500 --currency usd --context \"...\" --format json",
+      "link-cli spend-request update lsrq_... --amount 3000 --format json",
+      "link-cli spend-request request-approval lsrq_... --format json",
+      "link-cli spend-request cancel lsrq_... --format json",
       "link-cli spend-request retrieve lsrq_... --interval 5 --timeout 100 --format json",
       "link-cli spend-request retrieve lsrq_... --include card --output-file /private/folder/from/mktemp-d/card.json --format json",
       "link-cli mpp pay https://api.example.com/paid --context \"...\" --format json",

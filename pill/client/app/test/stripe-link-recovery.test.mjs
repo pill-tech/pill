@@ -352,11 +352,30 @@ test("a spend checked while it waited is drawn as sent once it is, on the page l
     }
     assert.ok(await app.run(`globalThis.__same.isConnected && globalThis.__same === ${spa}`), "the same card all along");
 
-    // Link's last word on it, as a check hears it before the ask does.
-    await app.run(`(globalThis.__link = { status: "succeeded", settled: true }, true)`);
+    // Link's last word on it, as a check hears it before the ask does: nothing is left to approve or deny, and no button for
+    // either is drawn on the way there.
+    await app.run(`(() => {
+      const acts = () => [...${spa}.querySelectorAll('.spa-acts .u-btn')].map((b) => b.textContent.trim());
+      globalThis.__drawn = new Set();
+      new MutationObserver(() => acts().forEach((b) => globalThis.__drawn.add(b))).observe(${spa}, { childList: true, subtree: true, characterData: true });
+      globalThis.__link = { status: "succeeded", settled: true };
+      return true;
+    })()`);
     await press();
     await app.until(says("Completed"), 15_000);
-    assert.equal(await app.run(`${spa}.querySelector('.spa-amount .u-chip').textContent.trim()`), "Completed");
+    assert.deepEqual((await drawn()).slice(1), [["Completed"], ["Check status"]]);
+    assert.deepEqual((await app.run(`[...globalThis.__drawn]`)).filter((b) => /Approve|Deny/.test(b)), [], "nor for a moment");
+
+    // The row moves on, and waits: by its own word again.
+    assert.ok(await app.run(`__moves(${J({ approval_status: "pending_approval" })})`), "the page holds the ask");
+    await app.until(`${spa}?.dataset.status === "pending_approval"`, 15_000);
+    assert.deepEqual(await drawn(), waiting, "asked still");
+    // An ending the ask did not take: it is the member's to deny yet.
+    await app.run(`(globalThis.__link = { status: "succeeded", settled: false }, true)`);
+    await app.until(`!document.querySelector('.u-toast-card')`, 30_000);
+    await press();
+    await app.until(says("Checked"), 15_000);
+    assert.deepEqual((await drawn())[2], ["Approve in Link*", "Check status", "Deny"], "no answer of theirs is taken away");
   } finally {
     await app.close();
   }

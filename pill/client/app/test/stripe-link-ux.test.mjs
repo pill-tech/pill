@@ -378,7 +378,7 @@ test("a check says what it found, and never an ending the ask did not take", () 
   for (const st of ["requires_action", "denied"]) assert.equal(S.cancelledWord(st, false, null), "Checked", "nothing left of it by then: never that it still stands");
   assert.match(view, /const failed = answer\(\) \? "Not sent" : "Not checked";\s*return void setWhy\(plainWords\(a\.reason, failed\) \|\| failed\);/, "a cancel that did not go out is not sent, as a Deny");
   // Which of the two it is comes from the ask read again after the check, never from what the card showed before it.
-  assert.match(view, /heard = answer\(\) \? askMoved\(ask\) : null;\s*const done = a\.output\.settled !== false;\s*const next = heard && !done \? await nextHeard\(heard, part\) : null;\s*setBusy\(""\);\s*const word = !heard \? checkedWord\(said, done\) : cancelledWord\(said, done, next\);/);
+  assert.match(view, /const done = a\.output\.settled !== false;\s*if \(said\) setChecked\(\{ said, of, done \}\);\s*const heard = answer\(\) \? askMoved\(ask\) : null;\s*const next = heard && !done \? await nextHeard\(heard, part\) : null;\s*setBusy\(""\);\s*const word = !heard \? checkedWord\(said, done\) : cancelledWord\(said, done, next\);/);
   assert.match(view, /return now \? readSpendPart\(now\)\.next : x\(\)\.next;/, "not read: as the card shows it by then");
   const rows = code("asks/askRow.ts");
   assert.match(rows, /function askMoved\(ask: string\)[^]*?fetchAsk\(ask, "fresh"\)/, "read afresh");
@@ -401,7 +401,7 @@ test("a payment on its way is neither to approve nor expired, and is still check
   }
   for (const status of ["pending_approval", "requires_action", "approved", "succeeded", "expired", ""]) assert.ok(!S.onItsWay(status), status);
   const view = code("asks/SpendApprovalPart.tsx");
-  assert.match(view, /<Show when=\{!paying\(\) \|\| busy\(\) === "deny"\}>\s*<Btn [^\n]*deny\(e\)\}>\s*Deny/, "Link cancels none that is on its way");
+  assert.match(view, /<Show when=\{\(!paying\(\) && !ended\(\)\) \|\| busy\(\) === "deny"\}>\s*<Btn [^\n]*deny\(e\)\}>\s*Deny/, "Link cancels none that is on its way");
   assert.match(view, /paying = \(\) => !answer\(\) && onItsWay\(status\(\)\)/, "by what a check just said, too");
   assert.match(view, /ticking = createMemo\(\(\) => [^\n]*&& !paying\(\) &&/);
   assert.match(view, /left = \(\) => \([^\n]*\|\| paying\(\) \? "" : countdown/);

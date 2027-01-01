@@ -67,7 +67,8 @@
 //!   Nor is one raised of a request a thread had cancelled and Link has not said
 //!   is over, by a look at it alone ([`CalledOff`]): the thread is told that its
 //!   cancel is not confirmed. That is kept across a restart, and goes by the
-//!   request the call named, however little of its print can be read.
+//!   request the call named, however little of its print can be read, unless it
+//!   only had link-cli tell of itself (`--help`), which cancels nothing.
 //! - **Its payment is its thread's** ([`Payer`]): another thread that brings
 //!   word of a request tells its ask, and says so on that thread's payment, as
 //!   that thread and by where it stands alone, and is named the payment only
@@ -239,6 +240,27 @@ fn named_request(argv: &[String]) -> Option<&str> {
     }
     words.first().filter(|word| word.eq_ignore_ascii_case("spend-request"))?;
     words.get(2).map(|id| id.as_str())
+}
+
+/// Whether `argv` only has link-cli tell of itself (its help, a command's
+/// schema, its version): it then runs no command, whichever request that names,
+/// and ends well. Read as link-cli reads these, a word exactly as it is spelled
+/// and wherever it stands, but for one that is the value of a flag before it.
+/// Any other spelling is taken to have run.
+fn only_tells_of_itself(argv: &[String]) -> bool {
+    let mut words = argv.iter().map(String::as_str).peekable();
+    while let Some(word) = words.next() {
+        match word {
+            "--help" | "-h" | "--schema" | "--llms" | "--llms-full" => return true,
+            // Before a word that is no flag, it is an option of the command's own.
+            "--version" if words.peek().is_none_or(|next| next.starts_with('-')) => return true,
+            "--format" | "--filter-output" | "--token-limit" | "--token-offset" => {
+                words.next();
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a request printed as `id` by `argv` is Link's word on the one that
@@ -882,12 +904,20 @@ impl CalledOff {
         }
     }
 
-    /// Written whole, through a file of its own renamed over the last.
+    /// Written whole: to a file beside it, synced, then renamed over the last,
+    /// so a crash leaves the one or the other, never half of either.
     fn write(&self, since: &HashMap<String, Millis>) {
+        use std::io::Write;
         let tmp = self.path.with_extension("tmp");
-        let bytes = serde_json::to_vec(since).map_err(|err| err.to_string());
-        let written = bytes.and_then(|bytes| std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &self.path)).map_err(|err| err.to_string()));
+        let written = (|| {
+            let bytes = serde_json::to_vec(since)?;
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, &self.path)
+        })();
         if let Err(err) = written {
+            let _ = std::fs::remove_file(&tmp);
             eprintln!("pill-hub: the Stripe Link requests cancelled were not noted at {}: {err}", self.path.display());
         }
     }
@@ -1614,39 +1644,44 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
 /// a cancel of it is not confirmed. Only the record is read, in the request's
 /// turn: nothing the run printed is weighed, and nothing is written to the record,
 /// asked or followed for it. But the call itself ran: that it cancelled the
-/// request, or asked for it anew, is remembered ([`CalledOff`]). None for one
+/// request, or asked for it anew, is remembered ([`CalledOff`]), unless it only
+/// had link-cli tell of itself ([`only_tells_of_itself`]). None for one
 /// held for nothing, or never asked about; `create` names none yet.
 async fn named_hold(way: &WayIn, thread: &ThreadId, call: SpendCall, argv: &[String]) -> Option<&'static str> {
     let id = named_request(argv).filter(|id| call != SpendCall::Create && SpendLink::id_ok(id))?;
     let line = registry().line(id);
     let _turn = line.lock().await;
     way.record.barrier().await;
-    if matches!(call, SpendCall::Update | SpendCall::RequestApproval) {
+    let ran = !only_tells_of_itself(argv);
+    if ran && matches!(call, SpendCall::Update | SpendCall::RequestApproval) {
         way.link_called_off.forget(id);
     }
     let asked = match asked_about(way, thread, id).await {
         Ok(asked) => asked,
         Err(err) => {
             eprintln!("pill-hub: a Stripe Link spend request's asks were not read: {err}");
-            if call == SpendCall::Cancel {
+            if ran && call == SpendCall::Cancel {
                 way.link_called_off.note(id, way.clock.now());
             }
             return Some(ASKS_UNREAD);
         }
     };
-    // Answered through Link, or known to be over there: its ask says how it
-    // ended, and a cancel of it leaves nothing to confirm.
-    let ended = match asked.denied.as_ref().or(asked.open.as_ref()) {
-        Some((ask, _)) => over_at_link(way, ask).await,
-        None => asked.answered.is_some(),
+    // Known from its ask to be over there, or paid: a cancel of it leaves
+    // nothing to confirm. One that Link only approved can be cancelled yet.
+    let ended = match (asked.denied.as_ref().or(asked.open.as_ref()), &asked.answered) {
+        (Some((ask, _)), _) => over_at_link(way, ask).await,
+        (None, Some((ask, _))) => standing(way, ask).await.ok().flatten().is_some_and(|stands| stands.over || stands.paid),
+        (None, None) => false,
     };
-    if call == SpendCall::Cancel && !ended {
+    if ran && call == SpendCall::Cancel && !ended {
         way.link_called_off.note(id, way.clock.now());
     }
     if asked.denied.is_some() {
         return Some(DENIED_IN_INBOX);
     }
-    let ask = asked.open.map(|(ask, _)| ask).or_else(|| registry().get(id).filter(Watch::live).and_then(|w| w.ask));
+    // One followed still, once answered, asks nobody: nothing is held there.
+    let followed = || registry().get(id).filter(|w| asked.answered.is_none() && w.live()).and_then(|w| w.ask);
+    let ask = asked.open.as_ref().map(|(ask, _)| ask.clone()).or_else(followed);
     let told = match &ask {
         Some(ask) => match as_it_stands(way, ask).await {
             (Told::Denied, _) => return Some(DENIED_IN_INBOX),
@@ -1657,7 +1692,8 @@ async fn named_hold(way: &WayIn, thread: &ThreadId, call: SpendCall, argv: &[Str
         },
         None => Told::Gone,
     };
-    let unconfirmed = !ended
+    let unconfirmed = ran
+        && !ended
         && match call {
             SpendCall::Cancel => true,
             // While somebody is asked, their ask says how it stands.
@@ -2091,6 +2127,8 @@ struct Standing {
     hold: Option<&'static str>,
     /// Link's yes is kept on the part.
     approved: bool,
+    /// That yes says it is paid too, and not only approved.
+    paid: bool,
     /// Link's word that the request ended with no payment is kept on the
     /// part. The hub alone writes it, so it is known, and not asked again.
     over: bool,
@@ -2104,12 +2142,13 @@ impl Standing {
             let PartSpec::Spend { amount, currency, approval_status, next_action, .. } = &part.spec else { return None };
             let settles = approval_status.as_deref().and_then(spend_settles);
             let approved = settles == Some(true);
+            let paid = approved && !approval_status.as_deref().is_some_and(|status| status.trim().eq_ignore_ascii_case("approved"));
             let answer = part.answer.as_ref().map(|a| (matches!(a.value, pill_proto::AnswerValue::Yes), a.through != SPEND_PROVIDER_THROUGH));
             let named = next_action.as_ref().and_then(|next| HOLDS.into_iter().find(|kind| *kind == next.kind));
             // A yes kept with no answer was for other terms: the record's own
             // way of keeping one.
             let hold = named.or((approved && answer.is_none()).then_some(TERMS_CHANGED));
-            Some(Standing { rev: ask.rev, state: ask.state, amount: *amount, currency: currency.trim().to_owned(), hold, approved, over: settles == Some(false) && hold.is_none(), answer })
+            Some(Standing { rev: ask.rev, state: ask.state, amount: *amount, currency: currency.trim().to_owned(), hold, approved, paid, over: settles == Some(false) && hold.is_none(), answer })
         })
     }
 
@@ -3686,7 +3725,7 @@ mod tests {
 
     /// An ask open for `amount` of `currency`, held for `hold`.
     fn asked(amount: i64, currency: &str, hold: Option<&'static str>) -> Standing {
-        Standing { rev: Revision(1), state: AskState::Open, amount: Some(amount), currency: currency.to_owned(), hold, approved: false, over: false, answer: None }
+        Standing { rev: Revision(1), state: AskState::Open, amount: Some(amount), currency: currency.to_owned(), hold, approved: false, paid: false, over: false, answer: None }
     }
 
     /// What an ask is told of a request, as weighed against how it stands.
@@ -4074,11 +4113,19 @@ mod tests {
         assert!(!CalledOff::open(&dir).has("lsrq_0", later));
         again.note("lsrq_last", later + CALLED_OFF_FOR);
         assert_eq!(again.since.lock().unwrap().len(), 1, "those past their day are let go");
+        let files = || std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect::<Vec<_>>();
+        assert_eq!(files(), [CALLED_OFF_FILE], "nothing is left beside it");
         std::fs::write(dir.join(CALLED_OFF_FILE), "{ not json").unwrap();
         let none = CalledOff::open(&dir);
         assert!(!none.has("lsrq_last", later));
         none.note("lsrq_last", later);
         assert!(CalledOff::open(&dir).has("lsrq_last", later), "written over");
+        // Where it cannot be put in place, it is remembered all the same.
+        std::fs::remove_file(dir.join(CALLED_OFF_FILE)).unwrap();
+        std::fs::create_dir(dir.join(CALLED_OFF_FILE)).unwrap();
+        none.note("lsrq_unkept", later);
+        assert!(none.has("lsrq_unkept", later));
+        assert_eq!(files(), [CALLED_OFF_FILE], "nor is what was not put in place");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -4805,6 +4852,44 @@ mod tests {
             &["retrieve", "--interval", "lsrq_1"],
         ] {
             assert!(!word(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_only_has_link_cli_tell_of_itself_is_known_as_link_cli_knows_it() {
+        let tells = |words: &[&str]| only_tells_of_itself(&argv(&[&["spend-request", "cancel"][..], words].concat()));
+        for told in [
+            &["lsrq_1", "--help"][..],
+            &["--help", "lsrq_1"],
+            &["lsrq_1", "-h"],
+            &["lsrq_1", "--schema", "--format", "json"],
+            &["lsrq_1", "--llms"],
+            &["lsrq_1", "--llms-full"],
+            &["lsrq_1", "--version"],
+            &["lsrq_1", "--version", "--format", "json"],
+            &["lsrq_1", "--format", "json", "--help"],
+            &["lsrq_1", "--filter-output", "status", "-h"],
+            // Read past a lone `--`, as its other flags are.
+            &["--", "lsrq_1", "--help"],
+        ] {
+            assert!(tells(told), "{told:?}");
+        }
+        for ran in [
+            &["lsrq_1"][..],
+            &["lsrq_1", "--format", "json"],
+            // The value of the flag before it.
+            &["lsrq_1", "--filter-output", "--help"],
+            &["lsrq_1", "--filter-output", "-h", "--format", "json"],
+            &["--version", "lsrq_1"],
+            // No spelling of its own.
+            &["lsrq_1", "help"],
+            &["lsrq_1", "schema"],
+            &["lsrq_1", "--HELP"],
+            &["lsrq_1", "--help=true"],
+            &["lsrq_1", "--no-help"],
+            &["lsrq_1", "-v"],
+        ] {
+            assert!(!tells(ran), "{ran:?}");
         }
     }
 

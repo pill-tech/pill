@@ -74,8 +74,9 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     const spec = (props.part.spec ?? {}) as Row;
     return JSON.stringify([askId(), pid(), x().requestId, x().status, spec.next_action ?? null]);
   });
-  /** What a check said last, until the row itself moves on (`of`: as it stood when that was asked). */
-  const [checked, setChecked] = createSignal<{ said: string; of: string } | null>(null);
+  /** What a check said last, until the row itself moves on (`of`: as it stood when that was asked), and whether that settled
+   *  the ask (`done`): an ending it did not take leaves it waiting on the member. */
+  const [checked, setChecked] = createSignal<{ said: string; of: string; done: boolean } | null>(null);
   const status = () => {
     if (answer()) return answeredStatus(props.part, x());
     const last = checked();
@@ -86,6 +87,11 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   /** Let through, its end still to come: no clock runs on it either, its page is only there to look at, and Link takes no
    *  cancel of it, so there is no Deny. */
   const paying = () => !answer() && onItsWay(status());
+  /** A check heard it end before the row did: nothing is left to approve or deny, only to check again. */
+  const ended = () => {
+    const last = checked();
+    return !answer() && !!last && last.done && last.of === stands() && settled(last.said);
+  };
   const word = () => (held() ? { word: HELD_WORD(), fault: false } : statusWord(status()));
   /** The step above the actions: one Link waits on, or why its yes is held. After a no it says that Link did not cancel the
    *  request, or has not said, till the hub hears that it did: the payment may still go through. */
@@ -130,10 +136,10 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
       return void setWhy(plainWords(a.reason, failed) || failed);
     }
     const said = str(a.output.approval_status).toLowerCase();
-    if (said) setChecked({ said, of });
+    const done = a.output.settled !== false;
+    if (said) setChecked({ said, of, done });
     // Answered, the ask is read from the hub's record, which an older hub never says has moved.
     const heard = answer() ? askMoved(ask) : null;
-    const done = a.output.settled !== false;
     // One still not known to be cancelled is said to be just that: Link may not have been reached at all. The answer says the
     // same of one Link is now known to have let through, so which it is is read from the ask, as the check left it.
     const next = heard && !done ? await nextHeard(heard, part) : null;
@@ -299,13 +305,13 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
         <Show when={props.live || props.trail}>
           <div class="spa-acts">
             <Show when={props.live}>
-              <Show when={approveUrl()}>
+              <Show when={!ended() && approveUrl()}>
                 <Btn kind={verifying() || paying() ? undefined : "pri"} icon="i-open" onClick={() => open(approveUrl())}>
                   {held() || paying() ? t("asks.link.open") : t("asks.link.approve")}
                 </Btn>
               </Show>
               <CheckStatus />
-              <Show when={!paying() || busy() === "deny"}>
+              <Show when={(!paying() && !ended()) || busy() === "deny"}>
                 <Btn aria-busy={busy() === "deny" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void deny(e)}>
                   {t("asks.w.deny")}
                 </Btn>

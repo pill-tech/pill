@@ -337,6 +337,12 @@ fn the_hints_keep_card_numbers_out_of_the_conversation_and_runs_under_the_limit(
         let path = example.split("--output-file ").nth(1).unwrap().split(' ').next().unwrap();
         assert!(path.starts_with('/'), "an absolute output path: {example}");
     }
+    // What a call did to its request is read from its JSON alone.
+    for call in ["create", "update", "request-approval", "retrieve", "cancel"] {
+        let lead = format!("link-cli spend-request {call} ");
+        let shown: Vec<_> = examples.iter().filter(|e| e.starts_with(&lead)).collect();
+        assert!(!shown.is_empty() && shown.iter().all(|e| e.ends_with(" --format json")), "{call}: {shown:?}");
+    }
     // Proxied: the run's folder is deleted when it ends, so no card checkout there yet.
     assert!(notes.iter().any(|n| n.contains("another machine or a sandbox") && n.contains("not supported")), "{notes:?}");
     // Polling for approval ends inside a run's 120-second default.
