@@ -20,6 +20,7 @@ import { justLanded } from "../shell/behind";
 import { beforeLeave, phone, type Place } from "../route";
 import { besideOf, sameTarget, type Beside } from "../thread/besideStore";
 import "./sharedSurface.css";
+import { HOST_SLOT, SHARED_BOX } from "./sharedNames";
 import { noteSurfaceReparented } from "./surfaceMoves";
 
 type Check = (() => Promise<boolean>) | null;
@@ -417,14 +418,11 @@ export function SharedSurfaceHost(): JSX.Element {
   });
   return (
     <div class="dlv-park" aria-hidden="true" inert ref={(el: HTMLDivElement) => (park = el)}>
-      <div
-        class="dlv-shared"
-        ref={(el: HTMLDivElement) => {
-          box = el;
-          // A scroll does not bubble: heard on its way down.
-          el.addEventListener("scroll", onScrolled, { capture: true, passive: true });
-        }}
-      >
+      <div class={SHARED_BOX} ref={(el: HTMLDivElement) => {
+        box = el;
+        // A scroll does not bubble: heard on its way down.
+        el.addEventListener("scroll", onScrolled, { capture: true, passive: true });
+      }}>
         <Show when={key()} keyed>
           {(k) => (
             <DeliverableView
@@ -500,5 +498,5 @@ export function SharedSurface(props: SharedSurfaceProps): JSX.Element {
     const c = claim(slot, () => props);
     return () => release(c);
   });
-  return <div class="dlv-host-slot" ref={(el: HTMLDivElement) => (slot = el)} />;
+  return <div class={HOST_SLOT} ref={(el: HTMLDivElement) => (slot = el)} />;
 }

@@ -4,6 +4,7 @@
 
 import { beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
 const fits = (el, one) => one.trim().split(/(?=[.[#])/).every((p) => (p[0] === "." ? el.classes.includes(p.slice(1)) : p[0] === "[" ? el.attrs.has(p.slice(1, -1).split("=")[0]) : el.tag === p));
@@ -83,6 +84,8 @@ globalThis.MutationObserver = class {
   }
 };
 const F = await load("thread/besideFocus");
+// The shared surface's boxes by the names the app draws them with.
+const { SHARED_BOX, HOST_SLOT } = await load("deliverables/sharedNames");
 
 /** A press as Safari has it: the button is clicked, and the focus goes to the page (or stays where `leaves` says). */
 const press = (el, leaves = page.body) => {
@@ -122,6 +125,23 @@ function open({ beside = false } = {}) {
 const close = (gone) => gone()();
 const inert = () => pane.kids.filter((e) => e.hasAttribute("inert")).map((e) => e.classes[0]);
 
+/** The shared surface moved into `to`, as `moveBefore` has it: the focus in it stays. */
+const move = (shared, to) => {
+  const on = page.activeElement;
+  shared.remove();
+  to.append(shared);
+  page.activeElement = on;
+};
+
+test("the shared surface's boxes: drawn and laid out by the names they are looked for by", () => {
+  const read = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+  const css = read("deliverables/sharedSurface.css");
+  assert.ok(css.includes(`.${HOST_SLOT},.${SHARED_BOX}{display:contents}`), "the stylesheet's");
+  assert.ok(css.includes(`.dlv-page>.${HOST_SLOT}>.${SHARED_BOX}>.dlv{`), "the page's rule");
+  const surface = read("deliverables/sharedSurface.tsx");
+  for (const name of ["SHARED_BOX", "HOST_SLOT"]) assert.ok(surface.includes(`<div class={${name}} `), `${name}, as it is drawn`);
+});
+
 describe("over the pane", () => {
   test("the focus is in the file, the rest of the pane inert, what is drawn there meanwhile too; closed, all is back", () => {
     chip.focus();
@@ -147,7 +167,7 @@ describe("over the pane", () => {
       [(slot, shared) => (slot.append(shared), (page.activeElement = page.body)), "dlp", "the focus dropped by the move"],
       [() => {}, "dlp", "never claimed"],
     ]) {
-      const park = new El("dlv-park"), shared = new El("dlv-shared"), typing = new El("typing", { tag: "textarea" }), slot = new El("dlv-host-slot");
+      const park = new El("dlv-park"), shared = new El(SHARED_BOX), typing = new El("typing", { tag: "textarea" }), slot = new El(HOST_SLOT);
       page.body.append(park.append(shared.append(typing)));
       typing.focus();
       pane.append((box = new El("dlp")).append(slot));
@@ -162,17 +182,48 @@ describe("over the pane", () => {
     }
   });
   test("the focus in a file shown elsewhere, this frame with no slot for it: taken at once; gone before the file is in, nothing", async () => {
-    const shared = new El("dlv-shared"), typing = new El("typing", { tag: "textarea" });
+    const shared = new El(SHARED_BOX), typing = new El("typing", { tag: "textarea" });
     page.body.append(shared.append(typing));
     typing.focus();
     pane.append((box = new El("dlp")));
     F.focusInto(box);
     assert.equal(page.activeElement, box);
     typing.focus();
-    F.focusInto(box.append(new El("dlv-host-slot")));
+    F.focusInto(box.append(new El(HOST_SLOT)));
     box.remove();
     await null;
     assert.equal(page.activeElement, typing);
+  });
+  test("a second file opened with the focus in a control of the first: left there until its slot has the surface, then the second's", async () => {
+    for (const [then, why] of [
+      [(shared, slot, x) => (move(shared, slot), x.remove()), "the surface moved in, the first file's control gone from it"],
+      [(shared, slot) => (shared.remove(), slot.append(shared)), "moved without moveBefore: the focus dropped"],
+      [(shared, slot, x) => { const park = new El("dlv-park"); page.body.append(park); move(shared, park); park.setAttribute("inert", ""); page.activeElement = x; }, "parked, the focus still in it"],
+    ]) {
+      chip.focus();
+      const a = open();
+      const shared = new El(SHARED_BOX), x = new El("dlv-close", { tag: "button" }), from = new El(HOST_SLOT), slot = new El(HOST_SLOT);
+      box.append(from.append(shared.append(x)));
+      x.focus();
+      const at = F.openerNow();
+      assert.equal(at, null, `${why}: no opener`);
+      const first = box;
+      pane.append((box = new El("dlp")).append(slot));
+      F.keepOpener(pane, at);
+      F.focusInto(box);
+      const undo = F.coverPane(box);
+      assert.equal(page.activeElement, x, `${why}: not yet`);
+      then(shared, slot, x);
+      const after = a();
+      assert.equal(first.isConnected, false);
+      await null;
+      after();
+      assert.equal(page.activeElement, box, why);
+      undo();
+      box.remove();
+      F.besideGone(pane);
+      assert.equal(page.activeElement, chip, `${why}: closed onto what opened the first`);
+    }
   });
   test("turned from beside the pane: a focus lost or in the pane comes along, one the reader has elsewhere stays there", () => {
     const side = new El("sp-div");
@@ -287,6 +338,64 @@ describe("back to what opened it", () => {
     pane.remove();
     close(b);
     assert.equal(page.activeElement, page.body);
+  });
+  /** The file back from Expanded at its own address, the focus put in it there by `by`: `claimed`, its slot has the surface before the frame keeps its opener (in the app, after). */
+  const back = (by, claimed = false) => {
+    const full = new El("dlv-page"), shared = new El(SHARED_BOX), x = new El("dlv-beside", { tag: "button" }), slot = new El(HOST_SLOT);
+    page.body.append(full.append(shared.append(x)));
+    by(x);
+    const at = F.openerNow();
+    pane.removeAttribute("data-parked");
+    pane.append((box = new El("dlp")).append(slot));
+    if (!claimed) F.keepOpener(pane, at);
+    move(shared, slot);
+    full.remove();
+    if (claimed) F.keepOpener(pane, at);
+    const mine = box;
+    return () => (mine.remove(), () => F.besideGone(pane));
+  };
+  const INTO = [[(x) => x.focus(), "focused"], [(x) => press(x), "pressed (Safari)"]];
+  test("back from Expanded at its own address with the focus in the file: closed, on what opened it first, never on the file's own control", () => {
+    for (const [by, why] of INTO) for (const claimed of [false, true]) {
+      chip.focus();
+      const gone = open();
+      pane.setAttribute("data-parked", "");
+      close(gone);
+      const shut = back(by, claimed);
+      box.kids[0].kids[0].kids[0].focus();
+      close(shut);
+      assert.equal(page.activeElement, chip, `${why}, claimed first: ${claimed}`);
+    }
+  });
+  test("first drawn as it comes back from Expanded, nothing known to have opened it: closed, the message box; an opener pressed since, in the pane or out of it, is one", () => {
+    const side = new El("row", { tag: "a" });
+    page.body.append(side);
+    for (const [by, why] of INTO) {
+      let shut = back(by);
+      box.kids[0].kids[0].kids[0].focus();
+      close(shut);
+      assert.equal(page.activeElement, words, why);
+      for (const el of [side, chip]) {
+        shut = back(by);
+        key(page.body);
+        el.focus();
+        const after = shut();
+        const b = open({ beside: true });
+        after();
+        box.kids[0].focus();
+        close(b);
+        assert.equal(page.activeElement, el, `${why}: ${el.classes[0]}`);
+      }
+    }
+  });
+  test("the file's own control, still on the page elsewhere as the file closes, is never focused for it", () => {
+    const shut = back((x) => x.focus());
+    const shared = box.kids[0].kids[0], full = new El("dlv-page");
+    page.body.append(full);
+    move(shared, full);
+    page.activeElement = page.body;
+    close(shut);
+    assert.equal(page.activeElement, words);
   });
   test("a file's surface parked with the focus still in it, inert, is no reader's place", () => {
     chip.focus();

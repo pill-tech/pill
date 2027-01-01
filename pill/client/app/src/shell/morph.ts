@@ -13,6 +13,7 @@
 // (its Full screen slides), or less motion is asked, it is as it was before: `spatialTransition.ts`'s own.
 
 import { flush } from "solid-js";
+import { SHARED_BOX } from "../deliverables/sharedNames";
 import { plays } from "../kit/pieces";
 import { pressThrough } from "./morphPress";
 import { reducedMotion } from "./spatialTransition";
@@ -54,7 +55,7 @@ const surfaces = (root: ParentNode): HTMLElement | null => [...root.querySelecto
  * first on the page is not always it), or the one drawn anew in its frame. None named: the one on screen.
  */
 function following(el: HTMLElement | null | undefined): () => HTMLElement | null {
-  const frame = el?.closest<HTMLElement>(".akp-file, .dlv-shared");
+  const frame = el?.closest<HTMLElement>(`.akp-file, .${SHARED_BOX}`);
   return () => (el?.isConnected ? (live(el) ? el : null) : surfaces(frame?.isConnected ? frame : document));
 }
 

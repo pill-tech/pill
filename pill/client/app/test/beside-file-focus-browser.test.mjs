@@ -6,6 +6,9 @@
 // - A second file in the first's place closes onto what opened the first; so does one opened over the lineage, which
 //   steps aside for it and comes back.
 //
+// - Opened with the focus in a control of the first, the second file has it. Expanded at its own address and back, with the
+//   focus in the file, it still closes onto what opened it; the app loaded there, no control of the file counts as its
+//   opener. All with `moveBefore` and without it (Safari's).
 // - Ctrl+F finds in the file over the pane as it opens and once its words are pressed, and with nothing focused; beside
 //   it, in the one the focus is in, else the thread.
 // - A press that focuses no button (Safari's) still closes onto that button.
@@ -16,6 +19,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { openApp, ownThread } from "./browser.mjs";
 import { openOn } from "./cite-popover-lib.mjs";
+import { registerKept } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -66,6 +70,9 @@ const escape = async () => {
   for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
 };
 
+/** As Safari moves the shared surface: no `moveBefore`, so it is put in again and the focus in it drops. Until the page loads again. */
+const noMoveBefore = () => app.run(`(delete Element.prototype.moveBefore, typeof document.body.moveBefore === 'undefined')`);
+
 test("a tablet upright: over the thread, the file has the focus and the rest is inert; a second file keeps the first one's opener", async () => {
   await on(PORTRAIT);
   for (const how of ["×", "Escape", "scrim", "store"]) {
@@ -83,6 +90,20 @@ test("a tablet upright: over the thread, the file has the focus and the rest is 
       await gone();
     }
     assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" }, `${how}: back on what opened the first`);
+  }
+});
+
+test("a second file opened with the focus in a control of the first: the second has it, and closes onto what opened the first", async () => {
+  for (const moves of [true, false]) {
+    await on(PORTRAIT);
+    if (!moves) assert.ok(await noMoveBefore());
+    assert.ok(await focus(".lnc"));
+    await file("a.txt");
+    assert.ok(await focus(":scope>.dlp .dlv-shared .dlv-close"), "in the first file's own control");
+    await file("b.txt");
+    assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" }, `moveBefore: ${moves}`);
+    await pressX();
+    assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" }, `moveBefore: ${moves}`);
   }
 });
 
@@ -137,6 +158,84 @@ test("a window that narrows takes the focus into the file, and gives the thread 
   assert.equal((await seen()).inert, "none");
   await pressX();
   assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" });
+});
+
+const FULL = `document.querySelector('.dlv-page section.dlv')`;
+const kept = (name) => registerKept(app.hub, { project: null, thread: T, name, mime: "text/plain", bytes: Buffer.from("Words that come back.") });
+const press = (el) => app.run(`(() => { const b = ${el}; b.focus(); const had = document.activeElement === b; b.click(); return had; })()`);
+const full = async () => {
+  await app.until(`!!${FULL}?.querySelector('.dlv-close') && !${TH}`, 20_000);
+  await sleep(500);
+};
+const goFull = async (id) => {
+  await app.run(`(__pill.go({ project: null, screen: { kind: "deliverable", id: ${J(id)} } }), true)`);
+  await full();
+};
+const back = async (name) => {
+  await app.until(`!!${TH} && !!${DLP}?.querySelector('.dlv-close') && ${DLP}.querySelector('.dlv-title')?.textContent.includes(${J(name)})`, 20_000);
+  await sleep(500);
+};
+
+test("Expanded at its own address and back with the focus in the file: closed, the focus is on what opened the first", async () => {
+  const id = kept("returned.txt");
+  for (const moves of [true, false]) {
+    await on(DESKTOP);
+    if (!moves) assert.ok(await noMoveBefore());
+    assert.ok(await focus(".lnc"));
+    await file("first.txt");
+    await goFull(id);
+    assert.ok(await press(`${FULL}.querySelector('.dlv-beside')`), "Beside the thread, by its own button");
+    await back("returned.txt");
+    assert.ok(await press(`${DLP}.querySelector('.dlv-expand')`));
+    await full();
+    assert.ok(await app.run(`(() => { const x = ${FULL}.querySelector('.dlv-close'); x.focus(); const had = document.activeElement === x; history.back(); return had; })()`), "Back, the focus in the file");
+    await back("returned.txt");
+    assert.equal((await seen()).mode, "beside");
+    await pressX();
+    assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" }, `moveBefore: ${moves}`);
+  }
+});
+
+test("the app loaded at a file's own address, then beside its thread: closed, the message box; a file opened from the sidebar since closes onto the sidebar", async () => {
+  const id = kept("loaded.txt");
+  const ROW = `document.querySelector('.app.r27 .col .row')`;
+  for (const moves of [true, false]) {
+    for (const second of [false, true]) {
+      const why = `moveBefore: ${moves}, a second file: ${second}`;
+      await on(DESKTOP);
+      await goFull(id);
+      await app.run(`(globalThis.__before = true, location.reload(), true)`).catch(() => {});
+      await app.until(`!globalThis.__before && !!globalThis.__pill?.split`, 20_000);
+      await full();
+      if (!moves) assert.ok(await noMoveBefore());
+      assert.ok(await press(`${FULL}.querySelector('.dlv-beside')`), why);
+      await back("loaded.txt");
+      assert.equal((await seen()).mode, "beside", why);
+      if (second) {
+        assert.ok(await app.run(`(${ROW}.focus(), document.activeElement === ${ROW})`), `${why}: the sidebar has it`);
+        await file("since.txt");
+      }
+      await pressX();
+      if (second) assert.ok(await app.run(`document.activeElement === ${ROW}`), `${why}: ${J(await seen())}`);
+      else assert.deepEqual(await seen(), { mode: null, at: "words", inert: "none" }, why);
+    }
+  }
+});
+
+test("a tablet upright: Expanded at its own address and Back with the focus in the file, over the thread: closed, on what opened the first", async () => {
+  const id = kept("upright.txt");
+  for (const moves of [true, false]) {
+    await on({ ...PORTRAIT, touch: false });
+    if (!moves) assert.ok(await noMoveBefore());
+    assert.ok(await focus(".lnc"));
+    await file("upright.txt");
+    await goFull(id);
+    assert.ok(await app.run(`(() => { const x = ${FULL}.querySelector('.dlv-close'); x.focus(); const had = document.activeElement === x; history.back(); return had; })()`));
+    await back("upright.txt");
+    assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" }, `moveBefore: ${moves}`);
+    await pressX();
+    assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" }, `moveBefore: ${moves}`);
+  }
 });
 
 test("a window that narrows never takes the focus from outside the pane", async () => {

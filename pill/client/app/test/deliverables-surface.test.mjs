@@ -1526,6 +1526,8 @@ async function sharedSurfaceModule({ render = false } = {}) {
   stub(/import \{ morphing \} from "\.\.\/shell\/morph";/, "const morphing = () => false;");
   stub(/import \{ justLanded \} from "\.\.\/shell\/behind";/, "const justLanded = () => false;");
   stub(/import "\.\/sharedSurface\.css";/, "");
+  // The two class names, from their own module as it is.
+  stub(/import \{[^}]*\} from "\.\/sharedNames";/, readFileSync(resolve(APP, "src/deliverables/sharedNames.ts"), "utf8").replaceAll("export const", "const"));
   // Each plain re-insert counted (`surfaceMoves.ts`), as the test reads it.
   stub(/import \{ noteSurfaceReparented \} from "\.\/surfaceMoves";/, "const noteSurfaceReparented = () => void (globalThis.__surfaceReparented = (globalThis.__surfaceReparented ?? 0) + 1);");
   // The leave guard's reads (`surfaceLeaves`, waves/active #44160): no route, nothing beside.
