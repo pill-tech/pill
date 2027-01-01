@@ -26,6 +26,7 @@
 //! The index leaves out the copies it placed.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -34,8 +35,11 @@ use std::time::Duration;
 use pill_proto::wire::{
     NodeFrame, PastEntry, SessionBody, SessionPage, SessionRow, SessionShape, SessionsFrame, SourceFormat, SourceOrder, SourceState, SourceStateFrame,
 };
+use pill_platform::sealed_root::{FileIdentity, at::{self, Dir}};
 use rusqlite::{Connection, OptionalExtension, params};
 
+#[cfg(not(unix))]
+use crate::harness_tools::write_at;
 use crate::harness_tools::{HeldExclude, exclude_git, lexical_from};
 use crate::node::{Node, now_ms};
 use crate::past::{self, Head, Kind};
@@ -105,6 +109,10 @@ CREATE TABLE IF NOT EXISTS extra_folders (
 
 /// The line that keeps the node's `.pill` folders out of a repository.
 const EXCLUDE_LINE: &str = ".pill/";
+
+/// Where the copy of a session of the open format is placed in a thread's
+/// folder.
+const PILL_FOLDER: &str = ".pill";
 
 /// Added to `continued` after it was first made: the message whose turn
 /// opened with a session of the open format.
@@ -847,14 +855,18 @@ impl Sessions {
                 let copy = self.data.join("sessions").join(thread).join(name(&relative));
                 std::fs::create_dir_all(copy.parent().unwrap_or(&self.data))?;
                 std::fs::write(&copy, body()?)?;
-                let placed = Path::new(&folder).join(".pill").join(name(&relative));
+                let placed = Path::new(&folder).join(PILL_FOLDER).join(name(&relative));
                 anyhow::ensure!(!placed.exists(), "{} is there already", placed.display());
                 // Kept out of the repository the folder is in, before it is there.
                 exclude(|| self.db(), Path::new(&folder))?;
                 Continued { harness: harness.to_owned(), resume: String::new(), folder, copy, placed }
             }
         };
-        place(&done.copy, &done.placed)?;
+        if done.open_format() {
+            place_in_folder(&done.copy, &done.placed)?;
+        } else {
+            place(&done.copy, &done.placed)?;
+        }
         self.placed.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(done.placed.clone());
         self.remember(thread, source, session, &done)?;
         Ok(done)
@@ -1016,10 +1028,15 @@ impl Sessions {
             self.paths.inside(&continued.placed).map_err(|why| anyhow::anyhow!(why))?;
         }
         if continued.placed.symlink_metadata().is_err() && continued.copy.is_file() {
-            if continued.open_format() {
-                exclude(|| self.db(), Path::new(&continued.folder))?;
+            if !continued.open_format() {
+                return place(&continued.copy, &continued.placed);
             }
-            place(&continued.copy, &continued.placed)?;
+            exclude(|| self.db(), Path::new(&continued.folder))?;
+            // Where it cannot be (a `.pill` that is a link, say), the thread
+            // goes on without it: its first message held the session's end.
+            if let Err(err) = place_in_folder(&continued.copy, &continued.placed) {
+                tracing::warn!(thread, error = %err, "the copy of the session a thread goes on from was not placed again");
+            }
         }
         Ok(())
     }
@@ -1185,9 +1202,77 @@ fn place(copy: &Path, placed: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `.pill` a copy of a session of the open format is placed in, its
+/// name there, and the thread's folder it is in, both held open. What runs in
+/// the folder may write it (an Isolated VM shares it) and make `.pill` a link
+/// to anywhere on the machine: it is never opened through one. Made with
+/// `make` when it is not there.
+fn pill_folder(placed: &Path, make: bool) -> std::io::Result<(Dir, Dir, &OsStr)> {
+    let (Some(folder), Some(name)) = (placed.parent().and_then(Path::parent), placed.file_name()) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a place in a folder's `.pill`"));
+    };
+    let folder = at::open_root(&folder.canonicalize()?)?;
+    let pill = at::open_under(&folder, Path::new(PILL_FOLDER), make)?;
+    Ok((folder, pill, name))
+}
+
+/// [`place`], for the copy of a session of the open format, in the thread's
+/// folder ([`pill_folder`]).
+fn place_in_folder(copy: &Path, placed: &Path) -> anyhow::Result<()> {
+    let put = || -> std::io::Result<()> {
+        let (_, pill, name) = pill_folder(placed, true)?;
+        #[cfg(unix)]
+        {
+            let (Some(dir), Some(from)) = (copy.parent(), copy.file_name()) else {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            };
+            at::link_between(&at::open_path(dir)?, from, &pill, name).or_else(|_| at::symlink(copy, &pill, name))
+        }
+        // (No second name is given to a file relative to a folder held open:
+        // a copy, as [`same_file`] takes it there.)
+        #[cfg(not(unix))]
+        write_at(&pill, name, &std::fs::read(copy)?, 0o644)
+    };
+    put().map_err(|err| anyhow::anyhow!("{}: {err}", placed.display()))
+}
+
+/// [`unplace`], for the copy of a session of the open format. A `.pill` that
+/// cannot be looked in (a link, or what runs in the folder shut it) is left
+/// alone: it never keeps the thread from being archived.
+fn unplace_in_folder(copy: &Path, placed: &Path) -> anyhow::Result<bool> {
+    let looked = pill_folder(placed, false).and_then(|(folder, pill, name)| Ok((at::stat(&pill, name)?, folder, pill, name)));
+    let (now, folder, pill, name) = match looked {
+        Ok(found) => found,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(placed = %placed.display(), error = %err, "the `.pill` there could not be looked in: left alone");
+            }
+            return Ok(false);
+        }
+    };
+    let ours = match now.kind {
+        at::Kind::Link => at::read_link(&pill, name).is_ok_and(|target| target == copy),
+        at::Kind::File if cfg!(unix) => FileIdentity::of_path(copy).is_ok_and(|copy| copy == now.identity),
+        at::Kind::File => std::fs::metadata(copy).is_ok_and(|copy| copy.len() == now.len),
+        _ => false,
+    };
+    if !ours {
+        tracing::warn!(placed = %placed.display(), "what is there is not the node's copy: left alone");
+        return Ok(false);
+    }
+    at::remove_file(&pill, name).map_err(|err| anyhow::anyhow!("{}: {err}", placed.display()))?;
+    drop(pill);
+    // The `.pill` folder the node made in a thread's folder goes when empty.
+    let _ = at::remove_dir(&folder, OsStr::new(PILL_FOLDER));
+    Ok(true)
+}
+
 /// Take away what [`place`] put, if it is still the node's copy: the same
 /// file, or a link to it. Anything else at that name is left alone.
 fn unplace(copy: &Path, placed: &Path) -> anyhow::Result<bool> {
+    if placed.parent().and_then(Path::file_name) == Some(OsStr::new(PILL_FOLDER)) {
+        return unplace_in_folder(copy, placed);
+    }
     let Ok(meta) = placed.symlink_metadata() else {
         return Ok(false);
     };
@@ -1196,10 +1281,6 @@ fn unplace(copy: &Path, placed: &Path) -> anyhow::Result<bool> {
         return Ok(false);
     }
     std::fs::remove_file(placed).map_err(|err| anyhow::anyhow!("{}: {err}", placed.display()))?;
-    // The `.pill` folder the node made in a thread's folder goes when empty.
-    if let Some(dir) = placed.parent().filter(|dir| dir.file_name().is_some_and(|name| name == ".pill")) {
-        let _ = std::fs::remove_dir(dir);
-    }
     Ok(true)
 }
 
@@ -3961,6 +4042,39 @@ mod tests {
             }
             assert_eq!(std::fs::read_to_string(away.join("exclude")).unwrap(), "a\n.pill/\n");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `.pill` made a link to elsewhere on the machine is not followed: no
+    /// copy is placed where it leads, nor taken away from there, and the turn
+    /// goes on. One that is a folder has the copy, the same file as the
+    /// node's, and goes with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_is_neither_placed_nor_taken_away_through_a_linked_pill_folder() {
+        let dir = scratch("pill-linked").canonicalize().unwrap();
+        let (folder, away) = (dir.join("folder"), dir.join("away"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&away).unwrap();
+        std::os::unix::fs::symlink(&away, folder.join(".pill")).unwrap();
+        let (sessions, done) = gone_on_in(&dir.join("data"), &folder);
+        sessions.place_again("thr_open").unwrap();
+        assert!(std::fs::read_dir(&away).unwrap().next().is_none(), "nothing placed where the link leads");
+        std::fs::hard_link(&done.copy, away.join("past.jsonl")).unwrap();
+        assert!(!sessions.unplace("thr_open", false).unwrap());
+        assert!(away.join("past.jsonl").exists(), "nothing taken away where the link leads");
+
+        std::fs::remove_file(folder.join(".pill")).unwrap();
+        sessions.place_again("thr_open").unwrap();
+        assert!(same_file(&done.copy, &done.placed.symlink_metadata().unwrap()));
+        assert!(placed_for(&dir.join("data"), "thr_open", &done.placed));
+        assert!(sessions.unplace("thr_open", false).unwrap());
+        assert!(!folder.join(".pill").exists(), "the folder the node made goes when empty");
+        // Another's file of that name is left alone.
+        std::fs::create_dir(folder.join(".pill")).unwrap();
+        std::fs::write(&done.placed, "the member's\n").unwrap();
+        assert!(!sessions.unplace("thr_open", false).unwrap());
+        assert_eq!(std::fs::read_to_string(&done.placed).unwrap(), "the member's\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
