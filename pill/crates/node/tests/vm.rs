@@ -1577,7 +1577,8 @@ const NOT_ITS_PORT: &[u8] = b"server listening on http://127.0.0.1:9\n";
 /// an OpenCode that never started, whatever the guest says before that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opencode_that_does_not_start_in_the_vm_names_no_port_to_its_driver() {
-    let ends: [(&str, Option<(u8, &[u8])>); 5] = [
+    type Frame = (u8, &'static [u8]);
+    let ends: [(&str, Option<Frame>); 5] = [
         ("it is not there", Some((wire::NOT_FOUND, b"opencode"))),
         ("an older agent does not find it", Some((frames::ERROR, b"opencode could not start: not found"))),
         ("the guest fails", Some((frames::ERROR, b"no room"))),
