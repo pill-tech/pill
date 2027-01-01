@@ -234,7 +234,8 @@ test("the app goes to a page slow to answer: a healthy View stays until the app 
       const w = await openWindow("slow-going", DESKTOP);
       const seen = await goSlowly(w, slow);
       assert.deepEqual([seen.midway.gone, seen.midway.ready], [0, true], `still there, its own leave excused: ${J(seen)}`);
-      // The leave it says as the app goes may be heard just before the app's own pagehide: ended then, never told.
+      // The leave it says as the app goes may be heard just before the app's own pagehide: ended then, and no sooner, never told.
+      assert.ok(!seen.gone || seen.went - seen.gone < 250, `there until the app goes: ${J(seen)}`);
       assert.deepEqual(seen.told, []);
       await sleep(SETTLE + 300);
       assert.deepEqual(errorsOf(id), [], `gone ${i + 1} times`);
@@ -248,8 +249,9 @@ test("the app goes to a page slow to answer: a healthy View stays until the app 
 test("a View that navigates while the app waits on a page slow to answer: ended at once, and told once, before the app goes", async () => {
   const id = publish("slow-navigates");
   const slow = await slowPlace();
-  const w = await openWindow("slow-navigates", DESKTOP);
+  let w;
   try {
+    w = await openWindow("slow-navigates", DESKTOP);
     // Once the app's own going was heard in the View, and the leave it says for that excused.
     await w.inView(`addEventListener("beforeunload", () => setTimeout(() => { location.href = "/nowhere"; }, 300), { once: true })`);
     await sleep(200);
@@ -262,8 +264,8 @@ test("a View that navigates while the app waits on a page slow to answer: ended 
     await sleep(SETTLE + 300);
     assert.deepEqual(errorsOf(id).map((e) => [e.source, e.message]), [["runtime", LEFT]], "the hub keeps it");
   } finally {
-    await w.dispose();
-    slow.close();
+    slow.close(); // first: left open, it would keep this file from ending
+    await w?.dispose();
   }
 });
 
