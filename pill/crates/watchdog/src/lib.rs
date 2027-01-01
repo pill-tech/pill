@@ -509,7 +509,7 @@ pub const SHARED: &[&str] = &["app", "harnesses", "plugins", "cua"];
 /// to `<app>.failed`, each until the next swap of it ([`set_aside`]).
 pub const NODE_APP: &str = "PillNode.app";
 /// The node's program in [`NODE_APP`].
-const NODE_APP_PROGRAM: &str = "Contents/MacOS/pill-node";
+pub const NODE_APP_PROGRAM: &str = "Contents/MacOS/pill-node";
 
 /// A holding page: its title, what it says under it, and whether it is the
 /// one for phase `rolled_back`. It reloads itself once the hub is back, or
@@ -3214,7 +3214,9 @@ pub fn plan_with_overrides(install: &Path, staged: &Path, data: Option<&Path>, a
 }
 
 /// Where the staged [`NODE_APP`] goes, as [`plan`] says the rest: over `app`,
-/// the installed one the request names. Refused (`InvalidInput`) before
+/// the installed one the request names, its path written plainly (no `/` after
+/// it and no `.` in it: the system would follow a link named so, and
+/// `<app>.prev` would be a name inside the app). Refused (`InvalidInput`) before
 /// anything moves: one that is not the whole path of a real folder of that
 /// name (a link would be renamed, and the app it names left as it is); holds
 /// the install, the staging or the data folder; is in, or holds, what
@@ -3222,7 +3224,11 @@ pub fn plan_with_overrides(install: &Path, staged: &Path, data: Option<&Path>, a
 /// not write; or a staged one that is no app with the node's program.
 fn plan_node_app(install: &Path, staged: &Path, data: &Path, app: &str, planned: &[(String, String)]) -> std::io::Result<(String, String)> {
     use std::path::Component;
-    let at = Path::new(app);
+    let plain: PathBuf = Path::new(app.trim_end_matches(['/', '\\']))
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .collect();
+    let at = plain.as_path();
     let refused = |why: &str| Err(invalid(format!("the node's app ({app}) {why}")));
     if !at.is_absolute() || at.components().any(|c| c == Component::ParentDir) || at.file_name().is_none_or(|name| name != NODE_APP) {
         return refused(&format!("is not the whole path of a {NODE_APP}"));
@@ -3249,7 +3255,7 @@ fn plan_node_app(install: &Path, staged: &Path, data: &Path, app: &str, planned:
     }
     let Some(parent) = at.parent() else { return refused("has no folder") };
     may_swap_at("the node's app", at, parent, "mount its volume a folder above")?;
-    Ok((NODE_APP.to_owned(), app.to_owned()))
+    Ok((NODE_APP.to_owned(), at.display().to_string()))
 }
 
 /// What to do when release folder `name`'s default place is a mount
@@ -5537,9 +5543,56 @@ mod tests {
         fs::remove_file(&other).unwrap();
         std::os::unix::fs::symlink(&app, &other).unwrap();
         refuses(&data, &other, &[], "a folder of its own");
+        // Nor by a way of writing it that the system follows the link for.
+        for after in ["/", "//", "/.", "/./"] {
+            let named = format!("{}{after}", other.display());
+            assert!(
+                fs::symlink_metadata(&named).unwrap().is_dir(),
+                "the premise: {named}"
+            );
+            refuses(&data, Path::new(&named), &[], "a folder of its own");
+        }
         // The data in it, or a folder of the release's that holds it.
         refuses(&app.join("Contents"), &app, &[], "the hub's data folder");
         refuses(&data, &app, &[("app".to_owned(), "../share/pill".to_owned())], "one holds the other");
+        assert_eq!(node_in(&app).as_deref(), Some("node 1"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// However its path is written, the app is the one moved, and the old one
+    /// is kept beside it, never in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_nodes_app_named_with_a_slash_or_a_dot_after_it_is_swapped_as_itself() {
+        let dir = scratch("node-app-plain").canonicalize().unwrap();
+        let (install, staged) = staged_release(&dir);
+        let (share, data) = (dir.join("share/pill"), dir.join("data"));
+        fs::create_dir_all(&data).unwrap();
+        let app = node_app(&share, "1");
+        node_app(&staged, "2");
+        let plain = app.to_str().unwrap();
+        let plan = |named: &str| plan_node_app(&install, &staged, &data, named, &[]).unwrap();
+        for named in [
+            format!("{plain}/"),
+            format!("{plain}//"),
+            format!("{plain}/."),
+            format!("{plain}/./"),
+            format!("{}/./{NODE_APP}", share.display()),
+        ] {
+            assert_eq!(
+                plan(&named),
+                (NODE_APP.to_owned(), plain.to_owned()),
+                "{named}"
+            );
+        }
+        let planned = vec![plan(&format!("{plain}/."))];
+        let (swapped, added) = swap_planned(&install, &staged, planned, |_, _| Ok(())).unwrap();
+        assert_eq!(node_in(&app).as_deref(), Some("node 2"));
+        assert_eq!(
+            node_in(&share.join("PillNode.app.prev")).as_deref(),
+            Some("node 1")
+        );
+        unswap(&install, &swapped, &added).unwrap();
         assert_eq!(node_in(&app).as_deref(), Some("node 1"));
         let _ = fs::remove_dir_all(&dir);
     }

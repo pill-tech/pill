@@ -31,10 +31,10 @@ const ENTRIES_MOST: usize = 100_000;
 /// is unpacked; nothing is written through one.
 ///
 /// Refused: any other link of either kind, a device or a pipe, a path that is
-/// absolute or has `..` in it, the same file twice, and more than
-/// [`UNPACKED_MOST`] bytes or [`ENTRIES_MOST`] entries in all. A file is
-/// `0755` where the archive says it is a program and `0644` otherwise,
-/// whatever else its mode says.
+/// absolute or has `..` in it, the same file twice, a release whose one folder
+/// is that app, and more than [`UNPACKED_MOST`] bytes or [`ENTRIES_MOST`]
+/// entries in all. A file is `0755` where the archive says it is a program
+/// and `0644` otherwise, whatever else its mode says.
 pub fn unpack(tarball: &Path, staging: &Path, node_app: bool) -> Result<PathBuf, String> {
     unpack_within(tarball, staging, node_app, UNPACKED_MOST, ENTRIES_MOST)
 }
@@ -118,6 +118,10 @@ fn unpack_within(tarball: &Path, staging: &Path, node_app: bool, bytes_most: u64
     }
     let folders: Vec<PathBuf> = fs::read_dir(staging).map_err(failed)?.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
     match folders.as_slice() {
+        // The node's app goes in the release's folder; it is never that folder.
+        [only] if only.file_name().is_some_and(|name| name == NODE_APP) => {
+            Err(format!("the release file holds no folder but {NODE_APP}"))
+        }
         [only] if is_file(only.join(&hub)) => Ok(only.clone()),
         _ => Err("the release file holds no pill-hub".into()),
     }
@@ -354,6 +358,26 @@ mod tests {
             let inner = unpack(&tarball, &dir.staging(), false).unwrap();
             assert!(!inner.join("PillNode.app").exists(), "left in the archive");
         }
+    }
+
+    #[test]
+    fn a_release_whose_one_folder_is_the_nodes_app_is_refused() {
+        let dir = Scratch::new("app-top");
+        let hub = format!("PillNode.app/{}", pill_watchdog::hub_file_name());
+        let tarball = dir.tarball(&[
+            (&hub, Regular, 0o755, "hub"),
+            (
+                "PillNode.app/Contents/MacOS/pill-node",
+                Regular,
+                0o755,
+                "node",
+            ),
+        ]);
+        let said = unpack(&tarball, &dir.staging(), true).unwrap_err();
+        assert!(said.contains("no folder but PillNode.app"), "{said}");
+        // Where the app is left in the archive, nothing is there at all.
+        let said = unpack(&tarball, &dir.staging(), false).unwrap_err();
+        assert!(said.contains("no pill-hub"), "{said}");
     }
 
     #[cfg(unix)]

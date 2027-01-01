@@ -17,8 +17,9 @@
 //! migrated is put back: the old binary, the schema-23 record, the old hub
 //! up again, and the record the failed release migrated kept aside. And a
 //! hub that runs its machine's node from `PillNode.app`, as `install.sh` has
-//! it on macOS, updates that app with itself: put back with the rest, and
-//! left alone by a release that leaves the node running. (On Linux, where no
+//! it on macOS, updates that app with itself: put back with the rest, left
+//! alone by a release that leaves the node running, and a release whose app
+//! holds no node that runs never swapped in at all. (On Linux, where no
 //! signature is asked of it.)
 //!
 //! Unix only: its releases are `/bin/sh` wrappers, stopped by a `SIGTERM`.
@@ -553,15 +554,16 @@ fn a_release_that_dies_after_it_migrated_is_put_back_with_the_old_record() {
 }
 
 /// A `PillNode.app` in `dir` whose node writes `says` down beside `dir`'s
-/// lane each time it starts, then runs until its hub is gone. A link in it,
-/// as the real one has.
+/// lane each time it starts, then runs until its hub is gone; asked its
+/// version, it does `version` (shell), and is not taken as started. A link in
+/// it, as the real one has.
 #[cfg(target_os = "linux")]
-fn node_app(dir: &Path, started: &Path, says: &str) -> PathBuf {
+fn node_app(dir: &Path, started: &Path, says: &str, version: &str) -> PathBuf {
     let app = dir.join("PillNode.app");
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
     std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
     let node = app.join("Contents/MacOS/pill-node");
-    std::fs::write(&node, format!("#!/bin/sh\n# {says}\necho {says} >>'{}'\nexec cat >/dev/null\n", started.display())).unwrap();
+    std::fs::write(&node, format!("#!/bin/sh\n# {says}\nif [ \"$1\" = --version ]; then {version}; exit; fi\necho {says} >>'{}'\nexec cat >/dev/null\n", started.display())).unwrap();
     std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("../MacOS/pill-node", app.join("Contents/Resources/node")).unwrap();
     app
@@ -587,37 +589,141 @@ struct WithNodeApp {
     _scratch: Scratch,
 }
 
-/// A hub that runs its node from `PillNode.app` takes a release that holds a
-/// new one, whose hub dies after `dies_after_s` or not at all, and whose
-/// manifest is as `says` leaves it. Over once the node started last is `then`.
+/// A hub that runs its node from `PillNode.app`, and has found a release.
 #[cfg(target_os = "linux")]
-fn update_with_node_app(name: &str, dies_after_s: Option<u32>, says: impl FnOnce(&mut Manifest), then: &str) -> WithNodeApp {
-    let (hub, watchdog, next) = binaries();
-    let scratch = Scratch::new(name);
-    let (mirror, share, started) = (scratch.dir.join("mirror"), scratch.dir.join("share/pill"), scratch.dir.join("started"));
-    let app = node_app(&share, &started, "old");
-    publish_with(&mirror, TO, 5, &next, dies_after_s, SIGSTORE, Some(&|folder| drop(node_app(folder, &started, "new"))), says);
-    let lane = Lane::start_with_node(&scratch, &hub, &watchdog, &mirror, &app.join("Contents/MacOS/pill-node"));
-    let nodes = || std::fs::read_to_string(&started).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
-    wait("the old node", Duration::from_secs(30), || nodes().contains(&"old".to_owned()).then_some(()));
-    let mut client = lane.client();
-    wait("the release found", Duration::from_secs(30), || {
-        (client.get("read", json!({ "name": "fleet.status", "args": {} }))["available"]["version"] == TO).then_some(())
-    });
-    let (asked, before) = (common::now_ms(), nodes().len());
-    client.cmd("fleet.update_start", json!({})).expect("the rollout starts");
-    drop(client);
-    let last = lane.last(asked);
-    lane.healthy(if dies_after_s.is_some() { FROM } else { TO }, Duration::from_secs(60));
+struct FoundWithNodeApp {
+    /// Stopped before its folder goes.
+    lane: Lane,
+    share: PathBuf,
+    started: PathBuf,
+    scratch: Scratch,
+}
+
+#[cfg(target_os = "linux")]
+impl FoundWithNodeApp {
+    /// The release's app has a node that does `version` when asked for it
+    /// ([`node_app`]), or there is none in it; its hub dies after
+    /// `dies_after_s` or not at all, and its manifest is as `says` leaves it.
+    fn new(
+        name: &str,
+        dies_after_s: Option<u32>,
+        version: Option<&str>,
+        says: impl FnOnce(&mut Manifest),
+    ) -> Self {
+        let (hub, watchdog, next) = binaries();
+        let scratch = Scratch::new(name);
+        let (mirror, share, started) = (
+            scratch.dir.join("mirror"),
+            scratch.dir.join("share/pill"),
+            scratch.dir.join("started"),
+        );
+        let app = node_app(&share, &started, "old", &format!("echo pill-node {FROM}"));
+        let more = |folder: &Path| {
+            if let Some(version) = version {
+                node_app(folder, &started, "new", version);
+            }
+        };
+        publish_with(
+            &mirror,
+            TO,
+            5,
+            &next,
+            dies_after_s,
+            SIGSTORE,
+            Some(&more),
+            says,
+        );
+        let lane = Lane::start_with_node(
+            &scratch,
+            &hub,
+            &watchdog,
+            &mirror,
+            &app.join("Contents/MacOS/pill-node"),
+        );
+        let found = FoundWithNodeApp {
+            lane,
+            share,
+            started,
+            scratch,
+        };
+        wait("the old node", Duration::from_secs(30), || {
+            found.nodes().contains(&"old".to_owned()).then_some(())
+        });
+        let mut client = found.lane.client();
+        wait("the release found", Duration::from_secs(30), || {
+            (client.get("read", json!({ "name": "fleet.status", "args": {} }))["available"]
+                ["version"]
+                == TO)
+                .then_some(())
+        });
+        found
+    }
+
+    /// The nodes started so far, in turn.
+    fn nodes(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.started)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// A release whose app's node does `version`, taken. Over once the node
+/// started last is `then`.
+#[cfg(target_os = "linux")]
+fn update_with_node_app(
+    name: &str,
+    dies_after_s: Option<u32>,
+    version: &str,
+    says: impl FnOnce(&mut Manifest),
+    then: &str,
+) -> WithNodeApp {
+    let found = FoundWithNodeApp::new(name, dies_after_s, Some(version), says);
+    let (asked, before) = (common::now_ms(), found.nodes().len());
+    found
+        .lane
+        .client()
+        .cmd("fleet.update_start", json!({}))
+        .expect("the rollout starts");
+    let last = found.lane.last(asked);
+    found.lane.healthy(
+        if dies_after_s.is_some() { FROM } else { TO },
+        Duration::from_secs(60),
+    );
     // The hub that stays runs the node that is in place.
-    let nodes = wait("the node after it", Duration::from_secs(60), || Some(nodes().split_off(before)).filter(|nodes| nodes.last().is_some_and(|node| node == then)));
+    let nodes = wait("the node after it", Duration::from_secs(60), || Some(found.nodes().split_off(before)).filter(|nodes| nodes.last().is_some_and(|node| node == then)));
+    let FoundWithNodeApp { lane, share, scratch, .. } = found;
     WithNodeApp { last, nodes, lane, share, _scratch: scratch }
+}
+
+/// The names in `dir`, in order.
+#[cfg(target_os = "linux")]
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn the_nodes_app_is_updated_with_the_hub() {
-    let WithNodeApp { last, nodes, lane, share, _scratch } = &update_with_node_app("upgrade-node-app", None, |_| {}, "new");
+    let WithNodeApp {
+        last,
+        nodes,
+        lane,
+        share,
+        _scratch,
+    } = &update_with_node_app(
+        "upgrade-node-app",
+        None,
+        "echo pill-node 0.2.0",
+        |_| {},
+        "new",
+    );
     assert_eq!(last["result"], "done", "{last}\n{}", lane.log());
     assert_eq!(*nodes, ["new"], "the new hub runs the new node alone\n{}", lane.log());
     assert_eq!(node_of(&share.join("PillNode.app")).as_deref(), Some("new"));
@@ -627,7 +733,7 @@ fn the_nodes_app_is_updated_with_the_hub() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_nodes_app_is_put_back_with_the_hub() {
-    let WithNodeApp { last, lane, share, .. } = &update_with_node_app("upgrade-node-app-back", Some(3), |_| {}, "old");
+    let WithNodeApp { last, lane, share, .. } = &update_with_node_app("upgrade-node-app-back", Some(3), "echo pill-node 0.2.0", |_| {}, "old");
     assert_eq!((&last["result"], &last["problems"]), (&json!("rolled_back"), &json!([])), "{last}\n{}", lane.log());
     assert_eq!(node_of(&share.join("PillNode.app")).as_deref(), Some("old"));
     assert!(!share.join("PillNode.app.prev").exists());
@@ -635,15 +741,80 @@ fn the_nodes_app_is_put_back_with_the_hub() {
 }
 
 /// A release that is the hub's alone leaves this machine's node running, so
-/// the app that node runs in is neither moved nor replaced.
+/// the app that node runs in is neither moved nor replaced, and the release's
+/// is not looked at: here its node would not run.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_nodes_app_is_left_alone_by_a_release_that_is_the_hubs_alone() {
-    let WithNodeApp { last, lane, share, .. } = &update_with_node_app("upgrade-node-app-kept", None, |manifest| manifest.interrupts_threads = Some(false), "old");
+    let WithNodeApp {
+        last, lane, share, ..
+    } = &update_with_node_app(
+        "upgrade-node-app-kept",
+        None,
+        "exit 3",
+        |manifest| manifest.interrupts_threads = Some(false),
+        "old",
+    );
     assert_eq!(last["result"], "done", "{last}\n{}", lane.log());
     assert!(lane.log().contains("the hub alone: this machine's node runs on"), "the premise\n{}", lane.log());
     assert_eq!(node_of(&share.join("PillNode.app")).as_deref(), Some("old"));
-    let mut names: Vec<_> = std::fs::read_dir(share).unwrap().flatten().map(|e| e.file_name()).collect();
-    names.sort();
-    assert_eq!(names, ["PillNode.app"], "nothing beside it");
+    assert_eq!(names_in(share), ["PillNode.app"], "nothing beside it");
+}
+
+/// A release that stops this machine's node, and holds no app to start it from
+/// again, fails before the swap: the hub and its node run on, untouched.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_release_whose_app_has_no_node_that_runs_is_never_swapped_in() {
+    for (name, version, why) in [
+        ("exits", Some("echo it broke >&2; exit 3"), "it broke"),
+        ("other", Some("echo pill-node 0.1.9"), "not 0.2.0"),
+        ("none", None, "the release holds no PillNode.app"),
+    ] {
+        let found =
+            FoundWithNodeApp::new(&format!("upgrade-node-app-{name}"), None, version, |_| {});
+        let (lane, before) = (&found.lane, found.nodes());
+        let hub = std::fs::read(lane.install.join("pill-hub")).unwrap();
+        let mut client = lane.client();
+        client
+            .cmd("fleet.update_start", json!({}))
+            .expect("the rollout starts");
+        let status = wait("the hub's part failed", Duration::from_secs(120), || {
+            let status = client.get("read", json!({ "name": "fleet.status", "args": {} }));
+            assert_ne!(
+                status["hub"]["state"],
+                "done",
+                "{name}: {status}\n{}",
+                lane.log()
+            );
+            (status["hub"]["state"] == "failed").then_some(status)
+        });
+        assert!(lane.log().contains(why), "{name}: {status}\n{}", lane.log());
+        // Nothing was asked of the watchdog, and nothing moved.
+        for file in ["upgrade/request.json", "upgrade/last.json"] {
+            assert!(
+                !lane.data.join(file).exists(),
+                "{name}: {file}\n{}",
+                lane.log()
+            );
+        }
+        assert_eq!(
+            std::fs::read(lane.install.join("pill-hub")).unwrap(),
+            hub,
+            "{name}"
+        );
+        assert!(!lane.install.join("pill-hub.prev").exists(), "{name}");
+        assert_eq!(names_in(&found.share), ["PillNode.app"], "{name}");
+        assert_eq!(
+            node_of(&found.share.join("PillNode.app")).as_deref(),
+            Some("old"),
+            "{name}"
+        );
+        lane.healthy(FROM, Duration::from_secs(10));
+        assert_eq!(
+            found.nodes(),
+            before,
+            "{name}: the node was not started again"
+        );
+    }
 }

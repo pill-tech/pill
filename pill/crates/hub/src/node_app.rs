@@ -7,6 +7,9 @@
 //! update takes the release's app too: unpacked with the rest
 //! ([`crate::release_unpack`]), its signature checked here, and put in place
 //! of the installed one by `pill-watchdog` (`node_app` in `request.json`).
+//! Where it cannot be, the whole update fails, never the app alone: a node
+//! left behind in an old app, said in the log and nowhere else, is the fault
+//! this is here to end.
 //! A node that runs on its own swaps its app itself
 //! (`crates/node/src/update.rs`); the signature is held to the same here.
 
@@ -52,25 +55,41 @@ pub(crate) fn codesign() -> Option<&'static Path> {
     cfg!(target_os = "macos").then(|| Path::new(CODESIGN))
 }
 
-/// What the signatures say of putting a release's app over the installed one.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Fit {
-    /// It goes in.
-    Takes,
-    /// The release's is whole, but macOS would not take it for the installed
-    /// one, and drop every permission that was granted: the installed one is
-    /// left, and why.
-    Leaves(String),
+/// The installed app the hub's own update is to put the release's over, for a
+/// hub that runs its machine's node as `program`. None where it runs none from
+/// a [`NODE_APP`], or leaves it running (`hub_only`): that one runs from its
+/// app, which is then not looked at either. None too, said in the log, under a
+/// watchdog from before it could (`watchdog_swaps`): an install of that age
+/// takes the rest as it always did. An error fails the update.
+pub(crate) fn to_update(
+    program: Option<&Path>,
+    hub_only: bool,
+    watchdog_swaps: bool,
+) -> Result<Option<PathBuf>, String> {
+    let Some(program) = program.filter(|_| !hub_only) else {
+        return Ok(None);
+    };
+    let app = installed(program);
+    if watchdog_swaps {
+        return app;
+    }
+    match app {
+        Ok(None) => {}
+        Ok(Some(app)) => eprintln!("pill-hub: {} is not updated with the hub: the pill-watchdog running is from before it could be; start the hub's service again, and the next update takes it", app.display()),
+        Err(why) => eprintln!("pill-hub: the node's app is not updated with the hub: {why}"),
+    }
+    Ok(None)
 }
 
-/// Checks the release's app at `staged` with `codesign`, deep and strict: one
-/// whose signature does not hold is an error, and nothing of that release
-/// goes in. Then that it meets the designated requirement of the app
-/// `installed`, which is what macOS keeps the app's permissions by: an ad hoc
-/// build, or another signer's, does not, and nor does any where the installed
-/// one's cannot be read (an unsigned one). An installed app signed ad hoc has
-/// no requirement another build could meet, so the new one need only hold.
-pub(crate) async fn check(codesign: &Path, staged: &Path, installed: &Path) -> Result<Fit, String> {
+/// Checks the release's app at `staged` with `codesign`, deep and strict, and
+/// that it meets the designated requirement of the app `installed`, which is
+/// what macOS keeps the app's permissions by. An error, and nothing of that
+/// release goes in: its signature does not hold; it is an ad hoc build, or
+/// another signer's, and macOS would drop every permission it granted; or the
+/// installed one's signature or requirement cannot be read (an unsigned one).
+/// An installed app signed ad hoc has no requirement another build could meet,
+/// so the new one need only hold.
+pub(crate) async fn check(codesign: &Path, staged: &Path, installed: &Path) -> Result<(), String> {
     let whole = ["--verify", "--strict", "--deep"].map(OsStr::new);
     let held = run(codesign, &[&whole[..], &[staged.as_os_str()]].concat()).await?;
     if !held.ok {
@@ -78,21 +97,28 @@ pub(crate) async fn check(codesign: &Path, staged: &Path, installed: &Path) -> R
     }
     let signer = run(codesign, &[OsStr::new("-dvv"), installed.as_os_str()]).await?;
     if !signer.ok {
-        return Ok(Fit::Leaves(format!("the installed one's signature could not be read: {}", signer.complaint())));
+        return Err(format!("the signature of {} could not be read: {}: if it is unsigned, put a signed {NODE_APP} in its place", installed.display(), signer.complaint()));
     }
     // Said on standard error; read from both, so an empty one is not taken
     // for a word on it.
     if signer.err.lines().chain(signer.out.lines()).any(|line| line.trim() == "Signature=adhoc") {
-        return Ok(Fit::Takes);
+        return Ok(());
     }
     let said = run(codesign, &["-d", "-r-"].map(OsStr::new).into_iter().chain([installed.as_os_str()]).collect::<Vec<_>>()).await?;
     let requirement = said.out.lines().find_map(|line| line.trim().strip_prefix("designated => ")).map(str::trim).filter(|req| said.ok && !req.is_empty());
     let Some(requirement) = requirement else {
-        return Ok(Fit::Leaves(format!("the installed one's designated requirement could not be read: {}", said.complaint())));
+        return Err(format!(
+            "the designated requirement of {} could not be read: {}",
+            installed.display(),
+            said.complaint()
+        ));
     };
     let requirement = format!("={requirement}");
     let meets = run(codesign, &[&whole[..], &[OsStr::new("-R"), OsStr::new(&requirement), staged.as_os_str()]].concat()).await?;
-    Ok(if meets.ok { Fit::Takes } else { Fit::Leaves(format!("the release's is another signer's, and macOS would drop every permission it granted: {}", meets.complaint())) })
+    if !meets.ok {
+        return Err(format!("the release's {NODE_APP} is another signer's than {}, and macOS would drop every permission it granted: {}", installed.display(), meets.complaint()));
+    }
+    Ok(())
 }
 
 /// What `codesign` said.
@@ -120,13 +146,13 @@ async fn run(program: &Path, args: &[&OsStr]) -> Result<Said, String> {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(pub(crate) PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
+        pub(crate) fn new(name: &str) -> Scratch {
             let dir = std::env::temp_dir().join(format!("pill-hub-node-app-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
@@ -136,7 +162,7 @@ mod tests {
         /// An app at `at`, signed by `signer`: a team, `adhoc`, `unsigned`,
         /// `broken` (its seal does not hold), or `mute` (its requirement is
         /// not said).
-        fn app(&self, at: &str, signer: &str) -> PathBuf {
+        pub(crate) fn app(&self, at: &str, signer: &str) -> PathBuf {
             let app = self.0.join(at).join(NODE_APP);
             fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
             fs::write(app.join("Contents/MacOS/pill-node"), "node").unwrap();
@@ -145,9 +171,7 @@ mod tests {
         }
 
         /// A `codesign` that answers as macOS's does, by an app's `signer`.
-        fn codesign(&self) -> PathBuf {
-            use std::io::Write;
-            let at = self.0.join("codesign");
+        pub(crate) fn codesign(&self) -> PathBuf {
             let text = r#"#!/bin/sh
 for app; do :; done
 by=$(cat "$app/signer")
@@ -172,8 +196,15 @@ case "$1" in
     esac ;;
 esac
 "#;
-            // Written by a program of its own, so none another test starts
-            // meanwhile holds it open to write (`ETXTBSY`).
+            self.program("codesign", text)
+        }
+
+        /// A program of `text` at `at`. Written by a program of its own, so
+        /// none another test starts meanwhile holds it open to write
+        /// (`ETXTBSY`).
+        pub(crate) fn program(&self, at: &str, text: &str) -> PathBuf {
+            use std::io::Write;
+            let at = self.0.join(at);
             let mut writer = std::process::Command::new("/bin/sh").args(["-c", "cat >\"$1\" && chmod 755 \"$1\"", "sh"]).arg(&at).stdin(Stdio::piped()).spawn().unwrap();
             writer.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
             assert!(writer.wait().unwrap().success());
@@ -212,28 +243,68 @@ esac
         assert!(installed(&app.join(program)).unwrap_err().contains("MacOS is a link"));
     }
 
+    #[test]
+    fn an_app_that_cannot_be_updated_fails_the_update_only_where_it_was_to_be() {
+        let dir = Scratch::new("to-update");
+        let program = "Contents/MacOS/pill-node";
+        let app = dir.app("share", "TEAM");
+        let linked = dir.0.join("linked/PillNode.app");
+        fs::create_dir(dir.0.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&app, &linked).unwrap();
+        let (node, by_link, gone, bare) = (
+            app.join(program),
+            linked.join(program),
+            dir.0.join("gone/PillNode.app").join(program),
+            dir.0.join("bin/pill-node"),
+        );
+        assert_eq!(to_update(Some(&node), false, true), Ok(Some(app)));
+        assert!(to_update(Some(&by_link), false, true)
+            .unwrap_err()
+            .contains("is a link"));
+        assert!(to_update(Some(&gone), false, true).is_err());
+        // No app, or no node.
+        assert_eq!(to_update(Some(&bare), false, true), Ok(None));
+        assert_eq!(to_update(None, false, true), Ok(None));
+        for program in [&node, &by_link, &gone, &bare] {
+            assert_eq!(
+                to_update(Some(program), true, true),
+                Ok(None),
+                "left running: {}",
+                program.display()
+            );
+            assert_eq!(
+                to_update(Some(program), false, false),
+                Ok(None),
+                "an older watchdog: {}",
+                program.display()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_releases_app_goes_in_only_where_macos_keeps_what_it_granted() {
         let dir = Scratch::new("check");
         let codesign = dir.codesign();
         // (the release's signer, the installed one's, what comes of it)
         for (staged, here, said) in [
-            ("TEAM", "TEAM", "takes"),
-            ("TEAM", "adhoc", "takes"),
-            ("adhoc", "adhoc", "takes"),
+            ("TEAM", "TEAM", ""),
+            ("TEAM", "adhoc", ""),
+            ("adhoc", "adhoc", ""),
             ("adhoc", "TEAM", "another signer's"),
             ("OTHER", "TEAM", "another signer's"),
-            ("TEAM", "unsigned", "signature could not be read"),
-            ("TEAM", "mute", "designated requirement could not be read"),
-            ("broken", "TEAM", "refused"),
-            ("unsigned", "adhoc", "refused"),
+            ("TEAM", "unsigned", "put a signed PillNode.app in its place"),
+            ("TEAM", "mute", "the designated requirement of"),
+            ("broken", "TEAM", "sealed resource"),
+            ("unsigned", "adhoc", "sealed resource"),
         ] {
             let (new, old) = (dir.app("staged", staged), dir.app("share", here));
-            let fit = check(&codesign, &new, &old).await;
+            let fits = check(&codesign, &new, &old).await;
             match said {
-                "takes" => assert_eq!(fit, Ok(Fit::Takes), "{staged} over {here}"),
-                "refused" => assert!(fit.as_ref().is_err_and(|why| why.contains("sealed resource")), "{staged} over {here}: {fit:?}"),
-                why => assert!(matches!(&fit, Ok(Fit::Leaves(said)) if said.contains(why)), "{staged} over {here}: {fit:?}"),
+                "" => assert_eq!(fits, Ok(()), "{staged} over {here}"),
+                why => assert!(
+                    fits.as_ref().is_err_and(|said| said.contains(why)),
+                    "{staged} over {here}: {fits:?}"
+                ),
             }
         }
         assert!(check(&dir.0.join("no-codesign"), &dir.app("staged", "TEAM"), &dir.app("share", "TEAM")).await.is_err(), "never passed over");
