@@ -44,6 +44,7 @@ use pill_proto::sandbox_tunnel::{connection_names, is_one_hop};
 use pill_proto::{AccountState, Millis};
 use tokio::sync::mpsc;
 
+use crate::credentials::Whose as Holder;
 use crate::error::{Fault, Origin, Refusal, ORIGIN_HEADER, SHOULD_RETRY_HEADER};
 use crate::format::{self, find_usage_at, Format, Kept, ModelIn, Peek, PeekEvent, Reading, Route, SseScan};
 use crate::hub::{
@@ -1423,6 +1424,11 @@ async fn run(
             Sent::Answer(response, credential) => (response, credential),
             // The caller's own doing: nothing is held against anyone.
             Sent::Asker(stopped) => return Err(stopped),
+            // The account moved, or went, while its credential was asked
+            // for: what was said is of the account as it was, and nothing
+            // was sent. The request is looked at again by the accounts as
+            // they are (within the sends it has).
+            Sent::NoCredential(_) if has_moved(core, account).await => continue,
             Sent::NoCredential(CredentialError::SignIn(cause)) => {
                 // The account cannot be used until someone signs it in
                 // again. Look for another.
@@ -1725,6 +1731,13 @@ async fn run(
                 }
             }
             Verdict::Refused => {
+                // What an address refused says nothing of the account once
+                // it is reached at another: the key there is another too,
+                // and is neither renewed nor held against it for this.
+                if has_moved(core, account).await {
+                    kept = Some(response);
+                    continue;
+                }
                 // One renewal, shared by every request on this account.
                 // Only a renewal refused for good signs the account out: one
                 // that could not be had now passes it over for a while.
@@ -1746,13 +1759,22 @@ async fn run(
                     }),
                 };
                 if let Some(learned) = learned {
-                    core.hub.accounts.learned(&account.name, learned, now).await;
+                    // Looked at again: it may have moved while it renewed.
+                    if !has_moved(core, account).await {
+                        core.hub.accounts.learned(&account.name, learned, now).await;
+                    }
                 }
             }
         }
         core.recheck().await;
         kept = Some(response);
     }
+}
+
+/// Whether `account`, as a request took it, is no longer among the
+/// accounts: gone, made anew, or now with another address or credential.
+async fn has_moved(core: &Core, account: &AccountView) -> bool {
+    !Holder::of(account).is_in(&account.name, &core.hub.accounts.copy().await)
 }
 
 // ------------------------------------------------------- a provider's answer

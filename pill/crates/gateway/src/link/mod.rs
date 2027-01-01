@@ -251,6 +251,12 @@ pub(crate) enum ToHub {
         account: String,
         #[serde(default)]
         stale: Option<u64>,
+        /// The address it is to be sent to, as the gateway knows the
+        /// account: a hub whose account is reached at another by now gives
+        /// none. A gateway from before this leaves it out, and a hub from
+        /// before it passes it over.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
     },
     /// A secret, by its name.
     Secret {

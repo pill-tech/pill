@@ -25,23 +25,39 @@ const FAILED_FOR_MS: Millis = 5_000;
 /// A credential that could not be had is not asked for again for this long.
 const NONE_FOR_MS: Millis = 1_000;
 
-/// Which account a slot holds for: an account removed and added again
-/// under its name, or now naming another credential, is not the one whose
-/// credential the slot holds.
+/// Which account a credential is held for: an account removed and added
+/// again under its name, now naming another credential, or now reached at
+/// another address, is not the one it was had for. A credential is given
+/// for an address, and is never sent to another.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Whose {
+pub(crate) struct Whose {
     created_rev: pill_proto::Revision,
     kind: Option<AccountKind>,
     credential: String,
+    address: String,
 }
 
 impl Whose {
-    fn of(account: &AccountView) -> Whose {
+    pub(crate) fn of(account: &AccountView) -> Whose {
         Whose {
             created_rev: account.created_rev,
             kind: Some(account.kind),
             credential: account.credential.trim().to_owned(),
+            address: account.address.trim().to_owned(),
         }
+    }
+
+    /// Whether `account` is the one this was made of.
+    pub(crate) fn is(&self, account: &AccountView) -> bool {
+        self.created_rev == account.created_rev
+            && self.kind == Some(account.kind)
+            && self.credential == account.credential.trim()
+            && self.address == account.address.trim()
+    }
+
+    /// Whether `accounts` still has, under `name`, the one this was made of.
+    pub(crate) fn is_in(&self, name: &str, accounts: &[AccountView]) -> bool {
+        accounts.iter().any(|account| account.name == name && self.is(account))
     }
 }
 
@@ -81,15 +97,15 @@ impl Keeper {
     }
 
     /// The account's slot. One made for an account of that name that is
-    /// gone, or that named another credential, is let go and a new one
-    /// made: what it held is never put on this account's requests.
+    /// gone, that named another credential, or that was reached at another
+    /// address, is let go and a new one made: what it held is never put on
+    /// this account's requests.
     fn slot(&self, account: &AccountView) -> Arc<Slot> {
-        let whose = Whose::of(account);
         let mut slots = self.slots.lock().unwrap();
         match slots.get(&account.name) {
-            Some(slot) if slot.whose == whose => slot.clone(),
+            Some(slot) if slot.whose.is(account) => slot.clone(),
             _ => {
-                let slot = Arc::new(Slot { whose, ..Slot::default() });
+                let slot = Arc::new(Slot { whose: Whose::of(account), ..Slot::default() });
                 slots.insert(account.name.clone(), slot.clone());
                 slot
             }
@@ -116,14 +132,11 @@ impl Keeper {
         self.slots.lock().unwrap().remove(account);
     }
 
-    /// Lets go of what is held for every account not in `accounts`: an
-    /// account that is gone takes its credential with it.
+    /// Lets go of what is held for every account not in `accounts` as it
+    /// was held for: an account that is gone, or has moved to another
+    /// address, takes its credential with it.
     pub fn keep_only(&self, accounts: &[AccountView]) {
-        let mut slots = self.slots.lock().unwrap();
-        if slots.len() <= accounts.len() && slots.keys().all(|name| accounts.iter().any(|a| &a.name == name)) {
-            return;
-        }
-        slots.retain(|name, _| accounts.iter().any(|a| &a.name == name));
+        self.slots.lock().unwrap().retain(|name, slot| slot.whose.is_in(name, accounts));
     }
 
     /// The credential to put on a request now.
