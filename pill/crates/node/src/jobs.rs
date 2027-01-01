@@ -19,6 +19,10 @@
 //! own, out of it ([`crate::systemd_scope::start_job`]). Where no scope
 //! starts, only an update's `exec` in place spares it.
 //!
+//! The pack of a folder for a sandbox, which the hub runs in the background,
+//! gives way to what the machine's threads run: on Linux it leads a session
+//! of its own, whose share of the processors is lowered ([`lower_session`]).
+//!
 //! What a job detached may still hold the job's output open. A job no one
 //! stopped runs until that is closed too; one stopped ends once all that is
 //! its own is gone ([`LAST_OUTPUT`]), and what is printed there after it is
@@ -102,6 +106,17 @@ const SESSION_ASK: Duration = Duration::from_millis(250);
 /// detached (`setsid`), which is no part of it.
 #[cfg(unix)]
 const LAST_OUTPUT: Duration = Duration::from_millis(250);
+/// How nice the session of a job that gives way is to the others on its
+/// machine: as `nice -n 10` is to a process beside it, about a tenth of what
+/// each of them has while they want it, and all they leave.
+#[cfg(unix)]
+const LOW_SESSION_NICE: &str = "10";
+/// How many times that is asked, and how far apart, where the kernel says to
+/// ask again: from any but root it takes one in a tenth of a second in all.
+#[cfg(unix)]
+const LOWER_TRIES: usize = 20;
+#[cfg(unix)]
+const LOWER_AGAIN: Duration = Duration::from_millis(110);
 /// How much of what a stream first gave is kept: enough for `systemd-run` to
 /// say why it started no scope.
 const FIRST: usize = 1024;
@@ -1011,10 +1026,33 @@ async fn run_claimed<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     run_spawned(sink, job, command, folder, env).await;
 }
 
+/// Lowers the share of the processors the session `sid` has, one of a job of
+/// ours not yet waited for (so its id is no other's). Linux may share them
+/// out by session first, then within each (`sched_autogroup_enabled`), where
+/// a `nice` inside one takes nothing from it for another. Without that file,
+/// or refused, the session is left as it is. Where the `cpu` controller is
+/// enabled for the node's cgroup (as it may be for a systemd service), the
+/// kernel goes by cgroups and this is unused; in any other cgroup it counts.
+#[cfg(unix)]
+async fn lower_session(sid: i32) {
+    let file = format!("/proc/{sid}/autogroup");
+    for _ in 0..LOWER_TRIES {
+        match std::fs::write(&file, LOW_SESSION_NICE) {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => tokio::time::sleep(LOWER_AGAIN).await,
+            Err(err) => return tracing::debug!(error = %err, "a job's session keeps its share of the processors"),
+            Ok(()) => return,
+        }
+    }
+    tracing::debug!(tries = LOWER_TRIES, "a job's session keeps its share of the processors: the kernel said to ask again each time");
+}
+
 /// Unix: `sh -c` as the leader of a process group of its own, run to its
-/// end, and its group with it once stopped.
+/// end, and its group with it once stopped. One that gives way
+/// ([`pill_proto::sandbox_jobs::gives_way`]) leads a session of its own too
+/// on Linux, lowered as a whole ([`lower_session`]).
 #[cfg(unix)]
 async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, folder: std::path::PathBuf, env: Vec<(String, String)>) {
+    let low = cfg!(target_os = "linux") && pill_proto::sandbox_jobs::gives_way(&command);
     // Out of the node's own unit where it is a systemd service's, in place:
     // the same pid, group, streams and environment either way.
     let (spawned, scope) = crate::systemd_scope::start_job(&env, |scope| {
@@ -1036,7 +1074,15 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
             };
         }
         cmd.envs(env.iter().map(|(name, value)| (name, value)));
-        cmd.process_group(0);
+        if low {
+            // Its pid is its group's id too then, as with a group alone, and
+            // its session's: a stop, the ledger and the next start's sweep
+            // look for what is left of it there.
+            // SAFETY: `setsid` is async-signal-safe, and touches no memory.
+            unsafe { cmd.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+        } else {
+            cmd.process_group(0);
+        }
         cmd.spawn()
     });
     let mut child = match spawned {
@@ -1051,8 +1097,9 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     // Before it is waited for, so even one that has ended already still has
     // its session and its start time to be told by. On macOS `getsid` says
     // ESRCH of a child that exited and is not waited for yet, so then the
-    // node's own: the shell begins none, and always inherits it.
-    let sid = child.id().and_then(crate::process::sid_of).or_else(|| crate::process::sid_of(std::process::id()));
+    // node's own: there the shell begins none, and always inherits it. One
+    // that gives way began its own, named as its group is.
+    let sid = child.id().and_then(crate::process::sid_of).or_else(|| if low { (group > 0).then_some(group) } else { crate::process::sid_of(std::process::id()) });
     record_job(&job, group, sid);
     // A stop that came while it started ends it now.
     let stopped = {
@@ -1073,7 +1120,17 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     let (let_go, letting_go) = tokio::sync::watch::channel(None);
     let out = child.stdout.take().map(|o| read_out(sink.clone(), job.clone(), JobStream::Stdout, o, letting_go.clone()));
     let err = child.stderr.take().map(|e| read_out(sink.clone(), job.clone(), JobStream::Stderr, e, letting_go));
-    let status = child.wait().await;
+    let lowered = async {
+        if low {
+            lower_session(group).await;
+        }
+        std::future::pending().await
+    };
+    let status = tokio::select! {
+        biased;
+        never = lowered => never,
+        status = child.wait() => status,
+    };
     let ran = began.elapsed();
     // What it first said on stderr, once all it printed is handed over.
     let pumps = async {
@@ -1903,6 +1960,12 @@ mod tests {
         format!("job_01JD00000000000000000000{n:02}").parse().unwrap()
     }
 
+    /// An id no other test has: under `cargo test` they share one table.
+    #[cfg(target_os = "linux")]
+    fn id_of_its_own() -> JobId {
+        pill_proto::IdGen::new().id(1_700_000_000_000)
+    }
+
     #[cfg(unix)]
     fn alive(pid: i32) -> bool {
         // SAFETY: signal 0 only asks whether the process is there.
@@ -2599,6 +2662,146 @@ mod tests {
         }
     }
 
+    /// Starts the pack of a folder as job `job`, `packs` (a shell script) run
+    /// in the place of the node's own program. The folder is beside the node's
+    /// state, never in it: a pack refuses one that is.
+    #[cfg(target_os = "linux")]
+    fn start_pack(ground: &Ground, job: JobId, packs: &str) -> Seen {
+        use pill_proto::sandbox_jobs::{SANDBOX_PACKER_VAR, SANDBOX_PACKS_VAR, THREAD_STATE_VAR, pack_line};
+        const THREAD: &str = "thr_01JD0000000000000000000001";
+        std::fs::create_dir_all(ground.at("work")).unwrap();
+        std::fs::write(ground.at("work/a.txt"), "a").unwrap();
+        // Written by a program of its own, so no other test's child holds it
+        // open to write as it is run.
+        let script = format!("#!/bin/sh\ncd '{}' || exit 2\n{packs}\n", ground.dir.display());
+        let wrote = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script]).arg(ground.at("packer")).status().unwrap();
+        assert!(wrote.success());
+        let at = |name: &str| ground.at(name).to_string_lossy().into_owned();
+        let env = [(crate::process::MARK, ground.mark.clone()), (SANDBOX_PACKER_VAR, at("packer")), (SANDBOX_PACKS_VAR, at(&format!("state/packs/{THREAD}"))), (THREAD_STATE_VAR, at(&format!("state/threads/{THREAD}")))];
+        let seen = Seen::default();
+        spawn_with(seen.clone(), job, pack_line(Some(&at("work")), THREAD, "sandbox-test.tgz"), ground.dir.clone(), env.map(|(name, value)| (name.to_owned(), value)).to_vec());
+        seen
+    }
+
+    /// The niceness of the session `pid` is in, as the kernel shares the
+    /// processors out between sessions; none where it has no such thing.
+    #[cfg(target_os = "linux")]
+    fn session_nice(pid: i32) -> Option<i32> {
+        std::fs::read_to_string(format!("/proc/{pid}/autogroup")).ok()?.trim().rsplit_once("nice ")?.1.parse().ok()
+    }
+
+    /// A pack leads a session of its own, lowered as a whole; any other job
+    /// stays in the node's, which keeps its share. A stop, and the next start
+    /// after a crash, still find all that is the pack's: its group, and what
+    /// moved to another in its session.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pack_leads_a_lowered_session_of_its_own_and_ends_whole() {
+        if ran_on_its_own("a_pack_leads_a_lowered_session_of_its_own_and_ends_whole") {
+            return;
+        }
+        let ours = our_session().unwrap();
+        let our_nice = session_nice(ours);
+        let (pack, other) = (id_of_its_own(), id_of_its_own());
+        for by_next_start in [false, true] {
+            let mut ground = Ground::new();
+            let _attached = attach_ledger(&ground.dir);
+            let seen = start_pack(&ground, pack.clone(), MOVED);
+            let moved = tokio::select! {
+                moved = ground.pid("moved") => moved,
+                got = seen.until_ended() => panic!("the pack ended first: {got:?}"),
+            };
+            let group = group_of(&pack).await;
+            // SAFETY: a read-only syscall.
+            assert_ne!(unsafe { libc::getpgid(moved) }, group);
+            assert_eq!((crate::process::sid_of(group as u32), crate::process::sid_of(moved as u32)), (Some(group), Some(group)));
+            assert_ne!(group, ours);
+            assert_eq!(ground.recorded(&pack), Some((group, group)));
+            for _ in 0..400 {
+                if our_nice.is_none() || session_nice(moved) == Some(10) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!((session_nice(moved), session_nice(ours)), (our_nice.map(|_| 10), our_nice));
+            if by_next_start {
+                assert_eq!(recorded_orphans(&ground.dir).sessions, [(pack.to_string(), group)]);
+                let stopped = ground.stopped();
+                assert!(stopped.contains(&group) && stopped.contains(&moved), "{group} and {moved}: {stopped:?}");
+            } else {
+                stop(&StopJob { job: pack.clone() });
+            }
+            seen.until_ended().await;
+            // The sweep's signals reach the last of the group a moment later.
+            for _ in 0..200 {
+                if !group_alive(group) && !alive(moved) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!group_alive(group) && !alive(moved), "by the next start: {by_next_start}");
+            ground.until_forgotten(&pack).await;
+        }
+        let ground = Ground::new();
+        let seen = ground.job(other.clone(), "sleep 120".into());
+        let group = group_of(&other).await;
+        assert_eq!((crate::process::sid_of(group as u32), session_nice(group)), (Some(ours), our_nice));
+        stop(&StopJob { job: other });
+        seen.until_ended().await;
+    }
+
+    /// On one processor, a pack that would use all of it leaves most to a
+    /// command in a session of its own, as a harness runs a thread's. Only
+    /// where the kernel shares it out by session.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pack_leaves_the_processor_to_a_command_in_another_session() {
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        if read("/proc/sys/kernel/sched_autogroup_enabled").trim() != "1" || !read("/proc/self/cgroup").lines().any(|line| line == "0::/") {
+            return eprintln!("the processors are not shared out by session here: skipped");
+        }
+        // SAFETY: a set of processors is plain bits; each call is given its size.
+        let on_one = |pid: i32| unsafe {
+            let (mut may, mut one): (libc::cpu_set_t, libc::cpu_set_t) = (std::mem::zeroed(), std::mem::zeroed());
+            assert_eq!(libc::sched_getaffinity(0, size_of_val(&may), &mut may), 0);
+            let first = (0..libc::CPU_SETSIZE as usize).find(|cpu| libc::CPU_ISSET(*cpu, &may)).unwrap();
+            libc::CPU_SET(first, &mut one);
+            assert_eq!(libc::sched_setaffinity(pid, size_of_val(&one), &one), 0);
+        };
+        // The ticks it ran: the 14th and 15th fields, the name in brackets 2nd.
+        let ran = |pid: i32| read(&format!("/proc/{pid}/stat")).rsplit_once(") ").unwrap().1.split(' ').skip(11).take(2).map(|ticks| ticks.parse::<u64>().unwrap()).sum::<u64>();
+        let mut ground = Ground::new();
+        let job = id_of_its_own();
+        let seen = start_pack(&ground, job.clone(), "echo $$ > packing; while :; do :; done");
+        let pack = ground.pid("packing").await;
+        let mut beside = std::process::Command::new("sh");
+        beside.args(["-c", "while :; do :; done"]);
+        // SAFETY: `setsid` is async-signal-safe, and touches no memory.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut beside, || if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        let mut beside = beside.spawn().unwrap();
+        let command = beside.id() as i32;
+        ground.ends.push(command);
+        on_one(pack);
+        on_one(command);
+        for _ in 0..400 {
+            if session_nice(pack) == Some(10) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let before = (ran(pack), ran(command));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let (packed, worked) = (ran(pack) - before.0, ran(command) - before.1);
+        eprintln!("ticks on one processor: the pack {packed}, the command {worked}");
+        stop(&StopJob { job });
+        seen.until_ended().await;
+        let _ = beside.kill();
+        let _ = beside.wait();
+        assert!(worked > 3 * packed, "the pack ran {packed} ticks, the command {worked}");
+    }
+
     /// A stopped job ends once all that is its own is gone, though what it
     /// detached holds its output open, silent or never still; and that runs
     /// on, what it prints from then read and let go, never ended by a closed
@@ -2662,8 +2865,10 @@ mod tests {
             for by_node in [false, true] {
                 let mut ground = Ground::new();
                 let _attached = attach_ledger(&ground.dir);
-                let seen = ground.job(id(n), format!("{left}({SETSID} sh -c 'echo $$ > detached; exec sleep 120' </dev/null &); until [ -s detached ]; do sleep 0.02; done"));
+                let seen = ground.job(id(n), format!("{left}({SETSID} sh -c 'echo $$ > detached; exec sleep 120' </dev/null &); until [ -s detached ] && [ -e looked ]; do sleep 0.02; done"));
+                // The shell ends only once its group was seen here.
                 let group = group_of(&id(n)).await;
+                std::fs::write(ground.at("looked"), "").unwrap();
                 let detached = ground.pid("detached").await;
                 let_go(&id(n)).await;
                 assert!(!group_alive(group) && running_ids().contains(&id(n)));
