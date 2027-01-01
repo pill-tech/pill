@@ -1008,8 +1008,9 @@ describe("under a finger", () => {
     assert.deepEqual(await finger.run(`(${cut})(".fpr-fp .fpr-keep")`), []);
   });
 
-  test("the map on a phone and beside a thread: names on one line, never broken in a word or an extension, at any width", async () => {
-    for (const width of [320, 344, 360, 390, 430]) {
+  // A test a width: each opens the lab 20 times, and all five in one came near the runner's limit for a test.
+  for (const width of [320, 344, 360, 390, 430])
+    test(`the map on a phone and beside a thread, ${width} wide: names on one line, never broken in a word or an extension`, async () => {
       await finger.frame({ ...FRAMES.phone, width });
       for (const surface of ["thread", "mobile", "inbox", "card"])
         for (const state of ["github", "github-ready", "balanced", "gitlab", "forgejo"]) {
@@ -1020,9 +1021,10 @@ describe("under a finger", () => {
           for (const p of places) assert.ok(p.whole && p.name === p.says.split(", ")[0].split("/").pop(), `${at}: ${J(p)}`);
           assert.deepEqual(await finger.run(LAB_AUDIT), [], at);
         }
-    }
+    });
+
+  test("the audit sees a map's name broken over two lines, and one cut in its extension", async () => {
     await finger.frame(FRAMES.phone);
-    // The audit sees a name broken over two lines, and one cut in its extension, when there is one.
     await open(finger, { surface: "mobile", state: "github" });
     await finger.run(`(document.querySelector(".fpr-place-n").style.cssText = "display:block;white-space:normal;width:24px;overflow-wrap:anywhere", true)`);
     assert.ok((await finger.run(LAB_AUDIT)).some((f) => /on two lines/.test(f)));

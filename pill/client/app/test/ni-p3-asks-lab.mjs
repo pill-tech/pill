@@ -339,7 +339,8 @@ export async function openLab(page, url, { what = url, ms = 30_000, askMs = 5_00
   // Nothing of the last load is told of as this one's, from the call on; then again of what it said as its memory went.
   page.watch.reset();
   // The last page's shared memory let go of first, some 1 GB a load: a few loads in a row fill /dev/shm, and Chrome then
-  // refuses the next one's modules (ERR_INSUFFICIENT_RESOURCES). A page that cannot is told of by what follows.
+  // refuses the next one's modules (ERR_INSUFFICIENT_RESOURCES). Seen on Playwright's Chromium 151; the pinned Chrome 159
+  // does not do it, and loses nothing by this. A page that cannot is told of by what follows.
   await page.send("HeapProfiler.collectGarbage", {}, { timeoutMs: Math.min(askMs, ms) }).catch(() => {});
   page.watch.reset();
   // Why the navigation failed, and why the last look at the page did: refused, or never answered, as each says.

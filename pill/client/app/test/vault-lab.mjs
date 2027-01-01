@@ -8,13 +8,13 @@
 // (`status().rev`) `echo` ms after that, the row it changed (with that `rev` of its own) `rowsLate` ms later still, and with `line` "offline" a command is held, never refused, until
 // `__vaultSet({ line: "open" })`. `__vaultSet(change)` changes the world under a page that is drawn. Read by the contact sheet (test/vault-shots.mjs, in a browser). No hub.
 
-import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { appSheetImports } from "./app-sheets.mjs";
+import { inertRest } from "./lab-inert-rest.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
@@ -209,31 +209,9 @@ function labStubs() {
     load(id) {
       if (!id.startsWith("\0vault:")) return null;
       const key = id.slice(7);
-      return key === "css" ? appCss() : STUBS[key] + inertRest(key, STUBS[key]);
+      return key === "css" ? appCss() : STUBS[key] + inertRest(SRC, key, STUBS[key]);
     },
   };
-}
-
-/**
- * Every value the real module exports that its stand-in does not, as an inert function (never called by what the lab
- * draws): the app's modules grow exports the lab need not know of, and a module whose import names one missing would
- * stop the lab from loading at all.
- */
-function inertRest(key, stub) {
-  const file = ["ts", "tsx"].map((x) => resolve(SRC, `${key}.${x}`)).find((f) => existsSync(f));
-  if (!file) return "";
-  const real = readFileSync(file, "utf8");
-  const names = new Set();
-  for (const m of real.matchAll(/^export\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) names.add(m[1]);
-  for (const m of real.matchAll(/^export\s*\{([^}]*)\}(?!\s*from)/gm))
-    for (const part of m[1].split(",")) {
-      const t = part.trim();
-      if (!t || t.startsWith("type ")) continue;
-      names.add(t.split(/\s+as\s+/).pop().trim());
-    }
-  const have = new Set([...stub.matchAll(/export\s+(?:const|function|let)\s+([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
-  const missing = [...names].filter((n) => !have.has(n) && n !== "default");
-  return missing.length ? `\n${missing.map((n) => `export const ${n} = () => undefined;`).join("\n")}\n` : "";
 }
 
 /** The lab's Vite server, served on `port` for a browser. */
@@ -244,6 +222,9 @@ export async function vaultLabServer({ port = 0 } = {}) {
     logLevel: "error",
     appType: "spa",
     resolve: { alias: SYNC_ALIAS },
+    // This lab's page alone is scanned for dependencies. Vite scans every lab's by default, fails on their `virtual:` styles,
+    // then finds the dependencies mid-load and refuses the page a module (504): with no HMR to reload it, it never draws.
+    optimizeDeps: { entries: ["test/fixtures/vault-lab/main.tsx"] },
     server: { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
     plugins: [labStubs(), solid()],
     css: { postcss: { plugins: [] } },

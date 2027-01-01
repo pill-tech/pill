@@ -28,6 +28,8 @@ const server = await createServer({
   root: APP,
   logLevel: "error",
   appType: "custom",
+  // What this test loads alone is scanned for dependencies, not every lab's page (Vite's default, which fails on their styles).
+  optimizeDeps: { entries: ["src/craft/stage.ts", "src/craft/ring.ts"] },
   server: { middlewareMode: true, hmr: false, ws: false },
   plugins: [{ name: "engine-stood-in-for", enforce: "pre", load: (id) => (id.split("?")[0].endsWith("/src/craft/engine.ts") ? ENGINE : null) }],
   resolve: { alias: SYNC_ALIAS },

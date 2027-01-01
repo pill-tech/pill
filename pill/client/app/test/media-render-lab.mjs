@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { appSheetImports } from "./app-sheets.mjs";
+import { inertRest } from "./lab-inert-rest.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -122,7 +123,7 @@ export function labStubs() {
       if (!id.startsWith("\0mrl:")) return null;
       const key = id.slice(5);
       if (key === "css") return appCss();
-      return key === "@pill/sync" ? PILL_SYNC : STUBS[key];
+      return key === "@pill/sync" ? PILL_SYNC : STUBS[key] + inertRest(SRC, key, STUBS[key]);
     },
   };
 }
@@ -136,6 +137,10 @@ export async function labServer({ ssr = false, port = 0 } = {}) {
     root: APP,
     logLevel: "error",
     appType: ssr ? "custom" : "spa",
+    // This lab's page alone is scanned for dependencies. Vite scans every lab's by default, fails on their `virtual:` styles,
+    // then finds the dependencies mid-load and refuses the page a module (504): with no HMR to reload it, it never draws.
+    // The render test, which has no page, is served the same: both find the one cache.
+    optimizeDeps: { entries: ["test/fixtures/media-render-lab/main.tsx"] },
     server: ssr ? { middlewareMode: true, hmr: false, ws: false } : { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
     // One module of the package (`@pill/sync/uiPrefs`, the app's language) is its own source; the whole of it is stood in.
     resolve: { alias: SYNC_ALIAS.slice(0, 1) },

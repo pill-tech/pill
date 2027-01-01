@@ -164,8 +164,9 @@ export async function browser(chrome, finger) {
   /**
    * Sends the page to `url`, `said` begun again. Its garbage is collected first: until then the renderer can keep the
    * shared memory the last page's modules came through, about 1 GB a load of a lab. A few loads in a row fill /dev/shm,
-   * and Chrome then hangs or refuses the next one's modules (ERR_INSUFFICIENT_RESOURCES). A page that has not done it in
-   * 5 s, or cannot, is left all the same.
+   * and Chrome then hangs or refuses the next one's modules (ERR_INSUFFICIENT_RESOURCES). Seen on Playwright's Chromium
+   * 151; the pinned Chrome 159 does not do it, and loses nothing by this. A page that has not done it in 5 s, or cannot,
+   * is left all the same.
    */
   const goto = async (url) => {
     let timer;

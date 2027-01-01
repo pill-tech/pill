@@ -11,7 +11,8 @@ import solid from "@solidjs/vite-plugin";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const server = await createServer({ configFile: false, root: APP, logLevel: "error", appType: "custom", server: { middlewareMode: true, hmr: false, ws: false }, plugins: [solid()], resolve: { alias: SYNC_ALIAS }, ssr: { noExternal: true }, css: { postcss: { plugins: [] } } });
+// What this test loads alone is scanned for dependencies, not every lab's page (Vite's default, which fails on their styles).
+const server = await createServer({ configFile: false, root: APP, logLevel: "error", appType: "custom", optimizeDeps: { entries: ["src/craft/which.ts", "src/craft/capsules.ts"] }, server: { middlewareMode: true, hmr: false, ws: false }, plugins: [solid()], resolve: { alias: SYNC_ALIAS }, ssr: { noExternal: true }, css: { postcss: { plugins: [] } } });
 after(() => server.close());
 const { capsulesSaidBy, crafted } = await server.ssrLoadModule("/src/craft/which.ts");
 const { CAPSULES, capsuleIcon, capsuleOf, shownIcon } = await server.ssrLoadModule("/src/craft/capsules.ts");

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { appSheetImports } from "./app-sheets.mjs";
+import { inertRest } from "./lab-inert-rest.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -106,7 +107,7 @@ export function labStubs() {
       if (!id.startsWith("\0aki:")) return null;
       const key = id.slice(5);
       if (key === "css") return appCss();
-      return key === "@pill/sync" ? PILL_SYNC : STUBS[key];
+      return key === "@pill/sync" ? PILL_SYNC : STUBS[key] + inertRest(SRC, key, STUBS[key]);
     },
   };
 }
@@ -120,6 +121,9 @@ export async function labServer({ port = 0 } = {}) {
     root: APP,
     logLevel: "error",
     appType: "spa",
+    // This lab's page alone is scanned for dependencies. Vite scans every lab's by default, fails on their `virtual:` styles,
+    // then finds the dependencies mid-load and refuses the page a module (504): with no HMR to reload it, it never draws.
+    optimizeDeps: { entries: ["test/fixtures/asks-interactive-lab/main.tsx"] },
     server: { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
     plugins: [labStubs(), solid()],
     css: { postcss: { plugins: [] } },

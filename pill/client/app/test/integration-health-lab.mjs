@@ -140,6 +140,10 @@ export async function labServer({ port = 0 } = {}) {
     root: APP,
     logLevel: "error",
     appType: "spa",
+    // The pages this server is asked for alone are scanned for dependencies. Vite scans every lab's by default, fails on their
+    // `virtual:` styles, then finds the dependencies mid-load and refuses the page a module (504): with no HMR to reload it,
+    // it never draws. All three, as they share one cache: the first one served says what the others find in it.
+    optimizeDeps: { entries: ["integration-health-lab", "note-attach-lab", "setup-focus-lab"].map((lab) => `test/fixtures/${lab}/main.tsx`) },
     server: { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
     resolve: { alias: SYNC_ALIAS },
     plugins: [labStubs(), solid()],

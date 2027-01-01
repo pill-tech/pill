@@ -220,6 +220,11 @@ for (const finger of [false, true]) {
     for (const mode of MODES) {
       for (const [name, at] of SHOTS.filter(([n]) => !ONLY.length || ONLY.includes(n))) {
         const url = `${base}?${new URLSearchParams({ mode, ...at })}`;
+        // The last page's shared memory let go of first, as in `openLab` (ni-p3-asks-lab.mjs): on Playwright's Chromium 151 a
+        // few loads in a row fill /dev/shm. A page that has not done it in 5 s, or cannot, is left all the same.
+        let timer;
+        await Promise.race([b.send("HeapProfiler.collectGarbage").catch(() => {}), new Promise((r) => (timer = setTimeout(r, 5_000)))]);
+        clearTimeout(timer);
         b.said.length = 0;
         await b.send("Page.navigate", { url });
         const t0 = Date.now();

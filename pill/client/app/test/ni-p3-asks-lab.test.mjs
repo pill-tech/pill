@@ -241,6 +241,49 @@ test("a look at the page that is lost is made again; a navigation refused is sai
   assert.match(await navigating(undefined), /\n  navigation failed: Page\.navigate \(id \d+\): no answer from the browser after \d+ ms$/);
 });
 
+for (const [how, reply, opts, bound] of [
+  ["done", {}, {}, 5_000],
+  ["refused", { error: { message: "'HeapProfiler.collectGarbage' wasn't found" } }, {}, 5_000],
+  ["never answered, given up on after `askMs`", undefined, { ms: 5_000, askMs: 30 }, 30],
+  ["never answered, given up on after `ms` where that is less", undefined, { ms: 30, askMs: 5_000 }, 30],
+])
+  test(`the last page's garbage is collected before the next is opened, and nothing of either is told of as the next one's: ${how}`, async () => {
+    const before = timers();
+    const order = [];
+    const bounds = [];
+    const error = (value) => ({ method: "Runtime.consoleAPICalled", params: { type: "error", args: [{ value }] } });
+    const ws = stuckBrowser(() => undefined);
+    const { answer } = ws;
+    let page;
+    ws.answer = (m) => {
+      if (!page) return answer(m);
+      // What is still told of as each is sent; compared below, as a throw here is only a command not sent.
+      order.push([m.method, page.said.length, page.watch.asked.size]);
+      if (m.method === "HeapProfiler.collectGarbage") {
+        ws.say(error("the last page, as it went"));
+        ws.say(asks("late", "http://lab/of-the-last-page.js", "L0"));
+        return reply;
+      }
+      if (m.method === "Page.navigate") {
+        ws.say(error("this page"));
+        return { loaderId: "L1" };
+      }
+      return { result: { value: true } };
+    };
+    page = await labPage(ws);
+    const { send, watch: { reset } } = page;
+    page.watch.reset = () => (order.push("reset"), reset());
+    page.send = (method, params, more) => (method === "HeapProfiler.collectGarbage" && bounds.push(more?.timeoutMs), send(method, params, more));
+    ws.say(error("the last page"));
+    ws.say(asks("old", "http://lab/of-the-last-page.js", "L0"));
+    await openLab(page, "http://127.0.0.1:1/", opts);
+    assert.deepEqual(order, ["reset", ["HeapProfiler.collectGarbage", 0, 0], "reset", ["Page.navigate", 0, 0], ["Runtime.evaluate", 1, 0]]);
+    assert.deepEqual(bounds, [bound], "how long it is waited for");
+    assert.deepEqual(page.said, ["this page"]);
+    assert.equal(page.pending(), 0);
+    assert.equal(timers(), before);
+  });
+
 test("a test can end the wait itself, once it has seen enough", async () => {
   const page = await labPage(stuckBrowser(() => undefined, [asks("1", "http://lab/never.js")]));
   const { message } = await failure(openLab(page, "http://127.0.0.1:1/", { ms: 60_000, lookMs: 40, enough: () => page.watch.asked.size === 1 }));

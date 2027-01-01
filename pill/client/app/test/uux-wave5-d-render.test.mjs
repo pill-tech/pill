@@ -96,6 +96,8 @@ const server = await createServer({
   root: APP,
   logLevel: "error",
   appType: "custom",
+  // What this test loads alone is scanned for dependencies, not every lab's page (Vite's default, which fails on their styles).
+  optimizeDeps: { entries: ["test/fixtures/u5d-render/entry.tsx"] },
   server: { middlewareMode: true, hmr: false, ws: false },
   plugins: [stubs(), solid()],
   // `@pill/sync/<module>` is one module of the sync package alone, from its source, as the app's own config has it
