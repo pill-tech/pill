@@ -3220,6 +3220,41 @@ async fn a_wiki_only_block_never_replaces_the_full_opening_in_a_replay() {
     }
 }
 
+/// itm_01MB6MG68C8XFH05PZAVYQXF38: a thread so long that its last whole
+/// opening is on a message past what a replay reaches: the fresh session is
+/// still told its role and rules, once, before the words that fit; and where
+/// the new message carries them itself, no older copy goes.
+#[tokio::test]
+async fn a_replaced_session_keeps_its_role_however_old_the_full_opening_is() {
+    use Agy::*;
+    const TURNS: usize = 14;
+    const PLAN: [Agy; TURNS + 2] = {
+        let mut plan = [Completes; TURNS + 2];
+        plan[TURNS] = Refused;
+        plan
+    };
+    for rules in [11_000, 85_000] {
+        let (old, new) = (full_opening(rules, "a [v1]"), full_opening(rules, "a [v2]"));
+        let mut sent = vec![format!("{old}THE-TASK")];
+        sent.extend((1..TURNS).map(|n| format!("TURN-{n} {}", "w".repeat(7_900))));
+        sent.extend(["refused".to_owned(), "last".to_owned()]);
+        for last in ["last".to_owned(), format!("{new}last")] {
+            *sent.last_mut().unwrap() = last.clone();
+            let sent: Vec<&str> = sent.iter().map(String::as_str).collect();
+            let (history, prompt) = replayed_after_refusal(&PLAN, &sent).await;
+            let own = last.starts_with(&new);
+            assert!(prompt.contains("earlier messages omitted for length"), "{rules}");
+            assert!(!prompt.contains("THE-TASK"), "{rules}: its message is past the reach");
+            assert_eq!(prompt.matches("LAST-RULE").count(), 1, "{rules}, {own}: the rules, once");
+            let carried = history[0].0 == "user" && history[0].1.starts_with(&old) && history[0].1.len() < old.len() + 100;
+            assert_eq!(carried, !own, "{rules}: the opening alone, and first");
+            assert!(history.contains(&("user".into(), sent[TURNS - 1].into())), "{rules}");
+            assert!(prompt.ends_with(&format!("\n\n{last}")), "{rules}");
+            assert!(prompt.len() < 82_000 + new.len(), "{rules}: {}", prompt.len());
+        }
+    }
+}
+
 /// Openings that differ have a limit of their own: past it the older ones
 /// are left out, and the words under every one still go.
 #[tokio::test]

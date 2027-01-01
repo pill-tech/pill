@@ -8061,8 +8061,9 @@ fn session_cwd_matches(session_cwd: &str, cwd: &str) -> bool {
 /// host's openings are not counted: [`HISTORY_OPENINGS_CHARS`] is theirs.
 const HISTORY_REPLAY_CHARS: usize = 80_000;
 /// The host's openings ([`HOST_OPENING_TAG`]) one replay carries, newest
-/// first: one more goes only while those after it are under this together
-/// ([`drop_spent_openings`]).
+/// first: one more goes only while those after it are under this together,
+/// the new message's own among them. The newest full one goes whatever its
+/// age and theirs ([`settle_openings`]).
 const HISTORY_OPENINGS_CHARS: usize = HISTORY_REPLAY_CHARS / 2;
 /// One message's replayed text is cut past this, keeping its head. The host's
 /// opening a user message leads with ([`HOST_OPENING_TAG`]) is neither cut
@@ -8079,6 +8080,17 @@ const HISTORY_EDIT_MESSAGE_CHARS: usize = HISTORY_REPLAY_CHARS / 2;
 /// else it is written, so the first close is the block's own. Public for the
 /// host, which writes the block under this name.
 pub const HOST_OPENING_TAG: &str = "pill_instructions";
+/// The line the rules in that block stand under, after the role's text if it
+/// has any: what tells a full opening from a wiki index or a note sent alone
+/// ([`newest_full_opening`]). Public for the host, which writes it.
+pub const HOST_RULES_LINE: &str = "Rules:";
+/// How the project wiki's index in that block begins, always after the
+/// rules: a page's words under it are never the host's rules. Public for the
+/// host's tests, which hold the index's own words to it.
+pub const HOST_WIKI_LINE: &str = "Project wiki (";
+/// What stands for the words of a message too old for a replay, whose
+/// opening it carries all the same ([`settle_openings`]).
+const OPENING_ALONE: &str = "[The message after this block was omitted for length.]";
 /// How the tag of the block a host quotes an earlier conversation in begins,
 /// in the prompt of a run it starts fresh ([`SessionsEngine::start_fresh`]):
 /// from an edited message or in a fresh sandbox, and handed over from another
@@ -8346,35 +8358,88 @@ fn opening_len(role: MessageRole, text: &str) -> usize {
     }
 }
 
-/// Takes the openings a replay need not carry off `messages`, oldest first,
-/// and leaves the words under them. The host sends its opening again after
-/// each compaction and whenever a role or rule changes, so a chat can hold
-/// many, each as long as all the words a replay may take. Left out:
+/// Which of `openings`, newest first, is the newest full one: the role and
+/// the rules, not a wiki index, a note or a turn's own rules sent alone.
 ///
-/// - One a newer one says again: it starts the same and is at least half as
-///   long. The start is the block's first four lines (its tag, the host's
-///   words on what it is, a blank one, then the first line of what it
-///   holds: the role's). A block with only a wiki index or a note starts
-///   otherwise, so it never stands in for the one with the role and rules.
+/// It has the rules' line ([`HOST_RULES_LINE`]) before any wiki index. With
+/// a role's text before that line it is full. With none it starts as a
+/// turn's own rules do, and is full if at least half as long as the longest
+/// that has the line.
+fn newest_full_opening(openings: &[&str]) -> Option<usize> {
+    // Whether a role stands before its rules; `None` with no rules.
+    let role_first = |opening: &str| -> Option<bool> {
+        // Past the tag, the host's words on what the block is and a blank
+        // line.
+        let said = opening.splitn(4, '\n').nth(3)?;
+        if said.starts_with(HOST_WIKI_LINE) {
+            return None;
+        }
+        let wiki = said.find(&format!("\n{HOST_WIKI_LINE}")).unwrap_or(said.len());
+        let said = &said[..wiki];
+        if said.starts_with(&format!("{HOST_RULES_LINE}\n")) {
+            return Some(false);
+        }
+        said.contains(&format!("\n\n{HOST_RULES_LINE}\n")).then_some(true)
+    };
+    let ruled: Vec<_> = openings.iter().map(|opening| role_first(opening).map(|role| (role, opening.chars().count()))).collect();
+    let longest = ruled.iter().flatten().map(|(_, chars)| *chars).max()?;
+    ruled.iter().position(|ruled| ruled.is_some_and(|(role, chars)| role || chars * 2 >= longest))
+}
+
+/// Leaves the `omitted` oldest of `messages` out of a replay that goes
+/// before `prompt`, and takes off the rest the openings it need not carry,
+/// the words under them staying. The host sends its opening again after each
+/// compaction and whenever a role or rule changes, so a chat can hold many,
+/// each as long as all the words a replay may take. Left out:
+///
+/// - One a newer one says again, `prompt`'s own included: it starts the same
+///   and is at least half as long. The start is the block's first four lines
+///   (its tag, the host's words on what it is, a blank one, then the first
+///   line of what it holds: the role's). A block with only a wiki index or a
+///   note starts otherwise, so it never stands in for the one with the role
+///   and rules. The host writes those lines: `with_opening` and
+///   `OPENING_HEAD` in `pill/crates/node/src/drive.rs`.
 /// - Any past [`HISTORY_OPENINGS_CHARS`] of newer ones.
 ///
-/// The newest always stays.
-fn drop_spent_openings(messages: &mut Vec<(MessageRole, String, bool)>) {
+/// The newest full one ([`newest_full_opening`]) always goes, so a fresh
+/// session is never without its role and rules: however many short blocks
+/// came after it, and where its message is one of those left out, alone and
+/// first ([`OPENING_ALONE`] for the message). Only `prompt`'s own takes its
+/// place.
+fn settle_openings(messages: &mut Vec<(MessageRole, String, bool)>, omitted: usize, prompt: &str) {
+    let chars = |opening: &str| opening.chars().count();
+    let start = |opening: &str| opening.lines().take(4).collect::<Vec<_>>().join("\n");
+    let own = &prompt[..host_opening_len(prompt)];
+    let (ats, openings): (Vec<_>, Vec<_>) = std::iter::once((None, own))
+        .chain(messages.iter().enumerate().rev().map(|(at, (role, text, _))| (Some(at), &text[..opening_len(*role, text)])))
+        .filter(|(_, opening)| !opening.is_empty())
+        .unzip();
+    let full = newest_full_opening(&openings).and_then(|ix| ats[ix]);
     let mut kept: Vec<(String, usize)> = Vec::new();
-    for (role, text, _) in messages.iter_mut().rev() {
+    if !own.is_empty() {
+        kept.push((start(own), chars(own)));
+    }
+    for (at, (role, text, _)) in messages.iter_mut().enumerate().skip(omitted).rev() {
         let len = opening_len(*role, text);
         if len == 0 {
             continue;
         }
-        let start = text[..len].lines().take(4).collect::<Vec<_>>().join("\n");
-        let chars = text[..len].chars().count();
+        let (start, chars) = (start(&text[..len]), chars(&text[..len]));
         let said_again = kept.iter().any(|(newer, long)| *newer == start && long * 2 >= chars);
         let spent = kept.iter().map(|(_, long)| long).sum::<usize>() >= HISTORY_OPENINGS_CHARS;
-        if said_again || spent {
+        if full != Some(at) && (said_again || spent) {
             text.drain(..len);
         } else {
             kept.push((start, chars));
         }
+    }
+    let older = full.filter(|at| *at < omitted).map(|at| {
+        let (role, text, _) = &messages[at];
+        (*role, format!("{}{OPENING_ALONE}", &text[..opening_len(*role, text)]), false)
+    });
+    messages.drain(..omitted);
+    if let Some(older) = older {
+        messages.insert(0, older);
     }
     messages.retain(|(_, text, _)| !text.is_empty());
 }
@@ -8876,8 +8941,7 @@ impl Inner {
         // A single message over the whole budget still goes out (clipped).
         kept = kept.max(1.min(history.len()));
         let omitted = history.len() - kept;
-        history.drain(..omitted);
-        drop_spent_openings(&mut history);
+        settle_openings(&mut history, omitted, prompt);
         let history: Vec<_> = history
             .iter()
             .map(|(role, text, _)| serde_json::json!({ "role": role, "text": text }))
@@ -17543,7 +17607,7 @@ mod tests {
                 .enumerate()
                 .map(|(n, opening)| (User, format!("{opening}words {n}"), false))
                 .collect();
-            drop_spent_openings(&mut messages);
+            settle_openings(&mut messages, 0, "next");
             assert_eq!(messages.len(), openings.len());
             messages
                 .iter()
@@ -17577,8 +17641,78 @@ mod tests {
 
         let quoted = full("Do the work.", 100, "");
         let mut reply = vec![(Assistant, quoted.clone(), false), (User, quoted.clone(), false), (User, format!("{quoted}next"), false)];
-        drop_spent_openings(&mut reply);
+        settle_openings(&mut reply, 0, "next");
         assert_eq!(reply, [(Assistant, quoted.clone(), false), (User, format!("{quoted}next"), false)], "nothing under it: left out");
+    }
+
+    /// itm_01MB6MG68C8XFH05PZAVYQXF38: the newest opening with the role and
+    /// the rules always reaches the fresh session, once: however many short
+    /// blocks came after it, alone where its message is left out, and not at
+    /// all where the new message says it itself.
+    #[test]
+    fn the_newest_full_opening_always_reaches_the_replay_once() {
+        use MessageRole::{Assistant, User};
+        let block = |said: &str| format!("<{HOST_OPENING_TAG}>\nPill put this block here.\n\n{said}\n</{HOST_OPENING_TAG}>\n\n");
+        let index = |n: usize| format!("{HOST_WIKI_LINE}call wiki_read):\n- a [v{n}]");
+        let full = |role: &str, n: usize, v: usize| block(&format!("{role}\n\n{HOST_RULES_LINE}\n- {}\n\n{}", "r".repeat(n), index(v)));
+        let check_in = |n: usize| block(&format!("Check-in: thread {n} says it does {}", "w".repeat(3_000)));
+        let settled = |sent: &[String], omitted: usize, prompt: &str| -> Vec<String> {
+            let mut messages: Vec<_> = sent.iter().map(|text| (User, text.clone(), false)).collect();
+            settle_openings(&mut messages, omitted, prompt);
+            messages.into_iter().map(|(_, text, _)| text).collect()
+        };
+        let alone = |opening: &str| format!("{opening}{OPENING_ALONE}");
+
+        for n in [100, 11_000, HISTORY_REPLAY_CHARS + 5_000] {
+            let (old, new) = (full("Do the work.", n, 1), full("Do the work.", n, 2));
+            let (old_task, new_task) = (format!("{old}one"), format!("{new}two"));
+            let words = ["three".to_owned(), "four".to_owned()];
+            let sent = [&[old_task.clone(), new_task.clone()][..], &words].concat();
+            // Its message left out: it goes alone, and first.
+            assert_eq!(settled(&sent, 2, "next"), [alone(&new), "three".into(), "four".into()], "{n}");
+            assert_eq!(settled(&sent, 1, "next"), [new_task.clone(), "three".into(), "four".into()], "{n}: in reach, no older one");
+            // The new message says it: no older copy, in reach or not.
+            for prompt in [format!("{new}next"), format!("{old}next")] {
+                assert_eq!(settled(&sent, 0, &prompt), ["one", "two", "three", "four"], "{n}");
+                assert_eq!(settled(&sent, 2, &prompt), ["three", "four"], "{n}");
+            }
+            // The new message says only an index or a note: it still goes.
+            for prompt in [block(&index(3)), check_in(99)] {
+                assert_eq!(settled(&sent, 2, &format!("{prompt}next"))[0], alone(&new), "{n}");
+            }
+            // Short blocks past the openings' limit never push it out.
+            let mut many = vec![new_task.clone()];
+            many.extend((0..20).map(|n| format!("{}w{n}", check_in(n))));
+            let replay = settled(&many, 0, "next");
+            assert_eq!(replay[0], new_task, "{n}");
+            let notes = replay.iter().filter(|text| text.contains("Check-in")).count();
+            assert!((10..20).contains(&notes), "{n}: {notes} of them, as far as the limit goes");
+            assert_eq!(replay.last(), many.last(), "{n}");
+            assert_eq!(settled(&many, 1, "next")[0], alone(&new), "{n}");
+        }
+
+        // Another role since, however much shorter: the newest is it.
+        let (plan, work) = (format!("{}one", full("Plan.", 30_000, 1)), full("Do the work.", 2_000, 2));
+        assert_eq!(settled(&[plan.clone(), format!("{work}two"), "three".into()], 2, "next"), [alone(&work), "three".into()]);
+        // The new message is another role's: only its own goes.
+        assert_eq!(settled(&[plan.clone(), "three".into()], 1, &format!("{work}next")), ["three"]);
+        // No full one: an index longer than it, a page under it with a rules
+        // line of its own, and a turn's rules alone.
+        let page = format!("{}\n\nProject rules:\n# Rules\n\n{HOST_RULES_LINE}\n- {}", index(3), "p".repeat(40_000));
+        for other in [block(&page), block(&format!("Check-in: due.\n\n{page}")), block(&format!("{HOST_RULES_LINE}\n- one of the turn's"))] {
+            let sent = [format!("{work}one"), format!("{other}two"), "three".into()];
+            assert_eq!(settled(&sent, 2, "next"), [alone(&work), "three".into()], "{}", &other[..120]);
+            assert_eq!(settled(&sent, 0, "next"), sent);
+        }
+        assert_eq!(settled(&[format!("{}one", check_in(1)), "two".into()], 1, "next"), ["two"], "none to carry");
+        // No role: the rules lead, and a turn's own never stand for them.
+        let bare = block(&format!("{HOST_RULES_LINE}\n- {}", "r".repeat(9_000)));
+        let turns = block(&format!("{HOST_RULES_LINE}\n- one of the turn's"));
+        assert_eq!(settled(&[format!("{bare}one"), format!("{turns}two"), "three".into()], 2, "next"), [alone(&bare), "three".into()]);
+        // A reply that writes such a block carries none of the host's.
+        let mut reply = vec![(Assistant, format!("{work}one"), false), (User, "two".to_owned(), false)];
+        settle_openings(&mut reply, 1, "next");
+        assert_eq!(reply, [(User, "two".to_owned(), false)]);
     }
 
     /// itm_01MAM1E12JE3RHFWQE5SKX2K4B: an edit's message (a handoff's too)
