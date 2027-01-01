@@ -485,6 +485,10 @@ test("notes on a to-do's and a cell's words: those kept before keep their place,
       });
     })()`);
     const placed = async (notes, where) => {
+      // Read once the page's fonts are in and a frame is drawn with them: a number follows its words as they move (the
+      // code font arriving makes their lines taller) with the next frame, and between the two it is where they were.
+      await app.run("(globalThis.__drawn = false, document.fonts.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(() => (__drawn = true)))), true)");
+      await app.until("__drawn", 10_000);
       const got = await spots(notes);
       console.log(`${where}: ${got.filter((s) => s.off && Math.max(...s.off) <= 1).length} of ${notes.length} numbers by their own words, ${got.filter((s) => s.covers).length} over a box`);
       assert.deepEqual(got.filter((s) => !s.off || Math.max(...s.off) > 1), [], `${where}: a number away from its words`);

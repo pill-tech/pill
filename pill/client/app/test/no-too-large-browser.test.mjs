@@ -152,6 +152,15 @@ test("a long table open as the page turns right to left, and back, is drawn agai
   // Read from its middle on, so the part on screen is neither the first drawn nor the last.
   await app.run(`(() => { const b = document.querySelector(${J(`${DLV} .dla-md`)}); b.scrollTop = b.scrollHeight / 2; return true; })()`);
   await sleep(1000);
+  // Turned once the browser has told what the scroll brought on screen, as it does with the frame it draws it in: a part
+  // this long can take longer than that to lay out.
+  await app.run(`(() => {
+    const r = document.querySelector(${J(`${DLV} .dla-md`)}).getBoundingClientRect(), words = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest(".dla-md-part").querySelector(".pz-w");
+    globalThis.__told = false;
+    new IntersectionObserver((seen, w) => { if (seen.some((e) => e.isIntersecting)) (w.disconnect(), (__told = true)); }).observe(words);
+    return true;
+  })()`);
+  await app.until("__told", 20_000);
   try {
     for (const [dir, want] of [["rtl", ltr.cells], ["ltr", 0]]) {
       await app.run(`(() => {
