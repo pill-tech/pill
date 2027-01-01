@@ -2,7 +2,7 @@
 //! restart would cut: a turn running, or agents a harness runs in the
 //! background between turns (model work, as Claude Code's subagents). A
 //! command or shell left running alone (a dev server) holds no model and
-//! never holds an update back.
+//! never holds an update back; the restart ends it, and its thread is told.
 //!
 //! In-process, a node of its own over the engine's stand-in harness, so the
 //! drain is run on it directly. A process of its own: it sets `HOME` and the
@@ -212,6 +212,10 @@ fn the_drain_waits_for_background_agents_and_never_for_commands_left_running() {
         assert!(took < Duration::from_secs(2), "{took:?}");
         assert!(counts.lock().unwrap().is_empty(), "nothing said to wait on: {:?}", counts.lock().unwrap());
         assert!(node.engine.holds_work(&chat), "and the command still runs");
+        // Yet the restart ends it with its harness: its thread is told.
+        assert_eq!(node.keep_interrupted_background(), 1, "the command the stop cuts is kept");
+        let owed = node.store().ended_work(&serving).unwrap().expect("its next turn is told");
+        assert!(owed.contains("> - mock-long-bg · sleep 600"), "{owed}");
         node.engine.shutdown().await;
     });
     second.shutdown_timeout(Duration::from_secs(10));

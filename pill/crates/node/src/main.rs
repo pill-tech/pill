@@ -850,12 +850,12 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
             let _ = tokio::task::spawn_blocking(pill_node::integrations::end_held_browsers).await;
         }),
     );
-    // The background agents the engine's stop cuts (model work with no turn
-    // running: an update's drain waited for them up to its bound) are kept,
-    // so the next start tells each thread what was cut, and why.
+    // The background work the engine's stop cuts is kept, so each thread is
+    // told what was cut, and why: agents (an update's drain waited for them
+    // up to its bound) and commands left running (it never waits for those).
     let cut = node.keep_interrupted_background();
     if cut > 0 {
-        tracing::warn!(threads = cut, why = %node.stop_why(), "node stopping: background work still asking the model is cut; its threads are told at the next start");
+        tracing::warn!(threads = cut, why = %node.stop_why(), "node stopping: background work still running is cut; its threads are told");
     }
     // The engine keeps to its budget itself, stage by stage; the bound
     // around it only catches what its own bounds cannot.

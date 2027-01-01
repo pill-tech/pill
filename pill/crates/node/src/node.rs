@@ -2530,8 +2530,11 @@ impl Node {
     /// agents of their harness's own working in the background with no turn
     /// running ([`engine::Engine::holds_model_work`]), at least as many as
     /// last said to the hub ([`Link::active_work_count`]). Commands and
-    /// shells left running alone (a dev server) never count: they hold no
-    /// model and outlive a restart. What an update's drain waits on.
+    /// shells left running alone (a dev server) never count, so one nobody
+    /// ends never holds an update back: what an update's drain waits on. The
+    /// restart still ends those the harness runs, with its process, and their
+    /// threads are told ([`Node::keep_interrupted_background`]); only what
+    /// left the harness's process group runs on.
     pub fn active_work_count(&self) -> usize {
         // Each thread's chat in one read, never its list of tools; what the
         // engine holds of each is in memory. A turn waiting to begin holds
@@ -2542,11 +2545,16 @@ impl Node {
     }
 
     /// Keep, for the next start, every thread whose harness still holds
-    /// work in the background that asks the model ([`engine::Engine::holds_model_work`]:
-    /// agents of its own, or a wake turn due): the engine's stop, next, cuts
-    /// it. Called before it, as the stop begins;
-    /// the next start tells each thread ([`tell_interrupted_background`]).
-    /// Returns how many were kept.
+    /// work in the background, commands and shells
+    /// ([`engine::Engine::holds_work`]) as much as what asks the model
+    /// ([`engine::Engine::holds_model_work`]: agents of its own, or a wake
+    /// turn due): the engine's stop, next, cuts it. Called once, before it,
+    /// as the stop begins. The next start says so in each thread's transcript
+    /// ([`tell_interrupted_background`]), and the thread's next turn is told
+    /// ([`Store::note_ended_work`], noted here and not at that start, which
+    /// may say it more than once). A slot left draining runs in a chat of its
+    /// own, never listed here: its loss is told by
+    /// [`crate::handoff::recover_lost_drains`]. Returns how many were kept.
     pub fn keep_interrupted_background(&self) -> usize {
         let why = self.stop_why();
         let cut: Vec<crate::store::InterruptedBackground> = self
@@ -2554,11 +2562,17 @@ impl Node {
             .thread_chats()
             .unwrap_or_default()
             .into_iter()
-            .filter(|(_, chat)| self.engine.holds_model_work(chat))
+            .filter(|(_, chat)| self.engine.holds_work(chat) || self.engine.holds_model_work(chat))
             .map(|(thread, chat)| crate::store::InterruptedBackground { thread, tasks: self.engine.draining_work(&chat), why: why.clone(), at: now_ms() })
             .collect();
+        for interrupted in &cut {
+            let note = crate::handoff::stopped_work_note(&interrupted.tasks, &interrupted.why);
+            if let Err(err) = self.store().note_ended_work(&interrupted.thread, &note) {
+                tracing::warn!(thread = %interrupted.thread, error = %err, "the background work this stop cuts could not be noted for the thread's next turn, which is not told");
+            }
+        }
         if let Err(err) = self.store().keep_interrupted_background(&cut) {
-            tracing::warn!(error = %err, threads = cut.len(), "the background agents this stop cuts could not be kept; their threads are not told");
+            tracing::warn!(error = %err, threads = cut.len(), "the background work this stop cuts could not be kept; their threads' transcripts do not say it");
             return 0;
         }
         cut.len()
@@ -2815,7 +2829,7 @@ pub fn mark(config: &Config) -> String {
 mod tests {
     use super::*;
 
-    /// The note a thread gets for background agents a stop cut: why, and
+    /// The note a thread gets for background work a stop cut: why, and
     /// each task on one quoted line, at most twelve named.
     #[test]
     fn an_interrupted_background_note_says_why_and_lists_the_tasks_bounded() {

@@ -2114,7 +2114,9 @@ impl Store {
 
     /// Notes what the thread's next turn is told of background work that
     /// ended with its harness's process
-    /// ([`crate::handoff::ended_work_note`]), after what it is owed already:
+    /// ([`crate::handoff::ended_work_note`], or
+    /// [`crate::handoff::stopped_work_note`] where the node's stop ended it),
+    /// after what it is owed already:
     /// kept until a turn is given it ([`Store::clear_ended_work`]), so one
     /// that never begins, or that is told nothing (a compaction), leaves it
     /// to the next.
@@ -2137,7 +2139,7 @@ impl Store {
         Ok(())
     }
 
-    /// Keep, for the node's next start, the threads whose background agents
+    /// Keep, for the node's next start, the threads whose background work
     /// this stop cuts ([`InterruptedBackground`]): in place of any kept
     /// before, none when `cut` is empty.
     pub fn keep_interrupted_background(&self, cut: &[InterruptedBackground]) -> anyhow::Result<()> {
@@ -5003,9 +5005,9 @@ const INTERRUPTED_BACKGROUND_KEY: &str = "interrupted_background_v1";
 /// than this says nothing of it any more.
 pub const INTERRUPTED_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// A thread whose harness's background work (agents of its own, or a wake
-/// turn due, with no turn running) a stop of the node cut: kept for the next
-/// start, which tells the thread so.
+/// A thread whose harness's background work (commands left running, agents
+/// of its own, or a wake turn due) a stop of the node cut: kept for the next
+/// start, which says so in the thread's transcript.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InterruptedBackground {
     pub thread: ThreadId,

@@ -350,7 +350,7 @@ fn when(at: Millis) -> String {
 pub fn brief(generation: u64, handoff: Option<&str>, lines: &[BriefLine]) -> String {
     let head = format!(
         "[Continuity brief from pill.dev] This thread's harness session was rotated: session #{} -> #{}. \
-         It is the same thread: its contacts, channels, routines and history are unchanged, and nothing that was running was stopped.",
+         It is the same thread: its contacts, channels, routines and history are unchanged; this rotation itself stopped nothing that was running.",
         generation + 1,
         generation + 2,
     );
@@ -1340,6 +1340,9 @@ mod tests {
         assert!(said.len() <= BRIEF_MOST_BYTES);
         let none = brief(0, None, &[]);
         assert!(none.contains("session #1 -> #2") && none.contains("No handoff note"));
+        // It speaks for the rotation alone: a stop of the node before it may
+        // have cut work, which the node says above the brief.
+        assert!(none.contains("; this rotation itself stopped nothing that was running.") && !none.contains("nothing that was running was stopped"), "{none}");
     }
 
     /// P2-3: words from outside (a contact's, another thread's, pill.dev's

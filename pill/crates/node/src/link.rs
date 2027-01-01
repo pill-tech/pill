@@ -1764,7 +1764,9 @@ impl Link {
 
     /// How many threads, as last said, run a turn or hold model work in the
     /// background (`holds_work`: agents of their own). Commands and shells
-    /// left running alone (`holds_background`) never count: what an update
+    /// left running alone (`holds_background`) never count, though the
+    /// restart ends them with their harness (their threads are told,
+    /// [`crate::node::Node::keep_interrupted_background`]): what an update
     /// waits on before it restarts the node.
     pub fn active_work_count(&self) -> usize {
         let states = self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
