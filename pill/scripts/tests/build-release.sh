@@ -647,6 +647,11 @@ check "an entry whose link points elsewhere does not check out" bash -c ". '$kru
 check "an entry of another key does not check out" bash -c ". '$krun'; ! libkrun_cache_valid '$kc/$key1' '$key7'"
 check "a half-written entry (no sums) does not check out" bash -c "mkdir -p '$tmp/half'; . '$krun'; ! libkrun_cache_valid '$tmp/half' '$key7'"
 exits "libkrun.sh: an unknown argument" 2 kr -- --out "$tmp/k9" --fast
+: >"$klog"
+exits "libkrun.sh --test, a cache given" 0 kr PILL_RELEASE_MODE=fast -- --test --cache-dir "$kc"
+says_text "  ... runs the patches' tests" "$klog" "cargo test --locked -p krun-devices"
+check "  ... and builds no library" sh -c "! grep -q 'cargo build' '$klog'"
+exits "libkrun.sh --test takes no --out" 2 kr -- --test --out "$tmp/k9"
 
 # A cache entry with an extra file: restored, the named files alone (M2).
 : >"$klog"

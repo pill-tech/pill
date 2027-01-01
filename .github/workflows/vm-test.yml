@@ -86,6 +86,7 @@ jobs:
       - name: The helpers' own tests
         run: |
           set -euo pipefail
+          bash pill/crates/node/vm/krun/libkrun.sh --test
           (cd pill/crates/node/vm/krun && LIBKRUN_LIB_DIR="$RUNNER_TEMP/libkrun/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/libkrun/lib" cargo test --locked)
           (cd pill/crates/node/vm/net && go test ./...)
           (cd pill/crates/node && cargo test --locked -p pill-vm-guest -p pill-vm-wire)
