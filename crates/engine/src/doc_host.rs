@@ -12258,7 +12258,9 @@ mod sent_message_tests {
                     !rig.core.sessions.turn_in_flight(CHAT) && rig.was_told("AGENTS") == 1
                 }).await;
 
-                rig.handle.queue_paused.store(way != "the drain", Ordering::Release);
+                if way != "the drain" {
+                    rig.pause().await;
+                }
                 let row = Rig::row("m-1", "THEIRS", &[]);
                 match way {
                     "a run" => rig.send(&Rig::run("c-2", "m-1", "THEIRS")),
