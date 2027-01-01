@@ -4304,6 +4304,13 @@ impl SessionsEngine {
         }
     }
 
+    /// The commands whose marks are on `message_id`: what is dispatched under
+    /// it takes one of them, whoever's message it is.
+    pub(crate) fn cancelled_commands(&self, chat_id: &str, message_id: &str) -> Vec<String> {
+        let marks = lock(&self.inner.cancelled_sends);
+        marks.iter().filter(|mark| mark.of_message(chat_id, message_id)).map(|mark| mark.command.clone()).collect()
+    }
+
     /// For tests: [`Self::cancel_sent_command`] of messages each sent by a
     /// command of the same id. A Stop marks what it finds pending by its
     /// command ([`crate::doc_host::DocHost::cancel_pending_prompt`]).

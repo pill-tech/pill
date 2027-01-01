@@ -9,13 +9,13 @@
 //! - A run it starts in a chat runs as that chat is set (its harness,
 //!   sandbox, access and plan mode, and its folder, or its project's, or the
 //!   home folder where it has neither), whatever the request says; its host
-//!   goes by its own row of the chat for the folder. A chat not
-//!   in this engine's list can't be run: how it is set isn't known here, and
-//!   its host takes what comes from here as said. So a run names no worktree to make (the host
-//!   would move the chat there, and run the project's setup Action in it,
-//!   outside any sandbox) and no harness session to go on from (the chat's
-//!   own is the engine's to pick). The model, its reasoning and its options
-//!   are the request's to say.
+//!   goes by its own row of the chat for the folder. So a run names no
+//!   worktree to make (the host would move the chat there, and run the
+//!   project's setup Action in it, outside any sandbox) and no harness
+//!   session to go on from (the chat's own is the engine's to pick). The
+//!   model, its reasoning and its options are the request's to say. A chat
+//!   not in this engine's list can't be run: how it is set isn't known here,
+//!   and its host takes what comes from here as said.
 //! - What it sends is words: no files of this machine for the host to read
 //!   and show the model, in a run, a steer or a queued message, and none to
 //!   carry to another device. The host also reads files off a text's own
@@ -34,7 +34,8 @@
 //! - What it writes into a chat carries Zeron's header naming the sending
 //!   chat, built here; a header in the text can't claim another chat. Its
 //!   answer to a question names that chat too, for the turn it begins where
-//!   the run that asked is gone.
+//!   the run that asked is gone. An answer in its own chat names none, and
+//!   nor does one from a server with no chat.
 //! - The id it gives a message is a new one, or its own message's sent again
 //!   as it was: under any other the chat has it would be acted on and never
 //!   shown, or taken for the one it repeats.

@@ -1654,12 +1654,13 @@ async fn sends_weeks_old_are_kept_and_still_tried() {
 
 // ---- a queued row on a machine asleep for weeks
 
-/// A row on a Cloud machine's queue, sent `age_ms` ago.
+/// An agent's row on a Cloud machine's queue, sent `age_ms` ago.
 fn queue_row_sent(core: &EngineCore, id: &str, upload: &str, age_ms: i64) {
     core.workspace.set_chat_cwd(CHAT, "~").unwrap();
     let mut row = QueuedMessage::new(id, "what is this", "laptop");
     row.attachments = vec![pending_ref(upload)];
     row.issued_at = now() - age_ms;
+    row.by_agent = true;
     core.doc_host
         .open(CHAT)
         .unwrap()
@@ -1713,6 +1714,7 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     );
     let failed = commands(&machine).remove(0);
     assert_eq!(failed.issued_by, "laptop", "its sender's, to retry");
+    assert!(failed.by_agent, "an agent's still");
     assert_eq!(
         failed.resolution.as_deref(),
         Some("attachments never arrived")

@@ -884,7 +884,7 @@ impl DocHost {
             expires_at: Some(now + CLOUD_COMMAND_TTL_MS),
             status: SessionCommandStatus::Rejected,
             resolution: Some("attachments never arrived".into()),
-            by_agent: false,
+            by_agent: row.by_agent,
         };
         // The command first: were the take to fail, the row is still queued
         // and nothing is lost; the other way round, it could be.
@@ -900,7 +900,7 @@ impl DocHost {
             tracing::warn!(chat = %handle.chat_id, row = %row.id, %err, "lost row not recorded");
             return false;
         }
-        match handle.doc.take_queued(&row.id) {
+        match handle.doc.take_queued_row(&row.key()) {
             Ok(_) => {
                 self.forget_row_mark(handle, &row.id);
                 handle.publish_queue();
