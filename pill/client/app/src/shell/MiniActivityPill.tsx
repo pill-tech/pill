@@ -14,7 +14,7 @@ import "../i18n/catalogs/en/panels";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import { openThread, place } from "../route";
-import { send, takeOverCua, useRow, useRows, useThread } from "../sync";
+import { send, status, takeOverCua, useRow, useRows, useThread } from "../sync";
 import { useModel } from "../model";
 import { Ic, now, str } from "../ui";
 import { runsNow } from "./grouping";
@@ -112,6 +112,9 @@ export function MiniActivityPill(): JSX.Element {
     const lease = t && n ? leaseFromNode(n.computer_use, t) : null;
     return lease?.state === "active" && lease.controller === "human";
   };
+  /** Handed back by the owner alone: anyone else reads that it is taken over. */
+  const member = useRow("member", () => status()?.member ?? null);
+  const handsBack = () => human() && member()?.role === "owner" && !member()?.revoked;
   const [handing, setHanding] = createSignal(false, { ownedWrite: true });
   createEffect(human, (on) => void (!on && setHanding(false)));
   const handBack = () => {
@@ -377,7 +380,7 @@ export function MiniActivityPill(): JSX.Element {
                 {/* The app and its newest step, read as one caption under the picture. */}
                 <div class="map-cap">
                   <span class="map-app one">{frame()?.app || str(cuaNode()?.name) || t("panels.mini.computerUse")}</span>
-                  <Show when={human() ? t("panels.mini.inControl") : snippet()}>{(said) => <p class={human() ? "map-snip map-held" : "map-snip"}>{said()}</p>}</Show>
+                  <Show when={human() ? t("panels.mini.takenOver") : snippet()}>{(said) => <p class={human() ? "map-snip map-held" : "map-snip"}>{said()}</p>}</Show>
                 </div>
               </div>
             </Show>
@@ -386,8 +389,8 @@ export function MiniActivityPill(): JSX.Element {
             </Show>
             {/* Every action at the card's foot: Expand and Open in split side by side; Stop computer use a calm row of its
                 own over them, or beside Expand where there is no split. */}
-            <div class="map-acts" data-split={canOpenSplit() ? "" : undefined} data-cua={cua() ? "" : undefined}>
-              <Show when={human()}>
+            <div class="map-acts" data-split={canOpenSplit() ? "" : undefined} data-cua={cua() ? "" : undefined} data-held={handsBack() ? "" : undefined}>
+              <Show when={handsBack()}>
                 <button type="button" class="btn map-btn map-hand" aria-busy={handing() ? "true" : undefined} aria-disabled={handing() ? "true" : undefined} onClick={handBack}>
                   <span>{t("panels.mini.handBack")}</span>
                 </button>

@@ -46,6 +46,9 @@
 .cua-pv[data-form="wide"]>.cua-hd{grid-area:hd}
 .cua-pv[data-form="wide"]>.cua-ft2{grid-area:ft}
 .cua-pv[data-form="wide"]>.cua-wait{grid-area:wt}
+/* Its head on the picture's top edge, its actions on its bottom one. */
+.cua-pv[data-form="wide"]:not(.lsp){grid-template-rows:auto 1fr auto}
+.cua-pv[data-form="wide"]:not(.lsp)>.cua-ft2{align-self:end}
 /* The Narrow strip: the picture over a row of controls. */
 .cua-pv[data-form="narrow"] .cua-ft2{flex-wrap:wrap}
 
@@ -99,6 +102,8 @@
 .th .cua-wl{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:var(--u-tap,32px);margin:0;font:var(--u-t-ui,500 13px/20px var(--u-sans));color:var(--u-text-2,var(--text-2))}
 .th .cua-wl>.ic{flex:none}
 .th .cua-wl>.cua-wl-t{flex:1 1 auto;min-width:0}
+.th .cua-wl>.cua-wl-t[data-held]{color:var(--u-text,var(--text))}
+.th .cua-wl>.lk{margin-inline-end:4px}
 /* The recovery card: the thread card's anatomy (CU 3.6), its panel and its own padding, 16px by 24px, 12px by 20px on a
    phone; the shared access panel inside it (`cua/CuaAccessPanel.tsx`). */
 .th .cua-rc{display:grid;min-width:0;padding:16px 24px;border-radius:var(--u-r-panel,12px);background:var(--u-panel,var(--panel))}
@@ -220,6 +225,8 @@
 .lsp-said[data-held]{color:var(--u-text,var(--text))}
 .lsp-said:empty{display:none}
 .btn.lsp-takeover[aria-disabled="true"]{opacity:.6;cursor:default}
+/* Its fill, its words' tone and its label turn at once: faded together, light and dark would meet half way and the words be gone. */
+.btn.lsp-takeover{transition-property:scale,translate!important}
 /* Its edge holds still through its labels. */
 .lsp-big .lsp-takeover{min-width:96px}
 /* Taken over elsewhere: a press anywhere on the screen drives it from here too. */
@@ -254,14 +261,28 @@
 .cua-fold .cua-foot{display:flex;align-items:center;gap:8px;min-width:0;margin-top:8px}
 .cua-fold[data-open] .cua-foot>.cua-line{flex:1 1 0;min-width:0;margin:0}
 .cua-fold .cua-foot>.btn{flex:none}
+/* A narrow phone, taken over: who drives has the icon's room beside Hand back and the stop, as a session's name has. */
+@container (max-width:335px){.cua-fold:not(.lsp)>.cua-fh:has(>.lsp-takeover)>.cua-fb>.ic{display:none}}
 /* Hand back beside the stop: the Tile's a row of its own over it, any other's at the row's end with it. */
 .cua-pv[data-form="tile"]:not(.lsp) .lsp-takeover{width:100%;justify-content:center}
 .cua-pv:not(.lsp):not([data-form="tile"]) .cua-ft2>.lsp-takeover{flex:none;margin-inline-start:auto}
 .cua-pv:not(.lsp):not([data-form="tile"]) .cua-ft2>.lsp-takeover+.cua-stop{margin-inline-start:0}
 @media (pointer:coarse){.cua .lsp-takeover,.cua .lsp-expand,.cua-wl>.lsp-takeover{height:auto;min-height:var(--u-tap,44px)}}
-/* Taken over in a narrow view: its close stands at the end of the title's row, after who drives, and its actions have the
-   row under it to themselves, so it never wraps to a third. */
-@container (max-width:520px){.cua-take>.cua-hd>.cua-tools{display:contents}.cua-take>.cua-hd::after{content:"";order:2;flex:0 0 100%}.cua-take>.cua-hd>.cua-tools>.btn{order:3}.cua-take>.cua-hd>.cua-tools>.cua-big-x{order:1;margin-inline-start:0}.cua-take>.cua-hd:has(>.lsp-said:empty)>.cua-h{flex:1 1 0;max-width:none}.cua-take>.cua-hd>.cua-tools>.cua-stop{margin-inline-start:auto}}
+/* The view is its head, then its stage in all the room left, the picture whole in its middle; pinched larger, it has that
+   room too. Driven, the stage is one tone step up: the picture on it answers. */
+.cua-take{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:auto auto minmax(0,1fr) auto;gap:0 8px}
+.cua-take>.cua-hd{grid-area:1/1/2/-1}
+.cua-take>.cua-wait{grid-area:2/1/3/-1;margin-top:4px}
+.cua-take>.cua-pic-big[data-device="desktop"]{grid-area:3/1/4/-1;height:auto;margin-top:8px}
+.cua-take[data-driving]>.cua-pic-big[data-device="desktop"]{background:var(--u-control,var(--control))}
+.cua-take>.cua-hd>.lsp-said[data-held]{padding:0 8px;border-radius:var(--u-r-pill,999px);background:var(--u-control-g,var(--control-g));line-height:20px}
+/* Narrow: the title, who drives and Close over the stage; its actions in one row under it, in a thumb's reach, the
+   view's own at its start and the stop at its end. */
+@container (max-width:520px){.cua-take>.cua-hd{display:contents}.cua-take>.cua-hd>*{align-self:center}.cua-take>.cua-hd>.cua-h{grid-area:1/1;max-width:none}.cua-take>.cua-hd>:is(.cua-pill,.lsp-said){grid-area:1/2}.cua-take>.cua-hd>.cua-big-x{grid-area:1/3}.cua-take.lsp-big>.cua-hd:has(>.lsp-said)>.cua-tools{grid-area:4/1/5/-1;display:flex;margin:8px 0 0}.cua-take>.cua-hd>.cua-tools>.cua-stop{margin-inline-start:auto}}
+@container (max-width:340px){.cua-take>.cua-hd>.cua-tools>.btn{padding-inline:10px}.cua-take>.cua-hd>.cua-tools:has(>.cua-here)>.lsp-takeover{min-width:0}}
+/* A finger drives it: the composer steps back, as a tap on it raised the keyboard that hid it; its box is kept at the foot
+   for the keyboard's own slide (`shell/viewport.ts`), and it is back with Hand back or Close. */
+@media (pointer:coarse){.bd .app.r27>.th>.th-slot:has(>.cua-take[data-mine])~.cmp{position:absolute;inset:auto 0 0;visibility:hidden}.cua-take[data-mine]{padding-bottom:max(12px,var(--u-safe-b,0px))}}
 /* Driven with the keyboard up, the composer's room is the screen's: what is typed goes to the machine. It steps out of the
    layout unseen, its box kept at the foot for the keyboard's own slide (`shell/viewport.ts`), and is back with the keys. */
 html[data-u-kb] .bd .app.r27>.th>.th-slot:has(.lsp-big[data-driving])~.cmp{position:absolute;inset:auto 0 0;visibility:hidden}

@@ -340,6 +340,7 @@ export const thread = english("thread", {
   "cua.closeBig": "Close expanded view",
   "cua.bringToFront": "Bring to front",
   "cua.takenElsewhere": "Taken over elsewhere",
+  "cua.takenOver": "Taken over",
   "cua.leaveKeys": "Press Shift and Escape to leave the screen",
   "assets.title": "Deliverables and files",
   "assets.titleCount": "Deliverables and files, {n}",

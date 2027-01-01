@@ -273,11 +273,15 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   // With "Expand" beside the line, its foot is a tap tall (44px).
   const offered = () => props.takeover?.offered() === true;
   const held = () => props.takeover?.held() === true;
+  /** The owner's alone to take over and hand back: anyone else reads who drives. */
+  const may = () => props.takeover?.owner() === true;
+  /** On the computer that is driven a compact form offers it too: its enlarged picture would be of the screen it is on. */
+  const atHand = () => props.here && offered() && may() && !held();
   const foldH = () => Math.round((Math.max(0, props.pane - 32) * 10) / 16) + 8 + (offered() ? 44 : 16) + 12 + FOLD_SLOT_PAD;
   // A session's bar under it takes its height from the messages too (68px under the phone's fold): counted, so an
   // opened fold or a strip never leaves them under 240px. The Tile stands in the gutter beside it, never over it.
   const below = () => (props.liveBar && form() !== "tile" ? liveBarH({ coarse: props.coarse, phone: props.phone }) : 0);
-  const room = () => fits({ form: form(), room: props.room - below(), stopWaits: props.stopWaits || (held() && form() !== "fold"), coarse: props.coarse, foldH: foldH() });
+  const room = () => fits({ form: form(), room: props.room - below(), stopWaits: props.stopWaits || (((held() && may()) || atHand()) && form() !== "fold"), coarse: props.coarse, foldH: foldH() });
   const asBar = () => form() !== "fold" && (minimized() || !room());
   // The Tile moves on a fine pointer; every other form stays where the slot row puts it.
   let tileEl: HTMLDivElement | undefined;
@@ -380,17 +384,22 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   // One button, the same node either way. On its way it says so; it waits for a picture to take, and never to hand back.
   const cannotTake = () => props.takeover?.asking() != null || (!held() && (!drawn() || !!pill()));
   const takeoverBtn = () => (
-    <Show when={offered()}>
-      <button type="button" class="btn lsp-takeover" data-taken={held() ? "" : undefined} aria-disabled={cannotTake() ? "true" : undefined} aria-busy={props.takeover!.asking() ? "true" : undefined} onClick={() => !cannotTake() && (held() ? props.takeover!.handBack() : props.takeover!.take())}>
+    <Show when={offered() && may()}>
+      <Show when={props.takeover!.elsewhere()}>
+        <button type="button" class="btn cua-here" onClick={() => props.takeover!.take()}>
+          {t("thread.live.takeOver")}
+        </button>
+      </Show>
+      <button type="button" class="btn lsp-takeover" data-taken={held() && !props.takeover!.elsewhere() ? "" : undefined} aria-disabled={cannotTake() ? "true" : undefined} aria-busy={props.takeover!.asking() ? "true" : undefined} onClick={() => !cannotTake() && (held() ? props.takeover!.handBack() : props.takeover!.take())}>
         {t(props.takeover!.asking() === "human" && !held() ? "thread.live.takingOver" : held() ? "thread.live.handBack" : "thread.live.takeOver")}
       </button>
     </Show>
   );
   // From any compact form too, at one tap; none while nobody holds it.
   const handBackBtn = () => (
-    <Show when={held()}>
-      <button type="button" class="btn lsp-takeover" data-taken="" onClick={() => props.takeover!.handBack()}>
-        {t("thread.live.handBack")}
+    <Show when={(held() && may()) || atHand()}>
+      <button type="button" class="btn lsp-takeover" data-taken={held() && !props.takeover!.elsewhere() ? "" : undefined} aria-disabled={props.takeover!.asking() ? "true" : undefined} aria-busy={props.takeover!.asking() ? "true" : undefined} onClick={() => (held() ? props.takeover!.handBack() : props.takeover!.take())}>
+        {t(held() ? "thread.live.handBack" : props.takeover!.asking() === "human" ? "thread.live.takingOver" : "thread.live.takeOver")}
       </button>
     </Show>
   );
@@ -427,8 +436,8 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   const over = () => (
     <>
       <Show when={driving()}>{screen.host}</Show>
-      <Show when={held() && !props.takeover!.mine() && !cannotTake()}>
-        <button type="button" class="lsp-join" aria-label={t("thread.live.takeOver")} onClick={() => props.takeover!.take()} />
+      <Show when={may() && props.takeover!.elsewhere() && !cannotTake()}>
+        <button type="button" class="lsp-join" tabindex="-1" aria-hidden="true" onClick={() => props.takeover!.take()} />
       </Show>
     </>
   );
@@ -464,12 +473,12 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
                       </Show>
                     }
                   >
-                    <span class="one">{line()}</span>
+                    <span class="one">{t("thread.cua.takenOver")}</span>
                   </Show>
                 </span>
                 {pillEl()}
               </button>
-              <Show when={held()} fallback={detach()}>
+              <Show when={held() && may()} fallback={detach()}>
                 {handBackBtn()}
               </Show>
               {stop()}
@@ -563,6 +572,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
           class={offered() ? "cua-big lsp-big cua-take" : "cua-big"}
           data-screen={offered() ? "desktop" : undefined}
           data-driving={driving() ? "" : undefined}
+          data-mine={props.takeover?.mine() ? "" : undefined}
           role="dialog"
           aria-modal="false"
           aria-label={name()}
@@ -584,10 +594,10 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
               {frontBtn()}
               {keyboardBtn()}
               {stop()}
-              <button type="button" class="ib cua-big-x" aria-label={t("thread.cua.closeBig")} title={t("thread.cua.closeBig")} onClick={() => closeBig()}>
-                <Ic i="i-x" class="ic s" />
-              </button>
             </span>
+            <button type="button" class="ib cua-big-x" aria-label={t("thread.cua.closeBig")} title={t("thread.cua.closeBig")} onClick={() => closeBig()}>
+              <Ic i="i-x" class="ic s" />
+            </button>
           </div>
           {waits()}
           {picture("cua-pic cua-pic-big", over)}

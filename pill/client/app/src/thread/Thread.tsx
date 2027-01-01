@@ -4310,11 +4310,13 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     );
   };
   const cuaMember = useRow("member", () => status()?.member ?? null);
+  const cuaOwner = () => cuaMember()?.role === "owner" && !cuaMember()?.revoked;
   // Take over and Hand back: where the hub offers it, the machine takes it and is there, and the member is the owner.
   const cuaTakeover = createCuaTakeover({
     thread: () => props.id,
     node: createMemo(() => (cuaElsewhere() ? cuaNodeId() : null)),
     can: () => hasFeature("cua_takeover") && takesCuaTakeover() && takeoverSupportedFromNode(node()?.computer_use) && cuaMember()?.role === "owner" && !cuaMember()?.revoked && !offline(),
+    owner: cuaOwner,
     active: cuaActive,
     human: () => (lease() as { controller?: string } | null)?.controller === "human",
     here: hereMachine,
@@ -4404,6 +4406,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     // band then ends where the scroller does (Review 2, P2-B).
     const footTop = foot?.offsetParent ? foot.offsetTop : scroller.offsetTop + scroller.offsetHeight;
     const band = { left: -(slotEl?.offsetLeft ?? 0), width, height: Math.max(0, footTop - slotTop) };
+    // Driven from here it lies over the foot too: what comes and goes there never moves the picture under the person.
+    if (foot?.offsetParent && untrack(cuaTakeover.mine)) band.height += foot.offsetHeight;
     const was = paneRoom();
     if (was.width !== width || was.room !== room || was.gutter !== gutter || was.band.left !== band.left || was.band.width !== band.width || was.band.height !== band.height)
       setPaneRoom({ width, room, gutter, band });
@@ -5520,6 +5524,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   // The preview coming or going moves the slot row onto the reading column or off it: measured again once it has.
   const slotShown = createMemo(() => cuaActive() && pipOn() && !previewHidden() && !hidden());
   createEffect(slotShown, () => void queueMicrotask(measurePane));
+  createEffect(cuaTakeover.mine, () => void queueMicrotask(measurePane));
   // A metered session's preview coming or going moves the slot row too.
   const liveShown = createMemo(() => screens().length > 0 && !hidden());
   createEffect(liveShown, () => void queueMicrotask(measurePane));
@@ -6802,7 +6807,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             <Show when={cuaActive() && (previewHidden() || !pipOn())}>
               <div class="cua-wl">
                 <Ic i="i-laptop" class="ic s" />
-                <span class="cua-wl-t" role="status">
+                <span class="cua-wl-t" role="status" data-held={cuaTakeover.held() ? "" : undefined}>
                   {cuaTakeover.held() ? controlSaid(cuaTakeover) : screenLine(machine(), hereMachine())}
                 </span>
                 <Show when={pipOn()}>
@@ -6811,11 +6816,11 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
                   </button>
                 </Show>
                 {/* The agent held back with no picture at all: the person works on the machine itself. */}
-                <Show when={cuaTakeover.offered()}>
+                <Show when={cuaTakeover.offered() && cuaTakeover.owner()}>
                   <button
                     type="button"
                     class="btn lsp-takeover"
-                    data-taken={cuaTakeover.held() ? "" : undefined}
+                    data-taken={cuaTakeover.held() && !cuaTakeover.elsewhere() ? "" : undefined}
                     aria-disabled={cuaTakeover.asking() ? "true" : undefined}
                     aria-busy={cuaTakeover.asking() ? "true" : undefined}
                     onClick={() => (cuaTakeover.held() ? cuaTakeover.handBack() : cuaTakeover.take())}

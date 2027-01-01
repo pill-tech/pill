@@ -341,6 +341,7 @@ export const thread: Translated<typeof en> = {
   "cua.closeBig": "關閉展開的畫面",
   "cua.bringToFront": "移到最前",
   "cua.takenElsewhere": "已在其他裝置接管",
+  "cua.takenOver": "已接管",
   "cua.leaveKeys": "按 Shift 和 Escape 離開螢幕",
   "assets.title": "交付成果和檔案",
   "assets.titleCount": "交付成果和檔案，{n}項",

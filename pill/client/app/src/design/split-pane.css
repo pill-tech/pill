@@ -162,7 +162,6 @@ html:is([data-u-kb],[data-u-kb-bar="native"]) .map{display:none}
    full-width card has room for the two side by side. */
 .bd .map .map-acts[data-cua]>.map-stop{flex:1 0 100%}
 .bd .app.phn .map .map-acts[data-cua]:not([data-split])>.map-stop{flex:1 1 0}
-.bd .map .map-stop{background:none;box-shadow:inset 0 0 0 1px var(--u-rule,var(--line))}
 .map-stop>.ic{flex:none;color:var(--u-text-2,var(--text-2))}
 .map-acts .one,.map-acts span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .map .map-btn{padding-inline:10px 12px}
@@ -172,6 +171,8 @@ html:is([data-u-kb],[data-u-kb-bar="native"]) .map{display:none}
 .map-btn>.ic{flex:none;color:var(--u-text-2,var(--text-2))}
 .bd .map .map-exp{background:var(--u-text,var(--text));color:var(--u-ground,var(--ground))}
 .map-exp>.ic{color:inherit}
+/* Held, Hand back is the card's one filled action. */
+.bd .map .map-acts[data-held]>.map-exp{background:var(--u-control,var(--control));color:var(--u-text,var(--text));--u-wash:inherit}
 @media (pointer:coarse){
   .map-head{min-height:44px}
   .map-tog{height:44px}

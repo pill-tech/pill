@@ -125,16 +125,19 @@ export interface View {
 }
 export const WHOLE: View = { zoom: 1, x: 0, y: 0 };
 
-/** `view` held to 1x to 4x, and to its box: never a gap at an edge. */
-export function heldIn(view: View, box: { width: number; height: number }): View {
+/**
+ * `view` held to 1x to 4x, and to its box: never a gap at an edge. A picture smaller than its box (`inside`, its place in
+ * it at 1x) is held by its own edges: in the middle while it is the smaller, filling the box once it is the larger.
+ */
+export function heldIn(view: View, box: { width: number; height: number }, inside = { x: 0, y: 0, width: box.width, height: box.height }): View {
   const zoom = Math.min(ZOOM_MOST, Math.max(1, Number.isFinite(view.zoom) ? view.zoom : 1));
-  const hold = (v: number, size: number) => Math.min(0, Math.max(size - size * zoom, v)) || 0;
-  return { zoom, x: hold(view.x, box.width), y: hold(view.y, box.height) };
+  const hold = (v: number, size: number, at: number, long: number) => (long * zoom <= size ? (size - long * zoom) / 2 - at * zoom : Math.min(-at * zoom, Math.max(size - (at + long) * zoom, v))) || 0;
+  return { zoom, x: hold(view.x, box.width, inside.x, inside.width), y: hold(view.y, box.height, inside.y, inside.height) };
 }
 
 /** `view` made `by` times larger about a point of its box (what is under it stays there), then moved. */
-export function zoomAt(view: View, by: number, at: { x: number; y: number }, move: { dx: number; dy: number }, box: { width: number; height: number }): View {
+export function zoomAt(view: View, by: number, at: { x: number; y: number }, move: { dx: number; dy: number }, box: { width: number; height: number }, inside?: { x: number; y: number; width: number; height: number }): View {
   const zoom = Math.min(ZOOM_MOST, Math.max(1, view.zoom * by));
   const k = zoom / view.zoom;
-  return heldIn({ zoom, x: at.x - (at.x - view.x) * k + move.dx, y: at.y - (at.y - view.y) * k + move.dy }, box);
+  return heldIn({ zoom, x: at.x - (at.x - view.x) * k + move.dx, y: at.y - (at.y - view.y) * k + move.dy }, box, inside);
 }

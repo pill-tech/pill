@@ -30,6 +30,8 @@ export interface CuaTakeoverOptions {
   node: Accessor<string | null>;
   /** The hub, the machine and this member can: the desktop may be taken over now. */
   can: Accessor<boolean>;
+  /** This member is the owner: anyone else is told who drives, and can change nothing. */
+  owner: Accessor<boolean>;
   /** The thread holds the desktop. */
   active: Accessor<boolean>;
   /** The machine's row says a person drives it. */
@@ -39,12 +41,16 @@ export interface CuaTakeoverOptions {
 }
 
 export interface CuaTakeover {
+  /** This member may take it over and hand it back: the owner alone. */
+  owner: Accessor<boolean>;
   /** Taken over or handed back from here: offered at all. */
   offered: Accessor<boolean>;
   /** A person drives it, and it is not on its way back. */
   held: Accessor<boolean>;
   /** This device is the one that does. */
   mine: Accessor<boolean>;
+  /** Another device does, and this one asked for nothing. */
+  elsewhere: Accessor<boolean>;
   /** What was asked and is not on the row yet. */
   asking: Accessor<"human" | "agent" | null>;
   /** Takes it over, or joins the device that did. */
@@ -55,8 +61,8 @@ export interface CuaTakeover {
   input: (event: CuaHumanInput) => void;
 }
 
-/** The status where a person drives: here, or on another device. */
-export const controlSaid = (c: Pick<CuaTakeover, "held" | "mine">): string => (c.held() ? t(c.mine() ? "thread.live.inControl" : "thread.cua.takenElsewhere") : "");
+/** The status where a person drives: here, on another of the owner's devices, or, to anyone else, taken over. */
+export const controlSaid = (c: Pick<CuaTakeover, "held" | "mine" | "owner">): string => (c.held() ? t(c.mine() ? "thread.live.inControl" : c.owner() ? "thread.cua.takenElsewhere" : "thread.cua.takenOver") : "");
 
 export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
   const [asked, setAsked] = createSignal<{ to: "human" | "agent" } | null>(null, { ownedWrite: true });
@@ -165,13 +171,15 @@ export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
   const asking = () => asked()?.to ?? null;
   const held = () => human() && asking() !== "agent";
   return {
+    owner: o.owner,
     offered: () => o.active() && (o.can() || human()),
     held,
     // Once the hub took this device's word for it: what is pressed before then would be refused.
     mine: () => held() && mine() && asking() !== "human",
+    elsewhere: () => held() && !mine() && !asking(),
     asking,
-    take: () => void (!untrack(asking) && untrack(o.can) && ask("human")),
-    handBack: () => void (!untrack(asking) && ask("agent")),
+    take: () => void (!untrack(asking) && untrack(o.can) && untrack(o.owner) && ask("human")),
+    handBack: () => void (!untrack(asking) && untrack(o.owner) && ask("agent")),
     letGo,
     input: (event) => {
       if (!untrack(held) || !untrack(mine) || untrack(asking)) return;

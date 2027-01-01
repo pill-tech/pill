@@ -77,6 +77,11 @@ export function createCuaScreen(o: CuaScreenOptions): CuaScreen {
   // ── The view, zoomed by a finger ──
   let view: View = WHOLE;
   const box = () => host.getBoundingClientRect();
+  /** The picture's own place on the stage, unzoomed: the stage is the larger. */
+  const place = () => {
+    const img = o.img();
+    return img ? { x: img.offsetLeft - host.offsetLeft, y: img.offsetTop - host.offsetTop, width: img.offsetWidth, height: img.offsetHeight } : undefined;
+  };
   const show = (next: View) => {
     view = next;
     const img = o.img();
@@ -196,10 +201,10 @@ export function createCuaScreen(o: CuaScreenOptions): CuaScreen {
     zoomed: () => view.zoom > 1,
     after,
     say(w) {
-      if (w.kind === "pan") return show(heldIn({ ...view, x: view.x + w.dx, y: view.y + w.dy }, box()));
+      if (w.kind === "pan") return show(heldIn({ ...view, x: view.x + w.dx, y: view.y + w.dy }, box(), place()));
       if (w.kind === "zoom") {
         const b = box();
-        return show(zoomAt(view, w.by, { x: w.x - b.left, y: w.y - b.top }, w, b));
+        return show(zoomAt(view, w.by, { x: w.x - b.left, y: w.y - b.top }, w, b, place()));
       }
       const at = pointAt(w.x, w.y);
       if (w.kind === "tap") {

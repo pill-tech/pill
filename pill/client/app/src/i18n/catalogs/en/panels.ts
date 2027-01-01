@@ -262,7 +262,7 @@ export const panels = english("panels", {
   "mini.computerUse": "Computer use",
   "mini.notStopped": "Couldn't stop computer use.",
   "mini.stopping": "Stopping",
-  "mini.inControl": "You're in control",
+  "mini.takenOver": "Taken over",
   "mini.handBack": "Hand back",
   "mini.notHandedBack": "Couldn't hand back",
   "mini.expand": "Expand",
