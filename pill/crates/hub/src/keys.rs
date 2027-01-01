@@ -4150,7 +4150,7 @@ mod tests {
         let sealed = |keys: &Keys| keys.conn().query_row("SELECT value FROM meta WHERE name = 'receipt_digest_key'", [], |row| row.get::<_, Vec<u8>>(0)).unwrap();
         assert!(!sealed(&keys).windows(made.len()).any(|part| part == made.as_slice()), "never kept as it is");
         // Another key's row in its place does not open as it.
-        keys.conn().execute("UPDATE meta SET value = (SELECT value FROM meta WHERE name = 'person_key') WHERE name = 'receipt_digest_key'", []).unwrap();
+        keys.conn_to_write().unwrap().execute("UPDATE meta SET value = (SELECT value FROM meta WHERE name = 'person_key') WHERE name = 'receipt_digest_key'", []).unwrap();
         let moved = sealed(&keys);
         assert!(keys.receipt_digest_key().unwrap_err().contains("the receipts' key"));
         assert_eq!(sealed(&keys), moved, "never replaced");
