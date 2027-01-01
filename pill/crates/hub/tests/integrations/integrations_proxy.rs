@@ -10734,14 +10734,17 @@ async fn a_link_request_cancelled_or_asked_anew_in_words_the_hub_cannot_read_is_
 }
 
 /// A cancel printed in words the hub cannot read is not confirmed for as long as
-/// Link can take it: one it only approved is, and one its ask says is over, or
-/// paid, leaves nothing to confirm, nor does a look after that.
+/// Link can take it: one it only approved is, and one its ask says is over leaves
+/// nothing to confirm, nor does a look after that. One its ask says is paid was
+/// not taken back: whichever thread cancels it is told so, each time, and a look
+/// after that is not, as no such cancel is remembered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unread_cancel_of_an_answered_link_request_is_confirmed_only_by_its_end() {
     let h = LinkHub::start("integrations-link-unread-answered").await;
     let hold = |told: serde_json::Map<String, Value>| (told.get("pill_hold").and_then(Value::as_str).map(str::to_owned), told.len());
     let unconfirmed = (Some("cancel_unconfirmed".to_owned()), 1);
-    let run = async |call: &str, id: &str| hold(h.ran(0, &["spend-request", call, id, "--format", "yaml"], format!("- id: {id}\n")).await.unwrap());
+    let by = async |thread: usize, call: &str, id: &str| hold(h.ran(thread, &["spend-request", call, id, "--format", "yaml"], format!("- id: {id}\n")).await.unwrap());
+    let run = async |call: &str, id: &str| by(0, call, id).await;
     for (n, ended) in ["completed", "succeeded", "canceled", "expired", "failed"].into_iter().enumerate() {
         // Ended as it waited, and once it was approved.
         for approved in [false, true] {
@@ -10760,9 +10763,14 @@ async fn an_unread_cancel_of_an_answered_link_request_is_confirmed_only_by_its_e
             if approved {
                 assert_eq!(after.parts[0].answer, before.parts[0].answer, "{id}: answered once, and by its yes");
             }
-            for call in ["retrieve", "cancel", "retrieve"] {
-                assert_eq!(run(call, id).await, (None, 0), "{id}: {call} of one {ended}, approved first: {approved}");
+            let cancelled = if matches!(ended, "completed" | "succeeded") { unconfirmed.clone() } else { (None, 0) };
+            // The second thread was never told how it ended.
+            for thread in [1, 0] {
+                for (call, told) in [("retrieve", &(None, 0)), ("cancel", &cancelled), ("retrieve", &(None, 0)), ("cancel", &cancelled)] {
+                    assert_eq!(&by(thread, call, id).await, told, "{id}: {call} of one {ended} by thread {thread}, approved first: {approved}");
+                }
             }
+            assert_eq!(h.asks(id).await, [after], "{id}: nothing is written for a run not read");
         }
     }
 }
@@ -10842,10 +10850,15 @@ async fn links_last_word_is_kept_only_on_an_ask_its_own_yes_answered_for_those_t
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_check_of_an_open_link_ask_never_settles_by_a_follow_that_has_none() {
     let mut w = link_world("integrations-proxy-link-check-askless").await;
-    for (id, amount, said) in [("lsrq_9910", 2_500, ("completed", true)), ("lsrq_9911", 3_000, ("requires_action", false))] {
-        let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    let paid = |id: &str| json!({ "id": id, "status": "completed", "amount": if id == "lsrq_9910" { 2_500 } else { 3_000 }, "currency": "usd" });
+    let mut waiting = Vec::new();
+    for (id, said) in [("lsrq_9910", ("completed", true)), ("lsrq_9911", ("requires_action", false))] {
+        waiting.push((id, said, link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await));
+    }
+    // One wait for both: it is most of what this test takes.
+    link_left_alone(&mut w, "their watches ended at their first look").await;
+    for (id, said, asked) in waiting {
         let ask = asked["pill_ask_id"].clone();
-        link_left_alone(&mut w, "its watch ended at its first look").await;
         // Not there as the call is told of it: found only later, as one raised by a
         // call dropped before its answer is.
         let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
@@ -10853,19 +10866,18 @@ async fn a_check_of_an_open_link_ask_never_settles_by_a_follow_that_has_none() {
         let there = |gone: bool| assert_eq!(db.execute("UPDATE r_ask SET gone = ?2 WHERE id = ?1", rusqlite::params![ask.as_str().unwrap(), gone]).unwrap(), 1);
         there(true);
         let busy = AskBusy::action(&w, &asked["pill_outward_id"]);
-        let paid = json!({ "id": id, "status": "completed", "amount": amount, "currency": "usd" });
-        let told = link_call(&mut w, "retrieve", id, paid.clone()).await;
+        let told = link_call(&mut w, "retrieve", id, paid(id)).await;
         assert_eq!(told.get("pill_ask_id"), None, "{id}: followed with no ask: {told}");
         busy.over();
         there(false);
 
         // As the card sends it: the request named too. Whichever of the check's
-        // look and the follow's own comes first.
+        // look and the follow's own comes first, or the follow of the one before.
         let (mut client, named) = (w.hub.client(), json!({ "ask_id": ask, "spend_request_id": id }));
         let checked = tokio::task::spawn_blocking(move || client.cmd("integration.spend_check", named).map_err(|why| format!("{why:?}")));
         while !checked.is_finished() {
             if let Ok(look) = tokio::time::timeout(Duration::from_millis(200), w.studio.until("a look", order_of)).await {
-                link_ran(&mut w, &look, &paid).await;
+                link_ran(&mut w, &look, &paid(&argv_of(&look)[2])).await;
             }
         }
         let output = checked.await.unwrap().expect("checked")["output"].clone();
@@ -10876,13 +10888,6 @@ async fn a_check_of_an_open_link_ask_never_settles_by_a_follow_that_has_none() {
         } else {
             link_held(&mut w, &ask, "terms_changed");
         }
-        // The follow has one check of its own left at most, which ends it: two
-        // looks, as a yes is looked at again while a last word is owed.
-        for _ in 0..2 {
-            let Ok(look) = tokio::time::timeout(Duration::from_secs(7), w.studio.until("the follow's last check", order_of)).await else { break };
-            link_ran(&mut w, &look, &paid).await;
-        }
-        link_left_alone(&mut w, "its follow ended").await;
     }
 }
 

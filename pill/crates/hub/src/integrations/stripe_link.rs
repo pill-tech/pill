@@ -1665,8 +1665,10 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
 /// turn: nothing the run printed is weighed, and nothing is written to the record,
 /// asked or followed for it. But the call itself ran: that it cancelled the
 /// request, or asked for it anew, is remembered ([`CalledOff`]), unless it only
-/// had link-cli tell of itself ([`only_tells_of_itself`]). None for one
-/// held for nothing, or never asked about; `create` names none yet.
+/// had link-cli tell of itself ([`only_tells_of_itself`]). A cancel of one its
+/// ask says is paid is said not to be confirmed too, that once: it took nothing
+/// back, which a thread that never saw it paid has to be told. None for one held
+/// for nothing, or never asked about; `create` names none yet.
 async fn named_hold(way: &WayIn, thread: &ThreadId, call: SpendCall, argv: &[String]) -> Option<&'static str> {
     let id = named_request(argv).filter(|id| call != SpendCall::Create && SpendLink::id_ok(id))?;
     let line = registry().line(id);
@@ -1686,14 +1688,15 @@ async fn named_hold(way: &WayIn, thread: &ThreadId, call: SpendCall, argv: &[Str
             return Some(ASKS_UNREAD);
         }
     };
-    // Known from its ask to be over there, or paid: a cancel of it leaves
-    // nothing to confirm. One that Link only approved can be cancelled yet.
-    let ended = match (asked.denied.as_ref().or(asked.open.as_ref()), &asked.answered) {
-        (Some((ask, _)), _) => over_at_link(way, ask).await,
-        (None, Some((ask, _))) => standing(way, ask).await.ok().flatten().is_some_and(|stands| stands.over || stands.paid),
-        (None, None) => false,
+    // Known from its ask to be over there, a cancel of it leaves nothing to
+    // confirm. Paid, no cancel of it ever will be: none is remembered. One that
+    // Link only approved can be cancelled yet.
+    let (over, paid) = match (asked.denied.as_ref().or(asked.open.as_ref()), &asked.answered) {
+        (Some((ask, _)), _) => (over_at_link(way, ask).await, false),
+        (None, Some((ask, _))) => standing(way, ask).await.ok().flatten().map_or((false, false), |stands| (stands.over, stands.paid)),
+        (None, None) => (false, false),
     };
-    if ran && call == SpendCall::Cancel && !ended {
+    if ran && call == SpendCall::Cancel && !over && !paid {
         way.link_called_off.note(id, way.clock.now());
     }
     if asked.denied.is_some() {
@@ -1713,11 +1716,11 @@ async fn named_hold(way: &WayIn, thread: &ThreadId, call: SpendCall, argv: &[Str
         None => Told::Gone,
     };
     let unconfirmed = ran
-        && !ended
+        && !over
         && match call {
             SpendCall::Cancel => true,
             // While somebody is asked, their ask says how it stands.
-            SpendCall::Retrieve => told == Told::Gone && way.link_called_off.has(id, way.clock.now()),
+            SpendCall::Retrieve => !paid && told == Told::Gone && way.link_called_off.has(id, way.clock.now()),
             _ => false,
         };
     unconfirmed.then_some(SPEND_CANCEL_UNCONFIRMED)
