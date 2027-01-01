@@ -222,6 +222,24 @@ test("a clock that runs at once what it is given: each told once, nothing kept a
   assert.deepEqual(cleared, []);
 });
 
+for (const [what, act] of Object.entries({ "stops the report": (s) => s.report.stop(), "puts the app away": (s) => s.fire("pagehide") })) {
+  test(`a clock that runs its waits at once: a send that ${what} is the last of those heard since beforeunload`, () => {
+    // The app's next turn is the test's to run; a wait of any length is over as it is set.
+    const turns = [];
+    const s = setup({ set: (fn, ms) => (ms ? fn() : turns.push(fn), "set"), clear: () => {} });
+    s.fire("beforeunload");
+    s.report.schedule(() => {
+      s.sent.push("first");
+      act(s);
+    });
+    s.schedule("second");
+    assert.deepEqual(s.sent, [], "both held until the app's next turn");
+    assert.equal(turns.length, 1);
+    turns[0]();
+    assert.deepEqual(s.sent, ["first"]);
+  });
+}
+
 test("the page's first pageshow holds nothing back", () => {
   const s = setup();
   s.schedule();

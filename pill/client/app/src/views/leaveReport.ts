@@ -52,6 +52,11 @@ export function makeLeaveReport(o: { ear: Pick<Window, "addEventListener" | "rem
     held.clear();
     asking = null;
   };
+  const schedule = (send: () => void) => {
+    if (stopped || quiet) return;
+    if (asking) asking.push(send);
+    else hold(send);
+  };
   // Counted from the app's next turn, as `watchUnload` does: a "Leave site?" dialog holds the app's timers, and what came
   // due while it was open would run at once as it closes.
   const settle = () =>
@@ -59,7 +64,8 @@ export function makeLeaveReport(o: { ear: Pick<Window, "addEventListener" | "rem
       settling.after(UNLOAD_SETTLE_MS, () => (quiet = false));
       const sends = asking;
       asking = null;
-      sends?.forEach(hold);
+      // Each as if heard now: on a clock that runs at once what it is given, one sent may have stopped this.
+      sends?.forEach((send) => schedule(send));
     });
 
   // The app's own window alone: a capture listener there also hears what is dispatched at any element in the page.
@@ -101,11 +107,7 @@ export function makeLeaveReport(o: { ear: Pick<Window, "addEventListener" | "rem
   seen?.addEventListener("visibilitychange", onSeen);
 
   return {
-    schedule(send) {
-      if (stopped || quiet) return;
-      if (asking) asking.push(send);
-      else hold(send);
-    },
+    schedule,
     stop() {
       stopped = true;
       drop();

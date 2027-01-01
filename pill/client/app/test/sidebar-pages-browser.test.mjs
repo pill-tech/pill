@@ -1496,7 +1496,7 @@ test("16d. a mount hears the app's window going only while it lives: nothing is 
       live[type] = (live[type] ?? 0) + by;
       return by > 0 ? window.addEventListener(type, fn, opts) : window.removeEventListener(type, fn, opts);
     };
-    const now = () => ["beforeunload", "pagehide", "pageshow"].map((t) => live[t] ?? 0);
+    const now = () => ["beforeunload", "pagehide", "pageshow", "focus"].map((t) => live[t] ?? 0);
     const m = window.sp.mountPage({ parent: document.body, html: "<p>v</p>", kitCss: "", theme: { mode: "dark", frame: "desk", pointer: "fine", safeB: 0, kb: 0 }, host: {} }, { doc: document, win: { addEventListener: move(1), removeEventListener: move(-1) } });
     const out = { mounted: now() };
     m.reload({ force: true });
@@ -1505,7 +1505,7 @@ test("16d. a mount hears the app's window going only while it lives: nothing is 
     out.destroyed = now();
     return out;
   });
-  assert.deepEqual(counts, { mounted: [1, 1, 1], reloaded: [1, 1, 1], destroyed: [0, 0, 0] });
+  assert.deepEqual(counts, { mounted: [1, 1, 1, 1], reloaded: [1, 1, 1, 1], destroyed: [0, 0, 0, 0] });
 });
 
 // In a process of its own, as full Chromium puts a sandboxed frame: only there can a View hang and the app go on.

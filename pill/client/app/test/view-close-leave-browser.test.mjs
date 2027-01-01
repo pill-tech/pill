@@ -2,13 +2,15 @@
 // says `leave`, now and then before the app hears of it, and that was told against the View as "the page left for another
 // document" (views/leaveReport.ts). Here a window with a healthy View is closed over and over, each way a browser closes
 // one, and the hub keeps no error; a View that does navigate is still ended at once and told on a settle later; a reset
-// is told at once; and the frame is never moved as the window goes from a phone's size to a desktop's (moved, it would
-// load again). The parts on their own: view-leave-report.test.mjs.
+// is told at once; an app that goes to a page slow to answer, its `beforeunload` long settled by its `pagehide`, ends no
+// healthy View, and one that navigates meanwhile is told on; and the frame is never moved as the window goes from a
+// phone's size to a desktop's (moved, it would load again). The parts on their own: view-leave-report.test.mjs.
 //
 //   CHROME=… node --test test/view-close-leave-browser.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { evalInSession, openApp } from "./browser.mjs";
 import { cmd, hubRead, rows } from "./deliverables-seed.mjs";
 import { viewHtml } from "./views-seed.mjs";
@@ -21,6 +23,7 @@ const PHONE = { width: 390, height: 844, mobile: true };
 const DESKTOP = { width: 1440, height: 900, mobile: false };
 const READY = "!!document.querySelector('.vw-stage[data-state=ready] .vw-canvas > iframe.u-page-frame')";
 const CLOSES = 24;
+const SLOW = 4 * SETTLE; // how long the page the app goes to takes to answer: its `pagehide` comes that long after its `beforeunload`
 
 let app;
 let project;
@@ -174,6 +177,93 @@ test("a View whose document is reset is told on at once", async () => {
     assert.deepEqual(errorsOf(id).map((e) => e.message), ["the page reset its document"]);
   } finally {
     await w.dispose();
+  }
+});
+
+/** A server whose page answers only after `SLOW`, and that keeps what the app posts to it (`goSlowly`). */
+async function slowPlace() {
+  const notes = [];
+  const server = createServer(async (req, res) => {
+    if (req.method === "POST") {
+      let body = "";
+      for await (const part of req) body += part;
+      notes.push(JSON.parse(body));
+      return void res.writeHead(204).end();
+    }
+    if (req.url !== "/slow") return void res.writeHead(404).end();
+    setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).end("<title>slow</title>here"), SLOW);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const close = () => (server.closeAllConnections(), server.close());
+  return { at: `http://127.0.0.1:${server.address().port}`, notes, close };
+}
+
+/**
+ * Sends the app to the slow page; what it noted of itself (`WATCH`'s own, and how the View was with the settle well past),
+ * posted from its `pagehide`. Nothing is asked of the app meanwhile: an evaluate sent then is answered by the next page.
+ */
+async function goSlowly(w, slow) {
+  const had = slow.notes.length;
+  await w.run(WATCH);
+  await w.run(`(() => {
+    const seen = window.__leave;
+    addEventListener("beforeunload", () => {
+      seen.asked = performance.now();
+      setTimeout(() => (seen.midway = { at: performance.now(), gone: seen.gone, ready: ${READY} }), ${2 * SETTLE});
+    }, { capture: true, once: true });
+    addEventListener("pagehide", () => navigator.sendBeacon("${slow.at}/notes", JSON.stringify({ ...seen, went: performance.now() })), { capture: true, once: true });
+    setTimeout(() => (location.href = "${slow.at}/slow"), 0);
+    return true;
+  })()`);
+  const end = Date.now() + SLOW + 15_000;
+  while (slow.notes.length === had) {
+    stop.signal.throwIfAborted();
+    assert.ok(Date.now() < end, "the app never said it went");
+    await sleep(50);
+  }
+  const seen = slow.notes[had];
+  assert.ok(seen.midway && seen.midway.at - seen.asked > SETTLE && seen.went > seen.midway.at, `beforeunload settled well before pagehide: ${J(seen)}`);
+  return seen;
+}
+
+test("the app goes to a page slow to answer: a healthy View stays until the app goes, and nothing is told", async () => {
+  const id = publish("slow-going");
+  const slow = await slowPlace();
+  try {
+    for (let i = 0; i < 3; i++) {
+      const w = await openWindow("slow-going", DESKTOP);
+      const seen = await goSlowly(w, slow);
+      assert.deepEqual([seen.midway.gone, seen.midway.ready], [0, true], `still there, its own leave excused: ${J(seen)}`);
+      // The leave it says as the app goes may be heard just before the app's own pagehide: ended then, never told.
+      assert.deepEqual(seen.told, []);
+      await sleep(SETTLE + 300);
+      assert.deepEqual(errorsOf(id), [], `gone ${i + 1} times`);
+      await w.dispose();
+    }
+  } finally {
+    slow.close();
+  }
+});
+
+test("a View that navigates while the app waits on a page slow to answer: ended at once, and told once, before the app goes", async () => {
+  const id = publish("slow-navigates");
+  const slow = await slowPlace();
+  const w = await openWindow("slow-navigates", DESKTOP);
+  try {
+    // Once the app's own going was heard in the View, and the leave it says for that excused.
+    await w.inView(`addEventListener("beforeunload", () => setTimeout(() => { location.href = "/nowhere"; }, 300), { once: true })`);
+    await sleep(200);
+    const seen = await goSlowly(w, slow);
+    const ended = seen.gone - seen.asked;
+    assert.ok(seen.gone > 0 && ended > 200 && ended < SETTLE, `ended by its own leave, not the app's: ${J(seen)}`);
+    assert.deepEqual(seen.told.map((t) => t.message), [LEFT], "told once");
+    const waited = seen.told[0].at - seen.gone;
+    assert.ok(waited > SETTLE - 100 && seen.told[0].at < seen.went, `told ${Math.round(waited)} ms after it was ended, the app still here`);
+    await sleep(SETTLE + 300);
+    assert.deepEqual(errorsOf(id).map((e) => [e.source, e.message]), [["runtime", LEFT]], "the hub keeps it");
+  } finally {
+    await w.dispose();
+    slow.close();
   }
 });
 
