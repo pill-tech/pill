@@ -546,6 +546,7 @@ impl Engine {
         let door: Arc<dyn RpcService> = Arc::new(Door {
             inner: core.rpc_service(),
             workspace: core.workspace.clone(),
+            sessions: core.sessions.clone(),
             gate,
         });
         let (socket, port) = listen(options.port, &options.data_dir, door).await?;
@@ -2084,12 +2085,19 @@ impl Hooked {
 ///
 /// Threads that are not helpers are left alone.
 ///
+/// **An answer is a message once the run that asked is gone.** An agent's
+/// answer goes to the run that waits on it unasked. With that run gone, the
+/// engine would begin a turn with it, so it is then held as a message is.
+/// The run may also die between here and there: what goes unasked says it is
+/// for that run alone (`onlyIfAsking`), and the engine refuses it after.
+///
 /// **No thread runs without a title.** The engine spends a model request of
 /// its own to name an untitled thread on its first run. A thread about to run
 /// with no title is given one from its prompt first.
 struct Door {
     inner: Arc<dyn RpcService>,
     workspace: zeron_engine::workspace_host::WorkspaceHost,
+    sessions: zeron_engine::SessionsEngine,
     gate: Arc<dyn StartGate>,
 }
 
@@ -2159,9 +2167,65 @@ impl Door {
         Verdict::Pass
     }
 
+    /// Hold an agent's answer to what `target` asks until the hub has allowed
+    /// it, where the run that asked is gone: the engine would begin a turn
+    /// with it. One a run waits on goes on, for that run alone.
+    async fn answer_allowed(&self, target: &str, params: &mut Value) -> Result<(), RpcError> {
+        let asking = Self::asking();
+        let Some(command) = params.get_mut("command").and_then(Value::as_object_mut) else {
+            return Ok(());
+        };
+        // The door's to say, never the agent's.
+        command.remove("onlyIfAsking");
+        if asking.as_deref() == Some(target) {
+            return Ok(());
+        }
+        let request = command.get("requestId").and_then(Value::as_str).unwrap_or_default();
+        if self.sessions.is_asking(target, request) {
+            command.insert("onlyIfAsking".into(), Value::Bool(true));
+            return Ok(());
+        }
+        let Some(asker) = asking else {
+            tracing::info!(thread = %target, "an answer that would begin a run, by an agent that names no thread: refused");
+            return Err(RpcError::Failed(not_started_text(crate::helpers::ASKER_UNKNOWN)));
+        };
+        if self.started_by(&asker).as_deref() == Some(target) {
+            tracing::info!(parent = %target, "a helper's answer that would begin a run in the thread that started it: refused");
+            return Err(RpcError::Failed(HELPER_REFUSAL.into()));
+        }
+        let labels = command.get("answers").and_then(Value::as_array).into_iter().flatten().filter_map(|answer| answer.get("labels")?.as_array()).flatten();
+        let text = labels.filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        // The thread was there to ask: refused or not, it stays.
+        self.hub_allows(&asker, target, &text).await.map_err(|refused| RpcError::Failed(not_started_text(&refused.reason)))
+    }
+
     /// Hold a run that `asker`'s agent wants to start in `target` until the
-    /// hub has allowed it.
+    /// hub has allowed it. A thread made for a run that is not is taken out.
     async fn allowed(&self, asker: &str, target: &str, text: &str) -> Result<(), RpcError> {
+        let Err(refused) = self.hub_allows(asker, target, text).await else {
+            return Ok(());
+        };
+        if refused.leave_nothing {
+            // As the node itself: an agent may not take a thread away.
+            let gone = json!({ "op": "deleteChat", "chatId": target });
+            if let Err(err) = zeron_rpc::with_caller(zeron_rpc::Caller::Local, self.inner.handle(methods::MUTATE, gone)).await {
+                tracing::warn!(thread = %target, error = %err, "could not take a thread that was not started out of the engine");
+            } else {
+                // The engine's list of threads is published after its store
+                // changes: the agent that asked hears "not started" only once
+                // the thread is gone from the list too.
+                let mut chats = self.workspace.watch_chats();
+                let left = tokio::time::timeout(GONE_FROM_LIST, chats.wait_for(|chats| !chats.iter().any(|chat| chat.id == target))).await;
+                if !matches!(left, Ok(Ok(_))) {
+                    tracing::warn!(thread = %target, "a thread that was not started is still in the engine's list");
+                }
+            }
+        }
+        Err(RpcError::Failed(not_started_text(&refused.reason)))
+    }
+
+    /// The hub's answer to whether `asker`'s agent may start a run in `target`.
+    async fn hub_allows(&self, asker: &str, target: &str, text: &str) -> Result<(), NotStarted> {
         if asker == target {
             return Ok(());
         }
@@ -2190,23 +2254,7 @@ impl Door {
             return Ok(());
         };
         tracing::info!(thread = %target, reason = %refused.reason, "the run was not started");
-        if refused.leave_nothing {
-            // As the node itself: an agent may not take a thread away.
-            let gone = json!({ "op": "deleteChat", "chatId": target });
-            if let Err(err) = zeron_rpc::with_caller(zeron_rpc::Caller::Local, self.inner.handle(methods::MUTATE, gone)).await {
-                tracing::warn!(thread = %target, error = %err, "could not take a thread that was not started out of the engine");
-            } else {
-                // The engine's list of threads is published after its store
-                // changes: the agent that asked hears "not started" only once
-                // the thread is gone from the list too.
-                let mut chats = self.workspace.watch_chats();
-                let left = tokio::time::timeout(GONE_FROM_LIST, chats.wait_for(|chats| !chats.iter().any(|chat| chat.id == target))).await;
-                if !matches!(left, Ok(Ok(_))) {
-                    tracing::warn!(thread = %target, "a thread that was not started is still in the engine's list");
-                }
-            }
-        }
-        Err(RpcError::Failed(not_started_text(&refused.reason)))
+        Err(refused)
     }
 
     async fn name_if_unnamed(&self, chat: &str, prompt: &str) {
@@ -2233,6 +2281,10 @@ impl RpcService for Door {
     async fn handle(&self, method: &str, mut params: Value) -> Result<RpcReply, RpcError> {
         if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
             fields_named(method, &params)?;
+            if method == methods::QUEUE_COMMAND && params.pointer("/command/kind").and_then(Value::as_str) == Some("respondInput") {
+                let target = params.get("chatId").and_then(Value::as_str).unwrap_or_default().to_owned();
+                self.answer_allowed(&target, &mut params).await?;
+            }
         }
         let text_at = match method {
             methods::QUEUE_COMMAND => match params.pointer("/command/kind").and_then(Value::as_str) {
@@ -3671,7 +3723,7 @@ print('accepted', flush=True)";
             chat_in_engine(&node, chat, &place.work()).await;
         }
         let core = node.engine.runtime.core();
-        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), gate: node.shared.clone() };
+        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), gate: node.shared.clone() };
         let held = |chat: &str| core.workspace.chat(chat).unwrap().is_some();
         let refused = |answer: Result<(), RpcError>| match answer {
             Err(RpcError::Failed(why)) => why,
@@ -3745,7 +3797,7 @@ print('accepted', flush=True)";
         assert!(node.store().thread_id_of_chat(&target.chat).is_err());
 
         let core = node.engine.runtime.core();
-        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), gate: node.shared.clone() };
+        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), gate: node.shared.clone() };
         for asker in [&isolated, &bare] {
             let Err(RpcError::Failed(why)) = door.allowed(&asker.chat, &target.chat, "hi").await else { panic!("{}: the run was not refused", asker.title) };
             assert!(why.starts_with(NOT_STARTED) && why.contains("could not read"), "{}: {why}", asker.title);
@@ -3796,7 +3848,7 @@ print('accepted', flush=True)";
         let helper = json!({ "op": "createChat", "chatId": "helper", "deviceId": core.device_id, "parentChatId": target.chat, "childKind": "subagent" });
         core.rpc_service().handle(methods::MUTATE, helper).await.unwrap();
         let (reached, asked) = (Arc::new(Reached::default()), Arc::new(Asked::default()));
-        let door = Door { inner: reached.clone(), workspace: core.workspace.clone(), gate: asked.clone() };
+        let door = Door { inner: reached.clone(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), gate: asked.clone() };
         let to = &target.chat;
         let request = json!({ "prompt": "hi", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null });
         let calls = [
@@ -3863,7 +3915,7 @@ print('accepted', flush=True)";
         let target = place.thread(node.store(), "target", None);
         chat_in_engine(&node, &target.chat, &place.work()).await;
         let reached = Arc::new(Reached::default());
-        let door = Door { inner: reached.clone(), workspace: node.engine.runtime.core().workspace.clone(), gate: node.shared.clone() };
+        let door = Door { inner: reached.clone(), workspace: node.engine.runtime.core().workspace.clone(), sessions: node.engine.runtime.core().sessions.clone(), gate: node.shared.clone() };
         let calls = [
             (methods::QUEUE_COMMAND, json!({ "chatId": target.chat, "command": { "kind": "run", "request": { "prompt": "hi" } } })),
             (methods::QUEUE_COMMAND, json!({ "chatId": target.chat, "command": { "kind": "steer", "prompt": "hi" } })),
@@ -3879,6 +3931,106 @@ print('accepted', flush=True)";
             assert!(reached.0.lock().unwrap().is_empty(), "{params} reached the engine");
             assert_eq!(why(with_caller(Caller::Local, door.handle(method, params.clone())).await), "reached", "{params}");
             assert_eq!(std::mem::take(&mut *reached.0.lock().unwrap()), [method], "{params}");
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// The door, on a real node: an agent's answer begins no run the hub has not
+    /// allowed. One a run waits on goes on unasked, for that run alone, whatever
+    /// the agent says of it; with the run gone, it is the hub's to allow. An
+    /// agent's answer to its own thread, and anyone else's, goes on as it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agents_answer_begins_no_run_the_hub_has_not_allowed() {
+        use crate::node::test_node::{Place, chat_in_engine, run_up};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        use zeron_rpc::{Caller, with_caller};
+        #[derive(Default)]
+        struct Hub {
+            asked: AtomicUsize,
+            allows: AtomicBool,
+        }
+        #[async_trait::async_trait]
+        impl StartGate for Hub {
+            async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
+                self.asked.fetch_add(1, SeqCst);
+                // As told of a thread made for a run: an answer's never was.
+                if self.allows.load(SeqCst) { Ok(()) } else { Err(NotStarted { reason: "not now".into(), leave_nothing: true }) }
+            }
+        }
+        /// Each command that reached the engine.
+        #[derive(Default)]
+        struct Took(std::sync::Mutex<Vec<Value>>);
+        #[async_trait::async_trait]
+        impl RpcService for Took {
+            async fn handle(&self, method: &str, mut params: Value) -> Result<RpcReply, RpcError> {
+                assert_eq!(method, methods::QUEUE_COMMAND, "{params}");
+                self.0.lock().unwrap().push(params["command"].take());
+                RpcReply::value(&json!("queued"))
+            }
+        }
+        let place = Place::new("door-answers");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let waits = place.thread(node.store(), "waits", None);
+        let gone = place.thread(node.store(), "gone", None);
+        for chat in [&asker.chat, &gone.chat] {
+            chat_in_engine(&node, chat, &place.work()).await;
+        }
+        run_up(&node, &waits).await;
+        let mut journal = node.engine.journal(&waits.chat, 0).unwrap();
+        let live = loop {
+            let (_, event) = journal.next().await.unwrap();
+            if event["type"] == "inputRequested" {
+                break event["requestId"].as_str().unwrap().to_owned();
+            }
+        };
+        let core = node.engine.runtime.core();
+        let helper = json!({ "op": "createChat", "chatId": "helper", "deviceId": core.device_id, "parentChatId": gone.chat, "childKind": "subagent" });
+        core.rpc_service().handle(methods::MUTATE, helper).await.unwrap();
+
+        let (took, hub) = (Arc::new(Took::default()), Arc::new(Hub::default()));
+        let door = Door { inner: took.clone(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), gate: hub.clone() };
+        let agent = |chat: &str| Caller::Agent { chat: Some(chat.to_owned()) };
+        let plain = |request: &str| json!({ "kind": "respondInput", "requestId": request, "answers": [{ "questionId": "q", "labels": ["do it"] }] });
+        let marked = |request: &str, only: bool| {
+            let mut command = plain(request);
+            command["onlyIfAsking"] = json!(only);
+            command
+        };
+        // What came back, what reached the engine, how often the hub was asked.
+        let sent = async |caller: Caller, chat: &str, command: Value| {
+            let answer = with_caller(caller, door.handle(methods::QUEUE_COMMAND, json!({ "chatId": chat, "command": command }))).await;
+            let why = match answer {
+                Ok(_) => None,
+                Err(RpcError::Failed(why)) => Some(why),
+                Err(err) => panic!("{err:?}"),
+            };
+            (why, std::mem::take(&mut *took.0.lock().unwrap()), hub.asked.swap(0, SeqCst))
+        };
+
+        // A run waits on it.
+        for caller in [agent(&asker.chat), Caller::Agent { chat: None }] {
+            for command in [plain(&live), marked(&live, false)] {
+                assert_eq!(sent(caller.clone(), &waits.chat, command).await, (None, vec![marked(&live, true)], 0), "{caller:?}");
+            }
+        }
+        // None does: nothing asks there, or the run there asks something else.
+        for (chat, request) in [(&gone.chat, "q-gone"), (&gone.chat, live.as_str()), (&waits.chat, "q-gone")] {
+            for command in [plain(request), marked(request, true)] {
+                hub.allows.store(false, SeqCst);
+                assert_eq!(sent(agent(&asker.chat), chat, command.clone()).await, (Some(not_started_text("not now")), Vec::new(), 1), "{command}");
+                assert!(core.workspace.chat(chat).unwrap().is_some(), "the thread that asked was taken away");
+                hub.allows.store(true, SeqCst);
+                assert_eq!(sent(agent(&asker.chat), chat, command.clone()).await, (None, vec![plain(request)], 1), "{command}");
+                let (why, reached, asked) = sent(Caller::Agent { chat: None }, chat, command.clone()).await;
+                assert_eq!((why, reached, asked), (Some(not_started_text(crate::helpers::ASKER_UNKNOWN)), Vec::new(), 0), "{command}");
+            }
+        }
+        // A helper's own would be a message to the thread that started it.
+        assert_eq!(sent(agent("helper"), &gone.chat, plain("q-gone")).await, (Some(HELPER_REFUSAL.to_owned()), Vec::new(), 0));
+        // Its own thread's, and the person's.
+        for caller in [agent(&gone.chat), Caller::Local, Caller::Peer { device: None }] {
+            assert_eq!(sent(caller.clone(), &gone.chat, plain("q-gone")).await, (None, vec![plain("q-gone")], 0), "{caller:?}");
         }
         node.engine.shutdown().await;
     }

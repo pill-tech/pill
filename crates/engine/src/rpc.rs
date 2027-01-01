@@ -2085,13 +2085,10 @@ impl EngineRpc {
         {
             return Err(VoiceRejection::NativeRuntimeUnavailable);
         }
-        let mut request = self
+        let request = self
             .doc_host
             .request_from_chat_row(chat, "")
             .ok_or(VoiceRejection::Unsupported)?;
-        if request.cwd.is_empty() {
-            request.cwd = "~".into();
-        }
         self.sessions
             .start_idle(chat, request)
             .await
@@ -2123,6 +2120,59 @@ impl EngineRpc {
         })
     }
 
+    /// The row `createChat` makes, on `branch` where it names one. An
+    /// agent's never takes the place of a chat that exists elsewhere.
+    #[allow(clippy::too_many_arguments)]
+    fn create_chat_row(
+        &self,
+        chat_id: &str,
+        space_id: Option<&str>,
+        device_id: Option<&str>,
+        host: Option<&str>,
+        config: Option<ChatConfig>,
+        cwd: Option<String>,
+        parent_chat_id: Option<String>,
+        child_kind: Option<zeron_proto::ChildKind>,
+        branch: Option<&str>,
+    ) -> Result<(), RpcError> {
+        let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
+        let branch = branch.filter(|b| !b.is_empty());
+        if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+            return self
+                .workspace
+                .create_chat_for_agent(
+                    chat_id,
+                    space_id,
+                    device_id,
+                    host,
+                    config,
+                    cwd,
+                    parent_chat_id,
+                    child_kind,
+                    branch,
+                )
+                .map_err(failed);
+        }
+        self.workspace
+            .create_chat_hosted(
+                chat_id,
+                space_id,
+                device_id,
+                host,
+                config,
+                cwd,
+                parent_chat_id,
+                child_kind,
+            )
+            .map_err(failed)?;
+        if let Some(branch) = branch {
+            self.workspace
+                .set_chat_branch(chat_id, branch)
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
     /// `media`: what a [`MutateParams::DeleteChat`] takes with the chats
     /// ([`Self::deleted_chats_media`]); none for any other.
     fn mutate(&self, params: MutateParams, mut media: ChatsMedia) -> Result<(), RpcError> {
@@ -2143,24 +2193,17 @@ impl EngineRpc {
                 // the user's top-level sessions rather than its side chats.
                 let parent_chat_id = parent_chat_id
                     .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent));
-                self.workspace
-                    .create_chat_hosted(
-                        &chat_id,
-                        space_id.as_deref(),
-                        device_id.as_deref(),
-                        None,
-                        config,
-                        cwd,
-                        parent_chat_id,
-                        child_kind,
-                    )
-                    .map_err(failed)?;
-                if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
-                    self.workspace
-                        .set_chat_branch(&chat_id, branch)
-                        .map_err(failed)?;
-                }
-                Ok(())
+                self.create_chat_row(
+                    &chat_id,
+                    space_id.as_deref(),
+                    device_id.as_deref(),
+                    None,
+                    config,
+                    cwd,
+                    parent_chat_id,
+                    child_kind,
+                    branch.as_deref(),
+                )
             }
             MutateParams::CreateSpace {
                 space_id,
@@ -4519,27 +4562,20 @@ impl RpcService for EngineRpc {
                             "ok": true, "deviceId": host.device_id, "cwd": host.cwd,
                         }));
                     }
-                    let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
                     // The machine's checkout, not the project's folder on the
                     // computer it lives on.
                     let cwd = host.cwd.clone().or_else(|| cwd.clone());
-                    self.workspace
-                        .create_chat_hosted(
-                            chat_id,
-                            space_id.as_deref(),
-                            device_id.as_deref(),
-                            Some(&host.device_id),
-                            config.clone(),
-                            cwd.clone(),
-                            parent_chat_id.clone(),
-                            *child_kind,
-                        )
-                        .map_err(failed)?;
-                    if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
-                        self.workspace
-                            .set_chat_branch(chat_id, branch)
-                            .map_err(failed)?;
-                    }
+                    self.create_chat_row(
+                        chat_id,
+                        space_id.as_deref(),
+                        device_id.as_deref(),
+                        Some(&host.device_id),
+                        config.clone(),
+                        cwd.clone(),
+                        parent_chat_id.clone(),
+                        *child_kind,
+                        branch.as_deref(),
+                    )?;
                     return RpcReply::value(&serde_json::json!({
                         "ok": true, "deviceId": host.device_id, "cwd": cwd,
                     }));

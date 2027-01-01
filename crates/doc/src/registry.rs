@@ -1988,56 +1988,27 @@ impl RegistryDoc {
     // ── chats ───────────────────────────────────────────────────────────────
 
     pub fn upsert_chat(&mut self, chat: &Chat) -> Result<(), DocError> {
-        let config = match &chat.config {
-            Some(config) => serde_json::to_value(config)?,
-            None => Value::Null,
-        };
-        let set = fields([
-            ("id", json!(chat.id)),
-            ("deviceId", json!(chat.device_id)),
-            ("title", opt_str(chat.title.as_deref())),
-            ("archived", json!(chat.archived)),
-            ("cwd", opt_str(chat.cwd.as_deref())),
-            ("branch", opt_str(chat.branch.as_deref())),
-            ("checkoutId", opt_str(chat.checkout_id.as_deref())),
-            (
-                "sourceContext",
-                chat.source_context
-                    .as_ref()
-                    .map(serde_json::to_value)
-                    .transpose()?
-                    .unwrap_or(Value::Null),
-            ),
-            ("config", config),
-            (
-                "lastMessagePreview",
-                opt_str(chat.last_message_preview.as_deref()),
-            ),
-            ("lastMessageAt", opt_ms(chat.last_message_at)),
-            ("createdAt", json!(chat.created_at.timestamp_millis())),
-            (
-                "harnessSessionId",
-                opt_str(chat.harness_session_id.as_deref()),
-            ),
-            (
-                "harnessSessionCwd",
-                opt_str(chat.harness_session_cwd.as_deref()),
-            ),
-            (
-                "harnessSessionHarness",
-                opt_str(chat.harness_session_harness.as_deref()),
-            ),
-            ("spaceId", opt_str(chat.space_id.as_deref())),
-            ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-            ("lastSeenAt", opt_ms(chat.last_seen_at)),
-            (
-                "roomGen",
-                chat.room_gen.map(|g| json!(g)).unwrap_or(Value::Null),
-            ),
-            ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-            ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
-        ]);
-        self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
+        let set = chat_fields(chat)?;
+        self.write(KIND_CHATS, &chat.id, OpKind::Upsert, set);
+        Ok(())
+    }
+
+    /// [`Self::upsert_chat`] for a row that must never replace another: every
+    /// field carries the oldest clock there is, so if the chat already exists
+    /// on a device this one hasn't synced with, each field it has stands and a
+    /// delete of it holds, whichever row lands first. Writes made to the chat
+    /// from here on carry their own clocks.
+    pub fn add_chat(&mut self, chat: &Chat) -> Result<(), DocError> {
+        let set = chat_fields(chat)?;
+        let hlc = encode_hlc(0, 0, &self.device_id);
+        self.enqueue_ops(vec![RowOp {
+            kind: KIND_CHATS.to_string(),
+            id: chat.id.clone(),
+            op: OpKind::Upsert,
+            set: Some(set),
+            hlc,
+            clocks: None,
+        }]);
         Ok(())
     }
 
@@ -2741,6 +2712,59 @@ fn fields<const N: usize>(entries: [(&str, Value); N]) -> BTreeMap<String, Value
 /// Plain JSON equality, for [`RegistryDoc::update_changed`].
 fn same_value(_key: &str, now: &Value, next: &Value) -> bool {
     now == next
+}
+
+/// Every field of a chat's row, those it has no value for as `null`.
+fn chat_fields(chat: &Chat) -> Result<BTreeMap<String, Value>, DocError> {
+    let config = match &chat.config {
+        Some(config) => serde_json::to_value(config)?,
+        None => Value::Null,
+    };
+    Ok(fields([
+        ("id", json!(chat.id)),
+        ("deviceId", json!(chat.device_id)),
+        ("title", opt_str(chat.title.as_deref())),
+        ("archived", json!(chat.archived)),
+        ("cwd", opt_str(chat.cwd.as_deref())),
+        ("branch", opt_str(chat.branch.as_deref())),
+        ("checkoutId", opt_str(chat.checkout_id.as_deref())),
+        (
+            "sourceContext",
+            chat.source_context
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()?
+                .unwrap_or(Value::Null),
+        ),
+        ("config", config),
+        (
+            "lastMessagePreview",
+            opt_str(chat.last_message_preview.as_deref()),
+        ),
+        ("lastMessageAt", opt_ms(chat.last_message_at)),
+        ("createdAt", json!(chat.created_at.timestamp_millis())),
+        (
+            "harnessSessionId",
+            opt_str(chat.harness_session_id.as_deref()),
+        ),
+        (
+            "harnessSessionCwd",
+            opt_str(chat.harness_session_cwd.as_deref()),
+        ),
+        (
+            "harnessSessionHarness",
+            opt_str(chat.harness_session_harness.as_deref()),
+        ),
+        ("spaceId", opt_str(chat.space_id.as_deref())),
+        ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
+        ("lastSeenAt", opt_ms(chat.last_seen_at)),
+        (
+            "roomGen",
+            chat.room_gen.map(|g| json!(g)).unwrap_or(Value::Null),
+        ),
+        ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
+        ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
+    ]))
 }
 
 fn opt_str(value: Option<&str>) -> Value {

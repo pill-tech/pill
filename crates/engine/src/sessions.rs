@@ -4739,6 +4739,13 @@ impl SessionsEngine {
             .is_some_and(|h| h.engine_tx.send(event).is_ok())
     }
 
+    /// Whether `chat_id`'s run waits on `request_id`'s answer now: if so,
+    /// [`Self::respond_input`] gives it to that run.
+    pub fn is_asking(&self, chat_id: &str, request_id: &str) -> bool {
+        let pending = lock(&self.inner.runs).get(chat_id).map(|h| h.pending_inputs.clone());
+        pending.is_some_and(|pending| lock(&pending).contains_key(request_id))
+    }
+
     /// Resolve a pending `request_input` question set. Empty `answers` close
     /// it unanswered — the harness answers with its own decline. Returns
     /// `false` when no such request is pending (unknown id, or the run

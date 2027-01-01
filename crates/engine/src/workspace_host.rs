@@ -1225,8 +1225,78 @@ impl WorkspaceHost {
         parent_chat_id: Option<String>,
         child_kind: Option<zeron_proto::ChildKind>,
     ) -> Result<(), EngineError> {
+        let new = self.new_chat(
+            chat_id,
+            space_id,
+            device_id,
+            host,
+            config,
+            cwd,
+            parent_chat_id,
+            child_kind,
+        )?;
+        if let Some(chat) = new {
+            self.mutate(|doc| doc.upsert_chat(&chat))?;
+        }
+        Ok(())
+    }
+
+    /// [`create_chat_hosted`](Self::create_chat_hosted) for an agent, which
+    /// may name any id: one of a chat on another device whose row hasn't
+    /// synced here looks new, and a row written as the person's is would take
+    /// that chat's host, folder and config from it on the next sync. So this
+    /// row gives way to any other of its id ([`RegistryDoc::add_chat`]),
+    /// `branch` in it with the rest, and a deleted chat stays deleted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_chat_for_agent(
+        &self,
+        chat_id: &str,
+        space_id: Option<&str>,
+        device_id: Option<&str>,
+        host: Option<&str>,
+        config: Option<ChatConfig>,
+        cwd: Option<String>,
+        parent_chat_id: Option<String>,
+        child_kind: Option<zeron_proto::ChildKind>,
+        branch: Option<&str>,
+    ) -> Result<(), EngineError> {
+        if self.chat_deleted(chat_id) {
+            return Err(EngineError::Other(format!(
+                "chat {chat_id} was deleted: a new chat needs an id of its own"
+            )));
+        }
+        let new = self.new_chat(
+            chat_id,
+            space_id,
+            device_id,
+            host,
+            config,
+            cwd,
+            parent_chat_id,
+            child_kind,
+        )?;
+        if let Some(mut chat) = new {
+            chat.branch = branch.map(str::to_owned);
+            self.mutate(|doc| doc.add_chat(&chat))?;
+        }
+        Ok(())
+    }
+
+    /// The row of a chat to be made; `None` where there is one here already.
+    #[allow(clippy::too_many_arguments)]
+    fn new_chat(
+        &self,
+        chat_id: &str,
+        space_id: Option<&str>,
+        device_id: Option<&str>,
+        host: Option<&str>,
+        config: Option<ChatConfig>,
+        cwd: Option<String>,
+        parent_chat_id: Option<String>,
+        child_kind: Option<zeron_proto::ChildKind>,
+    ) -> Result<Option<Chat>, EngineError> {
         if self.read(|doc| doc.chat(chat_id))?.is_some() {
-            return Ok(()); // idempotent: optimistic client retries never duplicate
+            return Ok(None); // idempotent: optimistic client retries never duplicate
         }
         let space = match space_id {
             Some(space_id) => match self.read(|doc| doc.space(space_id))? {
@@ -1260,36 +1330,33 @@ impl WorkspaceHost {
             None => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
-        self.mutate(|doc| {
-            doc.upsert_chat(&Chat {
-                id: chat_id.to_string(),
-                device_id: host_device.clone(),
-                title: None,
-                archived: false,
-                cwd: Some(cwd),
-                branch: None,
-                checkout_id: None,
-                source_context: None,
-                config,
-                last_message_preview: None,
-                last_message_at: None,
-                created_at: Utc::now(),
-                harness_session_id: None,
-                // Born on chat2: a brand-new chat has an empty doc — nothing
-                // to seed, no migration race to lose. Only pre-existing chats
-                // go through the seed+flip path (the host migration sweep).
-                room_gen: Some(2),
-                harness_session_cwd: None,
-                harness_session_harness: None,
-                space_id: space.as_ref().map(|s| s.id.clone()),
-                last_seen_at: None,
-                // (What a child is to its parent: only a child has a kind.)
-                child_kind: child_kind.filter(|_| parent.is_some()),
-                parent_chat_id: parent,
-                sleep: None,
-            })
-        })?;
-        Ok(())
+        Ok(Some(Chat {
+            id: chat_id.to_string(),
+            device_id: host_device,
+            title: None,
+            archived: false,
+            cwd: Some(cwd),
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: Utc::now(),
+            harness_session_id: None,
+            // Born on chat2: a brand-new chat has an empty doc — nothing
+            // to seed, no migration race to lose. Only pre-existing chats
+            // go through the seed+flip path (the host migration sweep).
+            room_gen: Some(2),
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: space.as_ref().map(|s| s.id.clone()),
+            last_seen_at: None,
+            // (What a child is to its parent: only a child has a kind.)
+            child_kind: child_kind.filter(|_| parent.is_some()),
+            parent_chat_id: parent,
+            sleep: None,
+        }))
     }
 
     /// Whether `device_id` creates scratch folders for projectless chats: this

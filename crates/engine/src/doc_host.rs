@@ -8521,9 +8521,17 @@ impl DocHost {
                 request_id,
                 answers,
                 answered_by,
+                only_if_asking,
             } => {
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok((SessionCommandStatus::Applied, None));
+                }
+                // Let past for the run that asked alone: nobody allowed a turn.
+                if *only_if_asking {
+                    return Ok((
+                        SessionCommandStatus::Rejected,
+                        Some("the run that asked is gone".into()),
+                    ));
                 }
                 // No live resolver. Only a request id the doc shows as an
                 // OPEN question on a SETTLED entry gets the orphan fallback:
@@ -9078,7 +9086,7 @@ impl DocHost {
 
     /// A steer-turned-run with no in-process `last_request` (engine restarted
     /// since the last turn): rebuild the run config from the chat's workspace
-    /// row — cwd from the row, model/reasoning/options/sandbox from its config
+    /// row — cwd from the row (else its project's), model/reasoning/options/sandbox from its config
     /// (composer defaults otherwise). `None` without a workspace host or row.
     // (Also the RespondInput dead-run fallback's config source.)
     pub(crate) fn request_from_chat_row(
@@ -9094,6 +9102,8 @@ impl DocHost {
                 return None;
             }
         };
+        // Never empty: a harness given no folder runs in this process's own.
+        let cwd = workspace.set_folder(&chat);
         let config = chat.config;
         Some(zeron_proto::RunRequest {
             mcp: None,
@@ -9106,7 +9116,7 @@ impl DocHost {
                 .as_ref()
                 .map(|c| c.model_options.clone())
                 .unwrap_or_default(),
-            cwd: chat.cwd.unwrap_or_default(),
+            cwd,
             sandbox: config
                 .as_ref()
                 .map(|c| c.sandbox)
@@ -10670,6 +10680,7 @@ mod publication_eviction_tests {
                     request_id: "q".into(),
                     answers: Vec::new(),
                     answered_by: None,
+                    only_if_asking: false,
                 },
                 Some("m3"),
             ),
@@ -13388,6 +13399,7 @@ mod sent_message_tests {
                     request_id: request.into(),
                     answers: vec![UserInputAnswer { question_id: "q".into(), labels: vec![format!("words of {request}")] }],
                     answered_by: from.clone(),
+                    only_if_asking: false,
                 },
                 ..pending_steer(&id, &id, false)
             });
@@ -13404,6 +13416,75 @@ mod sent_message_tests {
                 None => assert_eq!(prompt, answer),
             }
         }
+        rig.close().await;
+    }
+
+    /// An answer let past only for the run that asked begins no turn once that
+    /// run is gone, and leaves the question open for one that may.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answer_for_the_run_that_asked_alone_begins_no_turn() {
+        let rig = Rig::new();
+        rig.send(&Rig::run("c-1", "m-1", "first"));
+        assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+        rig.until("the first runs", || rig.was_told("first") == 1).await;
+        let question = serde_json::json!({
+            "id": "q", "header": "Pick", "question": "Which one?", "options": [], "multiSelect": false,
+        });
+        let asked = MessagePart::Input {
+            id: "q-1".into(),
+            request_id: "q-1".into(),
+            questions: vec![serde_json::from_value(question).unwrap()],
+            resolved: false,
+            answers: None,
+        };
+        let entry = SessionMessageEntry {
+            id: "asked".into(),
+            role: MessageRole::Assistant,
+            parts: vec![asked],
+            status: Some(MessageStatus::Complete),
+            ..rig.handle.user_entry("asked", "", now_ms())
+        };
+        rig.handle.doc.push_message(&entry).unwrap();
+        let open = || {
+            let entries = rig.handle.doc.read_entries().unwrap();
+            entries.iter().flat_map(|e| &e.parts).any(|p| matches!(p, MessagePart::Input { resolved: false, .. }))
+        };
+        let answer = |id: &str, only: bool| SessionCommandEntry {
+            // As it comes: the one who lets it past says so by this name.
+            payload: serde_json::from_value(serde_json::json!({
+                "kind": "respondInput", "requestId": "q-1", "onlyIfAsking": only,
+                "answers": [{ "questionId": "q", "labels": [format!("words of {id}")] }],
+            }))
+            .unwrap(),
+            ..pending_steer(id, id, false)
+        };
+        rig.send(&answer("c-2", true));
+        assert_eq!(rig.resolved("c-2").await, (SessionCommandStatus::Rejected, Some("the run that asked is gone".into())));
+        assert!(open(), "its question was closed");
+        rig.send(&answer("c-3", false));
+        assert_eq!(rig.resolved("c-3").await, (SessionCommandStatus::Applied, Some("answered as new turn".into())));
+        rig.until("the other runs", || rig.was_told("words of c-3") == 1).await;
+        assert!(!open());
+        assert_eq!(rig.was_told("words of c-2"), 0, "a turn was begun with it");
+        rig.close().await;
+    }
+
+    /// A chat with no folder of its own that comes back with no run to go by
+    /// (the engine was started again) runs in its project's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_revived_chat_with_no_folder_runs_in_its_projects() {
+        let rig = Rig::new();
+        let project = rig._dir.path().join("project").to_string_lossy().into_owned();
+        std::fs::create_dir_all(&project).unwrap();
+        let device = rig.host().device_id().to_owned();
+        let workspace = &rig.core.workspace;
+        workspace.create_space("space", &device, &project, None, false).unwrap();
+        workspace.create_chat(CHAT, Some("space"), None, None, Some(String::new())).unwrap();
+        assert_eq!(workspace.chat(CHAT).unwrap().unwrap().cwd.as_deref(), Some(""), "the premise");
+        rig.send(&Rig::steer("c-1", "m-1", "go on"));
+        assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+        rig.until("it runs", || rig.was_told("go on") == 1).await;
+        assert_eq!(*lock(&rig.folders), [project]);
         rig.close().await;
     }
 

@@ -882,6 +882,38 @@ fn late_create_chat_config_survives_a_prior_claim() {
     }
 }
 
+/// A row added gives way to any other of its id, whichever reaches the server
+/// first: what the other has stands, and a delete of it holds.
+#[test]
+fn an_added_chat_gives_way_to_one_there_already() {
+    for added_first in [true, false] {
+        for deleted in [false, true] {
+            let mut there = RegistryDoc::new("dev-a");
+            let mut adds = RegistryDoc::new("dev-z");
+            let real = chat("chat-1", "dev-a");
+            there.upsert_chat(&real).unwrap();
+            if deleted {
+                there.delete_chat("chat-1").unwrap();
+            }
+            let mut other = chat("chat-1", "dev-z");
+            (other.title, other.cwd) = (None, Some("/tmp/other".into()));
+            adds.add_chat(&other).unwrap();
+            assert_eq!(adds.chat("chat-1").unwrap(), Some(other), "there as any row until then");
+
+            let (mut server, mut seq) = (HashMap::new(), 0u64);
+            if added_first {
+                server_round(&mut server, &mut seq, &mut [&mut adds, &mut there]);
+            } else {
+                server_round(&mut server, &mut seq, &mut [&mut there, &mut adds]);
+            }
+            for doc in [&there, &adds] {
+                let now = doc.chat("chat-1").unwrap();
+                assert_eq!(now, (!deleted).then(|| real.clone()), "added first: {added_first}, deleted: {deleted}");
+            }
+        }
+    }
+}
+
 #[test]
 fn delete_space_cascades_and_converges() {
     let mut a = RegistryDoc::new("dev-a");

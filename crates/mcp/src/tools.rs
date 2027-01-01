@@ -1771,6 +1771,7 @@ impl Tools {
                     answers,
                     // The engine's to say.
                     answered_by: None,
+                    only_if_asking: false,
                 },
             )
             .await?;

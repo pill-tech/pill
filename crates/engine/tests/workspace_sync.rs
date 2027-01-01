@@ -554,6 +554,79 @@ async fn claimed_chat_row_records_the_run_harness() {
     core.shutdown().await;
 }
 
+/// An agent may name any id for a new chat, one of a chat on another device
+/// that hasn't synced here included: the chat there keeps all it has, and the
+/// agent's row gives way. A chat of the agent's own syncs as any does, and one
+/// that was deleted stays so.
+#[tokio::test]
+async fn an_agents_new_chat_never_takes_the_place_of_one_not_synced_here() {
+    use serde_json::json;
+    use zeron_rpc::{Caller, RpcService, with_caller};
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let a = assemble(dir_a.path(), "dev-a");
+    let b = assemble(dir_b.path(), "dev-b");
+
+    // The person's chat on A, before either has synced.
+    let on_a = a.rpc_service();
+    for change in [
+        json!({ "op": "createChat", "chatId": "chat-real", "deviceId": "dev-a", "cwd": "/tmp/real",
+            "config": { "harness": "mock", "sandbox": "workspace-write" } }),
+        json!({ "op": "renameChat", "chatId": "chat-real", "title": "The person's" }),
+    ] {
+        on_a.handle(methods::MUTATE, change).await.expect("the person's chat");
+    }
+    let real = a.workspace.chat("chat-real").unwrap().unwrap();
+    // (B's clocks are the later ones, as in life.)
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    let on_b = b.rpc_service();
+    let create = async |chat: &str| {
+        let new = json!({ "op": "createChat", "chatId": chat, "deviceId": "dev-b", "cwd": "/tmp/agent", "branch": "agent",
+            "config": { "harness": "cursor", "sandbox": "read-only" } });
+        let agent = Caller::Agent { chat: Some("asker".into()) };
+        with_caller(agent, on_b.handle(methods::MUTATE, new)).await.map(|_| ())
+    };
+    create("chat-real").await.expect("it looks new here");
+    create("chat-own").await.expect("the agent's own");
+
+    let _link = bridge(&a, &b).await;
+    // What B had to say has reached A by the time its second chat has.
+    wait_for(
+        || a.workspace.chat("chat-own").ok().flatten().is_some(),
+        "the agent's own chat on A",
+    )
+    .await;
+    assert_eq!(a.workspace.chat("chat-real").unwrap().unwrap(), real);
+    wait_for(
+        || b.workspace.chat("chat-real").ok().flatten().is_some_and(|c| c.title == real.title),
+        "the person's chat on B",
+    )
+    .await;
+    for core in [&a, &b] {
+        assert_eq!(core.workspace.chat("chat-real").unwrap().unwrap(), real);
+        let own = core.workspace.chat("chat-own").unwrap().unwrap();
+        assert_eq!(
+            (own.device_id.as_str(), own.cwd.as_deref(), own.branch.as_deref()),
+            ("dev-b", Some("/tmp/agent"), Some("agent"))
+        );
+        assert_eq!(own.config.map(|c| c.harness), Some(HarnessId::Cursor));
+    }
+
+    // Nor does naming one that is here change it, or bring a deleted one back.
+    create("chat-real").await.expect("nothing to do");
+    assert_eq!(b.workspace.chat("chat-real").unwrap().unwrap(), real);
+    on_a.handle(methods::MUTATE, json!({ "op": "deleteChat", "chatId": "chat-real" }))
+        .await
+        .expect("delete");
+    wait_for(|| b.workspace.chat_deleted("chat-real"), "the delete on B").await;
+    create("chat-real").await.expect_err("it was deleted");
+    assert!(b.workspace.chat("chat-real").unwrap().is_none());
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[tokio::test]
 async fn non_host_engine_leaves_remote_chats_commands_alone() {
     let dir_a = tempfile::tempdir().unwrap();

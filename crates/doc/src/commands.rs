@@ -99,6 +99,14 @@ pub enum SessionCommandPayload {
         /// for the person's own answer, so older readers and writers agree.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answered_by: Option<AnsweredBy>,
+        /// Only for the run that asked: where it is gone, the host refuses
+        /// the answer and leaves the question open, rather than begin a turn
+        /// with it. Whoever lets an agent's answer past unchecked because the
+        /// question was live says so, as the run may die before the answer
+        /// gets there. Absent (false) on the wire unless set, so older
+        /// readers and writers agree; an older engine ignores it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only_if_asking: bool,
     },
 }
 

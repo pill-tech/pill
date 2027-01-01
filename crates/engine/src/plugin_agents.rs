@@ -110,9 +110,6 @@ impl AgentHost for EngineAgentHost {
                     .doc_host
                     .request_from_chat_row(chat, text)
                     .ok_or_else(|| format!("There's no chat {chat}"))?;
-                if request.cwd.is_empty() {
-                    request.cwd = "~".into();
-                }
                 request.attachments = attachments;
                 let id = crate::new_id();
                 let payload = SessionCommandPayload::Run { request, message_id: id.clone() };
@@ -162,7 +159,7 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn answer(&self, chat: &str, request: &str, answers: Vec<UserInputAnswer>) -> Result<String, String> {
-        let payload = SessionCommandPayload::RespondInput { request_id: request.to_owned(), answers, answered_by: None };
+        let payload = SessionCommandPayload::RespondInput { request_id: request.to_owned(), answers, answered_by: None, only_if_asking: false };
         self.doc_host.queue_command_with_transfers(chat, payload, Vec::new()).map_err(|e| e.to_string())
     }
 
