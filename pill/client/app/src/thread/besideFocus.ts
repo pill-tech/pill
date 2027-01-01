@@ -87,9 +87,16 @@ export function besideGone(pane: Element): void {
  * pane it covers comes along, never one the reader has elsewhere (the other pane's words, the divider, the sidebar).
  */
 export function focusInto(box: HTMLElement, stood = false): void {
-  const at = document.activeElement;
-  if (box.contains(at) || (stood && !focusLost() && !box.parentElement?.contains(at))) return;
-  box.focus({ preventScroll: true });
+  const take = () => {
+    const at = document.activeElement;
+    if (box.contains(at) || (stood && !focusLost() && !box.parentElement?.contains(at))) return;
+    box.focus({ preventScroll: true });
+  };
+  // The file on its way in from Expanded (sharedSurface.tsx) with the focus in it: this frame's effect runs before its slot
+  // claims the surface. Taken now, the box being typed in would hear a `blur`, keep its words and close. Looked at again
+  // once the surface is in: a move that dropped the focus (no `moveBefore`), or another file's, leaves it to the frame.
+  if (!box.contains(document.activeElement) && document.activeElement?.closest(".dlv-shared") && box.querySelector(".dlv-host-slot")) return queueMicrotask(() => void (box.isConnected && take()));
+  take();
 }
 
 // How many panels hold each part of a pane inert: one that steps aside as another comes up never frees what that one holds.

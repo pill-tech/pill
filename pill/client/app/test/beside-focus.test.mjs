@@ -141,6 +141,39 @@ describe("over the pane", () => {
     F.focusInto(box);
     assert.equal(page.activeElement, at);
   });
+  test("a file on its way in with the focus in it keeps it: never taken before its slot has it, and taken after only if the move dropped it", async () => {
+    for (const [then, to, why] of [
+      [(slot, shared) => slot.append(shared), "typing", "moved as it is (moveBefore)"],
+      [(slot, shared) => (slot.append(shared), (page.activeElement = page.body)), "dlp", "the focus dropped by the move"],
+      [() => {}, "dlp", "never claimed"],
+    ]) {
+      const park = new El("dlv-park"), shared = new El("dlv-shared"), typing = new El("typing", { tag: "textarea" }), slot = new El("dlv-host-slot");
+      page.body.append(park.append(shared.append(typing)));
+      typing.focus();
+      pane.append((box = new El("dlp")).append(slot));
+      F.focusInto(box);
+      assert.equal(page.activeElement, typing, `${why}: not yet`);
+      park.kids = [];
+      then(slot, shared);
+      await null;
+      assert.equal(page.activeElement.classes[0], to, why);
+      box.remove();
+      park.remove();
+    }
+  });
+  test("the focus in a file shown elsewhere, this frame with no slot for it: taken at once; gone before the file is in, nothing", async () => {
+    const shared = new El("dlv-shared"), typing = new El("typing", { tag: "textarea" });
+    page.body.append(shared.append(typing));
+    typing.focus();
+    pane.append((box = new El("dlp")));
+    F.focusInto(box);
+    assert.equal(page.activeElement, box);
+    typing.focus();
+    F.focusInto(box.append(new El("dlv-host-slot")));
+    box.remove();
+    await null;
+    assert.equal(page.activeElement, typing);
+  });
   test("turned from beside the pane: a focus lost or in the pane comes along, one the reader has elsewhere stays there", () => {
     const side = new El("sp-div");
     page.body.append(side);
