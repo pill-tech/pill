@@ -112,9 +112,12 @@ A text, drop-down or list field's words are drawn in the form's own font, or,
 where that lacks any of them, all in one face compiled in and embedded as a
 subset: Liberation Sans (Greek, Cyrillic, Hebrew, more of Latin), then Vazirmatn
 (Arabic script and Latin), shaped and in reading order. The stored value is the
-one given. Copied out of the page's drawing, a letter with an Arabic vowel mark
-may read as another that has the same mark (the mark's glyph stands for both);
-letters without marks read as typed. As drawn only, a tab is a space, a
+one given. Copied out of the page's drawing, a letter reads as itself, and so
+does a mark on it (a Hebrew point, an Arabic vowel, an accent), whatever other
+letters have the same mark. Where the face has one glyph for a letter and its
+mark (`שׁ`, `ךְ`), that reads as the two, the letter first. Readers put
+right-to-left glyphs in order themselves, by place or as they are drawn, so some
+give a mark before its letter. As drawn only, a tab is a space, a
 non-breaking hyphen is a hyphen, and marks that only steer text (direction
 embeddings and isolates, the Arabic letter mark, emoji variation selectors) are
 left out, in a document's own choice labels and a value typed over them too.
@@ -138,6 +141,9 @@ Persian or Arabic digit among them); with no space, as in `می‌خواهم`, a
 reads as itself. The stored value has them all as given, but where `/MaxLen`
 leaves no room for them (below).
 
+In a comb field a letter's marks are in its cell, on it: `שָׁלוֹם`, seven
+characters, fills four cells.
+
 In a font file of the field's own (`/ReaderFontFile`) U+200D is drawn as given,
 and one glyph stands for the letter before it and the joiner together. In
 left-to-right words that is the letter's, but for a stretch with letters that a
@@ -152,7 +158,8 @@ A text field with a `/MaxLen` takes that many seen characters: a mark that isn't
 seen (the direction marks, the space of no width and the joiners, and those left
 out of the drawing) never costs a letter its place or its cell. A soft hyphen
 (U+00AD) does, in any face, as Helvetica draws it as a hyphen: `При`, U+00AD and
-`ветАВГ` in eight are kept as far as `ветА`. `/MaxLen` counts every character of
+`ветАВГ` in eight are kept as far as `ветА`. So does a letter's mark, though it
+fills no cell: other readers count it. `/MaxLen` counts every character of
 the stored value, though, and other readers cut a longer one at its end. So where
 the letters leave too little room, the last of the marks are left out of the
 stored value: `U+200E ABCDEFGH` in eight cells is stored as `ABCDEFGH`. It is

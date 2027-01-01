@@ -9,6 +9,7 @@
 //! field only while it is drawn. Letters no face has are refused.
 
 use crate::api::{edit_stream, invalid, text_string};
+use crate::marks::{self, Face, Lines, mark};
 use reader_ops::edit::forms::{FormField, Kind, Value};
 use reader_ops::edit::{EditDoc, FontSpec, Op, StandardFont, measure_text};
 use reader_ops::pdf::{Data, Dict, Obj, Ref, StreamObj};
@@ -192,7 +193,9 @@ fn tidy(text: &str, multiline: bool) -> String {
 /// a Persian digit starts it and it has letters. So one right-to-left character
 /// anywhere is enough. By a right-to-left letter the shaping is sure; elsewhere
 /// accents after the joiner go before it, onto their letter, or the space of no
-/// width would take theirs where the shaping is left to right.
+/// width would take theirs where the shaping is left to right. With no such
+/// character the joiner needs no space before it, only to follow the accents:
+/// its own glyph would be copied between a letter and them.
 ///
 /// Never for a font of the form's own, which may lack U+200B, or join letters by
 /// U+200D that this would part (Sinhala's, Devanagari's).
@@ -201,46 +204,65 @@ fn apart(words: &str) -> String {
     // The blocks of right-to-left scripts, digits and marks too, that a face
     // may have, and the right-to-left mark.
     let rtl = |c| matches!(c, '\u{590}'..='\u{8FF}' | '\u{200F}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}');
-    if !words.contains(rtl) {
-        return words.into();
-    }
-    let accent = |c| bidi_class(c) == BidiClass::NSM;
+    let joiner = if words.contains(rtl) {
+        "\u{200B}\u{200D}"
+    } else {
+        "\u{200D}"
+    };
     let mut out = String::with_capacity(words.len() * 2);
     let mut rest = words;
     while let Some(at) = rest.find('\u{200D}') {
         let (before, from) = rest.split_at(at);
-        let end = from.find(|c| c != '\u{200D}' && !accent(c));
+        let end = from.find(|c| c != '\u{200D}' && !mark(c));
         let (joined, after) = from.split_at(end.unwrap_or(from.len()));
         out.push_str(before);
-        let by = out.chars().rfind(|&c| !accent(c) && !UNSEEN.contains(&c));
+        let by = out.chars().rfind(|&c| !mark(c) && !UNSEEN.contains(&c));
         if !by.is_some_and(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL)) {
-            out.extend(joined.chars().filter(|&c| accent(c)));
-            out.extend(joined.matches('\u{200D}').map(|_| "\u{200B}\u{200D}"));
+            out.extend(joined.chars().filter(|&c| mark(c)));
+            out.extend(joined.matches('\u{200D}').map(|_| joiner));
         } else {
-            out.push_str(&joined.replace('\u{200D}', "\u{200B}\u{200D}"));
+            out.push_str(&joined.replace('\u{200D}', joiner));
         }
         rest = after;
     }
     out + rest
 }
 
-/// One line for a field of `cells` cells, which Darkline fills from the left a
-/// character each: right-to-left words in the order they are seen, from the
-/// last cell. What isn't seen, its work done, takes no cell, in words that only
+/// What fills each of a field's `cells` cells, from the left: right-to-left
+/// words in the order they are seen, from the last cell. A letter's marks are in
+/// its cell. What isn't seen, its work done, takes no cell, in words that only
 /// read left to right too.
-fn in_cells(text: &str, cells: usize) -> String {
+fn in_cells(text: &str, cells: usize) -> Vec<String> {
     let info = unicode_bidi::BidiInfo::new(text, None);
     let para = info.paragraphs.first().filter(|_| info.has_rtl());
-    let seen = match para {
-        Some(para) => info.reorder_line(para, para.range.clone()),
-        None => text.into(),
+    let filled = |run: &str| {
+        let mut filled: Vec<String> = Vec::new();
+        for c in run.chars().filter(|c| !UNSEEN.contains(c)) {
+            match filled.last_mut() {
+                Some(cell) if mark(c) => cell.push(c),
+                _ => filled.push(c.into()),
+            }
+        }
+        filled
     };
-    let seen = seen.replace(UNSEEN, "");
-    let empty = match para {
-        Some(para) if para.level.is_rtl() => cells.saturating_sub(seen.chars().count()),
-        _ => 0,
+    let Some(para) = para else {
+        return filled(text);
     };
-    " ".repeat(empty) + &seen
+    let mut seen = Vec::new();
+    let (levels, runs) = info.visual_runs(para, para.range.clone());
+    for run in runs {
+        let rtl = levels[run.start].is_rtl();
+        let mut run = filled(&text[run]);
+        if rtl {
+            run.reverse();
+        }
+        seen.append(&mut run);
+    }
+    if para.level.is_rtl() {
+        let empty = cells.saturating_sub(seen.len());
+        seen.splice(..0, std::iter::repeat_n(" ".into(), empty));
+    }
+    seen
 }
 
 /// A dictionary's entry that is a dictionary.
@@ -289,19 +311,8 @@ fn unseen_as_spaces(map: &[u8], words: &str, faced: bool) -> Vec<u8> {
         }
     };
     let line = |line: &str| -> Option<String> {
-        let (code, hex) = line.strip_suffix(">\n")?.split_once("> <")?;
-        // Two-byte codes, as Darkline writes them.
-        let (units, []) = hex.as_bytes().as_chunks::<4>() else {
-            return None;
-        };
-        let unit = |u: &[u8; 4]| u16::from_str_radix(std::str::from_utf8(u).ok()?, 16).ok();
-        let units = units.iter().map(unit);
-        let text = String::from_utf16(&units.collect::<Option<Vec<u16>>>()?).ok()?;
-        let hex: String = reads(&text)
-            .encode_utf16()
-            .map(|u| format!("{u:04X}"))
-            .collect();
-        Some(format!("{code}> <{hex}>\n"))
+        let (code, text) = marks::entry(line)?;
+        Some(marks::entry_line(code, &reads(&text)))
     };
     let map = String::from_utf8_lossy(map);
     let map: String = map
@@ -352,6 +363,8 @@ struct Drawn {
     value: Value,
     /// The words that takes.
     words: String,
+    /// What fills each cell of a comb field, where a letter has marks.
+    cells: Option<Vec<String>>,
     /// `/V`, where it isn't `value`.
     stored: Option<Obj>,
     /// The choices as drawn, where that isn't as the document has them.
@@ -368,6 +381,7 @@ fn as_drawn(f: &FormField, value: Value, faced: bool) -> Drawn {
         words => words,
     };
     let mut choices = None;
+    let mut cells = None;
     let mut labels = false;
     let (value, words, stored) = match (&f.kind, value) {
         (Kind::Text { password: true, .. }, Value::Text(t)) => {
@@ -381,8 +395,15 @@ fn as_drawn(f: &FormField, value: Value, faced: bool) -> Drawn {
             Value::Text(t),
         ) => {
             let mut drawn = tidy(&t, *multiline);
-            if let (true, false, Some(cells)) = (comb, multiline, f.max_len) {
-                drawn = in_cells(&drawn, cells);
+            if let (true, false, Some(most)) = (comb, multiline, f.max_len) {
+                let mut filled = in_cells(&drawn, most);
+                if filled.iter().any(|cell| cell.chars().nth(1).is_some()) {
+                    filled.truncate(most);
+                    drawn = marks::to_seat(&filled);
+                    cells = Some(filled);
+                } else {
+                    drawn = filled.concat();
+                }
             }
             let kept = f.max_len.map_or_else(|| t.clone(), |most| within(&t, most));
             let stored = (drawn != kept).then(|| text(&kept));
@@ -423,10 +444,56 @@ fn as_drawn(f: &FormField, value: Value, faced: bool) -> Drawn {
     Drawn {
         value,
         words,
+        cells,
         stored,
         choices,
         labels,
     }
+}
+
+/// Put right how `drawn` is drawn and copied where its letters have marks, in
+/// each of `f`'s appearances in the face `bytes` (`marks`).
+fn set_marks(d: &mut EditDoc, f: &FormField, drawn: &Drawn, (bytes, index): (&[u8], u32)) -> bool {
+    let Some(face) = Face::new(bytes, index) else {
+        return false;
+    };
+    let words = drawn.words.as_str();
+    let lines = match (&drawn.cells, &f.kind) {
+        (Some(cells), _) => Lines::Each(cells.iter().map(String::as_str).collect()),
+        (
+            _,
+            Kind::Text {
+                multiline: true, ..
+            },
+        ) => Lines::Broken(words.split('\n').collect()),
+        (_, Kind::Text { comb: true, .. }) if f.max_len.is_some() => {
+            Lines::Each(words.split("").filter(|c| !c.is_empty()).collect())
+        }
+        _ => Lines::Each(words.split('\n').collect()),
+    };
+    for n in appearances(d, f) {
+        let Some(Obj::Stream(s)) = d.get(n) else {
+            return false;
+        };
+        let content = d.stream_decoded(&s).map(String::from_utf8);
+        let Some(Ok(mut content)) = content else {
+            return false;
+        };
+        if let Some(cells) = &drawn.cells {
+            let Some(seated) = marks::seat(&content, &face, cells) else {
+                return false;
+            };
+            content = seated;
+            edit_stream(d, n, |_| content.clone().into_bytes());
+        }
+        if let (Some(reads), [map]) = (
+            marks::reads(&content, &face, &lines),
+            face_maps(d, n).as_slice(),
+        ) {
+            edit_stream(d, *map, |map| marks::mapped(map, &reads));
+        }
+    }
+    true
 }
 
 /// Set `f` to `value` through `apply` (one `SetFields`), drawn in a font that
@@ -442,14 +509,21 @@ pub(crate) fn set(
     let was = field_dict(d, f.field, i)?;
     let words = &drawn.words;
     let own = HOOK.iter().any(|k| was.has(k));
+    // The face the words are drawn in, and its place in its file.
+    let mut face: Option<(Arc<Vec<u8>>, u32)> = None;
     let has_words = match was.get(b"ReaderFontFile").map(|o| d.resolve(o)) {
         _ if words.is_empty() => true,
         Some(Obj::Stream(s)) if !was.has(b"ReaderFontFamily") => {
             let index = was
                 .get(b"ReaderFontIndex")
                 .and_then(|o| d.resolve(o).as_f64());
-            d.stream_decoded(&s).is_some_and(|b| {
-                missing(&FontSpec::embedded(b, index.unwrap_or(0.0) as u32), words).is_none()
+            let own = d.stream_decoded(&s);
+            let own = own.map(|b| FontSpec::embedded(b, index.unwrap_or(0.0) as u32));
+            own.is_some_and(|own| {
+                if let FontSpec::Embedded { bytes, index, .. } = &own {
+                    face = Some((bytes.clone(), *index));
+                }
+                missing(&own, words).is_none()
             })
         }
         _ => !own && missing(&FontSpec::Standard(StandardFont::Helvetica), words).is_none(),
@@ -474,14 +548,15 @@ pub(crate) fn set(
     let faced = !has_words || (!words.is_empty() && !own && drawn_in_type0(d, f));
     if faced {
         drawn = as_drawn(f, value, true);
-        let face = face_for(d, &drawn.words, drawn.labels).map_err(|why| invalid(Some(i), why))?;
+        let packed = face_for(d, &drawn.words, drawn.labels);
+        let packed = packed.map_err(|why| invalid(Some(i), why))?;
         let mut hooked = field_dict(d, f.field, i)?;
         for k in HOOK {
             hooked.remove(k);
         }
         hooked.set(
             "ReaderFontFile",
-            Obj::Stream(Box::new(stream(Dict::new(), &face))),
+            Obj::Stream(Box::new(stream(Dict::new(), &packed))),
         );
         d.set(f.field, Obj::Dict(hooked));
         draw(d, &drawn)?;
@@ -493,11 +568,22 @@ pub(crate) fn set(
             }
         }
         d.set(f.field, Obj::Dict(field));
+        face = Some((packed, 0));
     }
-    let words = &drawn.words;
     if faced || own {
         for n in appearances(d, f) {
             edit_stream(d, n, close_strings);
+        }
+        if drawn.words.contains(mark) {
+            let set = face.is_some_and(|(b, index)| set_marks(d, f, &drawn, (&b, index)));
+            if !set && drawn.cells.is_some() {
+                let why = "this field's font can't draw letters with marks in its cells";
+                return Err(invalid(Some(i), why));
+            }
+        }
+        let words = drawn.cells.as_ref().map(|cells| cells.concat());
+        let words = words.as_ref().unwrap_or(&drawn.words);
+        for n in appearances(d, f) {
             if words.contains(UNSEEN) || words.contains('\u{AD}') {
                 for map in face_maps(d, n) {
                     edit_stream(d, map, |map| unseen_as_spaces(map, words, faced));

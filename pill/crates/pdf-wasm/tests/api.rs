@@ -1574,16 +1574,7 @@ fn a_joiner_in_a_fields_own_font_is_drawn_as_given() {
         ),
     ];
     for (face, text, copied, own, compiled_in) in faces {
-        let mut d = reopen(&text_field());
-        let field = forms::fields(&d)[0].field;
-        let mut dict = Dict::new();
-        dict.set("Filter", Obj::name(b"FlateDecode"));
-        let data = Data::Bytes(face.into());
-        let file = d.add(Obj::Stream(Box::new(StreamObj { dict, data })));
-        let mut fd = d.get_dict(field).unwrap();
-        fd.set("ReaderFontFile", Obj::Ref(file));
-        d.set(field, Obj::Dict(fd));
-        let pdf = d.to_bytes(&SaveOptions::default()).unwrap();
+        let pdf = with_own_font(&text_field(), face);
         let out = fill(&pdf, text);
         assert_eq!(stored(&out), text);
         assert_eq!(glyphs(&out).len(), own, "{:?}", glyphs(&out));
@@ -1892,35 +1883,191 @@ fn pointed_hebrew_is_drawn_in_liberation_sans() {
         let text = format!("\u{5D1}{point}");
         let out = fill(&text_field(), text.as_str());
         assert_eq!(stored(&out), text, "{point:?}");
-        assert_eq!(drawn(&out), text, "{point:?}");
+        // The point's glyph reads as the point, the letter's as the letter; the
+        // two drawn as one glyph, as typed.
+        let seen = drawn(&out);
+        assert!(
+            seen == text || seen == reversed(&text),
+            "{point:?}: {seen:?}"
+        );
         all_in(&out, "+LiberationSans");
     }
     // Shalom, its shin's vowel before its dot (as Unicode orders them) and after
-    // (as typed): each letter with its points, right to left.
-    for (text, shin) in [
-        (
-            "\u{5E9}\u{5B8}\u{5C1}\u{5DC}\u{5D5}\u{5B9}\u{5DD}",
-            "\u{5E9}\u{5B8}\u{5C1}",
-        ),
-        (
-            "\u{5E9}\u{5C1}\u{5B8}\u{5DC}\u{5D5}\u{5B9}\u{5DD}",
-            "\u{5E9}\u{5C1}\u{5B8}",
-        ),
+    // (as typed): the shin and its dot are one glyph, and so are the vav and its.
+    for text in [
+        "\u{5E9}\u{5B8}\u{5C1}\u{5DC}\u{5D5}\u{5B9}\u{5DD}",
+        "\u{5E9}\u{5C1}\u{5B8}\u{5DC}\u{5D5}\u{5B9}\u{5DD}",
     ] {
         let out = fill(&text_field(), text);
         assert_eq!(stored(&out), text);
-        assert_eq!(drawn(&out), format!("\u{5DD}\u{5D5}\u{5B9}\u{5DC}{shin}"));
+        assert_eq!(
+            drawn(&out),
+            "\u{5DD}\u{5D5}\u{5B9}\u{5DC}\u{5B8}\u{5E9}\u{5C1}"
+        );
         all_in(&out, "+LiberationSans");
 
-        // In cells its letters go right to left from the last one, as without
-        // points. (What the points' own glyphs read as there is not held to.)
+        // In cells each letter has its points with it, right to left from the
+        // last one, as without points.
         let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
         let out = fill(&comb, text);
         assert_eq!(stored(&out), text);
         all_in(&out, "+LiberationSans");
-        let seen = glyphs(&out).into_iter().map(|(_, _, t)| t);
-        let letters: String = seen.filter(|t| "שלום".contains(t.as_str())).collect();
-        assert_eq!(letters, reversed("שלום"));
+        let want = [
+            (0, " "),
+            (1, " "),
+            (2, " "),
+            (3, " "),
+            (4, "\u{5DD}"),
+            (5, "\u{5D5}\u{5B9}"),
+            (6, "\u{5DC}"),
+            (7, "\u{5B8}\u{5E9}\u{5C1}"),
+        ];
+        assert_eq!(seats(&out, 8), want.map(|(i, t)| (i, t.to_string())));
+    }
+}
+
+/// What each of a comb field's `cells` cells shows: the cell its words start in
+/// and their text, left to right.
+fn seats(pdf: &[u8], cells: usize) -> Vec<(usize, String)> {
+    let widget = forms::fields(&reopen(pdf))[0].widgets[0].annot;
+    let content = appearance(pdf, &format!("{} {}", widget.num, widget.gn));
+    let content = String::from_utf8(content).unwrap();
+    let mut glyphs = glyphs(pdf).into_iter();
+    let mut x = 0.0;
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let Some((at, ops)) = line.split_once(" Td ") else {
+            continue;
+        };
+        x += at.split(' ').next().unwrap().parse::<f64>().unwrap();
+        let codes = ops.split('<').skip(1).map(|s| s.find('>').unwrap() / 4);
+        let text = glyphs.by_ref().take(codes.sum()).map(|(_, _, t)| t);
+        out.push(((x / (328.0 / cells as f64)) as usize, text.collect()));
+    }
+    out
+}
+
+/// Melekh ("king"), pointed, and its glyphs' text left to right. The face has one
+/// glyph for the final kaf with its point.
+const MELEKH: &str = "\u{5DE}\u{5B6}\u{5DC}\u{5B6}\u{5DA}\u{5B0}";
+const MELEKH_SEEN: &str = "\u{5DA}\u{5B0}\u{5B6}\u{5DC}\u{5B6}\u{5DE}";
+
+/// Letters that share a mark, and the same letters without one, are each copied
+/// as themselves: a mark's glyph was the first letter it was on.
+#[test]
+fn letters_that_share_a_mark_are_copied_as_themselves() {
+    // Its mem was read as its lamed.
+    let out = fill(&text_field(), MELEKH);
+    assert_eq!(stored(&out), MELEKH);
+    assert_eq!(drawn(&out), MELEKH_SEEN);
+    all_in(&out, "+LiberationSans");
+    // Letters with a point and without; Arabic's vowels; an accent on letters
+    // there is no one glyph for.
+    for (text, face) in [
+        (
+            "\u{5DE}\u{5B6}\u{5DC}\u{5B6} \u{5DE}\u{5DC} \u{5DC}\u{5B0}",
+            "+LiberationSans",
+        ),
+        (
+            "\u{628}\u{650}\u{633}\u{652}\u{645}\u{650} \u{628}\u{633}",
+            "+Vazirmatn-Regular",
+        ),
+    ] {
+        let out = fill(&text_field(), text);
+        assert_eq!(stored(&out), text);
+        assert_eq!(drawn(&out), reversed(text), "{text:?}");
+        all_in(&out, face);
+    }
+    let text = "р\u{301} р о\u{301} м\u{301}";
+    let out = fill(&text_field(), text);
+    assert_eq!(drawn(&out), text);
+    all_in(&out, "+LiberationSans");
+
+    // Line by line, where Darkline breaks them, and in a list's choices.
+    let many = field_pdf(json!({ "text": { "multiline": true } }), None);
+    let text = format!("{}\n\n {MELEKH}  {MELEKH}", [MELEKH; 30].join(" "));
+    let out = fill(&many, text.as_str());
+    assert_eq!(stored(&out), text);
+    let seen = drawn(&out).replace(' ', "");
+    assert_eq!(seen, MELEKH_SEEN.repeat(32));
+    let options = json!([
+        { "export": "a", "display": "\u{5DC}\u{5B6}" },
+        { "export": "b", "display": MELEKH },
+    ]);
+    let list = field_pdf(json!({ "list": { "options": options } }), None);
+    assert_eq!(
+        drawn(&fill(&list, "b")),
+        format!("\u{5B6}\u{5DC}{MELEKH_SEEN}")
+    );
+}
+
+/// `pdf` with its field's own font the face `packed`, as Darkline keeps one.
+fn with_own_font(pdf: &[u8], packed: &[u8]) -> Vec<u8> {
+    let mut d = reopen(pdf);
+    let field = forms::fields(&d)[0].field;
+    let mut dict = Dict::new();
+    dict.set("Filter", Obj::name(b"FlateDecode"));
+    let data = Data::Bytes(packed.into());
+    let file = d.add(Obj::Stream(Box::new(StreamObj { dict, data })));
+    let mut fd = d.get_dict(field).unwrap();
+    fd.set("ReaderFontFile", Obj::Ref(file));
+    d.set(field, Obj::Dict(fd));
+    d.to_bytes(&SaveOptions::default()).unwrap()
+}
+
+#[test]
+fn marks_in_a_fields_own_font_are_drawn_and_copied_alike() {
+    let liberation = include_bytes!("../assets/LiberationSans-Regular.ttf.z");
+    let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
+    for field in [text_field(), comb] {
+        let out = fill(&with_own_font(&field, liberation), MELEKH);
+        assert_eq!(stored(&out), MELEKH);
+        assert!(entry(&out, b"ReaderFontFile").is_some());
+        assert_eq!(drawn(&out).trim_start(), MELEKH_SEEN);
+        assert_eq!(glyphs(&out), glyphs(&fill(&field, MELEKH)));
+    }
+}
+
+#[test]
+fn a_letters_marks_share_its_cell() {
+    let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
+    for (text, want) in [
+        (
+            MELEKH,
+            vec![
+                (5, "\u{5DA}\u{5B0}"),
+                (6, "\u{5B6}\u{5DC}"),
+                (7, "\u{5B6}\u{5DE}"),
+            ],
+        ),
+        // Arabic's vowels, and a mark where words read left to right.
+        (
+            "\u{628}\u{650}\u{633}\u{650}",
+            vec![(6, "\u{650}\u{633}"), (7, "\u{650}\u{628}")],
+        ),
+        (
+            "р\u{301}ом\u{301}",
+            vec![(0, "р\u{301}"), (1, "о"), (2, "м\u{301}")],
+        ),
+        // `/MaxLen` counts marks: the last letter is the ninth character.
+        (
+            "\u{5DE}\u{5B6}\u{5DC}\u{5B6}\u{5DE}\u{5B6}\u{5DC}\u{5B6}\u{5DC}",
+            vec![
+                (4, "\u{5B6}\u{5DC}"),
+                (5, "\u{5B6}\u{5DE}"),
+                (6, "\u{5B6}\u{5DC}"),
+                (7, "\u{5B6}\u{5DE}"),
+            ],
+        ),
+    ] {
+        let out = fill(&comb, text);
+        let kept: String = text.chars().take(8).collect();
+        assert_eq!(stored(&out), kept);
+        let seen = seats(&out, 8);
+        let seen: Vec<_> = seen.iter().map(|(i, t)| (*i, t.as_str())).collect();
+        let blank = seen.iter().filter(|(_, t)| *t == " ").count();
+        assert_eq!(seen[blank..], want, "{text:?}");
+        assert!(blank == 0 || blank + want.len() == 8, "{seen:?}");
     }
 }
 

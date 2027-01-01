@@ -37,6 +37,10 @@ unicode-bidi = "0.3"
 # Which characters a face itself has (reader-ops' own dependency and version,
 # named here too).
 skrifa = "0.49"
+# Which of a line's glyphs stands for which characters, and a letter's marks on
+# it in a comb field's cell (reader-ops' own shaper and version, named here
+# too: the glyphs must be the ones it drew).
+harfrust = "0.12"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # crypto.getRandomValues (reader-ops' own wasm32 dependency, named here too).

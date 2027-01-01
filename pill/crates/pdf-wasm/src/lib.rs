@@ -18,6 +18,7 @@
 
 pub mod api;
 mod fields;
+mod marks;
 
 use wasm_bindgen::prelude::*;
 
