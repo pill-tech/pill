@@ -21,6 +21,7 @@ import { Field, Seg, Toggle } from "../kit/Field";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
+import { frameMoves, type TouchMoves } from "../shell/touchMoves";
 import { onPark, useParked, whileShown } from "../thread/parked";
 import { afterPolicy, sansFont } from "../views/fonts";
 import { palette, shadeFor } from "../appearance/active";
@@ -416,6 +417,7 @@ function channel(): string {
 function Frame(props: { page: string; title: string; card: string; inline: boolean; actions: boolean; kit?: boolean; drawnIn?: string; onLoad?: () => void; onExpand?: () => void }): JSX.Element {
   let frame: HTMLIFrameElement | undefined;
   let unhand: (() => void) | undefined;
+  let moves: TouchMoves | undefined;
   const [height, setHeight] = createSignal<number | null>(null, { ownedWrite: true });
   // A new frame only for a new page: a re-read that brings the same page (a Share, a revoke, another version of the
   // card) keeps the running one and its state. The page is held by its text, not by the read it came in.
@@ -463,7 +465,10 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   let drawn: string | null = null;
   const mount = (el: HTMLIFrameElement, m: { page: string; channel: string }) => {
     unhand?.();
+    moves?.stop();
     frame = el;
+    // What a finger drags on the page keeps it once a toast has shown.
+    moves = frameMoves(document, m.page);
     const again = drawn === m.page && untrack(height) !== null;
     if (!again) {
       tall.stop();
@@ -487,6 +492,7 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   const letGo = () => {
     unhand?.();
     unhand = undefined;
+    moves?.stop();
     tall.stop();
     if (frame) emptyFrame(frame);
     frame = undefined;

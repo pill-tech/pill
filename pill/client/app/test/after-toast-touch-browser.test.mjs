@@ -13,6 +13,8 @@
 //
 //   On an iPad, a card of a View's kanban, held, is dragged to another column (sidebar-pages/ui.ts), its frame in the app's
 //   process: the app's document listens for it (sidebar-pages/sandbox.ts), for no View without one, and not once it is left.
+//   So is what an agent's own page drags by `touchmove`: an HTML page in an ask (viz/HtmlView.tsx), a mini-app's card in the
+//   chat (chat/InAppCard.tsx).
 //
 //   CHROME=… node --test test/after-toast-touch-browser.test.mjs      (needs target/release/pill-hub)
 
@@ -339,3 +341,112 @@ test("an iPad upright: a View's card, held, is dragged to another column whateve
     await app.close();
   }
 });
+
+/** An agent's page with a box that takes a finger for itself, by `touchmove`, and says what came of it (`data-saw`). */
+const TAKES = `<!doctype html><html lang="en"><body style="margin:0"><div id="box" style="height:180px;background:#888">Drag me</div><p>Words under it.</p><script>
+let saw, y = 0;
+const say = () => { document.body.dataset.saw = JSON.stringify(saw); }, box = document.getElementById("box");
+const clear = () => { saw = { moves: "", by: 0, cancelled: false }; say(); };
+addEventListener("probe-clear", clear);
+box.addEventListener("touchstart", (e) => { y = e.touches[0].clientY; }, { passive: true });
+box.addEventListener("touchmove", (e) => { if (e.cancelable) e.preventDefault(); saw.moves += e.cancelable ? 1 : 0; saw.by = Math.round(e.touches[0].clientY - y); say(); }, { passive: false });
+box.addEventListener("touchcancel", () => { saw.cancelled = true; say(); });
+clear();
+</script></body></html>`;
+const TAKES_NONE = `<!doctype html><html lang="en"><body><p>Words, and no more.</p></body></html>`;
+const CARD = "crd_01MB7PG5DQ23HC182H1FKYVSQE";
+/** Each: `frame`, where its page is drawn; `seed`, what it needs; gives how `html`'s page is opened. */
+const PAGES = {
+  "an HTML page in an ask": {
+    frame: "section.pgr .pgr-c.is-html iframe.vfr",
+    seed: async (app, reload) => {
+      const { cmd, rows } = await import("./deliverables-seed.mjs");
+      const project = app.world.projects[0];
+      const thread = J(cmd(app.hub, "thread.create", { project, title: "Pages to look at" })).match(/"(thr_[0-9A-HJKMNP-TV-Z]{26})"/)?.[1];
+      const asks = new Map([TAKES, TAKES_NONE].map((content, i) => {
+        const title = `Look at page ${i}`;
+        const page = J(cmd(app.hub, "page.create", { project, title, kind: "html", content })).match(/"(pag_[0-9A-HJKMNP-TV-Z]{26})"/)?.[1];
+        cmd(app.hub, "ask.raise", { thread, title, context: "A page.", blocks: [{ kind: "page", page }], parts: [{ kind: "sign_off", what: "The page", proofs: [{ what: "The page", version: "v1" }] }] });
+        const ask = rows(app.hub, "ask").find((a) => a.title === title && a.state === "open");
+        assert.ok(ask, `${title}: raised`);
+        return [content, ask.id];
+      }));
+      await reload();
+      return (html) => app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "needs", ask: ${J(asks.get(html))} } }), true)`);
+    },
+  },
+  "a mini-app's card in the chat": {
+    frame: `.iac [data-card="${CARD}"] .iac-frame iframe`,
+    seed: async (app) => {
+      const { view } = await import("./cards-fixture.mjs");
+      return async (html) => {
+        const card = { ...view(1, "interactive_html", null, "Drag it"), id: CARD };
+        const feed = { rev: 9, thread: "thr_stand_in", typing: false, reactions: {}, messages: [{ message_id: "m0", side: "in", text: "", at: Date.now() - 60_000, card: { id: CARD, title: card.title, view: card } }] };
+        await app.run(`(__pill.inApp.cards(${J({ cards: [{ card, content: { kind: "interactive_html", title: card.title, caption: "", subcaption: "", summary: "", page: html } }] })}), __pill.inApp.standIn(${J({ feed })}), true)`);
+        await app.run(`(__pill.go({ project: null, screen: { kind: "in-app" } }), true)`);
+      };
+    },
+  },
+};
+
+for (const [what, o] of Object.entries(PAGES))
+  test(`an iPad upright: ${what} keeps the finger it takes whatever a toast has done`, { skip, timeout: 300_000 }, async (t) => {
+    const { inFrame } = await import("./view-links-seed.mjs");
+    const { app, reload, refusing, toast, untoast, drag } = await touched(t, 834, 1194, { apart: false });
+    const FRAME = `document.querySelector(${J(o.frame)})`;
+    try {
+      const show = await o.seed(app, reload);
+      const open = async (html = TAKES) => {
+        await show(html);
+        await app.until(`!!${FRAME}`, 30_000);
+        await app.run(`(${FRAME}.scrollIntoView({ block: "center" }), true)`);
+        await sleep(1500);
+      };
+      const leave = async () => {
+        await app.run(`(__pill.go({ project: null, screen: { kind: "none" } }), true)`);
+        await app.until(`!${FRAME}`, 10_000);
+        await sleep(400);
+      };
+      const at = () => app.run(`(() => { const r = ${FRAME}.getBoundingClientRect(); return [r.x, r.y]; })()`);
+      const saw = async () => JSON.parse((await inFrame(app, `document.body.dataset.saw ?? "null"`)) ?? "null");
+      const take = async (state) => {
+        assert.equal(await refusing(), 1, `${state}: the app's document listens for the page`);
+        for (const end = Date.now() + 10_000; !(await saw()); await sleep(50)) assert.ok(Date.now() < end, "the page is there");
+        await inFrame(app, `(dispatchEvent(new Event("probe-clear")), true)`);
+        const was = await at();
+        await drag([was[0] + 120, was[1] + 40], [0, 112]);
+        await sleep(300);
+        const { moves, by, cancelled } = await saw();
+        assert.match(moves, /^1+$/, `${state}: every move may be refused`);
+        assert.ok(by >= 100 && !cancelled, `${state}: the page has the finger to its end: ${J({ by, cancelled })}`);
+        assert.deepEqual(await at(), was, `${state}: and nothing scrolls under it`);
+        await leave();
+        assert.equal(await refusing(), 0, `${state}: left, the document has none`);
+      };
+
+      assert.equal(await app.run(HOST_OPEN), false, "no toast has shown");
+      await open(TAKES_NONE);
+      assert.equal(await refusing(), 0, "a page that refuses no move: nothing on the document");
+      await leave();
+      await open();
+      await take("no toast yet");
+
+      await open();
+      await toast(false);
+      await take("a toast came and went over it");
+
+      await toast(false);
+      await open();
+      await take("a toast came and went before it");
+
+      await open();
+      await toast(true);
+      await take("a toast is still up");
+      await untoast();
+
+      await open();
+      await take("opened again, no new toast");
+    } finally {
+      await app.close();
+    }
+  });

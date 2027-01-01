@@ -39,6 +39,7 @@ import { validThread } from "../dictation/context";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { SILENT } from "../shell/frameGuard";
 import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
+import { frameMoves, type TouchMoves } from "../shell/touchMoves";
 import { forwardWheel, frameWheels, normalizeDelta } from "../shell/scrollPassThrough";
 import { announce } from "../shell/Announcer";
 import { KEEP_LIVE, inertAround } from "../asks/PinFrame";
@@ -555,6 +556,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   // vouched for by its bridge; any other load, or a wipe, is the page leaving).
   let link: ViewLink | undefined;
   let unhand: (() => void) | undefined;
+  let moves: TouchMoves | undefined;
   let late: ReturnType<typeof setTimeout> | undefined;
   // Wheels from the page in place, handed on to the pane around it at most once a frame and none lost (`frameWheels`).
   const wheels = frameWheels((dy) => {
@@ -650,6 +652,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     link?.stop();
     link = undefined;
     unhand?.();
+    moves?.stop();
     clearTimeout(late);
     wheels.cancel();
     // Emptied now, before the screen catches up: whatever page it is on
@@ -664,9 +667,12 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     if (inFull !== untrack(full)) return;
     link?.stop();
     unhand?.();
+    moves?.stop();
     clearTimeout(late);
     wheels.cancel();
     frame = el;
+    // What a finger drags on the page keeps it once a toast has shown.
+    moves = frameMoves(document, m.html);
     const again = rested !== "" && rested === untrack(docBasis);
     rested = "";
     // Linked before it loads, so neither its `hello` nor its first load is missed.
@@ -700,6 +706,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     link = undefined;
     unhand?.();
     unhand = undefined;
+    moves?.stop();
     clearTimeout(late);
     wheels.cancel();
     tall.stop();
@@ -724,6 +731,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     link = undefined;
     unhand?.();
     unhand = undefined;
+    moves?.stop();
     clearTimeout(late);
     wheels.cancel();
     frame = undefined;

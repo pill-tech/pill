@@ -28,7 +28,7 @@
 import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
 import { LEFT, watchUnload } from "../shell/frameGuard";
 import type { UnloadWatch } from "../shell/frameGuard";
-import { touchMoves } from "../shell/touchMoves";
+import { frameMoves } from "../shell/touchMoves";
 import type { TouchMoves } from "../shell/touchMoves";
 import { Bridge, mint, realClock } from "./bridge";
 import type { Clock } from "./bridge";
@@ -316,12 +316,6 @@ export interface PageMount {
   destroy(): void;
 }
 
-/**
- * Whether a Page may refuse a finger's moves: the kit's kanban does once a card is held (`ui.ts` `kanban`), or a script of
- * its own. Neither can without the word.
- */
-export const refusesMoves = (html: string): boolean => /kanban|touchmove/i.test(html);
-
 /** Mounts a Page into `parent`; the mount lasts until `destroy`, a navigation, or the app's own reload. */
 export function mountPage(o: MountOpts, env: Env): PageMount {
   const clock = env.clock ?? realClock;
@@ -510,11 +504,8 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
       end: kill,
       clock,
     });
-    // A listener of the app's own, that refuses nothing: once a toast has shown, its host lies open over the window
-    // (`kit/Toast.tsx`), and where the frame runs in the app's process (Android's web view) Chromium lets a finger's moves
-    // go past every listener in it, one on its own document too: a held card is dropped as the board scrolls under it.
-    // One on the app's document has them wait for the frame's again. Only for a Page that may refuse them, and gone with it.
-    if (refusesMoves(html)) moves = touchMoves(env.doc, () => {}, { late: false });
+    // A held card keeps its finger once a toast has shown.
+    moves = frameMoves(env.doc, html);
     o.parent.append(f);
     // A host page that never says it is ready (missing, refused, stalled) ends the mount, never a skeleton forever;
     // the fault is the app's (`host`), not the View's.

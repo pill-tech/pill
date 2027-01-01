@@ -289,6 +289,74 @@ test("swipe back on Chromium: nothing listened for at rest or under a scroll, on
   assert.deepEqual(page.on, [], "undone mid-swipe, it listens to nothing");
 });
 
+test("a browser's own Back held past the edge, on Chromium: listened for while that finger is down, and dropped with it", () => {
+  const page = swipePage(CHROME);
+  let can = false;
+  const off = SB.installSwipeBack({ doc: page, back: () => true, can: () => can, browserBack: true });
+  const down = (x = 200) => page.fire("touchstart", touch("touchstart", x));
+  assert.equal(page.refusing(), 0, "at rest");
+
+  down();
+  assert.equal(page.refusing(), 1, "a finger past the edge, where Back goes nowhere");
+  assert.ok([240, 300].every((x) => page.fire("touchmove", touch("touchmove", x)).defaultPrevented), "sideways, it is kept from the browser");
+  page.fire("touchend", touch("touchend", 300));
+  assert.equal(page.refusing(), 0, "lifted");
+
+  for (const [what, x, y] of [["a scroll", 202, 440], ["leftward", 150, 400]]) {
+    down();
+    assert.equal(page.fire("touchmove", touch("touchmove", x, y)).defaultPrevented, false, `${what}: the page's`);
+    assert.equal(page.refusing(), 0, `${what}: let go of at once`);
+    page.fire("touchend", touch("touchend", x, y));
+  }
+  down();
+  page.fire("touchmove", touch("touchmove", 240));
+  page.fire("touchmove", touch("touchmove", 242, 600));
+  assert.equal(page.refusing(), 0, "a scroll begun askew");
+  page.fire("touchend", touch("touchend", 242, 600));
+
+  down();
+  page.fire("touchcancel", touch("touchcancel", 200));
+  assert.equal(page.refusing(), 0, "cancelled");
+  down();
+  page.fire("touchstart", touch("touchstart", 220, 400, { id: 2, fingers: 2 }));
+  assert.equal(page.refusing(), 0, "a second finger");
+  page.fire("touchend", touch("touchend", 220, 400, { id: 2 }));
+  down();
+  page.fire("touchend", touch("touchend", 90, 400, { id: 9, fingers: 2 }));
+  assert.equal(page.refusing(), 1, "another finger's lift is not its own");
+
+  // Its lift never heard, the next touch lets go of it: here one from the edge, the swipe's own.
+  down(10);
+  assert.equal(page.refusing(), 1);
+  page.fire("touchend", touch("touchend", 10));
+  assert.equal(page.refusing(), 0, "the edge's, lifted");
+  down();
+  can = true;
+  down();
+  assert.equal(page.refusing(), 0, "where Back goes somewhere, a touch past the edge is the page's");
+  can = false;
+  down();
+  off();
+  assert.deepEqual(page.on, [], "undone with a finger down, it listens to nothing");
+});
+
+test("an agent's page in a frame: the document listens for one that may refuse a move, until it is let go of", () => {
+  const page = target();
+  assert.equal(T.frameMoves(page, "<p>Words</p>"), undefined);
+  assert.deepEqual(page.on, []);
+  for (const html of ['<script>box.addEventListener("touchmove", go, { passive: false })</script>', "<script>box.ontouchmove = go</script>", "<script>pill.ui.kanban(b)</script>"]) {
+    const moves = T.frameMoves(page, html);
+    assert.equal(page.refusing(), 1, html);
+    assert.equal(page.fire("touchmove", touch("touchmove", 10)).defaultPrevented, false, "it refuses nothing itself");
+    moves.stop();
+    assert.deepEqual(page.on, []);
+  }
+  // Each place that hands a page to such a frame holds it so, and lets go of it wherever it lets go of the frame.
+  const view = src("viz/HtmlView.tsx"), card = src("chat/InAppCard.tsx"), sandbox = src("sidebar-pages/sandbox.ts");
+  for (const [what, text] of Object.entries({ view, card })) assert.equal(text.match(/^ +moves\?\.stop\(\);$/gm)?.length, text.match(/^ +unhand\?\.\(\);$/gm)?.length, `${what}: with its page`);
+  for (const text of [view, card, sandbox]) assert.equal(text.match(/moves = frameMoves\(/g)?.length, 1);
+});
+
 test("swipe back on iOS: listened for from the start, as ever, so no first move is lost to a scroll", () => {
   const page = swipePage(IPHONE);
   const off = SB.installSwipeBack({ doc: page, back: () => true, can: () => true });

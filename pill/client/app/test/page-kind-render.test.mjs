@@ -288,7 +288,7 @@ test("a view that takes no kept note (gone, never started, or its page unreadabl
   assert.match(s, /<Show when=\{ok\(\)\} fallback=\{<Words text=\{props\.raw \?\? ""\} \/>\}>/);
   // Its frame taken out as its page turns unreadable is let go of first, never heard leaving (which closes the view for
   // good): the next page it can draw is drawn, and a note kept for it opens there.
-  assert.match(s, /createEffect\(ok, \(can\) => \{\s*if \(can\) return;\s*link\?\.stop\(\);\s*link = undefined;\s*unhand\?\.\(\);\s*unhand = undefined;\s*clearTimeout\(late\);\s*wheels\.cancel\(\);\s*frame = undefined;\s*(\/\/.*\n\s*)*leaveFull\(\);\s*\}\);/);
+  assert.match(s, /createEffect\(ok, \(can\) => \{\s*if \(can\) return;\s*link\?\.stop\(\);\s*link = undefined;\s*unhand\?\.\(\);\s*unhand = undefined;\s*moves\?\.stop\(\);\s*clearTimeout\(late\);\s*wheels\.cancel\(\);\s*frame = undefined;\s*(\/\/.*\n\s*)*leaveFull\(\);\s*\}\);/);
   assert.match(s, /onEnd: \(detail\) => \{\s*if \(frame !== el\) return;/, "only the frame shown now closes the view");
 });
 

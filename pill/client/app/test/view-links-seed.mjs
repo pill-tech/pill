@@ -40,7 +40,7 @@ export async function openLinks(app, project, slug, word = null) {
 }
 
 /** Evaluates in the View's own document: its own target when Chrome runs it apart, else an isolated world of the frame. */
-async function inFrame(app, expression) {
+export async function inFrame(app, expression) {
   const { targetInfos } = await app.cdp("Target.getTargets", {});
   const t = targetInfos.filter((x) => x.type === "iframe").at(-1);
   if (t) {

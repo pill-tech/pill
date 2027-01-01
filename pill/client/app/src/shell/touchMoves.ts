@@ -34,3 +34,18 @@ export function touchMoves(target: EventTarget, move: (e: TouchEvent) => void, {
   if (!late) set(true);
   return { want: (next) => void (late && set(next)), stop: () => set(false) };
 }
+
+/**
+ * Whether an agent's page may refuse a finger's moves: the kit's kanban does once a card is held (`sidebar-pages/ui.ts`),
+ * or a script of its own. Neither can without the word.
+ */
+export const refusesMoves = (html: string): boolean => /kanban|touchmove/i.test(html);
+
+/**
+ * Keeps a finger's moves refusable in a sandboxed frame of `html`, until it is stopped; nothing for a page that refuses none.
+ * It refuses nothing itself: once a toast has shown, its host lies open over the window (`kit/Toast.tsx`), and where the
+ * frame runs in the app's process (Android's web view) Chromium lets a finger's moves go past every listener in it, one on
+ * its own document too: what the finger drags there is dropped as the page scrolls under it. One on the app's document has
+ * them wait for the frame's again. Only while such a frame is there.
+ */
+export const frameMoves = (doc: EventTarget, html: string): TouchMoves | undefined => (refusesMoves(html) ? touchMoves(doc, () => {}, { late: false }) : undefined);
