@@ -34,7 +34,7 @@ const program = (path, text) => (writeFileSync(path, text), chmodSync(path, 0o75
 if (opt.shots) mkdirSync(opt.shots, { recursive: true });
 
 for (const d of ["gh/dist", "bin", "work", "up"]) mkdirSync(at(d), { recursive: true });
-const files = ["pill-v1.2.3-linux-x86_64.tar.gz", "pill-v1.2.3-linux-aarch64.tar.gz", "pill-v1.2.3-macos-universal.tar.gz", "Pill-v1.2.3-macos-universal.dmg", "Pill-v1.2.3-linux-x86_64.deb", "Pill-v1.2.3-linux-x86_64.rpm", "Pill-v1.2.3-linux-x86_64.AppImage", "pill-vm-image-v1.2.3-linux-x86_64.tar.gz"];
+const files = ["pill-v1.2.3-linux-x86_64.tar.gz", "pill-v1.2.3-linux-aarch64.tar.gz", "pill-v1.2.3-macos-universal.tar.gz", "Pill-v1.2.3-macos-universal.dmg", "Pill-v1.2.3-linux-x86_64.deb", "Pill-v1.2.3-linux-x86_64.rpm", "Pill-v1.2.3-linux-x86_64.AppImage", "pill-vm-image-v1.2.3-linux-x86_64.tar.gz", "pill-web-ui-v1.2.3.zip"];
 // The disk image is large enough to be watched on its way.
 const DMG = "Pill-v1.2.3-macos-universal.dmg";
 for (const f of files) writeFileSync(at("gh/dist", f), f.repeat(f === DMG ? 800_000 : 40_000));
@@ -232,14 +232,15 @@ try {
   await page.until(`document.querySelector("#checking code").textContent === ${JSON.stringify(DMG)} && document.querySelector("#checking .metrics").textContent.includes("left")`, 30_000);
   assert.equal(await shown("checking", ".phase b"), "Downloading files");
   assert.equal(await text("checking-count"), "3/5");
-  assert.match(await shown("checking", ".metrics"), /^8 \/ 9 files\d+\.\d \/ \d+\.\d MB[\d.]+ [KM]B\/s~\d+[sm] left$/);
+  assert.match(await shown("checking", ".metrics"), /^9 \/ 10 files\d+\.\d \/ \d+\.\d MB[\d.]+ [KM]B\/s~\d+[sm] left$/);
   assert.equal(await shown("checking", ".file code"), DMG);
   assert.equal(await shown("checking", ".stalled"), null);
   assert.match(await stage(), /^Checking · \d+%$/);
   const before = await bar("checking");
   assert.ok(before > 0 && before < 1, `${before}`);
   await look("release-checking-download");
-  assert.ok((await bar("checking")) > before, "the bar moves");
+  // The page asks how far it is now and then: the views above can be quicker.
+  await page.until(`document.querySelector("#checking .meter").position > ${before}`, 10_000);
   // With no network it says so, in the step that runs alone, and goes on after.
   await offline(true);
   await page.until(`!document.querySelector("#checking .stalled").hidden`);
