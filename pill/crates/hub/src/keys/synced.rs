@@ -38,6 +38,10 @@ const DISPOSITION: &str = "vault_source_let_go:";
 /// it here but those owed or in conflict ([`Keys::note_holds_no_value`]).
 const HOLDS_NO_VALUE: &str = "vault_source_holds_no_value:";
 
+/// What `meta` notes a source under, before its id, while a value let go of it
+/// may be in the file's free pages or journal ([`Keys::note_left_in_file`]).
+const LEFT_IN_FILE: &str = "vault_source_left_in_file:";
+
 /// What becomes of a source's items as the owner disconnects it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -282,6 +286,14 @@ pub(super) fn noted_holding_none(conn: &Connection, id: &str) -> Result<bool, St
     Ok(noted.and_then(|noted| serde_json::from_str::<BTreeSet<String>>(&noted).ok()).is_some_and(|unread| unread.is_empty()))
 }
 
+/// Notes that nothing let go is left in the file, of any source: it was
+/// written anew whole.
+pub(super) fn note_none_left(conn: &Connection) {
+    if let Err(err) = conn.execute("DELETE FROM meta WHERE name GLOB ?1", [format!("{LEFT_IN_FILE}*")]) {
+        eprintln!("pill-hub: that keys.db was written anew was not noted, and it is done again: {err}");
+    }
+}
+
 impl Keys {
     /// Keeps a synced item: its sealed value, what is noted of it and its
     /// provenance, in one write, for the workspace. Its version. With a
@@ -522,6 +534,22 @@ impl Keys {
     /// Notes that of source `id` no more: it is looked through again.
     pub(crate) fn may_hold_values(&self, id: &str) -> Result<(), String> {
         self.conn_to_write()?.execute("DELETE FROM meta WHERE name = ?1", [format!("{HOLDS_NO_VALUE}{id}")]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Notes that a value let go of source `id` may be in the file's free pages
+    /// or journal still, until the file is next scrubbed
+    /// ([`Keys::written_over_scrubbed`]). Apart from whether its items hold any
+    /// ([`Keys::note_holds_no_value`]): nothing need be sealed over again for it.
+    pub(crate) fn note_left_in_file(&self, id: &str) -> Result<(), String> {
+        self.conn_to_write()?
+            .execute("INSERT INTO meta (name, value) VALUES (?1, '1') ON CONFLICT(name) DO NOTHING", [format!("{LEFT_IN_FILE}{id}")])
+            .map(|_| ())
+            .map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Whether that is noted of source `id`; so too where it could not be read.
+    pub(crate) fn left_in_file(&self, id: &str) -> bool {
+        self.conn().query_row("SELECT 1 FROM meta WHERE name = ?1", [format!("{LEFT_IN_FILE}{id}")], |_| Ok(())).optional().map_or(true, |noted| noted.is_some())
     }
 
     /// Whether that is noted of source `id`, with none left unread; not where

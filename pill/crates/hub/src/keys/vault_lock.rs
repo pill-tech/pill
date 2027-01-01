@@ -1009,6 +1009,7 @@ impl Keys {
         self.scrub_owed.store(!done, Ordering::SeqCst);
         if done {
             super::let_go::note_scrubbed(conn);
+            super::synced::note_none_left(conn);
         }
         done
     }
