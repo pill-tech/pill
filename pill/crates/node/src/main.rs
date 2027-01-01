@@ -618,6 +618,7 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
             // Where it listens in this run, for whoever may read the node's folder.
             shared.store.set_meta("gateway_tunnel_at", tunnel.base_url())?;
             sandbox_server::warm_hello(&shared);
+            sandbox_server::no_update_checks(&engine_dir);
             (Some(server.start()), Some(tunnel))
         }
         None => {
@@ -657,9 +658,7 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
             engine
         },
         async {
-            if server.is_none() {
-                return None;
-            }
+            server.as_ref()?;
             let began = std::time::Instant::now();
             let proxy = pill_node::antigravity_ccpa_proxy::start(&paths).await;
             boot_took(sandbox_server::BootStep::Proxy, began);

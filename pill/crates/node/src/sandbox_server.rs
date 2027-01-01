@@ -438,6 +438,27 @@ pub fn warm_hello(shared: &crate::node::Shared) {
     tokio::task::spawn_blocking(move || crate::integrations::confinement(&data));
 }
 
+/// Where the engine keeps its update checks' policies, in its folder.
+const UPDATE_POLICIES: &str = "harness-update-prefs.json";
+
+/// Switches the engine's own update checks off before it starts. Its first
+/// one begins as it is put together and runs every harness installed, and a
+/// new sandbox would pay for it beside the hello: by the time
+/// [`Node::stop_harness_update_checks`] says so, it is under way. Policies
+/// already kept are left as they are, and one that cannot be written costs
+/// only that first check.
+pub fn no_update_checks(engine_dir: &std::path::Path) {
+    let kept = engine_dir.join(UPDATE_POLICIES);
+    if kept.exists() {
+        return;
+    }
+    let off: serde_json::Map<String, serde_json::Value> = zeron_proto::HarnessId::ALL.into_iter().map(|harness| (harness.as_str().to_owned(), "off".into())).collect();
+    let written = std::fs::create_dir_all(engine_dir).and_then(|()| std::fs::write(&kept, serde_json::json!({ "policies": off }).to_string()));
+    if let Err(err) = written {
+        tracing::debug!(error = %err, "sandbox server: the engine's first update check could not be switched off");
+    }
+}
+
 /// The node, waited for while it starts. None: the start was given up.
 async fn node_once_ready(mut node: watch::Receiver<Option<Arc<Node>>>) -> Option<Arc<Node>> {
     node.wait_for(Option::is_some).await.ok()?.clone()
@@ -1243,6 +1264,24 @@ mod tests {
         assert_eq!((kept(&boot.store), kept(&boot.engine), kept(&boot.proxy)), (12, 340, 5));
         assert!(boot.hello_sent(Duration::from_millis(3)));
         assert!(!boot.hello_sent(Duration::from_millis(3)), "a later session's hello is no start");
+    }
+
+    /// A new sandbox's engine finds its update checks off for every harness;
+    /// policies already kept stay as they are.
+    #[test]
+    fn a_new_sandboxs_engine_starts_with_its_update_checks_off() {
+        let dir = std::env::temp_dir().join(format!("pill-sandbox-update-checks-{}", uuid::Uuid::new_v4()));
+        let engine = dir.join("engine");
+        no_update_checks(&engine);
+        let kept = engine.join(UPDATE_POLICIES);
+        let policies: serde_json::Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+        for harness in zeron_proto::HarnessId::ALL {
+            assert_eq!(policies["policies"][harness.as_str()], "off", "{}", harness.as_str());
+        }
+        std::fs::write(&kept, r#"{"policies":{"codex":"notify"}}"#).unwrap();
+        no_update_checks(&engine);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), r#"{"policies":{"codex":"notify"}}"#);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Every connection the server takes has its unsent bytes capped, and one
