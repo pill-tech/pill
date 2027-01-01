@@ -37,11 +37,17 @@ async function engineOf() {
       throw typeof e === "object" && e && "code" in e ? new W.OfficeRefusal(e) : e;
     }
   };
+  /** `wait`: what an edit being applied waits for. */
+  const gate = { wait: null };
   return {
     glue,
+    gate,
     engine: {
       inspectDocument: (bytes) => call(() => glue.inspect_document(bytes)),
-      applyOperationsDetailed: (bytes, batch) => call(() => glue.apply_operations_detailed(bytes, JSON.stringify(batch))),
+      applyOperationsDetailed: async (bytes, batch) => {
+        await gate.wait;
+        return call(() => glue.apply_operations_detailed(bytes, JSON.stringify(batch)));
+      },
     },
   };
 }
@@ -55,7 +61,7 @@ const bodyOf = (bytes) => {
 
 /** A blank deck whose title holds `paragraphs`, open in the editor's text box lines. */
 async function deckOf(paragraphs) {
-  const { glue, engine } = await engineOf();
+  const { glue, gate, engine } = await engineOf();
   const bytes = zipOf(
     zipEntries(Buffer.from(glue.create_blank("pptx"))).map((e) => {
       if (e.name !== SLIDE) return e;
@@ -148,8 +154,15 @@ async function deckOf(paragraphs) {
     title,
     stage: api.stage,
     history: api.history,
-    /** The pause's save asked for, and not waited on. */
-    saving: (text) => (type(text), void box.boxStage.now()),
+    /** The pause's save, left being applied until what it gives back is called. */
+    saving: async (text) => {
+      let land;
+      gate.wait = new Promise((done) => (land = () => ((gate.wait = null), done())));
+      type(text);
+      void box.boxStage.now();
+      await settle(0);
+      return land;
+    },
     drop: () => box.dropEdit(),
     body: () => bodyOf(session.view.bytes),
     open: () => box.startEdit(title()),
@@ -251,17 +264,24 @@ describe("Slides: a text box's edit keeps the look of the words it did not touch
     const d = await deckOf(REVENUE);
     const was = d.body();
     d.open();
-    d.saving("Costs");
-    await d.escape();
+    const land = await d.saving("Costs");
+    const gone = d.escape();
+    await settle(0);
+    assert.deepEqual([d.session.state.staged, d.session.state.redo], [0, 0], "the save still on its way");
+    land();
+    await gone;
     assert.equal(d.body(), was);
     assert.equal(d.session.state.redo, 1, "the save had landed, and was undone");
 
     const emptied = await deckOf(TITLE);
     emptied.open();
-    emptied.saving("");
-    await settle(0);
+    const landed = await emptied.saving("");
     emptied.type("Roadmap");
-    await emptied.commit();
+    const done = emptied.commit();
+    await settle(0);
+    assert.equal(emptied.title().text, "Plan", "the save still on its way");
+    landed();
+    await done;
     assert.equal(emptied.session.state.staged, 2, "emptied, then its words");
     assert.deepEqual([emptied.title().text, emptied.title().bold, emptied.title().font_size_pt], ["Roadmap", true, 24]);
   });
