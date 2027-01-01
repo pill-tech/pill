@@ -8,12 +8,12 @@ import com.google.android.play.core.review.ReviewManagerFactory
  * `done(true)` is only that Play took the request. Its errors stay here.
  */
 internal object FlavorReview : ReviewBridge {
-    override fun request(activity: Activity?, done: (requested: Boolean) -> Unit) {
-        if (activity == null || activity.isFinishing || activity.isDestroyed) return done(false)
+    override fun request(activity: Activity?, inFront: () -> Boolean, done: (requested: Boolean) -> Unit) {
+        if (activity == null || !inFront() || activity.isFinishing || activity.isDestroyed) return done(false)
         try {
             val manager = ReviewManagerFactory.create(activity)
             manager.requestReviewFlow().addOnCompleteListener { asked ->
-                if (!asked.isSuccessful || activity.isFinishing || activity.isDestroyed) return@addOnCompleteListener done(false)
+                if (!asked.isSuccessful || !inFront() || activity.isFinishing || activity.isDestroyed) return@addOnCompleteListener done(false)
                 val flow = try {
                     manager.launchReviewFlow(activity, asked.result)
                 } catch (_: Exception) {

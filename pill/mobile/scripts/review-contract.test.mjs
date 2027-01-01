@@ -47,13 +47,21 @@ test("iOS asks StoreKit on the main thread, over a scene in front, and with none
 });
 
 test("Android asks by its flavor: Google Play in play, nothing in foss", () => {
-  assert.match(SEAM, /internal interface ReviewBridge \{\s*fun request\(activity: Activity\?, done: \(requested: Boolean\) -> Unit\)\s*\}/);
-  assert.match(kotlin, /FlavorReview\.request\(activity\) \{ requested -> call\.resolve\(JSObject\(\)\.put\("requested", requested\)\) \}/);
+  assert.match(SEAM, /internal interface ReviewBridge \{\s*fun request\(activity: Activity\?, inFront: \(\) -> Boolean, done: \(requested: Boolean\) -> Unit\)\s*\}/);
+  assert.match(kotlin, /FlavorReview\.request\(activity, \{ inFront \}\) \{ requested -> call\.resolve\(JSObject\(\)\.put\("requested", requested\)\) \}/);
   assert.match(kotlin, /executeOnMainThread/);
   assert.match(PLAY, /internal object FlavorReview : ReviewBridge \{/);
   for (const call of ["ReviewManagerFactory.create(activity)", ".requestReviewFlow()", ".launchReviewFlow(activity, "]) assert.ok(PLAY.includes(call), call);
-  assert.match(FOSS, /internal object FlavorReview : ReviewBridge \{\s*override fun request\(activity: Activity\?, done: \(requested: Boolean\) -> Unit\) = done\(false\)\s*\}/);
+  assert.match(FOSS, /internal object FlavorReview : ReviewBridge \{\s*override fun request\(activity: Activity\?, inFront: \(\) -> Boolean, done: \(requested: Boolean\) -> Unit\) = done\(false\)\s*\}/);
   for (const [what, src] of [["the plugin", KT], ["the seam", SEAM], ["foss", FOSS]]) assert.doesNotMatch(src, /com\.google\.android\.play/, what);
+});
+
+test("Android asks only while it is in front, and looks again before the sheet is opened", () => {
+  // Play answers the first call later: the member may have left by then, and the sheet would open over another app.
+  const [before, after] = PLAY.split(".requestReviewFlow()");
+  assert.match(before, /if \(activity == null \|\| !inFront\(\) \|\| [^\n]*\) return done\(false\)/);
+  assert.match(after.slice(0, after.indexOf(".launchReviewFlow(")), /if \(!asked\.isSuccessful \|\| !inFront\(\) \|\| [^\n]*\) return@addOnCompleteListener done\(false\)/);
+  for (const [fun, now] of [["handleOnResume", "true"], ["handleOnPause", "false"], ["handleOnStop", "false"]]) assert.match(body(KT, `override fun ${fun}(`), new RegExp(`\\binFront = ${now}\\b`), fun);
 });
 
 test("it is never an error, and nothing of it is logged or sent", () => {
