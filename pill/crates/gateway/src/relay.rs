@@ -1812,7 +1812,7 @@ async fn has_moved(core: &Core, account: &AccountView) -> bool {
 /// Whether the account `name` is no longer at `address`: gone, or reached at
 /// another. One that only names another credential now has moved
 /// ([`has_moved`]), and has not left.
-async fn has_left(core: &Core, name: &str, address: &str) -> bool {
+pub(crate) async fn has_left(core: &Core, name: &str, address: &str) -> bool {
     let accounts = core.hub.accounts.copy().await;
     !accounts.iter().any(|account| account.name == name && account.address.trim() == address.trim())
 }

@@ -295,8 +295,10 @@ struct BoardInner {
 /// request for it waits ([`Board::admit`]), at most as long as a short lock
 /// ([`Rules::short_lock_ms`]): past that, a waiter is refused (503) with
 /// nothing sent, and may send again. The canary's answer (any below 500)
-/// ends the trial and the others go at once; its failure (or that of any
-/// send of the trial's epoch or later: [`Board::failed`]) counts the
+/// ends the trial and the others go at once, unless the account has left
+/// the address it came from: that says nothing of where it is now, and the
+/// trial stays open ([`Board::answered_before_move`]). Its failure (or that
+/// of any send of the trial's epoch or later: [`Board::failed`]) counts the
 /// address not answering again at once and the others go to another
 /// account that serves, or are refused at once where none can, never parked
 /// for the next probe nor all woken to fail on it together (Track C R1
@@ -387,8 +389,9 @@ struct Failing {
     since: Millis,
     /// Until then it is passed over where another account can serve.
     next_try: Millis,
-    /// The address the last of them was at: once the account has moved, an
-    /// answer from there says nothing of a failure where it is now
+    /// The address the last of them was at, or the last probe that did not
+    /// reach the account ([`Board::probed`]): once the account has moved,
+    /// an answer from there says nothing of a failure where it is now
     /// ([`Board::answered_before_move`]).
     at: String,
 }
@@ -397,9 +400,10 @@ impl Board {
     /// A send of trial epoch `sent` ([`Board::epoch`]) to the account, at
     /// `address`, got no answer, or its provider failed. Returns true when
     /// that changes whether its address counts as answering. It always
-    /// counts against the address; a send that went before the account's trial opened (one
-    /// already under way when its probe lifted it, failing only now) says
-    /// nothing of that trial: it is left open, its canary still out.
+    /// counts against the address; a send that went before the account's
+    /// trial opened (one already under way when its probe lifted it, failing
+    /// only now) says nothing of that trial: it is left open, its canary
+    /// still out.
     pub fn failed(&self, account: &str, address: &str, now: Millis, rules: &Rules, sent: u64) -> bool {
         let down = self.count_failed(account, address, now, rules, sent);
         if down {
@@ -770,16 +774,20 @@ impl Board {
             .map(|due| Duration::from_millis(due.saturating_sub(now).max(0) as u64))
     }
 
-    /// What a probe of the account found ([`crate::reprobe`]): `reached`,
-    /// its address answered over HTTP below 500. The wait before its next
-    /// probe doubles either way, up to [`Rules::probe_down_max_ms`]. Where
-    /// it answered, what was held against it is lifted, as a real answer
-    /// lifts it, and true is returned when that changes whether it counts
-    /// as answering. Nothing where a real answer came meanwhile, nor from a
-    /// probe sent before the latest (`generation`): its worker gone, or an
-    /// earlier outage's.
-    pub fn probed(&self, account: &str, generation: u64, reached: bool, now: Millis, rules: &Rules) -> bool {
+    /// What a probe of the account at `address`, where it still is, found
+    /// ([`crate::reprobe`]): `reached`, the address answered over HTTP below
+    /// 500. The wait before its next probe doubles either way, up to
+    /// [`Rules::probe_down_max_ms`]. Where it answered, what was held
+    /// against it is lifted, as a real answer lifts it, and true is returned
+    /// when that changes whether it counts as answering. Where it did not,
+    /// what is held against the account is held at `address` from now on: a
+    /// late answer from one it left before lifts nothing. Nothing where a
+    /// real answer came meanwhile, nor from a probe sent before the latest
+    /// (`generation`): its worker gone, or an earlier outage's. One whose
+    /// account has left `address` since is [`Board::probe_left`].
+    pub fn probed(&self, account: &str, address: &str, generation: u64, reached: bool, now: Millis, rules: &Rules) -> bool {
         let mut inner = self.inner.lock().unwrap();
+        let inner = &mut *inner;
         let Some(probe) = inner.probes.get_mut(account).filter(|probe| probe.generation == generation) else {
             return false;
         };
@@ -787,10 +795,13 @@ impl Board {
         if !reached {
             probe.due = now + probe.wait;
             self.probes_moved.notify_one();
+            if let Some(failing) = inner.failing.get_mut(account) {
+                address.trim().clone_into(&mut failing.at);
+            }
             // A trial its canary shut, its address not answering at all
             // now: what waited on it is let go, to be passed over as for
             // any address not answering.
-            self.end_trial(&mut inner, account);
+            self.end_trial(inner, account);
             return false;
         }
         probe.lifted = true;
@@ -807,6 +818,20 @@ impl Board {
             .failing
             .remove(account)
             .is_some_and(|failing| failing.count >= rules.down_after)
+    }
+
+    /// The probe of the account came back from an address it has left since.
+    /// Whatever it found says nothing of where the account is now: what is
+    /// held against it stands, its trial too, and its next probe, of where
+    /// it is now, is due at once, the wait after it as it grew. Nothing
+    /// where [`Board::probed`] would take no word from it.
+    pub fn probe_left(&self, account: &str, generation: u64, now: Millis) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(probe) = inner.probes.get_mut(account).filter(|probe| probe.generation == generation) {
+            probe.generation = 0;
+            probe.due = now;
+            self.probes_moved.notify_one();
+        }
     }
 
     /// The account is not one to probe now (off, a sign-in): it is looked

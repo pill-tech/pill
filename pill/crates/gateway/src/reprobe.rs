@@ -12,20 +12,25 @@
 //! against it, as a real answer does ([`crate::relay`]), and the model's
 //! state is worked out again: the hub is told it is up, and the turns it
 //! held start. A connection that cannot be made or a 5xx leaves it down.
+//! A probe back from an address the account has left meanwhile says nothing
+//! of where it is now: that is probed next, at once
+//! ([`crate::server::Board::probe_left`]).
 //!
 //! A probe asks only whether the address answers a `GET`. So the account it
 //! lifted is on trial ([`crate::server::Board::admit`]): one real request
 //! goes first, its canary, and every other waits for its word, at most as
 //! long as a short lock ([`crate::pick::Rules::short_lock_ms`]): past that,
 //! a waiter is refused (503) with nothing sent, and may send again. An
-//! answer lets them all go at once; a failure puts the address down again
-//! on that one send, and the others go to another account that serves, or
-//! are refused at once where none can (told not to send the same request
-//! again before the next probe), never parked for it nor all woken to fail
-//! on it together. A canary still out past its due time, or one that ended
-//! with no verdict of its address (slow, silent, out of time), ends the
-//! trial: the rest go together. A failure of a send from before the trial
-//! opened counts against the address but never shuts that trial.
+//! answer lets them all go at once, unless the account has left the address
+//! it came from: the trial then stays open for where it is now. A failure
+//! puts the address down again on that one send, and the others go to
+//! another account that serves, or are refused at once where none can (told
+//! not to send the same request again before the next probe), never parked
+//! for it nor all woken to fail on it together. A canary still out past its
+//! due time, or one that ended with no verdict of its address (slow,
+//! silent, out of time), ends the trial: the rest go together. A failure of
+//! a send from before the trial opened counts against the address but never
+//! shuts that trial.
 //!
 //! Nothing is sent while every address answers. The wait between probes
 //! doubles after each, up to its most, and starts again only once a real
@@ -46,6 +51,7 @@ use pill_proto::AccountState;
 
 use crate::connect::{tcp, Tcp};
 use crate::hub::AccountView;
+use crate::relay::has_left;
 use crate::server::{wall_now, Core};
 use crate::subscription::{self, Via};
 use crate::upstream;
@@ -79,8 +85,12 @@ pub(crate) async fn probe(core: Arc<Core>, name: String, generation: u64) {
     }
     let timeout = Duration::from_millis(rules.probe_timeout_ms.max(1) as u64);
     let status = tokio::time::timeout(timeout, reach(&core, account)).await.unwrap_or_default();
+    if has_left(&core, &name, &account.address).await {
+        core.board.probe_left(&name, generation, wall_now());
+        return;
+    }
     let reached = status.is_some_and(answered);
-    if core.board.probed(&name, generation, reached, wall_now(), rules) {
+    if core.board.probed(&name, &account.address, generation, reached, wall_now(), rules) {
         let status = status.unwrap_or_default();
         eprintln!("pill-gateway: account `{name}` answers again (a probe of its address got HTTP {status}); its models' states are worked out again");
         core.recheck().await;
@@ -227,7 +237,7 @@ mod tests {
         let board = Board::default();
         down(&board, &rules, 0);
         board.probes_due(0, &rules);
-        assert!(board.probed("a", sent(&board, &rules, 100), true, 110, &rules));
+        assert!(board.probed("a", AT, sent(&board, &rules, 100), true, 110, &rules));
         assert!(!board.answered_before_move("a", AT, rules.down_after));
         assert!(matches!(board.admit("a", 115, TTL), Admit::Canary(_)), "the trial is still open");
 
@@ -237,6 +247,54 @@ mod tests {
         assert!(board.answered_before_move("a", AT, rules.down_after));
         assert_eq!(board.admit("a", 130, TTL), Admit::Go);
         assert!(board.down(130, rules.down_after).is_empty());
+    }
+
+    /// A probe that does not reach where the account is now moves what is
+    /// held against it there: a late answer from the address it left lifts
+    /// nothing any more.
+    #[test]
+    fn a_probe_that_fails_where_an_account_moved_holds_its_failures_there() {
+        const NEW: &str = "http://127.0.0.1:10";
+        let (board, rules) = (Board::default(), rules());
+        down(&board, &rules, 0);
+        board.probes_due(0, &rules);
+        let probe = sent(&board, &rules, 100);
+        assert!(!board.probed("a", NEW, probe, false, 110, &rules));
+        assert!(!board.answered_before_move("a", AT, rules.down_after), "held at the new address");
+        assert!(board.is_down("a", rules.down_after));
+        // The new address's own word still lifts it.
+        let probe = sent(&board, &rules, 310);
+        assert!(board.probed("a", NEW, probe, true, 320, &rules));
+    }
+
+    /// A probe back from an address the account has left lifts nothing,
+    /// opens no trial and ends none. Its next, of where the account is now,
+    /// goes at once, and the wait after it is as it was.
+    #[test]
+    fn a_probe_of_an_address_an_account_left_says_nothing_and_the_next_goes_at_once() {
+        let (board, rules) = (Board::default(), rules());
+        down(&board, &rules, 0);
+        board.probes_due(0, &rules);
+        let left = sent(&board, &rules, 100);
+        board.probe_left("a", left, 110);
+        assert!(board.is_down("a", rules.down_after));
+        assert!(!board.on_trial("a"));
+        assert_eq!(board.next_probe(110, &rules), Some(Duration::ZERO));
+        let next = sent(&board, &rules, 110);
+        // Only the latest probe's word counts, here too.
+        board.probe_left("a", left, 120);
+        assert!(board.probes_due(120, &rules).is_empty(), "the next is still out");
+        assert!(!board.probed("a", AT, next, false, 130, &rules));
+        assert!(board.probes_due(329, &rules).is_empty(), "the wait doubled once: 200");
+
+        // A trial its canary shut stays shut.
+        let probe = sent(&board, &rules, 330);
+        assert!(board.probed("a", AT, probe, true, 340, &rules));
+        assert!(board.failed("a", AT, 350, &rules, board.epoch()));
+        board.probes_due(350, &rules);
+        let left = sent(&board, &rules, 750);
+        board.probe_left("a", left, 760);
+        assert_eq!(board.admit("a", 765, TTL), Admit::Shut);
     }
 
     /// The accounts handed out, without their generations.
@@ -271,15 +329,15 @@ mod tests {
         let first = sent(&board, &rules, 100);
         // Handed out: not again while it is under way.
         assert!(board.probes_due(120, &rules).is_empty());
-        assert!(!board.probed("a", first, false, 120, &rules), "still down");
+        assert!(!board.probed("a", AT, first, false, 120, &rules), "still down");
         assert!(board.is_down("a", rules.down_after));
         // The wait doubled (200), then doubles again, up to the most (400).
         assert!(board.probes_due(319, &rules).is_empty());
         let second = sent(&board, &rules, 320);
         assert!(second > first, "every probe sent has a later generation");
-        board.probed("a", second, false, 320, &rules);
+        board.probed("a", AT, second, false, 320, &rules);
         let third = sent(&board, &rules, 720);
-        board.probed("a", third, false, 720, &rules);
+        board.probed("a", AT, third, false, 720, &rules);
         assert!(board.probes_due(1_119, &rules).is_empty());
         assert_eq!(names(board.probes_due(1_120, &rules)), ["a"], "capped at the most");
     }
@@ -307,11 +365,11 @@ mod tests {
         let probe = sent(&board, &rules, 100);
         assert_eq!(board.next_probe(100, &rules), ms(150), "its time, and the wait after it");
         assert!(!told(&board));
-        board.probed("a", probe, false, 120, &rules);
+        board.probed("a", AT, probe, false, 120, &rules);
         assert!(told(&board), "no answer: the next is due sooner than it was");
         assert_eq!(board.next_probe(120, &rules), ms(200));
         let second = sent(&board, &rules, 320);
-        board.probed("a", second, true, 330, &rules);
+        board.probed("a", AT, second, true, 330, &rules);
         assert_eq!(board.next_probe(330, &rules), None, "it answers again");
         let off = Rules { probe_down_ms: 0, ..rules };
         down(&board, &off, 400);
@@ -324,7 +382,7 @@ mod tests {
         down(&board, &rules, 0);
         board.probes_due(0, &rules);
         let probe = sent(&board, &rules, 100);
-        assert!(board.probed("a", probe, true, 110, &rules), "the address answers again");
+        assert!(board.probed("a", AT, probe, true, 110, &rules), "the address answers again");
         assert!(!board.is_down("a", rules.down_after));
         assert!(board.probes_due(10_000, &rules).is_empty(), "nothing down, nothing probed");
 
@@ -334,12 +392,12 @@ mod tests {
         assert!(board.probes_due(1_000, &rules).is_empty());
         assert!(board.probes_due(1_199, &rules).is_empty());
         let probe = sent(&board, &rules, 1_200);
-        assert!(board.probed("a", probe, true, 1_210, &rules));
+        assert!(board.probed("a", AT, probe, true, 1_210, &rules));
         down(&board, &rules, 2_000);
         board.probes_due(2_000, &rules);
         assert!(board.probes_due(2_399, &rules).is_empty(), "the wait grew to its most");
         let probe = sent(&board, &rules, 2_400);
-        assert!(board.probed("a", probe, true, 2_410, &rules));
+        assert!(board.probed("a", AT, probe, true, 2_410, &rules));
 
         // An answer that serves nothing (a 429, a 404 on its send) lifts the
         // address but leaves the wait as it grew.
@@ -349,7 +407,7 @@ mod tests {
         board.probes_due(3_100, &rules);
         assert!(board.probes_due(3_499, &rules).is_empty(), "the wait is still its most");
         let probe = sent(&board, &rules, 3_500);
-        assert!(board.probed("a", probe, true, 3_510, &rules));
+        assert!(board.probed("a", AT, probe, true, 3_510, &rules));
 
         // A real request served: the wait starts again from the first.
         board.served("a", "m", board.epoch());
@@ -368,18 +426,18 @@ mod tests {
         let latest = sent(&board, &rules, 100 + 50 + 100);
         assert_ne!(stale, latest);
         // The first one's worker comes back late: its word counts for nothing.
-        assert!(!board.probed("a", stale, true, 300, &rules));
+        assert!(!board.probed("a", AT, stale, true, 300, &rules));
         assert!(board.is_down("a", rules.down_after));
-        assert!(board.probed("a", latest, true, 310, &rules));
+        assert!(board.probed("a", AT, latest, true, 310, &rules));
         assert!(!board.is_down("a", rules.down_after));
 
         // Down again later: a probe of the earlier outage lifts nothing.
         down(&board, &rules, 1_000);
         board.probes_due(1_000, &rules);
-        assert!(!board.probed("a", latest, true, 1_010, &rules), "an earlier outage's probe");
+        assert!(!board.probed("a", AT, latest, true, 1_010, &rules), "an earlier outage's probe");
         assert!(board.is_down("a", rules.down_after));
         let now = sent(&board, &rules, 1_200);
-        assert!(board.probed("a", now, true, 1_210, &rules));
+        assert!(board.probed("a", AT, now, true, 1_210, &rules));
     }
 
     /// A real answer that serves nothing (a 429, a 4xx) while a probe is
@@ -391,11 +449,11 @@ mod tests {
         down(&board, &rules, 0);
         board.probes_due(0, &rules);
         let first = sent(&board, &rules, 100);
-        board.probed("a", first, false, 120, &rules);
+        board.probed("a", AT, first, false, 120, &rules);
         // The wait is 200 now; the next probe goes out at 320.
         let out = sent(&board, &rules, 320);
         assert!(board.answered("a", rules.down_after, board.epoch()), "the answer lifts it");
-        assert!(!board.probed("a", out, true, 330, &rules), "the probe out says nothing");
+        assert!(!board.probed("a", AT, out, true, 330, &rules), "the probe out says nothing");
         assert!(!board.on_trial("a"), "no trial on an address already answering");
         assert_eq!(board.admit("a", 330, TTL), Admit::Go);
         assert!(!board.is_down("a", rules.down_after));
@@ -405,10 +463,10 @@ mod tests {
         // wait doubles from 200 to 400, not from the first wait (100).
         down(&board, &rules, 1_000);
         let next = sent(&board, &rules, 1_000);
-        assert!(!board.probed("a", next, false, 1_010, &rules));
+        assert!(!board.probed("a", AT, next, false, 1_010, &rules));
         assert!(board.probes_due(1_409, &rules).is_empty(), "the grown wait doubled: 400");
         let last = sent(&board, &rules, 1_410);
-        assert!(board.probed("a", last, true, 1_420, &rules), "the latest probe's word counts");
+        assert!(board.probed("a", AT, last, true, 1_420, &rules), "the latest probe's word counts");
         assert!(board.on_trial("a"));
     }
 
@@ -426,7 +484,7 @@ mod tests {
         board.probes_due(0, &rules);
         assert_eq!(board.admit("a", 0, TTL), Admit::Go, "down, never lifted by a probe: no trial");
         let probe = sent(&board, &rules, 100);
-        assert!(board.probed("a", probe, true, 110, &rules));
+        assert!(board.probed("a", AT, probe, true, 110, &rules));
         assert!(board.on_trial("a"));
         let Admit::Canary(first) = board.admit("a", 120, TTL) else { panic!("the first request is its canary") };
         assert_eq!(board.admit("a", 130, TTL), Admit::Wait(120 + TTL), "one canary at a time, until its due time");
@@ -449,7 +507,7 @@ mod tests {
         down(&board, &rules, 1_000);
         board.probes_due(1_000, &rules);
         let probe = sent(&board, &rules, 1_200);
-        assert!(board.probed("a", probe, true, 1_210, &rules));
+        assert!(board.probed("a", AT, probe, true, 1_210, &rules));
         assert!(matches!(board.admit("a", 1_220, TTL), Admit::Canary(_)));
         board.answered("a", rules.down_after, board.epoch());
         assert_eq!(board.admit("a", 1_230, TTL), Admit::Go);
@@ -458,7 +516,7 @@ mod tests {
         down(&board, &rules, 2_000);
         board.probes_due(2_000, &rules);
         let probe = sent(&board, &rules, 2_400);
-        assert!(board.probed("a", probe, true, 2_410, &rules));
+        assert!(board.probed("a", AT, probe, true, 2_410, &rules));
         board.forget("a");
         assert!(!board.on_trial("a"));
 
@@ -466,7 +524,7 @@ mod tests {
         down(&board, &rules, 3_000);
         board.probes_due(3_000, &rules);
         let probe = sent(&board, &rules, 3_100);
-        assert!(board.probed("a", probe, true, 3_110, &rules));
+        assert!(board.probed("a", AT, probe, true, 3_110, &rules));
         assert!(board.on_trial("a"));
         board.drop_trial("a");
         assert!(!board.on_trial("a"));
@@ -486,7 +544,7 @@ mod tests {
         down(&board, &rules, 0);
         board.probes_due(0, &rules);
         let probe = sent(&board, &rules, 100);
-        assert!(board.probed("a", probe, true, 110, &rules));
+        assert!(board.probed("a", AT, probe, true, 110, &rules));
         assert!(board.down(110, rules.down_after).is_empty(), "lifted: not passed over");
         let Admit::Canary(ticket) = board.admit("a", 115, TTL) else { panic!("a canary") };
         assert!(board.failed("a", AT, 120, &rules, board.epoch()), "down at once: one failure, not {}", rules.down_after);
@@ -501,7 +559,7 @@ mod tests {
         board.probes_due(130, &rules);
         assert!(board.probes_due(329, &rules).is_empty());
         let probe = sent(&board, &rules, 330);
-        assert!(board.probed("a", probe, true, 340, &rules));
+        assert!(board.probed("a", AT, probe, true, 340, &rules));
         assert!(!board.is_down("a", rules.down_after));
         assert!(board.down(later, rules.down_after).is_empty(), "open again: not passed over");
         assert!(matches!(board.admit("a", 345, TTL), Admit::Canary(_)));
@@ -511,7 +569,7 @@ mod tests {
         board.probes_due(350, &rules);
         assert!(board.probes_due(749, &rules).is_empty(), "the wait at its most");
         let probe = sent(&board, &rules, 750);
-        assert!(!board.probed("a", probe, false, 760, &rules));
+        assert!(!board.probed("a", AT, probe, false, 760, &rules));
         assert!(!board.on_trial("a"));
         assert!(board.is_down("a", rules.down_after));
         assert_eq!(board.admit("a", 770, TTL), Admit::Go, "passed over as for any address not answering");
@@ -526,7 +584,7 @@ mod tests {
         down(&board, &rules, 0);
         board.probes_due(0, &rules);
         let probe = sent(&board, &rules, 100);
-        assert!(board.probed("a", probe, true, 110, &rules));
+        assert!(board.probed("a", AT, probe, true, 110, &rules));
         let Admit::Canary(held) = board.admit("a", 200, TTL) else { panic!("a canary") };
         assert_eq!(board.admit("a", 200 + TTL - 1, TTL), Admit::Wait(200 + TTL));
         assert_eq!(board.admit("a", 200 + TTL, TTL), Admit::Go, "its time is up: the trial ends");
@@ -541,7 +599,7 @@ mod tests {
         down(&board, &rules, 2_000);
         board.probes_due(2_000, &rules);
         let probe = sent(&board, &rules, 2_200);
-        assert!(board.probed("a", probe, true, 2_210, &rules));
+        assert!(board.probed("a", AT, probe, true, 2_210, &rules));
         let Admit::Canary(slow) = board.admit("a", 2_220, TTL) else { panic!("a canary") };
         board.canary_unjudged("a", slow - 1);
         assert!(board.on_trial("a"), "another canary's word changes nothing");
@@ -560,7 +618,7 @@ mod tests {
         down(&board, &rules, 0);
         board.probes_due(0, &rules);
         let probe = sent(&board, &rules, 100);
-        assert!(board.probed("a", probe, true, 110, &rules));
+        assert!(board.probed("a", AT, probe, true, 110, &rules));
         assert!(board.epoch() > before);
         assert!(!board.answered("a", rules.down_after, before));
         board.served("a", "m", before);
@@ -574,7 +632,7 @@ mod tests {
         down(&board, &rules, 1_000);
         board.probes_due(1_000, &rules);
         let probe = sent(&board, &rules, 1_200);
-        assert!(board.probed("a", probe, true, 1_210, &rules));
+        assert!(board.probed("a", AT, probe, true, 1_210, &rules));
         let stale = board.epoch() - 1;
         assert!(board.failed("a", AT, 1_220, &rules, board.epoch()));
         assert!(!board.answered("a", rules.down_after, stale), "lifts nothing");
@@ -594,7 +652,7 @@ mod tests {
         down(&board, &rules, 0);
         board.probes_due(0, &rules);
         let probe = sent(&board, &rules, 100);
-        assert!(board.probed("a", probe, true, 110, &rules));
+        assert!(board.probed("a", AT, probe, true, 110, &rules));
         let epoch = board.epoch();
         assert!(epoch > before);
         let Admit::Canary(_) = board.admit("a", 115, TTL) else { panic!("a canary") };
@@ -629,7 +687,7 @@ mod tests {
         // A fresh trial, a send of its epoch: down at once on one failure.
         board.probes_due(155, &rules);
         let probe = sent(&board, &rules, 1_000);
-        assert!(board.probed("a", probe, true, 1_010, &rules));
+        assert!(board.probed("a", AT, probe, true, 1_010, &rules));
         assert!(!board.is_down("a", rules.down_after));
         let Admit::Canary(_) = board.admit("a", 1_015, TTL) else { panic!("a canary") };
         assert!(!board.failed("a", AT, 1_020, &rules, epoch), "an earlier trial's send: counted only");
@@ -654,7 +712,7 @@ mod tests {
         // Lifted by a probe, then shut by its canary: the next goes the
         // wait after the probe loop looks again.
         let probe = sent(&board, &rules, 100);
-        assert!(board.probed("a", probe, true, 110, &rules));
+        assert!(board.probed("a", AT, probe, true, 110, &rules));
         let Admit::Canary(_) = board.admit("a", 115, TTL) else { panic!("a canary") };
         assert!(board.failed("a", AT, 120, &rules, board.epoch()));
         assert_eq!(board.admit("a", 125, TTL), Admit::Shut);
@@ -683,6 +741,6 @@ mod tests {
         let probe = sent(&board, &rules, 20_100);
         board.answered("a", rules.down_after, board.epoch());
         board.served("a", "m", board.epoch());
-        assert!(!board.probed("a", probe, true, 20_110, &rules));
+        assert!(!board.probed("a", AT, probe, true, 20_110, &rules));
     }
 }

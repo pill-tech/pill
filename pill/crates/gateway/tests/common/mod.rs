@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -139,6 +140,9 @@ pub enum Step {
     /// Several pieces written at once.
     Burst(Vec<u8>, usize),
     Sleep(u64),
+    /// Nothing, until this is set or the connection is closed from the other
+    /// side.
+    Until(Arc<AtomicBool>),
     /// The proper end of an answer sent in pieces.
     End,
     /// Break the connection off.
@@ -535,6 +539,15 @@ async fn answer(mut stream: impl Line, shared: Shared) {
                     if other_side_left(&mut stream, ms).await {
                         left(&shared);
                         return;
+                    }
+                    Ok(())
+                }
+                Step::Until(told) => {
+                    while !told.load(Ordering::SeqCst) {
+                        if other_side_left(&mut stream, 5).await {
+                            left(&shared);
+                            return;
+                        }
                     }
                     Ok(())
                 }

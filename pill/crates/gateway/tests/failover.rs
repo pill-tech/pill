@@ -30,7 +30,7 @@
 mod common;
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -993,6 +993,142 @@ fn a_canary_answered_by_the_address_its_account_left_leaves_the_trial_open_for_t
         assert!(apart >= ms(250), "{what}: sent while the canary was out: {apart:?}");
         nothing_learned(&world);
     }
+}
+
+/// What a stand-in streams once `go` is set: the head goes at once, and the
+/// gateway has looked at the account by the time the rest comes.
+fn after_its_head(go: &Arc<AtomicBool>, mut steps: Vec<Step>) -> Vec<Step> {
+    steps.insert(1, Step::Until(go.clone()));
+    steps
+}
+
+/// The POSTs a stand-in was sent.
+fn posts(provider: &Standin) -> usize {
+    provider.seen().iter().filter(|seen| seen.method == "POST").count()
+}
+
+/// Moves "a" to `new` between the head of the answer `old` is giving its
+/// `posted`th request and the first event of its stream.
+async fn moves_after_the_head(world: &World, old: &Standin, posted: usize, new: &Standin) {
+    assert!(within(5_000, || posts(old) == posted).await, "never sent");
+    // Long enough for the head to be read, and the account looked at then.
+    // On a machine too slow for that it is as if it moved before the head.
+    tokio::time::sleep(ms(150)).await;
+    let to = account("a", "messages", new.addr).address;
+    world.hub.accounts.change("a", |row| row.address = to);
+}
+
+/// An account moves between the head of a stream and its first event, and
+/// the stream ends with nothing said: that is not counted against the
+/// account, and the request is served where it is now.
+#[test]
+fn a_stream_that_says_nothing_after_its_account_moved_past_its_head_is_not_counted_against_it() {
+    for last in [Step::End, Step::Cut] {
+        let what = format!("{last:?}");
+        let new = Standin::start(|_, _| messages_stream());
+        let go = Arc::new(AtomicBool::new(false));
+        let told = go.clone();
+        let old = Standin::start(move |_, _| after_its_head(&told, vec![Step::Head(200, event_stream()), last.clone()]));
+        let world = World::start(vec![account("a", "messages", old.addr)], down_at_once(3));
+        let (token, addr) = (world.thread(1), world.addr);
+        run(async {
+            let asked = tokio::spawn(async move { ask_messages(addr, &token, true).await });
+            moves_after_the_head(&world, &old, 1, &new).await;
+            go.store(true, Ordering::SeqCst);
+            let reply = asked.await.unwrap();
+            assert_eq!((reply.status, reply.broken), (200, false), "{what}: {}", reply.text());
+        });
+        assert_eq!((old.seen().len(), new.seen().len()), (1, 1), "{what}");
+        never_down(&world, &what);
+        nothing_learned(&world);
+    }
+}
+
+/// An account moves between the head of a stream and its first event, and
+/// its new address fails meanwhile. The stream, begun and ended whole, lifts
+/// nothing held against the new address.
+#[test]
+fn a_stream_begun_after_its_account_moved_past_its_head_lifts_nothing_held_against_the_new_address() {
+    let new = Standin::start(|_, n| if n == 0 { refuses(500) } else { messages_whole() });
+    let go = Arc::new(AtomicBool::new(false));
+    let told = go.clone();
+    let old = Standin::start(move |_, _| after_its_head(&told, messages_stream()));
+    let world = World::start(vec![account("a", "messages", old.addr)], down_at_once(1));
+    let (first, second, addr) = (world.thread(1), world.thread(2), world.addr);
+    run(async {
+        let late = tokio::spawn(async move { ask_messages(addr, &first, true).await });
+        moves_after_the_head(&world, &old, 1, &new).await;
+        assert_eq!(ask_messages(addr, &second, false).await.status, 500);
+        assert!(is_down(&world, MODEL), "{:?}", world.hub.reports.state_of(MODEL));
+
+        go.store(true, Ordering::SeqCst);
+        let reply = late.await.unwrap();
+        assert_eq!((reply.status, reply.broken), (200, false), "{}", reply.text());
+        assert!(is_down(&world, MODEL), "{:?}", world.hub.reports.state_of(MODEL));
+
+        assert_eq!(ask_messages(addr, &second, false).await.status, 200);
+        world.gateway.flush();
+        assert_eq!(world.hub.reports.state_of(MODEL), Some(ModelState::Up));
+    });
+    nothing_learned(&world);
+}
+
+/// An account a probe lifted moves between the head of its canary's stream
+/// and its first event. The stream is served, and the trial is still open
+/// for the new address: of the next two requests one goes there first, and
+/// the other once it is served.
+#[test]
+fn a_canary_whose_account_moved_past_its_head_leaves_the_trial_open_for_the_new_address() {
+    let new = Standin::start(|_, _| {
+        let mut slow = vec![Step::Sleep(300)];
+        slow.extend(messages_whole());
+        slow
+    });
+    let go = Arc::new(AtomicBool::new(false));
+    let (told, asked) = (go.clone(), AtomicUsize::new(0));
+    let old = Standin::start(move |seen, _| {
+        if seen.method == "GET" {
+            return vec![Step::Whole(200, json(), br#"{"data":[]}"#.to_vec())];
+        }
+        if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+            return refuses(500);
+        }
+        after_its_head(&told, messages_stream())
+    });
+    let tweak = |c: &mut Config| {
+        down_at_once(1)(c);
+        c.rules.probe_down_ms = 40;
+    };
+    let world = World::start(vec![account("a", "messages", old.addr)], tweak);
+    let (tokens, addr) = ([world.thread(1), world.thread(2)], world.addr);
+    run(async {
+        assert_eq!(ask_messages(addr, &tokens[0], false).await.status, 500);
+        assert!(is_down(&world, MODEL), "{:?}", world.hub.reports.state_of(MODEL));
+        let up = || {
+            world.gateway.flush();
+            world.hub.reports.state_of(MODEL) == Some(ModelState::Up)
+        };
+        assert!(within(5_000, up).await, "no probe lifted it");
+
+        let token = tokens[0].clone();
+        let canary = tokio::spawn(async move { ask_messages(addr, &token, true).await });
+        moves_after_the_head(&world, &old, 2, &new).await;
+        go.store(true, Ordering::SeqCst);
+        let reply = canary.await.unwrap();
+        assert_eq!((reply.status, reply.broken), (200, false), "{}", reply.text());
+        assert!(new.seen().is_empty());
+
+        let asks = tokens.map(|token| tokio::spawn(async move { ask_messages(addr, &token, false).await }));
+        for ask in asks {
+            let reply = ask.await.unwrap();
+            assert_eq!(reply.status, 200, "{}", reply.text());
+        }
+    });
+    let sent = new.seen();
+    assert_eq!(sent.len(), 2);
+    let apart = sent[1].at.duration_since(sent[0].at);
+    assert!(apart >= ms(250), "sent while the canary was out: {apart:?}");
+    nothing_learned(&world);
 }
 
 /// A large request is passed on as it arrives and cannot be sent again:

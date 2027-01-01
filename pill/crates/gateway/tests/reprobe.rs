@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -85,6 +85,106 @@ fn a_model_down_with_no_request_to_try_it_comes_back_up_when_its_address_answers
         // The request the hub lets through now is served.
         assert_eq!(ask_messages(world.addr, &token, false).await.status, 200);
         assert_eq!(state(&world), Some(ModelState::Up));
+    });
+}
+
+/// A list of models, or a 503 where it is not `up`.
+fn listed(up: bool) -> Vec<Step> {
+    if up {
+        vec![Step::Whole(200, json(), br#"{"data":[]}"#.to_vec())]
+    } else {
+        vec![Step::Whole(503, json(), b"{}".to_vec())]
+    }
+}
+
+/// A stand-in whose list answers once `up` is set, and that serves every
+/// send.
+fn listing_once(up: &Arc<AtomicBool>) -> Standin {
+    let up = up.clone();
+    Standin::start(move |seen, _| if seen.method == "GET" { listed(up.load(Ordering::SeqCst)) } else { messages_whole() })
+}
+
+/// An account moves while a probe of it is out. The address it left
+/// answers that probe, and its new one answers nothing yet: its model stays
+/// down, and comes up once a probe of the new address is answered.
+#[test]
+fn a_probe_answered_by_the_address_an_account_left_does_not_bring_its_model_up() {
+    let up = Arc::new(AtomicBool::new(false));
+    let new = listing_once(&up);
+    let hub = pill_gateway::memory::MemoryHub::default();
+    let (accounts, to) = (hub.accounts.clone(), account("a", "messages", new.addr).address);
+    let old = Standin::start(move |seen, _| {
+        if seen.method == "GET" {
+            accounts.change("a", |row| row.address = to.clone());
+            return listed(true);
+        }
+        vec![Step::Whole(503, json(), b"{}".to_vec())]
+    });
+    let world = World::start_with(hub, vec![account("a", "messages", old.addr)], quick_probes, |hub| hub.hub());
+    let token = world.thread(1);
+    run(async {
+        for _ in 0..3 {
+            assert_eq!(ask_messages(world.addr, &token, false).await.status, 503);
+        }
+        assert!(is_down(&world), "{:?}", state(&world));
+        // The second probe of the new address goes only once the word of the
+        // one before it, and of the old address's, is taken.
+        assert!(within(5_000, || probes(&new).len() >= 2).await, "the new address was never probed");
+        assert_eq!(probes(&old).len(), 1);
+        assert!(is_down(&world), "{:?}", state(&world));
+        let told = world.hub.reports.states.lock().unwrap().clone();
+        assert!(matches!(told.last(), Some((_, ModelState::Down { .. }))), "{told:?}");
+        assert_eq!(told.iter().filter(|(_, state)| matches!(state, ModelState::Down { .. })).count(), 1, "up in between: {told:?}");
+
+        up.store(true, Ordering::SeqCst);
+        assert!(within(5_000, || state(&world) == Some(ModelState::Up)).await, "{:?}", state(&world));
+        assert_eq!(ask_messages(world.addr, &token, false).await.status, 200);
+    });
+    assert_eq!(sends(&new).len(), 1);
+}
+
+/// An account goes down at one address and moves, and a probe finds its new
+/// address not answering either. An answer the old address was still to
+/// give says nothing of that: its model stays down until the new address
+/// answers.
+#[test]
+fn a_late_answer_lifts_nothing_once_a_probe_found_the_new_address_not_answering() {
+    let (up, go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let new = listing_once(&up);
+    let (told, posts) = (go.clone(), AtomicUsize::new(0));
+    let old = Standin::start(move |seen, _| {
+        if seen.method == "GET" {
+            return listed(false);
+        }
+        if posts.fetch_add(1, Ordering::SeqCst) > 0 {
+            return vec![Step::Whole(503, json(), b"{}".to_vec())];
+        }
+        let mut steps = vec![Step::Until(told.clone())];
+        steps.extend(messages_whole());
+        steps
+    });
+    let tweak = |c: &mut pill_gateway::Config| {
+        quick_probes(c);
+        c.rules.down_after = 1;
+    };
+    let world = World::start(vec![account("a", "messages", old.addr)], tweak);
+    let (first, second, addr) = (world.thread(1), world.thread(2), world.addr);
+    let to = account("a", "messages", new.addr).address;
+    run(async {
+        let late = tokio::spawn(async move { ask_messages(addr, &first, false).await.status });
+        assert!(within(5_000, || sends(&old).len() == 1).await, "never sent");
+        assert_eq!(ask_messages(addr, &second, false).await.status, 503);
+        assert!(is_down(&world), "{:?}", state(&world));
+        world.hub.accounts.change("a", |row| row.address = to);
+        // Two: what the first found is taken before the second goes.
+        assert!(within(5_000, || probes(&new).len() >= 2).await, "the new address was never probed");
+
+        go.store(true, Ordering::SeqCst);
+        assert_eq!(late.await.unwrap(), 200);
+        assert!(is_down(&world), "{:?}", state(&world));
+
+        up.store(true, Ordering::SeqCst);
+        assert!(within(5_000, || state(&world) == Some(ModelState::Up)).await, "{:?}", state(&world));
     });
 }
 
