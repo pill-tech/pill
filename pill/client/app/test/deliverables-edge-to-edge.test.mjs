@@ -227,7 +227,7 @@ test("edge to edge in the live app: iPad, desktop, phone, PWA insets, Android, p
       await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), localStorage.removeItem("pill.sidebar.collapsed.v1"), true)`);
       await app.send("Page.reload", { ignoreCache: false });
       await sleep(500);
-      await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.app.r27')", 30_000);
+      await app.until("typeof __pill !== 'undefined' && __pill.whole !== false && !!document.querySelector('.app.r27')", 30_000);
       for (const d of DEVICES) {
         if (d.only && d.only !== mode) continue;
         await device(d);
