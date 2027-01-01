@@ -566,7 +566,7 @@ fn a_declined_blocking_ask_leaves_the_item_to_hive() {
     // ready for any other.
     let hive = lab.hive.clone();
     assert_eq!(lab.w.item(&release).placing.as_ref(), Some(&hive), "its asker's to place first");
-    assert_eq!(lab.ready(&release), (false, 0), "offered to a check-in beside its asker's turn");
+    assert_eq!(lab.ready(&release), (false, 1), "counted for its role, never offered to a check-in beside its asker's turn");
     assert_eq!(want_turn(&mut lab.w, &hive), Output::Started);
     let message = thread_row(&lab.w, &hive).queued[0].id.clone();
     lab.w.hub(Command::HubQueuedSent(QueuedOne { thread: hive.clone(), message })).unwrap();
