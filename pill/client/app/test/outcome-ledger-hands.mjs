@@ -51,9 +51,10 @@ export async function drag(app, from, path, { drop = true } = {}) {
   await sleep(120);
 }
 export async function frame(app, { width, height, finger: f }) {
+  // A touch screen's scrollbar takes no room. Before the new size: a page laid out between the two keeps the scrollbar it
+  // had, and its 10px, until something else lays it out again.
+  await app.send("Emulation.setScrollbarsHidden", { hidden: f });
   await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: f, ...(f ? { maxTouchPoints: 5 } : {}) });
   await app.send("Emulation.setEmulatedMedia", { features: media({ finger: f, mode: "ink" }) });
-  // A touch screen's scrollbar takes no room.
-  await app.send("Emulation.setScrollbarsHidden", { hidden: f });
 }
