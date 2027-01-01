@@ -142,6 +142,13 @@ chinese=()
 setup="$bundle/Pill_${version}_x64-setup.exe"
 [ -f "$setup" ] || fail "Tauri made no ${setup##*/} in $bundle: $(ls "$bundle" 2>/dev/null | tr '\n' ' ')"
 [ -f "$shell" ] || fail "Tauri made no Pill.exe"
+# Tauri's uninstaller empties what a link in the app's data leads to, so the
+# hooks keep it from its two RMDir /r (installer-hooks.nsh). They know of no other.
+script="$desktop/target/$target/release/nsis/x64"
+[ -f "$script/installer.nsi" ] || fail "Tauri left no installer.nsi in $script to look at"
+removes="$(grep -rhiE '^[[:space:]]*RMDir[[:space:]](.*[[:space:]])?/r([[:space:]]|$)' "$script" --include='*.ns[ih]' | tr -d '\r' | sed 's/^[[:space:]]*//' | LC_ALL=C sort || true)"
+[ "$removes" = 'RmDir /r "$APPDATA\${BUNDLEID}"
+RmDir /r "$LOCALAPPDATA\${BUNDLEID}"' ] || fail "Tauri's installer.nsi removes other folders whole than installer-hooks.nsh keeps it from: ${removes:-none}"
 
 # --- What is in it. ---
 7z x -y -bd -o"$work/in" "$setup" >/dev/null || fail "7z cannot unpack ${setup##*/}"

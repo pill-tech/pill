@@ -33,7 +33,7 @@ pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
 skip() { if [ "${PILL_REQUIRE_NSIS_LINKS:-}" = 1 ]; then bad "$1 (PILL_REQUIRE_NSIS_LINKS=1)"; else echo "skip $1"; fi; }
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
 hooks_tests() {
-  local hooks n old links f
+  local hooks n old links f id roaming local_ kept
   # A hidden shell started by an installer is what Microsoft Defender looks for.
   hooks="$pill/desktop/windows/installer-hooks.nsh"
   holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
@@ -53,7 +53,6 @@ Name remove
 OutFile remove.exe
 RequestExecutionLevel user
 SilentInstall silent
-Var UpdateMode
 Section
   StrCpy $INSTDIR $EXEDIR
   SetOutPath $INSTDIR
@@ -70,13 +69,69 @@ Section
     SetErrorLevel 3
   ${EndIf}
 SectionEnd
-Section un.x
+NSI
+    # An uninstaller that does what Tauri's does (its tauri-bundler's
+    # installer.nsi, word for word) between the hooks. BOX is what it calls its
+    # box's state. The installer says where the app's data goes.
+    cat >"$n/uninstall.nsi" <<'NSI'
+Unicode true
+!include MUI2.nsh
+!include FileFunc.nsh
+!include "windows\installer-hooks.nsh"
+!define BUNDLEID "${ID}"
+!define MANUKEY "Software\${ID}"
+!define MANUPRODUCTKEY "${MANUKEY}\Pill"
+Name uninstall
+OutFile uninstall-setup.exe
+RequestExecutionLevel user
+SilentInstall silent
+SilentUnInstall silent
+Var UpdateMode
+Var ${BOX}
+Section
+  SetShellVarContext current
+  StrCpy $INSTDIR "$EXEDIR\Pill"
+  SetOutPath $INSTDIR
+  !insertmacro NSIS_HOOK_PREINSTALL
+  !insertmacro NSIS_HOOK_POSTINSTALL
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
+  FileOpen $0 "$EXEDIR\places.txt" w
+  FileWrite $0 "$APPDATA$\n$LOCALAPPDATA$\n"
+  FileClose $0
+SectionEnd
+Function un.onInit
+  ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
+  ${IfNot} ${Errors}
+    StrCpy $UpdateMode 1
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/DELETEAPPDATA" $${BOX}
+  ${IfNot} ${Errors}
+    StrCpy $${BOX} 1
+  ${EndIf}
+FunctionEnd
+Section Uninstall
   !insertmacro NSIS_HOOK_PREUNINSTALL
+  ${If} $${BOX} = 1
+  ${AndIf} $UpdateMode <> 1
+    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+    SetShellVarContext current
+    RmDir /r "$APPDATA\${BUNDLEID}"
+    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+  ${EndIf}
   !insertmacro NSIS_HOOK_POSTUNINSTALL
 SectionEnd
 NSI
     if (cd "$n" && makensis -V2 remove.nsi) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
-    if [ ! -f "$n/remove.exe" ]; then
+    # Of this test alone: on Windows it is among the person's own apps' data.
+    id="dev.pill.hooks-test.$$"
+    if (cd "$n" && makensis -V2 -DID="$id" -DBOX=DeleteAppDataCheckboxState uninstall.nsi) >"$tmp/out" 2>&1; then ok "  ... and in an uninstaller as Tauri's"; else bad "makensis, an uninstaller as Tauri's: $(cat "$tmp/out")"; fi
+    if (cd "$n" && makensis -V2 -DID="$id" -DBOX=Renamed uninstall.nsi) >"$tmp/out" 2>&1; then bad "an uninstaller whose box Tauri names otherwise is made"; else says "  ... but in none whose box Tauri names otherwise" DeleteAppDataCheckboxState; fi
+    if [ ! -f "$n/remove.exe" ] || [ ! -f "$n/uninstall-setup.exe" ]; then
       skip "what the hooks remove: nothing was compiled"
     elif [ "$windows" = 1 ] || command -v wine >/dev/null 2>&1; then
       export LC_ALL=C.UTF-8 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
@@ -117,6 +172,37 @@ NSI
         skip "links in it: this Wine makes none"
       fi
       holds "a folder that is not there" remove "$n/app/none"
+
+      # The box for the app's data, in an uninstaller as Tauri's.
+      if [ "$windows" = 1 ]; then unix() { cygpath -u "$1"; }; else unix() { winepath -u "$1" 2>/dev/null; }; fi
+      install_it() { (cd "$n" && run ./uninstall-setup.exe); }
+      # _?= has it run where it is, and not from a copy it does not wait for.
+      uninstall_it() { (cd "$n" && run ./Pill/uninstall.exe /S "$@" "_?=$(win "$n/Pill")"); }
+      holds "an app is installed" install_it
+      roaming="$(unix "$(sed -n 1p "$n/places.txt" | tr -d '\r')")/$id" local_="$(unix "$(sed -n 2p "$n/places.txt" | tr -d '\r')")/$id"
+      case "$roaming$local_" in /*"/$id"/*"/$id") ;; *) bad "where the app's data goes: '$roaming' and '$local_'"; return ;; esac
+      trap 'rm -rf "$tmp" "$roaming" "$local_"' EXIT
+      kept="$n/kept/deep/file"
+      mkdir -p "$roaming/hub/node/homes" "$local_/EBWebView"
+      echo x | tee "$roaming/hub/record" "$roaming/hub/node/homes/a" "$local_/EBWebView/b" >/dev/null
+      if [ "$links" = 1 ]; then
+        holds "  ... with links in its data" link /J "$(win "$roaming/hub/node/homes/skills")" "$(win "$n/kept")"
+        holds "  ... in both folders" link /J "$(win "$local_/EBWebView/moved")" "$(win "$n/kept")"
+      fi
+      holds "it is uninstalled, its data not asked for" uninstall_it
+      holds "  ... which stays" test -f "$roaming/hub/record" -a -f "$local_/EBWebView/b"
+      holds "  ... and the key that says where it was" run reg query "HKCU\\Software\\$id"
+      holds "an update's uninstaller" uninstall_it /UPDATE /DELETEAPPDATA
+      holds "  ... leaves it too" test -f "$roaming/hub/record" -a -f "$local_/EBWebView/b"
+      holds "it is uninstalled with its data" uninstall_it /DELETEAPPDATA
+      holds "  ... which is gone" test ! -e "$roaming" -a ! -e "$local_"
+      holds "  ... and its key too" test -z "$(run reg query "HKCU\\Software\\$id" && echo there)"
+      [ "$links" = 0 ] || holds "  ... and nothing the links in it led to" test -f "$kept"
+      if [ "$links" = 1 ]; then
+        holds "data that is itself a link" link /J "$(win "$roaming")" "$(win "$n/kept")"
+        holds "  ... with its app uninstalled" uninstall_it /DELETEAPPDATA
+        holds "  ... is not gone into" test -f "$kept"
+      fi
     else
       skip "what the hooks remove: no Wine here"
     fi
@@ -193,6 +279,8 @@ case " $* " in
 esac
 [ -n "${NO_HOOK:-}" ] || sh -c "$(jq -r .build.beforeBundleCommand "$FAKE/conf.json")"
 grep -q 'File "/oname=pill-files.part.json"' "$(jq -r .bundle.windows.nsis.installerHooks "$FAKE/conf.json")"
+mkdir -p "$rel/nsis/x64"
+printf '%s\n' '  RMDir "$INSTDIR"' '  RMDir /REBOOTOK "$INSTDIR\app"' '    RmDir /r "$APPDATA\${BUNDLEID}"' '    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"' ${REMOVES:+"$REMOVES"} >"$rel/nsis/x64/installer.nsi"
 cp resources/pill-files.json "$FAKE/held/pill-files.part.json"
 for f in binaries/*; do n="${f##*/}"; cp "$f" "$FAKE/held/${n%-x86_64-pc-windows-msvc.exe}.exe"; done
 while IFS=$'\t' read -r from to; do
@@ -218,7 +306,7 @@ build() { # name exit-code change
   local got=0
   rm -rf "$tmp/dist"
   FAKE="$tmp" FAKE_PE="$here/tests/fake-pe.py" CHANGE="${3:-}" PATH="$tmp/tools:$PATH" \
-    env -u PILL_READOBJ PILL_I18N_CHINESE="${CHINESE:-}" PILL_DESKTOP_RELEASES_BASE="${BASE:-}" PILL_DESKTOP_TEST_BUILD="${TEST_BUILD:-}" NO_HOOK="${NO_HOOK:-}" PILL_SRC_LINK="${SRC_LINK:-}" \
+    env -u PILL_READOBJ REMOVES="${REMOVES:-}" PILL_I18N_CHINESE="${CHINESE:-}" PILL_DESKTOP_RELEASES_BASE="${BASE:-}" PILL_DESKTOP_TEST_BUILD="${TEST_BUILD:-}" NO_HOOK="${NO_HOOK:-}" PILL_SRC_LINK="${SRC_LINK:-}" \
     bash "$repo/pill/scripts/build-windows-desktop.sh" 1.2.3 "$tmp/bin" "$tmp/app" "$tmp/dist" >"$tmp/out" 2>&1 || got=$?
   if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: exit $got, not $2: $(cat "$tmp/out")"; fi
   [ "$2" = 0 ] || holds "  ... nothing to publish" test ! -e "$tmp/dist/pill-desktop-v1.2.3-windows-x86_64.exe"
@@ -252,6 +340,9 @@ done
 CHINESE=1 build "an installer with PILL_I18N_CHINESE=1" 0
 holds "  ... in English and both Chineses" test "$(jq -c .bundle.windows.nsis.languages "$tmp/conf.json")" = '["English","TradChinese","SimpChinese"]'
 holds "  ... with all else as it was" test "$(jq -c '.bundle.windows.nsis | keys' "$tmp/conf.json")" = '["customLanguageFiles","installMode","installerHooks","languages"]'
+# What Tauri's uninstaller removes whole: the two folders the hooks keep it from.
+REMOVES='  RMDir /REBOOTOK /r "$INSTDIR"' build "an uninstaller that removes another folder whole" 1
+says "  ... said" 'removes other folders whole than installer-hooks.nsh keeps it from: RMDir /REBOOTOK /r "$INSTDIR"'
 # Where an installed app looks for its updates.
 holds "  ... the live site, when nothing says otherwise" grep -qx none "$tmp/base"
 BASE=https://example.com/feed build "a build that looks elsewhere for updates, not said to be a test" 1

@@ -29,9 +29,25 @@ AllowSkipFiles off
   !endif
 !macroend
 
-; Left by an installation a person stopped.
+; "Delete the application data" (the box a person ticks, or /DELETEAPPDATA) is
+; done here and not by Tauri, whose RMDir /r empties what a link in those folders
+; leads to (https://github.com/tauri-apps/tauri/issues/16323). There are links in
+; them: the hub's and the node's data are there, where the node makes junctions
+; for the harnesses' homes, and a harness any it likes, to anywhere.
+;
+; So what was asked is kept before Tauri reads it, which is then told no, and
+; done once Tauri is through (NSIS_HOOK_POSTUNINSTALL). Were Tauri to name its
+; variable otherwise, this would be a warning alone, and its RMDir /r would run:
+; it is an error. And build-windows-desktop.sh packs none whose script has
+; another RMDir /r than the two.
+!pragma warning error 6000 ; unknown variable/constant
+Var PillDeleteAppData
+
 !macro NSIS_HOOK_PREUNINSTALL
+  ; Left by an installation a person stopped.
   Delete "$INSTDIR\pill-files.part.json"
+  StrCpy $PillDeleteAppData $DeleteAppDataCheckboxState
+  StrCpy $DeleteAppDataCheckboxState 0
 !macroend
 
 ; The longest path NSIS holds whole, and a \* after it (its strings have
@@ -39,10 +55,11 @@ AllowSkipFiles off
 !define /math PILL_LONGEST_PATH ${NSIS_MAX_STRLEN} - 3
 
 ; Removes the folder PATH with all in it: a folder itself, never a link to one,
-; which no update of Pill's made. A link within it (a junction, a symbolic link)
-; is taken away as a link: RMDir /r goes through one, and empties the folder it
-; leads to. By Windows' own calls and in this process, no other started. What
-; cannot be removed stays, with the folders it is in.
+; which nothing of Pill's made (a person may have, and it is left as it is). A
+; link within it (a junction, a symbolic link) is taken away as a link: RMDir /r
+; goes through one, and empties the folder it leads to. By Windows' own calls
+; and in this process, no other started. What cannot be removed stays, with the
+; folders it is in.
 ;
 ; $1 is the folder being emptied, $2 its search and $3 what that found; $4 is
 ; how many folders down it is, those above it on the stack with their searches.
@@ -125,6 +142,17 @@ AllowSkipFiles off
     ${AndIf} $R1 != ""
       !insertmacro PILL_REMOVE_FOLDER "$R0\.$R1.pill-old"
       !insertmacro PILL_REMOVE_FOLDER "$R0\.$R1.pill-gone"
+    ${EndIf}
+    ; All that Tauri's own does, but for how the folders go.
+    ${If} $PillDeleteAppData = 1
+      DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
+      DeleteRegKey /ifempty SHCTX "${MANUKEY}"
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+      DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+      DeleteRegKey /ifempty HKCU "${MANUKEY}"
+      SetShellVarContext current
+      !insertmacro PILL_REMOVE_FOLDER "$APPDATA\${BUNDLEID}"
+      !insertmacro PILL_REMOVE_FOLDER "$LOCALAPPDATA\${BUNDLEID}"
     ${EndIf}
   ${EndIf}
 !macroend
