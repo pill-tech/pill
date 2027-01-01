@@ -2777,7 +2777,7 @@ async fn detection_routes_and_authentication() {
                 socket.write_all(format!("HTTP/1.1 {code} Response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).as_bytes()).await.unwrap();
             }
         });
-        let result = Probe::run(&server, legacy).await;
+        let result = Probe::run(&server, None, legacy).await;
         task.abort();
         match (result, expected) {
             (Ok(Probe::Ready(version)), Ok(Some(expected))) => {

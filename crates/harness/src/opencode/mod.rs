@@ -94,6 +94,10 @@ const STARTUP_TIMEOUT_ENV: &str = "ZERON_OPENCODE_STARTUP_TIMEOUT_SECS";
 /// Health-poll cadence while the server boots.
 const HEALTH_POLL: Duration = Duration::from_millis(150);
 
+/// How long a server that closed its stdout is given to exit, before it is
+/// taken for one that runs on and will say no port.
+const EXIT_AFTER_STDOUT: Duration = Duration::from_secs(2);
+
 /// Bound on ordinary (non-SSE) HTTP calls: everything is loopback and the
 /// only slow route is a cold /provider catalog. The synchronous per-turn
 /// command endpoint deliberately bypasses this because its response can take
@@ -436,20 +440,26 @@ const STDOUT_LINE: u64 = 4096;
 
 /// The port in the line `opencode serve` prints once it has bound it (`server
 /// listening on http://127.0.0.1:4096`, 1.x with `opencode ` before it). None
-/// for any other line, or for another address than the one it was given.
+/// for any other line, one that only quotes it among them, or for another
+/// address than the one it was given.
 fn port_said(line: &str) -> Option<u16> {
-    let (_, url) = line.split_once("server listening on http://")?;
-    let address: std::net::SocketAddrV4 = url.trim().trim_end_matches('/').parse().ok()?;
+    let line = line.trim();
+    let url = line
+        .strip_prefix("opencode ")
+        .unwrap_or(line)
+        .strip_prefix("server listening on http://")?;
+    let address: std::net::SocketAddrV4 = url.trim_end_matches('/').parse().ok()?;
     (*address.ip() == std::net::Ipv4Addr::LOCALHOST && address.port() != 0)
         .then_some(address.port())
 }
 
 /// Reads all the server prints for as long as it runs (a full pipe would block
 /// its next write). The first port it says it listens on is kept in `port`,
-/// and `said` is told; no later line changes it.
+/// and `said` is told; no later line changes it. `None` is kept where it closed
+/// its stdout and had said none: it never will.
 async fn read_port(
     stdout: impl tokio::io::AsyncRead + Unpin,
-    port: &OnceLock<u16>,
+    port: &OnceLock<Option<u16>>,
     said: &tokio::sync::Notify,
 ) {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
@@ -466,12 +476,15 @@ async fn read_port(
         if starts
             && ends
             && let Some(found) = port_said(&text)
-            && port.set(found).is_ok()
+            && port.set(Some(found)).is_ok()
         {
             said.notify_one();
         }
         starts = ends;
         piece.clear();
+    }
+    if port.set(None).is_ok() {
+        said.notify_one();
     }
 }
 
@@ -1174,13 +1187,29 @@ impl Probe {
     /// is skipped when `--version` already said 2.x: while the port is still
     /// closed each extra probe costs a refused loopback connect — about 2s
     /// on Windows, which retries the SYN.
-    async fn run(server: &Server, legacy: bool) -> Result<Self, HarnessError> {
+    ///
+    /// `child` is the process being asked, where it is ours: once it has
+    /// exited its port may be another program's, so nothing more is sent there.
+    async fn run(
+        server: &Server,
+        mut child: Option<&mut Child>,
+        legacy: bool,
+    ) -> Result<Self, HarnessError> {
+        let mut gone = || {
+            child
+                .as_mut()
+                .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+        };
         for path in ["/api/info", "/api/status", "/api/health"] {
+            if gone() {
+                return Ok(Probe::Booting);
+            }
             if let Some(version) = health_version(server, path).await? {
                 return Ok(Probe::Ready(version));
             }
         }
         if legacy
+            && !gone()
             && let Some(version) = health_version(server, "/global/health").await?
             && is_opencode_1(&version.raw)
         {
@@ -1240,7 +1269,7 @@ impl Server {
     async fn version(&self) -> Option<&ServerVersion> {
         self.version
             .get_or_init(|| async {
-                match Probe::run(self, false).await {
+                match Probe::run(self, None, false).await {
                     Ok(Probe::Ready(version)) => Some(version),
                     _ => None,
                 }
@@ -1256,7 +1285,7 @@ impl Server {
     async fn require_v2(&self) -> Result<(), HarnessError> {
         let until = tokio::time::Instant::now() + ATTACH_BOOT_WAIT;
         loop {
-            match Probe::run(self, true).await? {
+            match Probe::run(self, None, true).await? {
                 Probe::Ready(version) => {
                     let _ = self.version.set(Some(version));
                     return Ok(());
@@ -1491,9 +1520,33 @@ impl Server {
         // with its stderr tail instead of burning the whole budget.
         let deadline = tokio::time::Instant::now() + startup;
         loop {
-            if let Some(child) = server.child.as_mut()
-                && let Ok(Some(status)) = child.try_wait()
+            let said = port.get().copied();
+            if server._port.is_none()
+                && let Some(Some(port)) = said
             {
+                server.base = format!("http://127.0.0.1:{port}");
+                server._port = Some(crate::agent_ports::reserve(port));
+            }
+            let probed = if server._port.is_some() {
+                // Out of `server` while that is borrowed, to be looked at
+                // before each request.
+                let mut child = server.child.take();
+                let probed = Probe::run(&server, child.as_mut(), version.is_none()).await;
+                server.child = child;
+                probed
+            } else {
+                Ok(Probe::Booting)
+            };
+            // One that closes its stdout is most often exiting: how it did
+            // says more than that it did.
+            if said == Some(None)
+                && let Some(child) = server.child.as_mut()
+            {
+                let _ = tokio::time::timeout(EXIT_AFTER_STDOUT, child.wait()).await;
+            }
+            // After the probe, and whatever it found: what answered for a
+            // child that is gone is another program, on the port it had.
+            if let Some(status) = server.exited() {
                 server.stderr_tail.wait_closed().await;
                 let error = HarnessError::Protocol(crate::crash_message(
                     "opencode serve",
@@ -1506,17 +1559,13 @@ impl Server {
                     fatal(error)
                 });
             }
-            if server._port.is_none()
-                && let Some(&port) = port.get()
-            {
-                server.base = format!("http://127.0.0.1:{port}");
-                server._port = Some(crate::agent_ports::reserve(port));
+            if said == Some(None) {
+                server.shutdown(Duration::from_secs(1)).await;
+                return Err(fatal(HarnessError::Protocol(
+                    "opencode serve closed its output before it said which port it listens on"
+                        .into(),
+                )));
             }
-            let probed = if server._port.is_some() {
-                Probe::run(&server, version.is_none()).await
-            } else {
-                Ok(Probe::Booting)
-            };
             match probed {
                 Ok(Probe::Ready(found)) => {
                     tracing::debug!(version = found.raw.as_str(), "opencode ready");
@@ -6992,6 +7041,7 @@ http.createServer((req, res) => {
         for (line, port) in [
             ("server listening on http://127.0.0.1:42695\n", 42695),
             ("opencode server listening on http://127.0.0.1:4096/\r\n", 4096),
+            ("  server listening on http://127.0.0.1:4096\n", 4096),
         ] {
             assert_eq!(port_said(line), Some(port), "{line:?}");
         }
@@ -7010,6 +7060,11 @@ http.createServer((req, res) => {
             "server listening on http://127.0.0.1:4096.example.com",
             "server listening on http://127.0.0.1:4096@example.com",
             "server listening on http://127.0.0.1:4096 or so",
+            "a plugin's server listening on http://127.0.0.1:4096",
+            "plugin: opencode server listening on http://127.0.0.1:4096",
+            "opencode opencode server listening on http://127.0.0.1:4096",
+            "my-opencode server listening on http://127.0.0.1:4096",
+            "\"server listening on http://127.0.0.1:4096",
         ] {
             assert_eq!(port_said(line), None, "{line:?}");
         }
@@ -7019,8 +7074,13 @@ http.createServer((req, res) => {
     async fn only_a_whole_line_says_the_port_and_the_first_is_kept() {
         let read = async |printed: &[u8]| {
             let port = OnceLock::new();
-            read_port(printed, &port, &tokio::sync::Notify::new()).await;
-            port.get().copied()
+            let said = tokio::sync::Notify::new();
+            read_port(printed, &port, &said).await;
+            // It is told either way, here that there is none to come.
+            tokio::time::timeout(Duration::from_secs(30), said.notified())
+                .await
+                .expect("nobody is told");
+            port.get().copied().expect("its end says there is none")
         };
         let line = "server listening on http://127.0.0.1:4096\n";
         assert_eq!(read(line.as_bytes()).await, Some(4096));
@@ -7053,7 +7113,7 @@ http.createServer((req, res) => {
             server.write_all(b"server listening on http://127.").await.unwrap();
             server.write_all(b"0.0.1:4096\n").await.unwrap();
             said.notified().await;
-            assert_eq!(port.get(), Some(&4096));
+            assert_eq!(port.get(), Some(&Some(4096)));
             server.write_all(&vec![b'x'; 4 * STDOUT_LINE as usize]).await.unwrap();
             drop(server);
             reader.await.unwrap();
@@ -7117,6 +7177,117 @@ setInterval(() => {}, 1000);
             .err()
             .expect("it never said its port");
         assert!(error.to_string().contains("never said which port"), "{error}");
+    }
+
+    /// One that closes its stdout will never say its port: it is given up on
+    /// then, and where it exited, by how.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_closes_its_stdout_with_no_port_is_given_up_on_at_once() {
+        for (ends, says) in [
+            ("setInterval(() => {}, 1000);", "closed its output before it said which port"),
+            ("setTimeout(() => { console.error('no room'); process.exit(3); }, 100);", "no room"),
+        ] {
+            let fixture = tempfile::tempdir().unwrap();
+            let exe = script(
+                fixture.path(),
+                "opencode",
+                &format!(
+                    r#"#!/usr/bin/env node
+if (process.argv.includes('--version')) {{ console.log('2.7.0'); process.exit(0); }}
+require('node:fs').closeSync(1);
+{ends}
+"#
+                ),
+            );
+            let spawned = Server::spawn(&exe, fixture.path().to_str(), Duration::from_secs(600), None);
+            let error = tokio::time::timeout(Duration::from_secs(60), spawned)
+                .await
+                .expect("it was waited for")
+                .err()
+                .expect("it never said its port");
+            assert!(error.to_string().contains(says), "{error}");
+        }
+    }
+
+    /// A server that exits leaves its port to any program, which here answers as
+    /// it would. Nothing more is sent there, and it is no server of ours: not
+    /// where it exits between two health routes, nor behind the one that
+    /// answers, as ready or as refusing our password.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_exits_while_it_is_asked_is_not_taken_for_ready() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        // There, and not only waiting to be reaped.
+        fn running(pid: i32) -> bool {
+            if cfg!(target_os = "linux") {
+                return std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| !stat.contains(") Z ") && !stat.contains(") X "));
+            }
+            let asked = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&asked.stdout);
+            !state.trim().is_empty() && !state.trim().starts_with('Z')
+        }
+        for answer in ["404 Not Found", "200 OK", "401 Unauthorized"] {
+            let fixture = tempfile::tempdir().unwrap();
+            // The program that has its port: it answers once the server, told to
+            // end by the first request, is gone.
+            let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = other.local_addr().unwrap().port();
+            let (end, pid) = (fixture.path().join("end"), fixture.path().join("pid"));
+            let exe = script(
+                fixture.path(),
+                "opencode",
+                &format!(
+                    r#"#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv.includes('--version')) process.exit(1);
+fs.writeFileSync({pid:?}, String(process.pid));
+console.log('server listening on http://127.0.0.1:{port}');
+setInterval(() => {{ if (fs.existsSync({end:?})) {{ console.error('out of memory'); process.exit(7); }} }}, 10);
+"#
+                ),
+            );
+            let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let answering = tokio::spawn({
+                let requests = requests.clone();
+                async move {
+                    while let Ok((mut socket, _)) = other.accept().await {
+                        let mut request = [0u8; 4096];
+                        if !matches!(socket.read(&mut request).await, Ok(n) if n > 0) {
+                            continue;
+                        }
+                        requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::fs::write(&end, "").unwrap();
+                        let pid: i32 = std::fs::read_to_string(&pid).unwrap().parse().unwrap();
+                        while running(pid) {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        // Its last threads too: only then can it be reaped.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        let body = r#"{"version":"2.7.0"}"#;
+                        let head = format!(
+                            "HTTP/1.1 {answer}\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(format!("{head}{body}").as_bytes()).await;
+                    }
+                }
+            });
+            let spawned = Server::spawn(&exe, fixture.path().to_str(), Duration::from_secs(600), None);
+            let error = tokio::time::timeout(Duration::from_secs(60), spawned)
+                .await
+                .expect("it was waited for")
+                .err()
+                .expect("another program was taken for it");
+            answering.abort();
+            assert!(error.to_string().contains("out of memory"), "{answer}: {error}");
+            assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1, "{answer}");
+        }
     }
 
     #[cfg(unix)]
