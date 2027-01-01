@@ -159,8 +159,10 @@ async function openChrome(url, flags = []) {
   const waiting = new Map();
   const said = [];
   const requests = [];
+  let onDrag = null;
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
+    if (m.method === "Input.dragIntercepted") onDrag?.(m.params.data);
     if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
     if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
     if (m.method === "Network.requestWillBeSent") requests.push(m.params.request.url);
@@ -244,14 +246,31 @@ async function openChrome(url, flags = []) {
     for (let i = 1; i <= text.length; i++) await send("Input.imeSetComposition", { text: text.slice(0, i), selectionStart: i, selectionEnd: i }, sessionId);
     await type(text);
   };
+  /** `text` being composed by an input method, not settled. */
+  const composing = (text) => send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length }, sessionId);
   /** An input method's words taken back before they are settled. */
   const composeAndCancel = async (text) => {
-    for (const t of [text, ""]) await send("Input.imeSetComposition", { text: t, selectionStart: t.length, selectionEnd: t.length }, sessionId);
+    for (const t of [text, ""]) await composing(t);
   };
   /** `text` dragged in from another app and dropped at `p`. */
   const drop = async (text, p) => {
     const data = { items: [{ mimeType: "text/plain", data: text }], dragOperationsMask: 1 };
     for (const type of ["dragEnter", "dragOver", "drop"]) await send("Input.dispatchDragEvent", { type, x: p.x, y: p.y, data }, sessionId);
+  };
+  /** What is selected dragged by the mouse from `from` and dropped at `to`, as the browser's own drag does it. */
+  const dragWords = async (from, to) => {
+    await send("Input.setInterceptDrags", { enabled: true }, sessionId);
+    try {
+      const taken = new Promise((res) => (onDrag = res));
+      await press(from);
+      for (let i = 1; i <= 4; i++) await moveTo({ x: from.x + ((to.x - from.x) * i) / 4, y: from.y + ((to.y - from.y) * i) / 4 });
+      const data = await Promise.race([taken, new Promise((_, rej) => setTimeout(() => rej(new Error("no drag began")), 10_000).unref())]);
+      for (const type of ["dragEnter", "dragOver", "drop"]) await send("Input.dispatchDragEvent", { type, x: to.x, y: to.y, data }, sessionId);
+      await release(to);
+    } finally {
+      onDrag = null;
+      await send("Input.setInterceptDrags", { enabled: false }, sessionId);
+    }
   };
   const shot = async (path) => {
     const g = await send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: viewport.width, height: viewport.height, scale: 1 } }, sessionId);
@@ -275,7 +294,7 @@ async function openChrome(url, flags = []) {
   };
   /** The mouse moved with no button held: what it is over is pointed at (hover). */
   const hover = (p) => mouse("mouseMoved", p.x, p.y, { button: "none" });
-  return { run, until, drag, click, doubleClick, press, moveTo, release, hover, touchDrag, key, type, command, paste, compose, composeAndCancel, drop, shot, size, close, said, requests };
+  return { run, until, drag, click, doubleClick, press, moveTo, release, hover, touchDrag, key, type, command, paste, compose, composing, composeAndCancel, drop, dragWords, shot, size, close, said, requests };
 }
 
 const ENTRY = `import { render } from "@solidjs/web";
@@ -706,6 +725,81 @@ describe("Iter 3A PDF Acrobat parity in Chrome (a mouse)", { skip: RUN }, () => 
       assert.equal(await held(), "ABCDEFGH", "Enter in a full field");
       await page.command("undo");
       assert.notEqual(await held(), "ABCDEFGH", "what was typed is still undone");
+      assert.deepEqual(page.said, []);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("words dragged within a field move, whatever its `/MaxLen`: none is lost, and its own undo puts them back", async () => {
+    const h = await harness(FINE_FLAGS);
+    const { page } = h;
+    try {
+      const held = () => page.run(`document.activeElement.value`);
+      /** Where the focused field's letter `i` begins, on its first line. */
+      const at = (i) => page.run(`(() => { const e = document.activeElement, s = getComputedStyle(e), r = e.getBoundingClientRect(), g = document.createElement("canvas").getContext("2d"); g.font = s.font; return { x: r.left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft) + g.measureText(e.value.slice(0, ${i})).width, y: r.top + Math.min(r.height / 2, 9) }; })()`);
+      for (const [file, was, moved] of [["/f/over.pdf", "ABCDEFGHIJKL", "ABEFGHIJKLCD"], ["/f/limits.pdf", "ABCDEFGH", "ABEFGHCD"]]) {
+        await openEditor(page, { placement: "fullpage", theme: "dark", fileUrl: file });
+        await chooseTool(page, "Fill form");
+        await page.until(`document.querySelectorAll(".pdfe-overlay [data-field]").length === 6`);
+        for (const name of ["applicant.name", "notes"]) {
+          await page.click(await centerOf(page, `.pdfe-overlay [data-field="${name}"]`));
+          await page.until(`document.activeElement?.dataset.field === "${name}"`);
+          if (file === "/f/limits.pdf") await page.type(was);
+          assert.equal(await held(), was);
+          await page.run(`(document.activeElement.setSelectionRange(2, 4), true)`);
+          const [from, end] = [await at(3), await at(was.length)];
+          await page.dragWords(from, { x: end.x + 3, y: end.y });
+          assert.equal(await held(), moved, `${file} ${name}: moved`);
+          for (let i = 0; i < 2 && (await held()) !== was; i++) await page.command("undo");
+          assert.equal(await held(), was, `${file} ${name}: undone`);
+          // What comes from elsewhere is still held to the limit.
+          await page.drop("wxyz", await at(1));
+          assert.equal(await held(), was, `${file} ${name}: dropped from elsewhere`);
+        }
+      }
+      assert.deepEqual(page.said, []);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("a value set while an input method composes (Revert) leaves the field's `/MaxLen` on for what is typed next", async () => {
+    const h = await harness(FINE_FLAGS);
+    const { page } = h;
+    try {
+      await openEditor(page, { placement: "fullpage", theme: "dark", fileUrl: "/f/limits.pdf" });
+      await chooseTool(page, "Fill form");
+      await page.until(`document.querySelectorAll(".pdfe-overlay [data-field]").length === 6`);
+      const held = () => page.run(`document.activeElement.value`);
+      for (const name of ["applicant.name", "notes"]) {
+        const enter = async () => {
+          await page.click(await centerOf(page, `.pdfe-overlay [data-field="${name}"]`));
+          await page.until(`document.activeElement?.dataset.field === "${name}"`);
+        };
+        await enter();
+        await page.type("東");
+        await page.run(`(document.activeElement.blur(), true)`);
+        await page.until(`${FIELD(name)}.invalid`);
+        await enter();
+        await page.composing("か");
+        assert.match(await held(), /か/);
+        await page.run(`(document.querySelector(".pdfe-said .dlv-btn").click(), true)`);
+        await page.until(`${FIELD(name)}.shown === "" && !${FIELD(name)}.invalid`);
+        assert.equal(await page.run(`document.activeElement?.dataset.field`), name, "the keys stay in the field");
+        await page.type("ABCDEFGHIJKL");
+        assert.equal(await held(), "ABCDEFGH", `${name}: typed`);
+        // And an input method's words after it.
+        await page.run(`(document.activeElement.value = "AB", document.activeElement.setSelectionRange(2, 2), true)`);
+        await page.composing("か");
+        await page.run(`(document.activeElement.value = "ABCDEF", document.activeElement.setSelectionRange(2, 2), true)`);
+        await page.compose("かきくけ");
+        assert.equal(await held(), "ABかきCDEF", `${name}: composed`);
+        await page.run(`(document.activeElement.select(), true)`);
+        await page.type("Ada");
+        await page.run(`(document.activeElement.blur(), true)`);
+        await page.until(`window.__staged()`);
+      }
       assert.deepEqual(page.said, []);
     } finally {
       await h.close();
