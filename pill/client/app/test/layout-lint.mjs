@@ -29,7 +29,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { DSF_FLAGS, HOVER_FLAGS, PHONE_MAX, WAKE_ROOM, asSent, cdpError, evalInSession, openApp } from "./browser.mjs";
+import { DSF_FLAGS, HOVER_FLAGS, PHONE_MAX, WAKE_ROOM, asSent, cdpError, evalInSession, openApp, pageScripts } from "./browser.mjs";
 import { FOUR, LAYER } from "./resets.mjs";
 import { LAYER as ACCOUNT_LAYER, signedOpenCode } from "./account-layer.mjs";
 import { cmd as hubCmd, hubRead, rows as hubRows, seedTextDeliverable, shipped } from "./deliverables-seed.mjs";
@@ -532,15 +532,17 @@ async function connectExternal(url, width = 1440, height = 900) {
     writeFileSync(path, Buffer.from(g.data, "base64"));
   };
   await until("!!document.querySelector('.col')", 20_000);
+  const scripts = pageScripts(send, () => sessionId);
   return {
     run,
     until,
     shot,
-    send: (m, p) => send(m, p, sessionId),
+    send: scripts.send,
     /**
      * The page again, in a tab of its own at the same address (the profile, its pairing and the hub kept), the old tab
      * closed: for a Chrome that drops the launch flags' mouse once touch emulation is turned off (Chrome 151 headless),
-     * a fresh tab starts with them again. What the page held in memory starts over; its storage stays.
+     * a fresh tab starts with them again. What the page held in memory starts over; its storage stays, and so do the
+     * scripts `send` added to it (pageScripts).
      */
     renew: async () => {
       const href = await run("location.href").catch(() => null);
@@ -549,6 +551,7 @@ async function connectExternal(url, width = 1440, height = 900) {
       ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
       await send("Page.enable", {}, sessionId);
       await send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" }, sessionId);
+      await scripts.again();
       await send("Page.navigate", { url: href || "about:blank" }, sessionId);
       await send("Target.closeTarget", { targetId: was }).catch(() => {});
       await until("!!document.querySelector('.col')", 30_000);
@@ -628,7 +631,7 @@ export const STILL_CAPSULES = `(() => {
   };
   return true;
 })()`;
-/** Stills them on the page as it is and on every load of this tab (a `renew`ed tab is a new one: said again there). */
+/** Stills them on the page as it is and on every load after, a `renew`ed tab's too (pageScripts). */
 async function stillCapsules(app) {
   await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STILL_CAPSULES });
   await app.run(STILL_CAPSULES);
@@ -1438,10 +1441,10 @@ async function setViewport(app, width, height, pointer) {
   // Chrome 151 (headless, boat.dev): turning touch emulation off drops the launch flags' mouse with it, and the page
   // reads no pointer at all (`(any-hover: none) (hover: none) (pointer: none)`), off a finger or not; no CDP call says
   // a mouse again (`setEmulatedMedia` takes no hover or pointer). A fresh tab starts with the flags' mouse: the mouse
-  // pass moves to one at the same address, read back as ever, so one that does not take still fails the run.
+  // pass moves to one at the same address, with what its walk stood in on the page (pageScripts), read back as ever, so
+  // one that does not take still fails the run.
   if (!finger && got !== want && app.renew) {
     await app.renew();
-    await stillCapsules(app);
     TOUCHED = false;
     await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: false });
     await sleep(180);
@@ -2374,6 +2377,11 @@ export const UUX_PROBE = `(() => {
   p.id = 'lint-uux-probe';
   p.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;display:block;margin:0;padding:0;background:transparent;font:500 13px/16px sans-serif;color:#F4F4F1';
   p.innerHTML = ${JSON.stringify(UUX_PROBE_HTML)};
+  // Nothing in it moves: what the app fades in (Jump to latest, from opacity 0) is there from the first read, however few
+  // frames a busy machine has drawn by then. Read before its first, it was hidden, and its thread's exemption with it.
+  const still = document.createElement('style');
+  still.textContent = '#lint-uux-probe *{animation:none!important;transition:none!important}';
+  p.appendChild(still);
   document.body.appendChild(p);
   return true;
 })()`;
@@ -5176,6 +5184,7 @@ async function terminalWalk(findings) {
   let node = null;
   let box = null;
   try {
+    await stillCapsules(app);
     node = await liveNode(app);
     // Titles as long as a real thread's, in a project: what a table's cell, a pill and a menu's row must hold.
     const title = "Write release notes for the December update with every change grouped by area";

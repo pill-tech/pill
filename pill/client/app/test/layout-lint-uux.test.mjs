@@ -349,6 +349,13 @@ test("the self-test probe: every UUX rule catches its fault and leaves its exemp
     for (const f of found) assert.doesNotMatch(f.key, /\d+(\.\d+)?px|\d{2,}/, f.key);
     await p.run(UUX_PROBE_CLEAR);
     assert.equal(await p.run("!!document.getElementById('lint-uux-probe')"), false);
+    // The app fades Jump to latest in: held here at its first frame, as a machine too busy to draw leaves it, the probe says the same.
+    await p.run(`(document.head.insertAdjacentHTML('beforeend', '<style id="lint-held">@keyframes held{from{opacity:0}}.desk-band>.desk-dn{animation:held 60s linear paused}</style>'), true)`);
+    await p.run(UUX_PROBE);
+    const held = uuxProbeVerdict([...(await p.run(UUX_EXPR)), ...(await p.run(GLOSSARY_FLOOR))]);
+    assert.deepEqual([held.missing, held.wrong], [[], []]);
+    await p.run(UUX_PROBE_CLEAR);
+    await p.run("(document.getElementById('lint-held').remove(), true)");
     // And the verdict notices a rule gone deaf, or an exempt control said.
     assert.ok(uuxProbeVerdict(found.filter((f) => f.rule !== "uux-glossary")).missing.some((m) => m.startsWith("uux-glossary")));
     assert.equal(uuxProbeVerdict([...found, { rule: "uux-legacy-container", key: "span.lint-uux-ok.pls", detail: "" }]).wrong.length, 1);

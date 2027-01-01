@@ -171,6 +171,37 @@ export function asSent(method, params) {
 }
 
 /**
+ * A page's own scripts (`Page.addScriptToEvaluateOnNewDocument`), kept for its next tab: Chrome holds them by the tab, so
+ * a `renew`ed one starts with none, and a walk that stood something in before it waited for ever on what was never put
+ * there (layout-lint's Memory step, `__mem`, at its first mouse width after a finger's). `send` is `app.send`'s, on the
+ * tab `session()` names; `again` adds what is still held to that tab, in the order it was added. A script is known to
+ * its caller by a name of its own (`kept-1`): Chrome numbers them anew in each tab, so its own would name another there.
+ */
+export function pageScripts(send, session) {
+  const held = new Map();
+  let n = 0;
+  const add = async (params) => (await send("Page.addScriptToEvaluateOnNewDocument", params, session())).identifier;
+  return {
+    async send(method, params) {
+      if (method === "Page.addScriptToEvaluateOnNewDocument") {
+        const now = await add(params);
+        const identifier = `kept-${++n}`;
+        held.set(identifier, { params, now });
+        return { identifier };
+      }
+      const script = method === "Page.removeScriptToEvaluateOnNewDocument" ? held.get(params?.identifier) : undefined;
+      if (!script) return send(method, params, session());
+      const answer = await send(method, { identifier: script.now }, session());
+      held.delete(params.identifier);
+      return answer;
+    },
+    async again() {
+      for (const script of held.values()) script.now = await add(script.params);
+    },
+  };
+}
+
+/**
  * The error a CDP reply's `error` becomes, thrown where `send` was called rather than in the socket's message handler:
  * `origin` is an Error made in `send` before the message went, so the stack is the caller's (its `await`s included),
  * and the message names the method. `cdpMethod`, `code` and `data` are kept for a caller that tells errors apart.
@@ -738,6 +769,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     throw e;
   }
   const hub = join(dir, "hub");
+  const scripts = pageScripts(send, () => sessionId);
   return {
     run,
     until,
@@ -749,11 +781,12 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     scale,
     /** What the demo and its hub and node have said so far (the hub's lines as `[hub] …`). */
     demoLog: () => log,
-    send: (m, p) => send(m, p, sessionId),
+    send: scripts.send,
     /**
      * The page again, in a tab of its own at the same address (the profile, its pairing and the hub kept), the old tab
      * closed: for a Chrome that drops the launch flags' mouse once touch emulation is turned off (Chrome 151 headless),
-     * a fresh tab starts with them again. What the page held in memory starts over; its storage stays.
+     * a fresh tab starts with them again. What the page held in memory starts over; its storage stays, and so do the
+     * scripts `send` added to it (pageScripts). What else was set on the tab (its size, touch, a domain enabled) does not.
      */
     renew: async () => {
       const href = await run("location.href").catch(() => null);
@@ -762,6 +795,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
       await send("Page.enable", {}, sessionId);
       await send("Page.addScriptToEvaluateOnNewDocument", { source: opensFirst ? TEST_PAGE : `${TEST_PAGE} ${BARE_INBOX}` }, sessionId);
+      await scripts.again();
       if (listen) {
         await send("Runtime.enable", {}, sessionId);
         await send("Log.enable", {}, sessionId);

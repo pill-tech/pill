@@ -107,7 +107,7 @@ const GATE = holdsCalls(connected.nodes);
 async function frame(f, mode) {
   if (touched && !f.finger) {
     await app.renew();
-    touched = gated = false;
+    touched = false;
   }
   if (!gated) await app.send("Page.addScriptToEvaluateOnNewDocument", { source: GATE });
   gated = true;

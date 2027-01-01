@@ -118,7 +118,6 @@ let touched = false;
 async function frame(f, mode, go) {
   if (!f.finger && touched) {
     await app.renew();
-    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
     touched = false;
   }
   // deviceScaleFactor 0: the launch's own scale (browser.mjs, PILL_DSF_STRICT).
