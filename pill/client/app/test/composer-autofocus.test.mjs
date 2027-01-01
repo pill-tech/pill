@@ -122,6 +122,8 @@ test("the composer asks the pointer and the focus each time before it takes the 
   assert.match(body, /requestAnimationFrame\(\(\) => autoFocus\(tries \+ 1\)\)/, "tried again each frame while not drawn yet");
   // Done only once the focus is in it (M4): a page still inert, or an editor not attached yet, is tried again.
   assert.match(body, /field\.focus\(\);\s*if \(!box\.contains\(document\.activeElement\)\) return again\(\);\s*settle\(\);\s*markAutoFocused\(box\);/);
+  // Behind a file over the pane it gives up for good, or it would take the focus from what opened the file as it closes.
+  assert.match(body, /if \(box\.contains\(document\.activeElement\) \|\| underFile\(box\)\) \{\s*settle\(\);\s*return;/, "never kept for when a file over it goes");
   assert.match(composer, /queueMicrotask\(\(\) => autoFocus\(0\)\)/, "the first try is not put off to the next frame");
   assert.doesNotMatch(composer, /pointer: fine/, "no screen without a fine pointer is left out");
 });

@@ -110,6 +110,15 @@ export function focusInto(box: HTMLElement, stood = false): void {
 // How many panels hold each part of a pane inert: one that steps aside as another comes up never frees what that one holds.
 const holds = new WeakMap<Element, number>();
 
+/**
+ * Whether `el` is in a part of a pane held inert under a file. The thread's words, still waiting to take the focus on
+ * their own (Composer.tsx's `autoFocus`), give up there: once the file goes, the focus is its opener's (`besideGone`).
+ */
+export function underFile(el: Element): boolean {
+  for (let n = el.closest("[inert]"); n; n = n.parentElement?.closest("[inert]") ?? null) if (holds.has(n)) return !!n.parentElement?.querySelector(":scope > .dlp");
+  return false;
+}
+
 /** Makes everything in the pane but `box` and a scrim inert, what is drawn there meanwhile too; returns the undo. */
 export function coverPane(box: HTMLElement): () => void {
   const pane = box.parentElement;

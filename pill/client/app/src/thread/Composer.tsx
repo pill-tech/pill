@@ -64,6 +64,7 @@ import { speedsOf } from "./pickRows";
 import { usePickerData } from "./pickerData";
 import { useSharedRows } from "./sharedRows";
 import { onPark, onUnpark, pageFocus, useParked, whileShown } from "./parked";
+import { underFile } from "./besideFocus";
 import { shownHarness } from "../kit/modelPick";
 import { Bolts } from "../kit/ModelPicker";
 import { fallbacksOf } from "../settings/effortPick";
@@ -1127,7 +1128,8 @@ export function Composer(props: {
     };
     if (!field || !box?.isConnected) return again();
     if (!(untrack(() => props.autoFocus) ?? (!props.thread && !!box.closest(".th.fresh")))) return;
-    if (box.contains(document.activeElement)) {
+    // Under a file over the pane it never waits its turn: the file gone, the focus is for what opened it.
+    if (box.contains(document.activeElement) || underFile(box)) {
       settle();
       return;
     }

@@ -252,6 +252,25 @@ describe("over the pane", () => {
     second();
     assert.deepEqual(inert(), ["th-foot"], "inert of its own");
   });
+  test("the thread's words are under the file only while it is over the pane: not under the lineage, nor inert of their own", () => {
+    assert.equal(F.underFile(words), false, "no file");
+    chip.focus();
+    const beside = open({ beside: true });
+    assert.equal(F.underFile(words), false, "beside the pane");
+    close(beside);
+    const over = open();
+    assert.equal(F.underFile(words), true, "over it");
+    assert.equal(F.underFile(box.kids[0]), false, "the file's own");
+    close(over);
+    assert.equal(F.underFile(words), false, "closed");
+    const lineage = new El("lnp");
+    pane.append(lineage);
+    const undo = F.coverPane(lineage);
+    assert.equal(F.underFile(words), false, "under the lineage");
+    undo();
+    words.setAttribute("inert", "");
+    assert.equal(F.underFile(words), false, "inert of its own");
+  });
 });
 
 describe("back to what opened it", () => {
