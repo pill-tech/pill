@@ -3669,7 +3669,7 @@ impl Flow<'_> {
 
 /// What a flow's machine was asked, as far as an answer about the flow goes.
 #[derive(Default)]
-struct Asked {
+struct MachineAsked {
     /// It was sent the order that lands a fetch: from then on it may land,
     /// whatever becomes of the answer.
     landing: AtomicBool,
@@ -3681,7 +3681,7 @@ struct Asked {
 struct WayNode {
     files: Arc<crate::files::Files>,
     node: NodeId,
-    asked: Arc<Asked>,
+    asked: Arc<MachineAsked>,
 }
 
 impl WayNode {
@@ -3822,7 +3822,7 @@ impl Drop for OwnFlow {
 /// that staged is discarded ([`Staged`]), and a git run on the hub goes on to
 /// its end with the cache it holds ([`blocking_with`]), so the next call
 /// finds what it fetched.
-async fn machine_flow(tool: &str, thread: &ThreadId, look: &str, began: tokio::time::Instant, asked: Arc<Asked>, flow: impl Future<Output = Result<Value, String>> + Send + 'static) -> Result<Value, String> {
+async fn machine_flow(tool: &str, thread: &ThreadId, look: &str, began: tokio::time::Instant, asked: Arc<MachineAsked>, flow: impl Future<Output = Result<Value, String>> + Send + 'static) -> Result<Value, String> {
     // Both are this task's alone to read: how long its caller is held, and
     // the timing its reads of the record add to.
     let by = crate::call_hold::until(began + FLOW_WAIT);

@@ -10783,10 +10783,10 @@ async fn a_call_past_its_limit_is_answered_in_time_as_still_going_on() {
 /// words with every order answered are somebody else's, and said as they are.
 #[tokio::test]
 async fn a_call_its_machine_leaves_unanswered_says_what_became_of_it() {
-    let asked = |unanswered: bool, landing: bool| Arc::new(Asked { landing: AtomicBool::new(landing), unanswered: AtomicBool::new(unanswered) });
+    let asked = |unanswered: bool, landing: bool| Arc::new(MachineAsked { landing: AtomicBool::new(landing), unanswered: AtomicBool::new(unanswered) });
     for machine in [crate::files::MACHINE_WENT_AWAY, crate::files::MACHINE_DID_NOT_ANSWER] {
         for why in [machine.to_owned(), format!("the bridge from main: {machine} (piece 3)")] {
-            let ended = |tool: &'static str, asked: Arc<Asked>| {
+            let ended = |tool: &'static str, asked: Arc<MachineAsked>| {
                 let flow = std::future::ready(Err(why.clone()));
                 async move { machine_flow(tool, &thread_n(1), "", tokio::time::Instant::now(), asked, flow).await.unwrap_err() }
             };
@@ -10950,8 +10950,9 @@ async fn what_a_publish_or_checkpoint_given_up_on_bundled_is_discarded() {
 
     // A checkpoint dropped as it reads, then one whose time runs out.
     let checkpoint = |wait: u64| checkpoint_of(&store, &project, &thread, "gho_cp", 3_000, CHECKPOINT_BUNDLE_MOST, Duration::from_secs(wait));
+    let dropped = checkpoint(3_600);
     tokio::select! {
-        done = checkpoint_with(&*node, &checkpoint(3_600)) => panic!("it ended: {done:?}"),
+        done = checkpoint_with(&*node, &dropped) => panic!("it ended: {done:?}"),
         () = node.read_from() => {}
     }
     given_up(2);
