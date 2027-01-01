@@ -1755,6 +1755,21 @@ const still = (app) => app.run(`Promise.race([new Promise((r) => requestAnimatio
 /** `ms`, and then every fade over: on a busy machine a fade outlasts any wait written for it. */
 const fadesOver = (app, ms) => wait(ms).then(() => still(app));
 
+/**
+ * `sel` marked pressed by hand, its fades run, and each of `seen` (expressions in the page) read in the one look that
+ * finds the same element there, still marked. The app owns the mark: a card drawn again in the wait is a new button
+ * without it, so that one is marked and waited for in its turn, `tries` at most. What is read is never judged here.
+ */
+const pressedByHand = async (app, sel, seen, tries = 5) => {
+  for (let n = 0; n < tries; n++) {
+    await app.until(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return false; globalThis.__pressedByHand = e; e.setAttribute('aria-pressed', 'true'); return true; })()`);
+    await fadesOver(app, 400);
+    const said = await app.run(`(() => { const e = document.querySelector(${J(sel)}); return e && e === globalThis.__pressedByHand && e.getAttribute('aria-pressed') === 'true' ? [${seen.join(", ")}] : null; })()`);
+    if (said) return said;
+  }
+  return assert.fail(`${sel}: drawn again, or its mark taken off, in each of ${tries} waits`);
+};
+
 /** In the page: how one control is painted, its border as drawn and the words it says as the browser paints them. */
 const DRAWN = (sel) => `(() => { const e = [...document.querySelectorAll(${J(sel)})].find((x) => x.getClientRects().length); if (!e) return null; const s = getComputedStyle(e); return { ...__hc(e), sides: [s.borderTopColor, s.borderRightColor, s.borderBottomColor, s.borderLeftColor], fill: s.webkitTextFillColor }; })()`;
 
@@ -1907,28 +1922,29 @@ for (const v of VIEWS)
       for (const mode of MODES) {
         await atScene(app, { ...v, mode, forced: true }, scene);
         const sys = await app.run(PROBE);
-        const read = () => app.run(`(() => { const e = document.querySelector(${J(act)}), s = getComputedStyle(e); return [s.backgroundColor, s.color, getComputedStyle(e.querySelector('svg')).color, s.boxShadow]; })()`);
-        // Pressed as DeliverableCard.tsx says its file is open beside; at a desk by a press on it, where there is room.
+        const READ = `(() => { const e = document.querySelector(${J(act)}), s = getComputedStyle(e); return [s.backgroundColor, s.color, getComputedStyle(e.querySelector('svg')).color, s.boxShadow]; })()`;
+        // Pressed as DeliverableCard.tsx says its file is open beside; at a desk by a press on it, where there is room, and by hand elsewhere.
         await app.run(`(document.querySelector(${J(act)}).removeAttribute('aria-pressed'), true)`);
         await fadesOver(app, 300);
-        assert.deepEqual(await read(), [CLEAR, sys.ButtonText, sys.ButtonText, HAIR(CLEAR)], `${v.view} ${mode}: at rest`);
+        assert.deepEqual(await app.run(READ), [CLEAR, sys.ButtonText, sys.ButtonText, HAIR(CLEAR)], `${v.view} ${mode}: at rest`);
         /** Its target, what it paints, the corners of that, and its icon, from the target's own corner. */
-        const drawn = () => app.run(`(() => { const e = document.querySelector(${J(act)}), s = getComputedStyle(e), px = parseFloat, b = e.getBoundingClientRect(), i = e.querySelector('svg').getBoundingClientRect(), w = ['Top', 'Right', 'Bottom', 'Left'].map((k) => px(s['border' + k + 'Width'])), r = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map((k) => { const [h, u = h] = s['border' + k + 'Radius'].split(' ').map(px); return [Math.min(h, b.width) - w[/Left/.test(k) ? 3 : 1], Math.min(u, b.height) - w[/Top/.test(k) ? 0 : 2]]; }); return { target: [b.width, b.height], clip: s.backgroundClip, fill: [w[3], w[0], b.width - w[1] - w[3], b.height - w[0] - w[2]], round: r, icon: [i.left - b.left, i.top - b.top, i.width, i.height].map((n) => Math.round(n * 10) / 10) }; })()`);
-        const atRest = await drawn();
+        const DRAWN_AT = `(() => { const e = document.querySelector(${J(act)}), s = getComputedStyle(e), px = parseFloat, b = e.getBoundingClientRect(), i = e.querySelector('svg').getBoundingClientRect(), w = ['Top', 'Right', 'Bottom', 'Left'].map((k) => px(s['border' + k + 'Width'])), r = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map((k) => { const [h, u = h] = s['border' + k + 'Radius'].split(' ').map(px); return [Math.min(h, b.width) - w[/Left/.test(k) ? 3 : 1], Math.min(u, b.height) - w[/Top/.test(k) ? 0 : 2]]; }); return { target: [b.width, b.height], clip: s.backgroundClip, fill: [w[3], w[0], b.width - w[1] - w[3], b.height - w[0] - w[2]], round: r, icon: [i.left - b.left, i.top - b.top, i.width, i.height].map((n) => Math.round(n * 10) / 10) }; })()`;
+        const atRest = await app.run(DRAWN_AT);
+        let painted, open;
         if (v.view === "desktop") {
           await app.run(`(document.querySelector(${J(act)}).click(), true)`);
           await app.until(`document.querySelector(${J(act)})?.getAttribute('aria-pressed') === 'true'`, 10_000);
-        } else await app.run(`(document.querySelector(${J(act)}).setAttribute('aria-pressed', 'true'), true)`);
-        await fadesOver(app, 400);
-        assert.deepEqual(await read(), [sys.Highlight, sys.HighlightText, sys.HighlightText, HAIR(CLEAR)], `${v.view} ${mode}: its file open beside`);
-        const open = await drawn();
+          await fadesOver(app, 400);
+          [painted, open] = await app.run(`[${READ}, ${DRAWN_AT}]`);
+        } else [painted, open] = await pressedByHand(app, act, [READ, DRAWN_AT]);
+        assert.deepEqual(painted, [sys.Highlight, sys.HighlightText, sys.HighlightText, HAIR(CLEAR)], `${v.view} ${mode}: its file open beside`);
         assert.deepEqual(open.icon, atRest.icon, `${v.view} ${mode}: its icon never moves`);
         if (v.finger) {
           // The desk's 32px circle, its middle the icon's, in the 44 the finger has.
           assert.deepEqual([open.target, open.clip, open.fill, open.round], [[44, 44], "padding-box", [12, 6, 32, 32], [[16, 16], [16, 16], [16, 16], [16, 16]]], `${v.view} ${mode}: the circle`);
           assert.deepEqual(open.icon, [20, 14, 16, 16], `${v.view} ${mode}: the icon in its middle`);
           await atScene(app, { ...v, mode, forced: false }, scene);
-          assert.deepEqual((await drawn()).icon, open.icon, `${v.view} ${mode}: where it stands without High Contrast`);
+          assert.deepEqual((await app.run(DRAWN_AT)).icon, open.icon, `${v.view} ${mode}: where it stands without High Contrast`);
         }
       }
     } finally {
