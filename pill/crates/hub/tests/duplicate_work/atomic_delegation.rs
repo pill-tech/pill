@@ -1069,6 +1069,18 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[\"k\"]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[']-']:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         ("f=/a.md; x=\"$(echo \"${y::=don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        // A `]` within a `$(…)`, a `${…}` or backquotes ends no index.
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[$(echo ]-)]%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[$(echo k | sed s/]-//)]%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[${b:-]-}]%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[`echo ]-`]%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        // The word after such an index is one still, in zsh.
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[\"${k}\"]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[\"$(echo k)\"]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[\\]-]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[$((i+1))]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[$(echo k)]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[`echo k`]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         // A here-document whose `$(…)` ends before its line does not wait for one
         // outside it; one of a plain subshell's does.
         ("x=$(cat <<A $(cat <<B)\nit's\nA\n); echo x > /a.md", &["/a.md"]),
@@ -1431,6 +1443,9 @@ fn a_pathological_command_is_read_quickly() {
         fill("\"$(", "${a[\"", ""),
         fill("\"$(", "${a['0']:-", ""),
         fill("\"$(", "${a['0'", ""),
+        fill("\"$(echo \"", "${a[$(b)]:-", ""),
+        fill("\"$(echo \"", "${a[\"${b}\"]:-", ""),
+        fill("\"$(echo \"${a[", "$(", ""),
         fill("\"$(", "${a::-", ""),
         format!("\"$({}{}", "${a[".repeat(12_000), "]".repeat(12_000)),
         // Here-documents that end with their `$(…)`, and delimiters that

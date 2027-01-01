@@ -1439,10 +1439,10 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
 /// Whether a `'` quotes in the `${…}` that `inner` begins, itself within
 /// double quotes: in a pattern (`${f%'"'}`), not in a word given in place
 /// of a variable (`${f:-it's}`), of what one names (`${!f:-…}`), of one of
-/// the shell's own (`${@:-…}`) or of an array's (`${a[0]:-…}`), unless its
-/// index holds an escape, or quotes of more than plain text. `looked`
-/// counts what is looked through for where an index ends: past the length of
-/// `inner`, none is, so many in others are still read in linear time.
+/// the shell's own (`${@:-…}`) or of an array's (`${a[0]:-…}`), unless no end
+/// of its index is found. `looked` counts what is looked through for where an
+/// index ends: past the length of `inner`, none is, so many in others are
+/// still read in linear time.
 fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
     let mut at = name_len(inner.iter().copied());
     if at == 0 {
@@ -1456,22 +1456,31 @@ fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
         if *looked > inner.len() {
             return true;
         }
-        let (mut open, mut quote) = (0usize, None);
-        let end = inner[at..].iter().position(|&c| {
-            match (quote, c) {
-                (Some(begun), _) if begun == c => quote = None,
-                (_, '\\') | (Some(_), '\'' | '"' | '`' | '(' | '{' | '}') => return true,
-                (Some(_), _) => {}
-                (None, '\'' | '"') => quote = Some(c),
-                (None, '[') => open += 1,
-                (None, ']') => open -= 1,
+        // What ends each thing open in the index, itself first: a `]` in
+        // another is text.
+        let (from, mut ends) = (at, vec![']']);
+        while let Some(&end) = ends.last() {
+            at += 1;
+            let Some(&c) = inner.get(at) else { break };
+            match c {
+                _ if c == end => _ = ends.pop(),
+                '"' | '`' if end == '\'' => break,
+                _ if end == '\'' => {}
+                '\\' => at += 1,
+                '\'' if end == '"' => {}
+                '"' | '\'' | '`' => ends.push(c),
+                '(' if inner[at - 1] == '$' || end == ')' || (end == ']' && matches!(inner[at - 1], '<' | '>')) => ends.push(')'),
+                '{' if inner[at - 1] == '$' => ends.push('}'),
+                '[' if end == ']' => ends.push(']'),
+                '}' if end == ']' => break,
                 _ => {}
             }
-            open == 0
-        });
-        *looked += end.unwrap_or(inner.len() - at);
-        let Some(end) = end.filter(|end| inner[at + end] == ']') else { return true };
-        at += end + 1;
+        }
+        *looked += at - from;
+        if !ends.is_empty() {
+            return true;
+        }
+        at += 1;
     }
     // `${f::-1}` is a part of `f`; `${f::=…}` is zsh's, and sets it.
     !matches!(inner[at..], ['-' | '=' | '+' | '?', ..] | [':', '-' | '=' | '+' | '?', ..] | [':', ':', '=', ..])
