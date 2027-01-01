@@ -252,7 +252,9 @@ async fn telling_once_queued<T>(turn: impl std::future::Future<Output = T>, unqu
 struct FailedRuns {
     /// How many, to [`FAILED_RUNS_MOST`].
     runs: u32,
-    /// What the last was refused with: whose error the source tells.
+    /// What the last was refused with. Whose error the source tells is noted
+    /// beside it ([`VaultSourceStatus::last_error_source`]): this says so only
+    /// of one from before, which notes none ([`error_of`]).
     code: String,
 }
 
@@ -3336,12 +3338,13 @@ impl WayIn {
             failed_runs().remove(&source.id);
             let unwritten = failed_writeback_code(&self.keys, &source.id);
             let unread = keeps_unread(&self.keys, &source);
+            let of = unread_of(unread, items_unread(&self.keys, &source));
             self.note_status(&source, |status| {
                 // A pull that failed says so still.
                 if is_push_error(status, &told, unread) {
                     // What is left failed, or still cannot be read, is told in
-                    // its place: no pull's error either, as it was none.
-                    told_or_cleared(status, told_beside(unwritten, unread.then_some(VaultErrorSource::Push)), now);
+                    // its place: an item not read is a pull's to end.
+                    told_or_cleared(status, told_beside(unwritten, of), now);
                 }
             })
             .await;
@@ -3753,7 +3756,9 @@ impl WayIn {
                 } else {
                     // One not read hides none given up on before.
                     let code = if unread && code == STORE_FAILED { unwritten.unwrap_or(code) } else { code };
-                    told_or_cleared(status, Some((code, VaultErrorSource::Push)), ended);
+                    // Nor is an item not read a write-back's to end.
+                    let whose = if code == STORE_FAILED { of.unwrap_or(VaultErrorSource::Push) } else { VaultErrorSource::Push };
+                    told_or_cleared(status, Some((code, whose)), ended);
                 }
                 // Its backoff runs from this one ([`push_due`]), told or not.
                 status.last_error_at = Some(ended);

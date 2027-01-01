@@ -2213,7 +2213,9 @@ async fn what_is_left_unread_is_told_as_write_backs_are_let_go() {
     assert_eq!((told(id.clone()).await.as_deref(), owed_for(&h, &names[1])), (Some(STORE_FAILED), 1), "never none, for the next tick to tell");
     provenance_reads(&h, &names[1], true);
     sync(&h, &id, "push").await;
-    assert_eq!((told(id.clone()).await, owed_for(&h, &names[1])), (None, 0), "let go once its item is read");
+    assert_eq!((told(id.clone()).await.as_deref(), owed_for(&h, &names[1])), (Some(STORE_FAILED), 0), "let go once its item is read, which no pull has yet");
+    sync(&h, &id, "pull").await;
+    assert_eq!(told(id.clone()).await, None, "a pull read it");
 
     // Its last pull failed so: that is no write-back's to clear.
     let (id, names) = synced_vault(&h, "LetGoPull", &["One"]).await;
@@ -5073,6 +5075,84 @@ async fn what_is_unread_is_a_pulls_where_it_is_an_item() {
         assert_eq!(told().await, if item { (Some(STORE_FAILED.into()), Some(of)) } else { (None, None) }, "{item}: read again, and sent");
         sync(&h, &id, "pull").await;
         assert_eq!(told().await, (None, None), "{item}");
+    }
+}
+
+/// A write-back's error told beside an item a pull could not read leaves that
+/// to be told as the pull's: as it is let go, and as it goes through in a run
+/// that cannot read another to send it. Read again, the item is the next
+/// pull's to say so of, not a write-back's that goes through before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_unread_is_a_pulls_to_end_once_a_write_backs_error_goes() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("unread-after").await;
+    for let_go in [true, false] {
+        let (id, names) = synced_vault(&h, &format!("UnreadAfter {let_go}"), &["Refused", "Unread", "Third"]).await;
+        let told = async || { let now = status(&h, &id).await; (now.last_error_code, now.last_error_source) };
+        let pulls = (Some(STORE_FAILED.to_owned()), Some(VaultErrorSource::Pull));
+        set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        sync(&h, &id, "push").await;
+        provenance_reads(&h, &names[1], false);
+        sync(&h, &id, "pull").await;
+        assert_eq!(told().await, (Some("memory_refused".into()), Some(VaultErrorSource::Push)), "{let_go}: the premise");
+
+        if let_go {
+            writes_back_no_more(&h, &id).await;
+            sync(&h, &id, "push").await;
+            assert_eq!((told().await, owed(&h, &id)), (pulls.clone(), vec![]), "let go");
+            provenance_reads(&h, &names[1], true);
+            h.owner("vault.source_update", json!({ "id": id, "settings": {}, "direction": "two_way" })).await.unwrap();
+            edit(&h, &names[2], "local-edit").await.unwrap();
+        } else {
+            set(&h, &id, json!({})).await;
+            edit(&h, &names[2], "local-edit").await.unwrap();
+            let read_again = value_unread(&h, &names[2]);
+            assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+            assert_eq!((last_refusal(&h, &id, &names[0]), last_refusal(&h, &id, &names[2]).as_deref()), (None, Some(STORE_FAILED)), "the premise");
+            assert_eq!(told().await, pulls, "went through, another not read");
+            read_again();
+            provenance_reads(&h, &names[1], true);
+        }
+        let ran = sync(&h, &id, "push").await;
+        assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str(), owed(&h, &id)), (Some(1), None, vec![]), "{let_go}: {ran}");
+        assert_eq!(told().await, pulls, "{let_go}: no pull has read it yet");
+        sync(&h, &id, "pull").await;
+        assert_eq!(told().await, (None, None), "{let_go}: a pull ends it");
+    }
+}
+
+/// Upstream's side kept of a login gone there, which no run follows: a
+/// write-back's error goes with the one it was of, or with the last owed; a
+/// pull's stays, though that one was refused with the same code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_settled_with_no_run_ends_a_write_backs_error_alone() {
+    let h = Hub::start("settled-whose").await;
+    let keys = &h.hub.way.keys;
+    let (pull, push) = (VaultErrorSource::Pull, VaultErrorSource::Push);
+    let cases = [(pull, true, false, false), (pull, false, false, false), (push, true, true, true), (push, false, false, true), (push, false, true, false)];
+    for (n, (of, refused_so, another_owed, ends)) in cases.into_iter().enumerate() {
+        let case = format!("{of:?}, refused so: {refused_so}, another owed: {another_owed}");
+        let (id, names) = synced_vault(&h, &format!("SettledWhose{n}"), &["Gone", "Another"]).await;
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        adapters().onepassword.remove_upstream(&format!("SettledWhose{n}-Gone"));
+        sync(&h, &id, "pull").await;
+        let prov = keys.provenance(&names[0]).unwrap();
+        assert_eq!((prov.sync_state, prov.external_hash), (SyncState::Conflict, None), "{case}: the premise");
+        if refused_so {
+            keys.writeback_failed(&id, &names[0], "bad_credential").unwrap();
+        }
+        assert_eq!(last_refusal(&h, &id, &names[0]).is_some(), refused_so, "{case}: the premise");
+        if another_owed {
+            edit(&h, &names[1], "local-edit").await.unwrap();
+        }
+        seed(&h, &id, |status| (status.last_error_code, status.last_error_source, status.last_error_at) = (Some("bad_credential".into()), Some(of), Some(1))).await;
+
+        h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.unwrap();
+        assert_eq!((keys.provenance(&names[0]).unwrap().sync_state, owed(&h, &id).len()), (SyncState::Tombstoned, usize::from(another_owed)), "{case}: the premise");
+        let now = status(&h, &id).await;
+        let left = if ends { (None, None) } else { (Some("bad_credential"), Some(of)) };
+        assert_eq!((now.last_error_code.as_deref(), now.last_error_source), left, "{case}");
     }
 }
 

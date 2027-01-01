@@ -221,7 +221,7 @@ for (const finger of [false, true]) {
     cmd(app.hub, "secret.delete", { name: gone });
     cmd(app.hub, "vault.source_sync", { id: source, mode: "both" });
     const both = rows(app.hub, "workspace")[0].vault_sources.find((s) => s.id === source).status;
-    if (both.last_error_code !== "needs_permission" || !both.unread || both.pending_writebacks !== 1 || both.failed_writebacks) failed.push(`the hub's status after a change was refused: ${J(both)}`);
+    if (both.last_error_code !== "store_failed" || !both.unread || both.pending_writebacks !== 1 || both.failed_writebacks) failed.push(`the hub's status after a change was refused: ${J(both)}`);
     const SAYS = "2 logins can't be read";
     const drawn = async (f, mode) => {
       await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
