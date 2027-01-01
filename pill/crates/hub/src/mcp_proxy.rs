@@ -1000,11 +1000,13 @@ fn opened_stateless(opening: &Value, integration: &str, discovered: Option<&Valu
     let version = word(opening.pointer("/params/protocolVersion")).filter(|version| version != crate::remote_mcp::STATELESS_PROTOCOL_VERSION);
     let said = |key: &str, fits: fn(&Value) -> bool| [discovered, initialized].into_iter().flatten().filter_map(|said| said.get(key)).find(|said| fits(said)).cloned();
     let mut capabilities = said("capabilities", Value::is_object).unwrap_or_else(|| serde_json::json!({ "tools": {} }));
-    // Gone from this revision, or said only to a subscription, which the hub
-    // makes none of: a harness that saw them would ask for them, or wait to
-    // be told of a change.
+    // Gone from this revision (`tasks` is an extension there, said under
+    // `extensions`), or said only to a subscription, which the hub makes none
+    // of: a harness that saw them would ask for them, or wait to be told of a
+    // change.
     if let Some(capabilities) = capabilities.as_object_mut() {
         capabilities.remove("logging");
+        capabilities.remove("tasks");
         for capability in capabilities.values_mut().filter_map(Value::as_object_mut) {
             capability.remove("listChanged");
         }
@@ -19002,7 +19004,14 @@ mod tests {
     }
 
     impl BoundHosted {
+        /// One that speaks the older revisions alone.
         async fn new(name: &str) -> BoundHosted {
+            BoundHosted::discovered(name, None).await
+        }
+
+        /// One whose server says `discovered` of itself as it is opened
+        /// (`server/discover`); none, and it does not know the method.
+        async fn discovered(name: &str, discovered: Option<serde_json::Value>) -> BoundHosted {
             const GWS: &str = "google-workspace";
             let (hub, record, me, project, thread, node, sent, dir) = a_hub_with_a_thread(name).await;
             hub.call_budget_ms.store(5_000, Ordering::Relaxed);
@@ -19030,6 +19039,9 @@ mod tests {
             hub.give(&node, &thread, None, Some(&runtime), &resolved);
             let mut at = BoundHosted { hub, server, thread, gmail: integration_server_id(GWS, &bundle_member_key(&profile, "gmail")), node, sent, token_key, dir };
             at.server.serves(&["initialize"]);
+            if let Some(discovered) = discovered {
+                at.server.then(crate::remote_mcp::DISCOVER, Step::Echo(discovered));
+            }
             let opened = at.ask("i-1", "s-1", serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
             assert!(opened.error.is_none(), "opened: {opened:?}");
             at
@@ -19230,6 +19242,38 @@ mod tests {
             assert!(at.tainted(), "{method}: {result}");
             assert!(told.message.as_ref().is_some_and(|message| message.get("result").is_some()), "{told:?}");
             assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, ["mcp:google-workspace_gmail"]);
+            let _ = std::fs::remove_dir_all(&at.dir);
+        }
+    }
+
+    /// So with one that opened with no session and speaks 2026-07-28 too, as
+    /// Google Workspace's do, and is spoken to as that from then on: its
+    /// empty lists leave the thread untainted, one that holds anything
+    /// taints it by the time it is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_server_moved_to_2026_07_28_taints_by_what_it_lists() {
+        for (method, field) in LISTS {
+            let both = serde_json::json!({ "supportedVersions": ["2025-11-25", "2026-07-28"], "capabilities": { "resources": {} }, "resultType": "complete" });
+            let mut at = BoundHosted::discovered(&format!("mcp-proxy-retention-hosted-moved-{field}"), Some(both)).await;
+            let era = at.hub.state().remote.iter().find(|(key, _)| key.0 == at.thread && key.1 == at.gmail).map(|(_, bound)| bound.era);
+            assert_eq!(era, Some(McpEra::Stateless2026), "moved as it opened");
+            assert!(!at.tainted(), "opened only");
+            for (n, result) in [serde_json::json!({ field: [] }), serde_json::json!({ field: [], "nextCursor": null, "_meta": {}, "resultType": "complete", "ttlMs": 0, "cacheScope": "private" })].into_iter().enumerate() {
+                at.server.then(method, Step::Echo(result));
+                let told = at.ask(&format!("l-{n}"), "s-1", asks(method)).await;
+                assert_eq!(told.message.as_ref().unwrap()["result"][field], serde_json::json!([]), "{told:?}");
+                assert!(!at.tainted(), "{method}: nothing listed");
+            }
+            assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, Vec::<String>::new());
+
+            let one = serde_json::json!([{ "uri": "docs://one", "uriTemplate": "docs://{id}", "name": "One" }]);
+            at.server.then(method, Step::Echo(serde_json::json!({ field: one, "resultType": "complete", "ttlMs": 0, "cacheScope": "private" })));
+            let told = at.ask("l-one", "s-1", asks(method)).await;
+            assert!(at.tainted(), "{method}: one listed");
+            assert_eq!(told.message.as_ref().unwrap()["result"][field], one, "{told:?}");
+            assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, ["mcp:google-workspace_gmail"]);
+            assert_eq!(at.server.started(method).len(), 3, "{method}: each asked once");
+            assert_eq!(at.server.started(crate::remote_mcp::DISCOVER).len(), 1, "asked once as it opened");
             let _ = std::fs::remove_dir_all(&at.dir);
         }
     }
@@ -21020,6 +21064,27 @@ mod tests {
         mailing.open(mails_plain());
         stopped("signed out", mailing, (MCP_ACCESS_DENIED, SIGNED_OUT), "the server asked for more, and its sign-in was then refused").await;
         assert_eq!(server.strict.bodies("tools/call").len(), 2);
+
+        // Asked to ask again in a while, with less than that left.
+        let later = |_: &serde_json::Value, _: usize| serde_json::json!({ "resultType": "input_required", "requestState": PRIVATE_BODY });
+        let server = Arc::new(Strict::new(vec![mails_plain()], later));
+        let mailing = Mailing::new("mcp-proxy-asks-too-late", &server).await;
+        mailing.open(mails_plain());
+        mailing.mail.call_budget_ms.store(millis(ASKED_AGAIN_AFTER) - 50, Ordering::Relaxed);
+        stopped("out of time", mailing, (MCP_HOST_OFFLINE, TOO_SLOW), "the server asked for more, and the call ran out of time").await;
+        assert_eq!(server.bodies("tools/call").len(), 1, "never sent again");
+
+        // Given it, but its sign-in ran out by then, and could not be renewed
+        // for now: stopped some other way than the ones above.
+        let server = Turning::new(Strict::new(vec![mails_plain()], later), |asked, before| match (asked, before) {
+            ("tools/call", 1) => Turn::Says(crate::remote_mcp::HttpResponse { status: 401, ..Default::default() }),
+            ("renew", _) => Turn::Says(json_said(503, serde_json::json!({ "error": "server_error", "error_description": PRIVATE_BODY }))),
+            _ => Turn::Strict,
+        });
+        let mailing = Mailing::new("mcp-proxy-asks-away", &server).await;
+        mailing.open(mails_plain());
+        stopped("its sign-in away", mailing, (MCP_HOST_OFFLINE, REMOTE_AWAY), "the server asked for more, and the call could not go on").await;
+        assert_eq!(server.strict.bodies("tools/call").len(), 2);
     }
 
     /// What a server of both revisions leaves out as it says what it speaks
@@ -21038,6 +21103,23 @@ mod tests {
             assert!(result["instructions"].as_str().is_some_and(|said| said.contains(instructions)), "terse: {terse}: {opened}");
             assert_eq!(answered(&hub, &key, &plan, &node, call(2, "query")).await["result"]["content"][0]["text"], "newer", "terse: {terse}");
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A harness is never offered the `tasks` of the older revisions in a
+    /// 2026-07-28 session, whichever of its server's two answers they are
+    /// said in; what either says under `extensions` is left as it is.
+    #[test]
+    fn a_stateless_session_never_offers_the_older_tasks() {
+        let extensions = serde_json::json!({ "io.modelcontextprotocol/tasks": {} });
+        let older = serde_json::json!({ "capabilities": {
+            "tools": { "listChanged": true }, "logging": {}, "resources": { "subscribe": true, "listChanged": true }, "extensions": extensions,
+            "tasks": { "list": {}, "cancel": {}, "requests": { "tools": { "call": {} } } },
+        } });
+        let silent = serde_json::json!({ "supportedVersions": ["2026-07-28"] });
+        for (what, discovered, initialized) in [("as it opened", Some(&silent), Some(&older)), ("as it was discovered", Some(&older), None)] {
+            let opened = opened_stateless(&open_with("2025-11-25"), "logs", discovered, initialized);
+            assert_eq!(opened["result"]["capabilities"], serde_json::json!({ "tools": {}, "resources": {}, "extensions": extensions }), "{what}");
         }
     }
 
