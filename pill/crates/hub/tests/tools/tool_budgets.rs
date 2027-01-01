@@ -13,6 +13,9 @@ use pill_hub::tools::{
 };
 use pill_hub::ToolSurface;
 use pill_proto::command::{Command, Core, DiscussionCreate, ProjectCreate, RoleCreate, ThreadCreate};
+// What a lazy opening and Pi's bare tools may take: the numbers the node
+// packs by (`node::lazy_tools` reads these same ones).
+use pill_proto::command::{LAZY_BUDGET, LAZY_PER_TOOL_MAX, PI_EAGER_BUDGET, PI_EAGER_MAX_TOOLS, PI_EAGER_PER_TOOL_MAX};
 use pill_proto::wire::ToolSpec;
 use pill_proto::{Actor, Envelope, Output, ProjectId, Role, RoleId, ThreadId};
 use pill_record::{RecordStore, SqliteStore};
@@ -2974,12 +2977,6 @@ fn every_declared_core_tool_is_one_threads_are_offered() {
 
 // ------------------------------------------------------------ a lazy opening
 
-/// What a lazy harness's opening may take of schemas, and the most one may
-/// take (`node::lazy_tools::BUDGET` and `PER_TOOL_MAX`: the node is not a
-/// dependency of the hub, so said again here; its own tests hold the two).
-const LAZY_BUDGET: usize = 16 * 1024;
-const LAZY_PER_TOOL_MAX: usize = 6 * 1024;
-
 /// The bytes of a tool's input schema as the tool server serves it to a
 /// lazy harness.
 fn lazy_input(tool: &ToolSpec) -> usize {
@@ -3143,7 +3140,10 @@ const HIVE_FULL: &[&str] = &["thread_register", "thread_create", "thread_send", 
 #[test]
 fn lazy_first_reached_fit_the_opening() {
     type Case = (&'static str, Core, AssistantCaller, ToolSurface, &'static [&'static str]);
-    const HOME_FULL: &[&str] = &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send"];
+    // `files_read_from_node` is the last taken, with 57 B left (2027-01-01):
+    // growth past that in any schema said before it drops it, and fails here.
+    // Trim on purpose or re-weigh `HOME_FIRST_REACHED`, never bump a constant.
+    const HOME_FULL: &[&str] = &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send", "files_read_from_node"];
     const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "discussion_create"];
     // Golden: what a tiered Hive's opening says (Hill-Climb 17B took the
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
@@ -3438,6 +3438,43 @@ fn a_tiered_home_opening_says_its_replies_and_cli_tools_and_leaves_room() {
     }
 }
 
+/// A contact's conversation is outside every project too, so its opening
+/// leaves [`HOME_NOTE_LAZY`](pill_proto::command::HOME_NOTE_LAZY) lazy as
+/// Home's does, with its few tools listed whole on either surface. Of those
+/// a trusted one is listed the outward edits alone, and it is told every
+/// other ranked tool it is listed: none is evicted, [`CONTACT_SPARE`] is
+/// left, and the edits would fit beside them, so they are left out on
+/// purpose and not for want of room.
+#[test]
+fn a_contacts_opening_says_all_it_ranks_but_the_outward_edits() {
+    /// Left for its schemas to grow in, with the outward edits unsaid.
+    const CONTACT_SPARE: usize = 2_048;
+    const OUTWARD_EDITS: [&str; 3] = ["channel_edit", "channel_react", "channel_unsend"];
+    let (_, caller, quota) = callers().into_iter().find(|(kind, ..)| *kind == "contact").unwrap();
+    assert!(quota.is_none(), "listed whole");
+    for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+        let list = listed_for(held_to(every_tool(), &caller), &caller, surface);
+        assert_eq!(lazy_tier(false, &list), Core::Home, "{surface:?}");
+        let (said, used) = lazy_opening(&list, Core::Home);
+        let trace: Vec<String> = said.iter().map(|name| format!("{name} {}", lazy_said(list.iter().find(|tool| &tool.name == name).unwrap(), Core::Home))).collect();
+        // Which of those left lazy it is listed at all.
+        let mut lazy: Vec<String> = pill_proto::command::note_lazy(Core::Home).iter().map(|name| pill_hub::tools::tool_name(name)).filter(|name| list.iter().any(|tool| &tool.name == name)).collect();
+        lazy.sort();
+        assert_eq!(lazy, OUTWARD_EDITS, "{surface:?}");
+        let edits: usize = list.iter().filter(|tool| lazy.contains(&tool.name)).map(|tool| lazy_said(tool, Core::Home)).sum();
+        eprintln!("LAZY-TRACE contact {surface:?}: {} tools, {used} B ({edits} B of outward edits unsaid): {}", said.len(), trace.join(", "));
+        for tool in list.iter().filter(|tool| lazy_rank(&tool.name, Core::Home).is_some()) {
+            assert_ne!(said.contains(&tool.name), lazy.contains(&tool.name), "{surface:?}: `{}` in {used} B: {said:?}", tool.name);
+        }
+        assert!(said.iter().any(|name| name == "channel_send"), "{surface:?}: how it answers is said: {said:?}");
+        for name in &said {
+            assert!(!["item_", "board_", "wiki_"].iter().any(|prefix| name.starts_with(prefix)), "{surface:?} is told `{name}`");
+        }
+        assert!(used <= LAZY_BUDGET - CONTACT_SPARE, "{surface:?}: {used} B leave under {CONTACT_SPARE} of {LAZY_BUDGET}");
+        assert!(used + edits <= LAZY_BUDGET, "{surface:?}: {used} B and {edits} B of outward edits are over {LAZY_BUDGET}: say so on `HOME_NOTE_LAZY`");
+    }
+}
+
 /// The tools a Hive coordinates by: its handoffs, merge posts and
 /// decisions (`board_post`, `board_reply`), the tasks it files
 /// (`item_file`) and the owner's decisions it asks for (`ask_raise`).
@@ -3501,13 +3538,9 @@ fn a_hive_always_reaches_its_board_items_and_asks_first() {
 
 // ------------------------------------------------------------ Pi's bare tools
 
-/// What Pi registers by their bare names (`node::lazy_tools`'s
-/// `PI_EAGER_BUDGET`, `PI_EAGER_PER_TOOL_MAX`, `PI_EAGER_MAX_TOOLS`,
-/// `PI_HUB_META` and `PI_EAGER_SKIP`: said again here, as [`LAZY_BUDGET`]
-/// is).
-const PI_EAGER_BUDGET: usize = 12 * 1024;
-const PI_EAGER_PER_TOOL_MAX: usize = 3 * 1024;
-const PI_EAGER_MAX_TOOLS: usize = 16;
+/// What Pi never registers by their bare names (`node::lazy_tools`'s
+/// `PI_HUB_META` and `PI_EAGER_SKIP`, said again here: the node is not a
+/// dependency of the hub).
 const PI_HUB_META: [&str; 2] = [TOOL_FIND, TOOL_RUN];
 const PI_EAGER_SKIP: [&str; 2] = ["thread_create", "item_file"];
 

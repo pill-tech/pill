@@ -45,24 +45,24 @@ pub const LAZY_HARNESSES_ENV: &str = "PILL_LAZY_TOOL_HARNESSES";
 
 /// A tool whose input schema is larger than this, in compact JSON, is left
 /// for the model to read: it would cost more of every opening than it saves.
-pub const PER_TOOL_MAX: usize = 6 * 1024;
+pub const PER_TOOL_MAX: usize = pill_proto::command::LAZY_PER_TOOL_MAX;
 
 /// The most the schemas in one opening may take, in compact JSON.
-pub const BUDGET: usize = 16 * 1024;
+pub const BUDGET: usize = pill_proto::command::LAZY_BUDGET;
 
 /// Pi registers a large tool server as two meta-tools (`pill_search_tools`
 /// and `pill_call_tool`): its model then searches before every first call.
 /// These tools are registered beside them as tools of their own, by their
 /// bare names, within this budget (each tool's name, description and input
 /// schema as compact JSON, as Pi registers them).
-pub const PI_EAGER_BUDGET: usize = 12 * 1024;
+pub const PI_EAGER_BUDGET: usize = pill_proto::command::PI_EAGER_BUDGET;
 
 /// A tool larger than this (name, description and input schema) stays
 /// behind Pi's meta-tools.
-pub const PI_EAGER_PER_TOOL_MAX: usize = 3 * 1024;
+pub const PI_EAGER_PER_TOOL_MAX: usize = pill_proto::command::PI_EAGER_PER_TOOL_MAX;
 
 /// The most tools Pi registers eagerly.
-pub const PI_EAGER_MAX_TOOLS: usize = 16;
+pub const PI_EAGER_MAX_TOOLS: usize = pill_proto::command::PI_EAGER_MAX_TOOLS;
 
 /// The hub's own meta-tools. Pi's bridge never registers either by its bare
 /// name: it reaches them only through its own two meta-tools (`mcp.mjs`,

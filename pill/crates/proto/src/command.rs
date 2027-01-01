@@ -8361,9 +8361,10 @@ pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
 pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "ask.raise", "board.task_create", "channel.send", "item.stuck", "outcome.propose"];
 
 /// What the lazy opening of a thread outside every project (Home, the
-/// owner's own assistant) never says, however much room is left, as
-/// [`HIVE_NOTE_LAZY`] is a Hive's: each stays listed and callable, its schema
-/// read when needed, and Pi's bare tools are as they were.
+/// owner's own assistant, a contact's conversation) never says, however much
+/// room is left, as [`HIVE_NOTE_LAZY`] is a Hive's: each one it is listed
+/// stays callable, its schema read when needed, and Pi's bare tools are as
+/// they were.
 ///
 /// - the outward edits (`channel.*`) and `project.create`, which no such
 ///   thread called in a week measured, while their 3.4 KB kept the owner's
@@ -8372,6 +8373,10 @@ pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.
 ///   before Home's own core, its 4 KB would take all the room those leave.
 ///
 /// `ask.raise` stays said: how such a thread reaches its person.
+///
+/// A contact's conversation is listed the outward edits alone of these, and
+/// only where it writes on its line. Its opening has room for them: they are
+/// left out as Home's are, not for want of it.
 pub const HOME_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "project.create", "job.start"];
 
 /// What a lazy opening of a thread of this tier never says
@@ -8442,6 +8447,25 @@ pub fn first_reached(tier: Core) -> &'static [&'static str] {
         Core::Home => HOME_FIRST_REACHED,
     }
 }
+
+/// The most the schemas in one lazy opening may take, in compact JSON
+/// (`node::lazy_tools::BUDGET`). Kept here, as the four after it are, so the
+/// node that packs an opening and the hub's tests that weigh its own schemas
+/// against it read the one number.
+pub const LAZY_BUDGET: usize = 16 * 1024;
+
+/// The largest input schema a lazy opening says, in compact JSON
+/// (`node::lazy_tools::PER_TOOL_MAX`).
+pub const LAZY_PER_TOOL_MAX: usize = 6 * 1024;
+
+/// What the tools Pi registers bare may take (`node::lazy_tools::PI_EAGER_BUDGET`).
+pub const PI_EAGER_BUDGET: usize = 12 * 1024;
+
+/// The largest tool Pi registers bare (`node::lazy_tools::PI_EAGER_PER_TOOL_MAX`).
+pub const PI_EAGER_PER_TOOL_MAX: usize = 3 * 1024;
+
+/// The most tools Pi registers bare (`node::lazy_tools::PI_EAGER_MAX_TOOLS`).
+pub const PI_EAGER_MAX_TOOLS: usize = 16;
 
 /// An input schema larger than this, in compact JSON, is said slim in a
 /// Hive's lazy opening ([`lazy_slim`], [`Core::Hive`] alone); one this size
