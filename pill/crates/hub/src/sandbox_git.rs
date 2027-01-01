@@ -2049,7 +2049,9 @@ impl KeySlot {
 
     /// The clone of the last refresh, where one still holds it, it is whole,
     /// and it read the forge late enough for a seeding that came at `came`
-    /// ([`Landed::answers`]).
+    /// ([`Landed::answers`]). Whole as far as it was itself read: whether its
+    /// mirror was found broken by another copy is for the caller to ask
+    /// ([`CacheEntry::is_broken`]).
     fn last_for(&self, came: tokio::time::Instant, retry: Retry) -> Option<std::sync::Arc<Cloned>> {
         let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         let last = last.as_ref().filter(|last| came.saturating_duration_since(last.probe_started) <= retry.verified_window)?;
@@ -2235,7 +2237,7 @@ impl CacheEntry {
     /// The mirror cached, if a whole one is.
     fn load(&self) -> Option<Cached> {
         let mirror = self.mirror();
-        if mirror.join(MIRROR_BROKEN).exists() {
+        if self.is_broken() {
             return None;
         }
         let (head, alone) = self.noted()?;
@@ -2351,6 +2353,11 @@ impl CacheEntry {
     /// it, and is the one to.
     fn note_broken(&self) {
         let _ = std::fs::write(self.mirror().join(MIRROR_BROKEN), "");
+    }
+
+    /// Whether the mirror there was found broken ([`CacheEntry::note_broken`]).
+    fn is_broken(&self) -> bool {
+        self.mirror().join(MIRROR_BROKEN).exists()
     }
 
     /// Makes the clone just made, `cloned`, the mirror, in place of the one
@@ -3026,7 +3033,9 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
         if tokio::time::Instant::now() >= deadline {
             return Err("seeding ran out of time waiting for its clone (timed out)".into());
         }
-        if let Some(cloned) = slot.last_for(came, retry) {
+        // Never where the mirror was found broken since, by whoever holds a
+        // copy of it: another copy may be of the same packs. A refresh makes it anew.
+        if let Some(cloned) = slot.last_for(came, retry).filter(|_| !cache.is_broken()) {
             return Ok(cloned);
         }
         let mut step = join_refresh(&slot, seed, limits, &cache, retry, Refresh::AskForge);
@@ -6527,6 +6536,45 @@ exit $rc
         f.calls();
         assert!(clone_on_hub_with(&seed, &limits, PLENTY, NOW).await.is_ok());
         assert_eq!(f.calls(), ["clone"]);
+    }
+
+    /// A mirror one thread finds broken is cloned afresh for it, though
+    /// another thread still holds a later copy of it, not yet found broken:
+    /// that copy is of the same packs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_copy_another_thread_holds_of_a_broken_mirror_is_never_given() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Remote::new("ahead-broken");
+        let seed = seed_of(None);
+        drop(f.fetch(&seed).await.unwrap());
+        f.commit("two\n");
+        let asked = || SeedLimits { since: Some(tokio::time::Instant::now()), ..f.limits.clone() };
+        let (first, seeds) = (asked(), std::slice::from_ref(&seed));
+        let ahead_one = fetch_ahead(seeds, &first).await;
+        // Past what the first read of the forge answers.
+        tokio::time::sleep(VERIFIED_COALESCE_WINDOW + Duration::from_millis(500)).await;
+        let ahead_two = fetch_ahead(seeds, &asked()).await;
+        let (one, two) = (ahead_one._held[0].1.clone(), &ahead_two._held[0].1);
+        assert!(!std::sync::Arc::ptr_eq(&one, two), "a copy each");
+        assert!(std::sync::Arc::ptr_eq(&ahead_one._held[0].0, &ahead_two._held[0].0), "one slot");
+        assert_eq!(f.calls(), ["clone", "ls-remote", "fetch", "ls-remote"]);
+
+        // Its packs cut short: every copy's too, their objects linked.
+        let mut cut = 0;
+        for path in files_in(&f.entry(&seed).mirror().join("objects").join("pack")).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "pack")) {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_len(20).unwrap();
+            cut += 1;
+        }
+        assert!(cut > 0);
+
+        let until = tokio::time::Instant::now() + PLENTY;
+        let sent = packed_whole(&seed, &first, &SeedTimes::default(), one, until).await.unwrap_or_else(|fail| panic!("not made anew: {fail:?}"));
+        assert_eq!(f.calls(), ["clone"]);
+        assert_eq!(f.unpack(&sent).await, ("two\n".to_owned(), f.head()));
+        // The mirror is whole again, and what was cloned is shared as before.
+        assert!(!f.entry(&seed).is_broken());
+        assert!(std::sync::Arc::ptr_eq(&clone_on_hub(&seed, &first, PLENTY).await.unwrap(), &sent) && f.calls().is_empty());
     }
 
     /// A warm base's seeding has longer than a thread's, and ends while its
