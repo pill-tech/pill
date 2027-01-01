@@ -448,6 +448,7 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         argparse_clusters: manifest.runtime.argparse_clusters(),
         block_bare_env_vars: manifest.runtime.block_bare_env_vars(),
         block_coder_paths: manifest.runtime.block_coder_paths(),
+        block_ffmpeg_paths: manifest.runtime.block_ffmpeg_paths(),
         non_path_flags: manifest.runtime.non_path_flags.iter().map(pill_plugin::integration::NonPathFlag::rule).collect(),
         non_path_positionals: manifest.runtime.non_path_positionals.iter().map(pill_plugin::integration::NonPathPositional::rule).collect(),
         pair_link_regex: entry.pair_link_regex()?,

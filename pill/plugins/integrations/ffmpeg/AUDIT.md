@@ -44,7 +44,38 @@ A filtergraph takes quotes and backslashes out of a value before it opens it, tw
 
 What this costs, each refused although it names no folder: the caption `drawtext=text='..'`, and text with escaped dots before a slash, a backslash or the end of a value (`drawtext=text='Loading\.\.\.'`, a pattern such as `s/\.\./-/`). Unescaped, `Loading...` passes; `textfile=` takes any text.
 
-**Still open** (2026-12-31): a blank after the `:` before an option given by place. FFmpeg drops the blank, and the check does not, since for the other programs it holds `note: /x` is plain text. So `metadata=print:k:hello:same_str:1: ../x` and `signature=off:1: ../x` wrote above the run's folder on 9.1, `curves=` opened a file there by its seventh option, and `subtitles=x.srt:100x100: ..` names the parent folder. Until then the sandbox a call from elsewhere runs in is what holds these.
+## Paths only FFmpeg reads, from another machine (`runtime.block_ffmpeg_paths`)
+
+Package `0.2.3`, 2027-01-01. The other programs under `block_coder_paths` read `note: /x` as plain text; FFmpeg does not. `"block_ffmpeg_paths": true` is set here alone and adds FFmpeg's own argument syntax to the check, on the hub and again on the node. Each of these got past the check and wrote or opened a file above the run's folder on 9.1, built from the pinned source (the `strftime` row on Homebrew's 9.1 on macOS):
+
+| What FFmpeg does | Reached a host path | Now refused |
+|---|---|---|
+| Drops the blanks after a `:` | `metadata=print:k:hello:same_str:1: ../x`, `signature=off:1: ../x`, `curves=` by its seventh option | a host path after a `:`, blanks and quoting passed over |
+| Starts a `tee` output's next file at a `\|`, and its name after a `]` | `-f tee "a.wav\|/x"`, `"[f=wav]../x"`, `"[f=tee] [f=wav]../x"`, `tee:a.wav\|/x`, `-fifo_format tee` | a host path after either, and the `tee` format and protocol themselves |
+| Matches an image name as a pattern | `-pattern_type glob -i '.?/x.bmp'`, `'.[.]/x.bmp'`, `'.{.,a}/x.bmp'`, `'{/x.bmp,a}'`, and `movie=.?/x.bmp:image2:-1:0:v:1:0:0:pattern_type\\=glob` | the option `pattern_type`, named or by place |
+| Takes another filter's option from a command | `sendcmd=c='0 curves plot ../x',curves=...` (`arnndn`'s `model` and `lut1d`'s `file` are set the same way) | a host path after any blank in a word naming `sendcmd` or `asendcmd` |
+| Writes an HLS variant's name for `%v` | `-hls_segment_filename '.%v/s%d.ts'` with the name `.`, `'%v/s%d.ts'` with `v:0,name:.. v:1,name:b` | a folder of dots and `%v` alone, and a `..` before a blank |
+| Takes any text but a comma, a space or a tab as that name | `v:0,name:./x` with `'.%v_%d.ts'` (`../x_0.ts`), `name:./pl` with the playlist `'.%v.m3u8'`, `name:./` with `'.%v.%vother/s%d.ts'` (`../../other/s0.ts`, its folder made), `name:./.` with `'%v%v_%d.ts'` | a variant's name that holds a `/` or is dots alone |
+| Takes an empty name too, or one that holds a `:` | `v:0,a:0,name:` with `'%v/<full path>/s_%d.ts'` (`/<full path>/s_0.ts`, over a file already there, with no `-y`) or the playlist `'%v/<full path>/p.m3u8'`; `name:e:` with `'fil%v/<full path>/s_%d.ts'` (`file:/…`), `name:le:` with `'fi%v/…'`, `name:md5:` with `'%v/…'` | a variant's name that is empty or holds a `:`, and one that holds a `\`, which FFmpeg keeps and Windows reads as a separator (not run: the package is for macOS and Linux) |
+| Passes an output's name through the system's `strftime` (`-strftime 1`, for images, `segment` and HLS) | on macOS, which writes a conversion it does not know as its bare character: `'%/<full path>/x_%S.bmp'`, `'.%./x_%S.bmp'`, `'.%E./x_%S.bmp'` | the option `strftime` (and `strftime_mkdir`) |
+
+- The image reader's default `pattern_type` is `sequence` on 9.1, which reads `%d` alone: `.?/x.bmp`, `.%?/x.bmp` and `{/x.bmp,a}` opened nothing without the option, so a glob is asked for by name or not at all.
+- With empty names, names of dots and names with a `/` or a `:` refused, and folders of dots and `%v` alone, no name and template make a `..`, a full path or a scheme between them. Names that pass stayed in the run's folder on 9.1 (`low`, `..x`, `a.`, `%v`, `.%d`), `sname:`, which names no file, among them.
+- On Linux, glibc's `strftime` keeps those conversions as written, and the two such names tried there opened nothing. The option is refused for both systems, as the hub's check is one rule.
+- `~` is not refused after a blank, a `|` or a `]`: FFmpeg never expands it (`~/x.ts` is a file in a folder named `~`). Right after a `:` or at a word's start it still is, as for every program.
+- A call on the member's own machine is not held to any of it: it may name every path already, so `-pattern_type glob -i '*.jpg'`, `-f tee` and `-strftime 1` run there.
+- **What this costs a call from elsewhere:** `tee` and glob inputs altogether (write each output as its own, and number the images or list them in a `concat` list), file names stamped with the time (`-strftime 1`; put the time in the name itself), HLS variant names that are empty or hold a `/`, a `:` or a `\`, and text that holds a path after a `:`, a `|` or a `]` (`title=Live: /x`), a word `tee:` or `strftime`, or a `name:` after a blank or a comma where a variant's name would be refused (`title=Hits, name:AC/DC`, `title=Hits, name: AC`). Frame folders such as `%5d/x.png` pass: `%5d` is also an encoded `]`, which FFmpeg does not decode in a file's name. `title=AC / DC`, `title=Tee`, `title=Name:`, `title=Approx: ~5 min`, `pan=stereo|c0=c0|c1=c1` and `[0:v][1:v]overlay=10:10` pass.
+
+**What the OS sandbox alone did with these forms** (measured 2027-01-01 with `block_ffmpeg_paths` off, for a call from another machine, FFmpeg 9.1). The switch is the first layer and this is the second:
+
+| Form | Linux, Landlock (kernel 7.0, through the node's own runner) | macOS 27.0.1, Seatbelt (Homebrew `9.1_1`, the node's profile for the same run, without its `mach-lookup` lines) |
+|---|---|---|
+| Writes: `tee` (`/x`, `../x`), blank after `:`, `sendcmd`, HLS `%v` | refused by the kernel | refused by the kernel |
+| Glob into the run folder's parent (`.?/x`, and through `movie=`) | refused | refused |
+| Glob of a full path in Pill's data or a temporary folder | refused | refused by the same profile lines (read from them, not run) |
+| Glob of a full path anywhere else (`{/x,y}`) | `/etc` and the folders programs load libraries from can be read | **read**: anything outside the home folder, `/Volumes`, temporary folders, Keychains and Pill's data, such as `/Users/Shared` |
+
+So no write got out on either system, and the one gap the sandbox leaves is reading, widest on macOS: `block_ffmpeg_paths` is what closes the glob there.
 
 ## Telemetry, self-updates and listeners
 
@@ -83,8 +114,11 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `-filter_complex_script` (global)
 - `-safe` (global)
 - `-graph_file` (global)
+- `-allowed_extensions` (global)
+- `-allowed_segment_extensions` (global)
+- `-extension_picky` (global)
 
-`-rtmp_listen` sets the same field as `-listen` (`libavformat/rtmpproto.c`), so both are blocked. Residual, not flags this list can name: a URL's `?listen=1`, RTSP `-rtsp_flags listen` (`rtsp.c`), SRT `-mode listener` (`libsrt.c`), RTMP `-timeout N`, which implies listen (`rtmpproto.c`), and UDP/RTP inputs, which bind by design. `safety_notes` still covers listeners. `-filter_script`, `-filter_complex_script`, `-safe` and `-graph_file` are blocked for what they read from a file, stdin or a `data:` URI (see "Option values, graphs and inputs read from a file, stdin or a `data:` URI" below).
+`-rtmp_listen` sets the same field as `-listen` (`libavformat/rtmpproto.c`), so both are blocked. Residual, not flags this list can name: a URL's `?listen=1`, RTSP `-rtsp_flags listen` (`rtsp.c`), SRT `-mode listener` (`libsrt.c`), RTMP `-timeout N`, which implies listen (`rtmpproto.c`), and UDP/RTP inputs, which bind by design. `safety_notes` still covers listeners. `-filter_script`, `-filter_complex_script`, `-safe` and `-graph_file` are blocked for what they read from a file, stdin or a `data:` URI, and the last three for what they let a local playlist open (see "Option values, graphs and inputs read from a file, stdin or a `data:` URI" below).
 
 ## Levels (`runtime.capability_tiers`)
 
@@ -108,10 +142,8 @@ Package `0.2.1`. The words a call passes are checked before FFmpeg starts, but F
   - A filtergraph takes out its own quoting before it opens a name: `amovie=d\ata\:...` and `amovie=da''ta\:...` opened the same URI on 9.1.
   - The older rules stay beside it: `;base64,`, `data:,`, `data\:`, `'data:` and `"data:`. They match in any ASCII case, so a filter text with an escaped colon right after the word (`drawtext=text='Data\: 5'`) is still refused, as before: put the text in a file and use `textfile=`.
 - **`format_opts`** (the `movie` and `amovie` filters) hands options to the file they open, so `amovie=<list>:format_name=concat:format_opts=safe=0` turned off the check `-safe` is blocked for. Refused by the same rule, quoted or not (`form\at_opts` worked on 9.1), as is a quoted `graph_file`. The cost: the `fifo` muxer's `-format_opts` is refused too.
-- **`format_opts` by place** (package `0.2.2`, 2026-12-31). The `movie` filters also take their options unnamed, in order, and `format_opts` is the ninth: `amovie=<list>:concat:-1:0:a:1:0:0:safe\\=0` turned the same check off on 9.1 with the word nowhere in it. So `safe=` is refused too, its quotes, its backslashes and any blanks before the `=` passed over (`safe \\= 0` worked on 9.1). The cost: lower-case text holding `safe=` is refused. Residual: any other option of the opened file can still be passed by place, and some reach a path no rule here reads. `graph_file` is refused by name and `data:` by its own rule; these are open:
-  - `pattern_type=glob` of the image reader: `movie=.?/secret.bmp:image2:-1:0:v:1:0:0:pattern_type\\=glob` opened a file above the run's folder on 9.1, since `.?` matches `..`.
-  - The HLS reader's `allowed_extensions=ALL`, `allowed_segment_extensions=ALL` and `extension_picky=0` widen which files a local playlist may open: with all three as flags, one opened a host file named `.dat` on 9.1, refused without them. `extension_picky=0` is taken by place too.
-  - `listen`, as said under Telemetry.
+- **`format_opts` by place** (package `0.2.2`, 2026-12-31). The `movie` filters also take their options unnamed, in order, and `format_opts` is the ninth: `amovie=<list>:concat:-1:0:a:1:0:0:safe\\=0` turned the same check off on 9.1 with the word nowhere in it. So `safe=` is refused too, its quotes, its backslashes and any blanks before the `=` passed over (`safe \\= 0` worked on 9.1). The cost: lower-case text holding `safe=` is refused. Residual: any other option of the opened file can still be passed by place. `graph_file` is refused by name, `data:` by its own rule and, from elsewhere, `pattern_type` by `block_ffmpeg_paths`; `listen` is open, as said under Telemetry.
+- **What a playlist may open** (package `0.2.3`, 2027-01-01). The HLS reader opens only known media extensions. `allowed_extensions=ALL`, `allowed_segment_extensions=ALL` and `extension_picky=0` turn that off: with all three, a local playlist opened a host file named `.dat` on 9.1, refused without them. Each is refused as a flag and as a name, by place too, on the member's own machine as well, since the playlist may be someone else's. The cost: a playlist whose segments have unusual extensions does not play through Pill, and DASH's option of the same name is refused.
 - **`concatf:`** (package `0.2.2`, 2026-12-31) opens every line of a list file as an address, with no `safe` check at all: `-i concatf:abs.txt` and `amovie=concatf\\:abs.txt` opened the host file the list named on 9.1. Refused by the same rule, split by quoting or not (`conc\'atf:abs.txt\'`). `concat:a.ts|b.ts`, whose items stand in the call's own words, still runs.
 - **Paths inside a file are held by the sandbox alone.** A local `.m3u8` playlist naming an absolute path opened it on 9.1. No rule on a call's words can see that, so for a call from another machine the boundary is the OS sandbox the run is held in.
 - **A protocol allowlist does not replace these rules.** `-protocol_whitelist file,pipe` in `runtime.args` is an input option: on 9.1 it held the first input alone, and a second `-i data:...` and an `amovie=` source were still opened.

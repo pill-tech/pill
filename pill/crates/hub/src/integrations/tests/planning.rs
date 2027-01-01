@@ -2254,6 +2254,17 @@ fn the_shipped_manifests_switches_reach_the_plan_and_hold_a_call_from_elsewhere(
             assert!(check(&run, word).is_ok(), "{id}: {word}");
         }
     }
+    // What only FFmpeg reads as a path, and no other that blocks coder paths.
+    for (id, argv) in [("ffmpeg", &["-i", "in.mp4", "out.mp4"][..]), ("imagemagick", &["in.png", "out.png"][..]), ("auto-editor", &["talk.mp4"][..]), ("hledger", &["bal"][..]), ("pandoc", &["notes.md"][..])] {
+        let run = plan(id, argv);
+        assert_eq!(run.block_ffmpeg_paths, id == "ffmpeg", "{id}");
+        for word in ["note: /x", "a.wav|/x", "[f=wav]../x.wav", "metadata=print:k:v:same_str:1: ../x.txt", "sendcmd=c=0 curves plot ../x.gp", "-pattern_type", "-strftime", "sgroup:s,v:0,name:./x", "tee"] {
+            assert_eq!(check(&run, word).is_err(), id == "ffmpeg", "{id}: {word}");
+        }
+        for word in ["[0:v][1:v]overlay=10:10", "pan=stereo|c0=c0|c1=c1", "title=AC / DC", "title=Approx: ~5 min"] {
+            assert!(check(&run, word).is_ok(), "{id}: {word}");
+        }
+    }
     let github = plan("github", &["search", "code"][..]);
     assert!(catalog.get("github").unwrap().proxy_allowed() && !github.block_coder_paths && !github.block_bare_env_vars);
     for word in ["path:/src", "path:/", "resource_name:/api/users", "X:100-200", "C:x", "$HOME", "https://api.github.com/repos"] {

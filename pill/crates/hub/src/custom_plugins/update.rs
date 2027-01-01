@@ -369,6 +369,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
         (runtime.argparse_clusters, "blocked one-letter flags after ="),
         (runtime.block_bare_env_vars, "bare variables"),
         (runtime.block_coder_paths, "paths behind a scheme"),
+        (runtime.block_ffmpeg_paths, "paths only FFmpeg reads"),
     ] {
         if on == Some(true) {
             lines.push(says.to_owned());
@@ -381,7 +382,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
 const NESTED: [&str; 6] = ["agent_hints", "auth", "install", "permissions", "profiles", "runtime"];
 
 /// What [`said`] says in full, by its place in the manifest.
-const SAID: [&str; 46] = [
+const SAID: [&str; 47] = [
     "auth.login_args",
     "auth.logout_args",
     "auth.test_args",
@@ -404,6 +405,7 @@ const SAID: [&str; 46] = [
     "runtime.block_bare_env_vars",
     "runtime.block_coder_paths",
     "runtime.block_dotted_flags",
+    "runtime.block_ffmpeg_paths",
     "runtime.blocked_arg_prefixes",
     "runtime.blocked_arg_substrings",
     "runtime.blocked_flag_value_substrings",

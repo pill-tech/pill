@@ -523,6 +523,21 @@ keeps the defaults.
   Never on `remote_mcp`, and never with `triggers`: a manifest that sets it
   and declares a trigger is refused (a trigger runs its program unattended
   on words a service sends back).
+- `block_ffmpeg_paths: true` (`false` when left out) is for FFmpeg alone and
+  needs `block_coder_paths: true`: a call from another machine or a sandbox
+  is held to FFmpeg's own argument syntax too. Refused besides: a host path
+  after a `:` and blanks, which FFmpeg drops
+  (`metadata=print:k:v:same_str:1: ../x`), after a `|` or a `]`
+  (`a.wav|/x`, `[f=wav]../x`), or after any blank in a word naming
+  `sendcmd`; a `..` before a blank (`v:0,name:.. v:1`), an HLS variant's name
+  that is empty or dots alone, or holds a `/`, a `:` or a `\` (`v:0,name:./x`,
+  `v:0,name:`), and a folder of dots and `%v` alone (`.%v/s.ts`); the option
+  `pattern_type` (the image reader's `glob` matches `..` with `.?`) and the
+  option `strftime` (macOS writes `%/` in a file's name as `/`); and the `tee`
+  output (`-f tee`, `[f=tee]`, `tee:`).
+  Quoting is passed over; `[0:v][1:v]overlay=10:10` and
+  `pan=stereo|c0=c0|c1=c1` pass. Left off, `note: /x` passes. Never on
+  `remote_mcp`.
 - `non_path_flags` (a `cli` only) names flags whose value is never a path,
   an in-memory filter or template: `{"flag": "--jq"}` on every call, or
   `{"subcommand": ["api"], "flag": "--template"}` only when the call's
@@ -681,7 +696,7 @@ keeps the defaults.
 - **A remote MCP** is always `hub_direct`, and only a remote MCP is: the hub
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
-  `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_unquoted_names`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `argparse_clusters`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
+  `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_unquoted_names`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `argparse_clusters`, `block_bare_env_vars`, `block_coder_paths`, `block_ffmpeg_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
   `output_redaction`, `allow_read_only_stdin`, `deny_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, `working_folder_envs`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
@@ -3815,7 +3830,8 @@ notes that only what the script prints goes on.
   a bare `$HOME` too (`runtime.block_bare_env_vars`), and a single-colon
   scheme or coder aimed at a host path (`runtime.block_coder_paths`:
   `text:/etc/passwd`, `concat:a.ts|/etc/passwd`) or a host path spelled
-  with percent-escapes (`%2Fetc%2Fpasswd`). FFmpeg's stream
+  with percent-escapes (`%2Fetc%2Fpasswd`), and what only FFmpeg reads as a
+  path (`runtime.block_ffmpeg_paths`: `a.wav|/x`, `k:v: ../x`). FFmpeg's stream
   specifiers (`-c:v`, `-c:a:0`) and plain values (`owner:branch`,
   `arn:aws:s3:::bucket`, `X:100-200`, `$50`) pass. The value of one of the
   manifest's `runtime.non_path_flags` (`gh`'s `--jq` filter) is read with

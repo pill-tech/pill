@@ -1725,6 +1725,16 @@ pub struct IntegrationRuntime {
     /// [`pill_proto::integrations_exec::escapes_with`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_coder_paths: Option<bool>,
+    /// For FFmpeg alone, and only beside `block_coder_paths: true`
+    /// ([`FFMPEG_PATHS_WITHOUT_CODER_PATHS`]): a call from elsewhere is held
+    /// to FFmpeg's own argument syntax too. It drops the blanks after a `:`
+    /// (`metadata=print:k:v:same_str:1: ../x`), starts a file after a `|` or a
+    /// `]` (`-f tee "a.wav|/x"`, `[f=wav]../x`), and opens what no word spells
+    /// (`pattern_type=glob`'s `.?/x`). Proxied runs alone, on the hub and the
+    /// node. Left out: `false`, so `note: /x` passes for every other program.
+    /// See [`pill_proto::integrations_exec::escapes_with`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_ffmpeg_paths: Option<bool>,
     /// Flags whose value is never a path, for a `cli` only: an in-memory
     /// filter or template (`gh`'s `--jq`/`-q` everywhere, its `--template`
     /// /`-t` on `api` and its read subcommands alone), e.g.
@@ -2381,6 +2391,12 @@ impl IntegrationRuntime {
     /// (`block_coder_paths`).
     pub fn block_coder_paths(&self) -> bool {
         self.block_coder_paths.unwrap_or(false)
+    }
+
+    /// Whether a proxied caller's words are held to FFmpeg's own argument
+    /// syntax too (`block_ffmpeg_paths`).
+    pub fn block_ffmpeg_paths(&self) -> bool {
+        self.block_ffmpeg_paths.unwrap_or(false)
     }
 
     /// Whether it may be called from another node or a sandbox through the
@@ -5283,6 +5299,11 @@ impl fmt::Display for PluginKindManifest {
 /// (FFmpeg, ImageMagick) never does.
 pub const TRIGGERS_WITH_CODER_PATHS: &str = "runtime.block_coder_paths cannot be combined with triggers: a trigger runs its program unattended on words a service sends back, and a program that opens schemes and coders itself never does";
 
+/// Why a manifest that sets `runtime.block_ffmpeg_paths` sets
+/// `runtime.block_coder_paths` too: the first only adds to the second, and is
+/// never read without it.
+pub const FFMPEG_PATHS_WITHOUT_CODER_PATHS: &str = "runtime.block_ffmpeg_paths needs runtime.block_coder_paths: true: it adds FFmpeg's own argument syntax to that check and is never read alone";
+
 /// Whether `path` is one trigger of the manifest: `$.triggers[N]`.
 fn is_trigger_path(path: &str) -> bool {
     path.strip_prefix("$.triggers[").and_then(|rest| rest.strip_suffix(']')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -6088,7 +6109,7 @@ impl IntegrationManifest {
     /// a filter on its `filter_fields` alone.
     fn check_trigger_scope(&self, trigger: &TriggerSpec, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>) -> Result<(), String> {
         use pill_proto::integrations_exec::{check_tool_params, check_trigger_params, EscapeOptions};
-        let opts = EscapeOptions { block_bare_env_vars: self.runtime.block_bare_env_vars(), block_coder_paths: self.runtime.block_coder_paths(), ..EscapeOptions::default() };
+        let opts = EscapeOptions { block_bare_env_vars: self.runtime.block_bare_env_vars(), block_coder_paths: self.runtime.block_coder_paths(), block_ffmpeg_paths: self.runtime.block_ffmpeg_paths(), ..EscapeOptions::default() };
         let check = if trigger.kind == TriggerKind::McpPoll { check_tool_params } else { check_trigger_params };
         check(&trigger.params, params, opts, &param_matches).map_err(|why| format!("`{}`: {why}", trigger.id))?;
         let Some(filter) = filter else { return Ok(()) };
@@ -6400,6 +6421,9 @@ impl IntegrationManifest {
         // itself (`#51068` N1).
         if self.runtime.block_coder_paths() && !self.triggers.is_empty() {
             wrong.push(TRIGGERS_WITH_CODER_PATHS.to_owned());
+        }
+        if self.runtime.block_ffmpeg_paths() && !self.runtime.block_coder_paths() {
+            wrong.push(FFMPEG_PATHS_WITHOUT_CODER_PATHS.to_owned());
         }
 
         let hints = &self.agent_hints;
@@ -6787,6 +6811,7 @@ impl IntegrationManifest {
                     ("argparse_clusters", runtime.argparse_clusters.is_some()),
                     ("block_bare_env_vars", runtime.block_bare_env_vars.is_some()),
                     ("block_coder_paths", runtime.block_coder_paths.is_some()),
+                    ("block_ffmpeg_paths", runtime.block_ffmpeg_paths.is_some()),
                     ("output_redaction", runtime.output_redaction.is_some()),
                     ("run_folder", runtime.run_folder.is_some()),
                     ("remote_browser", runtime.remote_browser),

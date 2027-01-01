@@ -1860,6 +1860,13 @@ pub struct IntegrationRunSpec {
     /// (`false`) by an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub block_coder_paths: bool,
+    /// Beside `block_coder_paths`, a proxied caller's words are read by
+    /// FFmpeg's own argument syntax too (`runtime.block_ffmpeg_paths`), on
+    /// the hub and again on the node ([`escapes_with`]). Left out (`false`)
+    /// by an older hub, and not read by an older node, which the hub's check
+    /// comes before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_ffmpeg_paths: bool,
     /// Flags whose value a proxied caller passes is never a path
     /// (`runtime.non_path_flags`: `gh`'s in-memory `--jq` filter and its
     /// `api` and read subcommands' `--template`), read by the proxied path
@@ -9949,6 +9956,11 @@ pub struct EscapeOptions {
     /// is one, and so is a path spelled with percent-escapes
     /// (`%2Fetc%2Fpasswd`) (`runtime.block_coder_paths`).
     pub block_coder_paths: bool,
+    /// Read only beside `block_coder_paths`: a word is held to FFmpeg's own
+    /// argument syntax as well ([`ffmpeg_path_escape`]: `same_str:1: ../x`,
+    /// `a.wav|/x`, `[f=wav]../x`, `pattern_type`, a `tee` output)
+    /// (`runtime.block_ffmpeg_paths`).
+    pub block_ffmpeg_paths: bool,
     /// A drive-relative path (`C:x`, `C:`) is one, and so is a bare or
     /// chained `%NAME%` (`%USERPROFILE%`, `%HOMEDRIVE%%HOMEPATH%`): a
     /// Windows host's (`cfg!(windows)` on the node, the hosting node's OS on
@@ -9999,6 +10011,7 @@ impl EscapeOptions {
         Self {
             block_bare_env_vars: run.block_bare_env_vars,
             block_coder_paths: run.block_coder_paths,
+            block_ffmpeg_paths: run.block_ffmpeg_paths,
             block_drive_relative: windows_host,
             allow_dev_stdin: !windows_host && !run.disallow_stdin && !run.block_coder_paths && !run.remote_browser,
         }
@@ -10046,7 +10059,9 @@ pub fn escapes(arg: &str) -> bool {
 /// and `wait... ` are not). Under `block_coder_paths` each of those is read
 /// percent-decoded too ([`any_opened_spelling`]: `%2Fetc%2Fpasswd`, `%2E%2E/x`,
 /// `--in=%2Fx`, `file%3A%2Fx`), and a `..` split by quotes or backslashes is
-/// one ([`dot_dot`]: `.\./x`, `movie='.'./x`). Linear in the word's length.
+/// one ([`dot_dot`]: `.\./x`, `movie='.'./x`). Under `block_ffmpeg_paths` as
+/// well, each is held to FFmpeg's argument syntax ([`ffmpeg_path_escape`]).
+/// Linear in the word's length.
 ///
 /// Under `allow_dev_stdin`, the one word that names the run's own standard
 /// input passes, read exactly as written ([`is_dev_stdin_word`]).
@@ -10092,11 +10107,12 @@ enum Decoding {
 /// where it holds none. A `%` before anything but two hex digits stays as it is
 /// (`%Y/%m/%d`, `100%`, `50%/x`), and bytes that are no UTF-8 become U+FFFD.
 ///
-/// An escaped `-`, `=` or `@` is left encoded: a program splits its flags from
-/// their values before it decodes one, so none of them starts a flag or a
-/// value, and none is part of what makes a path the host's. FFmpeg's and
-/// ImageMagick's frame numbers are spelled the same (`%2d/x.png` is no `-/x.png`,
-/// `f%3d/x.png` no `f=/x.png`). `%0d` and `%1d` are control characters, which
+/// An escaped `-`, `=`, `@` or `]` is left encoded: a program splits its flags
+/// from their values, and FFmpeg a `tee` output's options from its name, before
+/// it decodes one, so none of them starts a flag, a value or a name, and none is
+/// part of what makes a path the host's. FFmpeg's and ImageMagick's frame numbers
+/// are spelled the same (`%2d/x.png` is no `-/x.png`, `f%3d/x.png` no `f=/x.png`,
+/// `f%5d/x.png` no `f]/x.png`). `%0d` and `%1d` are control characters, which
 /// are decoded and passed over ([`without_leading_blanks`]), so the frame
 /// folders `%0d/x.png` and `%1d/x.png` read as `/x.png` and are refused: a cost
 /// taken, since `%d/x.png` and `./%1d/x.png` name the same files and pass.
@@ -10119,7 +10135,7 @@ fn percent_decoded(word: &str, decoding: Decoding) -> Option<String> {
         kept.push(byte);
         // A decoded `%` or digit may be part of an escape of its own.
         while let [.., b'%', high, low] = kept[from..] {
-            let Some(byte) = hex(high).zip(hex(low)).map(|(high, low)| high << 4 | low).filter(|byte| !matches!(byte, b'-' | b'=' | b'@')) else { break };
+            let Some(byte) = hex(high).zip(hex(low)).map(|(high, low)| high << 4 | low).filter(|byte| !matches!(byte, b'-' | b'=' | b'@' | b']')) else { break };
             kept.truncate(kept.len() - 3);
             kept.push(byte);
             decoded = true;
@@ -10146,6 +10162,9 @@ fn word_escapes(arg: &str, opts: EscapeOptions) -> bool {
         return true;
     }
     if opts.block_coder_paths && (single_colon_scheme_escape(arg, opts) || long_colon_value(arg).is_some_and(|value| single_colon_scheme_escape(value, opts))) {
+        return true;
+    }
+    if ffmpeg_path_escape(arg, opts) {
         return true;
     }
     // Each check reads a part's first bytes only, but a variable's name:
@@ -10253,7 +10272,7 @@ fn non_path_value_escapes(val: &str, opts: EscapeOptions, reading: NonPathReadin
     if dot_dot_component(bytes, opts) || host_scheme_path_read(val, opts, interpolation) {
         return true;
     }
-    if opts.block_coder_paths && single_colon_scheme_escape(val, opts) {
+    if (opts.block_coder_paths && single_colon_scheme_escape(val, opts)) || ffmpeg_path_escape(val, opts) {
         return true;
     }
     // A paramfile anywhere in the value: a shorthand `key@=file://x` starts
@@ -10709,6 +10728,136 @@ fn single_colon_scheme_escape(text: &str, opts: EscapeOptions) -> bool {
         }
     }
     false
+}
+
+/// Whether a word names a host path as FFmpeg alone reads one, or asks for
+/// what opens paths no word spells, where the manifest says its program is
+/// FFmpeg (`runtime.block_ffmpeg_paths`, read only beside
+/// `block_coder_paths`). Each was seen on 9.1:
+///
+/// - A host path ([`host_path_target`]) where FFmpeg starts a value, any
+///   quoting before it passed over: after a `:` and any blanks, which
+///   `av_get_token` drops (`metadata=print:k:v:same_str:1: ../x`); after the
+///   `|` between a `tee` output's files, or the `]` that ends one's options
+///   (`a.wav|/x`, `[f=wav]../x`), blanks or not. Never `~` there, which
+///   FFmpeg does not expand (`title=Approx: ~5 min`).
+/// - One after any blank, in a word naming the `sendcmd` or `asendcmd` filter,
+///   whose commands set another filter's options (`0 curves plot ../x`).
+/// - A `..` ended by a blank, where a value or a path's component starts: an
+///   HLS variant's name, in a list split at blanks (`v:0,name:.. v:1`).
+/// - An HLS variant's name that is empty or dots alone, or holds a `/`, a `:` or
+///   a `\` ([`a_variant_names_a_folder`]: `v:0,name:./x`), and a folder named by
+///   dots and that name alone ([`a_template_names_the_parent`]: `.%v/s.ts`). With
+///   both refused, no name and template make a `..` folder, a full path or a
+///   scheme together.
+/// - The option `pattern_type`, named or given by place to a `movie` filter:
+///   the one way to the image reader's `glob`, which matches `..` with `.?`
+///   and opens `{/x,y}`.
+/// - The option `strftime` (`strftime_mkdir` too): the one way an output's name
+///   goes through the system's `strftime`, and macOS's writes a conversion it
+///   does not know as its bare character (`%/x` is `/x`, `.%./x` is `../x`).
+/// - The `tee` output itself: its protocol (`tee:`), or its format as a word of
+///   its own (`-f tee`) or the value of a name ending in `f` or `format`
+///   (`[f=tee]`, `fifo_format=tee`), any case, as FFmpeg matches a format's.
+///
+/// So `note: /x` is refused here and nowhere else. `[0:v][1:v]overlay=10:10`,
+/// `pan=stereo|c0=c0|c1=c1`, `title=AC / DC` and `title=Tee` pass. One pass,
+/// each place a value starts read once.
+fn ffmpeg_path_escape(text: &str, opts: EscapeOptions) -> bool {
+    if !(opts.block_coder_paths && opts.block_ffmpeg_paths) {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    if [&b"pattern_type"[..], b"strftime", b"tee:"].iter().any(|name| holds_unquoted(bytes, name)) || names_the_tee_format(bytes) || a_variant_names_a_folder(bytes) || a_template_names_the_parent(bytes) {
+        return true;
+    }
+    let commands = [&b"sendcmd"[..], b"asendcmd"].iter().any(|name| holds_unquoted(bytes, name));
+    let parent_before_a_blank = |rest: &[u8]| {
+        let after = rest.strip_prefix(b".").and_then(|rest| past_quoting(rest).strip_prefix(b"."));
+        after.is_some_and(|rest| past_quoting(rest).first().is_some_and(u8::is_ascii_whitespace))
+    };
+    // Whether a value may start here, and whether a path's next component does.
+    let (mut starts, mut component) = (false, true);
+    for (at, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b':' | b'|' | b']' => starts = true,
+            _ if quoting(byte) => {}
+            _ if byte.is_ascii_whitespace() || byte.is_ascii_control() => (starts, component) = (starts || commands, false),
+            _ => {
+                if (starts && byte != b'~' && host_path_target(&bytes[at..], opts)) || ((starts || component) && parent_before_a_blank(&bytes[at..])) {
+                    return true;
+                }
+                (starts, component) = (false, matches!(byte, b'/' | b'='));
+            }
+        }
+    }
+    false
+}
+
+/// Whether an HLS variant in `bytes` (`-var_stream_map`'s `v:0,name:low v:1`)
+/// is given a name that is empty or nothing but dots, or holds a `/` or a `:`,
+/// quoting passed over, or that holds a `\`. FFmpeg writes the name as it stands
+/// for every `%v` in a file's name, so `./x` makes `.%v.ts` `../x.ts`, an empty
+/// one makes `%v/x.ts` `/x.ts`, and `e:` makes `fil%v/x.ts` `file:/x.ts`. It
+/// takes no quoting out of the map, so a `\` stays in the name, a separator on
+/// Windows. It splits the map at spaces and tabs, then at commas, and at nothing
+/// else, so `comment=name:a/b` names none. Each item is read three times at most.
+fn a_variant_names_a_folder(bytes: &[u8]) -> bool {
+    bytes.split(|byte| matches!(byte, b',' | b' ' | b'\t')).any(|item| {
+        let mut left = item.iter().filter(|byte| !quoting(**byte));
+        if !b"name:".iter().all(|letter| left.next() == Some(letter)) {
+            return false;
+        }
+        // An empty name is dots alone too: none of it is anything else.
+        item.contains(&b'\\') || left.clone().any(|byte| matches!(byte, b'/' | b':')) || left.all(|byte| *byte == b'.')
+    })
+}
+
+/// Whether a folder in `bytes` is named by nothing but dots and `%v`, two or
+/// more of them (`.%v/`, `%v./`, `%v%v/`), quoting passed over. FFmpeg's HLS
+/// output writes a variant's name there, the caller's own, so each may be `../`.
+/// `%v/`, `a.%v/` and `stream_%v.m3u8` never are: a name that is empty or dots
+/// alone, or holds a `/`, is refused where it is given
+/// ([`a_variant_names_a_folder`]). Reads each run of them once.
+fn a_template_names_the_parent(bytes: &[u8]) -> bool {
+    let part_of_a_name = |byte: u8| !(quoting(byte) || byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b':' | b'|' | b']' | b','));
+    let mut at = 0;
+    while at < bytes.len() {
+        let (start, mut parts, mut names) = (at, 0, 0);
+        loop {
+            match &bytes[at..] {
+                [b'.', ..] => (at, parts) = (at + 1, parts + 1),
+                [b'%', b'v', ..] => (at, parts, names) = (at + 2, parts + 1, names + 1),
+                [byte, ..] if parts > 0 && quoting(*byte) => at += 1,
+                _ => break,
+            }
+        }
+        if names > 0 && parts > 1 && bytes.get(at) == Some(&b'/') && !start.checked_sub(1).is_some_and(|before| part_of_a_name(bytes[before])) {
+            return true;
+        }
+        at = at.max(start + 1);
+    }
+    false
+}
+
+/// Whether `bytes` name FFmpeg's `tee` output as a format, quoting and blanks
+/// around each part passed over: the whole word, or what follows the `=` of a
+/// name ending in `f` or `format`, up to the end of the value. Never reads on
+/// past the name's own length of letters, nor back past the name.
+fn names_the_tee_format(bytes: &[u8]) -> bool {
+    let skipped = |byte: &u8| quoting(*byte) || byte.is_ascii_whitespace();
+    let is_tee = |value: &[u8]| {
+        let mut left = value.iter().filter(|byte| !skipped(byte));
+        b"tee".iter().all(|letter| left.next().is_some_and(|byte| byte.eq_ignore_ascii_case(letter))) && matches!(left.next(), None | Some(b':' | b']' | b'[' | b',' | b';' | b'|'))
+    };
+    is_tee(bytes)
+        || bytes.iter().enumerate().filter(|(_, byte)| **byte == b'=').any(|(at, _)| {
+            let ends_in = |name: &[u8]| {
+                let mut letters = bytes[..at].iter().rev().filter(|byte| !skipped(byte));
+                name.iter().rev().all(|letter| letters.next() == Some(letter))
+            };
+            (ends_in(b"f") || ends_in(b"format")) && is_tee(&bytes[at + 1..])
+        })
 }
 
 /// Whether `bytes` start with `file:` or `fileb:`, any ASCII case.
@@ -16732,12 +16881,202 @@ mod tests {
         }
     }
 
+    /// `itm_01MB6RMM0DX04YF3H6TYN1NQRY`: what only FFmpeg reads as a path is
+    /// refused where the manifest says its program is FFmpeg
+    /// (`runtime.block_ffmpeg_paths`), and by no other that blocks coder paths.
+    #[test]
+    fn a_path_only_ffmpeg_reads_is_refused_exactly_where_the_manifest_says_it_is_ffmpeg() {
+        let mut wrong = Vec::new();
+        let every = || every_option().into_iter().flat_map(|o| [false, true].map(|on| EscapeOptions { block_ffmpeg_paths: on, ..o }));
+        for word in [
+            // Each form opened or wrote a file above the run's folder on 9.1
+            // (`subtitles` and `arnndn` by their source alone).
+            "a.wav|/abs/x.wav",
+            "a.wav|../x.wav",
+            "[f=wav]/abs/x.wav",
+            "[f=wav]../x.wav",
+            "metadata=add:k:hello,metadata=print:k:hello:same_str:1: ../w2.txt",
+            "metadata=add:k:hello,metadata=print:k:hello:same_str:1: /abs/w2.txt",
+            "ametadata=print:k:hello:same_str:1: ../w3.txt",
+            "signature=off:1: ../w5.bin",
+            "curves=none:0/0:0/0:0/0:0/0:0/0: ../secret.bmp",
+            "subtitles=x.srt:100x100: /etc",
+            "subtitles=x.srt:100x100: ..",
+            "sendcmd=c=0 curves plot ../x.gp",
+            "sgroup:s,v:0,name:.. v:1,name:b",
+            "sgroup:s,v:0,name:./.. v:1,name:b",
+            ".%v/s%d.ts",
+            "./.%v/s%d.ts",
+            "%v./s%d.ts",
+            "%v%v/s%d.ts",
+            "asendcmd=c=0 arnndn model /abs/x.rnnn",
+            "movie=.?/secret.bmp:image2:-1:0:v:1:0:0:pattern_type\\\\=glob",
+            "-pattern_type",
+            // Quoting and blanks taken out first, at any depth.
+            "a.wav|\t/abs/x.wav",
+            "a.wav| .\\./x.wav",
+            "[f=wav] \\ .\\./x.wav",
+            "[f=tee] [f=wav]../x.wav",
+            "signature=off:1:  \\ .\\./w5.bin",
+            "signature=off:1:\u{b} ../w5.bin",
+            "asend\\cmd=c=0 curves plot  ../x.gp",
+            "pattern\\_type=glob",
+            "sgroup:s,v:0,name:.\\. v:1,name:b",
+            "a/.\\%v/s%d.ts",
+            "hls_segment_filename=.%v/s%d.ts",
+            // An HLS variant's name that holds a `/` or is dots alone: each
+            // climbed out of a template that names no `..` (`.%v_%d.ts`,
+            // `.%v.m3u8`, `.%v.%vother/s%d.ts`, `%v%v_%d.ts`, `a%v%v%v%v_%d.ts`).
+            "sgroup:s,v:0,name:./x",
+            "sgroup:s,v:0,name:./pl",
+            "sgroup:s,v:0,name:./",
+            "sgroup:s,v:0,name:./.",
+            "sgroup:s,v:0,name:.",
+            "sgroup:s,v:0,name:...",
+            "sgroup:s,v:0,name:a/b",
+            "name:./x,v:0",
+            "sgroup:s,v:0 name:./x,v:1",
+            "sgroup:s,v:0,a:0,name:low v:1,a:1,name:./x",
+            "sgroup:s,v:0,name:.,agroup:a",
+            "sgroup:s,v:0,name:. v:1,name:b",
+            "sgroup:s,v:0\tname:./x",
+            "sgroup:s,v:0,name:\u{b}/.",
+            "sgroup:s,v:0,na\\me:.\\/x",
+            // An empty name made `%v/abs/s_%d.ts` a full path, and one holding a
+            // `:` finished a scheme's (`fil%v/abs/s_%d.ts`, `fi%v/abs/p.m3u8`).
+            "sgroup:s,v:0,name:",
+            "sgroup:s,v:0,name:,a:0",
+            "name:,v:0,a:0",
+            "sgroup:s,v:0,name: a:0,name:b",
+            "sgroup:s,v:0,name:\tv:1,name:b",
+            "sgroup:s,v:0,name:''",
+            "sgroup:s,v:0,a:0,name:e:",
+            "sgroup:s,v:0,a:0,name:le:",
+            "sgroup:s,v:0,a:0,name:md5:",
+            "sgroup:s,v:0,name:a:b",
+            // A `\` in one is Windows' separator: `.%v_%d.ts` is `..\x_0.ts`.
+            "sgroup:s,v:0,name:.\\x",
+            "sgroup:s,v:0,name:a\\b",
+            // A `]` as it is written starts a `tee` output's name, whatever in
+            // the name is percent-encoded.
+            "a]/etc/passwd",
+            "[f=wav]/tmp/x",
+            "[f=wav]%2e%2e%2fx",
+            "[f=wav]%2Ftmp/x",
+            // macOS's `strftime` writes `%/` as `/` and `%.` as `.`, so the
+            // option is refused and its names are not read.
+            "-strftime",
+            "-strftime_mkdir",
+            "strftime=1",
+            "strf\\time=1",
+            "[f=segment:strftime=1]a_%S.ts",
+            // The `tee` output itself, its format in any case.
+            "tee",
+            "TEE",
+            " t\\ee ",
+            "tee:a.wav|b.wav",
+            "[f=tee]a.wav",
+            "[select=0:f=Tee:onfail=ignore]a.wav",
+            "[fifo_format=tee]a.wav",
+            "[f= 't'ee ]a.wav",
+            "a.wav|[use_fifo=1:f=tee]b.wav",
+        ] {
+            for o in every() {
+                let refused = o.block_coder_paths && o.block_ffmpeg_paths;
+                if escapes_with(word, o) != refused || escapes_non_path_value(word, o) != refused {
+                    wrong.push(format!("{word:?}, refused only for FFmpeg: {o:?}"));
+                }
+            }
+        }
+        // Filters, maps, names and text that say none, and what other programs
+        // that block coder paths take.
+        for ok in [
+            "[0:v][1:v]overlay=10:10",
+            "[0:v] [1:v] overlay=10:10 [out]",
+            "pan=stereo|c0=c0|c1=c1",
+            "pan=stereo| c0 < c0 + c2 | c1 < c1 + c3",
+            "aevalsrc=sin(440*2*PI*t)|cos(430*2*PI*t):d=1",
+            "aformat=sample_fmts=s16|flt:channel_layouts=stereo",
+            "concat:a.ts|b.ts",
+            "concat=n=2:v=1:a=1 [v] [a]",
+            "drawtext=text='%{pts\\:hms}'",
+            "drawtext=text='Chapter 1\\: the start':x=10",
+            "drawtext=text='[Live] now':x=(w-text_w)/2",
+            "sendcmd=c='0.0 drawtext reinit text=hi;1.0 atempo tempo 1.5'",
+            "metadata=print:file=meta.txt",
+            "metadata=print:k:hello:same_str:1: out.txt",
+            "title=AC / DC",
+            "title=Live: a/b",
+            "title=Tee",
+            "title=The tee: part 2",
+            "title=Committee: notes",
+            "committee.mp4",
+            "tee.mp4",
+            "-f",
+            "format=yuv420p",
+            "frame_%04d.png",
+            // `%5d` is a frame number, never an encoded `]`.
+            "%5d/frame.png",
+            "frames_%5d/x.png",
+            "./%5d/frame.png",
+            "%v/s%d.ts",
+            "a.%v/s%d.ts",
+            "stream_%v.m3u8",
+            "./%v",
+            "agroup:x,v:0,a:0,name:low v:1,a:1,name:high",
+            "sgroup:s,v:0,name:720p.h264 v:1,name:..x v:2,name:x..",
+            "sgroup:s,v:0,a:0,name:low",
+            "sgroup:s,v:0,sname:a/b",
+            "sgroup:s,v:0,sname:",
+            "comment=name:a/b",
+            "comment=name:",
+            "title=Name:",
+            "title=Name: a/b",
+            "shot_%Y-%m-%d.png",
+            "title=Approx: ~5 min",
+            "title=[Live] ~ mix",
+            "title=Mix | ~90 bpm",
+            "metadata=print:k:v:same_str:1: ~/x.txt",
+            "drawtext=text='Loading... now'",
+            "title=Wait.. what",
+            "-vstats_file",
+            "1:a?",
+            "-c:a:0",
+            "00:00:05",
+        ] {
+            for o in every() {
+                let named = ok.contains("tee: ") && !ok.contains("ommittee");
+                if escapes_with(ok, o) != (named && o.block_coder_paths && o.block_ffmpeg_paths) {
+                    wrong.push(format!("{ok:?}, which passes: {o:?}"));
+                }
+            }
+        }
+        // The cost, FFmpeg's alone: text that says a path after a `:`, `|` or `]`.
+        for text in ["note: /x", "title=Live: /x", "[a] /x", "| /api/v1 |", "title=Hits, name:AC/DC", "title=Hits, name: AC", "title=How strftime works"] {
+            for o in every() {
+                if escapes_with(text, o) != (o.block_coder_paths && o.block_ffmpeg_paths) {
+                    wrong.push(format!("{text:?}, FFmpeg's cost alone: {o:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // Maps as they are mostly written, `v:0` first: on a Windows host each is
+        // a drive-relative path besides, whatever it names.
+        let ffmpeg = EscapeOptions { block_ffmpeg_paths: true, ..opts(false, true, false) };
+        for bad in ["v:0,a:0,name:", "v:0,name: a:0,name:b", "v:0,a:0,name:e:", "v:0,a:0,name:le:", "v:0,a:0,name:md5:", "v:0,name:.\\x", "v:0,name:./x"] {
+            assert!(escapes_with(bad, ffmpeg), "{bad:?}");
+        }
+        for ok in ["v:0,a:0,name:low", "v:0,a:0 v:1,a:1", "v:0,a:0,name:low v:1,a:1,name:high"] {
+            assert!(!escapes_with(ok, ffmpeg), "{ok:?}");
+        }
+    }
+
     /// A word full of dots and quoting is read in time linear in its length.
     #[test]
     fn a_long_word_of_split_dots_is_read_in_linear_time() {
-        let coder = opts(false, true, false);
-        for unit in [".", "\\", "'", "\"", ".\\", ".'", "/.", "/.\\", "/.'", "'.", "\\.", ":'", ":\\", "concat\\", "c\\", "'t\\:", "|'.", " '", " '..'", ".. ", "'.. ", "/'..' ", "..\\ ", "conc'at:"] {
-            for (start, end) in [("", ""), ("/.", "x"), ("concat", ":"), ("a=.", ".x"), ("-", "")] {
+        let coder = EscapeOptions { block_ffmpeg_paths: true, ..opts(false, true, false) };
+        for unit in [".", "\\", "'", "\"", ".\\", ".'", "/.", "/.\\", "/.'", "'.", "\\.", ":'", ":\\", "concat\\", "c\\", "'t\\:", "|'.", " '", " '..'", ".. ", "'.. ", "/'..' ", "..\\ ", "conc'at:", ": ", "| '", "] .", "=f", "=\\", "f= ", "t\\", "sendcmd ", "f=te", ".%v", "%v\\", "/.. ", ":..", "name:", ",name:.", " name:a", "name:\\", ",", "strf"] {
+            for (start, end) in [("", ""), ("sendcmd", "x"), ("v:0,name:", "x"), ("/.", "x"), ("concat", ":"), ("a=.", ".x"), ("-", "")] {
                 let word = format!("{start}{}{end}", unit.repeat((ARGV_BYTES_MOST - start.len() - end.len()) / unit.len()));
                 let started = std::time::Instant::now();
                 let _ = (escapes_with(&word, coder), escapes_non_path_value(&word, coder));
@@ -16892,7 +17231,8 @@ mod tests {
             "a%2",
             "%2G/x",
             "%/x",
-            // Frame numbers: `%2d` and `%3d` are also an escaped `-` and `=`.
+            // Frame numbers: `%2d`, `%3d` and `%5d` are also an escaped `-`, `=`
+            // and `]`.
             "%d.png",
             "%2d.png",
             "%2d/x.png",
@@ -16976,6 +17316,9 @@ mod tests {
             ("%2D%3D%40%2F", Some("%2D%3D%40/"), Some("%2D%3D%40/")),
             ("%252D", Some("%2D"), Some("%2D")),
             ("%2D%3D%40", None, None),
+            ("%5D%5d", None, None),
+            ("f%5d%2Fx", Some("f%5d/x"), Some("f%5d/x")),
+            ("%255d", Some("%5d"), Some("%5d")),
             ("%Y/%m/%d", None, None),
             ("%é2F", None, None),
             ("%2", None, None),
@@ -17202,6 +17545,12 @@ mod tests {
             assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), on);
             assert_eq!(EscapeOptions::of_run(&on), EscapeOptions { allow_dev_stdin: !coder, ..opts(bare, coder, false) }, "a drive-relative path is the hosting machine's to say");
         }
+        assert!(wire.get("block_ffmpeg_paths").is_none() && !older.block_ffmpeg_paths);
+        let ffmpeg = IntegrationRunSpec { block_coder_paths: true, block_ffmpeg_paths: true, ..plain };
+        let wire = serde_json::to_value(&ffmpeg).unwrap();
+        assert_eq!(wire["block_ffmpeg_paths"], json!(true));
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), ffmpeg);
+        assert_eq!(EscapeOptions::of_run(&ffmpeg), EscapeOptions { block_ffmpeg_paths: true, ..opts(false, true, false) });
     }
 
     /// The wall-clock budget for reading one 64 KiB word. Optimized, a

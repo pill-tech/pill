@@ -518,7 +518,7 @@ fn check_calls(calls: &Calls, whole: bool) {
 /// What a proxied run holds a caller's words to, by the manifest's own
 /// switches (`EscapeOptions::of_run` of its plan).
 fn escape_options(manifest: &IntegrationManifest) -> EscapeOptions {
-    EscapeOptions { block_bare_env_vars: manifest.runtime.block_bare_env_vars(), block_coder_paths: manifest.runtime.block_coder_paths(), ..EscapeOptions::default() }
+    EscapeOptions { block_bare_env_vars: manifest.runtime.block_bare_env_vars(), block_coder_paths: manifest.runtime.block_coder_paths(), block_ffmpeg_paths: manifest.runtime.block_ffmpeg_paths(), ..EscapeOptions::default() }
 }
 
 /// The commands each Wave 2 hint names, word for word, as the pinned CLI

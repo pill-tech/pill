@@ -1450,9 +1450,15 @@ fn remote_mcps_run_no_program() {
     let cases = Cases { validator: Validator::new(&schema) };
     cases.refused("a program called by the hub itself", template(), |m| m["runtime"]["execution_locality"] = json!("hub_direct"), "/runtime/execution_locality", "not");
     cases.refused("a remote MCP run on a node", remote(), |m| m["runtime"]["execution_locality"] = json!("any_node"), "/runtime/execution_locality", "const");
-    for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("argparse_clusters", json!(false)), ("argparse_clusters", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true))] {
+    for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("argparse_clusters", json!(false)), ("argparse_clusters", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true)), ("block_ffmpeg_paths", json!(false))] {
         cases.refused(&format!("a remote MCP with {field}"), remote(), |m| m["runtime"][field] = value.clone(), &format!("/runtime/{field}"), "false");
     }
+    // On, it also asks for `block_coder_paths`, which a remote MCP never has.
+    let mut on = remote();
+    on["runtime"]["block_ffmpeg_paths"] = json!(true);
+    let wrong = cases.validator.validate(&on);
+    assert!(wrong.iter().any(|w| w.at == "/runtime/block_ffmpeg_paths" && w.keyword == "false"), "a remote MCP with block_ffmpeg_paths on: {}", list(&wrong));
+    assert!(matches!(rust_verdict(&on), Some(Err(_))), "IntegrationManifest::check refuses it too");
     // Fixed headers: a hosted server's alone, plain names no one else sets,
     // values written out.
     let with = |headers: Value| move |m: &mut Value| m["runtime"]["remote_mcp_headers"] = headers.clone();
@@ -1681,10 +1687,13 @@ fn older_argparse_clusters_are_read_by_a_boolean() {
 fn bare_variables_and_coder_paths_are_blocked_by_a_boolean() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
-    for field in ["block_bare_env_vars", "block_coder_paths"] {
+    for field in ["block_bare_env_vars", "block_coder_paths", "block_ffmpeg_paths"] {
         for on in [true, false] {
             // The template's trigger left out: coder paths never go with one (below).
             cases.valid(&format!("{field} {on}"), template(), |m| {
+                if field == "block_ffmpeg_paths" {
+                    m["runtime"]["block_coder_paths"] = json!(true);
+                }
                 m["runtime"][field] = json!(on);
                 m["triggers"] = json!([]);
             });
@@ -1711,6 +1720,20 @@ fn coder_paths_are_never_combined_with_triggers() {
         m.as_object_mut().unwrap().remove("triggers");
     });
     cases.valid("block_bare_env_vars with a trigger", template(), |m| m["runtime"]["block_bare_env_vars"] = json!(true));
+}
+
+/// `runtime.block_ffmpeg_paths: true` only adds to `block_coder_paths: true`,
+/// and is refused without it, as by `IntegrationManifest::check`.
+#[test]
+fn ffmpeg_paths_are_never_blocked_without_coder_paths() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    cases.refused("block_ffmpeg_paths alone", template(), |m| m["runtime"]["block_ffmpeg_paths"] = json!(true), "/runtime", "required");
+    cases.refused("block_ffmpeg_paths with block_coder_paths off", template(), |m| {
+        m["runtime"]["block_ffmpeg_paths"] = json!(true);
+        m["runtime"]["block_coder_paths"] = json!(false);
+    }, "/runtime/block_coder_paths", "const");
+    cases.valid("block_ffmpeg_paths off alone", template(), |m| m["runtime"]["block_ffmpeg_paths"] = json!(false));
 }
 
 /// Fix Wave L7-A: `runtime.run_folder` is one of two words for an audited

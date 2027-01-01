@@ -12749,6 +12749,15 @@ esac
                 }
             }
         }
+        // What only FFmpeg reads as a path, where the run carries
+        // `block_ffmpeg_paths` beside it.
+        for word in ["a.wav|/etc/x.wav", "[f=wav]../x.wav", "signature=off:1: ../x.bin", "-pattern_type", "-strftime", "v:0,name:./x", "tee"] {
+            let mut tried = run.clone();
+            (tried.block_coder_paths, tried.block_ffmpeg_paths) = (true, true);
+            tried.argv = vec!["export".into(), word.into()];
+            let said = refusal(&runner, tried).await;
+            assert!(said.contains(&format!("`{word}` names a path outside this run's own folder")), "{word}: {said}");
+        }
         // A drive-relative path, and a bare or chained `%NAME%` (`#51068`
         // M3), are a Windows host's alone.
         let windows = EscapeOptions { block_drive_relative: true, ..EscapeOptions::default() };

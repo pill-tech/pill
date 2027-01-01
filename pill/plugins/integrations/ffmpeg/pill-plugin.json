@@ -4,7 +4,7 @@
   "name": "FFmpeg",
   "display_name": "Audio & Video Converter",
   "aliases": ["MP4", "MP3", "GIF", "MOV"],
-  "version": "0.2.2",
+  "version": "0.2.3",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -40,13 +40,17 @@
       { "flag": "-filter_script" },
       { "flag": "-filter_complex_script" },
       { "flag": "-safe" },
-      { "flag": "-graph_file" }
+      { "flag": "-graph_file" },
+      { "flag": "-allowed_extensions" },
+      { "flag": "-allowed_segment_extensions" },
+      { "flag": "-extension_picky" }
     ],
     "blocked_arg_prefixes": ["'data:", "\"data:"],
     "blocked_arg_substrings": ["-/", "graph_file", ";base64,", "data:,", "data\\:"],
-    "blocked_unquoted_names": ["data:", "graph_file", "format_opts", "safe=", "concatf:"],
+    "blocked_unquoted_names": ["data:", "graph_file", "format_opts", "safe=", "concatf:", "allowed_extensions", "allowed_segment_extensions", "extension_picky"],
     "deny_stdin": true,
     "block_coder_paths": true,
+    "block_ffmpeg_paths": true,
     "os_support": ["macos", "linux"],
     "capability_tiers": ["standard"],
     "execution_locality": "any_node"

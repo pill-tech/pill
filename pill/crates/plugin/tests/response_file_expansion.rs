@@ -44,6 +44,8 @@
 //!   longer name (`-metadata:s:a:0`). `safe=` is there for the `movie`
 //!   filters' ninth unnamed option, which is `format_opts` with no name, and
 //!   `concatf:` opens every line of a list file with no `safe` check to block.
+//!   `allowed_extensions`, `allowed_segment_extensions` and `extension_picky`
+//!   widen which files a local playlist may open, by flag or by place.
 //!
 //! Text a call pipes in reaches more readers than any argument rule can
 //! list (`mvg:-`, `msl:-`, `-script fd:0`, Tesseract's image list,
@@ -137,7 +139,7 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
     let ffmpeg = shipped("ffmpeg");
     assert_eq!(ffmpeg.runtime.blocked_arg_substrings, v(&["-/", "graph_file", ";base64,", "data:,", "data\\:"]));
     assert_eq!(ffmpeg.runtime.blocked_arg_prefixes, v(&["'data:", "\"data:"]));
-    assert_eq!(ffmpeg.runtime.blocked_unquoted_names, v(&["data:", "graph_file", "format_opts", "safe=", "concatf:"]));
+    assert_eq!(ffmpeg.runtime.blocked_unquoted_names, v(&["data:", "graph_file", "format_opts", "safe=", "concatf:", "allowed_extensions", "allowed_segment_extensions", "extension_picky"]));
     holds(
         "ffmpeg",
         &[
@@ -196,6 +198,15 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
             &["-f", "lavfi", "-i", "amovie=conc\\'atf:abs.txt\\'", "out.wav"],
             &["-f", "lavfi", "-i", "amovie=conc'atf'\\:abs.txt", "out.wav"],
             &["-i", "cache:concatf:abs.txt", "out.wav"],
+            // What a local playlist may open, widened: by flag, for one input
+            // stream, and by place.
+            &["-allowed_extensions", "ALL", "-i", "list.m3u8", "out.ts"],
+            &["-allowed_segment_extensions", "ALL", "-i", "list.m3u8", "out.ts"],
+            &["-extension_picky", "0", "-i", "list.m3u8", "out.ts"],
+            &["-extension_picky:v", "0", "-i", "list.m3u8", "out.ts"],
+            &["-f", "lavfi", "-i", "movie=list.m3u8:hls:-1:0:v:1:0:0:extension_picky\\\\=0", "out.ts"],
+            &["-f", "lavfi", "-i", "movie=list.m3u8:hls:-1:0:v:1:0:0:allowed\\_extensions\\\\=ALL", "out.ts"],
+            &["-f", "lavfi", "-i", "movie=list.m3u8:hls:-1:0:v:1:0:0:allowed_segment_ext'ensions'\\\\=ALL", "out.ts"],
             // The older `data\:` rule's cost: any case, plain text too.
             &["-i", "in.mp4", "-vf", "drawtext=text='Data\\: 5':x=10", "out.mp4"],
         ],
@@ -213,6 +224,12 @@ fn ffmpeg_never_reads_an_option_or_a_filtergraph_from_a_file_or_stdin() {
             &["-i", "safe.mp4", "-metadata", "title=Safe = yes", "-vf", "drawtext=text='safe and sound'", "out.mp4"],
             &["-f", "lavfi", "-i", "movie=in.mp4:mp4:0:0", "out.mp4"],
             &["-i", "concat:a.ts|b.ts", "-c", "copy", "out.mp4"],
+            // The member's own machine may name any path, so these run there;
+            // a call from elsewhere is refused them (`block_ffmpeg_paths`).
+            &["-f", "image2", "-pattern_type", "glob", "-i", "*.jpg", "out.mp4"],
+            &["-i", "in.mp4", "-map", "0", "-f", "tee", "a.mp4|[f=mpegts]b.ts"],
+            &["-i", "in.mp4", "-f", "segment", "-strftime", "1", "cam_%H-%M-%S.mp4"],
+            &["-i", "list.m3u8", "-c", "copy", "out.mp4"],
             &["-f", "lavfi", "-i", "movie=in.mp4:format_name=mp4:stream_index=0", "-c:d", "copy", "-map", "0:d?", "out.mp4"],
         ],
     );

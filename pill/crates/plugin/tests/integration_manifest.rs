@@ -1034,6 +1034,33 @@ fn coder_paths_and_triggers_are_never_combined() {
     assert_eq!(parse(no_triggers).check(None, false), Ok(()));
 }
 
+/// `runtime.block_ffmpeg_paths` adds FFmpeg's own argument syntax to
+/// `runtime.block_coder_paths`, and is refused without it or on a remote MCP;
+/// FFmpeg alone ships it.
+#[test]
+fn ffmpeg_alone_blocks_ffmpeg_paths_and_only_beside_coder_paths() {
+    let mut raw = cli_manifest();
+    set(&mut raw, &["triggers"], json!([]));
+    set(&mut raw, &["runtime", "block_ffmpeg_paths"], json!(true));
+    assert!(wrong(raw.clone()).iter().any(|w| w == integ::FFMPEG_PATHS_WITHOUT_CODER_PATHS));
+    set(&mut raw, &["runtime", "block_coder_paths"], json!(true));
+    assert_eq!(parse(raw).check(None, false), Ok(()));
+    let mut remote = remote_manifest();
+    set(&mut remote, &["runtime", "block_ffmpeg_paths"], json!(false));
+    says(&wrong(remote), "runtime.block_ffmpeg_paths is for a local program");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+    let on: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .filter_map(|entry| {
+            let folder = entry.ok()?.file_name().into_string().ok()?;
+            let text = std::fs::read_to_string(root.join(&folder).join("pill-plugin.json")).ok()?;
+            IntegrationManifest::from_json(&text).ok()?.runtime.block_ffmpeg_paths().then_some(folder)
+        })
+        .collect();
+    assert_eq!(on, strings(&["ffmpeg"]));
+    assert!(std::fs::read_to_string(root.join("ffmpeg/AUDIT.md")).unwrap().contains("runtime.block_ffmpeg_paths"), "its audit says why");
+}
+
 #[test]
 fn trigger_and_login_args_are_checked_after_runtime_args() {
     let mut manifest = cli_manifest();
@@ -8311,7 +8338,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
     ];
     for (folder, refused, kept) in cases {
         let manifest = track4(folder);
-        let opts = EscapeOptions { block_bare_env_vars: manifest.runtime.block_bare_env_vars(), block_coder_paths: manifest.runtime.block_coder_paths(), ..EscapeOptions::default() };
+        let opts = EscapeOptions { block_bare_env_vars: manifest.runtime.block_bare_env_vars(), block_coder_paths: manifest.runtime.block_coder_paths(), block_ffmpeg_paths: manifest.runtime.block_ffmpeg_paths(), ..EscapeOptions::default() };
         assert!(opts.block_coder_paths, "{folder}");
         for word in refused {
             assert!(escapes_with(word, opts), "{folder}: {word} is refused from elsewhere");

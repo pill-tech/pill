@@ -1967,6 +1967,17 @@ async fn a_coder_path_a_drive_relative_path_or_a_bare_variable_is_never_sent_to_
         ("ffmpeg", "amovie=conc\\'at:a.wav|/etc/passwd\\'"),
         ("ffmpeg", "subtitles=x.srt:fontsdir=./'..'"),
         ("ffmpeg", "subtitles=x.srt:fontsdir='..',null"),
+        // What only FFmpeg reads as a path.
+        ("ffmpeg", "a.wav|/etc/x.wav"),
+        ("ffmpeg", "[f=wav]../x.wav"),
+        ("ffmpeg", "signature=off:1: ../x.bin"),
+        ("ffmpeg", "sendcmd=c=0 curves plot ../x.gp"),
+        ("ffmpeg", "movie=.?/x.bmp:image2:-1:0:v:1:0:0:pattern_type\\\\=glob"),
+        ("ffmpeg", ".%v/s%d.ts"),
+        ("ffmpeg", "v:0,name:.. v:1,name:b"),
+        ("ffmpeg", "v:0,name:./x"),
+        ("ffmpeg", "-strftime"),
+        ("ffmpeg", "tee"),
     ] {
         let args = if integration == "github" { json!(["api", "repos/o/r", bad]) } else { json!(["-i", bad, "out.mp4"]) };
         let refused = w.refused(EXEC_TOOL, json!({ "integration": integration, "args": args })).await;
@@ -1985,7 +1996,7 @@ async fn a_coder_path_a_drive_relative_path_or_a_bare_variable_is_never_sent_to_
     let call = w.call(EXEC_TOOL, json!({ "integration": "ffmpeg", "args": ["-ss", "00:00:05", "-i", "in.mp4", "-map", "0:v:0", "-c:V:0", "libx264", "out.mp4"] })).await;
     let order = w.studio_runs("ok\n").await;
     let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
-    assert!(run.proxied && run.block_coder_paths && !run.block_bare_env_vars && run.program == "ffmpeg", "carried to the host, which checks again");
+    assert!(run.proxied && run.block_coder_paths && run.block_ffmpeg_paths && !run.block_bare_env_vars && run.program == "ffmpeg", "carried to the host, which checks again");
     assert_eq!(w.result(&call).await.error, None);
 }
 
