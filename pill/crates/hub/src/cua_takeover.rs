@@ -22,9 +22,9 @@
 //!
 //! [`Wanted::CuaInput`]: pill_proto::client::Wanted::CuaInput
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use pill_proto::cua::{CuaControl, CuaController, CuaHumanInput, CuaInputOrder, CuaLeaseSummary, ThreadCuaTakeover, CUA_TAKEOVER_COMMAND, CUA_TAKEOVER_FEATURE, TAKEOVER_GRACE_MS};
@@ -35,6 +35,8 @@ use serde_json::Value;
 use super::Inner;
 use crate::way_in::WayIn;
 
+/// How often what is held is weighed.
+const TICK: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_millis(TAKEOVER_GRACE_MS);
 /// How long a machine has to say it was taken over before the hub no longer
 /// takes it to be.
@@ -78,20 +80,28 @@ struct Held {
     hands: BTreeMap<u64, Hand>,
     /// Since when no line holds it.
     left: Option<Instant>,
+    /// Its people may drive it no more: handed back at once, with no while to
+    /// come back in.
+    barred: bool,
     asked: Instant,
-    /// The machine said a person drives it.
+    /// The machine said a person drives it, since it was last asked to let
+    /// one.
     confirmed: bool,
 }
 
 /// Which lines drive which desktops.
 #[derive(Default)]
-struct Desktops(HashMap<Desktop, Held>);
+struct Desktops(BTreeMap<Desktop, Held>);
 
 impl Desktops {
     fn take(&mut self, at: Desktop, line: u64, member: MemberId, now: Instant) {
-        let held = self.0.entry(at).or_insert_with(|| Held { hands: BTreeMap::new(), left: None, asked: now, confirmed: false });
+        let held = self.0.entry(at).or_insert_with(|| Held { hands: BTreeMap::new(), left: None, barred: false, asked: now, confirmed: false });
         held.left = None;
+        held.barred = false;
         held.asked = now;
+        // What the machine said of the takeover before says nothing of this
+        // one: it has its while to hear of it.
+        held.confirmed = false;
         held.hands.entry(line).or_insert(Hand { member, seq: 0 });
     }
 
@@ -104,8 +114,23 @@ impl Desktops {
         }
     }
 
-    /// The desktop of `thread` that `line` drives, its input `seq` the next.
-    fn next_input(&mut self, line: u64, thread: &ThreadId, node: Option<&NodeId>, seq: u64) -> Result<NodeId, &'static str> {
+    /// The people `not` names may drive their desktops no more: one that is
+    /// left with nobody is handed back at once.
+    fn bar(&mut self, now: Instant, not: impl Fn(&MemberId, &ThreadId) -> bool) {
+        for ((_, thread), held) in &mut self.0 {
+            let had = held.hands.len();
+            held.hands.retain(|_, hand| !not(&hand.member, thread));
+            if held.hands.is_empty() && had > 0 {
+                held.left.get_or_insert(now);
+                held.barred = true;
+            }
+        }
+    }
+
+    /// Input `seq` of `line`'s for the desktop of `thread` it drives, passed
+    /// on by `pass`. Its number is taken only once it was: one that was
+    /// refused may be sent again.
+    fn next_input(&mut self, line: u64, thread: &ThreadId, node: Option<&NodeId>, seq: u64, pass: impl FnOnce(&NodeId) -> Result<(), &'static str>) -> Result<(), &'static str> {
         let mut theirs = self.0.iter_mut().filter(|((on, of), held)| of == thread && node.is_none_or(|node| node == on) && held.hands.contains_key(&line));
         let ((on, _), held) = theirs.next().ok_or(NOT_DRIVING)?;
         let hand = held.hands.get_mut(&line).ok_or(NOT_DRIVING)?;
@@ -113,8 +138,9 @@ impl Desktops {
         if seq <= hand.seq {
             return Err("that input was taken already");
         }
+        pass(on)?;
         hand.seq = seq;
-        Ok(on.clone())
+        Ok(())
     }
 
     /// Weighs what is held against what the machines say (`leases`): the
@@ -124,7 +150,7 @@ impl Desktops {
         // Taken over before this hub started, or by a line it lost count of.
         for (node, lease) in leases {
             if let Some(thread) = human(lease) {
-                let held = self.0.entry((node.clone(), thread)).or_insert_with(|| Held { hands: BTreeMap::new(), left: Some(now), asked: now, confirmed: true });
+                let held = self.0.entry((node.clone(), thread)).or_insert_with(|| Held { hands: BTreeMap::new(), left: Some(now), barred: false, asked: now, confirmed: true });
                 held.confirmed = true;
             }
         }
@@ -135,7 +161,7 @@ impl Desktops {
             if !theirs && lease.is_some() && (held.confirmed || now.duration_since(held.asked) >= CONFIRM_WITHIN) {
                 return false;
             }
-            if held.left.is_none_or(|at| now.duration_since(at) < GRACE) {
+            if !held.barred && held.left.is_none_or(|at| now.duration_since(at) < GRACE) {
                 return true;
             }
             if lease.is_some() {
@@ -152,6 +178,7 @@ impl Desktops {
 pub(super) struct Takeovers {
     desktops: Mutex<Desktops>,
     next: AtomicU64,
+    watching: OnceLock<()>,
 }
 
 impl Takeovers {
@@ -198,16 +225,18 @@ impl super::Nodes {
     pub(crate) fn cua_input(&self, line: u64, thread: &ThreadId, node: Option<&NodeId>, seq: u64, event: &CuaHumanInput) -> Result<(), String> {
         event.check()?;
         let inner = &self.inner;
-        let node = inner.cua_takeovers.desktops().next_input(line, thread, node, seq)?;
-        if !inner.takes_over(&node) {
-            return Err(AWAY.into());
-        }
-        let theirs = inner.remote_cua_lease(&node).is_some_and(|lease| lease.holder.as_ref() == Some(thread) && lease.controller == CuaController::Human);
-        if !theirs || !inner.cua_drives(&node, thread) {
-            return Err(NOT_IN_CONTROL.into());
-        }
-        let order = CuaInputOrder { thread: thread.clone(), seq, event: event.clone() };
-        if inner.outbox.send(&node, &HubFrame::CuaInput(order)) { Ok(()) } else { Err(AWAY.into()) }
+        let pass = |node: &NodeId| {
+            if !inner.takes_over(node) {
+                return Err(AWAY);
+            }
+            let theirs = inner.remote_cua_lease(node).is_some_and(|lease| lease.holder.as_ref() == Some(thread) && lease.controller == CuaController::Human);
+            if !theirs || !inner.cua_drives(node, thread) {
+                return Err(NOT_IN_CONTROL);
+            }
+            let order = CuaInputOrder { thread: thread.clone(), seq, event: event.clone() };
+            if inner.outbox.send(node, &HubFrame::CuaInput(order)) { Ok(()) } else { Err(AWAY) }
+        };
+        inner.cua_takeovers.desktops().next_input(line, thread, node, seq, pass).map_err(Into::into)
     }
 
     /// A screen's line closed: what it drove is handed back after a while.
@@ -251,8 +280,13 @@ impl Inner {
                 if !self.takes_over(&node) {
                     return Err(TOO_OLD);
                 }
-                self.cua_takeovers.desktops().take((node.clone(), thread.clone()), line, member.clone(), Instant::now());
-                if self.cua_hand(&node, thread, CuaController::Human) { Ok(()) } else { Err(AWAY) }
+                // Held once it was told: one that is away is in nobody's hands.
+                if !self.cua_hand(&node, thread, CuaController::Human) {
+                    return Err(AWAY);
+                }
+                self.cua_takeover_watch();
+                self.cua_takeovers.desktops().take((node, thread.clone()), line, member.clone(), Instant::now());
+                Ok(())
             }
             // Handed back already, or let go: there is nothing left to do.
             CuaController::Agent => {
@@ -267,9 +301,28 @@ impl Inner {
         }
     }
 
+    /// Weighs what is held every second from now on: begun with the first
+    /// machine that takes a takeover, whether or not it speaks remote computer
+    /// use.
+    pub(super) fn cua_takeover_watch(&self) {
+        let Some(inner) = self.remote_cua.inner() else { return };
+        if self.cua_takeovers.watching.set(()).is_err() {
+            return;
+        }
+        let weak = Arc::downgrade(&inner);
+        drop(inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(TICK).await;
+                let Some(inner) = weak.upgrade() else { break };
+                inner.cua_takeover_sweep().await;
+            }
+        });
+    }
+
     /// Hands back the desktops whose people are gone, or may drive them no
-    /// more. Every second, by the router of remote computer use.
-    pub(super) async fn cua_takeover_sweep(&self) {
+    /// more.
+    async fn cua_takeover_sweep(&self) {
         let of: HashSet<(MemberId, ThreadId)> = {
             let desktops = self.cua_takeovers.desktops();
             desktops.0.iter().flat_map(|((_, thread), held)| held.hands.values().map(|hand| (hand.member.clone(), thread.clone()))).collect()
@@ -279,8 +332,7 @@ impl Inner {
             if let Ok(weighed) = read.await {
                 let not: HashSet<(MemberId, ThreadId)> = weighed.into_iter().filter(|(may, _)| !may).map(|(_, who)| who).collect();
                 if !not.is_empty() {
-                    let barred = Instant::now().checked_sub(GRACE).unwrap_or_else(Instant::now);
-                    self.cua_takeovers.desktops().leave(barred, |(_, thread), _, hand| not.contains(&(hand.member.clone(), thread.clone())));
+                    self.cua_takeovers.desktops().bar(Instant::now(), |member, thread| not.contains(&(member.clone(), thread.clone())));
                 }
             }
         }
@@ -314,18 +366,32 @@ mod tests {
     fn input_is_a_hands_alone_and_each_once() {
         let mut desktops = Desktops::default();
         let (one, now) = (at(1), Instant::now());
-        assert_eq!(desktops.next_input(1, &one.1, None, 1), Err(NOT_DRIVING));
+        let given = |desktops: &mut Desktops, line, thread: &ThreadId, node: Option<&NodeId>, seq| {
+            let mut to = None;
+            desktops.next_input(line, thread, node, seq, |on| {
+                to = Some(on.clone());
+                Ok(())
+            })?;
+            Ok(to.unwrap())
+        };
+        assert_eq!(given(&mut desktops, 1, &one.1, None, 1), Err(NOT_DRIVING));
         desktops.take(one.clone(), 1, owner(), now);
-        assert_eq!(desktops.next_input(1, &one.1, None, 1), Ok(one.0.clone()));
-        assert!(desktops.next_input(1, &one.1, None, 1).is_err(), "sent again");
-        assert_eq!(desktops.next_input(1, &one.1, Some(&one.0), 5), Ok(one.0.clone()));
-        assert_eq!(desktops.next_input(2, &one.1, None, 6), Err(NOT_DRIVING), "another line of the same person's");
-        assert_eq!(desktops.next_input(1, &at(2).1, None, 6), Err(NOT_DRIVING), "another thread's");
+        assert_eq!(given(&mut desktops, 1, &one.1, None, 1), Ok(one.0.clone()));
+        assert!(given(&mut desktops, 1, &one.1, None, 1).is_err(), "sent again");
+        assert_eq!(given(&mut desktops, 1, &one.1, Some(&one.0), 5), Ok(one.0.clone()));
+        assert_eq!(given(&mut desktops, 2, &one.1, None, 6), Err(NOT_DRIVING), "another line of the same person's");
+        assert_eq!(given(&mut desktops, 1, &at(2).1, None, 6), Err(NOT_DRIVING), "another thread's");
         let elsewhere = NodeId::parse("nod_01JD0000000000000000000002").unwrap();
-        assert_eq!(desktops.next_input(1, &one.1, Some(&elsewhere), 6), Err(NOT_DRIVING));
+        assert_eq!(given(&mut desktops, 1, &one.1, Some(&elsewhere), 6), Err(NOT_DRIVING));
+        // One the machine was not given: its number is free still.
+        assert_eq!(desktops.next_input(1, &one.1, None, 6, |_| Err(AWAY)), Err(AWAY));
+        assert_eq!(given(&mut desktops, 1, &one.1, None, 6), Ok(one.0.clone()));
         // Taken over again by a line that drives it: its count goes on.
         desktops.take(one.clone(), 1, owner(), now);
-        assert!(desktops.next_input(1, &one.1, None, 5).is_err());
+        assert!(given(&mut desktops, 1, &one.1, None, 5).is_err());
+        // The same thread's on two machines, and none named: always the same.
+        desktops.take((elsewhere, one.1.clone()), 1, owner(), now);
+        assert_eq!(given(&mut desktops, 1, &one.1, None, 7), Ok(one.0));
     }
 
     #[test]
@@ -348,6 +414,51 @@ mod tests {
         // The order lost on its way: asked again, a while later.
         assert!(desktops.weigh(&human, now + 76 * SEC).is_empty());
         assert_eq!(desktops.weigh(&human, now + 91 * SEC), [one]);
+    }
+
+    /// Whoever may drive it no more is out at once, however young the clock
+    /// this runs on; someone else's hands keep it.
+    #[test]
+    fn a_desktop_whose_people_may_drive_it_no_more_is_handed_back_at_once() {
+        let mut desktops = Desktops::default();
+        let (one, now) = (at(1), Instant::now());
+        let human = says(&one, CuaController::Human);
+        let other = MemberId::parse("mem_01JD0000000000000000000002").unwrap();
+        desktops.take(one.clone(), 1, owner(), now);
+        desktops.take(one.clone(), 2, other.clone(), now);
+        desktops.bar(now, |member, thread| *member == other && *thread == one.1);
+        assert!(desktops.weigh(&human, now).is_empty(), "another's hands are on it");
+        desktops.bar(now, |_, thread| *thread == at(2).1);
+        assert!(desktops.weigh(&human, now).is_empty(), "another thread's");
+        desktops.bar(now, |member, _| *member == owner());
+        assert_eq!(desktops.next_input(1, &one.1, None, 1, |_| Ok(())), Err(NOT_DRIVING));
+        assert_eq!(desktops.weigh(&human, now), [one.clone()]);
+        // One whose line is gone has a while still, and who takes it over
+        // after one that was barred has theirs.
+        desktops.take(one.clone(), 3, owner(), now);
+        desktops.bar(now, |_, _| true);
+        desktops.take(one.clone(), 4, owner(), now);
+        desktops.leave(now, |_, _, _| true);
+        desktops.bar(now, |_, _| true);
+        assert!(desktops.weigh(&human, now).is_empty());
+    }
+
+    /// The machine has not heard of a second takeover yet, and still says the
+    /// agent drives: what it said of the first does not end the second.
+    #[test]
+    fn a_desktop_taken_over_again_has_a_while_to_say_so() {
+        let mut desktops = Desktops::default();
+        let (one, now) = (at(1), Instant::now());
+        let (agent, human) = (says(&one, CuaController::Agent), says(&one, CuaController::Human));
+        desktops.take(one.clone(), 1, owner(), now);
+        desktops.weigh(&human, now + SEC);
+        // Handed back at the machine, and taken over before a look at it.
+        desktops.take(one.clone(), 1, owner(), now + 2 * SEC);
+        assert!(desktops.weigh(&agent, now + 3 * SEC).is_empty());
+        assert_eq!(desktops.next_input(1, &one.1, None, 1, |_| Ok(())), Ok(()), "still theirs");
+        desktops.weigh(&human, now + 4 * SEC);
+        desktops.weigh(&agent, now + 5 * SEC);
+        assert!(desktops.0.is_empty(), "and over once it said so");
     }
 
     /// Taken over before the hub started: nobody it knows holds it.
@@ -376,7 +487,7 @@ mod tests {
         desktops.take(one.clone(), 1, owner(), now);
         desktops.weigh(&agent, now + CONFIRM_WITHIN);
         assert!(desktops.0.is_empty(), "it never said so");
-        assert_eq!(desktops.next_input(1, &one.1, None, 1), Err(NOT_DRIVING));
+        assert_eq!(desktops.next_input(1, &one.1, None, 1, |_| Ok(())), Err(NOT_DRIVING));
         // Its last line gone, and the machine too.
         desktops.take(one.clone(), 1, owner(), now);
         desktops.leave(now, |_, _, _| true);

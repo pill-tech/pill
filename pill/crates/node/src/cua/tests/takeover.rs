@@ -175,6 +175,172 @@ async fn a_persons_input_lands_on_the_picture_they_see() {
     assert_eq!(mock.ran("click"), 2);
 }
 
+/// What the node's own connection last took a picture of, by its window.
+fn pictured(mock: &Mock) -> Value {
+    mock.calls_with().into_iter().rfind(|call| call["name"] == "get_window_state" && call["agent"] == false).unwrap()["arguments"]["window_id"].clone()
+}
+
+/// A look of the agent's, at whatever it likes, moves neither the picture the
+/// person sees nor where their password goes; handed back, the frames are of
+/// where the agent is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_the_agent_looks_at_moves_what_a_person_drives() {
+    let Some(mock) = Mock::new("takeover-pinned") else { return };
+    let (runtime, recorded) = runtime(&mock).await;
+    in_an_app(&mock, &runtime).await;
+    runtime.set_watched([thread(1)]);
+    hand(&runtime, CuaController::Human).await;
+    assert!(runtime.take_frame(&thread(1)).await);
+
+    let typed = |count: usize| {
+        let (mock, runtime) = (&mock, &runtime);
+        async move {
+            does(runtime, CuaHumanInput::TypeText { text: "hunter2".into() });
+            does(runtime, click(1.0, 1.0));
+            for call in &hands(mock, count).await[count - 2..] {
+                assert_eq!(call["arguments"]["target"], json!({ "kind": "window", "pid": 42, "window_id": 88 }), "{call}");
+            }
+        }
+    };
+    settled(&runtime, "computer", json!({ "window": 90 })).await;
+    assert_eq!(followed(&runtime).0, Some((42, 90)), "where the agent is goes on being known");
+    // Before any other picture, and after one.
+    typed(2).await;
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(pictured(&mock), 88);
+    typed(4).await;
+    settled(&runtime, "browser", json!({})).await;
+    assert_ne!(followed(&runtime).0, Some((42, 90)));
+    assert!(runtime.take_frame(&thread(1)).await, "nor does it stop the picture");
+    assert_eq!(pictured(&mock), 88);
+    typed(6).await;
+    settled(&runtime, "get_desktop_state", json!({})).await;
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(recorded.pips.lock().unwrap().last().unwrap().target_kind, Some(CuaTargetKind::Window));
+    typed(8).await;
+
+    // What they copied is not the agent's to read.
+    let refused = runtime.call(&thread(1), call("clipboard_read", json!({}))).await;
+    assert!(held(&refused) && text(&refused).contains("clipboard"), "{refused}");
+    assert!(!mock.calls().contains(&"clipboard_read".to_owned()));
+
+    settled(&runtime, "computer", json!({ "window": 90 })).await;
+    let at = followed(&runtime).0;
+    assert!(at.is_some_and(|(_, window)| window == 90), "{at:?}");
+    hand(&runtime, CuaController::Agent).await;
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(pictured(&mock), 90, "the agent's own again");
+    assert_ne!(runtime.call(&thread(1), call("clipboard_read", json!({}))).await["isError"], true);
+}
+
+/// A step at the driver as the person takes over ends by itself: where it took
+/// the agent is not where the person is taken, unless they were nowhere yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_step_that_lands_after_moves_no_one_but_one_who_was_nowhere() {
+    let Some(mock) = Mock::new("takeover-lands") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    in_an_app(&mock, &runtime).await;
+    runtime.set_watched([thread(1)]);
+    std::fs::write(mock.dir.join("log/slow-computer"), "").unwrap();
+    let under_way = begun(&runtime, "computer", json!({ "window": 90, "actions": [{ "key": "tab" }] }));
+    ran(&mock, "computer", 2).await;
+    hand(&runtime, CuaController::Human).await;
+    std::fs::remove_file(mock.dir.join("log/slow-computer")).unwrap();
+    under_way.await.unwrap();
+    assert_eq!(followed(&runtime).0, Some((42, 90)));
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(pictured(&mock), 88);
+    hand(&runtime, CuaController::Agent).await;
+
+    // On its way into a browser from the desktop: no window is known.
+    settled(&runtime, "computer", json!({ "stop": true })).await;
+    std::fs::write(mock.dir.join("log/slow-browser"), "").unwrap();
+    let under_way = begun(&runtime, "browser", json!({ "profile": "isolated" }));
+    ran(&mock, "browser", 1).await;
+    hand(&runtime, CuaController::Human).await;
+    assert!(!runtime.take_frame(&thread(1)).await, "never the person's own desktop");
+    does(&runtime, CuaHumanInput::TypeText { text: "hunter2".into() });
+    does(&runtime, click(0.5, 0.5));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    std::fs::remove_file(mock.dir.join("log/slow-browser")).unwrap();
+    under_way.await.unwrap();
+    drop(runtime.where_look.lock().await);
+    assert_eq!(followed(&runtime).0, Some((9100, 91)));
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(pictured(&mock), 91);
+    settled(&runtime, "computer", json!({ "window": 90 })).await;
+    does(&runtime, CuaHumanInput::PressKey { key: "tab".into(), modifiers: vec![] });
+    // The first takeover's session ended, too.
+    let calls: Vec<Value> = hands(&mock, 2).await.into_iter().filter(|call| call["name"] != "end_session").collect();
+    assert_eq!((calls.len(), &calls[0]["name"], &calls[0]["arguments"]["target"]["window_id"]), (1, &json!("press_key"), &json!(91)), "what came while there was nowhere for it went nowhere");
+}
+
+/// The window the person drives closes: nothing more is aimed at it, nor at
+/// what takes its place before they were shown it, and never at the agent's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_that_closes_under_a_person_takes_no_more_of_their_points() {
+    let Some(mock) = Mock::new("takeover-closed") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    std::fs::write(mock.dir.join("log/packed"), "").unwrap();
+    settled(&runtime, "apps", json!({ "select": 9200 })).await;
+    settled(&runtime, "computer", json!({})).await;
+    assert_eq!(followed(&runtime).0, Some((9200, 92)));
+    runtime.set_watched([thread(1)]);
+    hand(&runtime, CuaController::Human).await;
+    assert!(runtime.take_frame(&thread(1)).await);
+    settled(&runtime, "computer", json!({ "window": 90 })).await;
+
+    std::fs::write(mock.dir.join("log/closed-92"), "").unwrap();
+    assert!(!runtime.take_frame(&thread(1)).await);
+    assert!(!runtime.take_frame(&thread(1)).await, "no other window of its app: no picture, not the agent's either");
+    does(&runtime, click(0.5, 0.5));
+    does(&runtime, CuaHumanInput::TypeText { text: "hunter2".into() });
+    // Another of its windows is there, which they have not seen.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(by_hand(&mock).is_empty(), "{:?}", by_hand(&mock));
+    std::fs::write(mock.dir.join("log/reopened-92"), "").unwrap();
+    does(&runtime, click(0.5, 0.5));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(by_hand(&mock).is_empty(), "{:?}", by_hand(&mock));
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(pictured(&mock), 192);
+    does(&runtime, click(0.5, 0.5));
+    assert_eq!(hands(&mock, 1).await[0]["arguments"]["target"], json!({ "kind": "window", "pid": 9200, "window_id": 192 }));
+}
+
+/// A picture that is not sent is none to point at: one taken as the desktop
+/// changed hands grounds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_that_was_not_sent_moves_no_point() {
+    let Some(mock) = Mock::new("takeover-unsent") else { return };
+    let (runtime, recorded) = runtime(&mock).await;
+    in_an_app(&mock, &runtime).await;
+    runtime.set_watched([thread(1)]);
+    std::fs::write(mock.dir.join("log/slow-get_window_state"), "").unwrap();
+    let taking = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.take_frame(&thread(1)).await }
+    });
+    ran(&mock, "get_window_state", 1).await;
+    hand(&runtime, CuaController::Human).await;
+    std::fs::remove_file(mock.dir.join("log/slow-get_window_state")).unwrap();
+    assert!(!taking.await.unwrap(), "taken for the agent's frames, as the person took over");
+    assert!(recorded.pips.lock().unwrap().is_empty());
+    let (session, _) = runtime.takeovers.pinned(&thread(1)).unwrap();
+    std::fs::write(mock.dir.join("log/slow-get_window_state"), "").unwrap();
+    let taking = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.take_frame(&thread(1)).await }
+    });
+    ran(&mock, "get_window_state", 2).await;
+    hand(&runtime, CuaController::Agent).await;
+    hand(&runtime, CuaController::Human).await;
+    std::fs::remove_file(mock.dir.join("log/slow-get_window_state")).unwrap();
+    assert!(!taking.await.unwrap(), "one of the takeover before");
+    assert_ne!(runtime.takeovers.pinned(&thread(1)).unwrap().0, session);
+    assert!(recorded.pips.lock().unwrap().is_empty());
+}
+
 /// With no picture taken yet, one is taken to point on; the desktop's own
 /// takes no word of front or behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

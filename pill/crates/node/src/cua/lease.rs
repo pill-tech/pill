@@ -170,9 +170,10 @@ impl CuaLeaseManager {
 
     /// A person takes over the desktop `thread` holds, or hands it back to
     /// its agent, which then has a whole idle time to go on. Whether that
-    /// changed who drives. Taken over again, it only counts as a sign of the
-    /// person; handed back with nobody there, or once the thread let go,
-    /// there is nothing to do.
+    /// changed who drives. Taken over again, nothing changes: only what the
+    /// person does ([`Self::touch_human`]) says they are still there, never a
+    /// screen left open that asks again by itself. Handed back with nobody
+    /// there, or once the thread let go, there is nothing to do either.
     pub fn takeover(&self, thread: &ThreadId, controller: CuaController, now: Millis) -> Result<bool, String> {
         let mut inner = self.locked();
         let holder = inner.holder.as_mut().filter(|holder| holder.thread == *thread);
@@ -181,7 +182,7 @@ impl CuaLeaseManager {
             (None, CuaController::Agent) => Ok(false),
             (Some(holder), CuaController::Human) => {
                 let taken = holder.human.is_none();
-                holder.human.get_or_insert(Human { since: now, last_active: Instant::now() }).last_active = Instant::now();
+                holder.human.get_or_insert(Human { since: now, last_active: Instant::now() });
                 Ok(taken)
             }
             (Some(holder), CuaController::Agent) => {
@@ -530,11 +531,9 @@ mod tests {
         lease.touch_human(&thread(1));
         tokio::time::advance(Duration::from_secs(299)).await;
         assert_eq!(lease.expire_human(), None, "they did something meanwhile");
-        lease.takeover(&thread(1), CuaController::Human, 4).unwrap();
-        tokio::time::advance(Duration::from_secs(299)).await;
-        assert_eq!(lease.expire_human(), None, "said again that they are there");
+        assert_eq!(lease.takeover(&thread(1), CuaController::Human, 4), Ok(false));
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(lease.expire_human(), Some(thread(1)));
+        assert_eq!(lease.expire_human(), Some(thread(1)), "a screen that asks again is no sign of them");
         assert!(lease.holds(&thread(1)) && !lease.is_human(&thread(1)), "handed back, never let go");
         tokio::time::advance(Duration::from_secs(59)).await;
         assert!(lease.expire_idle(5).is_empty(), "the agent has a whole idle time from then");

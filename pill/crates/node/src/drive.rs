@@ -479,15 +479,31 @@ pub async fn take(node: &Arc<Node>, frame: HubFrame, raw: String) {
     take_from(node, frame, raw, None).await;
 }
 
+/// What the person who took a thread's desktop over does on it, in the order it
+/// comes. None on a node that is stopping, nor in a sandbox (`sandbox`: its
+/// link says so), whose desktop is nobody's to take.
+pub(crate) fn take_cua_input(node: &Arc<Node>, order: pill_proto::cua::CuaInputOrder, sandbox: bool) {
+    if !(sandbox || node.shared.in_sandbox() || node.closing.load(std::sync::atomic::Ordering::Acquire)) {
+        node.shared.cua.take_input(order);
+    }
+}
+
 /// As [`take`], for a frame that came on the hub session `session`
 /// ([`crate::routines::RoutineSupervisor::begin_session`]): a routines'
 /// sync is taken only while that session is open.
-pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: Option<u64>) {
+pub async fn take_from(node: &Arc<Node>, frame: HubFrame, mut raw: String, session: Option<u64>) {
     // The hub's answer to a tool's call: to the call that waits, at once,
     // on a node that is stopping too (the line's reader takes them before
     // they get here; one that came this way anyway).
     if let HubFrame::ToolResult(result) = frame {
         take_tool_result(node, result);
+        return;
+    }
+    // What a person does on a desktop they took over (the line's reader takes
+    // it before it gets here; one that came this way anyway).
+    if let HubFrame::CuaInput(order) = frame {
+        zeroize::Zeroize::zeroize(&mut raw);
+        take_cua_input(node, order, false);
         return;
     }
     // A node that is stopping takes nothing more. What is not answered is
@@ -572,12 +588,6 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
     // The threads a screen has open: live frames go only to those.
     if let HubFrame::CuaWatch(watch) = frame {
         node.shared.cua.set_watched(watch.threads);
-        return;
-    }
-    // What the person who took a thread's desktop over does on it: in the order
-    // it comes, never behind a thread's orders.
-    if let HubFrame::CuaInput(order) = frame {
-        node.shared.cua.take_input(order);
         return;
     }
     // Remote computer use (`crate::cua::remote`): taken as they come, never

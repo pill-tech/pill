@@ -4964,6 +4964,9 @@ impl Inner {
                 mcp.link_up(id, conn, said, sandbox).await;
             }
         };
+        if said.iter().any(|f| f == pill_proto::cua::CUA_TAKEOVER_FEATURE) {
+            self.cua_takeover_watch();
+        }
         tokio::join!(self.remote_cua_link_up(id, conn, said, thread), mcp_up);
     }
 

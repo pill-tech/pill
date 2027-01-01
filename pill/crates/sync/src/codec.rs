@@ -138,13 +138,17 @@ pub fn decode_wiped<T: DeserializeOwned>(message: &[u8], most: usize) -> Result<
 
 /// Whether what a message was read as may hold a secret, so its bytes are
 /// written over once it is read: a command or a read that may carry one
-/// ([`guarded_command`], [`guarded_read`]), a secret form's frame, a device's
-/// new key (its token comes with it), or one that did not read (whatever it
-/// was).
+/// ([`guarded_command`], [`guarded_read`]), what a person types on a desktop
+/// they took over, a secret form's frame, a device's new key (its token comes
+/// with it), or one that did not read (whatever it was).
 pub(crate) fn holds_secrets(read: &Result<ClientFrame, Unread>) -> bool {
     match read {
         Ok(ClientFrame::Cmd(command)) => guarded_command(&command.name),
-        Ok(ClientFrame::Get(get)) => matches!(&get.what, Wanted::Read { name, .. } if guarded_read(name)),
+        Ok(ClientFrame::Get(get)) => match &get.what {
+            Wanted::Read { name, .. } => guarded_read(name),
+            Wanted::CuaInput { .. } => true,
+            _ => false,
+        },
         Ok(ClientFrame::SecretIntake(_) | ClientFrame::DeviceKeyAdd(_)) | Err(_) => true,
         Ok(_) => false,
     }
@@ -323,6 +327,9 @@ mod wiped_tests {
             assert!(matches!(&read, Ok(ClientFrame::Get(_))), "{name}: {read:?}");
             assert_eq!(holds_secrets(&read), holds, "{name}");
         }
+        let typed = read(serde_json::json!({ "t": "get", "req": 1, "what": "cua_input", "thread": "thr_01JD0000000000000000000001", "seq": 1, "event": { "kind": "type_text", "text": "hunter2" } }));
+        assert!(matches!(&typed, Ok(ClientFrame::Get(_))), "{typed:?}");
+        assert!(holds_secrets(&typed), "what a person types on a desktop they took over");
         let key = read(serde_json::json!({ "t": "device_key_add", "public_key": "BA", "token": "the-devices-own" }));
         assert!(matches!(&key, Ok(ClientFrame::DeviceKeyAdd(_))), "{key:?}");
         assert!(holds_secrets(&key), "the device's token comes with its key");

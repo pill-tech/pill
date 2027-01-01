@@ -143,9 +143,8 @@ async fn in_hand(screen: &mut AScreen, thread: &ThreadId, seq: u64) {
     while let Err(why) = screen.does(thread, seq, json!({ "kind": "press_key", "key": "tab" })).await {
         assert_eq!(why, NOT_IN_CONTROL);
         assert!(tokio::time::Instant::now() < until, "the hub hears who drives");
-        // Its number was taken with the refusal's.
+        // Sent again under its number: a refusal takes none.
         tokio::time::sleep(Duration::from_millis(20)).await;
-        return Box::pin(in_hand(screen, thread, seq + 1)).await;
     }
 }
 
@@ -226,6 +225,44 @@ async fn the_owner_drives_the_desktop_a_thread_holds_from_the_screen_that_took_i
     drop(phone);
     assert_eq!(told(&mut mac, &here).await, CuaController::Agent);
     assert!(gone.elapsed() >= Duration::from_secs(14), "it had a while to come back: {:?}", gone.elapsed());
+}
+
+/// An owner who is one no more while they drive is out at once, never after the
+/// while a lost line has; so it is on a machine that takes a takeover and
+/// speaks no remote computer use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_whose_access_goes_while_they_drive_is_out_at_once() {
+    let scratch = Scratch::new("cua-takeover-barred");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (id, key) = hub.pair("Studio");
+    let mut studio = machine(&hub, &id, &key, &["computer_use", CUA_TAKEOVER_FEATURE]).await;
+    let here = running(&mut client, &mut studio, &id).await;
+    let token = hub.cli(&["device", "A phone"])["token"].as_str().unwrap().to_owned();
+    let address = client.get("status", json!({}))["clients_address"].as_str().expect("where clients dial").to_owned();
+    let mut phone = AScreen::dial(&address, &token).await;
+    says(&mut studio, &here, CuaController::Agent).await;
+    let until = tokio::time::Instant::now() + QUICK;
+    while phone.hands(json!({ "thread": here, "mode": "human" })).await.is_err() {
+        assert!(tokio::time::Instant::now() < until);
+    }
+    assert_eq!(told(&mut studio, &here).await, CuaController::Human);
+    says(&mut studio, &here, CuaController::Human).await;
+    in_hand(&mut phone, &here, 1).await;
+    given(&mut studio).await;
+
+    // No command makes one a member only yet: written in.
+    {
+        let db = rusqlite::Connection::open(Config::at(&scratch.dir.join("hub")).record_path()).unwrap();
+        db.busy_timeout(QUICK).unwrap();
+        let changed = db.execute("UPDATE r_member SET body = json_set(body, '$.role', 'member') WHERE id = ?1", [&hub.owner]).unwrap();
+        assert_eq!(changed, 1);
+    }
+    let barred = tokio::time::Instant::now();
+    assert_eq!(told(&mut studio, &here).await, CuaController::Agent);
+    assert!(barred.elapsed() < Duration::from_secs(8), "with no while to come back: {:?}", barred.elapsed());
+    assert_eq!(phone.does(&here, 2, json!({ "kind": "focus_target" })).await.unwrap_err(), NOT_DRIVING);
 }
 
 /// Whoever is not the owner is refused before any machine is asked: an agent

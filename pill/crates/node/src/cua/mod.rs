@@ -1797,10 +1797,14 @@ impl CuaRuntime {
     }
 
     /// The window of the app `holder`'s agent works in, where only its process
-    /// `pid` is known: kept for the frames after this one.
-    async fn find_window(&self, observer: &mcp::McpClient, holder: &ThreadId, pid: u32) -> Option<(u32, u32)> {
+    /// `pid` is known: kept for the frames after this one. `human`: the session
+    /// of the person who drives, where it is their app ([`takeover`]).
+    async fn find_window(&self, observer: &mcp::McpClient, holder: &ThreadId, pid: u32, human: Option<&str>) -> Option<(u32, u32)> {
         let listed = observer.request("tools/call", json!({ "name": "list_windows", "arguments": { "pid": pid } }), OWNER_WAIT).await.ok()?;
         let (window, app) = actions::front_window(&listed, pid)?;
+        if let Some(human) = human {
+            return self.takeovers.found(human, pid, window, app);
+        }
         let mut pip = locked(&self.pip);
         // Its agent went elsewhere meanwhile, or named the window itself.
         let of = pip.threads.get_mut(holder).filter(|of| of.works == Works::App(Some(pid)) && of.target.is_none())?;
@@ -1835,6 +1839,9 @@ impl CuaRuntime {
         };
         tracing::debug!(why = %why, "no live frame of the window");
         if window_gone(&why) {
+            if let Some(human) = human {
+                self.takeovers.lost(human, (pid, window_id));
+            }
             let hold = locked(&self.holds).get(holder).copied();
             let before = {
                 let mut pip = locked(&self.pip);
@@ -1877,6 +1884,7 @@ impl CuaRuntime {
     /// window its agent works in, where that is known. Without one, it is the
     /// whole desktop, but none at all while the agent works in an app or a
     /// browser ([`Works::App`]): the person's desktop is not where it is.
+    /// While a person drives, it is of what they drive ([`takeover::Pin`]).
     pub async fn take_frame(self: &Arc<Self>, holder: &ThreadId) -> bool {
         if self.lease.holder().as_ref() != Some(holder) || !self.watched(holder) || !self.settings().streams_pip() {
             return false;
@@ -1885,15 +1893,17 @@ impl CuaRuntime {
         // The node asks the driver how it stands, or a permission's question
         // waits for the person: no frame this time.
         let Some(_one) = self.supervisor.try_observe() else { return false };
-        let human = self.takeovers.session_of(holder);
+        let (human, pin) = self.takeovers.pinned(holder).unzip();
+        let pin = pin.filter(takeover::Pin::known);
         let generation = self.supervisor.generation();
-        let (target, works) = {
+        let (target, works, agents_app) = {
             let mut pip = locked(&self.pip);
             pip.last_frame = Some(Instant::now());
-            pip.threads.get(holder).map(|of| (of.target, of.works)).unwrap_or_default()
+            let agents = pip.threads.get(holder).map(|of| (of.target, of.works, of.app.clone())).unwrap_or_default();
+            pin.as_ref().map_or(agents, |pin| (pin.target, pin.works, pin.app.clone()))
         };
         let target = match (target, works) {
-            (None, Works::App(Some(pid))) => self.find_window(&observer, holder, pid).await,
+            (None, Works::App(Some(pid))) => self.find_window(&observer, holder, pid, human.as_deref().filter(|_| pin.is_some())).await,
             (target, _) => target,
         };
         // The window the agent works in, as the OS draws it, even behind
@@ -1907,32 +1917,47 @@ impl CuaRuntime {
         let of_window = window_frame.is_some();
         let frame = match window_frame {
             Some(frame) => frame,
-            None if works != Works::Desktop => return false,
+            // Nor does a person who drives a window go from it to the desktop.
+            None if works != Works::Desktop || human.is_some() && target.is_some() => return false,
             None => match self.desktop_frame(&observer, human.as_deref()).await {
                 Some(frame) => frame,
                 None => return false,
             },
         };
-        if let Some(human) = &human {
-            self.takeovers.ground(human, generation, target.filter(|_| of_window), &frame);
-        }
-        // The desktop changed hands meanwhile: never shown to another thread.
-        if self.lease.holder().as_ref() != Some(holder) {
+        // The desktop changed hands meanwhile: never shown to another thread,
+        // nor what the agent is at as what a person drives, or the other way.
+        if self.lease.holder().as_ref() != Some(holder) || self.takeovers.session_of(holder) != human {
             return false;
         }
+        let Some(host) = self.host() else { return false };
+        // The last before it is sent: a person's points are never on a
+        // picture they were not.
+        if let Some(human) = &human {
+            if pin.is_none() {
+                self.takeovers.pin_late(human, target, works, agents_app);
+            }
+            if !self.takeovers.ground(human, generation, target.filter(|_| of_window), &frame) {
+                return false;
+            }
+        }
+        let pinned = self.takeovers.pinned(holder).map(|(_, pin)| pin).filter(|_| human.is_some());
         let (seq, label, app) = {
             let mut pip = locked(&self.pip);
             let of = pip.threads.entry(holder.clone()).or_default();
             // Its agent went elsewhere while this one was taken: never the
             // desktop once it is in an app, nor one window as another's.
-            let still = if of_window { of.target == target } else { of.works == Works::Desktop };
+            let still = human.is_some() || if of_window { of.target == target } else { of.works == Works::Desktop };
             if !still {
                 return false;
             }
             of.seq += 1;
-            (of.seq, of.label.clone(), of.app.clone())
+            let app = match pinned {
+                // Named since by the agent, where it is at the same window.
+                Some(pin) => pin.app.or_else(|| of.app.clone().filter(|_| of.target == pin.target)),
+                None => of.app.clone(),
+            };
+            (of.seq, of.label.clone(), app)
         };
-        let Some(host) = self.host() else { return false };
         host.pip(CuaPipFrameEvent {
             thread_id: holder.clone(),
             seq,
@@ -2412,7 +2437,7 @@ impl CuaRuntime {
     /// Whether a call of `thread`'s agent does more than look while a person
     /// drives its desktop.
     fn held_back(&self, thread: &ThreadId, tool: &str, arguments: &Value) -> bool {
-        self.lease.is_human(thread) && !only_reads(tool, arguments)
+        self.lease.is_human(thread) && takeover::waits(tool, arguments)
     }
 
     /// The agent let go of its app (`computer`'s `stop: true`): the desktop is

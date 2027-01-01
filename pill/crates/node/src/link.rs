@@ -2849,6 +2849,13 @@ where
                             crate::vault_fill::take_login(&node, order);
                         }
                     }
+                    // What a person does on a desktop they took over: its text,
+                    // which holds what they type, wiped at once, and taken
+                    // here in the order it came, never behind the orders.
+                    Ok(HubFrame::CuaInput(order)) => {
+                        zeroize::Zeroize::zeroize(&mut text);
+                        crate::drive::take_cua_input(&node, order, sandbox);
+                    }
                     // A password manager's probe, pull or push (VS-1): its
                     // text (a pull's credential, a push's item) wiped at
                     // once, run beside the orders, refused in a sandbox.

@@ -458,6 +458,24 @@ pub enum CuaHumanInput {
     FocusTarget,
 }
 
+impl CuaHumanInput {
+    /// Writes over what was typed.
+    fn wipe(&mut self) {
+        match self {
+            CuaHumanInput::TypeText { text } => zeroize::Zeroize::zeroize(text),
+            CuaHumanInput::PressKey { key, .. } => zeroize::Zeroize::zeroize(key),
+            _ => {}
+        }
+    }
+}
+
+/// What was typed is written over in memory as the input goes.
+impl Drop for CuaHumanInput {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 impl std::fmt::Debug for CuaHumanInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -514,7 +532,8 @@ impl CuaHumanInput {
 }
 
 /// Whether `key` names a key: one character that is written, or a name in
-/// small letters, digits and `_` (`enter`, `page_down`, `f5`).
+/// small letters, digits and `_`, as the driver has it on every system
+/// (`enter`, `pagedown`, `f5`; `delete` is the one that deletes forward).
 pub fn human_key(key: &str) -> bool {
     if key.is_empty() || key.len() > HUMAN_KEY_MOST {
         return false;
@@ -1071,6 +1090,10 @@ mod tests {
     #[test]
     fn what_a_person_types_is_never_in_debug() {
         const TYPED: &str = "hunter2-correct-horse";
+        for mut event in [CuaHumanInput::TypeText { text: TYPED.into() }, CuaHumanInput::PressKey { key: "h".into(), modifiers: vec![] }] {
+            event.wipe();
+            assert!(matches!(&event, CuaHumanInput::TypeText { text: left } | CuaHumanInput::PressKey { key: left, .. } if left.is_empty()), "written over as it goes");
+        }
         let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
         let event = CuaHumanInput::TypeText { text: TYPED.into() };
         assert_eq!(format!("{event:?}"), "TypeText { 21 characters }");

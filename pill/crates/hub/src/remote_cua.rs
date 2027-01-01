@@ -179,7 +179,7 @@ impl Router {
         let _ = self.me.set(Arc::downgrade(inner));
     }
 
-    fn inner(&self) -> Option<Arc<Inner>> {
+    pub(super) fn inner(&self) -> Option<Arc<Inner>> {
         self.me.get().and_then(Weak::upgrade)
     }
 
@@ -224,7 +224,6 @@ impl Router {
                 let Some(inner) = weak.upgrade() else { break };
                 inner.remote_cua_sweep();
                 inner.remote_cua_settle_ahead().await;
-                inner.cua_takeover_sweep().await;
                 if kicked || last.is_none_or(|at| at.elapsed() >= RECOMPUTE_EVERY) {
                     last = Some(Instant::now());
                     inner.remote_cua_recompute(None).await;

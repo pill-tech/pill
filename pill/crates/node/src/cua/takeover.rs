@@ -20,6 +20,12 @@
 //! goes to what that picture is of ([`Grounding`]), a window or the desktop;
 //! with no picture it goes nowhere.
 //!
+//! **What they drive** is where the agent was as they took over ([`Pin`]), and
+//! stays that: a look of the agent's at another window moves neither the
+//! picture nor where a password is typed. Where the agent is goes on being
+//! followed beside it, for when the desktop is handed back. A window that closes
+//! gives way to another of its own app alone.
+//!
 //! **What they type** goes to the driver in a buffer wiped when dropped, as a
 //! vaulted login's does ([`super::secret_fill`]), and is in no log line.
 //!
@@ -39,7 +45,7 @@ use zeroize::Zeroizing;
 
 use super::actions::{self, Frame};
 use super::mcp::{McpClient, McpError};
-use super::{BUSY_ASKS, CuaRuntime, FRAME_WAIT, Sent, Works, busy_refusal, locked, session_for};
+use super::{BUSY_ASKS, CuaRuntime, FRAME_WAIT, Sent, Works, busy_refusal, locked, only_reads, session_for};
 use crate::node::now_ms;
 
 /// The most inputs that wait for the ones before them.
@@ -51,6 +57,8 @@ const INPUT_WAIT: Duration = Duration::from_secs(30);
 const HELD_BACK: &str = r#"{"code":"human_in_control","message":"a person is in control of this screen: your input is held back until they hand it back. Looking goes on (`apps({})`, `computer({})`, `browser({})`). Wait for them to hand back before acting again."}"#;
 /// Why the agent's `computer({ stop: true })` is.
 const STOP_HELD: &str = r#"{"code":"human_in_control","message":"a person is in control of this screen: it is not stopped until they hand it back."}"#;
+/// Why its look at the clipboard is, which may hold what the person copied.
+const CLIPBOARD_HELD: &str = r#"{"code":"human_in_control","message":"a person is in control of this screen: its clipboard is not read until they hand it back."}"#;
 /// What a step held back as it was about to be sent says in the thread.
 pub(super) const HELD_BACK_STEP: &str = "A person took control before this was done.";
 
@@ -58,9 +66,53 @@ pub(super) const HELD_BACK_STEP: &str = "A person took control before this was d
 /// the same window may take in front.
 const WANTS_FRONT: [&str; 4] = ["background_unavailable", "foreground_required", "background_occluded", "target_occluded"];
 
+fn reads_clipboard(tool: &str) -> bool {
+    tool.trim().eq_ignore_ascii_case("clipboard_read")
+}
+
+/// Whether a call of the agent's waits while a person drives: all but one that
+/// only looks at the screen.
+pub(super) fn waits(tool: &str, arguments: &Value) -> bool {
+    !only_reads(tool, arguments) || reads_clipboard(tool)
+}
+
 /// What the agent is told of a call held back while a person drives.
 pub(super) fn refusal(tool: &str, arguments: &Value) -> &'static str {
-    if tool.trim().eq_ignore_ascii_case("computer") && actions::stops(arguments) { STOP_HELD } else { HELD_BACK }
+    match tool {
+        _ if reads_clipboard(tool) => CLIPBOARD_HELD,
+        _ if tool.trim().eq_ignore_ascii_case("computer") && actions::stops(arguments) => STOP_HELD,
+        _ => HELD_BACK,
+    }
+}
+
+/// What the person drives: where the agent was as they took over, whatever it
+/// looks at since.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Pin {
+    /// The three as `ThreadPip` has them.
+    pub(super) target: Option<(u32, u32)>,
+    pub(super) works: Works,
+    pub(super) app: Option<String>,
+    /// They were sent no picture of it yet, and saw none before they took
+    /// over: a point of theirs was meant for something else.
+    unseen: bool,
+}
+
+impl Pin {
+    fn of(target: Option<(u32, u32)>, works: Works, app: Option<String>) -> Pin {
+        Pin { target, works, app, unseen: target.is_none() && works != Works::Desktop }
+    }
+
+    /// Whether it is known at all: an agent taken over as it went into an app
+    /// was nowhere yet.
+    pub(super) fn known(&self) -> bool {
+        self.target.is_some() || self.works != Works::App(None)
+    }
+
+    /// Whether a picture of `of` (a window; none: the desktop) is one of it.
+    fn is(&self, of: Option<(u32, u32)>) -> bool {
+        self.target == of && (of.is_some() || self.works == Works::Desktop)
+    }
 }
 
 /// What a point of the person's is on: the picture last taken for them.
@@ -89,12 +141,12 @@ enum Act {
 }
 
 impl Act {
-    fn of(event: CuaHumanInput) -> Act {
-        match event {
-            CuaHumanInput::TypeText { text } => Act::Text(Zeroizing::new(text)),
+    fn of(mut event: CuaHumanInput) -> Act {
+        match &mut event {
+            CuaHumanInput::TypeText { text } => Act::Text(Zeroizing::new(std::mem::take(text))),
             // One character, with nothing held: typed, on every keyboard.
-            CuaHumanInput::PressKey { key, modifiers } if modifiers.is_empty() && key.chars().count() == 1 => Act::Text(Zeroizing::new(key)),
-            other => Act::Input(other),
+            CuaHumanInput::PressKey { key, modifiers } if modifiers.is_empty() && key.chars().count() == 1 => Act::Text(Zeroizing::new(std::mem::take(key))),
+            _ => Act::Input(event),
         }
     }
 
@@ -117,6 +169,8 @@ struct Taken {
     waiting: VecDeque<Act>,
     /// Told of each input, and of the end.
     wake: Arc<Notify>,
+    pin: Pin,
+    /// Of `pin` always.
     grounding: Option<Grounding>,
 }
 
@@ -143,11 +197,60 @@ impl Takeovers {
         locked(&self.now).as_ref().filter(|taken| taken.thread == *thread).map(|taken| taken.session.clone())
     }
 
-    /// A picture was taken in `session`: the person's points are on it. One of
-    /// no size is none.
-    pub(super) fn ground(&self, session: &str, generation: u64, of: Option<(u32, u32)>, frame: &Frame) {
-        let grounding = (frame.width > 0 && frame.height > 0).then_some(Grounding { of, width: frame.width, height: frame.height, generation });
-        self.with(session, |taken| taken.grounding = grounding);
+    /// That session, and what the person drives in it.
+    pub(super) fn pinned(&self, thread: &ThreadId) -> Option<(String, Pin)> {
+        locked(&self.now).as_ref().filter(|taken| taken.thread == *thread).map(|taken| (taken.session.clone(), taken.pin.clone()))
+    }
+
+    /// What the person drives is known only now: where the agent was going as
+    /// they took over. Never another place than one known already.
+    pub(super) fn pin_late(&self, session: &str, target: Option<(u32, u32)>, works: Works, app: Option<String>) {
+        self.with(session, |taken| {
+            if !taken.pin.known() {
+                taken.pin = Pin { unseen: true, ..Pin::of(target, works, app) };
+            }
+        });
+    }
+
+    /// The window of the app `pid` the person drives, where only the app was
+    /// known.
+    pub(super) fn found(&self, session: &str, pid: u32, window: u32, app: Option<String>) -> Option<(u32, u32)> {
+        self.with(session, |taken| {
+            let pin = &mut taken.pin;
+            if pin.works == Works::App(Some(pid)) && pin.target.is_none() {
+                pin.target = Some((pid, window));
+                pin.app = pin.app.take().or(app);
+            }
+            pin.target.filter(|(of, _)| *of == pid)
+        })
+        .flatten()
+    }
+
+    /// `window` is gone: where the person drove it, nothing of theirs goes to
+    /// it any more, and another window of its app is looked for.
+    pub(super) fn lost(&self, session: &str, window: (u32, u32)) {
+        self.with(session, |taken| {
+            if taken.pin.target == Some(window) {
+                taken.pin = Pin { target: None, works: Works::App(Some(window.0)), app: taken.pin.app.take(), unseen: true };
+                taken.grounding = None;
+            }
+        });
+    }
+
+    /// A picture taken in `session` goes to the person: their points are on it
+    /// from now on. Not one of anything but what they drive, whose points
+    /// would land elsewhere. One of no size is none to point at. Whether it is
+    /// one to send.
+    pub(super) fn ground(&self, session: &str, generation: u64, of: Option<(u32, u32)>, frame: &Frame) -> bool {
+        self.with(session, |taken| {
+            if !taken.pin.is(of) {
+                return false;
+            }
+            taken.grounding = (frame.width > 0 && frame.height > 0).then_some(Grounding { of, width: frame.width, height: frame.height, generation });
+            taken.pin.unseen &= taken.grounding.is_none();
+            true
+        })
+        .unwrap_or(false)
     }
 
     fn next(&self, session: &str) -> Next {
@@ -185,7 +288,8 @@ impl Takeovers {
 /// What the driver is asked for one input, but for what is typed: its tool and
 /// the arguments, a scroll both ways being two calls. (cua-driver 0.87.0's
 /// `click` calls what is held `modifier`, its `press_key` `modifiers`; `cmd` is
-/// the one name of that key it knows on every system.)
+/// the one name of that key it knows on every system, and `del` that of the key
+/// that deletes forward: its `delete` is a Mac's Backspace.)
 fn calls_of(input: &CuaHumanInput, on: &Grounding, session: &str) -> Vec<(&'static str, Value)> {
     let mut calls = match input {
         CuaHumanInput::Click { x, y, button, count, modifiers } => {
@@ -209,7 +313,7 @@ fn calls_of(input: &CuaHumanInput, on: &Grounding, session: &str) -> Vec<(&'stat
                 .collect()
         }
         CuaHumanInput::PressKey { key, modifiers } => {
-            let mut args = json!({ "key": key });
+            let mut args = json!({ "key": if key == "delete" { "del" } else { key } });
             if !modifiers.is_empty() {
                 args["modifiers"] = json!(modifiers);
             }
@@ -272,13 +376,16 @@ impl CuaRuntime {
         if controller == CuaController::Human && self.off_now() {
             return Err("computer use is turned off on this machine".into());
         }
+        // Where the agent is now, before it is held back: what it is at since
+        // moves nothing of the person's.
+        let pin = locked(&self.pip).threads.get(thread).map(|of| Pin::of(of.target, of.works, of.app.clone())).unwrap_or_default();
         let changed = self.lease.takeover(thread, controller, now_ms())?;
         if controller == CuaController::Human && self.takeovers.session_of(thread).is_none() {
             let Some(hold) = self.hold_of(thread) else { return Err("this thread let the desktop go".into()) };
             let nth = self.takeovers.nth.fetch_add(1, Ordering::Relaxed) + 1;
             let session = format!("{}-{nth}", session_for(thread, hold, None).replacen("pill-", "pill-human-", 1));
             let wake = Arc::new(Notify::new());
-            let taken = Taken { thread: thread.clone(), session: session.clone(), waiting: VecDeque::new(), wake: wake.clone(), grounding: None };
+            let taken = Taken { thread: thread.clone(), session: session.clone(), waiting: VecDeque::new(), wake: wake.clone(), pin, grounding: None };
             if let Some(before) = locked(&self.takeovers.now).replace(taken) {
                 before.wake.notify_one();
             }
@@ -429,19 +536,23 @@ impl CuaRuntime {
 
     /// What an input acts on: what the picture the person sees is of. With
     /// none taken for them yet, or by a driver that ended since, one is taken
-    /// now; where none can be, only what needs no point may still go to the
-    /// window the agent works in.
+    /// now; where none can be, only what needs no point may still go to what
+    /// they drive ([`Pin`]).
     async fn grounded(self: &Arc<Self>, thread: &ThreadId, session: &str, generation: u64, client: &McpClient, act: &Act) -> Result<Grounding, String> {
-        let known = self.takeovers.with(session, |taken| taken.grounding.clone()).flatten().filter(|on| on.generation == generation);
-        if let Some(known) = known {
+        let (pin, known) = self.takeovers.with(session, |taken| (taken.pin.clone(), taken.grounding.clone())).ok_or("nobody drives this desktop now")?;
+        if let Some(known) = known.filter(|on| on.generation == generation && pin.is(on.of)) {
             return Ok(known);
         }
-        let (target, works) = locked(&self.pip).threads.get(thread).map(|of| (of.target, of.works)).unwrap_or_default();
-        let target = match (target, works) {
-            (None, Works::App(Some(pid))) => self.find_window(client, thread, pid).await,
+        let works = pin.works;
+        let target = match (pin.target, works) {
+            (None, Works::App(Some(pid))) => self.find_window(client, thread, pid, Some(session)).await,
             (target, _) => target,
         };
         if matches!(act, Act::Input(input) if input.points()) {
+            // Aimed at what was there before: never at what took its place.
+            if pin.unseen {
+                return Err("the person was shown no picture of this window yet".into());
+            }
             let frame = match target {
                 Some(window) => self.window_frame(client, thread, window, Some(session)).await,
                 None if works == Works::Desktop => self.desktop_frame(client, Some(session)).await,
@@ -452,7 +563,7 @@ impl CuaRuntime {
             return self.takeovers.with(session, |taken| taken.grounding.clone()).flatten().ok_or_else(|| "there is no picture of the desktop to point at".into());
         }
         if target.is_none() && works != Works::Desktop {
-            return Err("the window the agent works in is not known".into());
+            return Err("the window to do it in is not known".into());
         }
         Ok(Grounding { of: target, width: 0, height: 0, generation })
     }
@@ -533,6 +644,7 @@ mod tests {
             one(&CuaHumanInput::PressKey { key: "c".into(), modifiers: vec!["ctrl".into()] }, &WINDOW),
             [("press_key", json!({ "key": "c", "modifiers": ["ctrl"], "session": "s", "target": window }))]
         );
+        assert_eq!(one(&CuaHumanInput::PressKey { key: "delete".into(), modifiers: vec![] }, &WINDOW)[0].1["key"], "del", "never a Mac's Backspace");
         assert_eq!(one(&CuaHumanInput::FocusTarget, &WINDOW), [("bring_to_front", json!({ "pid": 42, "window_id": 7, "session": "s" }))]);
         assert!(one(&CuaHumanInput::FocusTarget, &DESKTOP).is_empty(), "the desktop is always in front");
         assert!(one(&CuaHumanInput::TypeText { text: "x".into() }, &WINDOW).is_empty(), "never made into a value");
@@ -556,7 +668,7 @@ mod tests {
     fn taken() -> (Takeovers, ThreadId) {
         let thread = ThreadId::parse("thr_01M9ECNYV31QHP2887N7N10831").unwrap();
         let takeovers = Takeovers::default();
-        *locked(&takeovers.now) = Some(Taken { thread: thread.clone(), session: "s".into(), waiting: VecDeque::new(), wake: Arc::default(), grounding: None });
+        *locked(&takeovers.now) = Some(Taken { thread: thread.clone(), session: "s".into(), waiting: VecDeque::new(), wake: Arc::default(), pin: Pin::of(Some((42, 7)), Works::App(Some(42)), None), grounding: None });
         (takeovers, thread)
     }
 
@@ -604,9 +716,38 @@ mod tests {
         assert_eq!(takeovers.with("s", |taken| taken.grounding.clone()).flatten(), None);
     }
 
+    /// Nor is a picture of anything but what they drive, and none outlives its
+    /// window.
+    #[test]
+    fn points_are_on_what_the_person_drives_alone() {
+        let (takeovers, thread) = taken();
+        let frame = Frame { mime_type: "image/jpeg".into(), width: 800, height: 480, data_base64: "AA".into() };
+        let on = || takeovers.with("s", |taken| taken.grounding.clone()).flatten();
+        assert!(takeovers.ground("s", 1, Some((42, 7)), &frame));
+        for other in [Some((42, 8)), Some((43, 7)), None] {
+            assert!(!takeovers.ground("s", 1, other, &frame), "{other:?}");
+            assert_eq!(on(), Some(WINDOW), "{other:?}");
+        }
+        takeovers.pin_late("s", Some((50, 1)), Works::App(Some(50)), None);
+        takeovers.lost("s", (50, 1));
+        assert_eq!(on(), Some(WINDOW), "what is known stays, another's end or not");
+
+        takeovers.lost("s", (42, 7));
+        assert_eq!(on(), None);
+        let pin = || takeovers.pinned(&thread).unwrap().1;
+        assert_eq!(pin(), Pin { target: None, works: Works::App(Some(42)), app: None, unseen: true });
+        assert!(!takeovers.ground("s", 1, Some((42, 7)), &frame) && !takeovers.ground("s", 1, None, &frame), "a late picture of it, nor the desktop's");
+        assert_eq!(takeovers.found("s", 50, 1, None), None, "another app's");
+        assert_eq!(takeovers.found("s", 42, 8, Some("Notes".into())), Some((42, 8)));
+        assert!(pin().unseen, "no picture of it was sent yet");
+        assert!(takeovers.ground("s", 1, Some((42, 8)), &frame));
+        assert_eq!((pin().unseen, pin().app), (false, Some("Notes".into())));
+    }
+
     #[test]
     fn a_held_back_call_says_who_has_the_screen() {
-        for (tool, args, says) in [("computer", json!({ "stop": true }), "it is not stopped"), ("computer", json!({ "actions": [{}] }), "held back"), ("click", json!({}), "held back")] {
+        assert!(waits("Clipboard_Read ", &json!({})) && !waits("get_window_state", &json!({})));
+        for (tool, args, says) in [("clipboard_read", json!({}), "clipboard"), ("computer", json!({ "stop": true }), "it is not stopped"), ("computer", json!({ "actions": [{}] }), "held back"), ("click", json!({}), "held back")] {
             let said: Value = serde_json::from_str(refusal(tool, &args)).unwrap();
             assert_eq!(said["code"], "human_in_control");
             assert!(said["message"].as_str().unwrap().contains(says), "{tool}");
