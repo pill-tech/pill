@@ -6,7 +6,7 @@
 //! Run with `cargo test -p pill-plugin --test mcp_triggers_w3v3b`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{writes_by_name, IntegrationManifest, TriggerKind, TriggerOrder, TriggerSpec};
 use pill_proto::integrations_exec::{allowed_fields, check_polled_tool, field_allowed, fill_tool_args, fill_trigger_args, proxied_escaping_word_with, EscapeOptions};
@@ -163,8 +163,20 @@ fn answers(folder: &str, id: &str) -> (Value, Option<Value>) {
     }
 }
 
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+fn folder_of(id: &str) -> PathBuf {
+    match id {
+        "google-analytics" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-analytics"),
+        "google-search-console" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-search-console"),
+        "google-workspace" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace"),
+        "riverside" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/riverside"),
+        "shopify" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/shopify"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
+}
+
 fn read(folder: &str, file: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join(file);
+    let path = folder_of(folder).join(file);
     std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
 }
 

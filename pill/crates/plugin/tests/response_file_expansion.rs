@@ -55,7 +55,7 @@
 //! Azure (`@-`) and hledger (`@`) already ship theirs; they are checked in
 //! `integration_manifest.rs` and `blocked_arg_prefixes.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest};
 use serde_json::{json, Value};
@@ -65,11 +65,27 @@ fn v(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_owned()).collect()
 }
 
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+fn folder_of(id: &str) -> PathBuf {
+    match id {
+        "ffmpeg" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/ffmpeg"),
+        "imagemagick" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/imagemagick"),
+        "mustang" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/mustang"),
+        "ocrmypdf" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/ocrmypdf"),
+        "qpdf" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/qpdf"),
+        "samtools" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/samtools"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
+}
+
 fn shipped(slug: &str) -> IntegrationManifest {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(slug);
-    let raw = std::fs::read_to_string(dir.join("pill-plugin.json")).unwrap_or_else(|err| panic!("{slug} ships: {err}"));
+    read(&folder_of(slug))
+}
+
+fn read(dir: &Path) -> IntegrationManifest {
+    let raw = std::fs::read_to_string(dir.join("pill-plugin.json")).unwrap_or_else(|err| panic!("{} ships: {err}", dir.display()));
     let manifest = IntegrationManifest::from_json(&raw).expect("parses");
-    manifest.check(Some(&dir), true).expect("valid as shipped");
+    manifest.check(Some(dir), true).expect("valid as shipped");
     manifest
 }
 
@@ -269,12 +285,12 @@ fn the_clis_that_read_stdin_as_files_or_commands_deny_it() {
         .flatten()
         .filter(|entry| entry.path().join("pill-plugin.json").is_file())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|folder| shipped(folder).runtime.deny_stdin())
+        .filter(|folder| read(&dir.join(folder)).runtime.deny_stdin())
         .collect();
     denied.sort();
     assert_eq!(denied, v(&["ffmpeg", "imagemagick", "mustang", "qpdf", "samtools", "tesseract-ocr"]));
     for folder in &denied {
-        let manifest = shipped(folder);
+        let manifest = read(&dir.join(folder));
         assert!(!manifest.runtime.allow_read_only_stdin(), "{folder}");
         for &tier in &manifest.runtime.capability_tiers {
             assert!(manifest.runtime.refuses_stdin_at(Some(tier)), "{folder} {tier:?}");

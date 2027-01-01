@@ -6,7 +6,7 @@
 //! Run with `cargo test -p pill-plugin --test mcp_triggers_w3g5`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{writes_by_name, IntegrationManifest, TriggerKind, TriggerOrder, TriggerParamKind, TriggerSpec};
 use pill_proto::integrations_exec::{check_polled_tool, fill_tool_args};
@@ -129,8 +129,23 @@ fn answers(folder: &str, id: &str) -> (Value, Option<Value>) {
     }
 }
 
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+fn folder_of(id: &str) -> PathBuf {
+    match id {
+        "dropbox-sign" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/dropbox-sign"),
+        "elevenlabs" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/elevenlabs"),
+        "growthbook" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/growthbook"),
+        "launchdarkly" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/launchdarkly"),
+        "neon" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/neon"),
+        "splunk" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/splunk"),
+        "statsig" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/statsig"),
+        "supabase" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/supabase"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
+}
+
 fn read(folder: &str, file: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join(file);
+    let path = folder_of(folder).join(file);
     std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
 }
 

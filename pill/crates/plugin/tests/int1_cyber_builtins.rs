@@ -5,7 +5,7 @@
 //! per-level pins (provider and subcommand lists, offline switch, registry
 //! guard) are the ones audited.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest};
 use pill_plugin::runner::{check_blocked_arg_prefixes, check_blocked_arg_substrings, check_blocked_dotted_flags, check_blocked_flags_for_tier, check_blocked_subcommands};
@@ -14,8 +14,25 @@ const READ_ONLY: CapabilityTier = CapabilityTier::ReadOnly;
 const STANDARD: CapabilityTier = CapabilityTier::Standard;
 const ADMIN: CapabilityTier = CapabilityTier::Admin;
 
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+fn folder_of(id: &str) -> PathBuf {
+    match id {
+        "betterleaks" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/betterleaks"),
+        "burp-suite" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/burp-suite"),
+        "cosign" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/cosign"),
+        "foundry" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/foundry"),
+        "opengrep" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/opengrep"),
+        "osv-scanner" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/osv-scanner"),
+        "prowler" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/prowler"),
+        "trivy" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/trivy"),
+        "yara-x" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/yara-x"),
+        "zizmor" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zizmor"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
+}
+
 fn shipped(folder: &str) -> IntegrationManifest {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder);
+    let dir = folder_of(folder);
     let raw = std::fs::read_to_string(dir.join("pill-plugin.json")).unwrap_or_else(|err| panic!("{folder} ships: {err}"));
     let manifest = IntegrationManifest::from_json(&raw).unwrap_or_else(|err| panic!("{folder}: {err}"));
     manifest.check(Some(&dir), true).unwrap_or_else(|why| panic!("{folder} is valid as shipped: {why:?}"));

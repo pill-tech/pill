@@ -4374,8 +4374,12 @@ async fn a_yes_never_follows_a_profile_off_the_machine_weighed() {
 /// whose key the hub keeps, or a program on a machine, each with the one
 /// secret `api_key`.
 fn askdesk(hosted: bool) -> crate::custom_plugins::StoredCustomPlugin {
-    let from = if hosted { AT_THE_HUB } else { ON_A_MACHINE };
-    let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(from).join("pill-plugin.json");
+    // AT_THE_HUB's or ON_A_MACHINE's, each path whole, for the merge train's guard of what tests read.
+    let at = if hosted {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/browser-use-cloud/pill-plugin.json")
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/perplexity/pill-plugin.json")
+    };
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
     for (key, value) in [("id", ASKDESK), ("name", "Askdesk"), ("publisher", "Example"), ("tier", "custom")] {
         manifest[key] = json!(value);

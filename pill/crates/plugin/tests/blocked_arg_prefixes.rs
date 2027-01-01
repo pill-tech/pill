@@ -185,16 +185,12 @@ async fn the_runner_refuses_before_anything_starts_and_setup_steps_are_the_hosts
     assert_eq!(exec_setup_step(request).await.unwrap().stdout_text().trim(), argv.join(" "));
 }
 
-fn shipped(slug: &str) -> IntegrationManifest {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(slug);
-    let raw = std::fs::read_to_string(dir.join("pill-plugin.json")).unwrap_or_else(|err| panic!("{slug} ships: {err}"));
+fn seqkit() -> IntegrationManifest {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/seqkit");
+    let raw = std::fs::read_to_string(dir.join("pill-plugin.json")).unwrap_or_else(|err| panic!("seqkit ships: {err}"));
     let manifest = IntegrationManifest::from_json(&raw).expect("parses");
     manifest.check(Some(&dir), true).expect("valid as shipped");
     manifest
-}
-
-fn seqkit() -> IntegrationManifest {
-    shipped("seqkit")
 }
 
 fn refused(manifest: &IntegrationManifest, argv: &[&str]) -> bool {

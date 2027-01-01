@@ -55,7 +55,7 @@ const ADMIN: &[&[&str]] = &[
 ];
 
 fn load() -> IntegrationManifest {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(FOLDER).join("pill-plugin.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/replicate/pill-plugin.json");
     let text = std::fs::read_to_string(path).expect("the manifest ships");
     IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{FOLDER}: {err}"))
 }

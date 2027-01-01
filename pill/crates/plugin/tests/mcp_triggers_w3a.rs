@@ -34,8 +34,26 @@ const SHIPPED: [(&str, &str, &str); 11] = [
 
 const PROJECT: &str = "11111111-2222-4333-8444-555555555555";
 
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
 fn folder(id: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(id)
+    match id {
+        "buildkite" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/buildkite"),
+        "defectdojo" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/defectdojo"),
+        "dependency-track" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/dependency-track"),
+        "descript" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/descript"),
+        "dune" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/dune"),
+        "fal-ai" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/fal-ai"),
+        "grafana" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/grafana"),
+        "honeycomb" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/honeycomb"),
+        "incident-io" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/incident-io"),
+        "microsoft-sentinel" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/microsoft-sentinel"),
+        "new-relic" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/new-relic"),
+        "pagerduty" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pagerduty"),
+        "rootly" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/rootly"),
+        "runway" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/runway"),
+        "vanta" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/vanta"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
 }
 
 fn raw(id: &str) -> Value {

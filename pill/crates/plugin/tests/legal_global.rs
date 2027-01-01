@@ -68,8 +68,23 @@ const LEGAL: [Legal; 11] = [
 /// Every command group the program has: a built-in may reach its own alone.
 const GROUPS: [&str; 11] = ["gleif", "wbl", "eur-lex", "eu-national", "uk-leg", "canada", "australia", "japan", "korea", "taiwan", "uruguay"];
 
-fn package_dir(folder: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder)
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+fn package_dir(id: &str) -> PathBuf {
+    match id {
+        "australia-legislation" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/australia-legislation"),
+        "canada-laws" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/canada-laws"),
+        "courtlistener" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/courtlistener"),
+        "eur-lex" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/eur-lex"),
+        "european-law" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/european-law"),
+        "gleif" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/gleif"),
+        "japan-laws" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/japan-laws"),
+        "korea-law" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/korea-law"),
+        "taiwan-laws" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/taiwan-laws"),
+        "uk-legislation" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/uk-legislation"),
+        "uruguay-impo" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/uruguay-impo"),
+        "women-business-law" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/women-business-law"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
 }
 
 fn load(folder: &str) -> (IntegrationManifest, Value) {

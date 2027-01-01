@@ -253,8 +253,18 @@ const ENABLED: &[(&str, &[&[&str]])] = &[
     ("gltf-tools", &[&["inspect", "a.glb", "--allow.net"], &["--allow.net=true", "inspect", "a.glb"], &["validate", "a.glb", "--", "--allow.net"]]),
 ];
 
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+fn folder_of(id: &str) -> PathBuf {
+    match id {
+        "bruno" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/bruno"),
+        "cloudflare" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/cloudflare"),
+        "gltf-tools" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/gltf-tools"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
+}
+
 fn builtin(folder: &str) -> IntegrationManifest {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder);
+    let dir = folder_of(folder);
     let raw = std::fs::read_to_string(dir.join("pill-plugin.json")).unwrap_or_else(|err| panic!("{folder}: {err}"));
     let manifest = IntegrationManifest::from_json(&raw).unwrap_or_else(|err| panic!("{folder}: {err}"));
     manifest.check(Some(&dir), true).unwrap_or_else(|wrong| panic!("{folder} is valid as shipped: {wrong:?}"));

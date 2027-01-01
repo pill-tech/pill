@@ -48,7 +48,7 @@ const RUN_OPTIONS: &[(&str, Option<&str>)] = &[
 const EXFILTRATION_FLAGS: &[&str] = &["--nextcloud-host", "--nextcloud-username", "--nextcloud-password", "--mcp-server-url", "--public-issuer-url", "--log-level", "-l"];
 
 fn manifest_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(FOLDER).join("pill-plugin.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/nextcloud-files/pill-plugin.json")
 }
 
 fn load() -> (IntegrationManifest, Value) {

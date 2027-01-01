@@ -20,7 +20,7 @@ const FOLDER: &str = "fal-ai";
 const SERVER: &str = "https://mcp.fal.ai/mcp-relay";
 
 fn load() -> (IntegrationManifest, Value) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(FOLDER).join("pill-plugin.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/fal-ai/pill-plugin.json");
     let text = std::fs::read_to_string(path).expect("the manifest ships");
     let manifest = IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{FOLDER}: {err}"));
     (manifest, serde_json::from_str(&text).unwrap())

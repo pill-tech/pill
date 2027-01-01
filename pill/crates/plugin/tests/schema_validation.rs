@@ -1921,8 +1921,15 @@ fn deny_stdin_is_a_clis_boolean_never_beside_the_read_only_opt_in() {
         "/runtime/allow_read_only_stdin",
         "const",
     );
-    for folder in ["ffmpeg", "imagemagick", "mustang", "samtools", "tesseract-ocr"] {
-        let shipped = read_json(&pill_dir().join(format!("plugins/integrations/{folder}/pill-plugin.json")));
+    // Each path whole, for the merge train's guard of what tests read.
+    for (folder, path) in [
+        ("ffmpeg", pill_dir().join("plugins/integrations/ffmpeg/pill-plugin.json")),
+        ("imagemagick", pill_dir().join("plugins/integrations/imagemagick/pill-plugin.json")),
+        ("mustang", pill_dir().join("plugins/integrations/mustang/pill-plugin.json")),
+        ("samtools", pill_dir().join("plugins/integrations/samtools/pill-plugin.json")),
+        ("tesseract-ocr", pill_dir().join("plugins/integrations/tesseract-ocr/pill-plugin.json")),
+    ] {
+        let shipped = read_json(&path);
         assert_eq!(shipped["runtime"]["deny_stdin"], json!(true), "{folder}");
         cases.valid(folder, shipped, |_| {});
     }

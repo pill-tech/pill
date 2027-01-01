@@ -87,7 +87,7 @@ const REFUSED_COMMANDS: &[&[&str]] = &[
 ];
 
 fn manifest_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(FOLDER).join("pill-plugin.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/comfyui/pill-plugin.json")
 }
 
 fn load() -> (IntegrationManifest, Value) {

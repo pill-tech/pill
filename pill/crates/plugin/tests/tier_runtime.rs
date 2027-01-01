@@ -299,13 +299,21 @@ async fn an_agents_run_holds_its_levels_switch_and_the_owners_setup_never_does()
     assert_eq!(setup.stdout_text().trim(), "", "never on a setup step");
 }
 
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+fn folder_of(id: &str) -> PathBuf {
+    match id {
+        "wacli" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/wacli"),
+        "zizmor" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zizmor"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
+}
+
 /// The catalog's own: each loads, checks as a built-in, and pins its tool's
 /// read-only switch at read-only alone.
 #[test]
 fn wacli_and_zizmor_pin_their_own_read_only_switches() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
     for (folder, name, value) in [("wacli", "WACLI_READONLY", "1"), ("zizmor", "ZIZMOR_OFFLINE", "true")] {
-        let package = dir.join(folder);
+        let package = folder_of(folder);
         let text = std::fs::read_to_string(package.join("pill-plugin.json")).unwrap();
         let manifest = IntegrationManifest::from_json(&text).unwrap();
         assert_eq!(manifest.check(Some(&package), true), Ok(()), "{folder}");
@@ -318,7 +326,7 @@ fn wacli_and_zizmor_pin_their_own_read_only_switches() {
         }
     }
     // wacli's store is never a caller's to name.
-    let package = dir.join("wacli");
+    let package = folder_of("wacli");
     let wacli = IntegrationManifest::from_json(&std::fs::read_to_string(package.join("pill-plugin.json")).unwrap()).unwrap();
     assert!(check_blocked_flags(&wacli, &v(&["--store", "/home/me/.wacli", "send", "text"])).is_err());
 }

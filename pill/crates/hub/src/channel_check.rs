@@ -284,9 +284,19 @@ mod tests {
         serde_json::to_value(output).unwrap()
     }
 
+    /// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+    fn folder_of(id: &str) -> std::path::PathBuf {
+        match id {
+            "linq" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/linq"),
+            "photon" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/photon"),
+            "telegram" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/telegram"),
+            "whatsapp" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/whatsapp"),
+            _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+        }
+    }
+
     fn manifest(dir: &str) -> Manifest {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(dir);
-        pill_plugin::manifest::Package::open(&path).unwrap().manifest
+        pill_plugin::manifest::Package::open(&folder_of(dir)).unwrap().manifest
     }
 
     #[test]

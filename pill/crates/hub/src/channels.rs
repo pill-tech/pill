@@ -3355,13 +3355,25 @@ mod tests {
         assert_eq!((fixed.mode.as_str(), fixed.label.as_str()), ("fixed", "Waits 1.5 s after the last message"));
     }
 
+    /// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+    fn folder_of(id: &str) -> std::path::PathBuf {
+        match id {
+            "linq" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/linq"),
+            "photon" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/photon"),
+            "sendblue" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sendblue"),
+            "telegram" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/telegram"),
+            "whatsapp" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/whatsapp"),
+            _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+        }
+    }
+
     /// Every iMessage provider pill.dev ships is offered, each under the
     /// name iMessage and by its provider; one installed by hand that
     /// duplicates them is folded away unless a channel runs on it, and one
     /// through another provider is offered as is.
     #[test]
     fn the_catalog_offers_every_imessage_provider_pill_dev_ships() {
-        let dir = |name: &str| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(name).display().to_string();
+        let dir = |name: &str| folder_of(name).display().to_string();
         let shipped = [
             plugin("dev.pill.sendblue", "iMessage (Sendblue)", true, 3, &dir("sendblue")),
             plugin("dev.pill.linq", "iMessage (Linq)", true, 4, &dir("linq")),
@@ -3515,7 +3527,7 @@ mod tests {
     #[test]
     fn the_catalog_says_whom_a_plugin_reaches_and_what_it_does() {
         for (dir, id, audience, pairs) in [("telegram", "dev.pill.telegram", "groups", true), ("whatsapp", "dev.pill.whatsapp", "self_only", false), ("sendblue", "dev.pill.sendblue", "contacts", true), ("linq", "dev.pill.linq", "contacts", true), ("photon", "dev.pill.photon", "contacts", true)] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(dir);
+            let path = folder_of(dir);
             let package = Package::open(&path).unwrap();
             let install = install_of(&package, PluginSource::BuiltIn).unwrap();
             let mut row = plugin(id, &install.name, true, 1, &path.display().to_string());

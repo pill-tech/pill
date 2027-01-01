@@ -6,7 +6,7 @@
 //! Run with `cargo test -p pill-plugin --test mcp_triggers_w3v3`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{IntegrationManifest, TriggerKind, TriggerOrder, TriggerParamKind, TriggerSpec};
 use pill_proto::integrations_exec::{allowed_fields, check_polled_tool, field_allowed, fill_tool_args, fill_trigger_args, proxied_escaping_word_with, EscapeOptions};
@@ -191,8 +191,27 @@ fn answers(folder: &str, id: &str) -> (Value, Option<Value>) {
     }
 }
 
+/// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+fn folder_of(id: &str) -> PathBuf {
+    match id {
+        "argocd" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/argocd"),
+        "aws" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/aws"),
+        "azure" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/azure"),
+        "browser-use-cloud" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/browser-use-cloud"),
+        "digitalocean" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/digitalocean"),
+        "google-workspace" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace"),
+        "huggingface" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/huggingface"),
+        "netlify" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/netlify"),
+        "openbao" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/openbao"),
+        "sanity" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/sanity"),
+        "tailscale" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/tailscale"),
+        "vultr" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/vultr"),
+        _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+    }
+}
+
 fn read(folder: &str, file: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join(file);
+    let path = folder_of(folder).join(file);
     std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
 }
 

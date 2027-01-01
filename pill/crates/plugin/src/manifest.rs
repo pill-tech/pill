@@ -1231,17 +1231,27 @@ mod tests {
         serde_json::from_str(include_str!("../../../plugins/sendblue/pill-plugin.json")).unwrap()
     }
 
+    /// A built-in's folder, each path whole, for the merge train's guard of what tests read.
+    fn folder_of(id: &str) -> std::path::PathBuf {
+        match id {
+            "linq" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/linq"),
+            "photon" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/photon"),
+            "sendblue" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sendblue"),
+            "telegram" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/telegram"),
+            "whatsapp" => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/whatsapp"),
+            _ => panic!("{id}: give its folder a line here and in RUNTIME_READS"),
+        }
+    }
+
     fn built_in(dir: &str) -> Manifest {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(dir);
-        Package::open(&path).unwrap().manifest
+        Package::open(&folder_of(dir)).unwrap().manifest
     }
 
     #[test]
     fn every_built_in_says_how_it_is_set_up_and_claimed_and_takes_no_webhooks() {
         for (dir, mode, line) in [("sendblue", "code", Some("from_number")), ("linq", "code", Some("from_number")), ("photon", "code", Some("from_number")), ("telegram", "link_or_code", None), ("whatsapp", "first_message", None)] {
             let manifest = built_in(dir);
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(dir);
-            assert_eq!(manifest.check(Some(&path)), Vec::<String>::new(), "{dir}");
+            assert_eq!(manifest.check(Some(&folder_of(dir))), Vec::<String>::new(), "{dir}");
             let pairing = manifest.pairing.as_ref().unwrap_or_else(|| panic!("{dir} says how it is claimed"));
             assert_eq!(pairing.mode, mode, "{dir}");
             assert!(pairing.hint.as_ref().is_some_and(|hint| !hint.is_empty()), "{dir}");

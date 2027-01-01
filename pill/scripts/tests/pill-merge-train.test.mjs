@@ -6863,6 +6863,26 @@ test("#33453 R1-M1 RUNTIME_READS and RUNTIME_READS_LEFT_TO_CI: well formed; runt
   }
 });
 
+test("a built-in's manifest change plans the tests that name it, lane A aside; one only mcp_triggers_w3b.rs or _w3c.rs names is left to CI", () => {
+  const fs = checkoutFs();
+  if (!fs.exists("pill/crates/hub/Cargo.toml")) return; // not run from a pill checkout
+  const rust = (file, lane) => planVerification([file], fs, { lane }).filter((s) => s.name.startsWith("rust: ")).map((s) => `${s.name} ${s.cmd}`).join("\n");
+  const named = [
+    ["integrations/fal-ai", ["fal_ai_integration", "mcp_triggers_w3a"]],
+    ["integrations/nextcloud-files", ["nextcloud_files_integration"]],
+    ["integrations/zizmor", ["int1_cyber_builtins", "tier_runtime"]],
+    ["integrations/gleif", ["legal_global"]],
+    ["integrations/mustang", ["response_file_expansion", "schema_validation"]],
+    ["telegram", ["channel_check::", "channels::", "manifest::"]],
+  ];
+  for (const [folder, readers] of named) {
+    const file = `pill/plugins/${folder}/pill-plugin.json`;
+    for (const lane of ["B", "C", "C-leaf"]) for (const reader of readers) assert.ok(rust(file, lane).includes(reader), `${folder}, lane ${lane}: ${reader}`);
+    assert.equal(rust(file, "A"), "", `${folder}, lane A compiles no Rust`);
+  }
+  assert.deepEqual(runtimeReadersOf("pill/plugins/integrations/trello/pill-plugin.json"), [], "only mcp_triggers_w3b.rs names it");
+});
+
 test("#32818 M2 Step 4 a #[path] module from another crate plans that crate: pill-record's tests/common/ is in pill-hub's upgrade_rollback_live_state.rs", () => {
   assert.deepEqual(compiledInBy("pill/crates/record/tests/common/mod.rs"), ["pill/crates/hub"]);
   const fs = fakeFs({
