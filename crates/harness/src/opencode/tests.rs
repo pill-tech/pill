@@ -1785,12 +1785,14 @@ fn v2_errors_lead_with_the_providers_status() {
         (json!({"type":kind,"status":400,"message":""}), "HTTP 400 provider.invalid-request"),
         (json!({"type":kind,"status":400}), "HTTP 400 provider.invalid-request"),
         (json!({"status":400,"message":""}), "HTTP 400"),
-        // Said once, however the message already opens on it.
+        // Said once, where the message already opens on it.
         (json!({"type":kind,"status":400,"message":led}), led.as_str()),
         (json!({"type":kind,"status":400,"message":"http 400: bad field"}), "http 400: bad field"),
-        (json!({"type":kind,"status":400,"message":"400 Bad Request"}), "400 Bad Request"),
-        (json!({"type":kind,"status":400,"message":"400: bad"}), "400: bad"),
         (json!({"type":kind,"status":400,"message":"HTTP 400"}), "HTTP 400"),
+        // The bare number is not enough: it reads as a count too.
+        (json!({"type":kind,"status":400,"message":"400 Bad Request"}), "HTTP 400: 400 Bad Request"),
+        (json!({"type":kind,"status":400,"message":"400: bad"}), "HTTP 400: 400: bad"),
+        (json!({"type":kind,"status":400,"message":"400 request rejected; upstream 429"}), "HTTP 400: 400 request rejected; upstream 429"),
         // Another status, a longer number or a character cut short is no
         // opening on this one.
         (json!({"type":kind,"status":400,"message":"429 upstream"}), "HTTP 400: 429 upstream"),
@@ -3169,6 +3171,22 @@ fn v2_status_retry_and_progress_vocabulary() {
         retry[0],
         json!({"type":"session.status","properties":{"sessionID":"s","status":{"type":"retry","attempt":3,"next":123,"message":"overloaded"}}})
     );
+    // The status 2.6.7 sends with it leads what is said, as in a failure.
+    for (error, message) in [
+        (json!({"type":"provider.rate-limit","status":429,"message":"slow down"}), "HTTP 429: slow down"),
+        (json!({"type":"provider.api","status":503,"message":"503 upstream"}), "HTTP 503: 503 upstream"),
+        (json!({"type":"provider.api","status":503,"message":"HTTP 503: upstream"}), "HTTP 503: upstream"),
+        (json!({"type":"provider.api","status":503,"message":""}), "HTTP 503 provider.api"),
+        (json!({"type":"provider.transport","message":""}), "provider.transport"),
+        (json!({}), "provider retry"),
+        (Value::Null, "provider retry"),
+    ] {
+        let retry = normalize_v2_frame(
+            json!({"type":"session.retry.scheduled","data":{"sessionID":"s","attempt":3,"at":123,"error":error}}),
+            &mut names,
+        );
+        assert_eq!(retry[0]["properties"]["status"]["message"], message, "{error}");
+    }
     normalize_v2_frame(
         json!({"type":"session.tool.input.started","data":{"sessionID":"s","assistantMessageID":"m","id":"tool","name":"task"}}),
         &mut names,

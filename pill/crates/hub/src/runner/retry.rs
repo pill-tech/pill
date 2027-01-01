@@ -2386,22 +2386,45 @@ pub(super) const GATEWAY_ARRIVAL_TIMEOUT: &str = "the request did not arrive wit
 
 /// Whether an error (lowercase, any escaping taken out; `first` its first
 /// line) is `pill-gateway` giving a request up because it stopped coming on
-/// its way there: a relay that stalled, before any provider was asked. Its
-/// words count in the headline; or below one that names no cause of its own
-/// ([`BARE_REFUSAL`]), as the first message of the JSON there, beside the
-/// gateway's `"origin":"gateway"` (its answer, printed over several lines).
-/// Never where a provider's own refusal, an agent or a tool merely quotes it.
+/// its way there: a relay that stalled, before any provider was asked. Read
+/// in two places:
+///
+/// - the headline, wherever in it `pill.dev gateway` and the words stand: one
+///   whose own JSON quotes them is taken for the gateway's too;
+/// - the JSON a headline that names no cause of its own ([`BARE_REFUSAL`])
+///   opens, printed over several lines ([`headline_json`]): its error's
+///   message, beside the gateway's `"origin":"gateway"`.
+///
+/// Nothing else below the headline counts: not what follows that JSON, nor
+/// any JSON under a headline that opens none (`API Error: 400 Bad Request`),
+/// which a provider's refusal, an agent or a tool may merely quote.
 fn gateway_arrival_timeout(flat: &str, first: &str) -> bool {
     if first.contains("pill.dev gateway") && first.contains(GATEWAY_ARRIVAL_TIMEOUT) {
         return true;
     }
     let bare = first.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).all(|word| BARE_REFUSAL.contains(&word));
-    let Some((_, below)) = flat.split_once('\n').filter(|_| bare) else { return false };
-    let is_its_message = below
-        .split_once("\"message\"")
-        .and_then(|(_, said)| said.trim_start_matches([':', ' ']).strip_prefix("\"pill.dev gateway: "))
+    let Some(answer) = headline_json(flat).filter(|_| bare) else { return false };
+    let error = answer.get("error").unwrap_or(&answer);
+    let is_its_message = error
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|said| said.strip_prefix("pill.dev gateway: "))
         .is_some_and(|said| said.starts_with(GATEWAY_ARRIVAL_TIMEOUT));
-    is_its_message && ["\"origin\":\"gateway\"", "\"origin\": \"gateway\""].iter().any(|origin| below.contains(origin))
+    // Gemini's shape keeps the origin in its `details`.
+    is_its_message && [error.get("origin"), error.pointer("/details/0/origin")].into_iter().flatten().any(|origin| origin == "gateway")
+}
+
+/// The JSON an error's headline opens as its own body: from the first `{` on
+/// that line, or on the line below one that ends on a colon. Only the first
+/// value there, whole; `None` where it is cut short.
+fn headline_json(error: &str) -> Option<serde_json::Value> {
+    let (headline, below) = error.split_once('\n').unwrap_or((error, ""));
+    let body = match headline.find('{') {
+        Some(at) => &error[at..],
+        None if headline.trim_end().ends_with(':') => below.trim_start(),
+        None => return None,
+    };
+    serde_json::Deserializer::from_str(body).into_iter().next()?.ok().filter(serde_json::Value::is_object)
 }
 
 /// The words of a headline that says only that a request was refused with a
@@ -2759,8 +2782,14 @@ fn leading_client_error(first_line: &str) -> bool {
 /// tokens, requests or tries.
 const COUNTED: &[&str] = &[
     "ms", "s", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "h", "hr", "hrs", "hour", "hours", "d", "day", "days", "token", "tokens", "byte", "bytes", "kb", "mb", "gb",
-    "rpm", "tpm", "req", "reqs", "request", "requests", "retry", "retries", "attempt", "attempts", "of",
+    "rpm", "tpm", "req", "reqs", "requests", "retry", "retries", "attempt", "attempts", "of",
 ];
+
+/// What makes `400 request …` a count when it comes next (`400 request limit
+/// hit`), as a hyphen or a rate does (`400-request cap`, `400 request/min`).
+/// Before any other word it is a status and its reason (`400 request
+/// rejected`, `403 Request not allowed`).
+const REQUEST_COUNTED: &[&str] = &["limit", "limits", "cap", "quota", "budget", "per", "token", "tokens", "byte", "bytes"];
 
 /// Names of a wait, a place or a count, before its number with a colon or
 /// without (`Retry-After: 400`, `port 404`).
@@ -2774,6 +2803,23 @@ const MEASURE_LABELS: &[&str] = &["latency", "latency_ms", "duration", "duration
 /// Words that lead to a number that is no status, only without a colon
 /// (`after 400`, `retry in 400`; `body: 400 Bad Request` is one).
 const MEASURE_WORDS: &[&str] = &["after", "exceeded", "used", "body", "of", "in", "for"];
+
+/// The key a lowercase line ends on, in quotes, where it is a JSON object's:
+/// a bare identifier whose opening quote follows a `{` or a `,`, escaped or
+/// not (`{"retry_after"`, `{\"retry_after\"`). Never any other quoted text: an
+/// address or a model's name (`post "https://…/messages"`, `model "gpt-6"`).
+fn json_key(text: &str) -> Option<&str> {
+    let quote = text.chars().next_back().filter(|c| matches!(c, '"' | '\''))?;
+    let inside = text.strip_suffix(quote)?.trim_end_matches('\\');
+    let (before, key) = inside.rsplit_once(quote)?;
+    let identifier = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    // Past the quote's own escape, then any space, escaped (`\n`) or not.
+    let mut before = before.trim_end_matches('\\').trim_end();
+    while let Some(rest) = ["\\n", "\\r", "\\t"].iter().find_map(|space| before.strip_suffix(space)) {
+        before = rest.trim_end_matches('\\').trim_end();
+    }
+    (identifier && before.ends_with(['{', ','])).then_some(key)
+}
 
 /// Whether the number at `at..end` of a lowercase line, one [`status_code`]
 /// reads as a status, is by what stands around it a count, a wait or a place
@@ -2790,8 +2836,7 @@ fn counts_or_places(line: &str, at: usize, end: usize) -> bool {
     let ends = |text: &str, word: &str| text.strip_suffix(word).is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric()));
     let label = lead.strip_suffix([':', '=']).map(str::trim_end);
     // A JSON key says what its number is.
-    if let Some(key) = label.and_then(|label| label.strip_suffix(['"', '\''])) {
-        let key = key.trim_end_matches('\\');
+    if let Some(key) = label.and_then(json_key) {
         return !(key.ends_with("status") || key.ends_with("code"));
     }
     let named = label.unwrap_or(lead);
@@ -2807,8 +2852,12 @@ fn counts_or_places(line: &str, at: usize, end: usize) -> bool {
         return true;
     }
     let unit = after.strip_prefix('-').unwrap_or(after).trim_start();
-    let unit = &unit[..unit.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(unit.len())];
-    if COUNTED.contains(&unit) || MEASURES.iter().any(|word| ends(named, word)) {
+    let (unit, rest) = unit.split_at(unit.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(unit.len()));
+    let requests = || {
+        let next = rest.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+        after.starts_with('-') || rest.starts_with('/') || REQUEST_COUNTED.contains(&next)
+    };
+    if COUNTED.contains(&unit) || (unit == "request" && requests()) || MEASURES.iter().any(|word| ends(named, word)) {
         return true;
     }
     match label {
@@ -4655,6 +4704,14 @@ mod relay_arrival_tests {
     fn a_request_that_stalled_on_its_way_runs_again_as_the_relays_fault() {
         let slowly = INCIDENT.replace("nothing more of it came for that long", "it came too slowly to be waited for");
         let printed = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(INCIDENT).unwrap()).unwrap();
+        // Gemini's shape of it (`pill-gateway`'s `format/gemini.rs`).
+        let gemini = serde_json::to_string_pretty(&serde_json::json!({"error": {
+            "code": 400,
+            "message": "pill.dev gateway: the request did not arrive within 30 s: nothing more of it came for that long",
+            "status": "INVALID_ARGUMENT",
+            "details": [{"reason": "bad_request", "origin": "gateway"}],
+        }}))
+        .unwrap();
         for said in [
             INCIDENT.to_owned(),
             slowly.clone(),
@@ -4664,6 +4721,9 @@ mod relay_arrival_tests {
             format!("API Error: 400 {}", INCIDENT.replace('"', "\\\"")),
             format!("API Error: 400 {printed}"),
             format!("unexpected status 400 Bad Request:\n{printed}"),
+            format!("unexpected status 400 Bad Request:\r\n{INCIDENT}"),
+            format!("API Error: 400 {printed}\n$ cat notes.md\n{{\"error\":{{\"message\":\"other\"}}}}"),
+            format!("API Error: 400 {gemini}"),
             printed.clone(),
             "API Error: 400 pill.dev gateway: the request did not arrive within 30 s: nothing more of it came for that long".to_owned(),
             "no more of the sandbox's request body came for 25 s".to_owned(),
@@ -4699,6 +4759,32 @@ mod relay_arrival_tests {
             assert!(!local_gateway_relay_fault(&refused), "{refused}");
             assert_eq!(transient_resume_kind(&refused), None, "{refused}");
         }
+        // The gateway's answer merely quoted: under a bare `400` that opens no
+        // JSON, or after a provider's own JSON, which says no message.
+        let printed = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(INCIDENT).unwrap()).unwrap();
+        for own in [
+            "API Error: 400 Bad Request",
+            "API Error: 400",
+            "HTTP 400 Bad Request\n$ cat triage.md",
+            "API Error: 400 Bad Request:\n$ cat triage.md",
+            "API Error: 400 {\n  \"error\": {\n    \"type\": \"invalid_request_error\"\n  }\n}",
+            "API Error: 400 {\n  \"type\": \"error\"\n}\n$ cat triage.md",
+            "API Error: 400 {\"error\":{\"code\":400}}",
+            "unexpected status 400 Bad Request:\n{\n  \"error\": {\"code\": 400}\n}",
+            // Cut short: whose the rest is, nothing says.
+            "API Error: 400 {\n  \"error\": {",
+        ] {
+            for quoted in [INCIDENT, printed.as_str()] {
+                let (other, over) = (format!("{own}\n{bad}"), format!("{own}\n{quoted}"));
+                assert!(!local_gateway_relay_fault(&over), "{over}");
+                assert_eq!(transient_resume_kind(&over), None, "{over}");
+                assert_eq!(failure_class(&over), failure_class(&other), "{over}");
+            }
+        }
+        // The provider's words, with no `origin` of the gateway's in its JSON.
+        let unsigned = printed.replace("\"origin\": \"gateway\"", "\"origin\": \"provider\"");
+        assert_ne!(unsigned, printed);
+        assert!(!local_gateway_relay_fault(&format!("API Error: 400 {unsigned}\n{INCIDENT}")));
         for headline in ["401 Unauthorized", "402 Payment Required", "403 Forbidden", "404 Not Found", "405 Method Not Allowed", "413 Payload Too Large", "422 Unprocessable Entity", "429 Too Many Requests", "529 Overloaded", "Claude AI usage limit reached"] {
             // Read as with any other `400` of the gateway's quoted there.
             let (other, over) = (format!("API Error: {headline}\n{bad}"), format!("API Error: {headline}\n{INCIDENT}"));

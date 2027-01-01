@@ -627,6 +627,18 @@ fn a_client_error_quoting_a_passing_status_is_no_limit() {
         "{\"message\":\"400 invalid_request_error: upstream 429\"}",
         "response body: 400 invalid_request_error: upstream 429",
         "sign-in 403 Forbidden: upstream 503",
+        // Quoted text before its colon that is no JSON key: an address, a
+        // model's name.
+        "POST \"https://api.anthropic.com/v1/messages\": 400 Bad Request {\"error\":{\"message\":\"upstream 429\"}}",
+        "POST \\\"https://api.anthropic.com/v1/messages\\\": 400 Bad Request (upstream 429)",
+        "model \"gpt-6\": 400 invalid_request_error: upstream 429",
+        "model \\\"gpt-6\\\": 400 invalid_request_error: upstream 429",
+        "model 'gpt-6': 403 Forbidden: upstream 503",
+        // A status and its reason, not a count of requests.
+        "400 request rejected; upstream 429",
+        "403 Request not allowed: upstream 429",
+        "API Error: 400 request refused (429)",
+        "HTTP 400: 400 request rejected; upstream 429",
     ] {
         assert_eq!(failure_class(said), FailureClass::Permanent, "{said}");
         assert!(!retryable(said), "{said}");
@@ -684,6 +696,14 @@ fn a_number_that_is_no_status_never_hides_a_passing_one() {
         "{\"retry_after\": 400, \"status\": 429}",
         "{\"retry_after\":\"400\",\"status\":\"429\"}",
         "{\\\"retry_after\\\":400,\\\"status\\\":429}",
+        "{\\n  \\\"retry_after\\\": 400,\\n  \\\"status\\\": 429}",
+        "{\"status\": 429, \"retry-after\": 400}",
+        "{\"model\": \"m\", \"retry_after\": 400, \"status\": 429}",
+        "{'retry_after': 400, 'status': 429}",
+        "400 requests used: HTTP 429",
+        "400-request cap hit: HTTP 429",
+        "400 request limit hit: HTTP 429",
+        "400 request/min cap hit: HTTP 429",
     ];
     let outages = [
         "Retried after 400 ms: HTTP 503",
