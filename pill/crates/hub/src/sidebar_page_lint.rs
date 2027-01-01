@@ -291,7 +291,7 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
         }
         // Scripts share one global scope: a `pill` of the page's own in any
         // of them may be what another calls.
-        let own = regions.iter().any(|region| region.kind == Kind::Script && own_pill(&html[region.start..region.end]));
+        let own = regions.iter().any(|region| region.kind == Kind::Script && own_pill(&html[region.start..region.end], region.module));
         for region in regions {
             let text = &html[region.start..region.end];
             match region.kind {
@@ -306,9 +306,9 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
                     kit2.style(text);
                 }
                 Kind::Script => {
-                    emoji(&mut found, text, region.start, Escapes::Js);
-                    script(&mut found, text, region.start, own);
-                    kit2.script(&mut found, text, region.start, declared_slots);
+                    emoji(&mut found, text, region.start, Escapes::Js { module: region.module });
+                    script(&mut found, text, region.start, own, region.module);
+                    kit2.script(&mut found, text, region.start, declared_slots, region.module);
                 }
                 Kind::Text => {
                     emoji(&mut found, text, region.start, Escapes::Html);
@@ -408,6 +408,9 @@ pub(crate) struct Region {
     pub(crate) kind: Kind,
     pub(crate) start: usize,
     pub(crate) end: usize,
+    /// Of a script, whether it runs as a module, which has no HTML-like
+    /// comments: `a<!--b` compares there.
+    module: bool,
 }
 
 /// Where `needle` (ASCII, lowercase) is in `hay` from `from`, any case.
@@ -520,6 +523,14 @@ pub(crate) fn tag_end(html: &str, at: usize) -> usize {
     bytes.len()
 }
 
+/// Whether the script whose start tag is `tag` runs as a module, its `type`
+/// read as HTML reads it. The app's `isModule`.
+fn is_module(tag: &str) -> bool {
+    let tag = tag.strip_suffix('>').unwrap_or(tag);
+    let kind = attributes(&tag[tag_name_end(tag.as_bytes(), 0)..], 0).into_iter().find(|(name, ..)| name.eq_ignore_ascii_case("type")).and_then(|(_, value, _)| value);
+    kind.is_some_and(|kind| html_unescape(kind).trim_matches(|c: char| c.is_ascii_whitespace()).eq_ignore_ascii_case("module"))
+}
+
 /// The page split into markup, comments, the inside of its `<style>` and
 /// `<script>` elements, and that of its `<title>`s and `<textarea>`s. A tag
 /// is passed over whole: a `<script>` in an attribute's value opens nothing.
@@ -528,9 +539,9 @@ pub(crate) fn regions(html: &str) -> Vec<Region> {
     let bytes = html.as_bytes();
     let mut markup_from = 0;
     let mut i = 0;
-    let push = |out: &mut Vec<Region>, kind, start, end| {
+    let push = |out: &mut Vec<Region>, kind, start, end, module| {
         if end > start {
-            out.push(Region { kind, start, end });
+            out.push(Region { kind, start, end, module });
         }
     };
     while i < bytes.len() {
@@ -539,9 +550,9 @@ pub(crate) fn regions(html: &str) -> Vec<Region> {
             continue;
         }
         if html[i..].starts_with("<!--") {
-            push(&mut out, Kind::Markup, markup_from, i);
+            push(&mut out, Kind::Markup, markup_from, i, false);
             let end = comment_end(html, i + 4);
-            push(&mut out, Kind::Comment, i, end);
+            push(&mut out, Kind::Comment, i, end, false);
             markup_from = end;
             i = end;
             continue;
@@ -562,13 +573,13 @@ pub(crate) fn regions(html: &str) -> Vec<Region> {
             i = open_end;
             continue;
         };
-        push(&mut out, Kind::Markup, markup_from, open_end);
+        push(&mut out, Kind::Markup, markup_from, open_end, false);
         let body_end = end_tag(html, close, open_end).unwrap_or(bytes.len());
-        push(&mut out, kind, open_end, body_end);
+        push(&mut out, kind, open_end, body_end, kind == Kind::Script && is_module(&html[i..open_end]));
         markup_from = body_end;
         i = body_end;
     }
-    push(&mut out, Kind::Markup, markup_from, bytes.len());
+    push(&mut out, Kind::Markup, markup_from, bytes.len(), false);
     out
 }
 
@@ -630,8 +641,8 @@ enum Escapes {
     Html,
     /// A style's: `\2705`.
     Css,
-    /// A script's: `\u2705`, `\u{1F680}`, `\uD83D\uDE80`.
-    Js,
+    /// A script's: `\u2705`, `\u{1F680}`, `\uD83D\uDE80`. `module`: it is one.
+    Js { module: bool },
 }
 
 /// Every emoji in `text`, written as itself or with `escapes`, which are
@@ -642,7 +653,7 @@ fn emojis(text: &str, escapes: Escapes) -> Vec<(usize, &str)> {
     let escape = match escapes {
         Escapes::Html => "&#",
         Escapes::Css => "\\",
-        Escapes::Js => "\\u",
+        Escapes::Js { .. } => "\\u",
     };
     // No emoji is ASCII, and most pages are.
     if text.is_ascii() && !text.contains(escape) {
@@ -652,7 +663,7 @@ fn emojis(text: &str, escapes: Escapes) -> Vec<(usize, &str)> {
     let drawn: std::borrow::Cow<'_, str> = match escapes {
         Escapes::Html => text.into(),
         Escapes::Css => without_css_comments(text).into(),
-        Escapes::Js => blank_js(text, true).into(),
+        Escapes::Js { module } => blank_js(text, true, module).into(),
     };
     let read = AsRead::of(&drawn, |put| match escapes {
         Escapes::Html => {
@@ -663,7 +674,7 @@ fn emojis(text: &str, escapes: Escapes) -> Vec<(usize, &str)> {
             }
         }
         Escapes::Css => css_escapes(&drawn, put),
-        Escapes::Js => js_escapes(&drawn, put),
+        Escapes::Js { .. } => js_escapes(&drawn, put),
     });
     if read.text.is_ascii() {
         return Vec::new();
@@ -1588,17 +1599,36 @@ const SIGN_LINKS_MOST: usize = 8;
 /// The tones kit 3 adds to `data-tone`. `fault` is kit 2's too.
 const KIT3_TONES: &[&str] = &["ok", "warn", "info", "merged", "muted"];
 
-/// Past the whitespace from `i`, and back over the whitespace before `i`.
+/// Past the whitespace from `i`, and back over the whitespace before `i`, as a
+/// script reads it: U+2028 and a no-break space too. `i` may be inside a
+/// character, which is then no whitespace.
 fn past(bytes: &[u8], mut i: usize) -> usize {
-    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-        i += 1;
+    while let Some(len) = (1..=3).find(|len| bytes.get(i..i + len).is_some_and(a_space)) {
+        i += len;
     }
     i
 }
 
 fn back(bytes: &[u8], mut i: usize) -> usize {
-    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
-        i -= 1;
+    while let Some(len) = (1..=3).find(|len| i.checked_sub(*len).is_some_and(|from| a_space(&bytes[from..i]))) {
+        i -= len;
+    }
+    i
+}
+
+/// Whether `bytes` are one space of a script's, whole ([`js_space`]).
+fn a_space(bytes: &[u8]) -> bool {
+    match bytes {
+        [b] => js_space(char::from(*b)) && b.is_ascii(),
+        [first, ..] if first.is_ascii() => false,
+        _ => std::str::from_utf8(bytes).is_ok_and(|c| c.chars().all(js_space)),
+    }
+}
+
+/// Past the whitespace from `i` as HTML reads it, which is ASCII's alone.
+fn past_html(bytes: &[u8], mut i: usize) -> usize {
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
     }
     i
 }
@@ -1619,13 +1649,19 @@ fn words<'a>(html: &'a str, word: &'a str, name: fn(u8) -> bool) -> impl Iterato
     html.match_indices(word).map(|(at, _)| at).filter(move |at| (*at == 0 || !name(bytes[at - 1])) && !bytes.get(at + word.len()).is_some_and(|b| name(*b)))
 }
 
+/// How long the escape at `i` of a script's string is: its `\` and a byte of
+/// what that takes, or a CRLF whole. The app's `escapeLength`.
+fn escape_len(bytes: &[u8], i: usize) -> usize {
+    if bytes[i + 1..].starts_with(b"\r\n") { 3 } else { 2 }
+}
+
 /// Where the string a quote opens at `at` ends: past its closing quote, at
 /// the line's end where a `'` or `"` is left open, or at `stop`.
 fn string_end(bytes: &[u8], at: usize, stop: usize) -> usize {
     let mut i = at + 1;
     while i < stop {
         match bytes[i] {
-            b'\\' => i += 1,
+            b'\\' => i += escape_len(bytes, i) - 1,
             b if b == bytes[at] => return i + 1,
             b'\n' if bytes[at] != b'`' => return i,
             _ => {}
@@ -1639,7 +1675,8 @@ fn string_end(bytes: &[u8], at: usize, stop: usize) -> usize {
 /// spaces at the end left out) and where it starts: one look at the whole
 /// text, its strings passed over. A string is taken to end with its line at
 /// the latest, so an apostrophe in a page's words hides no more than the rest
-/// of its line; the `//` of an address is none.
+/// of its line; the `//` of an address is none, and any other ends at each of
+/// a script's line ends.
 fn comments_of(html: &str) -> Vec<(usize, usize)> {
     let bytes = html.as_bytes();
     let mut found = Vec::new();
@@ -1656,6 +1693,7 @@ fn comments_of(html: &str) -> Vec<(usize, usize)> {
         } else if bytes[i] == b'\\' {
             i += 2;
         } else if bytes[i] == b'/' && next == Some(&b'/') && !bytes[..i].ends_with(b":") {
+            let end = html[i..].find(line_end).map_or(bytes.len(), |end| i + end);
             found.push((back(bytes, end), i));
             i = end;
         } else if closes && bytes[i] == b'/' && next == Some(&b'*') {
@@ -1785,7 +1823,7 @@ struct Value {
 /// The value of an attribute from just past its `=`: its quotes escaped or
 /// not, a `${…}` in it kept whole.
 fn value_at(bytes: &[u8], at: usize) -> Value {
-    let mut i = past(bytes, at);
+    let mut i = past_html(bytes, at);
     let escaped = bytes.get(i) == Some(&b'\\') && is_quote(bytes.get(i + 1));
     if escaped {
         i += 1;
@@ -1999,7 +2037,7 @@ fn icon_tag(bytes: &[u8], from: usize, looks: &mut Looks, sure: bool) -> (Option
         if !sure && name.eq_ignore_ascii_case(b"data-tone") {
             return (toned(), i);
         }
-        let eq = past(bytes, i);
+        let eq = past_html(bytes, i);
         if bytes.get(eq) == Some(&b'=') {
             let value = value_at(bytes, eq + 1);
             if name.eq_ignore_ascii_case(b"name") {
@@ -2472,7 +2510,9 @@ const SELECTS: &[&str] = &["queryselector(", "queryselectorall(", "closest(", "m
 /// The properties a color literal in a script paints with.
 const PAINTS: &[&str] = &["color", "fill", "stroke", "background", "fillstyle", "strokestyle", "bordercolor", "outlinecolor"];
 
-/// The string literals of a script: each one's text and offset (inside its quotes).
+/// The string literals of a script: each one's text and offset (inside its
+/// quotes). `text` has its comments blanked ([`blank_js`]): an apostrophe in
+/// one opens no string.
 fn literals(text: &str) -> Vec<(usize, &str)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
@@ -2482,13 +2522,10 @@ fn literals(text: &str) -> Vec<(usize, &str)> {
         if b == b'"' || b == b'\'' || b == b'`' {
             let mut j = i + 1;
             while j < bytes.len() && bytes[j] != b {
-                if bytes[j] == b'\\' {
-                    j += 1;
-                }
-                if b != b'`' && bytes[j.min(bytes.len() - 1)] == b'\n' {
+                if b != b'`' && bytes[j] == b'\n' {
                     break;
                 }
-                j += 1;
+                j += if bytes[j] == b'\\' { escape_len(bytes, j) } else { 1 };
             }
             let end = j.min(bytes.len());
             if text.is_char_boundary(i + 1) && text.is_char_boundary(end) {
@@ -2563,21 +2600,25 @@ fn before_star(said: &str) -> &str {
 /// schemes and comments with no end is read in linear time.
 const JOIN_MOST: usize = 256;
 
-/// Where the spaces and comments from `from` end: none if they are still
-/// going at `most`, short of the script's own end. The app's `pastGap`.
-fn past_gap(text: &str, from: usize, most: usize) -> Option<usize> {
+/// Where the spaces and comments from `from`, which is past something on its
+/// line, end: none if they are still going at `most`, short of the script's
+/// own end. `module`: the script is one. The app's `pastGap`.
+fn past_gap(text: &str, from: usize, most: usize, module: bool) -> Option<usize> {
     let ended = (most == text.len()).then_some(most);
-    let mut i = from;
+    let (mut i, mut line_start) = (from, false);
     loop {
         if i >= most {
             return ended;
         }
-        let rest = text[i..most].trim_start_matches(js_space);
-        i = most - rest.len();
-        let end = if text[i..].starts_with("//") {
+        let next = most - text[i..most].trim_start_matches(js_space).len();
+        line_start |= text[i..next].contains(line_end);
+        i = next;
+        let end = if text[i..].starts_with("//") || (!module && html_comment(&text[i..], line_start)) {
             text[i..most].find(line_end)
         } else if text[i..].starts_with("/*") {
-            text.get(i + 2..most).and_then(|inside| inside.find("*/")).map(|end| end + 4)
+            let end = text.get(i + 2..most).and_then(|inside| inside.find("*/")).map(|end| end + 4);
+            line_start |= end.is_some_and(|end| text[i..i + end].contains(line_end));
+            end
         } else if i < most {
             return Some(i);
         } else {
@@ -2608,11 +2649,11 @@ fn goes_through(rest: &str) -> bool {
 /// `catch (pill)`). A `with (…)` may bring one too. One it only hands on
 /// (`draw(pill)`, `{ pill }`) is the SDK. The app's `ownPill` answers the
 /// same.
-fn own_pill(text: &str) -> bool {
+fn own_pill(text: &str, module: bool) -> bool {
     if !text.contains("pill") {
         return false;
     }
-    let code = blank_js(text, false);
+    let code = blank_js(text, false, module);
     let with = |at: usize| !code[..at].ends_with(in_name) && !upto(&code, at).ends_with('.') && code[at + 4..].trim_start_matches(js_space).starts_with('(');
     if code.match_indices("with").any(|(at, _)| with(at)) {
         return true;
@@ -2709,15 +2750,16 @@ fn opens(text: &str, code: &str, at: usize, own: bool) -> bool {
 /// Whether a script loads or calls what is at `at`: one of [`LOADS`] stands
 /// just before it on its line, or an `open(` does ([`opens`]), or it is the
 /// first thing an `open(` is given, on whatever line. `own`: the page has a
-/// `pill` of its own, so none is taken for Pill's. The app's `loads`.
-fn loads(text: &str, code: &str, at: usize, own: bool) -> bool {
+/// `pill` of its own, so none is taken for Pill's. `module`: the script is
+/// one. The app's `loads`.
+fn loads(text: &str, code: &str, at: usize, own: bool, module: bool) -> bool {
     let said = before(text, at, 80);
     if LOADS.iter().any(|word| said.contains(word)) {
         return true;
     }
     let from = at - said.len();
     let called = |i: usize| {
-        let gap = |i: usize| past_gap(text, i, at);
+        let gap = |i: usize| past_gap(text, i, at, module);
         let next = gap(i + "open".len()).and_then(|i| if text[i..].starts_with("?.") { gap(i + 2) } else { Some(i) });
         next.is_some_and(|i| text[i..].starts_with('('))
     };
@@ -2738,8 +2780,8 @@ fn loads(text: &str, code: &str, at: usize, own: bool) -> bool {
 /// Whether a literal is a scheme and nothing after it, and nothing is joined
 /// to it in the script from `from` (`url.protocol === "https:"`): it names no
 /// address. One whose spaces and comments go on past [`JOIN_MOST`] is taken
-/// for joined. The app's `bareScheme`.
-fn bare_scheme(value: &str, text: &str, from: usize) -> bool {
+/// for joined. `module`: the script is one. The app's `bareScheme`.
+fn bare_scheme(value: &str, text: &str, from: usize, module: bool) -> bool {
     if !value.eq_ignore_ascii_case("https:") && !value.eq_ignore_ascii_case("http:") {
         return false;
     }
@@ -2750,16 +2792,16 @@ fn bare_scheme(value: &str, text: &str, from: usize) -> bool {
     while !text.is_char_boundary(most) {
         most -= 1;
     }
-    let Some(next) = past_gap(text, from, most) else { return false };
+    let Some(next) = past_gap(text, from, most, module) else { return false };
     let rest = &text[next..];
     let Some(member) = rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) else { return !rest.starts_with('+') };
-    let Some(name) = past_gap(text, text.len() - member.len(), most) else { return false };
+    let Some(name) = past_gap(text, text.len() - member.len(), most, module) else { return false };
     !text[name..].strip_prefix("concat").is_some_and(|after| !after.starts_with(in_name))
 }
 
 /// A script: what it runs, loads and paints. `own`: the page has a `pill` of
-/// its own ([`own_pill`]).
-fn script(found: &mut Found, text: &str, base: usize, own: bool) {
+/// its own ([`own_pill`]). `module`: this script is one.
+fn script(found: &mut Found, text: &str, base: usize, own: bool, module: bool) {
     let bytes = text.as_bytes();
     let lower = text.to_ascii_lowercase();
     // `eval` itself, however reached (`eval(`, `(0, eval)(`, `window.eval`),
@@ -2842,7 +2884,7 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool) {
         found.at("clipboard-api", base + at, written);
     }
     // The styles it writes use the kit's tokens too.
-    let code = blank_js(text, true);
+    let code = blank_js(text, true, module);
     kit_tokens(found, &code, |at| base + at);
     for (at, _) in lower.match_indices("createelement(") {
         let rest = lower[at + "createelement(".len()..].trim_start().trim_start_matches(['"', '\'', '`']);
@@ -2850,11 +2892,11 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool) {
             found.at("h1", base + at, "createElement('h1')");
         }
     }
-    for (at, literal) in literals(text) {
+    for (at, literal) in literals(&code) {
         let value = literal.trim();
         let lower_value = value.to_ascii_lowercase();
         // A URL the script loads or calls.
-        if external(value) && loads(text, &code, at, own) && !bare_scheme(value, text, at + literal.len() + 1) {
+        if external(value) && loads(text, &code, at, own, module) && !bare_scheme(value, text, at + literal.len() + 1, module) {
             found.at("external-url", base + at, value);
         }
         // CSS the script writes, as a page's own.
@@ -2966,8 +3008,9 @@ enum Brace {
 /// blanked too: the same length, every line break kept, so an offset in
 /// it is the same offset in the script. What a template puts in (`${…}`) is
 /// code again. A regex (`/[/*]/`) is left as written, and no comment or
-/// string begins in one. The app's `blankJs` reads alike.
-fn blank_js(text: &str, keep_strings: bool) -> String {
+/// string begins in one. `module`: the script is one, and has no HTML-like
+/// comments. The app's `blankJs` reads alike.
+fn blank_js(text: &str, keep_strings: bool, module: bool) -> String {
     let bytes = text.as_bytes();
     let mut out = Blanked::of(text);
     // Whether what came last is a value, which a `/` after it divides; whether
@@ -2984,11 +3027,15 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
     let mut braces: Vec<(Brace, usize)> = Vec::new();
     // No regex closes before here: its line was read to the end once.
     let mut no_regex = 0;
+    // Whether nothing but spaces and comments came since a line's end, or the
+    // script's start.
+    let mut line_start = true;
     let mut i = 0;
     while i < bytes.len() {
         let (b, next) = (bytes[i], bytes.get(i + 1).copied());
-        if b == b'/' && matches!(next, Some(b'/' | b'*')) {
-            let end = if next == Some(b'/') {
+        let to_line_end = (b == b'/' && next == Some(b'/')) || (!module && matches!(b, b'<' | b'-') && html_comment(&text[i..], line_start));
+        if to_line_end || (b == b'/' && next == Some(b'*')) {
+            let end = if to_line_end {
                 text[i..].find(line_end).map(|end| i + end)
             } else {
                 // The `*` that opens it never closes it: `/*/` is still open.
@@ -2996,11 +3043,24 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
             };
             let end = end.unwrap_or(bytes.len());
             // One over lines ends a line.
-            statement |= said == Said::Ends && text[i..end].contains(line_end);
+            if !to_line_end && text[i..end].contains(line_end) {
+                line_start = true;
+                statement |= said == Said::Ends;
+            }
             out.blank(i, end);
             i = end;
             continue;
         }
+        let c = if b.is_ascii() { char::from(b) } else { text[i..].chars().next().unwrap_or(' ') };
+        if js_space(c) {
+            if line_end(c) {
+                line_start = true;
+                statement |= said == Said::Ends;
+            }
+            i += c.len_utf8();
+            continue;
+        }
+        line_start = false;
         let puts_end = b == b'}' && matches!(braces.last(), Some((Brace::Put, _)));
         if matches!(b, b'"' | b'\'' | b'`') || puts_end {
             let quote = if puts_end { b'`' } else { b };
@@ -3016,7 +3076,7 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
                     value = false;
                     break;
                 }
-                i += if bytes[i] == b'\\' { 2 } else { 1 };
+                i += if bytes[i] == b'\\' { escape_len(bytes, i) } else { 1 };
             }
             i = i.min(bytes.len());
             if !keep_strings {
@@ -3037,12 +3097,6 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
             }
         }
         if js_ident(b) || b >= 0x80 {
-            let c = text[i..].chars().next().unwrap_or(' ');
-            if js_space(c) {
-                statement |= said == Said::Ends && line_end(c);
-                i += c.len_utf8();
-                continue;
-            }
             let end = text[i..].find(|c: char| !in_name(c) || c == '#').map_or(bytes.len(), |end| i + end);
             let word = &text[i..end];
             // `for (a of b)` has an `of` past what it sets; any other is a name.
@@ -3060,11 +3114,6 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
             };
             dot = false;
             i = end;
-            continue;
-        }
-        if js_space(char::from(b)) {
-            statement |= said == Said::Ends && line_end(char::from(b));
-            i += 1;
             continue;
         }
         // `a++ / b` divides and `++/a/.lastIndex` does not: as before it.
@@ -3144,6 +3193,14 @@ fn regex_end(text: &str, at: usize) -> Result<usize, usize> {
         }
     }
     Err(text.len())
+}
+
+/// Whether an HTML-like comment opens `rest` of a script that is no module,
+/// which reads to the line's end as a `//` does: `<!--` anywhere, and `-->`
+/// where nothing but spaces and comments is before it on its line. The app's
+/// `htmlComment`.
+fn html_comment(rest: &str, line_start: bool) -> bool {
+    rest.starts_with("<!--") || (line_start && rest.starts_with("-->"))
 }
 
 /// Whether `c` ends a line of a script.
@@ -3509,9 +3566,9 @@ impl Kit2 {
     }
 
     /// A script: what of `window.pill` it reaches, its ports, its ways out
-    /// of the frame, and how it drags.
-    fn script(&mut self, found: &mut Found, raw: &str, base: usize, declared_slots: Option<&[&str]>) {
-        let code = blank_js(raw, false);
+    /// of the frame, and how it drags. `module`: it is one.
+    fn script(&mut self, found: &mut Found, raw: &str, base: usize, declared_slots: Option<&[&str]>, module: bool) {
+        let code = blank_js(raw, false, module);
         let bytes = code.as_bytes();
         for (at, _) in code.match_indices("pill") {
             // The global `pill`: bare, or `window.pill`, `self.pill`,
@@ -3581,7 +3638,7 @@ impl Kit2 {
                 }
             }
         }
-        let lower = blank_js(raw, true).to_ascii_lowercase();
+        let lower = blank_js(raw, true, module).to_ascii_lowercase();
         if lower.contains("keydown") {
             self.keydown = true;
         }
@@ -4144,6 +4201,25 @@ mod tests {
             ("//\u{e9}\u{2028}b//c", "    \u{2028}b   ", "    \u{2028}b   "),
             ("//a\u{2029}'b'//c", "   \u{2029}'b'   ", "   \u{2029}' '   "),
             ("return//a\u{2028}{}/'/.b//c", "return   \u{2028}{}/'/.b   ", "return   \u{2028}{}/'/.b   "),
+            // So does any of them a `<!--`, and a `-->` that starts a line.
+            ("a<!--/*\nb//c", "a      \nb   ", "a      \nb   "),
+            ("<!--'\r\nb//c", "     \r\nb   ", "     \r\nb   "),
+            ("a\r-->/*\rb//c", "a\r     \rb   ", "a\r     \rb   "),
+            ("-->\u{e9}\u{2028}b//c", "     \u{2028}b   ", "     \u{2028}b   "),
+            ("a\u{2029}/**/ -->'\u{2029}b//c", "a\u{2029}         \u{2029}b   ", "a\u{2029}         \u{2029}b   "),
+            ("a/*\n*/-->b\nc", "a  \n      \nc", "a  \n      \nc"),
+            ("a-->b/*c*/", "a-->b     ", "a-->b     "),
+            ("a\n'b'-->c/*d*/", "a\n'b'-->c     ", "a\n' '-->c     "),
+            ("a\nb-->c/*d*/", "a\nb-->c     ", "a\nb-->c     "),
+            ("'<!--'//a", "'<!--'   ", "'    '   "),
+            ("(/<!--/)//a", "(/<!--/)   ", "(/<!--/)   "),
+            ("`\n-->${\n-->a\n}`//b", "`\n-->${\n    \n}`   ", "`\n   ${\n    \n}`   "),
+            ("return<!--a\n{}/'/.b//c", "return     \n{}/'/.b   ", "return     \n{}/'/.b   "),
+            // A CRLF is one line end, which an escape takes whole.
+            ("'a\\\r\nb/*'//c", "'a\\\r\nb/*'   ", "'   \n   '   "),
+            ("\"a\\\r\nb/*\"//c", "\"a\\\r\nb/*\"   ", "\"   \n   \"   "),
+            ("'a\\\nb'//c", "'a\\\nb'   ", "'  \n '   "),
+            ("'a\\\r\n", "'a\\\r\n", "'   \n"),
             // `of` is a name but where a `for (…)` has one.
             ("a\nof/2//'", "a\nof/2   ", "a\nof/2   "),
             ("for(const{a}of/'/.b);//c", "for(const{a}of/'/.b);   ", "for(const{a}of/'/.b);   "),
@@ -4153,8 +4229,12 @@ mod tests {
             ("a.#if(b)/2//'", "a.#if(b)/2   ", "a.#if(b)/2   "),
             ("#return/2//'", "#return/2   ", "#return/2   "),
         ] {
-            assert_eq!(blank_js(js, true), kept, "{js}");
-            assert_eq!(blank_js(js, false), blanked, "{js}");
+            assert_eq!(blank_js(js, true, false), kept, "{js}");
+            assert_eq!(blank_js(js, false, false), blanked, "{js}");
+        }
+        // A module has no HTML-like comments.
+        for js in ["a<!--b", "a\n-->b", "-->b"] {
+            assert_eq!(blank_js(js, true, true), js);
         }
     }
 
@@ -4452,11 +4532,18 @@ mod tests {
             ("comments and rules", format!("<script>{}</script>", "*/{ // {\n\"-\" /*".repeat((most - 32) / 16))),
             ("comments with no end", format!("<script>{}</script>", "/* {\"-\"".repeat((most - 32) / 7))),
             ("comments ended by carriage returns", format!("<script>{}</script>", "//\r".repeat((most - 32) / 3))),
+            ("comments ended by U+2028", format!("<script>{}</script>", "//\u{2028}".repeat((most - 32) / 5))),
+            ("HTML-like comments", format!("<script>{}</script>", "<!--'\n-->/*\r".repeat((most - 32) / 12))),
+            ("counts down", format!("<script>{}</script>", "a-->".repeat((most - 32) / 4))),
+            ("modules that compare", "<script type=module>a<!--b</script>".repeat(most / 35)),
+            ("spaces past ASCII", format!("<script>{{{}anchor</script>", "\u{2028}\u{a0}".repeat((most - 48) / 5))),
+            ("strings over lines", format!("<script>{}</script>", "'\\\r\n".repeat((most - 32) / 4))),
             ("comments in a row", format!("<script>{}{{ anchor</script>", "/**/ //\n".repeat((most - 48) / 8))),
             ("menus never closed", format!("<script>[\"-\", 1];{}</script>", "{ menu ".repeat((most - 48) / 7))),
             // A scheme, and an `open`, each before a comment with no end or
             // spaces that go on.
             ("schemes before comments", format!("<script>{}</script>", "src\"https:\"/*".repeat((most - 32) / 13))),
+            ("schemes before HTML-like comments", format!("<script>{}</script>", "src\"https:\"<!--\n".repeat((most - 32) / 16))),
             ("schemes in calls of concat", format!("<script>{}</script>", "src\"https:\"./*".repeat((most - 32) / 14))),
             ("opens before comments", format!("<script>pill;{}</script>", "open/*\"https:\"".repeat((most - 48) / 14))),
             ("opens over lines", format!("<script>pill;{}</script>", "with open/**/(\n\"//\"".repeat((most - 48) / 19))),

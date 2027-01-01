@@ -2229,6 +2229,59 @@
       "name": "a menu, and an address before an anchor of the page's own",
       "kit": 2,
       "html": "<main class=\"u-page\"></main><script>const g = { src: 'https://example.com/a', id: 1,\n  anchor: null }; pill.menu([{ id: 'a', label: 'A' }]);</script>"
+    },
+    {
+      "name": "a menu under its button, a line's comment ended by a CRLF before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, // x\r\nanchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a line's comment ended by a carriage return before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, // x\ranchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a line's comment ended by U+2028 before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, // x\u2028anchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a line's comment ended by U+2029 before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, // x\u2029anchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, U+2028 before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items,\u2028anchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, U+2029 before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items,\u2029anchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a no-break space before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items,\u00a0anchor: b });</script>"
+    },
+    {
+      "name": "a menu's rule after a line's comment ended by U+2028",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu([a, // x\u2028'-',\u2029b]);</script>"
+    },
+    {
+      "name": "an icon's name that a no-break space begins",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><pill-icon name=\u00a0check></pill-icon>"
     }
   ],
   "urls": [
@@ -2710,6 +2763,171 @@
     {
       "name": "pill, a Page's own past a // ended by a lone carriage return",
       "html": "<main>x</main><script>// x\rconst pill = w; pill.open(\"https://example.com/a\");</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a comment with an apostrophe",
+      "html": "<main>x</main><script>/* it's */ fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, the comment's quote double",
+      "html": "<main>x</main><script>/* 5\" */ fetch('https://e.com/x')</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a line's comment with an apostrophe, ended by a newline",
+      "html": "<main>x</main><script>// it's\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a line's comment with an apostrophe, ended by a CRLF",
+      "html": "<main>x</main><script>// it's\r\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a line's comment with an apostrophe, ended by a carriage return",
+      "html": "<main>x</main><script>// it's\rfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a line's comment with an apostrophe, ended by U+2028",
+      "html": "<main>x</main><script>// it's\u2028fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a line's comment with an apostrophe, ended by U+2029",
+      "html": "<main>x</main><script>// it's\u2029fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `<!--` line that opens a comment, ended by a newline",
+      "html": "<main>x</main><script><!-- /*\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `<!--` line that opens a comment, ended by a CRLF",
+      "html": "<main>x</main><script><!-- /*\r\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `<!--` line that opens a comment, ended by a carriage return",
+      "html": "<main>x</main><script><!-- /*\rfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `<!--` line that opens a comment, ended by U+2028",
+      "html": "<main>x</main><script><!-- /*\u2028fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `-->` line that opens a comment, ended by a newline",
+      "html": "<main>x</main><script>a();\n--> /*\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `-->` line that opens a comment, ended by a CRLF",
+      "html": "<main>x</main><script>a();\r\n--> /*\r\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `-->` line that opens a comment, ended by a carriage return",
+      "html": "<main>x</main><script>a();\r--> /*\rfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `-->` line that opens a comment, ended by U+2028",
+      "html": "<main>x</main><script>a();\u2028--> /*\u2028fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `<!--` line with an apostrophe",
+      "html": "<main>x</main><script>a(); <!-- it's\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `-->` that starts the script",
+      "html": "<main>x</main><script>--> it's /*\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a `-->` past a comment over lines",
+      "html": "<main>x</main><script>a(); /*\n*/ /**/ --> /*\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called where a `-->` counts down",
+      "html": "<main>x</main><script>while (n --> 0) fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address only said in a comment",
+      "html": "<main>x</main><script>/* fetch(\"https://e.com/x\") */ // src = \"https://e.com/y\"\na();</script>",
+      "refused": false
+    },
+    {
+      "name": "an address only said in an HTML-like comment",
+      "html": "<main>x</main><script>a(); <!-- fetch(\"https://e.com/x\")\n --> fetch(\"https://e.com/y\")</script>",
+      "refused": false
+    },
+    {
+      "name": "an address called in a module, where `<!--` compares",
+      "html": "<main>x</main><script type=\"module\">if (a<!--b) fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, its type spaced and escaped",
+      "html": "<main>x</main><script async TYPE=' &#77;odule '>if (a<!--b) fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called in a module, where a `-->` line counts down",
+      "html": "<main>x</main><script type=module>while (n\n--> 0) fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a `<!--` in a script whose type only holds the word",
+      "html": "<main>x</main><script type=\"text/javascript\" data-type=\"module\">a(); <!-- fetch(\"https://e.com/x\")</script>",
+      "refused": false
+    },
+    {
+      "name": "a scheme joined past a `<!--` line",
+      "html": "<main>x</main><script>fetch(\"https:\" <!-- a\n + host)</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme joined past a `-->` line",
+      "html": "<main>x</main><script>fetch(\"https:\"\n--> a\n + host)</script>",
+      "refused": true
+    },
+    {
+      "name": "an address opened past a `<!--` line",
+      "html": "<main>x</main><script>open <!-- a\n(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a string with a newline escaped in it",
+      "html": "<main>x</main><script>a = 'x\\\nb'; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a string with a CRLF escaped in it",
+      "html": "<main>x</main><script>a = 'x\\\r\nb'; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a string with a carriage return escaped in it",
+      "html": "<main>x</main><script>a = 'x\\\rb'; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a string with U+2028 escaped in it",
+      "html": "<main>x</main><script>a = 'x\\\u2028b'; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address called after a string with U+2029 escaped in it",
+      "html": "<main>x</main><script>a = 'x\\\u2029b'; fetch(\"https://e.com/x\")</script>",
       "refused": true
     }
   ],
@@ -3529,6 +3747,76 @@
         3,
         5
       ]
+    },
+    {
+      "name": "past a `<!--` line that opens a comment, ended by a newline",
+      "html": "<script>a();\n<!-- /*\nel.textContent = \"🚀\";</script>",
+      "line": 3
+    },
+    {
+      "name": "past a `<!--` line that opens a comment, ended by a CRLF",
+      "html": "<script>a();\r\n<!-- /*\r\nel.textContent = \"🚀\";</script>",
+      "line": 3
+    },
+    {
+      "name": "past a `<!--` line that opens a comment, ended by a carriage return",
+      "html": "<script>a();\r<!-- /*\rel.textContent = \"🚀\";</script>",
+      "line": 1
+    },
+    {
+      "name": "past a `<!--` line that opens a comment, ended by U+2028",
+      "html": "<script>a();\u2028<!-- /*\u2028el.textContent = \"🚀\";</script>",
+      "line": 1
+    },
+    {
+      "name": "past a `-->` line that opens a comment, ended by a newline",
+      "html": "<script>a();\n /**/ --> /*\nel.textContent = \"🚀\";</script>",
+      "line": 3
+    },
+    {
+      "name": "past a `-->` line that opens a comment, ended by a CRLF",
+      "html": "<script>a();\r\n /**/ --> /*\r\nel.textContent = \"🚀\";</script>",
+      "line": 3
+    },
+    {
+      "name": "past a `-->` line that opens a comment, ended by a carriage return",
+      "html": "<script>a();\r /**/ --> /*\rel.textContent = \"🚀\";</script>",
+      "line": 1
+    },
+    {
+      "name": "past a `-->` line that opens a comment, ended by U+2028",
+      "html": "<script>a();\u2028 /**/ --> /*\u2028el.textContent = \"🚀\";</script>",
+      "line": 1
+    },
+    {
+      "name": "past a `-->` that starts the script",
+      "html": "<script>--> /*\nel.textContent = \"🚀\";</script>",
+      "line": 2
+    },
+    {
+      "name": "past a `-->` that counts down",
+      "html": "<script>while (n --> 0)\n  el.textContent = \"🚀\";</script>",
+      "line": 2
+    },
+    {
+      "name": "past a `<!--` that compares in a module",
+      "html": "<script type=\"module\">if (a<!--b) el.textContent = \"🚀\";</script>",
+      "line": 1
+    },
+    {
+      "name": "past a CRLF escaped in a string",
+      "html": "<script>a = 'x\\\r\nb /*'; el.textContent = \"🚀\";</script>",
+      "line": 2
+    },
+    {
+      "name": "past a CRLF escaped in a double-quoted string",
+      "html": "<script>a = \"x\\\r\nb /*\"; el.textContent = \"🚀\";</script>",
+      "line": 2
+    },
+    {
+      "name": "past a CRLF escaped in a template",
+      "html": "<script>a = `x\\\r\nb /*`; el.textContent = \"🚀\";</script>",
+      "line": 2
     }
   ],
   "system_colors": [

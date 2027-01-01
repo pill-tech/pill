@@ -311,6 +311,7 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "menus never closed": '<script>["-", 1];' + fill("{ menu ") + "</script>",
     // A scheme, and an `open`, each before a comment with no end, and an address on the line after each `open(`.
     "schemes before comments": "<script>" + fill('src"https:"/*') + "</script>",
+    "schemes before HTML-like comments": "<script>" + fill('src"https:"<!--\n') + "</script>",
     "schemes in calls of concat": "<script>" + fill('src"https:"./*') + "</script>",
     "opens before comments": "<script>pill;" + fill('open/*"https:"') + "</script>",
     "opens over lines": "<script>pill;" + fill('with open/**/(\n"//"') + "</script>",
@@ -323,6 +324,12 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "opens and no address": "<script>" + fill('pill.open(".open(') + "</script>",
     "pictures with no end": "<style>.a{b:" + fill("image-set('") + "</style>",
     "comments ended by carriage returns": "<script>" + fill("//\r") + "</script>",
+    "comments ended by U+2028": "<script>" + fill("//\u2028") + "</script>",
+    "HTML-like comments": "<script>" + fill("<!--'\n-->/*\r") + "</script>",
+    "counts down": "<script>" + fill("a-->") + "</script>",
+    "modules that compare": fill("<script type=module>a<!--b</script>"),
+    "spaces past ASCII": "<script>{" + fill("\u2028\u00a0") + "anchor</script>",
+    "strings over lines": "<script>" + fill("'\\\r\n") + "</script>",
     "comments in a row": "<script>" + fill("/**/ //\n") + "{ anchor</script>",
     // Emoji, and text past ASCII that is none: as themselves, and with each kind of escape, whole and with no end.
     "emoji": "<p>" + fill("\u2705") + "</p>",
