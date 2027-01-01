@@ -2880,7 +2880,7 @@ pub struct NonPathPositionalRule {
     /// after one is its value and the word after that is positional again.
     /// Their own values are never relaxed: each is held to the full check.
     /// After any flag not named here (nor in `non_path_flags`), every later
-    /// word is held to it too.
+    /// positional word is held to it too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_flags: Vec<String>,
 }
@@ -9981,10 +9981,11 @@ pub struct NonPathReading {
 /// ([`subcommand_word_ok`]) and the caller's words start with exactly them,
 /// no flag before them (`pr list`, never `-R x pr list` or `pr create`);
 /// a rule that allows a leading `/` or takes several values is read only
-/// so scoped, never everywhere. Rules naming the same flag are merged. Its value is the next word (`--jq .x`; one starting
-/// with `-` is held to the full check, so `-X --jq --input=/etc/passwd` is
-/// still refused, and it is consumed either way), or attached (`--jq=.x`,
-/// `-q.x`, `-q=.x`; never a cluster's `-Fq=.x`). An attached short value
+/// so scoped, never everywhere. Rules naming the same flag are merged. Its
+/// value is the next word (`--jq .x`; one starting with `-` is held to the
+/// full check, so `-X --jq --input=/etc/passwd` is still refused, and it is
+/// consumed either way), or attached (`--jq=.x`, `-q.x`, `-q=.x`; never a
+/// cluster's `-Fq=.x`). An attached short value
 /// is also read past a leading `=` or `:` (`-q=/etc/passwd`, `-q:/x`: a
 /// parser that drops it reads the path), leading blanks before it passed
 /// over. A flag that takes several values
@@ -10055,10 +10056,12 @@ impl<'r> PositionalReading<'r> {
 /// After any other flag (`--web`, `-w`, `-wL`), or a flag's separate value
 /// that itself starts with `-` (`--template --input /etc/passwd`: a program
 /// that reads `--template` as a switch reads the path as `--input`'s value;
-/// the first of a `multiple` flag's too), every later word is held to the
-/// full check. The subcommand's own words always are. After a standalone `--`, a word is positional unless it
-/// starts with `-` or the full check already holds; a `--` in a flag's
-/// value place puts every word after it under that check.
+/// the first of a `multiple` flag's too), every later positional word is held
+/// to the full check; a `non_path_flags` value keeps its own reading
+/// (`--web --jq a=/x`). The subcommand's own words always are. After a
+/// standalone `--`, a word is positional unless it starts with `-` or the
+/// full check already holds; a `--` in a flag's value place puts every word
+/// after it under that check.
 ///
 /// Whitespace around a word earns it no relaxed reading, here or for what
 /// follows it: `" --input"` ([`padded_flag`]) is an unknown flag, so is a
@@ -20343,7 +20346,9 @@ mod tests {
                 refused(&["search", "code", "/ok", &attached], &attached);
             }
         }
-        // After a flag not accounted for, every later word gets the full check, for good.
+        // After a flag not accounted for, every later positional word gets
+        // the full check, for good; a `non_path_flags` value does not.
+        assert_eq!(proxied_escaping_word_with(&v(&["search", "code", "--web", "--jq", "a=/x"]), o, &flags, &rules), None);
         for unknown in ["--web", "-w", "-wL", "-x3", "--input", "--=x", "--limitless", "---name=x", "--\t=x", "--a b=x", "--/a=x"] {
             refused(&["search", "code", "/ok", unknown, "/etc/passwd"], "/etc/passwd");
             refused(&["search", "code", unknown, "plain", "--owner", "x", "/etc/passwd"], "/etc/passwd");

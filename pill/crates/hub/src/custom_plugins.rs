@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationInstead, IntegrationManifest, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
+use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationInstead, IntegrationManifest, NonPathPositional, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
 use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, MAX_PLUGIN_MANIFEST_BYTES};
 use pill_proto::{CapabilityTier, NodeId, PluginAskPreview, PluginDownload, PluginEgressPort, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
 use serde::{Deserialize, Serialize};
@@ -96,8 +96,9 @@ impl StoredCustomPlugin {
     /// Its entry, from its kept text, checked again in full
     /// ([`custom_entry`]) as a plugin kept already: its safety notes made
     /// one line each and its other one-line texts rid of invisible characters
-    /// first ([`Leniency::Kept`]), so one kept before they had to be still
-    /// loads. A new one is held to [`StoredCustomPlugin::new_entry`].
+    /// first, and its `runtime.non_path_positionals` checked merged
+    /// ([`Leniency::Kept`]), so one kept before they had to be still loads.
+    /// A new one is held to [`StoredCustomPlugin::new_entry`].
     pub fn entry(&self, built_ins: &Catalog) -> Result<Entry, String> {
         self.entry_as(built_ins, Leniency::Kept)
     }
@@ -521,9 +522,11 @@ pub fn custom_entry(text: &str, built_ins: &Catalog) -> Result<Entry, String> {
 /// read again at every start and change) has its `agent_hints.safety_notes`
 /// made one line each ([`pill_proto::mcp_safety_note_line`], blank ones
 /// dropped) and the texts that may hold no invisible character rid of any
-/// ([`rid_of_format_marks`]) before its checks, so a plugin kept before they
-/// were held to that (itm_01MABXYEQEFM9C7ABS5ZA7N9M2,
-/// itm_01MAV019NZ1PY8E7QM2RJD89J6) is never let go as broken for it.
+/// ([`rid_of_format_marks`]) before its checks, and its
+/// `runtime.non_path_positionals` checked with what they repeat merged
+/// ([`merged_positionals`]), so a plugin kept before they were held to that
+/// (itm_01MABXYEQEFM9C7ABS5ZA7N9M2, itm_01MAV019NZ1PY8E7QM2RJD89J6,
+/// itm_01MB2B73YPF1NEYPVBZNY8P3MV) is never let go as broken for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leniency {
     New,
@@ -558,6 +561,37 @@ fn rid_of_format_marks(manifest: &mut IntegrationManifest) {
         }
     }
     manifest.agent_hints.agent_managed_node = manifest.agent_hints.agent_managed_node.take().filter(|node| !node.provisioning_steps.is_empty());
+}
+
+/// What a kept plugin's `runtime.non_path_positionals` are checked as: each
+/// value flag once, and rules of which one's subcommand is the other's or the
+/// start of it made one, under the longer. Every word and flag of theirs is
+/// in it, so a malformed one is still refused. Only the check reads it: a
+/// call is read by the rules as written, which
+/// [`pill_proto::integrations_exec::proxied_escaping_word_with`] merges for
+/// it alone. Run merged, `search` beside `search code` would either lend
+/// `search issues` what only `search code` may do, or lose its own.
+fn merged_positionals(rules: &[NonPathPositional]) -> Vec<NonPathPositional> {
+    let mut merged: Vec<NonPathPositional> = Vec::new();
+    for rule in rules {
+        // An empty subcommand starts every other: left alone, to be refused.
+        let same = |other: &NonPathPositional| !rule.subcommand.is_empty() && !other.subcommand.is_empty() && (rule.subcommand.starts_with(&other.subcommand) || other.subcommand.starts_with(&rule.subcommand));
+        let at = merged.iter().position(same).unwrap_or_else(|| {
+            merged.push(NonPathPositional { value_flags: Vec::new(), ..rule.clone() });
+            merged.len() - 1
+        });
+        let into = &mut merged[at];
+        if rule.subcommand.len() > into.subcommand.len() {
+            into.subcommand.clone_from(&rule.subcommand);
+        }
+        into.allow_leading_slash |= rule.allow_leading_slash;
+        for flag in &rule.value_flags {
+            if !into.value_flags.contains(flag) {
+                into.value_flags.push(flag.clone());
+            }
+        }
+    }
+    merged
 }
 
 /// Why a manifest does not read, with the field it is about first
@@ -597,12 +631,19 @@ pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> R
         return Err("the plugin's file is not a JSON object".into());
     }
     let mut manifest = IntegrationManifest::from_json(text).map_err(|why| format!("the plugin's file does not read: {}", with_field(&raw, why)))?;
-    if leniency == Leniency::Kept {
+    let checked = if leniency == Leniency::Kept {
         let notes = std::mem::take(&mut manifest.agent_hints.safety_notes);
         manifest.agent_hints.safety_notes = notes.iter().filter_map(|note| pill_proto::mcp_safety_note_line(note)).collect();
         rid_of_format_marks(&mut manifest);
-    }
-    manifest.check(None, false).map_err(|wrong| rules_refused(&wrong, leniency))?;
+        let as_written = manifest.runtime.non_path_positionals.clone();
+        manifest.runtime.non_path_positionals = merged_positionals(&as_written);
+        let checked = manifest.check(None, false);
+        manifest.runtime.non_path_positionals = as_written;
+        checked
+    } else {
+        manifest.check(None, false)
+    };
+    checked.map_err(|wrong| rules_refused(&wrong, leniency))?;
     let id = pill_proto::integration_id_check(&manifest.id)?;
     if id != manifest.id {
         return Err(format!("{:?} is not an id of its own: no spaces around it", manifest.id));
@@ -1649,6 +1690,79 @@ mod tests {
         old["agent_hints"]["agent_managed_node"] = json!({ "supported": true, "provisioning_steps": ["\u{200b}"], "teardown_command": "example server delete <label>" });
         let known = restarted(&old.to_string()).for_agents();
         assert!(known.get(ID).expect("still the agents'").manifest.agent_hints.agent_managed_node.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// itm_01MB2B73YPF1NEYPVBZNY8P3MV (Review 1 M1): a plugin kept before its
+    /// `runtime.non_path_positionals` might repeat nothing still loads at the
+    /// next start, its calls read by its rules as written; a new plugin with
+    /// such rules is refused, and so is a kept one's malformed rule.
+    #[test]
+    fn a_kept_plugins_repeated_positional_rules_still_load_and_a_new_ones_are_refused() {
+        const ID: &str = "com.example.weatherdesk";
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-positionals-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let plugins = CustomPlugins::open(&dir);
+        plugins.add(stored(ID, &manifest(ID).to_string())).unwrap();
+        plugins.update(ID, |p| p.state = CustomPluginState::Ok).unwrap().unwrap();
+
+        // Kept as an earlier hub kept it: a value flag twice, the same words
+        // twice, and one rule the start of two others, before and after it.
+        let mut old = manifest(ID);
+        let rules = json!([
+            { "subcommand": ["search", "code"], "allow_leading_slash": true, "value_flags": ["--owner", "-L", "--owner"] },
+            { "subcommand": ["search"], "value_flags": ["--limit"] },
+            { "subcommand": ["search", "issues"], "value_flags": ["--label", "--limit"] },
+            { "subcommand": ["find"], "value_flags": ["--in"] },
+            { "subcommand": ["find"], "allow_leading_slash": true, "value_flags": ["--in", "--by"] }
+        ]);
+        old["runtime"]["non_path_positionals"] = rules.clone();
+        let text = old.to_string();
+        let path = dir.join("integrations").join(FILE);
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        kept["plugins"][0]["manifest_json"] = json!(text);
+        kept["plugins"][0]["manifest_sha256"] = json!(sha256_of(&text));
+        std::fs::write(&path, kept.to_string()).unwrap();
+
+        let again = CustomPlugins::open(&dir);
+        assert!(matches!(again.kept_as(ID), Some(Ok(_))), "not broken: {:?}", again.kept_as(ID));
+        assert_eq!(again.get(ID).unwrap().manifest_json, text, "its kept text untouched");
+        let known = again.for_agents();
+        let runtime = &known.get(ID).expect("still the agents'").manifest.runtime;
+        assert_eq!(serde_json::to_value(&runtime.non_path_positionals).unwrap(), rules, "as written");
+        let carried: Vec<_> = runtime.non_path_positionals.iter().map(NonPathPositional::rule).collect();
+        let refused = |line: &str| {
+            let argv: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            pill_proto::integrations_exec::proxied_escaping_word_with(&argv, Default::default(), &[], &carried).cloned()
+        };
+        for passes in ["search code --owner o --limit 3 /x", "search issues --label l a=/x", "search prs --limit 3 a=/x", "find --in a --by b /x"] {
+            assert_eq!(refused(passes), None, "{passes}");
+        }
+        // No rule lends another subcommand its leading `/` or its flags.
+        for (line, word) in [("search issues /x", "/x"), ("search prs /x", "/x"), ("search prs --owner o a=/x", "a=/x"), ("search code --owner /x", "/x")] {
+            assert_eq!(refused(line).as_deref(), Some(word), "{line}");
+        }
+
+        // New: refused for each, whether checked or added.
+        let said = custom_entry(&text, &Catalog::default()).unwrap_err();
+        for why in ["non_path_positionals[0].value_flags lists an entry twice", "non_path_positionals[1].subcommand \"search\" overlaps", "non_path_positionals[4].subcommand \"find\" overlaps"] {
+            assert!(said.contains(why), "{why}: {said}");
+        }
+        let mut new = old.clone();
+        new["id"] = json!("com.example.otherdesk");
+        let said = again.add(stored("com.example.otherdesk", &new.to_string())).unwrap_err();
+        assert!(said.contains("overlaps"), "{said}");
+        assert!(again.kept_as("com.example.otherdesk").is_none(), "nothing kept");
+
+        // Kept or not, a malformed rule is refused, merged into another or not.
+        for (bad, why) in [
+            (json!([{ "subcommand": ["search"] }, { "subcommand": [] }]), "subcommand is empty"),
+            (json!([{ "subcommand": ["search"] }, { "subcommand": ["search", "-x"] }]), "is not one subcommand word"),
+            (json!([{ "subcommand": ["search", "code"] }, { "subcommand": ["search"], "value_flags": ["-qx"] }]), "is not one flag"),
+        ] {
+            old["runtime"]["non_path_positionals"] = bad;
+            let said = stored(ID, &old.to_string()).entry(&Catalog::default()).unwrap_err();
+            assert!(said.contains(why), "{why}: {said}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

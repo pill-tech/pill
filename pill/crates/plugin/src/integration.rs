@@ -2095,7 +2095,7 @@ pub struct NonPathPositional {
     /// long flag's whole name or one short letter
     /// ([`NON_PATH_FLAG_PATTERN`]), named once: what tells a positional word
     /// from a value. Never a switch. Their values are held to the full
-    /// check, and so is every word after a flag not named.
+    /// check, and so is every positional word after a flag not named.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_flags: Vec<String>,
 }
@@ -6999,6 +6999,9 @@ impl IntegrationManifest {
             }
             unique(&format!("runtime.non_path_positionals[{i}].value_flags"), &entry.value_flags, wrong);
             // Two rules that hold for one call merge: each says all of it alone.
+            // The hub checks a custom plugin it kept before this, or before a
+            // value flag was named once, with its rules merged first
+            // (`custom_plugins`' `Leniency::Kept`).
             for (k, earlier) in runtime.non_path_positionals[..i].iter().enumerate().filter(|(_, earlier)| !earlier.subcommand.is_empty() && !entry.subcommand.is_empty()) {
                 if entry.subcommand.starts_with(&earlier.subcommand) || earlier.subcommand.starts_with(&entry.subcommand) {
                     wrong.push(format!("runtime.non_path_positionals[{i}].subcommand {:?} overlaps runtime.non_path_positionals[{k}].subcommand {:?}: name each subcommand once, none the start of another", entry.subcommand.join(" "), earlier.subcommand.join(" ")));

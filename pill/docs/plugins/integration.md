@@ -509,9 +509,10 @@ keeps the defaults.
   with `-` is held to the full check (`api -X --jq --input=/etc/passwd`);
   an attached short value is also read past a leading `=` or `:`
   (`-q=/etc/passwd` is refused); and from a standalone `--` anywhere on,
-  a flag's value place included (`--jq -- ...`), every word is. Checked on
-  the hub and again on the node; a hub or node from before it holds every
-  word to the full check.
+  a flag's value place included (`--jq -- ...`), every word is, but for the
+  positional words a `non_path_positionals` rule (below) still holds for.
+  Checked on the hub and again on the node; a hub or node from before it
+  holds every word to the full check.
   Never name a flag that reads a file anywhere it is accepted
   (`gh pr create --template` reads a template file: GitHub scopes its
   `--template` to `api` and its read subcommands). Never on `remote_mcp`
@@ -556,15 +557,18 @@ keeps the defaults.
   a flag whose value is optional. After a flag that neither it nor
   `non_path_flags` names (`--web`, `-wL`; a long one with its value attached,
   `--name=x`, is fine), or a separate value that itself starts with `-`,
-  every later word is held to the full check. So is a word starting with `-`
-  after a standalone `--`, and every word after a `--` in a flag's value
+  every later positional word is held to the full check (a `non_path_flags`
+  value keeps its own reading: `--web --jq a=/x`). So is a word starting with
+  `-` after a standalone `--`, and every word after a `--` in a flag's value
   place. It is only for a CLI whose flags take at most one value each, as
   Go's `pflag` reads them. Never use it where a flag takes two values or a
   list (Click's `nargs=2`, a yargs array: in `--pair a b`, `b` would read as
   positional), nor where long names take a single dash (Go's `flag`:
   `-input` would read as `-i` with `nput` attached). List each value flag
   once and name each subcommand once, none the start of another (`search`
-  beside `search code`): the manifest check refuses rules that would merge.
+  beside `search code`): the manifest check refuses rules that would merge
+  (a plugin kept before that was checked still loads, its rules read as they
+  were).
   Checked on the hub and again on the node; a hub or node from before
   it holds every word to the full check. Never name a subcommand that opens
   a file its positional words name (`gh gist create`). Never on `remote_mcp`
