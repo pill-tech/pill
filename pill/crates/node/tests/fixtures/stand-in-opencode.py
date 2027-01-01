@@ -5,8 +5,10 @@
 # auth `opencode:$OPENCODE_SERVER_PASSWORD` asks for. It keeps what it is
 # handed in `$XDG_DATA_HOME/opencode/stand-in-credentials.json` (never an
 # `opencode.db`: the node never opens OpenCode's store, and this one has
-# none), and writes nothing anywhere else but the logs beside itself. Copy
-# it into a test's own folder first.
+# none), and writes nothing anywhere else but the logs beside itself. As
+# OpenCode does, it prints the address it listens on once it listens
+# (`--port 0`: at a port the system gives it). Copy it into a test's own
+# folder first.
 #
 # `--version` prints what the file `version` beside it says (`2.0.22`
 # when there is none) and logs a line in `versions.log`.
@@ -19,7 +21,8 @@
 # of its credentials (`GET /api/credential`) with a 500, keeping what it is
 # handed all the same; `exit_at_once` ends it at once,
 # saying why on its error output, `exit_once` the next start only;
-# `never_ready` never listens; `ignore_term` ignores SIGTERM; `info` makes
+# `never_ready` never listens; `never_says` listens, but never prints
+# where; `ignore_term` ignores SIGTERM; `info` makes
 # `/api/info` answer as OpenCode 1 (`v1`) or with a web page (`html`);
 # `credentials.json` is what its store holds when it starts with none.
 import base64
@@ -218,4 +221,7 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(204)
 
 
-HTTPServer((host, port), Handler).serve_forever()
+server = HTTPServer((host, port), Handler)
+if not os.path.exists(beside("never_says")):
+    print("server listening on http://%s:%d" % server.server_address[:2], flush=True)
+server.serve_forever()

@@ -3552,10 +3552,12 @@ fn same_proxied_account(was: &SignedIn, now: &SignedIn) -> bool {
 /// write: the node never opens it. The hub's grant leaves the sign-in in a
 /// staging file in OpenCode's home ([`STAGING`], 0600); the node hands it
 /// to OpenCode through OpenCode's own server, started for that alone on
-/// the loopback address at a free port (`opencode serve`), behind a fresh
-/// password that only its environment carries (never its arguments, which
-/// anyone on the machine may read). Only OpenCode 2 is ever started for it,
-/// and only one that answers as OpenCode 2 is sent anything: OpenCode 1's
+/// the loopback address (`opencode serve`), behind a fresh password that
+/// only its environment carries (never its arguments, which anyone on the
+/// machine may read). The system gives it its port as it listens, and it is
+/// sent nothing until it says that port on its own output, so that none of
+/// it reaches another program. Only OpenCode 2 is ever started for it, and
+/// only one that answers as OpenCode 2 is sent anything: OpenCode 1's
 /// server passes what it does not know on to opencode.ai. Each credential
 /// the node hands over is named [`PREFIX`]…: handing over a new one takes
 /// back every other of Pill's, and a grant taken back takes back them all.
@@ -3568,11 +3570,11 @@ fn same_proxied_account(was: &SignedIn, now: &SignedIn) -> bool {
 /// is at the next grant or turn.
 pub(crate) mod opencode {
     use std::collections::BTreeMap;
-    use std::io::{Read, Write};
-    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
 
     use base64::Engine as _;
@@ -3612,6 +3614,8 @@ pub(crate) mod opencode {
     const RETRY_AFTER: Duration = Duration::from_millis(250);
     /// How long what its server said on its error output is waited for.
     const SAID_WITHIN: Duration = Duration::from_secs(1);
+    /// The most of a line of its output read for its port.
+    const LINE: u64 = 4096;
     /// The most of an answer read.
     const MOST: usize = 4 << 20;
     /// How long a credential with no expiry of its own is said to last.
@@ -4144,7 +4148,8 @@ pub(crate) mod opencode {
         child: Child,
         /// Its process group: it, and whatever it started.
         group: i32,
-        port: u16,
+        /// The port it said it listens on, once it has.
+        port: Arc<OnceLock<u16>>,
         /// `Authorization`'s value.
         auth: String,
         password: String,
@@ -4160,9 +4165,29 @@ pub(crate) mod opencode {
         paths.inside(dir)
     }
 
-    fn free_port() -> Result<u16, String> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|err| format!("no free port for OpenCode's server: {err}"))?;
-        listener.local_addr().map(|address| address.port()).map_err(|err| format!("no free port for OpenCode's server: {err}"))
+    /// The port in the line `opencode serve` prints once it listens (`server
+    /// listening on http://127.0.0.1:4096`): none for any other line, or for
+    /// another address than the one it was told to listen on.
+    pub(super) fn port_said(line: &str) -> Option<u16> {
+        let (_, url) = line.split_once("listening on http://")?;
+        let address: SocketAddrV4 = url.trim().trim_end_matches('/').parse().ok()?;
+        (*address.ip() == Ipv4Addr::LOCALHOST && address.port() != 0).then_some(address.port())
+    }
+
+    /// Reads all it prints, as long as it runs (a full pipe would hold it
+    /// up), keeping the first port it says it listens on.
+    fn read_port(pipe: impl Read, port: &OnceLock<u16>) {
+        let mut pipe = BufReader::new(pipe);
+        let mut line = Vec::new();
+        while matches!(pipe.by_ref().take(LINE).read_until(b'\n', &mut line), Ok(n) if n > 0) {
+            // A line cut short may hold a port cut short.
+            if line.ends_with(b"\n")
+                && let Some(said) = port_said(&String::from_utf8_lossy(&line))
+            {
+                let _ = port.set(said);
+            }
+            line.clear();
+        }
     }
 
     impl Server {
@@ -4184,14 +4209,15 @@ pub(crate) mod opencode {
             make_dir(paths, &clean.join("opencode")).map_err(Failure::hard)?;
             let config = clean.join("opencode/opencode.json");
             super::write_private(paths, &home, &config, CLEAN_CONFIG).map_err(Failure::hard)?;
-            let port = free_port().map_err(Failure::transient)?;
             let password = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
             let mut command = Command::new(exe);
             command
-                .args(["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()])
+                // Port 0: a free one, its own from the moment it is chosen.
+                // One chosen here could be another program's before it listens.
+                .args(["serve", "--hostname", "127.0.0.1", "--port", "0"])
                 .current_dir(&clean)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -4228,6 +4254,12 @@ pub(crate) mod opencode {
             let group = i32::try_from(child.id()).unwrap_or(0);
             #[cfg(not(unix))]
             let group = 0;
+            let port = Arc::new(OnceLock::new());
+            if let Some(pipe) = child.stdout.take() {
+                let port = port.clone();
+                // Not started: its port is never known, so it is ended, its time up.
+                let _ = std::thread::Builder::new().name("opencode-serve-stdout".into()).spawn(move || read_port(pipe, &port));
+            }
             let said = Arc::new(Mutex::new(Vec::new()));
             let reader = child.stderr.take().and_then(|mut pipe| {
                 let keep = said.clone();
@@ -4302,9 +4334,13 @@ pub(crate) mod opencode {
             }
         }
 
-        /// One call: its status and body. Its errors never hold what was sent.
+        /// One call: its status and body. Nothing is sent before it said the
+        /// port it listens on. Its errors never hold what was sent.
         fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Vec<u8>), Failure> {
-            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+            let Some(&port) = self.port.get() else {
+                return Err(Failure::transient("it has not said which port it listens on"));
+            };
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
             let failed = |err: std::io::Error| Failure::transient(format!("{method} {path}: {err}"));
             let mut stream = TcpStream::connect_timeout(&address, CALL_WITHIN).map_err(failed)?;
             stream.set_read_timeout(Some(CALL_WITHIN)).map_err(failed)?;
@@ -4312,7 +4348,7 @@ pub(crate) mod opencode {
             let body = body.map(Value::to_string).unwrap_or_default();
             let mut head = format!(
                 "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: {}\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
-                self.port,
+                port,
                 self.auth,
                 body.len()
             );
@@ -6197,7 +6233,7 @@ mod tests {
 
     /// The hard rules of the hand-over: OpenCode's grant reaches it through
     /// its own loopback server (`opencode serve --hostname 127.0.0.1 --port
-    /// N`, the token never on its arguments), behind the password only its
+    /// 0`, the token never on its arguments), behind the password only its
     /// environment holds, in OpenCode's home inside the node's folder; with
     /// an empty refresh token; the server always ended and waited on; the
     /// same grant again starts nothing; a new version takes back the one
@@ -6231,8 +6267,7 @@ mod tests {
         assert_eq!(spawns.len(), 1, "{spawns:?}");
         let spawn = &spawns[0];
         let args: Vec<&str> = spawn["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-        assert_eq!(&args[..4], &["serve", "--hostname", "127.0.0.1", "--port"]);
-        assert!(args[4].parse::<u16>().is_ok_and(|port| port > 0), "{args:?}");
+        assert_eq!(args, ["serve", "--hostname", "127.0.0.1", "--port", "0"], "a port of its own, never one another program could take first");
         assert!(!args.iter().any(|a| a.contains("oc-secret")), "no token on its arguments: {args:?}");
         assert_eq!(spawn["password"], true, "a password in its environment");
         assert_eq!(spawn["same_password"], true, "by both of OpenCode's names for it");
@@ -7010,6 +7045,44 @@ mod tests {
         assert_eq!(oc.spawns().len(), 2);
         assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())), "killed and waited on");
         assert_eq!(oc.synced(), None);
+    }
+
+    /// Nothing, its password included, is sent to a server that has not said
+    /// which port it listens on: whatever answers there may be another's.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_never_says_its_port_is_sent_nothing() {
+        let oc = OpenCode::new(true);
+        oc.say("never_says", "");
+        let why = opencode::with_timeouts(Duration::from_millis(1500), Duration::from_millis(400), || take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-unsaid")))))).unwrap_err();
+        assert!(why.contains("did not answer within") && why.contains("has not said which port"), "{why}");
+        assert_eq!(oc.spawns().len(), 1);
+        assert_eq!(oc.requests(), Vec::<String>::new());
+        assert!(oc.ids().is_empty(), "{:?}", oc.ids());
+        assert_eq!(oc.synced(), None);
+        // Once it says it: handed over.
+        oc.unsay("never_says");
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(None))).unwrap();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+    }
+
+    #[test]
+    fn opencodes_port_is_read_from_the_line_it_prints_as_it_listens() {
+        // As 2.6.7 prints it, and as 1.x did.
+        assert_eq!(opencode::port_said("server listening on http://127.0.0.1:42695\n"), Some(42695));
+        assert_eq!(opencode::port_said("opencode server listening on http://127.0.0.1:4096/\r\n"), Some(4096));
+        for line in [
+            "",
+            "http://127.0.0.1:4096",
+            "server listening on http://127.0.0.1",
+            "server listening on http://127.0.0.1:0",
+            "server listening on http://127.0.0.1:70000",
+            "server listening on http://0.0.0.0:4096",
+            "server listening on http://192.168.1.4:4096",
+            "server listening on http://127.0.0.1:4096.example.com",
+        ] {
+            assert_eq!(opencode::port_said(line), None, "{line}");
+        }
     }
 }
 
