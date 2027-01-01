@@ -61,7 +61,7 @@ import { scrubEnv } from "../../e2e/lib/sandbox.mjs";
 import { onAbort, sleep } from "../../e2e/lib/proc.mjs";
 import { createTelemetryProxy } from "./telemetry-proxy.mjs";
 import { prepareSandbox } from "./sandbox.mjs";
-import { repinLocalVm } from "./seed.mjs";
+import { gapLostSandbox, repinLocalVm } from "./seed.mjs";
 
 /** The router: `--router`, else PILL_HIVE_BENCH_ROUTER, else a pill-router on this machine. */
 export const DEFAULT_ROUTER = process.env.PILL_HIVE_BENCH_ROUTER || "http://127.0.0.1:8317";
@@ -669,6 +669,7 @@ async function buildWorld({ opts, log, harness, router, turnMs, root, surface, b
         // The snapshot's account points at the golden world's proxy: point it at this one's.
         if (!broker) must(await hub.cmd("account.update", { account: `HiveBench ${harness.display}`, address: harness.address(proxy.url) }), "account.update");
         await repinLocalVm(world);
+        await gapLostSandbox(world);
         // Hub::start re-announces the broker on each boot before binding its socket; a cheap guard that its model is up, with an account, before any thread starts.
         if (broker) await waitBrokerModel(hub, harness.modelName);
         log(`hivebench: hub restored from ${opts.snapshot} in ${root}, ${harness.id}=${harness.model} via ${broker ? `${router}'s grant broker` : `${proxy.url} → ${world.upstream}`}`);

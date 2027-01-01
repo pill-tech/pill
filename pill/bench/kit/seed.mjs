@@ -401,7 +401,8 @@ export async function localVmTarget(world, wait = VM_REPORT_WAIT) {
  * In a world restored from a snapshot, a contact that ran in the golden
  * machine's Isolated VM is given this one's: the hub rebinds "This machine"
  * to the world's new node, never a contact's `vm:<node>`. A contact in the
- * bench's sandbox needs nothing: its provider is the same row, at the same path.
+ * bench's sandbox needs nothing: its provider is the same row, at the same path
+ * (`gapLostSandbox` when this world could not set it up).
  */
 export async function repinLocalVm(world, wait = VM_REPORT_WAIT) {
   const contacts = ((await world.getRows("contact")) ?? []).filter((c) => String(c.access?.runs_at ?? "").startsWith("vm:"));
@@ -409,6 +410,18 @@ export async function repinLocalVm(world, wait = VM_REPORT_WAIT) {
   const target = await localVmTarget(world, wait);
   if (!target) return void world.gap?.("this machine has no Isolated VM ready for the restored Contact, so its turns would run nowhere", "assistant.contact.update");
   for (const c of contacts) if (c.access.runs_at !== target) await world.tryCmd("assistant.contact.update", { contact: c.id, runs_at: target }, "restored contact runs_at");
+}
+
+/**
+ * In a world restored from a snapshot, a contact pinned to the bench's
+ * sandbox (`sandbox:<id>`) when this world could not set its provider up
+ * (`world.sandbox.plugin` null): a setup gap saying why, as nothing seeds
+ * the Contact again here to say it (`pinContactIsolated`).
+ */
+export async function gapLostSandbox(world) {
+  if (world.sandbox.plugin) return;
+  const pinned = ((await world.getRows("contact")) ?? []).some((c) => String(c.access?.runs_at ?? "").startsWith("sandbox:"));
+  if (pinned) world.gap(`the restored Contact's sandbox has no provider in this world, so its turns would run nowhere: ${world.sandbox.why}`);
 }
 
 /**

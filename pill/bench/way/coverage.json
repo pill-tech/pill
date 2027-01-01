@@ -3850,13 +3850,13 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Acts on a running cloud sandbox thread; the hub takes it from a member alone, never a thread, and the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone."
+      "exempt": "Acts on a running cloud sandbox thread; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread has one to act on."
     },
     "sandbox_wake": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Wakes a sleeping cloud sandbox thread; the hub takes it from a member alone, never a thread, and the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone."
+      "exempt": "Wakes a sleeping cloud sandbox thread; the only provider a bench world may have (Linux: its Contact's mock, kit/sandbox.mjs) reaches the Contact's line alone, so no other thread has one to wake."
     },
     "sandboxes_list": {
       "kind": "read",

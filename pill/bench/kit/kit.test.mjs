@@ -1311,6 +1311,35 @@ test("a restored world gives a Contact of the golden machine's Isolated VM its o
   assert.ok(gone.gaps.some((g) => /run nowhere/.test(g)));
 });
 
+test("a restored world that could not set up its sandbox provider says why, when a Contact is pinned to it", async () => {
+  const { gapLostSandbox } = await import("./seed.mjs");
+  const { prepareSandbox } = await import("./sandbox.mjs");
+  const top = mkdtempSync(join(tmpdir(), "pb-lost-"));
+  try {
+    const node = join(top, "pill-node");
+    writeFileSync(node, "node");
+    const failed = prepareSandbox({ root: join(top, "w"), node, platform: "linux", tls: () => { throw new Error("openssl req: disk full"); } });
+    const run = async (sandbox, contact) => {
+      const gaps = [];
+      await gapLostSandbox({ sandbox, getRows: async (kind) => (assert.equal(kind, "contact"), contact), gap: (why) => gaps.push(why) });
+      return gaps;
+    };
+    const sandboxed = { id: "con_SBX", access: { tier: "read_only", runs_at: "sandbox:sbx_BENCH" } };
+    const gaps = await run(failed, [{ id: "con_BARE" }, sandboxed, { ...sandboxed, id: "con_TWO" }]);
+    assert.equal(gaps.length, 1, "said once, however many contacts are pinned to it");
+    assert.match(gaps[0], /run nowhere: the sandbox's certificate was not made \(openssl req: disk full\)$/);
+    assert.deepEqual(await run({ plugin: "/sandbox-plugin.sh", why: null }, [sandboxed]), [], "its provider is set up");
+    assert.deepEqual(await run(failed, [{ id: "con_VM", access: { runs_at: "vm:nod_X" } }, { id: "con_BARE" }]), [], "no contact runs in it");
+    assert.deepEqual(await run(failed, null), [], "no contact at all");
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+  // The wiring: world.start() looks on its restored branch.
+  const src = readFileSync(join(here, "world.mjs"), "utf8");
+  const start = src.slice(src.indexOf("async start() {"), src.indexOf("async tryCmd("));
+  assert.match(start.slice(start.indexOf("if (restored) {"), start.indexOf("if (broker) {")), /await gapLostSandbox\(world\);[\s\S]*return world;/);
+});
+
 test("a world's sandbox provider: its own copy of the mock plugin, isolated and dialled over https, at one path for every world; else why not", async (t) => {
   const { SANDBOX_MOCK, SANDBOX_PLUGIN, prepareSandbox, sandboxNode } = await import("./sandbox.mjs");
   const top = mkdtempSync(join(tmpdir(), "pb-sbx-"));
