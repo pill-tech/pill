@@ -3246,7 +3246,8 @@ fn whose_note_it_is_outlives_a_long_history() {
 }
 
 /// Free slots beside items that are all noted are no idle capacity: there
-/// is nothing left to place. The same items un-noted are.
+/// is nothing left to place. The same items un-noted are, once check-ins
+/// leave them behind: never for the check-ins they were noted through.
 #[test]
 fn partial_idle_capacity_never_counts_noted_items() {
     let mut w = World::new();
@@ -3276,6 +3277,13 @@ fn partial_idle_capacity_never_counts_noted_items() {
     }
     let (digest, text) = digest_now(&w, &project);
     assert_eq!((digest.ready_actionable_count, digest.ready_noted_count), (6, 0), "{text}");
+    assert!(digest.friction.is_empty(), "the check-ins past left nothing placeable: {:?}", digest.friction);
+
+    for _ in 0..2 {
+        let (start_rev, started_at) = (w.store.revision().0, w.now);
+        w.hub(scored_since(&project, &check_in, start_rev, started_at)).unwrap();
+    }
+    let (digest, _) = digest_now(&w, &project);
     assert!(digest.friction.iter().any(|f| f.starts_with("partial idle capacity 2 check-ins running") && f.ends_with("6 actionable ready)")), "{:?}", digest.friction);
 }
 
@@ -4354,4 +4362,271 @@ fn a_renewed_lease_never_changes_the_conflict_a_ready_item_is_told() {
         assert!(w.item(item).rev > before, "the premise: the renewal wrote it");
         assert_eq!(told(&w), first, "after {item} was renewed");
     }
+}
+
+// ------------------------------------- idle friction from what was left
+
+/// A check-in scored now, as it ended a minute after it began, placing
+/// nothing: its card.
+fn scored_now(w: &mut World, project: &ProjectId, check_in: &ThreadId) -> CheckInScorecard {
+    let start_rev = w.store.revision().0;
+    let started_at = w.now;
+    w.pass(MINUTE);
+    w.hub(scored_since(project, check_in, start_rev, started_at)).unwrap();
+    project_row(w, project).check_in_scorecards.pop().expect("scored")
+}
+
+/// A launch project with a workhorse that takes `at_once`, a check-in
+/// opened on it, and the item that kept it active claimed by a worker:
+/// nothing ready, free slots left.
+fn quiet_launch(w: &mut World, at_once: u32) -> (ProjectId, ThreadId, OutcomeId, RoleId, ThreadId) {
+    let (project, hive, outcome, workhorse) = launch(w);
+    w.ok(w.member(), set_at_once(&workhorse, at_once));
+    let (lights, _) = w.file(w.member(), held_for(&outcome, "Keep the lights on", &workhorse));
+    let (check_in, _) = scheduled(w, &project);
+    let worker = w.thread_in(&project, &workhorse, "A worker");
+    w.claim(&worker, &lights, 6 * HOUR).unwrap();
+    assert!(w.item(&lights).claim.is_some(), "the premise: claimed");
+    w.pass(DISPATCH_COOLDOWN_MS);
+    (project, hive, outcome, workhorse, check_in)
+}
+
+fn friction_now(w: &World, project: &ProjectId) -> (Vec<String>, String) {
+    let (digest, text) = digest_now(w, project);
+    (digest.friction, text)
+}
+
+/// The repro: check-ins that ended with slots free and nothing ready are
+/// quiet, so the first one to find an item waiting on a hold says no idle
+/// capacity; once two check-ins in a row ended with it still waiting, it
+/// does.
+#[test]
+fn quiet_check_ins_never_read_as_idle_capacity_once_an_item_waits() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 4);
+    for _ in 0..3 {
+        let card = scored_now(&mut w, &project, &check_in);
+        assert!(card.free_slots_after >= 2 && card.dispatches == 0, "the premise: {card:?}");
+        assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(0)), "{card:?}");
+    }
+
+    // One item filed and held in the ledger: it waits, though no check-in
+    // past saw it.
+    let (ship, _) = w.file(w.member(), held_for(&outcome, "Ship the build", &workhorse));
+    w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(hold(&ship, "waits on the deploy window", "once deploy is approved")));
+    // Past the startup grace of its own Hive worker (`hub::Placers::being_placed`).
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let (digest, text) = digest_now(&w, &project);
+    assert!(digest.ready.iter().any(|r| r.item == ship && r.held.is_some()), "the premise: it waits: {text}");
+    assert!(!digest.friction.iter().any(|f| f.contains("idle capacity")), "said at once: {:?}", digest.friction);
+
+    // One check-in ends with it waiting: still no run.
+    let card = scored_now(&mut w, &project, &check_in);
+    assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(1), Some(0)), "{card:?}");
+    let (friction, _) = friction_now(&w, &project);
+    assert!(!friction.iter().any(|f| f.contains("idle capacity")), "{friction:?}");
+
+    // Two in a row: idle capacity, said as before.
+    let card = scored_now(&mut w, &project, &check_in);
+    let (friction, text) = friction_now(&w, &project);
+    let idle: Vec<&String> = friction.iter().filter(|f| f.contains("idle capacity")).collect();
+    assert_eq!(idle, [&format!("idle capacity 2 check-ins running ({} free, none placed) while 1/1 ready wait", card.free_slots_after)], "{text}");
+}
+
+/// Partial idle capacity alike: quiet check-ins never read as having left
+/// a fresh batch of placeable items unplaced; two that ended with them
+/// still there do.
+#[test]
+fn quiet_check_ins_never_read_as_partial_idle_capacity_once_a_batch_arrives() {
+    let mut w = World::new();
+    let (project, _hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 12);
+    for _ in 0..2 {
+        let card = scored_now(&mut w, &project, &check_in);
+        assert!(card.free_slots_after >= 10 && card.dispatches == 0, "the premise: {card:?}");
+        assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(0)), "{card:?}");
+    }
+
+    for n in 0..6 {
+        w.file(w.member(), held_for(&outcome, &format!("Write chapter {n}"), &workhorse));
+    }
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(digest.ready_actionable_count, 6, "the premise: {text}");
+    assert!(!digest.friction.iter().any(|f| f.contains("idle capacity")), "said at once: {:?}", digest.friction);
+
+    let card = scored_now(&mut w, &project, &check_in);
+    assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(6)), "{card:?}");
+    let (friction, _) = friction_now(&w, &project);
+    assert!(!friction.iter().any(|f| f.contains("idle capacity")), "{friction:?}");
+
+    let card = scored_now(&mut w, &project, &check_in);
+    let (friction, text) = friction_now(&w, &project);
+    let partial: Vec<&String> = friction.iter().filter(|f| f.contains("idle capacity")).collect();
+    assert_eq!(partial, [&format!("partial idle capacity 2 check-ins running ({} free, 6 actionable ready)", card.free_slots_after)], "{text}");
+}
+
+/// An item the project's work does not see (owed by a thread behind a
+/// sealed compartment's wall) never moves a scorecard's ready counts,
+/// held in the ledger or placeable.
+#[test]
+fn a_walled_item_never_counts_on_a_scorecard() {
+    let mut w = World::new();
+    let (project, _hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 4);
+    let legal = w.discussion(&project, "Legal review");
+    let owed = |w: &mut World, title: &str| -> ItemId {
+        let mut file = held_for(&outcome, title, &workhorse);
+        file.outcome = None;
+        file.thread = Some(legal.clone());
+        w.file(w.member(), file).0
+    };
+    let held = owed(&mut w, "Clear the trademark");
+    owed(&mut w, "File the claim");
+    w.ok(
+        w.member(),
+        Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
+            project: Some(project.clone()),
+            ..hold(&held, "waits on counsel", "counsel answers")
+        }),
+    );
+    w.pass(DISPATCH_COOLDOWN_MS);
+    // Seen, they count: one waits, one is placeable.
+    let card = scored_now(&mut w, &project, &check_in);
+    assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(1), Some(1)), "the premise: {card:?}");
+
+    // Their thread behind a sealed wall: neither counts.
+    let vault = w.project("Vault");
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: legal.clone(), project: Some(vault.clone()) }));
+    let compartment: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Sealed".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(compartment) }));
+    assert!(project_row(&w, &project).check_in_ledger.holds.iter().any(|h| h.item == held), "the premise: the row keeps the hold");
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(digest.ready_count, 0, "the premise: unseen: {text}");
+    let card = scored_now(&mut w, &project, &check_in);
+    assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(0)), "{card:?}");
+    let json = serde_json::to_string(&project_row(&w, &project).check_in_scorecards).unwrap();
+    assert!(!json.contains(held.as_str()), "{json}");
+}
+
+/// Items Hive already placed somewhere, each handed on with a note (in
+/// review, in the merge queue), count on a scorecard as neither waiting nor
+/// placeable, as the digest counts them apart: check-ins that end beside
+/// them alone never read as leaving a batch unplaced.
+#[test]
+fn a_noted_item_never_counts_on_a_scorecard() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 12);
+    for n in 0..6 {
+        let (item, _) = w.file(World::agent(&hive), held_for(&outcome, &format!("Queued {n}"), &workhorse));
+        w.ok(World::agent(&hive), hand_on(&item, &workhorse, Some("in the merge queue")));
+    }
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!((digest.ready_count, digest.ready_actionable_count, digest.ready_noted_count), (6, 0, 6), "the premise: {text}");
+    for _ in 0..2 {
+        let card = scored_now(&mut w, &project, &check_in);
+        assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(0)), "{card:?}");
+    }
+
+    // A fresh batch beside them: no check-in past left it unplaced.
+    for n in 0..6 {
+        w.file(w.member(), held_for(&outcome, &format!("Write chapter {n}"), &workhorse));
+    }
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!((digest.ready_actionable_count, digest.ready_noted_count), (6, 6), "the premise: {text}");
+    assert!(!digest.friction.iter().any(|f| f.contains("idle capacity")), "{:?}", digest.friction);
+    let card = scored_now(&mut w, &project, &check_in);
+    assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(6)), "as the digest counts them: {card:?}");
+}
+
+/// The project's periodic check-in turned off.
+fn check_ins_off(w: &mut World, project: &ProjectId) {
+    w.ok(w.member(), serde_json::from_value(serde_json::json!({ "name": "project.set_hive_heartbeat", "args": { "project": project, "minutes": 0 } })).unwrap());
+    assert!(hive_heartbeat_ms(&project_row(w, project)).is_none(), "the premise: off");
+}
+
+/// With the periodic check-in off nothing counts a hold down: it runs out
+/// by the clock, its row still saying check-ins are left. A scorecard reads
+/// it as the digest does, so the item it held is placeable, not waiting,
+/// and check-ins that ended beside it are no idle run once it is held anew.
+#[test]
+fn a_hold_run_out_by_the_clock_never_counts_as_waiting_on_a_scorecard() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 4);
+    check_ins_off(&mut w, &project);
+    let (ship, _) = w.file(w.member(), held_for(&outcome, "Ship the build", &workhorse));
+    w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(hold(&ship, "waits on the deploy window", "once deploy is approved")));
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let card = scored_now(&mut w, &project, &check_in);
+    assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(1), Some(0)), "the premise: it holds: {card:?}");
+
+    w.pass(2 * i64::from(DEFAULT_HIVE_HEARTBEAT_MINS) * MINUTE);
+    for _ in 0..2 {
+        let card = scored_now(&mut w, &project, &check_in);
+        assert!(card.free_slots_after >= 2 && card.dispatches == 0, "the premise: {card:?}");
+        assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(1)), "{card:?}");
+    }
+    assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, 2, "the premise: only the clock ended it");
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!((digest.ready_held_count, digest.ready_actionable_count), (0, 1), "as the digest counts it: {text}");
+
+    // Held anew it waits again, though no check-in past left it waiting.
+    w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(hold(&ship, "the signer is away", "the signer is back")));
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!((digest.ready_held_count, digest.ready_actionable_count), (1, 0), "the premise: {text}");
+    assert!(!digest.friction.iter().any(|f| f.contains("idle capacity")), "{:?}", digest.friction);
+}
+
+/// A batch whose holds all ran out by the clock is placeable: two check-ins
+/// that left it unplaced are partial idle capacity, never missed.
+#[test]
+fn a_batch_whose_holds_ran_out_by_the_clock_reads_as_partial_idle_capacity() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 12);
+    check_ins_off(&mut w, &project);
+    for n in 0..6 {
+        let (item, _) = w.file(w.member(), held_for(&outcome, &format!("Write chapter {n}"), &workhorse));
+        w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(hold(&item, &format!("waits on the editor {n}"), "the editor answers")));
+    }
+    w.pass(2 * i64::from(DEFAULT_HIVE_HEARTBEAT_MINS) * MINUTE);
+    let mut free = 0;
+    for _ in 0..2 {
+        let card = scored_now(&mut w, &project, &check_in);
+        assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(6)), "{card:?}");
+        free = card.free_slots_after;
+    }
+    let (friction, text) = friction_now(&w, &project);
+    let partial: Vec<&String> = friction.iter().filter(|f| f.contains("idle capacity")).collect();
+    assert_eq!(partial, [&format!("partial idle capacity 2 check-ins running ({free} free, 6 actionable ready)")], "{text}");
+}
+
+/// An item whose paths meet claimed work waits on a scorecard with no hold
+/// at all, as the digest says its conflict; the claim let go, it is
+/// placeable beside the item let go of.
+#[test]
+fn an_item_in_conflict_counts_as_waiting_on_a_scorecard() {
+    let mut w = World::new();
+    let (project, _hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 4);
+    let touching = |title: &str| {
+        let mut file = held_for(&outcome, title, &workhorse);
+        file.touches = vec!["svc/alpha/src/lib.rs".into()];
+        file
+    };
+    let (claimed, _) = w.file(w.member(), touching("Rework alpha"));
+    let worker = w.thread_in(&project, &workhorse, "Alpha's worker");
+    w.claim(&worker, &claimed, 6 * HOUR).unwrap();
+    let (waits, _) = w.file(w.member(), touching("Polish alpha"));
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let (digest, text) = digest_now(&w, &project);
+    let row = digest.ready.iter().find(|r| r.item == waits).expect("it is ready");
+    assert!(row.conflict.is_some() && row.held.is_none() && row.overlaps.is_none(), "the premise: a conflict alone: {text}");
+    let card = scored_now(&mut w, &project, &check_in);
+    assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(1), Some(0)), "{card:?}");
+
+    w.ok(World::agent(&worker), hold_to(&claimed, Holder::Agent { role: Some(workhorse.clone()) }, Some(false)));
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!((digest.ready_conflicted_count, digest.ready_actionable_count), (0, 2), "the premise: {text}");
+    let card = scored_now(&mut w, &project, &check_in);
+    assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(2)), "{card:?}");
 }

@@ -20726,6 +20726,8 @@ mod check_in_state_cap {
                     closes: 2,
                     asks_raised: 1,
                     outcome: "completed".into(),
+                    ready_waiting_after: Some(4),
+                    ready_actionable_after: Some(8),
                 })
                 .collect();
             let digest = digest.with_named_rows(
@@ -20961,6 +20963,8 @@ mod check_in_state_cap {
                 closes: 2,
                 asks_raised: 1,
                 outcome: "completed".into(),
+                ready_waiting_after: Some(4),
+                ready_actionable_after: Some(8),
             })
             .collect();
         let id = |prefix: &str, n: usize| format!("{prefix}_01M9X{n:021}");

@@ -2592,6 +2592,15 @@ pub struct CheckInScorecard {
     pub asks_raised: u32,
     /// `completed`, `failed` or `interrupted`.
     pub outcome: String,
+    /// Ready unclaimed items left waiting on a conflict or an active ledger
+    /// hold when the check-in ended. None on a card scored before it was
+    /// counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_waiting_after: Option<u32>,
+    /// Actionable (placeable) ready unclaimed items left unplaced when the
+    /// check-in ended. None on a card scored before it was counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_actionable_after: Option<u32>,
 }
 
 // ------------------------------------------------------------------ outcome
