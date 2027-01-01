@@ -211,7 +211,7 @@ a `.br` copy beside it.
 | `wasm_bg-*.wasm` | 2,546,925 | `@ironcalc/wasm-xlsx` 0.9.1 | MIT or Apache-2.0 | spreadsheet formulas |
 | `pill_office_wasm_bg-*.wasm` | 2,242,240 | this repository | MIT | editing Office files |
 | `libheif-bundle-*.js` (two) | 2,031,158 and 2,030,701 | `libheif-js` 1.23.7 | LGPL-3.0 | HEIC photos |
-| `dist-V1uX8nHZ.js` | 577,546 | `@pierre/patches` 0.0.1, in `@pierre/diffs` 1.7.3 | Apache-2.0 | comparing text in diffs |
+| `dist-V1uX8nHZ.js` | 577,546 | `@pierre/diffs` 1.7.3, with the 5,753-byte module of `@pierre/patches` 0.0.1 in it | Apache-2.0 | the module, nothing: see below |
 | `dist-DBqgD2v-.js` | 572,399 | `@pierre/highlights` 0.7.0 | Apache-2.0 | code colors |
 | `wasm-Qg7ALq3X.js` | 212,004 | `@shikijs/engine-oniguruma` 4.6.0, through `@pierre/diffs` | MIT | nothing: see below |
 | `html-yatL0RYY.js` | 128,949 | `@pierre/words` 0.3.0 | Apache-2.0 | Markdown |
@@ -221,12 +221,16 @@ a `.br` copy beside it.
   files begin the same way; the part after the dash changes with the content.
 - Oniguruma belongs to the Shiki highlighter that `@pierre/diffs` can use instead of `@pierre/highlights`. The app always asks for
   `highlights` (`codeOptions` in `pill/client/app/src/md/pierre.ts`), so it ships this module and never loads it.
+- `@pierre/patches` is one of two libraries `@pierre/diffs` can compare text with. It uses the other, `diff` (jsdiff, plain
+  JavaScript), unless `preferredDiffLib` says otherwise, and the app never sets that. So the app ships this module and never runs
+  it. The rest of the file is `@pierre/diffs`, which the app needs.
 - `@p10node/office-engine` has no WebAssembly that we found; its worker is one prebuilt script of 2.2 MB. `pdfjs-dist` and
   `three` have `.wasm` files in their packages that the app does not ship.
 - `@pierre/highlights`, `@pierre/patches` and `@pierre/words` name no source repository in their packages. It is
   [`pierrecomputer/pierre`](https://github.com/pierrecomputer/pierre) (Apache-2.0), in `packages/` under the same names.
-  They are written as WebAssembly text and built with `packages/wat-tools` (wabt, which `wat2wasm` is part of, and Binaryen).
-  Built from these commits, all three modules came out the same bytes as in the APK:
+  They are written as WebAssembly text. Highlights and words are built with `packages/wat-tools`, patches with its own
+  `scripts/build.ts`; all three use wabt (which `wat2wasm` is part of) and Binaryen. Built from these commits, all three modules
+  came out the same bytes as in the APK:
 
   | Package | Commit |
   |---|---|
@@ -243,9 +247,9 @@ a `.br` copy beside it.
 
 For each module there are two ways: build it from its source in the recipe, or leave its feature out of a foss web build. PDF
 and Office editing, formulas, page layout and HEIC are each loaded only when used, so they can be left out one at a time. Code
-colors and Markdown are part of every thread, so those two have to be built from source. Oniguruma's can be left out at no loss.
-Where `@pierre/patches` cannot load, `@pierre/diffs` uses `diff` (jsdiff), plain JavaScript, by its code; we have not tried a build
-without it. Nothing is decided.
+colors and Markdown are part of every thread, so those two have to be built from source. The modules of Oniguruma and
+`@pierre/patches` can be left out at no loss. `@pierre/diffs` imports `@pierre/patches` by name (`dist/utils/diffLibs.js`), so a
+build without it needs a stand-in; we have not tried one. Nothing is decided.
 
 ## Same source, same file
 
