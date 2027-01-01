@@ -725,24 +725,26 @@ const SCOPES = `(async () => {
   return true;
 })()`;
 /**
- * Cuts the scopes of the sheets on the page, as `cut` does a sheet's text; with `bare`, takes details-scope.css's rules for
+ * Cuts the scopes of the sheets on the page, as `cut` does a sheet's text, each where it stands: in the sheet, or in an
+ * `@media`, `@supports` or `@layer` of it. One inside another scope is cut with that one. With `bare`, takes details-scope.css's rules for
  * a field out too. Answers how many it changed.
  */
 const RECUT = (bare) => `(() => {
   const HOSTS = ${J(HOSTS)}, cut = ${cut}, FOR_FIELD = ${FOR_FIELD};
+  const scopesOf = (at) => [...(at.cssRules ?? [])].flatMap((r, i) => (r.cssText.startsWith('@scope') ? [[at, i]] : scopesOf(r)));
   let n = 0;
   for (const s of document.styleSheets) {
-    const rules = [...s.cssRules], scoped = rules.flatMap((r, i) => (r.cssText.startsWith('@scope') ? [i] : []));
+    const rules = [...s.cssRules], scoped = scopesOf(s);
     if (${bare}) {
       for (let i = rules.length - 1; i >= 0; i--) if (FOR_FIELD.test(rules[i].selectorText ?? '')) (s.deleteRule(i), n++);
       continue;
     }
     const written = __scopes.get(s) ?? [];
     if (scoped.length !== written.length) throw new Error(s.href + ': ' + scoped.length + ' scopes on the page, ' + written.length + ' in its text');
-    scoped.forEach((i, k) => {
+    scoped.forEach(([at, i], k) => {
       const now = cut(written[k]);
       if (now === written[k]) return;
-      (s.deleteRule(i), s.insertRule(now, i), n++);
+      (at.deleteRule(i), at.insertRule(now, i), n++);
     });
   }
   return n;
@@ -754,6 +756,42 @@ const READ_LIVE = `[...document.querySelectorAll(${J(HOSTS)})].filter((e) => e.l
   for (const p of c) if (!p.startsWith('--')) o[p] = c.getPropertyValue(p);
   return [[[e.localName + '[' + e.type + ']', ...e.classList].join('.') + ' ' + (e.getAttribute('aria-label') || e.placeholder || e.id), o]];
 })`;
+
+/** A sheet with a scope everywhere one may stand, each saying one property; the last is no board's, so it is never cut. */
+const NESTED = `@scope (.bd){.f{--sheet:1}}
+@media (min-width:1px){.f{--between:1}@scope (.bd) to (.end){.f{--media:1}}.f{--after:1}@supports (display:grid){@scope (.app){@scope (.bd){.f{--supports:1}}}}}
+@layer k{@scope (.bd){.f{--layer:1}}}
+@media (forced-colors:none){@scope (.bd .f){:scope{--kept:1}}}`;
+for (const [engine, off] of engines()) {
+  test(`${engine}: a scope is cut where it stands, in the sheet or in a rule round it`, { skip: off, timeout: 60_000 }, async () => {
+    const browser = await launch(engine);
+    try {
+      const p = await browser.newPage();
+      await p.route("http://sheet.test/**", (r) =>
+        r.request().url().endsWith(".css")
+          ? r.fulfill({ contentType: "text/css", body: NESTED })
+          : r.fulfill({ contentType: "text/html", body: `<!doctype html><link rel="stylesheet" href="/a.css"><div class="app"><div class="bd"><input class="f"><span class="f"></span></div></div>` }),
+      );
+      await p.goto("http://sheet.test/");
+      await p.evaluate(SCOPES);
+      const READ_NESTED = `(() => {
+        const shape = (at) => [...(at.cssRules ?? [])].map((r) => [r.constructor.name, shape(r)]);
+        const said = (sel) => ['sheet', 'between', 'media', 'after', 'supports', 'layer', 'kept'].filter((v) => getComputedStyle(document.querySelector(sel)).getPropertyValue('--' + v));
+        return { shape: shape(document.styleSheets[0]), input: said('input'), span: said('span') };
+      })()`;
+      const whole = await p.evaluate(READ_NESTED);
+      const all = ["sheet", "between", "media", "after", "supports", "layer", "kept"];
+      assert.deepEqual([whole.input, whole.span], [all, all], "every rule reaches both while the scopes are whole");
+      assert.equal(await p.evaluate(RECUT(false)), 4, "the boards' scopes are cut, and no other");
+      const lost = await p.evaluate(READ_NESTED);
+      assert.deepEqual(lost.input, ["between", "after", "kept"], "no board's scope reaches the field");
+      assert.deepEqual(lost.span, all, "what is no field keeps every rule");
+      assert.deepEqual(lost.shape, whole.shape, "each is back where it stood");
+    } finally {
+      await browser.close();
+    }
+  });
+}
 
 for (const [engine, off] of engines(live)) {
   test(`${engine}: the app's fields stay as they are when no scoped rule reaches them, on every surface, in Dark and Light`, { skip: off, timeout: 900_000 }, async () => {
