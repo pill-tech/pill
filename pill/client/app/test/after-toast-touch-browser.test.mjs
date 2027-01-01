@@ -67,12 +67,12 @@ async function touched(t, width, height, more = {}) {
     await app.run(`(document.querySelector('.u-toast-item[data-toast="after-toast"] .u-toast-x')?.click(), true)`);
     await app.until(`!(${TOAST})`, 10_000);
   };
-  /** A finger from one point to another; what each of its moves may do, 1 where it may be refused. */
-  const drag = async ([x, y], [dx, dy], hold = 0) => {
+  /** A finger from one point to another, moving once `hold` is over; what each of its moves may do, 1 where it may be refused. */
+  const drag = async ([x, y], [dx, dy], hold = async () => {}) => {
     await app.run(`(globalThis.__moves = '', true)`);
     const touch = (type, at) => app.send("Input.dispatchTouchEvent", { type, touchPoints: at ? [{ x: Math.round(at[0]), y: Math.round(at[1]), id: 1 }] : [] });
     await touch("touchStart", [x, y]);
-    if (hold) await sleep(hold);
+    await hold();
     for (let i = 1; i <= 14; i++) await sleep(16), await touch("touchMove", [x + (dx * i) / 14, y + (dy * i) / 14]);
     await sleep(90);
     await touch("touchEnd");
@@ -266,11 +266,13 @@ for (const [what, o] of Object.entries(THINGS))
     }
   });
 
-/** A View with a kanban of five columns, that says what became of a finger on it (`data-saw`). */
+/** A View with a kanban of five columns, that says what became of a finger on it (`data-saw`): `held` once the board's own
+ *  hold (350 ms) is surely over, by the frame's clock, however busy the machine. */
 const BOARD = `<main class="u-page"><p>Board</p><div class="u-kanban" id="b">${["a", "b", "c", "d", "e"].map((c) => `<section class="u-kcol" data-col="${c}" data-label="${c}"><header>${c}</header>${[0, 1, 2, 3, 4, 5].map((i) => `<article class="u-kcard" data-id="${c}${i}">Card ${c}${i}<br>words</article>`).join("")}</section>`).join("")}</div></main><script>
-let saw = { moves: "", to: [] };
+let saw = { moves: "", to: [], held: false };
 const say = () => { document.body.dataset.saw = JSON.stringify(saw); };
-addEventListener("probe-clear", () => { saw = { moves: "", to: [] }; say(); });
+addEventListener("probe-clear", () => { saw = { moves: "", to: [], held: false }; say(); });
+addEventListener("pointerdown", () => setTimeout(() => { saw.held = true; say(); }, 400), true);
 addEventListener("touchmove", (e) => { saw.moves += e.cancelable ? 1 : 0; say(); }, { capture: true, passive: true });
 pill.ui.kanban(document.getElementById("b"), { onMove: (id, to) => { saw.to.push(id + ">" + to); say(); } });
 say();
@@ -293,16 +295,20 @@ test("an iPad upright: a View's card, held, is dragged to another column whateve
       await openLinks(app, project, "cards", "Board");
       await sleep(900);
     };
+    const saw = async () => JSON.parse(await app.inFrame(`document.body.dataset.saw`));
+    const held = async () => {
+      for (const end = Date.now() + 10_000; !(await saw()).held; await sleep(20)) assert.ok(Date.now() < end, "the card is held");
+    };
     const take = async (state) => {
       assert.equal(await refusing(), 1, `${state}: the app's document listens for the View`);
       await app.inFrame(`(dispatchEvent(new Event("probe-clear")), true)`);
       const f = await app.run(`(() => { const r = document.querySelector('.vw-canvas > iframe').getBoundingClientRect(); return [r.x, r.y]; })()`);
       const [x, y, dx] = await app.inFrame(`(() => { const [a, b] = ["a1", "b1"].map((id) => document.querySelector('[data-id=' + id + ']').getBoundingClientRect()); return [a.x + a.width / 2, a.y + a.height / 2, b.x + 40 - (a.x + a.width / 2)]; })()`);
-      await drag([f[0] + x, f[1] + y], [dx, 4], 500);
+      await drag([f[0] + x, f[1] + y], [dx, 4], held);
       await sleep(300);
-      const saw = JSON.parse(await app.inFrame(`document.body.dataset.saw`));
-      assert.match(saw.moves, /^1+$/, `${state}: every move may be refused`);
-      assert.deepEqual(saw.to, ["a1>b"], `${state}: the card is moved, once`);
+      const { moves, to } = await saw();
+      assert.match(moves, /^1+$/, `${state}: every move may be refused`);
+      assert.deepEqual(to, ["a1>b"], `${state}: the card is moved, once`);
       await leave();
       assert.equal(await refusing(), 0, `${state}: left, the document has none`);
     };
