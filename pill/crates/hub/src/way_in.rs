@@ -3331,7 +3331,10 @@ impl WayIn {
         let dest: ThreadId = self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id(self.clock.now());
         // Copied once the call is begun ([`crate::record::begin_call`]).
         crate::record::begin_call().await;
-        let copied = self.transcripts.fork_copy(&source.id, &dest, &source.versions, version, fork.upto).await.map_err(Rejected::invalid)?;
+        // The matchers of what the source called, so the fork holds its
+        // taint from the earliest call its copy keeps unredacted.
+        let matchers = crate::retention::fork_matchers(self, &self.transcripts.retention_integrations(&source.id)).await;
+        let copied = self.transcripts.fork_copy_matching(&source.id, &dest, &source.versions, version, fork.upto, matchers).await.map_err(Rejected::invalid)?;
         fork.id = Some(dest.clone());
         // The version copied goes with it (hub-filled, so a fork told again
         // as its caller sent it is the same command): one made newer on the
