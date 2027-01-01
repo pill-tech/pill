@@ -405,6 +405,33 @@ fn a_plan_takes_input_files_only_where_its_manifest_opts_in() {
     assert_eq!(input_files_check(&browser, &run, &[], None, &pass, false), Ok(()));
 }
 
+/// A manifest that takes no `input_files` says to send the content as
+/// `stdin` where the run takes it, and only there: at read-only, or where
+/// the manifest denies `stdin` at every level, the refusal stays bare.
+#[test]
+fn a_refusal_of_input_files_offers_stdin_only_where_the_run_takes_it() {
+    const BARE: &str = "takes no `input_files`: its manifest does not allow them (`runtime.allow_input_files`)";
+    const HINT: &str = "; send the content as `stdin` (many CLIs take `-` for the file)";
+    let catalog = bundled();
+    let given = [InputEntry { from: "x".into(), to: Some("body.json".into()), folder: false }];
+    for (id, tier, call, takes_stdin) in [
+        ("github", CapabilityTier::Standard, v(&["api", "graphql", "--input", "-"]), true),
+        ("github", CapabilityTier::Admin, v(&["api", "graphql", "--input", "-"]), true),
+        ("github", CapabilityTier::ReadOnly, v(&["api", "user"]), false),
+        ("betterleaks", CapabilityTier::ReadOnly, v(&["stdin", "--no-banner"]), true),
+        ("imagemagick", CapabilityTier::Standard, v(&["x"]), false),
+    ] {
+        let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
+        assert!(!entry.manifest.runtime.allow_input_files(), "{id}");
+        let run = plan_run_for_tier(entry, "default", tier, &call).unwrap_or_else(|why| panic!("{id} {tier:?}: {why}"));
+        assert_eq!(run.disallow_stdin, !takes_stdin, "{id} {tier:?}");
+        let why = input_files_check(entry, &run, &given, None, &preflight::Gate::Pass, false).unwrap_err();
+        assert_eq!(why, format!("{} {BARE}{}", entry.name(), if takes_stdin { HINT } else { "" }), "{id} {tier:?}");
+        // What it offers is never refused in turn.
+        assert_eq!(stdin_check(entry, &run, Some("{}")).is_ok(), takes_stdin, "{id} {tier:?}");
+    }
+}
+
 #[test]
 fn a_config_variable_the_node_isolates_is_left_to_it_and_a_bad_one_fails_when_planned() {
     let mut blender = bundled().get("github").unwrap().clone();

@@ -555,7 +555,9 @@ pub(super) fn input_files_check(entry: &Entry, run: &IntegrationRunSpec, inputs:
         return Err("a call with a `secret_lease` takes no `input_files`: the lease was approved for the call's words alone, never for what its files hold".into());
     }
     if !entry.manifest.runtime.allow_input_files() {
-        return Err(format!("{} takes no `input_files`: its manifest does not allow them (`runtime.allow_input_files`)", entry.name()));
+        // Said only where the run takes `stdin`: never a way to a second refusal.
+        let hint = if run.disallow_stdin { "" } else { "; send the content as `stdin` (many CLIs take `-` for the file)" };
+        return Err(format!("{} takes no `input_files`: its manifest does not allow them (`runtime.allow_input_files`){hint}", entry.name()));
     }
     // No manifest says either beside it ([`IntegrationManifest::check`]):
     // held here too.
