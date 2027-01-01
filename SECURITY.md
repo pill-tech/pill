@@ -556,11 +556,26 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   came with, is taken out of the sandbox before the thread starts.
   A bare mirror of the repository, never its key, is also kept in a seed cache beside that folder
   (`<data>/seeding-cache/`: it and each mirror's folder `0700`), named by a SHA-256 of the
-  repository's address and the key it was cloned with (or none), so it is never used for another key
-  or for none. When the forge's `HEAD` moves on, only what is new is fetched into it, with the key
-  given to Git as for a clone: the mirror's own Git config never holds it. It is sent from again
+  repository's address and the key it was cloned with (or none), so it is never used for another key,
+  nor for none but while that key's own machine is away (below). When the forge's `HEAD` moves on,
+  only what is new is fetched into it, with the key given to Git as for a clone: the mirror's own Git
+  config never holds it. It is sent from again
   while the forge's `HEAD` is the same, and for up to 24 hours while the forge fails for a
-  while; a refusal is never answered from the cache and drops what it held. All of it packed to send
+  while; a refusal is never answered from the cache and drops what it held.
+  Where the key is one a machine is asked for (a CLI account's, a forge profile's) and that machine
+  is away, does not answer in time or was not asked for want of time, there is no key to ask the
+  forge with: what that same key cloned is then sent with no check at the forge, so access taken
+  away at the forge meanwhile is not seen until the machine is back or the 24 hours are over. It is
+  found by a note beside the mirrors (`<name>.whose`, `0600`), written only once the forge took that
+  key, which holds the mirror's name and never a key. The note's own name is a SHA-256 of the
+  repository's address, the Git user, and the account or profile with its machine, login, host, tool
+  and folder there, so one moved to another machine or login never finds what it reached before. Both
+  the note and the mirror must be under 24 hours old. Only the hub's own word that it could not reach
+  the machine counts, never what the machine, its tool or the forge said, and only for a project that
+  may use that account or profile, with every machine asked paired both before it was asked and
+  after. A machine revoked, a sign-in gone or another's, or a key the forge refuses (401, 403) drops
+  the note, and the forge's refusal the mirror it refused; a key given by a machine revoked meanwhile
+  is not used. All of it packed to send
   is kept beside it where a sandbox needed that (`0600`): its size and SHA-256
   are checked before it is sent, and one that does not match is dropped. A mirror Git finds broken
   is cloned afresh. None is kept past 7 days
@@ -571,7 +586,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   disks), the hub may save one with a project's repositories already checked out, so that project's
   next threads are sent only what changed. It is made in a sandbox of its own, isolated where the
   provider can, from the hub's own base, and that sandbox is always destroyed. A copy in it is never
-  handed to a thread as it is: the forge is asked first, and one it refuses by then is not. It holds
+  handed to a thread as it is: the forge is asked first, and one it refuses by then is not. While the
+  machine that holds the project's key is away, the hub's own cached clone stands in for the forge's
+  answer, as above and for no longer; with none, the forge is asked with no key. It holds
   the repositories at one commit each, their plain addresses, and no key and no person's name or
   email: before it is saved the hub checks that Git keeps none for them there, and one that does is
   not saved. The disk is kept by that provider, as a stopped sandbox's is. The hub gives it only to
