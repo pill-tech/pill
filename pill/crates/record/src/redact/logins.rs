@@ -394,20 +394,23 @@ impl<'a> Scan<'a> {
             let login = label.then(|| self.login(at, &value)).flatten();
             let user = login.as_ref().is_some_and(|(_, user)| *user);
             // One that ends in the next label (`<b>password …`) hides what that
-            // label gives: it is read as well. One that goes on past what was
-            // looked at is told by its own end, where the text is read on from.
-            let mut next = None;
+            // label gives: it is read as well, from the first such label on
+            // (`User / password: password (rack): …`). One that goes on past
+            // what was looked at is told by its own end, where the text is read
+            // on from.
+            let value = if user { value } else { self.whole(value, self.tight(&value)) };
+            let mut next = self.last_label(&value);
             at = end;
             for value in (!user).then_some(value).into_iter().chain(login.map(|(password, _)| password)) {
                 let value = self.whole(value, self.tight(&value));
-                next = self.last_word(&value).filter(|&(from, _)| self.label(from).is_some());
+                next = next.or_else(|| self.last_label(&value));
                 match self.spans.last_mut() {
                     Some((_, to)) if *to > value.from => *to = value.to.max(*to),
                     _ => self.spans.push((value.from, value.to)),
                 }
                 at = at.max(value.to);
             }
-            at = next.map_or(at, |(from, _)| from.max(end));
+            at = next.map_or(at, |from| from.max(end));
         }
         self.spans
     }
@@ -416,6 +419,11 @@ impl<'a> Scan<'a> {
     /// `end`, as it tells one.
     fn assigned(&self, name: &str, at: usize, end: usize) -> Option<Value> {
         let long = super::names_secret(name)?;
+        // Never past brackets (`pat (pass: …): …`), as there: what is in them
+        // is read after this, and a value is hidden only in its order.
+        if !self.marked(end) {
+            return None;
+        }
         let (By::Mark { spaced }, value) = self.given(at, end)? else { return None };
         let value = self.left_after(value).unwrap_or(value);
         let said = self.of(&value);
@@ -868,6 +876,11 @@ impl<'a> Scan<'a> {
         let end = value.from + end;
         let from = self.lower.as_bytes()[..end].iter().rposition(|&b| !super::name_char(b as char)).map_or(0, |n| n + 1);
         Some((from, end))
+    }
+
+    /// Where the next label starts, if a value ends in one.
+    fn last_label(&self, value: &Value) -> Option<usize> {
+        self.last_word(value).map(|(from, _)| from).filter(|&from| self.label(from).is_some())
     }
 
     /// Where a value starts once the HTML tags that open it are left out

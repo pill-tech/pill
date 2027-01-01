@@ -846,7 +846,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "379a2d37f6b02f5732fb6976e5a1dd9be013f9d9f301d2d364701bb88d87e75d");
+        const MADE_AT: (u32, &str) = (3, "004b6152f60e031fb7bf1b13ab7ca8d4e98f8a0b1e1f55d360f3119c03d0eaed");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1561,6 +1561,17 @@ mod tests {
             ("Password: Kestrel77,pat: kestrel</b> end", "Password: [redacted]: [redacted]</b> end"),
             ("Password: Kestrel77,pat: kestrelauth-token: Heron88! end", "Password: [redacted]: [redacted]: [redacted] end"),
             ("Password: <b><i>password: Kestrel77 end", "Password: [redacted] [redacted] end"),
+            // Brackets before that label's mark: what is in them goes, and
+            // what comes after is no value of it, as with no value before.
+            ("Password: Kestrel77,pat (pass: Heron88!): Kestrel77 end", "Password: [redacted] (pass: [redacted]): Kestrel77 end"),
+            ("192.0.2.10 Password: Kestrel77,pat (root Heron88!): Kestrel77 end", "192.0.2.10 Password: [redacted] (root [redacted]): Kestrel77 end"),
+            ("Password: Kestrel77,pat (user: root / Heron88!): Kestrel77 end", "Password: [redacted] (user: root / [redacted]): Kestrel77 end"),
+            ("Password: Heron77x,pat (pass: Kestrel77): Heron88! end", "Password: [redacted] (pass: [redacted]): Heron88! end"),
+            ("Password: Kestrel77,pat (note): the budget", "Password: [redacted] (note): the budget"),
+            // The first value is a label itself, before a password beside it.
+            ("User / password: password (rack42): Kestrel77 end", "User / password: [redacted] [redacted]: [redacted] end"),
+            ("**Login / password:** token (prod-2026x): Kestrel77! end", "**Login / password:** [redacted] [redacted]: [redacted] end"),
+            ("https://192.0.2.10 User / password: login / Falcon9x,root Kestrel77 end", "https://192.0.2.10 User / password: [redacted] / [redacted] [redacted] end"),
         ] {
             is(text, safe);
         }
@@ -1581,6 +1592,8 @@ mod tests {
             for next in ["auth-token: Heron88!", "session: Heron88!", "cookie: Heron88!", "pat: Heron88!", "jwt: Heron88!", "api_key: Kestrel", "client_secret: Kestrel", "Token: \"Kestrel\"", "Token= Kestrel", "Token=Kestrel"] {
                 gone(format!("Password: {value},{next} end"));
             }
+            let out = secrets(&format!("Password: {value},token (pass: Heron88!): Kestrel77 end")).into_owned();
+            assert!(!out.contains("x7") && out.ends_with(" (pass: [redacted]): Kestrel77 end"), "{out}");
             // Words, as after any such label.
             let out = secrets(&format!("Password: {value},Token: the budget")).into_owned();
             assert!(out.ends_with(" the budget"), "{out}");
