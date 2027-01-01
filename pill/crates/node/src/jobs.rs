@@ -1030,9 +1030,11 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
             None => tokio::process::Command::new(SHELL),
         };
         cmd.arg("-c").arg(&command).current_dir(&folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        // Colours stay on for tools that check, and nothing waits for a
-        // person to type.
-        cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env(crate::process::JOB, job.as_str());
+        // No colour is forced, by the node or by what it was started with:
+        // every command in the job has these, and one that prints into a
+        // pipe (`gh ... | jq`) must stay readable there. The job's own `env`,
+        // set last, still may. Nothing waits for a person to type.
+        cmd.env_remove("CLICOLOR_FORCE").env_remove("FORCE_COLOR").env("GIT_TERMINAL_PROMPT", "0").env(crate::process::JOB, job.as_str());
         // The shell's own libraries are looked for before the command's first
         // word: never in the folder, whose writer may have put some there.
         for (var, kept) in pill_git_confine::loader_vars() {
@@ -1181,16 +1183,17 @@ async fn until_stopped(job: &JobId) {
 async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, folder: std::path::PathBuf, env: Vec<(String, String)>) {
     use crate::process::{AsyncProcessTree, LaunchSpec, ProcessTree, StdioSpec};
     let (program, args) = windows_shell_for(&command, |name| std::env::var_os(name), |path| path.is_file());
-    // Colours stay on for tools that check, and nothing waits for a
-    // person to type.
+    // No colour is forced, by the node or by what it was started with, so
+    // what a command prints into a pipe stays readable there. The job's own
+    // `env`, set last, still may. Nothing waits for a person to type.
     let spec = LaunchSpec::new(program)
         .args(args)
         .current_dir(&folder)
         .stdin(StdioSpec::Null)
         .stdout(StdioSpec::Piped)
         .stderr(StdioSpec::Piped)
-        .env("CLICOLOR_FORCE", "1")
-        .env("FORCE_COLOR", "1")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("FORCE_COLOR")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env(crate::process::JOB, job.as_str())
         .envs(env);
@@ -2148,6 +2151,42 @@ mod tests {
             assert!(out.status.success() && said.contains("1 passed"), "{var}={value:?}: {said}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A job's commands are told to force colour only by the job's own
+    /// environment: not by the node, nor by what the node was started with.
+    /// The test is run again in a process of its own that has both variables.
+    #[tokio::test]
+    async fn a_job_forces_colour_only_where_its_own_environment_says() {
+        const AGAIN: &str = "PILL_TEST_FORCED_COLOUR";
+        const NAME: &str = "jobs::tests::a_job_forces_colour_only_where_its_own_environment_says";
+        if std::env::var_os(AGAIN).is_none() {
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args([NAME, "--exact", "--nocapture"]).env(AGAIN, "1").env("CLICOLOR_FORCE", "node").env("FORCE_COLOR", "node").env_remove("GIT_TERMINAL_PROMPT").env_remove(crate::process::JOB);
+            let out = again.output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        #[cfg(unix)]
+        let line = "printf '%s' \"${CLICOLOR_FORCE-none} ${FORCE_COLOR-none} ${GIT_TERMINAL_PROMPT-none} ${PILL_JOB-none}\"";
+        #[cfg(windows)]
+        let line = "[Console]::Out.Write((('CLICOLOR_FORCE', 'FORCE_COLOR', 'GIT_TERMINAL_PROMPT', 'PILL_JOB' | ForEach-Object { $v = [Environment]::GetEnvironmentVariable($_); if ($null -eq $v) { 'none' } else { $v } }) -join ' '))";
+        let own = |pairs: &[(&str, &str)]| pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect::<Vec<_>>();
+        for (job, env, colours) in [
+            (id(41), own(&[]), "none none"),
+            (id(42), own(&[("CLICOLOR_FORCE", "1"), ("FORCE_COLOR", "3")]), "1 3"),
+            (id(43), own(&[("FORCE_COLOR", "0")]), "none 0"),
+        ] {
+            let seen = Seen::default();
+            spawn_with(seen.clone(), job.clone(), line.into(), std::env::temp_dir(), env);
+            #[cfg(unix)]
+            let got = seen.until_ended().await;
+            #[cfg(windows)]
+            let got = ended(&seen).await;
+            assert_eq!(text(&got, JobStream::Stdout), format!("{colours} 0 {job}"), "{got:?}");
+            assert_eq!(got.last().unwrap().out, JobOutKind::Ended { exit_code: Some(0), stopped: false });
+        }
     }
 
     #[cfg(unix)]
