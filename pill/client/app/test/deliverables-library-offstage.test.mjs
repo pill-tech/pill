@@ -807,7 +807,7 @@ test("the script in the shell's page hands over the points it drew, and hears th
   const { code } = view();
   const v = await shellView(code);
   assert.deepEqual(v.said.map((m) => [m.n, m.t]), [[0, "ready"]]);
-  assert.deepEqual(await v.p.evaluate(() => [typeof window.offstageToken, typeof window.offstageNative, document.scripts.length, document.documentElement.outerHTML.includes(TOKEN)].join()), "undefined,undefined,0,false", "the token is nowhere a file could reach");
+  assert.deepEqual(await v.p.evaluate((token) => [typeof window.offstageToken, typeof window.offstageNative, document.scripts.length, document.documentElement.outerHTML.includes(token)].join(), TOKEN), "undefined,undefined,0,false", "the token is nowhere a file could reach");
   // Words and boxes in a <foreignObject> too: a browser that holds such points back would give none.
   const inside = '<div style="position:absolute;left:400px;top:0;width:360px;height:500px;background:rgb(200,40,40)"></div>';
   const page = '<!doctype html><title>T</title><body style="margin:0;background:rgb(200,40,40)"><p style="margin:0;height:2000px">Some words on it</p>';
