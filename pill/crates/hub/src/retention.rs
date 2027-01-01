@@ -220,6 +220,12 @@ impl Matcher {
     /// For `entry`, or one profile of it; `catalog` names the other
     /// integrations whose servers' names start like its own.
     pub fn new(entry: &Entry, profile: Option<&ProfileRef>, include_bare: bool, catalog: &Catalog) -> Matcher {
+        Matcher::among(entry, profile, include_bare, catalog.iter().map(|other| other.id.as_str()))
+    }
+
+    /// [`Matcher::new`], with every integration's id (`ids`) for the
+    /// catalog, of which it reads no more.
+    fn among<'a>(entry: &Entry, profile: Option<&ProfileRef>, include_bare: bool, ids: impl IntoIterator<Item = &'a str>) -> Matcher {
         let base = integration_server_name(&entry.id, None, false);
         let include_bare = profile.is_none() || include_bare;
         let names = |named: Vec<(String, bool)>| named.into_iter().map(|(name, _)| name);
@@ -242,10 +248,10 @@ impl Matcher {
         exact.sort();
         exact.dedup();
         let under = format!("{base}_");
-        let mut excluded: Vec<String> = catalog
-            .iter()
-            .filter(|other| other.id != entry.id)
-            .flat_map(|other| [integration_server_name(&other.id, None, false), legacy_integration_server_name(&other.id, None, false)])
+        let mut excluded: Vec<String> = ids
+            .into_iter()
+            .filter(|other| *other != entry.id)
+            .flat_map(|other| [integration_server_name(other, None, false), legacy_integration_server_name(other, None, false)])
             // One a harness's `_` for a `-` would put under it too.
             .filter(|name| name.get(..under.len()).is_some_and(|start| same_server(start, &under)))
             .collect();
@@ -271,7 +277,12 @@ impl Matcher {
     /// is taken by the names each thread was seen calling it by, kept with
     /// its taint ([`crate::transcripts::Transcripts::taint_by`]), not here.
     pub fn for_scope(entry: &Entry, scope: &Scope, catalog: &Catalog) -> Matcher {
-        let mut matcher = Matcher::new(entry, scope.profile.as_ref(), scope.include_bare, catalog);
+        Matcher::for_scope_among(entry, scope, catalog.iter().map(|other| other.id.as_str()))
+    }
+
+    /// [`Matcher::for_scope`], with every integration's id for the catalog.
+    fn for_scope_among<'a>(entry: &Entry, scope: &Scope, ids: impl IntoIterator<Item = &'a str>) -> Matcher {
+        let mut matcher = Matcher::among(entry, scope.profile.as_ref(), scope.include_bare, ids);
         if scope.profile.is_none() {
             matcher.take_held(entry, &scope.held);
         }
@@ -1009,8 +1020,11 @@ pub fn scope_of(store: &pill_record::SqliteStore, command: &Command) -> Result<O
 /// now (a plugin of the owner's own included, still kept), when it bounds
 /// what Pill keeps.
 pub fn bound_entry(way: &WayIn, integration_id: &str) -> Option<Entry> {
-    let catalog = way.custom_plugins.for_owner();
-    catalog.get(integration_id).filter(|entry| entry.manifest.retention.is_some()).cloned()
+    let entry = match way.custom_plugins.for_owner() {
+        Known::Joined(catalog) => catalog.get(integration_id).cloned(),
+        Known::BuiltIn => crate::integrations::built_in(integration_id),
+    };
+    entry.filter(|entry| entry.manifest.retention.is_some())
 }
 
 /// The matchers of the retention-bound integrations `ids` (those a fork's
@@ -1944,9 +1958,13 @@ impl Sweep {
 
     /// The sweep alone: how many integrations had something go.
     pub async fn run(&mut self, way: &WayIn) -> usize {
-        let catalog = way.custom_plugins.for_owner();
-        let due = !matches!(catalog, Known::BuiltIn) || built_ins_may_owe(way).await;
-        let bounded: Vec<(Entry, u32)> = if due { catalog.iter().filter_map(|entry| entry.manifest.retention.as_ref().and_then(|policy| policy.derived_max_days).map(|days| (entry.clone(), days))).collect() } else { Vec::new() };
+        // With no plugin of the owner's, only the bounded built-ins are read,
+        // never the whole catalog: this runs at every start, and hourly.
+        let (bounded, ids) = match way.custom_plugins.for_owner() {
+            Known::Joined(catalog) => catalog.bounded(),
+            Known::BuiltIn if built_ins_may_owe(way).await => crate::integrations::bounded_built_ins(),
+            Known::BuiltIn => Default::default(),
+        };
         let pending: Vec<RetentionJob> = way.transcripts.retention_jobs();
         let mut acted = 0;
         for (entry, days) in bounded {
@@ -1970,7 +1988,7 @@ impl Sweep {
                     continue;
                 }
             };
-            let matcher = Matcher::for_scope(&entry, &scope, &catalog);
+            let matcher = Matcher::for_scope_among(&entry, &scope, ids.iter().map(String::as_str));
             match purge(way, &scope, matcher, span, false).await {
                 Ok(done) => {
                     if done.actions > 0 || done.record {

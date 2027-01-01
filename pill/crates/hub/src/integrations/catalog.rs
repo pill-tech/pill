@@ -7,24 +7,34 @@ use super::*;
 
 /// A manifest as written, kept as its text alone and read when asked: the
 /// few fields read from here are read seldom, and every built-in's kept
-/// read was most of what the catalog held. A built-in's text is the
-/// program's own, never copied.
+/// read was most of what the catalog held. A built-in's is the program's own
+/// deflated bytes, never copied.
 #[derive(Clone, Debug)]
-pub struct RawManifest(pub(super) std::borrow::Cow<'static, str>);
+pub struct RawManifest(pub(super) Kept);
+
+/// How a [`RawManifest`] is kept.
+#[derive(Clone, Debug)]
+pub(super) enum Kept {
+    Text(String),
+    Embedded(&'static embedded::Embedded),
+}
 
 impl RawManifest {
-    pub fn new(text: impl Into<std::borrow::Cow<'static, str>>) -> RawManifest {
-        RawManifest(text.into())
+    pub fn new(text: impl Into<String>) -> RawManifest {
+        RawManifest(Kept::Text(text.into()))
     }
 
     /// Its text, exactly.
-    pub fn text(&self) -> &str {
-        &self.0
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        match &self.0 {
+            Kept::Text(text) => text.as_str().into(),
+            Kept::Embedded(built_in) => built_in.text().into(),
+        }
     }
 
     /// All of it; `null` where it does not read.
     pub fn read(&self) -> Value {
-        serde_json::from_str(&self.0).unwrap_or(Value::Null)
+        serde_json::from_str(&self.text()).unwrap_or(Value::Null)
     }
 
     /// One of its own fields, as [`RawManifest::read`] has it (the last of
@@ -50,7 +60,7 @@ impl RawManifest {
                 Ok(found)
             }
         }
-        serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_str(&self.0), Field(key)).ok().flatten()
+        serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_str(&self.text()), Field(key)).ok().flatten()
     }
 
     /// Writes it anew with `change` made.
@@ -705,21 +715,22 @@ impl Catalog {
             })
             .collect();
         found.sort();
-        Catalog::parse(found.into_iter().map(|(name, text)| (name, text.into())))
+        Catalog::parse(found.into_iter().map(|(name, text)| (name, text.clone(), RawManifest::new(text))))
     }
 
     /// The built-in integrations this hub was built with
     /// (`plugins/integrations` at its commit, carried in the program by
     /// `build.rs`), read as [`Catalog::load`] reads them from a folder.
     pub fn load_embedded() -> Catalog {
-        Catalog::parse(embedded::EMBEDDED_INTEGRATIONS.iter().map(|(name, text)| ((*name).to_owned(), (*text).into())))
+        Catalog::parse(embedded::EMBEDDED_INTEGRATIONS.iter().map(|built_in| (built_in.folder.to_owned(), built_in.text(), RawManifest(Kept::Embedded(built_in)))))
     }
 
     /// A catalog of these `(folder, pill-plugin.json)` manifests, in folder
-    /// order: one that does not read or pass its checks is left out, and said.
-    fn parse(found: impl IntoIterator<Item = (String, std::borrow::Cow<'static, str>)>) -> Catalog {
+    /// order, each with what is kept of its text: one that does not read or
+    /// pass its checks is left out, and said.
+    fn parse(found: impl IntoIterator<Item = (String, String, RawManifest)>) -> Catalog {
         let (mut entries, mut skipped) = (BTreeMap::new(), Vec::new());
-        for (name, text) in found {
+        for (name, text, raw) in found {
             let manifest = match IntegrationManifest::from_json(&text) {
                 Ok(manifest) => manifest,
                 Err(why) => {
@@ -736,7 +747,7 @@ impl Catalog {
                 continue;
             }
             let id = catalog_id(&manifest.id, &name);
-            entries.insert(id.clone(), Entry { id, manifest, raw: RawManifest::new(text), package_dir: None });
+            entries.insert(id.clone(), Entry { id, manifest, raw, package_dir: None });
         }
         Catalog::read(entries, skipped)
     }
@@ -805,6 +816,13 @@ impl Catalog {
         self.entries.values()
     }
 
+    /// The entries whose manifest bounds how long what is derived of their
+    /// data is kept, with its days, and every entry's id.
+    pub(crate) fn bounded(&self) -> (Vec<(Entry, u32)>, Vec<String>) {
+        let days = |entry: &Entry| entry.manifest.retention.as_ref().and_then(|policy| policy.derived_max_days);
+        (self.iter().filter_map(|entry| days(entry).map(|days| (entry.clone(), days))).collect(), self.entries.keys().cloned().collect())
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -816,13 +834,40 @@ impl Catalog {
 
 /// The built-in integrations the hub's program carries (`build.rs`).
 pub(super) mod embedded {
+    /// A built-in integration, its manifest deflated.
+    #[derive(Debug)]
+    pub struct Embedded {
+        pub folder: &'static str,
+        /// The catalog's id of it ([`super::catalog_id`]).
+        pub id: &'static str,
+        /// Its manifest's `retention.derived_max_days`.
+        pub derived_max_days: Option<u32>,
+        pub deflated: &'static [u8],
+    }
+
+    impl Embedded {
+        /// Its `pill-plugin.json`, as written.
+        pub fn text(&self) -> String {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut flate2::bufread::DeflateDecoder::new(self.deflated), &mut text).expect("a manifest the build deflated");
+            text
+        }
+
+        /// Its entry, read anew and kept by no one. Every embedded manifest
+        /// reads and passes its checks (held by a test), so they are not run.
+        pub fn entry(&'static self) -> Option<super::Entry> {
+            let manifest = super::IntegrationManifest::from_json(&self.text()).ok()?;
+            Some(super::Entry { id: self.id.to_owned(), manifest, raw: super::RawManifest(super::Kept::Embedded(self)), package_dir: None })
+        }
+    }
+
     include!(concat!(env!("OUT_DIR"), "/embedded_integrations.rs"));
 }
 
 /// The folder of each built-in integration this hub was built with, sorted:
 /// each holds a mark (`icon.svg`) the app draws by that name.
 pub fn built_in_folders() -> impl Iterator<Item = &'static str> {
-    embedded::EMBEDDED_INTEGRATIONS.iter().map(|(folder, _)| *folder)
+    embedded::EMBEDDED_INTEGRATIONS.iter().map(|built_in| built_in.folder)
 }
 
 /// Where the built-in integrations are read from: the folder `given`
@@ -836,11 +881,61 @@ pub(super) fn plugins_dir(given: Option<std::ffi::OsString>) -> Option<PathBuf> 
     given.and_then(|f| f.into_string().ok()).map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()).map(PathBuf::from).filter(|dir| dir.join(FOLDER).is_dir())
 }
 
-/// The hub's catalog, read once.
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
+/// The hub's catalog, read once and kept: some 10 MB. What a quiet hub does
+/// by itself, or as a screen opens, asks [`built_ins_passing`] or
+/// [`bounded_built_ins`] instead.
 pub fn catalog() -> &'static Catalog {
-    static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| match plugins_dir(std::env::var_os("PILL_HUB_PLUGINS")) {
         Some(dir) => Catalog::load(&dir),
         None => Catalog::load_embedded(),
     })
+}
+
+/// Whether the catalog was read and is kept ([`catalog`]): not on a hub no
+/// one has used since it started, whatever a screen opening asks or a sweep
+/// looks for.
+pub fn catalog_kept() -> bool {
+    CATALOG.get().is_some()
+}
+
+/// The embedded built-ins, where the hub's catalog is theirs and is not kept
+/// already ([`catalog`]).
+fn unread_built_ins() -> Option<&'static [embedded::Embedded]> {
+    (CATALOG.get().is_none() && plugins_dir(std::env::var_os("PILL_HUB_PLUGINS")).is_none()).then_some(embedded::EMBEDDED_INTEGRATIONS)
+}
+
+/// What `each` makes of every built-in `wanted` by its id, in the catalog's
+/// order. Where the catalog is not kept yet it is not kept for this: each
+/// built-in is read, given to `each` and let go of. Reads every manifest, so
+/// call it where blocking is fine.
+pub(super) fn built_ins_passing<T>(wanted: impl Fn(&str) -> bool, mut each: impl FnMut(&Entry) -> T) -> Vec<T> {
+    let Some(unread) = unread_built_ins() else { return catalog().iter().filter(|entry| wanted(&entry.id)).map(each).collect() };
+    let mut made: Vec<(&str, T)> = unread.iter().filter(|built_in| wanted(built_in.id)).filter_map(|built_in| Some((built_in.id, each(&built_in.entry()?)))).collect();
+    made.sort_by_key(|(id, _)| *id);
+    made.into_iter().map(|(_, one)| one).collect()
+}
+
+/// The built-in of this id ([`Catalog::get`]), its manifest alone read where
+/// the catalog is not kept.
+pub(crate) fn built_in(id: &str) -> Option<Entry> {
+    match unread_built_ins() {
+        Some(unread) => unread.iter().find(|built_in| built_in.id == id.trim())?.entry(),
+        None => catalog().get(id).cloned(),
+    }
+}
+
+/// The built-ins whose manifest bounds how long what is derived of their data
+/// is kept, with its days, and every built-in's id: what a retention sweep
+/// asks, each hour, and no other manifest read for it.
+pub(crate) fn bounded_built_ins() -> (Vec<(Entry, u32)>, Vec<String>) {
+    match unread_built_ins() {
+        Some(unread) => {
+            // Its days first: no manifest without them is read.
+            let bounded = unread.iter().filter_map(|built_in| built_in.derived_max_days.and_then(|days| Some((built_in.entry()?, days))));
+            (bounded.collect(), unread.iter().map(|built_in| built_in.id.to_owned()).collect())
+        }
+        None => catalog().bounded(),
+    }
 }

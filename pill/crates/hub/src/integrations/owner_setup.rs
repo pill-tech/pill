@@ -220,33 +220,53 @@ pub fn before_connected_redirect(entry: std::borrow::Cow<'_, Entry>) -> std::bor
 /// (for a member, with `pinned_installs`, which a machine coming up moves too),
 /// and says so (`only` given back): what a screen that already holds the
 /// catalog asks again when a machine comes up or the line opens again, never
-/// every manifest and plugin anew. Any other `only` is read as nothing and
-/// answered in full, as a hub from before answers it.
+/// every manifest and plugin anew. With `only: "plugins"`, `plugins` alone the
+/// same way: what a screen that draws no built-in asks as it opens. Any other
+/// `only` is read as nothing and answered in full, as a hub from before answers
+/// it.
 ///
 /// `draws` names what the screen can draw that an older one cannot
 /// ([`CATALOG_DRAWS_TELEGRAM_AUTH`], [`CATALOG_DRAWS_CONNECTED_REDIRECT`]); a
 /// hub from before reads nothing of it.
 /// A thread is given what the hub offers whether or not it says so.
 pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<Value, String> {
-    let capabilities = node_capabilities(way, actor).await?;
-    if args.get("only").and_then(Value::as_str) == Some(CATALOG_ONLY_CAPABILITIES) {
+    let only = args.get("only").and_then(Value::as_str);
+    if only == Some(CATALOG_ONLY_CAPABILITIES) {
+        let capabilities = node_capabilities(way, actor).await?;
         let mut answer = json!({ "only": CATALOG_ONLY_CAPABILITIES, "node_capabilities": capabilities });
         with_pinned_installs(way, actor, &mut answer);
         return Ok(answer);
     }
+    let plugins = plugin_rows(way, actor).await?;
+    if only == Some(CATALOG_ONLY_PLUGINS) {
+        return Ok(json!({ "only": CATALOG_ONLY_PLUGINS, "plugins": plugins }));
+    }
+    let capabilities = node_capabilities(way, actor).await?;
     // A thread draws nothing: it starts the sign-in with its own tools
     // (`integration_owner_step_start`), and learns its way's id here.
     let in_app_login = way.offers_feature(IN_APP_LOGIN) && (matches!(actor, Actor::Thread { .. }) || draws(args, CATALOG_DRAWS_TELEGRAM_AUTH));
     let connected = matches!(actor, Actor::Thread { .. }) || draws(args, CATALOG_DRAWS_CONNECTED_REDIRECT);
-    let entries: Vec<Value> = catalog()
-        .iter()
-        .filter(|e| !is_withheld_built_in(&e.id, |feature| way.offers_feature(feature)))
-        .map(|entry| if in_app_login { std::borrow::Cow::Borrowed(entry) } else { before_in_app_login(entry) })
-        .map(|entry| {
-            let entry = if connected { entry } else { before_connected_redirect(entry) };
-            catalog_entry(&entry)
-        })
-        .collect();
+    let offered: Vec<&'static str> = STAGED_BUILT_IN_INTEGRATIONS.iter().map(|(_, feature)| *feature).filter(|feature| way.offers_feature(feature)).collect();
+    // Off the runtime's own threads: it reads every manifest.
+    let entries = tokio::task::spawn_blocking(move || {
+        built_ins_passing(
+            |id| !is_withheld_built_in(id, |feature| offered.contains(&feature)),
+            |entry| {
+                let entry = if in_app_login { std::borrow::Cow::Borrowed(entry) } else { before_in_app_login(entry) };
+                let entry = if connected { entry } else { before_connected_redirect(entry) };
+                catalog_entry(&entry)
+            },
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    let mut answer = json!({ "entries": entries, "plugins": plugins, "node_capabilities": capabilities });
+    with_pinned_installs(way, actor, &mut answer);
+    Ok(answer)
+}
+
+/// `integration.catalog`'s `plugins`, as `actor` is told of them.
+async fn plugin_rows(way: &WayIn, actor: &Actor) -> Result<Vec<Value>, String> {
     // The owner reads every plugin kept, and where each file is; anyone else
     // the approved ones alone.
     let who = actor.clone();
@@ -263,9 +283,7 @@ pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<
             }
         }
     }
-    let mut answer = json!({ "entries": entries, "plugins": plugins, "node_capabilities": capabilities });
-    with_pinned_installs(way, actor, &mut answer);
-    Ok(answer)
+    Ok(plugins)
 }
 
 /// `integration.catalog`'s `pinned_installs`, where the hub keeps
@@ -288,6 +306,8 @@ fn with_pinned_installs(way: &WayIn, actor: &Actor, answer: &mut Value) {
 
 /// `integration.catalog`'s `only` that asks for `node_capabilities` alone.
 pub const CATALOG_ONLY_CAPABILITIES: &str = "node_capabilities";
+/// `integration.catalog`'s `only` that asks for `plugins` alone.
+pub const CATALOG_ONLY_PLUGINS: &str = "plugins";
 
 /// What each machine paired and not revoked can do with an integration, by
 /// its id: `integration.catalog`'s `node_capabilities`, of those `actor` is

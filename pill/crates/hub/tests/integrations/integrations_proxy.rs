@@ -2865,8 +2865,11 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     // Asked for what each machine can do alone (a machine back up, the line open again): that, and no manifest or plugin.
     let only = read(&w, "integration.catalog", json!({ "only": "node_capabilities" })).await.unwrap().unwrap();
     assert_eq!(only, json!({ "only": "node_capabilities", "node_capabilities": catalog["node_capabilities"].clone() }), "the same word on each machine, said to be that alone");
+    // The plugins alone (a screen that draws no built-in), the same way.
+    let only = read(&w, "integration.catalog", json!({ "only": "plugins" })).await.unwrap().unwrap();
+    assert_eq!(only, json!({ "only": "plugins", "plugins": catalog["plugins"].clone() }), "the same plugins, said to be them alone");
     // Any other `only` is read as nothing, as a hub from before reads it: the whole catalog.
-    for other in [json!("plugins"), json!(""), json!(true), json!(null)] {
+    for other in [json!("entries"), json!(""), json!(true), json!(null)] {
         let whole = read(&w, "integration.catalog", json!({ "only": other.clone() })).await.unwrap().unwrap();
         assert_eq!(whole, catalog, "`only: {other}` answers in full");
     }

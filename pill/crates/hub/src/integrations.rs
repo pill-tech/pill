@@ -161,10 +161,11 @@ use tools::{
     Unavailable, ACCESS_UNREADABLE,
 };
 pub use catalog::{
-    built_in_folders, catalog, catalog_id, fits_when, is_hidden_built_in, is_withheld_built_in, not_for,
+    built_in_folders, catalog, catalog_id, catalog_kept, fits_when, is_hidden_built_in, is_withheld_built_in, not_for,
     AgentsCatalog, Catalog, Entry, Identity, RawManifest, ToldOf, Words,
 };
-use catalog::{id_as_kept, not_connected};
+pub(crate) use catalog::{bounded_built_ins, built_in};
+use catalog::{built_ins_passing, id_as_kept, not_connected};
 #[cfg(test)]
 use catalog::{embedded, held_back, plugins_dir, without_kind_notes};
 pub use custom_plugins::{

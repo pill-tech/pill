@@ -2979,7 +2979,7 @@ pub fn catalog_drift(catalog: &Catalog, connections: &[IntegrationConnectionRow]
                 (false, false) => {}
                 (true, true) => {
                     let drifted = c.capability_tiers != offered || profiles.iter().any(|p| p.integration_id == c.integration_id && above(p));
-                    let plugin_sha256 = Some(crate::custom_plugins::sha256_of(entry.raw.text()));
+                    let plugin_sha256 = Some(crate::custom_plugins::sha256_of(&entry.raw.text()));
                     return drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered.clone(), clear_default_node: false, valid_providers: None, clear_profile_nodes: false, plugin_sha256 });
                 }
                 _ => return None,

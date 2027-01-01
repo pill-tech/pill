@@ -78,6 +78,7 @@ what a group's tests change must be harmless to one another:
 | `gateway`, `upgrade`, `upgrade_rollback_live_state` | CI runs them by name (`.github/workflows/`), with programs or features of their own |
 | `sidebar_page_smoke` | `.config/nextest.toml` holds its browsers to two at a time |
 | `integration_mcp_triggers`, `integration_static_headers`, `integration_subscriptions`, `integration_triggers`, `oauth_broker_cli`, `oauth_pkce_cli`, `retention_e2e` | Each names a catalog of its own (`PILL_HUB_PLUGINS`), which a process reads once |
+| `idle_catalog` | Holds that its process never keeps the integrations catalog, which any other test does |
 | `oauth_capture`, `oauth_flows` | Names a token host (`PILL_HUB_TOKEN_HOSTS`), read once, and a sign-in of its own in the process's providers |
 | `approved_hub_settings`, `fleet_check`, `release_check_default`, `sandbox_node_follows_fleet` | Each points every hub of its process at releases of its own (`PILL_RELEASE_URL`) |
 | `sandbox_screens` | Puts a stand-in sandbox plugin on the whole process's `PATH` |

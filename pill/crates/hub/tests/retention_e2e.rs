@@ -611,6 +611,23 @@ async fn until_first_pass(hub: &pill_hub::Hub, what: &str, profile: Option<&Inte
     }
 }
 
+/// Sweeps until `cutoff` is Google Workspace's watermark (at most
+/// [`PATIENCE`]): a sweep passes an integration over while another of it is
+/// under way, and the hub's own, as it started, may still be on a stalled
+/// machine.
+async fn sweep_through(hub: &pill_hub::Hub, cutoff: i64) {
+    let started = std::time::Instant::now();
+    loop {
+        Sweep::default().run(&hub.way).await;
+        let swept = hub.transcripts.swept_to(GWS);
+        if swept == Some(cutoff) {
+            return;
+        }
+        assert!(started.elapsed() < PATIENCE, "swept to {swept:?}, not {cutoff}; purges kept: {:?}", hub.transcripts.retention_jobs());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 fn live(posts: &[BoardPost], body: &str) -> bool {
     posts.iter().any(|p| p.body == body && !p.deleted)
 }
@@ -917,9 +934,8 @@ async fn a_sweep_takes_what_a_thread_forgotten_since_wrote() {
     let now = T0 + 31 * 86_400_000;
     w.clock.set(now);
     assert_eq!(w.hub.transcripts.retention_could_take(now), Ok(false), "the premise: nothing is left of it in the transcripts");
-    Sweep::default().run(&w.hub.way).await;
+    sweep_through(&w.hub, now - 30 * 86_400_000).await;
     assert!(!live(&posts(&w.hub).await, "Zephyrine check-in summary."), "past its 30 days: gone");
-    assert_eq!(w.hub.transcripts.swept_to(GWS), Some(now - 30 * 86_400_000));
     assert!(!w.hub.record.read(|store| store.retention_tagged()).await.unwrap(), "its tag with it: the next sweep has nothing to look for");
 }
 

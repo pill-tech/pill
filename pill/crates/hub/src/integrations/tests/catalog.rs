@@ -155,11 +155,13 @@ fn the_catalog_read_gives_each_way_in_whole_and_each_secrets_key() {
 fn a_manifest_kept_as_text_reads_as_written() {
     let catalog = Catalog::load_embedded();
     assert!(catalog.words.get().is_none(), "no search yet");
-    for (folder, text) in embedded::EMBEDDED_INTEGRATIONS {
-        let entry = catalog.get(&catalog_id(&IntegrationManifest::from_json(text).unwrap().id, folder)).unwrap_or_else(|| panic!("{folder} is carried"));
-        let written: Value = serde_json::from_str(text).unwrap();
+    for built_in in embedded::EMBEDDED_INTEGRATIONS {
+        let (folder, text) = (built_in.folder, built_in.text());
+        let entry = catalog.get(&catalog_id(&IntegrationManifest::from_json(&text).unwrap().id, folder)).unwrap_or_else(|| panic!("{folder} is carried"));
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(entry.raw.text(), text, "{}", entry.id);
         assert_eq!(entry.raw.read(), written, "{}", entry.id);
-        assert!(matches!(entry.raw.0, std::borrow::Cow::Borrowed(_)), "{}: the program's own text", entry.id);
+        assert!(format!("{:?}", entry.raw).starts_with("RawManifest(Embedded("), "{}: the program's own bytes", entry.id);
         for key in ["auth", "runtime", "display_name", "category", "no_such_field"] {
             assert_eq!(entry.raw.get(key).as_ref(), written.get(key), "{}: {key}", entry.id);
         }
@@ -183,7 +185,7 @@ fn the_embedded_catalog_is_the_bundled_one() {
     assert!(embedded.len() >= 95, "{} integrations; left out: {:?}", embedded.len(), embedded.skipped());
     assert!(embedded.skipped().is_empty(), "left out: {:?}", embedded.skipped());
     assert_eq!(embedded.len(), embedded::EMBEDDED_INTEGRATIONS.len(), "one entry per carried manifest");
-    let folders = embedded::EMBEDDED_INTEGRATIONS.iter().map(|(folder, _)| *folder).collect::<Vec<_>>();
+    let folders = embedded::EMBEDDED_INTEGRATIONS.iter().map(|built_in| built_in.folder).collect::<Vec<_>>();
     assert!(folders.windows(2).all(|w| w[0] < w[1]), "sorted by folder: {folders:?}");
     let bundled = bundled();
     assert_eq!(bundled.skipped(), embedded.skipped());
@@ -193,6 +195,24 @@ fn the_embedded_catalog_is_the_bundled_one() {
         assert_eq!(on_disk.manifest, carried.manifest, "{}", on_disk.id);
         assert_eq!(bundled.words(&on_disk.id).map(|w| format!("{w:?}")), embedded.words(&carried.id).map(|w| format!("{w:?}")), "{}", on_disk.id);
     }
+}
+
+/// What the build said of each built-in (its id, its days, its text) is what
+/// its manifest says, and one read alone is the catalog's own entry.
+#[test]
+fn what_the_build_says_of_a_built_in_is_its_manifests() {
+    let catalog = Catalog::load_embedded();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(FOLDER);
+    for built_in in embedded::EMBEDDED_INTEGRATIONS {
+        let written = std::fs::read_to_string(root.join(built_in.folder).join(pill_plugin::manifest::FILE)).unwrap();
+        assert_eq!(built_in.text(), written, "{}", built_in.folder);
+        let (kept, alone) = (catalog.get(built_in.id).unwrap_or_else(|| panic!("{}: another id", built_in.folder)), built_in.entry().unwrap());
+        assert_eq!((&alone.id, &alone.manifest, alone.raw.text()), (&kept.id, &kept.manifest, kept.raw.text()));
+        assert_eq!(built_in.derived_max_days, kept.manifest.retention.as_ref().and_then(|policy| policy.derived_max_days), "{}", built_in.id);
+    }
+    let (bounded, ids) = catalog.bounded();
+    assert!(bounded.iter().any(|(entry, days)| entry.id == "google-workspace" && *days == 30), "the premise: one is bounded");
+    assert_eq!(ids.len(), catalog.len());
 }
 
 /// The built-ins held back: exactly two, sorted, each one carried
