@@ -399,6 +399,10 @@ html[data-mode="paper"] .akn-tray{--dlv-over:color-mix(in srgb,var(--u-text) 9%,
    the notice: under the file in the Desktop and iPad column, above the actions in the phone's. Expanded, the file's
    own foot does the same (`.dlv-host-foot.has-tray`, deliverables.css). With nothing waiting Dismiss stays filled. */
 .akn-focus:has(.dlv-tray-foot .dlv-btn.is-primary) .akn-actions .btn.pri{background:var(--u-step);color:var(--u-text);--u-wash:inherit}
+/* Signing a new device out, from its notice: the kit's danger button, in words alone. */
+.akn-actions>.btn.akn-out{color:var(--u-fault)}
+/* A foot with nothing to press, no reply and no file's Send is not drawn: never an empty band on the pane's foot. */
+.akv-a>.akn-foot:not(:has(.akn-actions>*,.nc-box,.dlv-tray-foot)){display:none}
 /* A comment on the whole notice (`NoticeCommentBox`): its field over the actions, in the page's foot or, Expanded, in the
    file's own foot (a line of its own beside the tray). */
 .akn-foot>.nc-box,.dlv-host-foot>.nc-box{margin-bottom:12px}

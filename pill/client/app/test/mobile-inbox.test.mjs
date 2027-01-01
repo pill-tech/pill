@@ -572,7 +572,7 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   assert.ok(list.length > 0 && !/Quick review|Clear all|<Btn/.test(list), "only tabs in the tab list");
   const after = strip.slice(strip.indexOf("</For>"));
   assert.match(after, /<\/div>\s*<Show when=\{tab\(\) === "asks" && waits\(\) > 0\}>\s*<Btn kind="quiet" class="mbi-rq"/);
-  assert.match(after, /<Show when=\{tab\(\) === "notices" && props\.notices\.length > 0\}>\s*<Btn kind="quiet" class="mbi-clear"/);
+  assert.match(after, /<Show when=\{tab\(\) === "notices" && clearable\(\)\.length > 0\}>\s*<Btn kind="quiet" class="mbi-clear"/);
   for (const w of ['"Asks"', '"Notices"', "Clear all", "Open thread", "Dismiss", "Snoozed", "Settled", "Access requests", "{`Show ${fold().hidden} more`}"]) assert.ok(src.includes(w), w);
   // Flat rows: no legacy card, no file drawn in the list, nothing from the desktop's row grid.
   assert.ok(!/class="[^"]*\bsec\b/.test(src), "no .sec");

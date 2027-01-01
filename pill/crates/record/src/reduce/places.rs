@@ -994,6 +994,7 @@ pub(crate) fn device_joined(ctx: &mut Ctx, a: &DeviceJoined) -> R<Output> {
     let about = super::pairing::About { os: &a.os, client: &a.client };
     let row = super::pairing::pair_device(ctx, id, &a.name, &a.public_key, member, about, None)?;
     ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&row), json!({ "name": row.name }));
+    super::pairing::tell_of_device(ctx, &row)?;
     Ok(super::created(&row))
 }
 
@@ -1123,6 +1124,7 @@ pub(crate) fn approve_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None)?;
     ctx.emit_shown(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id }));
     ctx.emit_shown(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member }));
+    super::pairing::tell_of_device(ctx, &device)?;
     Ok(super::created(&device))
 }
 

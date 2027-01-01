@@ -2037,6 +2037,7 @@ fn a_reviewer_link_pairs_screens_at_once_only_on_a_review_hub() {
     let past = screen_shows_to(&mut w, 0x51, 0x65, true).unwrap_err();
     assert!(past.to_string().contains("as many times as it allows"), "{past}");
     assert_eq!(w.store.all::<Device>().unwrap().len(), 3);
+    assert!(w.store.all::<Notice>().unwrap().is_empty(), "a reviewer's screen is not told of");
 }
 
 /// A link that is no reviewer link waits for its member on a review hub
