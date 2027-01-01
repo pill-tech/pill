@@ -7739,6 +7739,15 @@ impl SubagentObserver {
         }
     }
 
+    /// The spawn calls open on the wire that were never passed on
+    /// (Antigravity's: `AntigravityTracker::held_spawns`).
+    fn held_spawns(&self) -> Vec<String> {
+        match self {
+            SubagentObserver::Antigravity(tracker) => tracker.held_spawns(),
+            SubagentObserver::Devin(_) | SubagentObserver::Grok(_) => Vec::new(),
+        }
+    }
+
     /// Lets go what only inference keeps at work (Antigravity's:
     /// `AntigravityTracker::prune_stale`); the tagged events to send.
     fn prune_stale(&mut self, now: tokio::time::Instant) -> Vec<AgentEvent> {
@@ -10093,9 +10102,6 @@ fn prompt_like_request(
     Box::pin(async move { client.request(method, params).await })
 }
 
-/// Whether a notification shows the prompt under way for this session: text,
-/// a thought, a tool call or a plan. Usage, mode and command updates don't.
-/// The silence watchdog says "didn't respond" for a prompt with none.
 /// An event that shows the agent took the prompt in flight: text or
 /// reasoning, a tool call or its result, an image or visual, or a question.
 /// It sends the prompt's owed `Steered` boundaries ahead of itself (see
@@ -10127,6 +10133,9 @@ fn continues_turn(ev: &AgentEvent) -> bool {
     }
 }
 
+/// Whether a notification shows the prompt under way for this session: text,
+/// a thought, a tool call or a plan. Usage, mode and command updates don't.
+/// The silence watchdog says "didn't respond" for a prompt with none.
 fn marks_progress(method: &str, params: &Value, session_id: &str) -> bool {
     method == "session/update"
         && params.get("sessionId").and_then(Value::as_str) == Some(session_id)
@@ -11938,7 +11947,7 @@ async fn run_session(session: Session) {
         }};
     }
     // The boundaries the prompt owes go out if `$ev` shows the agent took it.
-    // Never on the result of a call from before a prompt watched for a stray
+    // Never on the close of a call from before a prompt watched for a stray
     // cancel (`closes_earlier_call`). False once the consumer is gone.
     macro_rules! confirm_by {
         ($ev:expr) => {
@@ -12180,7 +12189,7 @@ async fn run_session(session: Session) {
                 open_tools.new_turn();
                 last_update_at = now;
                 prompt_seq += 1;
-                stray_watch.prompt_sent(std::mem::take(&mut stray_cancel));
+                stray_watch.prompt_sent(std::mem::take(&mut stray_cancel), subagents.held_spawns());
                 current_prompt_id =
                     prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                 prompt_stall_deadline = prompt_stall.map(|d| now + d);
@@ -13158,7 +13167,7 @@ async fn run_session(session: Session) {
                     open_tools.new_turn();
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
-                    stray_watch.prompt_sent(std::mem::take(&mut stray_cancel));
+                    stray_watch.prompt_sent(std::mem::take(&mut stray_cancel), subagents.held_spawns());
                     current_prompt_id =
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
@@ -13855,7 +13864,7 @@ async fn run_session(session: Session) {
                     open_tools.new_turn();
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
-                    stray_watch.prompt_sent(std::mem::take(&mut stray_cancel));
+                    stray_watch.prompt_sent(std::mem::take(&mut stray_cancel), subagents.held_spawns());
                     current_prompt_id =
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
@@ -13964,7 +13973,7 @@ async fn run_session(session: Session) {
                     // busy and that run outlasted the flush (see
                     // `stray_cancel`).
                     stray_cancel = false;
-                    stray_watch.prompt_sent(true);
+                    stray_watch.prompt_sent(true, subagents.held_spawns());
                     current_prompt_id =
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
@@ -14150,7 +14159,7 @@ async fn run_session(session: Session) {
                     open_tools.new_turn();
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
-                    stray_watch.prompt_sent(std::mem::take(&mut stray_cancel));
+                    stray_watch.prompt_sent(std::mem::take(&mut stray_cancel), subagents.held_spawns());
                     current_prompt_id =
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
@@ -14382,7 +14391,7 @@ async fn run_session(session: Session) {
                         open_tools.new_turn();
                         last_update_at = tokio::time::Instant::now();
                         prompt_seq += 1;
-                        stray_watch.prompt_sent(std::mem::take(&mut stray_cancel));
+                        stray_watch.prompt_sent(std::mem::take(&mut stray_cancel), subagents.held_spawns());
                     current_prompt_id =
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
@@ -15297,7 +15306,7 @@ async fn run_session(session: Session) {
                 open_tools.new_turn();
                 last_update_at = now;
                 prompt_seq += 1;
-                stray_watch.prompt_sent(std::mem::take(&mut stray_cancel));
+                stray_watch.prompt_sent(std::mem::take(&mut stray_cancel), subagents.held_spawns());
                 current_prompt_id =
                     prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                 prompt_stall_deadline = prompt_stall.map(|d| now + d);

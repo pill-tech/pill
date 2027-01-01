@@ -72,7 +72,10 @@ sends, chosen by the first prompt of the process:
                                   and never reports on them; they are failed
                                   between that reply and its settle, as agy
                                   1.5.2 does the calls it was allowed but
-                                  never ran
+                                  never ran. $FAKE_PREEMPT_STRAY_CLOSES_HOW
+                                  says how: `bare` (default) with the result
+                                  alone, `reshaped` with a fresh title and
+                                  input too, `spawn` as subagent spawn calls
                      $FAKE_PREEMPT_STRAY_TIMES (default 1) prompts in a row
                      spend it so: 2 has the re-sent prompt spend it again.
                      With $FAKE_PREEMPT_RESENT_SILENT=1 the prompt after a
@@ -187,6 +190,7 @@ SELF_STEPS = int(os.environ.get("FAKE_PREEMPT_SELF_STEPS", "100"))
 STRAY_SAY = os.environ.get("FAKE_PREEMPT_STRAY_SAY", "")
 STRAY_SETTLE = os.environ.get("FAKE_PREEMPT_STRAY_SETTLE", "end_turn")
 STRAY_CLOSES = [i for i in os.environ.get("FAKE_PREEMPT_STRAY_CLOSES", "").split(",") if i]
+STRAY_CLOSES_HOW = os.environ.get("FAKE_PREEMPT_STRAY_CLOSES_HOW", "bare")
 STRAY_TIMES = int(os.environ.get("FAKE_PREEMPT_STRAY_TIMES", "1"))
 RESENT_SILENT = os.environ.get("FAKE_PREEMPT_RESENT_SILENT") == "1"
 SECOND = os.environ.get("FAKE_PREEMPT_SECOND", "")
@@ -356,13 +360,19 @@ def phantom_call(session):
 
 def open_unreported(session):
     for call in STRAY_CLOSES:
-        agy_call(session, call, "execute", "run_command", "pending")
+        if STRAY_CLOSES_HOW == "spawn":
+            agy_call(session, call, "other", "start_subagent", "pending")
+        else:
+            agy_call(session, call, "execute", "run_command", "pending")
 
 
 def close_unreported(session):
     for call in STRAY_CLOSES:
-        update(session, {"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "failed",
-                         "rawOutput": "Tool call was approved but never executed."})
+        body = {"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "failed",
+                "rawOutput": "Tool call was approved but never executed."}
+        if STRAY_CLOSES_HOW == "reshaped":
+            body.update(title="ls -la", kind="execute", rawInput={"command": "ls -la"})
+        update(session, body)
 
 
 def idle_cancel(session, ident):

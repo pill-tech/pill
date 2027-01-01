@@ -2020,6 +2020,13 @@ impl AntigravityTracker {
         }
     }
 
+    /// The call ids of the spawn wrappers held back. No event said them, yet
+    /// each may still render, as the call and its result at once
+    /// ([`Self::render_wrapper`]).
+    pub(crate) fn held_spawns(&self) -> Vec<String> {
+        self.wrapper_order.clone()
+    }
+
     fn drop_wrapper(&mut self, id: &str) -> Option<Wrapper> {
         self.wrapper_order.retain(|w| w != id);
         self.wrappers.remove(id)
@@ -5787,6 +5794,33 @@ mod tests {
             assert!(t.map(&wrapper_open(PARENT, 11)).is_empty());
             let next = t.map(&cancelled_update(&format!("{PARENT}:11"), "failed"));
             assert_eq!(next.len(), 2, "adopted {adopted}: {next:?}");
+        }
+    }
+
+    /// A spawn call held back is listed by the id its failure renders under,
+    /// adopted or not, until it does: nothing else says it is open
+    /// (`StrayCancelWatch::prompt_sent`).
+    #[test]
+    fn a_held_spawn_call_is_listed_by_the_id_it_renders_under() {
+        for adopted in [false, true] {
+            let (mut t, _rx) = tracker(None);
+            let id = format!("{PARENT}:9");
+            assert!(t.held_spawns().is_empty());
+            assert!(t.map(&wrapper_open(PARENT, 9)).is_empty());
+            if adopted {
+                assert_eq!(spawn_names(&t.map(&child_call(CHILDREN[0], 1))).len(), 1);
+            }
+            assert_eq!(t.held_spawns(), [id.as_str()], "adopted {adopted}");
+            let events = t.map(&cancelled_update(&id, "failed"));
+            assert!(
+                matches!(
+                    &events[..],
+                    [AgentEvent::ToolCall { id: call, .. }, AgentEvent::ToolResult { id: result, .. }]
+                        if *call == id && *result == id
+                ),
+                "adopted {adopted}: {events:?}"
+            );
+            assert!(t.held_spawns().is_empty(), "adopted {adopted}");
         }
     }
 

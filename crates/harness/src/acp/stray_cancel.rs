@@ -38,10 +38,13 @@
 //! owing the same boundaries. The cancel is spent by then: the re-send is not
 //! watched.
 //!
-//! A tool result is no sign of the prompt while it is watched
-//! ([`StrayCancelWatch::closes_earlier_call`]): agy fails the calls it was
-//! allowed but never ran, left from the run it drained, between its echo and
-//! the `cancelled` settle.
+//! The close of a call from before the prompt is no sign of it while it is
+//! watched ([`StrayCancelWatch::closes_earlier_call`]): agy fails the calls it
+//! was allowed but never ran, left from the run it drained, between its echo
+//! and the `cancelled` settle. Such a close is a bare result, or the call
+//! said again with its result (an update that carries a fresh title or input,
+//! or a spawn call held back until it failed). The second is told from a call
+//! of the prompt's own by its id: one still open as the prompt went out.
 //!
 //! An execution error of any other cause is the prompt's own failure: it is
 //! let go ([`StrayCancelWatch::release_failure`]) before the turn's end is
@@ -51,6 +54,7 @@
 
 use super::cancel_echo::ECHOES;
 use super::provider_error::is_our_cancel;
+use std::collections::HashSet;
 use zeron_proto::{
     AGENT_EXECUTION_ERROR_SAID, AgentEvent, BARE_EXECUTION_ERROR_CAP, agent_execution_error,
     bare_execution_error,
@@ -68,20 +72,37 @@ pub(crate) struct StrayCancelWatch {
     /// Text held while watching: whitespace and the start (or all) of a
     /// known reply.
     held: String,
+    /// The calls said and not yet resolved, whichever prompt they came under.
+    open: HashSet<String>,
+    /// The calls still open as the watched prompt went out. Empty unless it
+    /// is watched.
+    earlier: HashSet<String>,
 }
 
 impl StrayCancelWatch {
     /// A new prompt goes out (never the re-send): watched when it follows a
     /// stray cancel. Anything still held from the prompt before is dropped.
-    pub(crate) fn prompt_sent(&mut self, after_stray_cancel: bool) {
-        self.watching = after_stray_cancel;
+    /// `unsaid` are the calls open on the wire that were never passed on
+    /// ([`super::SubagentObserver::held_spawns`]).
+    pub(crate) fn prompt_sent(&mut self, after_stray_cancel: bool, unsaid: Vec<String>) {
+        self.end_watch();
+        if after_stray_cancel {
+            self.watching = true;
+            self.earlier = self.open.iter().cloned().chain(unsaid).collect();
+        }
+    }
+
+    /// Nothing is watched, held or told apart any more.
+    fn end_watch(&mut self) {
+        self.watching = false;
         self.held.clear();
+        self.earlier.clear();
     }
 
     /// The prompt in flight is sent once more: what it held was the
     /// agent's answer to the cancel, and goes. The re-send is not watched.
     pub(crate) fn resent(&mut self) {
-        self.prompt_sent(false);
+        self.end_watch();
     }
 
     /// The prompt in flight was spent on the cancel but is not sent once
@@ -89,7 +110,7 @@ impl StrayCancelWatch {
     /// next prompt): its answer to the cancel goes all the same, and the
     /// watch ends.
     pub(crate) fn drop_reply(&mut self) {
-        self.prompt_sent(false);
+        self.end_watch();
     }
 
     /// The prompt in flight is still watched: what it streamed so far may
@@ -119,26 +140,65 @@ impl StrayCancelWatch {
             || is_cancelled_run(held)
     }
 
-    /// `event` is the result of a tool call from before the watched prompt:
-    /// one the prompt opened would have ended the watch as it opened. It
-    /// says nothing of whether the agent took the prompt, so it neither ends
-    /// the watch nor confirms a steer.
+    /// `event`, passed on by [`Self::pass_all`], is of the close of a tool
+    /// call from before the watched prompt: its result (one the prompt opened
+    /// would have ended the watch as it opened), or the call said again with
+    /// it (said again alone, it would have ended the watch too). It says
+    /// nothing of whether the agent took the prompt, so it neither ends the
+    /// watch nor confirms a steer.
     pub(crate) fn closes_earlier_call(&self, event: &AgentEvent) -> bool {
-        self.watching && matches!(event, AgentEvent::ToolResult { .. })
+        self.watching
+            && match event {
+                AgentEvent::ToolResult { .. } => true,
+                AgentEvent::ToolCall { id, .. } => self.earlier.contains(id),
+                _ => false,
+            }
+    }
+
+    /// Keep [`Self::open`] up with an event passed on. (The live plan is said
+    /// with its result each time, so it is never left open.)
+    fn track(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::ToolCall { id, .. } => {
+                self.open.insert(id.clone());
+            }
+            AgentEvent::ToolResult { id, .. } => {
+                self.open.remove(id);
+            }
+            _ => {}
+        }
     }
 
     /// The events to emit for `events`, in order: held text is released
     /// (and the watch ends) once the prompt shows real progress
     /// ([`super::confirms_steer`]: text that is no possible answer to the
     /// cancel, a thought, a tool call, an image or a question). Anything
-    /// else passes without ending it: an earlier call's result
+    /// else passes without ending it: an earlier call's close
     /// ([`Self::closes_earlier_call`]), usage bookkeeping, a background
     /// subagent's traffic, and boilerplate such as a re-advertised command
     /// list, which no agent sends as an answer.
+    ///
+    /// An earlier call said again with no result in `events` is no close, and
+    /// ends the watch: an agent may use an id again for a call of the
+    /// prompt's own.
     pub(crate) fn pass_all(&mut self, events: Vec<AgentEvent>) -> Vec<AgentEvent> {
+        for event in &events {
+            self.track(event);
+        }
         if !self.watching {
             return events;
         }
+        let resolved: HashSet<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolResult { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        let said_alone = |event: &AgentEvent| match event {
+            AgentEvent::ToolCall { id, .. } => !resolved.contains(id),
+            _ => false,
+        };
         let mut out = Vec::with_capacity(events.len());
         for event in events {
             if !self.watching {
@@ -152,7 +212,10 @@ impl StrayCancelWatch {
                         out.extend(self.release());
                     }
                 }
-                other if super::confirms_steer(&other) && !self.closes_earlier_call(&other) => {
+                other
+                    if super::confirms_steer(&other)
+                        && (!self.closes_earlier_call(&other) || said_alone(&other)) =>
+                {
                     out.extend(self.release());
                     out.push(other);
                 }
@@ -262,14 +325,14 @@ mod tests {
 
     fn watched() -> StrayCancelWatch {
         let mut watch = StrayCancelWatch::default();
-        watch.prompt_sent(true);
+        watch.prompt_sent(true, Vec::new());
         watch
     }
 
     #[test]
     fn an_unwatched_prompt_passes_through_and_is_never_spent() {
         let mut watch = StrayCancelWatch::default();
-        watch.prompt_sent(false);
+        watch.prompt_sent(false, Vec::new());
         assert_eq!(texts(&watch.pass_all(vec![text(HERMES)])), HERMES);
         assert!(!watch.spent(true, false));
         assert!(!watch.spent(false, false));
@@ -461,6 +524,94 @@ mod tests {
         assert!(!watch.spent(true, true));
     }
 
+    /// The prompt after a stray cancel, sent with `open` calls said before it
+    /// and never resolved, and with `unsaid` held back by the tracker.
+    fn watched_after(open: &[&str], unsaid: &[&str]) -> StrayCancelWatch {
+        let mut watch = StrayCancelWatch::default();
+        watch.prompt_sent(false, Vec::new());
+        let calls: Vec<_> = open.iter().map(|id| call(id)).collect();
+        assert_eq!(watch.pass_all(calls.clone()), calls);
+        watch.prompt_sent(true, unsaid.iter().map(|id| (*id).to_owned()).collect());
+        watch
+    }
+
+    /// An update that closes a call with a fresh title or input says the call
+    /// again with its result, and so does a spawn call held until it failed.
+    #[test]
+    fn an_earlier_call_said_again_with_its_result_leaves_the_prompt_watched() {
+        let echo = format!("\n\n{}", ECHOES[0]);
+        for (open, unsaid) in [(&["old"][..], &[][..]), (&[][..], &["old"][..])] {
+            let mut watch = watched_after(open, unsaid);
+            assert!(watch.pass_all(vec![text(&echo)]).is_empty());
+            // Said twice, as a late refresh may be: no news either time.
+            for _ in 0..2 {
+                let close = vec![call("old"), failed("old")];
+                assert_eq!(watch.pass_all(close.clone()), close, "{open:?} {unsaid:?}");
+                for event in &close {
+                    assert!(
+                        watch.closes_earlier_call(event),
+                        "confirms no steer: {open:?} {unsaid:?} {event:?}"
+                    );
+                }
+                assert!(watch.is_watching(), "{open:?} {unsaid:?}");
+            }
+            assert!(watch.spent(true, true), "{open:?} {unsaid:?}");
+            // The prompt's own call after it still ends the watch.
+            let out = watch.pass_all(vec![call("own"), failed("own")]);
+            assert_eq!(out, vec![text(&echo), call("own"), failed("own")]);
+            assert!(
+                !watch.closes_earlier_call(&call("old")),
+                "no longer watched"
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_call_said_again_with_no_result_ends_the_watch() {
+        let echo = ECHOES[0];
+        let mut watch = watched_after(&["old", "other"], &[]);
+        assert!(watch.pass_all(vec![text(echo)]).is_empty());
+        let out = watch.pass_all(vec![call("old"), failed("other")]);
+        assert_eq!(out, vec![text(echo), call("old"), failed("other")]);
+        assert!(!watch.is_watching());
+        assert!(!watch.closes_earlier_call(&call("old")), "so it confirms");
+    }
+
+    /// Only a call still open as the watched prompt went out is an earlier
+    /// one: its id resolved by then, or opened since, is the prompt's own.
+    #[test]
+    fn a_call_not_open_before_the_prompt_is_its_own() {
+        let echo = ECHOES[0];
+        let mut resolved = StrayCancelWatch::default();
+        resolved.pass_all(vec![call("id"), failed("id")]);
+        resolved.prompt_sent(true, Vec::new());
+        // What one watched prompt was told is not kept for the next.
+        let mut told = watched_after(&[], &["id"]);
+        told.prompt_sent(true, Vec::new());
+        for mut watch in [resolved, told] {
+            assert!(watch.pass_all(vec![text(echo)]).is_empty());
+            let out = watch.pass_all(vec![call("id"), failed("id")]);
+            assert_eq!(out, vec![text(echo), call("id"), failed("id")]);
+            assert!(!watch.is_watching());
+            assert!(!watch.spent(true, true));
+        }
+    }
+
+    #[test]
+    fn a_plan_said_before_the_prompt_is_no_earlier_call() {
+        let plan = || {
+            vec![
+                call(zeron_proto::LIVE_PLAN_TOOL_ID),
+                failed(zeron_proto::LIVE_PLAN_TOOL_ID),
+            ]
+        };
+        let mut watch = StrayCancelWatch::default();
+        watch.pass_all(plan());
+        watch.prompt_sent(true, Vec::new());
+        assert_eq!(watch.pass_all(plan()), plan());
+        assert!(!watch.is_watching(), "the prompt's own plan is progress");
+    }
+
     #[test]
     fn prose_that_opens_as_agys_echo_is_released() {
         let mut watch = watched();
@@ -542,7 +693,7 @@ mod tests {
     fn a_new_prompt_drops_what_the_last_one_held() {
         let mut watch = watched();
         assert!(watch.pass_all(vec![text("Stopped")]).is_empty());
-        watch.prompt_sent(true);
+        watch.prompt_sent(true, Vec::new());
         assert!(watch.release().is_empty());
     }
 }

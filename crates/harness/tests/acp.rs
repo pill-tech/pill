@@ -4913,14 +4913,25 @@ const AGY_STRAY: &str = "\n\nThe request was cancelled by the client.";
 /// may carry.
 const UNREPORTED: &str = "9f1c2e7ab04d4c55a1be63d0f2871c3e,03d7be5510f84a7f9c26e1a4b8d95f60";
 
-/// Each of `closes` (comma separated) is failed once, and none of them
-/// confirms the steer: its boundary comes after them all.
+/// The calls the first turn leaves open for the fixture to close on the
+/// prompt after it: [`UNREPORTED`], or none where `closes` is `none`.
+fn calls_closed_late(closes: &str) -> &'static str {
+    if closes == "none" { "" } else { UNREPORTED }
+}
+
+/// Each call closed late ([`calls_closed_late`]) is failed once, said ahead
+/// of it, and none of them confirms the steer: its boundary comes after them
+/// all. Closed `reshaped` or as a `spawn`, the call comes again with its
+/// result: the shape the watch must tell from a call of the prompt's own.
 fn earlier_calls_closed_ahead_of_the_steer(events: &[AgentEvent], closes: &str, label: &str) {
     let steered = events
         .iter()
         .position(|e| matches!(e, AgentEvent::Steered { .. }))
         .unwrap_or_else(|| panic!("{label}: never steered: {events:?}"));
-    for call in closes.split(',').filter(|call| !call.is_empty()) {
+    for call in calls_closed_late(closes)
+        .split(',')
+        .filter(|call| !call.is_empty())
+    {
         let failed: Vec<usize> = events
             .iter()
             .enumerate()
@@ -4929,6 +4940,9 @@ fn earlier_calls_closed_ahead_of_the_steer(events: &[AgentEvent], closes: &str, 
             .collect();
         assert_eq!(failed.len(), 1, "{label}: {call}: {events:?}");
         assert!(failed[0] < steered, "{label}: {call}: {events:?}");
+        let said_with_it =
+            matches!(&events[failed[0] - 1], AgentEvent::ToolCall { id, .. } if id == call);
+        assert_eq!(said_with_it, closes != "bare", "{label}: {call}: {events:?}");
     }
 }
 
@@ -4937,15 +4951,22 @@ fn earlier_calls_closed_ahead_of_the_steer(events: &[AgentEvent], closes: &str, 
 /// echo and settles `cancelled`. The echo is never shown and confirms no
 /// steer; the prompt goes once more and its answer does. Settled `end_turn`,
 /// the same words are an answer: shown, never sent again. So too where agy
-/// fails calls of the turn before between the echo and the settle (#96268).
+/// fails calls of the turn before between the echo and the settle (#96268),
+/// however it says so (#102688): the result alone, the call again with it, or
+/// a spawn call held back until then.
 #[tokio::test]
 async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
     for (settle, closes, sent_again) in [
-        ("cancelled", "", true),
-        ("end_turn", "", false),
-        ("cancelled", UNREPORTED, true),
-        ("end_turn", UNREPORTED, false),
+        ("cancelled", "none", true),
+        ("end_turn", "none", false),
+        ("cancelled", "bare", true),
+        ("end_turn", "bare", false),
+        ("cancelled", "reshaped", true),
+        ("end_turn", "reshaped", false),
+        ("cancelled", "spawn", true),
+        ("end_turn", "spawn", false),
     ] {
+        let case = format!("{settle}, closes {closes}");
         let run = preempt_run(
             AcpHarness::antigravity().with_executable(preempt_fixture()),
             "idle-cancel",
@@ -4954,7 +4975,8 @@ async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
                 ("FAKE_PREEMPT_STRAY", "say"),
                 ("FAKE_PREEMPT_STRAY_SAY", AGY_STRAY),
                 ("FAKE_PREEMPT_STRAY_SETTLE", settle),
-                ("FAKE_PREEMPT_STRAY_CLOSES", closes),
+                ("FAKE_PREEMPT_STRAY_CLOSES", calls_closed_late(closes)),
+                ("FAKE_PREEMPT_STRAY_CLOSES_HOW", closes),
             ],
             first_text,
         )
@@ -4962,33 +4984,33 @@ async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
         assert_eq!(
             dones(&run.events),
             vec![(DoneStatus::Completed, None)],
-            "{settle}: {:?}",
+            "{case}: {:?}",
             run.events
         );
-        assert_eq!(run.received("cancel").len(), 1, "{settle}: {:?}", run.log);
-        assert_eq!(run.received("stray-spent").len(), 1, "{settle}: {:?}", run.log);
+        assert_eq!(run.received("cancel").len(), 1, "{case}: {:?}", run.log);
+        assert_eq!(run.received("stray-spent").len(), 1, "{case}: {:?}", run.log);
         let shown = transcript_text(&run.events).matches(CANCEL_ECHO).count();
         if sent_again {
             assert_eq!(
                 run.prompts(),
                 vec!["idle-cancel", "steer-one", "steer-one"],
-                "{settle}: {:?}",
+                "{case}: {:?}",
                 run.log
             );
-            assert_eq!(shown, 0, "{settle}: {:?}", run.events);
-            steer_answered_once(&run.events, "steer-one", settle);
+            assert_eq!(shown, 0, "{case}: {:?}", run.events);
+            steer_answered_once(&run.events, "steer-one", &case);
         } else {
             assert_eq!(
                 run.prompts(),
                 vec!["idle-cancel", "steer-one"],
-                "{settle}: {:?}",
+                "{case}: {:?}",
                 run.log
             );
-            assert_eq!(shown, 1, "{settle}: {:?}", run.events);
-            assert_eq!(run.steered(), 1, "{settle}: {:?}", run.events);
+            assert_eq!(shown, 1, "{case}: {:?}", run.events);
+            assert_eq!(run.steered(), 1, "{case}: {:?}", run.events);
         }
-        earlier_calls_closed_ahead_of_the_steer(&run.events, closes, settle);
-        assert_eq!(pids(&run).len(), 1, "{settle}: never retired: {:?}", run.log);
+        earlier_calls_closed_ahead_of_the_steer(&run.events, closes, &case);
+        assert_eq!(pids(&run).len(), 1, "{case}: never retired: {:?}", run.log);
     }
 }
 
@@ -6989,12 +7011,15 @@ async fn the_message_after_a_stop_the_turns_end_beat_survives_the_agent_spending
 #[tokio::test]
 async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
     for (stray, closes) in [
-        ("swallow", ""),
-        ("error", ""),
-        ("cancelled", ""),
-        ("say", ""),
-        ("say", UNREPORTED),
+        ("swallow", "none"),
+        ("error", "none"),
+        ("cancelled", "none"),
+        ("say", "none"),
+        ("say", "bare"),
+        ("say", "reshaped"),
+        ("say", "spawn"),
     ] {
+        let case = format!("{stray}, closes {closes}");
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("received.jsonl");
         let (ctl, steer, _token) = controls();
@@ -7009,8 +7034,12 @@ async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
             .insert("FAKE_PREEMPT_STRAY_SAY".into(), AGY_STRAY.into());
         req.env
             .insert("FAKE_PREEMPT_STRAY_SETTLE".into(), "cancelled".into());
+        req.env.insert(
+            "FAKE_PREEMPT_STRAY_CLOSES".into(),
+            calls_closed_late(closes).into(),
+        );
         req.env
-            .insert("FAKE_PREEMPT_STRAY_CLOSES".into(), closes.into());
+            .insert("FAKE_PREEMPT_STRAY_CLOSES_HOW".into(), closes.into());
         let harness = if stray == "say" {
             AcpHarness::antigravity()
         } else {
@@ -7036,17 +7065,17 @@ async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
             }
         })
         .await;
-        assert!(finished.is_ok(), "{stray}: run never ended: {events:?}");
+        assert!(finished.is_ok(), "{case}: run never ended: {events:?}");
         let log: Vec<serde_json::Value> = std::fs::read_to_string(&log)
             .unwrap_or_default()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         let received = |name: &str| log.iter().filter(|e| e["event"] == name).count();
-        assert_eq!(received("late-frame"), 1, "{stray}: {log:?}");
+        assert_eq!(received("late-frame"), 1, "{case}: {log:?}");
         // No prompt was in flight: the one cancel is the busy-session one.
-        assert_eq!(received("cancel"), 1, "{stray}: {log:?}");
-        assert_eq!(received("stray-spent"), 1, "{stray}: {log:?}");
+        assert_eq!(received("cancel"), 1, "{case}: {log:?}");
+        assert_eq!(received("stray-spent"), 1, "{case}: {log:?}");
         let prompts: Vec<&str> = log
             .iter()
             .filter(|e| e["event"] == "prompt")
@@ -7055,19 +7084,19 @@ async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
         assert_eq!(
             prompts,
             vec!["busy-cancel", "steer-one", "steer-one"],
-            "{stray}: the spent prompt goes once more, nothing else"
+            "{case}: the spent prompt goes once more, nothing else"
         );
         assert_eq!(
             dones(&events),
             vec![(DoneStatus::Completed, None), (DoneStatus::Completed, None)],
-            "{stray}: {events:?}"
+            "{case}: {events:?}"
         );
         assert!(
             !transcript_text(&events).contains(CANCEL_ECHO),
-            "{stray}: {events:?}"
+            "{case}: {events:?}"
         );
-        earlier_calls_closed_ahead_of_the_steer(&events, closes, stray);
-        steer_answered_once(&events, "steer-one", stray);
+        earlier_calls_closed_ahead_of_the_steer(&events, closes, &case);
+        steer_answered_once(&events, "steer-one", &case);
     }
 }
 
