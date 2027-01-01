@@ -1489,7 +1489,12 @@ for (const { v, name, modes, what } of [
               let s = await app.run(STOP);
               // Read again once whatever moved under it (a list scrolled to it, a picture come in) stands still.
               if (s?.fault) (await wait(400), (s = await app.run(STOP)));
-              if (s?.fault) s = (await comeBack(app)) ?? s;
+              // A cut ring alone, for only that comes of a list that moves; one that reads whole then is told, never let by in silence.
+              if (s?.fault === "cut") {
+                const again = await comeBack(app);
+                if (again && !again.fault) console.log(`cut, then whole, ${tag}: ${scene.name}: ${J(s)}`);
+                s = again ?? s;
+              }
               if (!s) continue;
               met[s.by] = (met[s.by] ?? 0) + 1;
               if (scene === popped && (await app.run(`document.activeElement.matches(${J(ROOT_CRUMB)})`))) atCrumb ??= s;
