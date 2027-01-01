@@ -61,7 +61,9 @@ test("with less motion, the one in front, picked: it is square to the front at o
     assert.notEqual(ring.angle.x, Math.round(ring.angle.x / (Math.PI / 4)) * (Math.PI / 4), `${at}: not square before`);
     assert.equal(ring.pick(id), true, at);
     const { x } = ring.angle;
-    assert.equal(ring.play(1 / 60).moving, false, `${at}: it is still`);
+    const { moving, cut } = ring.play(1 / 60);
+    assert.deepEqual([moving, cut], [false, true], `${at}: it is still, and another picture`);
+    assert.equal(ring.play(1 / 60).cut, false, `${at}: told once`);
     assert.deepEqual([ring.angle.x, ring.angle.to, ring.angle.v], [x, x, 0], `${at}: there at once`);
     assert.equal(ring.pick(id), false, `${at}: the same pick again changes nothing`);
 

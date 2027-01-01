@@ -406,6 +406,43 @@ test("one on its way lands by its own time, and is not taken there at once", () 
   assert.ok(t > 0 && t < 0.2, `${t}`);
 });
 
+// ── Less motion ─────────────────────────────────────────────────────────────────────────────────────────────────────
+// The ring stands a little turned, and is square at once when the one in front is picked: two pictures, never half of each.
+for (const [what, meanwhile] of [
+  ["at rest", () => {}],
+  ["while the chip is not done with the last drawing", () => {
+    e().behind = true;
+    play(16, 3);
+    e().behind = false;
+  }],
+  ["scrolled out of sight, and back", () => {
+    globalThis.__seen(false);
+    play(16, 3);
+    globalThis.__seen(true);
+  }],
+]) test(`with less motion, the one in front picked ${what}: first drawn whole, and then finer band by band`, (t) => {
+  document.documentElement.dataset.uMotion = "reduced";
+  t.after(() => delete document.documentElement.dataset.uMotion);
+  const { r, cv, stage } = ring();
+  quiet();
+  const n = e().draws.length;
+  assert.ok(e().draws[n - 1].band, "what is there was drawn finer in bands");
+  const was = r.angle.x;
+  assert.equal(r.pick(r.finish.id), true);
+  assert.notEqual(r.angle.x, was, "it stood turned");
+  stage.wake();
+  meanwhile();
+  quiet();
+  const [whole, ...bands] = e().draws.slice(n);
+  assert.deepEqual([whole.cv === cv, whole.band], [true, undefined], "whole");
+  let row = 0;
+  for (const b of bands) {
+    assert.deepEqual([b.cv === cv, b.band?.[0]], [true, row], "finer, from the top");
+    row += b.band[1];
+  }
+  assert.equal(row, H * 2, "all of it");
+});
+
 // ── What is measured while nothing is drawn ─────────────────────────────────────────────────────────────────────────
 test("measured once no capsule moves, however long one did; twice as slow, and it is pictures", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

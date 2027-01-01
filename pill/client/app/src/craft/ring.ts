@@ -28,6 +28,8 @@ export class Ring {
   angle: Spring;
   private drift = 0.34;
   private idle = 0;
+  /** It was set where it is, and did not turn there: told once, by the next `play`. */
+  private cut = false;
   held = false;
   /** 0: the ring; 1: the one taken, lying in front with its name on. */
   readonly near = springy(0, 0.9, 0.06);
@@ -63,7 +65,7 @@ export class Ring {
       // it goes round by itself, or would but for less motion
       const loose = this.drift > 0;
       if (loose) this.stop();
-      if (loose && less()) this.angle.set(this.angle.to);
+      if (loose && less()) (this.angle.set(this.angle.to), (this.cut = true));
       return loose;
     }
     const by = ((((i - this.front) % N) + N + N / 2) % N) - N / 2;
@@ -121,6 +123,8 @@ export class Ring {
     this.angle.to = Math.round((this.angle.x + clamp(this.angle.v, -9, 9) * 0.22) / GAP) * GAP;
   }
   play: Play = (dt) => {
+    const { cut } = this;
+    this.cut = false;
     let moving = this.held;
     if (this.drift > 0 && !less()) {
       // it slows to a stop by itself: a sheet left open is still
@@ -166,6 +170,6 @@ export class Ring {
         inked: this.inked.x,
       };
     });
-    return { moving, scene: { caps, cam: this.cam, floor: -1.42, shade: undefined } };
+    return { moving, cut, scene: { caps, cam: this.cam, floor: -1.42, shade: undefined } };
   };
 }

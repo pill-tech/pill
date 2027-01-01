@@ -6,8 +6,9 @@ import { filmed, run, running, unseen } from "./clock";
 import { Ring } from "./ring";
 
 export interface Play {
-  /** The scene `dt` seconds on, and whether it still moves. */
-  (dt: number): { scene: Scene; moving: boolean };
+  /** The scene `dt` seconds on, whether it still moves, and whether it is a `cut`: not what was drawn, moved a little or
+   *  drawn finer, but another picture. */
+  (dt: number): { scene: Scene; moving: boolean; cut?: boolean };
 }
 const FILM_SPP = 3;
 const REST_SPP = 12;
@@ -297,7 +298,9 @@ export class Stage {
     // Too slow to be shown moving, and staying: taken at once to where it comes to rest.
     const rests = still && !this.o.passing && !this.o.busy && !filmed();
     if (rests) this.o.rest?.();
-    let { scene, moving } = this.play(dt);
+    let { scene, moving, cut } = this.play(dt);
+    // drawn whole, never in bands over the one before; and if this frame goes undrawn, the next that is drawn is
+    if (cut) this.drawn = false;
     if (rests) for (let i = 0; moving && i < REST_STEPS; i++) ({ scene, moving } = this.play(0.05));
     if (!this.seen && !filmed()) {
       // out of sight: its springs go on, nothing is drawn, and no frame is timed
@@ -420,7 +423,7 @@ export class Stage {
     this.clean = null;
     return false;
   }
-  /** Something has been drawn on it. */
+  /** What is drawn on it may stay until each band of a finer one is there. */
   private drawn = false;
   /** At rest: at the screen's own pixels, finer from the top, a band a frame. Whether there is more to do. */
   private settle(scene: Scene): boolean {
