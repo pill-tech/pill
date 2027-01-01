@@ -294,7 +294,7 @@ test("held at its end, a turn drawn again that pulls the scroll up unseen never 
   }
 });
 
-test("held at its end, a row at the foot gone in the very frame the reader first scrolls up: let go of there, never put back at the end; gone alone, it is held", { timeout: 600_000 }, async (t) => {
+test("held at its end, a row at the foot gone in the very frame the reader first scrolls up: let go of there, never put back at the end; gone alone, or drawn again there, it is held", { timeout: 600_000 }, async (t) => {
   // A wheel's scroll runs on the compositor and is told to the page before the wheel is: with the thread shorter by a
   // status row in the same frame, it was taken for the end clamping, and the reader written back to the end for a frame
   // (thread-scroll.test.mjs' fling on 844x390, now and then). Both made here in one task, with no input told at all.
@@ -332,6 +332,40 @@ test("held at its end, a row at the foot gone in the very frame the reader first
     assert.deepEqual([alone.gap <= 1, alone.away], [true, false], `the row gone alone: ${J(alone)}`);
     const up = await go(236);
     assert.deepEqual([up.off, up.gap > 100, up.away], [[], true, true], `the row gone as the reader scrolls up: ${J(up)}`);
+
+    // The row drawn again: taken out and its copy put in, as a message just sent gives way to the hub's copy of it, the
+    // page laid out between the two by a read the thread is not told of (`read`), which clamps the scroll there. By the
+    // time that scroll is heard the thread is as tall as it was, or taller by the reply's own row (`more`): never the
+    // reader going up. A scroll up in that same task, further than the row can have clamped it, still is.
+    const back = async () => {
+      await app.run(`(document.querySelector('.th .desk-dn')?.click(), true)`);
+      await app.until(`!document.querySelector('.th .desk-dn') && ${MSGS}.scrollHeight - ${MSGS}.clientHeight - ${MSGS}.scrollTop <= 1`, 15_000);
+      await sleep(1_500);
+    };
+    const swap = async ({ read = true, more = false, px = 0 }) => {
+      await back();
+      await app.run(`(() => { const s = ${MSGS}; for (const n of s.querySelectorAll('.foot-row')) n.remove(); const d = document.createElement('div'); d.className = 'foot-row'; d.style.cssText = 'height:88px;flex:none'; s.append(d); return true; })()`);
+      await app.until(`${MSGS}.scrollHeight - ${MSGS}.clientHeight - ${MSGS}.scrollTop <= 1`, 5_000);
+      await sleep(400);
+      const r = await app.run(`(() => {
+        const s = ${MSGS}, was = s.querySelector('.foot-row'), t0 = s.scrollTop;
+        was.remove();
+        if (${read}) void s.scrollHeight;
+        s.append(was.cloneNode(true));
+        if (${more}) { const d = was.cloneNode(true); d.style.height = '32px'; s.append(d); }
+        if (${px}) s.scrollTop -= ${px};
+        return { rose: Math.round(t0 - s.scrollTop) };
+      })()`);
+      await sleep(600);
+      return { ...r, ...(await app.run(`(() => { const s = ${MSGS}; return { gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), away: !!document.querySelector('.th .desk-dn') }; })()`)) };
+    };
+    for (const more of [false, true]) {
+      const r = await swap({ more });
+      assert.ok(r.rose >= 80, `the end clamped the scroll between the two: ${J(r)}`);
+      assert.deepEqual([r.gap <= 1, r.away], [true, false], `the row drawn again${more ? ", another under it" : ""}: ${J(r)}`);
+    }
+    const far = await swap({ read: false, px: 236 });
+    assert.deepEqual([far.gap > 100, far.away], [true, true], `the row drawn again as the reader scrolls up: ${J(far)}`);
   } finally {
     await app.close();
   }

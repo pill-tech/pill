@@ -287,6 +287,8 @@ export function createThreadFollow(o: {
     lowest = Infinity;
     viewMoved = false;
     redrawn = false;
+    tookOut = false;
+    putBack.clear();
   };
   // The thread's pane as last laid out had room: told by the resize watch (`mount`), never read here. A thread
   // whose pane is hidden is not put at its end until it is shown again (the watch then does it).
@@ -426,6 +428,24 @@ export function createThreadFollow(o: {
   // layout, short and then whole, and leave the scroll where the short one clamped it: no read ever finds the turns
   // shorter (`lowest`), and the scroll it tells of reads as the reader going up.
   let redrawn = false;
+  // A row of the thread's own taken out since the scroll was last read, and the rows put in after it (`mount`'s watch of
+  // every change): a message just sent, drawn again as the hub's copy of it at the foot. Laid out between the two, by
+  // anything at all, the thread was shorter by what came after, and the end clamped the scroll there.
+  let tookOut = false;
+  const putBack = new Set<HTMLElement>();
+  // How much of the thread those rows are, each with the room above it: measured, never guessed, so a scroll up further
+  // than they could have clamped it is still the reader's.
+  const putBackRoom = (el: HTMLElement) => {
+    let room = 0;
+    for (const n of putBack) {
+      if (n.parentElement !== el) continue;
+      let over = n.previousElementSibling as HTMLElement | null;
+      // The room's own box (`.th-reach`) is out of the turns' flow: no row stands under it.
+      while (over?.classList.contains("th-reach")) over = over.previousElementSibling as HTMLElement | null;
+      room += over ? Math.max(0, n.offsetTop + n.offsetHeight - over.offsetTop - over.offsetHeight) : n.offsetHeight;
+    }
+    return room;
+  };
   // When the thread last scrolled, by anyone: a fling coasts on long after the reader's input stops counting (`own`).
   let scrolledAt = -Infinity;
   const onScroll = () => {
@@ -460,6 +480,8 @@ export function createThreadFollow(o: {
     // The turns or the pane changed size since the last scroll: a turn streaming in, turns drawn and measured, the
     // composer growing or shrinking as it is typed in (B21).
     const again = redrawn;
+    // Rows put back in where one was taken out: how short the thread was between the two, as no read may have found it.
+    if (stuck && putBack.size) lowest = Math.min(lowest, height - putBackRoom(scroller));
     const resized = height !== lastHeight || view !== lastView || lowest !== Infinity || viewMoved || again;
     // Only the turns getting shorter or the pane resizing pulls the scroll back (the end clamping it): content growing
     // below never moves it up, so a scroll up while a turn streams is the reader's, however it came (a held scrollbar,
@@ -751,8 +773,9 @@ export function createThreadFollow(o: {
     // and watched they would be told again in the same frame ("ResizeObserver loop completed with undelivered
     // notifications" in WebKit). Nor the room's box (`.th-reach`, Prompt-to-Top): out of the turns' flow, sized by the
     // thread's own look in the frame, it moves no turn.
+    const isRow = (n: Node): n is HTMLElement => n instanceof Element && !n.classList.contains("vsp") && !n.classList.contains("th-reach");
     const watch = (n: Element) => {
-      if (n.classList.contains("vsp") || n.classList.contains("th-reach")) return;
+      if (!isRow(n)) return;
       if (telling) late.add(n);
       else ro.observe(n);
     };
@@ -774,7 +797,7 @@ export function createThreadFollow(o: {
       // A prompt held at the top (Prompt-to-Top): never put at its end, so the redraw is settled here, for this frame alone
       // as `endNow` settles it. Kept, the next scroll up with no input (find in the page, a screen reader), however long
       // after, would be taken for that redraw's, and the prompt put back over it.
-      else if (redrawn && held()) seen(el.scrollTop, tall(el), el.clientHeight);
+      else if ((redrawn || tookOut) && held()) seen(el.scrollTop, tall(el), el.clientHeight);
     };
     // Whether a change drew a turn again, or put one in or out above another. While a reply streams, not from that reply on:
     // it is drawn piece by piece, and a scroll up meanwhile (find in the page, a screen reader) is the reader's.
@@ -791,9 +814,19 @@ export function createThreadFollow(o: {
         return !!turn && told(turn);
       });
     };
+    // The thread's own rows out, and in after one went (`putBack`). One put in with none gone before it only makes the
+    // thread taller, and one gone with none put in leaves it as short as the next scroll reads it: neither hides a clamp.
+    const swapped = (records: MutationRecord[]) => {
+      for (const r of records) {
+        if (r.target !== el) continue;
+        tookOut ||= [...r.removedNodes].some(isRow);
+        if (tookOut) for (const n of r.addedNodes) if (isRow(n)) putBack.add(n);
+      }
+    };
     const changed = new MutationObserver((records) => {
       if (!stuck) return;
       redrawn ||= redrew(records);
+      swapped(records);
       if (!looking) looking = requestAnimationFrame(look);
     });
     // Watched only while held at its end: scrolled up, a streaming reply makes no records for it.
@@ -830,8 +863,9 @@ export function createThreadFollow(o: {
     el.addEventListener("pill:folded", folded);
     // The boundary: a turn shorter for a moment and grown back is told from the reader scrolling up only when the
     // moment was laid out by a read the thread knows of: its own (`tall`), the long list's measuring (virtual.ts
-    // `onMeasure`), the pane's (`noteMeasure`), a part's own (`noteLayoutRead`), or seen by its resize watch. A layout
-    // forced by anything else in that moment still reads as a scroll up once the thread has opened: as find in the page
+    // `onMeasure`), the pane's (`noteMeasure`), a part's own (`noteLayoutRead`), or seen by its resize watch; or, by
+    // whatever it was laid out, when a whole row was taken out and one put back (`putBack`). A turn itself laid out
+    // shorter by anything else in that moment still reads as a scroll up once the thread has opened: as find in the page
     // or a screen reader moving it does, it lets go, and Jump to latest is offered. So it does where the turn grew back
     // only in part (`past` in `onScroll`): 200 shorter unseen, then 100 back, the scroll stands 100 above any end the
     // thread knows of, where one grown back by no more than `PAST_CLAMP` is still taken for the clamp.

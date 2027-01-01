@@ -394,13 +394,45 @@ const FOLDS = ["data-whole", "data-cut"] as const;
 export const foldsOf = (root: HTMLElement): (string | undefined)[] =>
   [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].map((block) => FOLDS.find((f) => block.hasAttribute(f)));
 
-/** Each code block the renderer left neither cut nor whole drawn as it was (`foldsOf`), until it is next measured. */
-export function putFolds(root: HTMLElement, was: readonly (string | undefined)[]): void {
+/**
+ * Each code block the renderer left neither cut nor whole drawn as it was (`foldsOf`), until it is next measured, its Show
+ * all or Show less (`whole`: the blocks shown whole on asking) under it again in the same paint: left for the frame, it
+ * was gone from the page until then, and a press or a script that came first found no button. No layout is read.
+ */
+export function putFolds(root: HTMLElement, was: readonly (string | undefined)[], whole: Set<number>): void {
   if (!was.some(Boolean)) return;
   [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].forEach((block, n) => {
     const fold = was[n];
     if (fold && !FOLDS.some((f) => block.hasAttribute(f))) block.setAttribute(fold, "");
+    const cut = block.hasAttribute("data-cut");
+    // One whole only for being a few lines over has nothing to press.
+    if (cut || (whole.has(n) && block.hasAttribute("data-whole"))) putMore(root, block, whole, !cut);
   });
+}
+
+/** A long block's button, put at its foot (or the one there said again): Show less where it is `open`, else Show all. */
+function putMore(root: HTMLElement, block: HTMLElement, whole: Set<number>, open: boolean): void {
+  let more = block.querySelector<HTMLButtonElement>(":scope > .pz-more");
+  if (!more) {
+    more = document.createElement("button");
+    more.type = "button";
+    more.className = "pz-more";
+    // Its block's place as it is now, read on the press: a block added or taken away above it since moves its place.
+    more.addEventListener("click", () => {
+      const now = [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].indexOf(block);
+      if (now < 0) return;
+      const less = whole.delete(now);
+      if (!less) whole.add(now);
+      foldCode(root, whole);
+      // Never for one left whole: its lines no longer reach past the cut (Wrap turned off since it was opened).
+      if (less && block.hasAttribute("data-cut")) block.dispatchEvent(new CustomEvent(FOLDED, { bubbles: true }));
+    });
+    block.append(more);
+  }
+  const lines = () => (block.querySelector(":scope > pre")?.querySelector("code")?.textContent ?? "").replace(/\n$/, "").split("\n").length;
+  const says = open ? t("threadBoot.md.showLess") : t("threadBoot.md.showAllLines", { n: String(lines()) });
+  if (more.textContent !== says) more.textContent = says;
+  more.setAttribute("aria-expanded", open ? "true" : "false");
 }
 
 /** A code block as `foldCode` reads it: its place, whether it is shown whole, how tall it is held, the lines it hides. */
@@ -467,37 +499,14 @@ export function foldCode(root: HTMLElement, whole: Set<number>, live = false, re
     b.open = true;
   }
   // Write: each drawn cut or whole, with its button, and let go of.
-  for (const { block, pre, open, held, hidden } of blocks) {
+  for (const { block, open, held, hidden } of blocks) {
     const long = open || hidden >= HIDDEN_LEAST;
     // A few lines over: shown whole, with nothing to press.
     block.toggleAttribute("data-whole", open || (hidden > 0 && !long));
     block.toggleAttribute("data-cut", long && !open);
     if (held) block.style.minHeight = "";
-    let more = block.querySelector<HTMLButtonElement>(":scope > .pz-more");
-    if (!long) {
-      more?.remove();
-      continue;
-    }
-    if (!more) {
-      more = document.createElement("button");
-      more.type = "button";
-      more.className = "pz-more";
-      // Its block's place as it is now, read on the press: a block added or taken away above it since moves its place.
-      more.addEventListener("click", () => {
-        const now = [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].indexOf(block);
-        if (now < 0) return;
-        const less = whole.delete(now);
-        if (!less) whole.add(now);
-        foldCode(root, whole);
-        // Never for one left whole: its lines no longer reach past the cut (Wrap turned off since it was opened).
-        if (less && block.hasAttribute("data-cut")) block.dispatchEvent(new CustomEvent(FOLDED, { bubbles: true }));
-      });
-      block.append(more);
-    }
-    const lines = () => (pre.querySelector("code")?.textContent ?? "").replace(/\n$/, "").split("\n").length;
-    const says = open ? t("threadBoot.md.showLess") : t("threadBoot.md.showAllLines", { n: String(lines()) });
-    if (more.textContent !== says) more.textContent = says;
-    more.setAttribute("aria-expanded", open ? "true" : "false");
+    if (long) putMore(root, block, whole, open);
+    else block.querySelector(":scope > .pz-more")?.remove();
   }
 }
 
@@ -839,7 +848,7 @@ export function Words(props: {
     // frame, whatever read the layout first would find the reply that much shorter and clamp the thread's scroll. The
     // last write too: a reply all in is measured once laid out (`layout`), its blocks drawn as they were until then.
     if (streaming) fold();
-    else putFolds(root, folded);
+    else putFolds(root, folded, whole);
     root.removeAttribute("data-drawing");
     // Chips first: the cells are then sized by the titles they show.
     marks();

@@ -503,8 +503,10 @@ test("a thread that takes no messages keeps its Stop while its subagent works", 
     assert.equal(await app.run(`document.querySelector('.th-foot .tray-n')?.textContent.trim()`), "Waiting on 1 in the background");
     assert.equal(await app.run(`!!document.querySelector('.th-foot .tray-h .tray-stop, .th-foot .tray-h button')`), false, "no button in a button");
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.th .msgs .live')].map((e) => e.textContent.trim())`), [], "nothing at the live end while it waits on the group");
-    await app.run(`(() => { const p = __pill.the(); const was = p.send.bind(p); window.__sent = []; p.send = (n, a, o) => (window.__sent.push([n, a?.thread]), was(n, a, o)); return true; })()`);
-    // Read a frame after the press, long before the interrupt's way round: it rests at once and says so. Pressed, the
+    // The interrupt waits here until the press has been looked at (`__letStop`): a fast hub ends the turn within the two
+    // frames below, and its Stop is gone before it is read.
+    await app.run(`(() => { const p = __pill.the(); const was = p.send.bind(p); window.__sent = []; const looked = new Promise((r) => (window.__letStop = r)); p.send = (n, a, o) => (window.__sent.push([n, a?.thread]), n === 'thread.interrupt' ? { answer: looked.then(() => was(n, a, o).answer) } : was(n, a, o)); return true; })()`);
+    // Read two frames after the press, the interrupt not sent yet: it rests at once and says so. Pressed, the
     // group no longer waits ("Stopping" comes first, 7.2): its Stop goes, the focus on the group's line, and the live
     // strip draws "Stopping" with its own Stop, resting.
     const pressed = await app.run(`(async () => {
@@ -517,18 +519,15 @@ test("a thread that takes no messages keeps its Stop while its subagent works", 
       await new Promise(requestAnimationFrame);
       const now = [...document.querySelectorAll('.live .tk .btn')];
       const s = now.length === 1 ? now[0] : null;
-      // A fast hub may end the turn within those frames: the group goes, and with no composer on a read-only helper the
-      // focus falls to the page. Either way it is never left on a Stop that is gone.
-      const tray = !!document.querySelector('.tray');
-      const after = document.activeElement === document.body ? 'BODY' : (document.activeElement?.className ?? '');
-      const base = { trayStop: !!${trayStop}, focus: pressedFocus, focusAfter: after === (tray ? 'tray-h' : 'BODY') ? 'ok' : \`\${after} (tray \${tray ? 'mounted' : 'gone'})\` };
+      const base = { trayStop: !!${trayStop}, focus: pressedFocus, focusAfter: document.activeElement?.className ?? '' };
       // "Stopping" is the strip's words (its pulse, or its Stop's own label while a subagent's card is the last line).
       const said = [...document.querySelectorAll('.live .tk .pls')].map((e) => e.textContent.trim()).concat(s ? [s.textContent.trim()] : []);
       return s ? { ...base, stopping: said.includes('Stopping'), disabled: s.disabled, busy: s.getAttribute('aria-busy') } : { ...base, buttons: now.map((x) => x.textContent.trim()) };
     })()`);
-    assert.deepEqual(pressed, { trayStop: false, focus: "tray-h", focusAfter: "ok", stopping: true, disabled: true, busy: "true" });
+    assert.deepEqual(pressed, { trayStop: false, focus: "tray-h", focusAfter: "tray-h", stopping: true, disabled: true, busy: "true" });
     await app.run(`(document.querySelector('.live .tk .btn')?.click(), true)`);
     assert.deepEqual(await app.run(`window.__sent.filter(([n]) => n === 'thread.interrupt')`), [["thread.interrupt", helper]], "a second press asks nothing");
+    await app.run(`(window.__letStop(), true)`);
 
     step("stopped: its subagent's call, never returned, ends failed with the turn: nothing left at work in the background");
     // The node closes a stopped turn's calls that never returned as failed before it says the turn ended
