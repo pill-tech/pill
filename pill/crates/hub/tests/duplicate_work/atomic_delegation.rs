@@ -1081,6 +1081,21 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[$((i+1))]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[$(echo k)]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[`echo k`]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        // An escaped `$` opens nothing in one, nor does a `<(` outside a `$(…)`.
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[\\$(]%)a]-'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[\"\\$(\"]%\"a)b\"a]-'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[\"\\${\"]%\"a}b\"a]-'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[<(]%)a]-'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[>(]%)a]-'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[$(cat <(echo ]-))]%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[\\$(]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[<(echo ]-)]%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[<(echo k)]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        // Nor is one read past a `}`, a `${` or a `$(` within a `'…'`.
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr['}']:-\"a'b\"}\")\"; f=/b.md # ')\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr['${']:-x}\")\"; f=/b.md # ' }}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr['$(']:-x}\")\"; f=/b.md # ' )}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[${b:-'}'}]:-\"a'b\"}\")\"; f=/b.md # ')\"\necho x > \"$f\"", &["/b.md"]),
         // A here-document whose `$(…)` ends before its line does not wait for one
         // outside it; one of a plain subshell's does.
         ("x=$(cat <<A $(cat <<B)\nit's\nA\n); echo x > /a.md", &["/a.md"]),

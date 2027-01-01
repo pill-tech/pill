@@ -1457,20 +1457,30 @@ fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
             return true;
         }
         // What ends each thing open in the index, itself first: a `]` in
-        // another is text.
-        let (from, mut ends) = (at, vec![']']);
+        // another is text. A `<(…)` is one only within a `$(…)`, whose every
+        // `(` counts: a `]` in any other (`files` of them open), which bash
+        // alone looks past, leaves the end unfound. So does what [`closing`]
+        // would not take for text in a `'…'`.
+        let (from, mut ends, mut files) = (at, vec![']'], 0usize);
         while let Some(&end) = ends.last() {
             at += 1;
             let Some(&c) = inner.get(at) else { break };
             match c {
+                ']' if end == ']' && files > 0 => break,
                 _ if c == end => _ = ends.pop(),
-                '"' | '`' if end == '\'' => break,
+                '"' | '`' | '}' if end == '\'' => break,
+                '$' if end == '\'' && matches!(inner.get(at + 1), Some('(' | '{')) => break,
                 _ if end == '\'' => {}
                 '\\' => at += 1,
                 '\'' if end == '"' => {}
                 '"' | '\'' | '`' => ends.push(c),
-                '(' if inner[at - 1] == '$' || end == ')' || (end == ']' && matches!(inner[at - 1], '<' | '>')) => ends.push(')'),
-                '{' if inner[at - 1] == '$' => ends.push('}'),
+                '$' if matches!(inner.get(at + 1), Some('(' | '{')) => {
+                    at += 1;
+                    ends.push(if inner[at] == '(' { ')' } else { '}' });
+                }
+                '(' if end == ')' => ends.push(')'),
+                '(' if end == ']' && matches!(inner[at - 1], '<' | '>') => files += 1,
+                ')' if end == ']' => files = files.saturating_sub(1),
                 '[' if end == ']' => ends.push(']'),
                 '}' if end == ']' => break,
                 _ => {}
