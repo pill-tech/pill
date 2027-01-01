@@ -165,7 +165,9 @@ test("the first screen is whole as it is first drawn, with the rest of the app h
     assert.ok(styled.frames > 20, `${styled.frames} frames watched before they were in`);
     slow = false;
     await app.until("__pill?.whole === true", 60_000);
-    await app.until(`window.__paint.frames > ${styled.frames + 20}`, 10_000);
+    // Counted from here: the last parts' sheets are in only now.
+    const whole = await app.run("window.__paint.frames");
+    await app.until(`window.__paint.frames > ${whole + 20}`, 10_000);
     const over = await app.run("({ ...window.__paint })");
     assert.deepEqual(
       {
@@ -202,14 +204,14 @@ test("as the member has it (no test hooks): nothing more while the launch is on 
     const words = await at(".home-th .cmp [contenteditable]");
     await mouse("mousePressed", words, { button: "left", clickCount: 1 });
     await mouse("mouseReleased", words, { button: "left", clickCount: 1 });
-    // Typed until a second past the launch's own wait by the page's clock, then no more: the next part waits on typing
-    // for so long only (`QUIET_MOST`), which a set count of keys could outlast on a slow run. One key at the least, where
-    // the launch was over before the first.
+    // Typed until a key lands a second past the launch's own wait, by the page's clock, then no more: the next part waits
+    // on typing for so long only (`QUIET_MOST`), which a set count of keys could outlast on a slow run. The key's own time,
+    // not the time now: a slow run may be past it with its last key still short of it.
     do {
       await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", text: "a", windowsVirtualKeyCode: 65 });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
       await new Promise((r) => setTimeout(r, 100));
-    } while (await app.run(`performance.now() <= window.__launch.first + ${LAUNCH_MS + 1000}`));
+    } while (await app.run(`window.__launch.keys.at(-1) <= window.__launch.first + ${LAUNCH_MS + 1000}`));
     await app.until(`${ASKED}.some((r) => /\\/frame-/.test(r.file))`, 20_000);
     // By the page's own clock: nothing asked for while the launch is on, nor with a key just pressed, and the sync first. A
     // slow run may leave a pause between two keys as long as the one a part waits for (`QUIET_MS`, to the millisecond), or
