@@ -427,7 +427,7 @@ pub(super) async fn target_in(way: &WayIn, args: &Value, required: bool, by: Opt
         None => None,
     };
     let kept = pair_node(connection.as_ref(), row.as_ref());
-    let at = row.as_ref().map(|row| pill_proto::IntegrationCheckedAt::of(connection.as_ref(), row));
+    let at = row.as_ref().map(|row| health::checked_from(&entry, connection.as_ref(), row));
     let node = match (asked, kept) {
         // A profile's secrets and sign-in are on its own machine (its own,
         // or the connection's it inherits): never another's.

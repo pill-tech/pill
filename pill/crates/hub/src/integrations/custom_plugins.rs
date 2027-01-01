@@ -1956,7 +1956,11 @@ pub fn check_profile_values(catalog: &Catalog, integration: &str, provider: Opti
 /// handshake (`initialize`, then `tools/list`) answers, which the member's
 /// own `integration.profile_test` runs on the hub.
 pub fn starts_unchecked(catalog: &Catalog, integration: &str, provider: Option<&str>) -> bool {
-    let Some(entry) = catalog.get(integration) else { return false };
+    catalog.get(integration).is_some_and(|entry| entry_starts_unchecked(entry, provider))
+}
+
+/// [`starts_unchecked`], of `entry`'s manifest.
+fn entry_starts_unchecked(entry: &Entry, provider: Option<&str>) -> bool {
     if entry.manifest.runtime.mode == RuntimeMode::RemoteMcp {
         return true;
     }
@@ -1973,8 +1977,21 @@ pub fn starts_unchecked(catalog: &Catalog, integration: &str, provider: Option<&
 /// server's, which the hub calls whichever machine is named. An
 /// integration the catalog does not know is as it was.
 pub fn moved_unchecked(catalog: &Catalog, integration: &str, provider: Option<&str>, way_moves: bool) -> bool {
-    let Some(entry) = catalog.get(integration) else { return false };
-    starts_unchecked(catalog, integration, provider) && (way_moves || entry.manifest.runtime.mode != RuntimeMode::RemoteMcp)
+    catalog.get(integration).is_some_and(|entry| entry_starts_unchecked(entry, provider) && (way_moves || entry.manifest.runtime.mode != RuntimeMode::RemoteMcp))
+}
+
+/// Whether the sign-in of a profile of `entry`, by its own way in
+/// (`provider`), is lost to it as it is given another slug: its machine keeps
+/// it under the old one, which is wiped. Not a hosted (`remote_mcp`) server's,
+/// nor one the hub keeps and hands over again ([`oauth_pkce::signs_in`]), nor
+/// where there is nothing to sign in to.
+///
+/// Said once for both it decides: a profile renamed is made not checked yet
+/// (`reset_unchecked`), and a check of it begun under the old slug is not kept
+/// ([`health::checked_from`]).
+pub(crate) fn signed_in_by_slug(entry: &Entry, provider: Option<&str>) -> bool {
+    let provider = provider.map(str::trim).filter(|p| !p.is_empty());
+    entry.manifest.runtime.mode != RuntimeMode::RemoteMcp && entry_starts_unchecked(entry, provider) && !oauth_pkce::signs_in(entry, provider)
 }
 
 /// [`check_profile_values`] against `entry`'s manifest.

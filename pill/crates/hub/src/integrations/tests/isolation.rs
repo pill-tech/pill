@@ -466,7 +466,7 @@ async fn what_acts_on_one_integration_is_worked_out_past_another_integrations_ro
     };
     // GitHub has no such step: refused in its own words, once its rows are read.
     let paired = async || super::extension_pair_step(way, &w.owner, "github", Some("work"), PairStep::Poll, None).await.unwrap_err();
-    let pairs = async || super::pair_row(way, "github", "work").await.map(|(row, _)| row.slug);
+    let pairs = async || super::pair_row(way, catalog().get("github").unwrap(), "work").await.map(|(row, _)| row.slug);
     let kept = async || super::kept_under(way, "github").await.map(|(connection, profiles)| (connection.is_some(), profiles.len()));
 
     let (no_step, work) = (paired().await, Some("work".to_owned()));

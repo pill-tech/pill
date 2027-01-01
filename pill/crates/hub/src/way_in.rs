@@ -2345,9 +2345,8 @@ impl WayIn {
     /// way cleared) where its way in, as it is once moved, signs in to
     /// anything ([`crate::integrations::moved_unchecked`]: a hosted
     /// server's machine moves nothing of its sign-in); one given another
-    /// slug, whose machine keeps its sign-in under the old one, which is
-    /// wiped, unless the hub keeps that sign-in and hands it over again
-    /// ([`crate::integrations::oauth_pkce::signs_in`]); and, for a
+    /// slug alone, whose machine keeps its sign-in under the old one, which is
+    /// wiped ([`crate::integrations::signed_in_by_slug`]); and, for a
     /// connection's machine moved or cleared, each of its profiles that
     /// follows it (no machine of its own) and signs in there. And a forge's
     /// profile whose server may change (its `host`, values or Git settings):
@@ -2381,11 +2380,13 @@ impl WayIn {
                 let was = trimmed(row.provider.clone());
                 let provider = trimmed(if cleared { None } else { update.provider.clone().or(row.provider) });
                 let (known, integration) = (self.custom_plugins.for_owner(), row.integration_id.to_lowercase());
-                let handed = known.get(&integration).is_some_and(|entry| crate::integrations::oauth_pkce::signs_in(entry, provider.as_deref()));
-                // Renamed alone, whatever else is given as it was, one the hub
-                // hands its sign-in stays signed in.
-                let stays = renamed && handed && same_machine && provider == was;
-                update.reset_unchecked = (moves || renamed || served) && !stays && crate::integrations::moved_unchecked(&known, &integration, provider.as_deref(), provider != was);
+                // Renamed alone, whatever else is given as it was: only where
+                // its sign-in goes by its slug, as a check of it is held to.
+                update.reset_unchecked = if renamed && same_machine && provider == was {
+                    known.get(&integration).is_some_and(|entry| crate::integrations::signed_in_by_slug(entry, provider.as_deref()))
+                } else {
+                    (moves || served) && crate::integrations::moved_unchecked(&known, &integration, provider.as_deref(), provider != was)
+                };
             }
             Command::IntegrationUpdate(update) => {
                 update.reset_unchecked = Vec::new();

@@ -482,15 +482,15 @@ pub(super) async fn pair_command_by(way: &WayIn, actor: &Actor, pinned: Option<&
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
 }
 
-/// The profile a step of an extension's setup named, and where it stood as
-/// it was read ([`Target::at`]).
-pub(super) async fn pair_row(way: &WayIn, integration: &str, named: &str) -> Option<(IntegrationProfileRow, pill_proto::IntegrationCheckedAt)> {
-    let (key, named) = (integration.trim().to_lowercase(), named.to_owned());
+/// The profile of `entry` a step of an extension's setup named, and where it
+/// stood as it was read ([`Target::at`]).
+pub(super) async fn pair_row(way: &WayIn, entry: &Entry, named: &str) -> Option<(IntegrationProfileRow, pill_proto::IntegrationCheckedAt)> {
+    let (entry, named) = (entry.clone(), named.to_owned());
     way.record
         .read(move |store| {
-            let profiles = store.integration_profiles_of(&key)?;
-            let Some(row) = owners_profile(&profiles, Some(&named), &key).ok().flatten().cloned() else { return Ok(None) };
-            let at = health::checked_at(store, &row)?;
+            let profiles = store.integration_profiles_of(&entry.id)?;
+            let Some(row) = owners_profile(&profiles, Some(&named), &entry.id).ok().flatten().cloned() else { return Ok(None) };
+            let at = health::checked_at(store, &entry, &row)?;
             Ok(Some((row, at)))
         })
         .await
@@ -516,7 +516,8 @@ pub(super) async fn pair_row(way: &WayIn, integration: &str, named: &str) -> Opt
 /// machine weighed.
 async fn pair_tested(way: &WayIn, actor: &Actor, integration: &str, named: &str, pinned: Option<&PinnedPair>, browser: Option<String>, passed: bool) {
     let weighed = pinned.and_then(|pinned| pinned.profile.as_ref());
-    let Some((row, at)) = pair_row(way, integration, weighed.map_or(named, |id| id.as_str())).await else { return };
+    let Some(entry) = crate::remote_mcp_oauth::known_to(way, pinned.map(|pinned| &pinned.thread)).get(&integration.trim().to_lowercase()).cloned() else { return };
+    let Some((row, at)) = pair_row(way, &entry, weighed.map_or(named, |id| id.as_str())).await else { return };
     if weighed.is_some_and(|id| *id != row.id) {
         return;
     }
@@ -525,7 +526,6 @@ async fn pair_tested(way: &WayIn, actor: &Actor, integration: &str, named: &str,
         return;
     }
     let Some(node) = at.node.clone() else { return };
-    let Some(entry) = crate::remote_mcp_oauth::known_to(way, pinned.map(|pinned| &pinned.thread)).get(&integration.trim().to_lowercase()).cloned() else { return };
     let Ok(status) = pair_step_on(way, actor, integration, Some(row.id.as_str()), pair_on(pinned), PairStep::Poll, None).await else { return };
     let IntegrationResult::PairStatus(pairings) = &status else { return };
     let signed_in = passed && browser_paired(pairings, browser.as_ref().or(own).map(String::as_str));

@@ -146,17 +146,17 @@ pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::Threa
         return Ok(None);
     }
     let Some(named) = crate::integrations::opt_text(args, "profile_id")? else { return Err(Rejected::invalid("name the `profile_id`")) };
-    let (key, thread) = (entry.id.clone(), by.cloned());
+    let (of, thread) = (entry.clone(), by.cloned());
     let (row, at) = way
         .record
         .read(move |store| {
-            let Some(row) = store.integration_profiles_of(&key)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named) else { return Ok(None) };
+            let Some(row) = store.integration_profiles_of(&of.id)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named) else { return Ok(None) };
             if let Some(thread) = &thread {
                 if !crate::reads::thread_sees_integration_profile(store, thread, &row)? {
                     return Ok(None);
                 }
             }
-            let at = crate::integrations::health::checked_at(store, &row)?;
+            let at = crate::integrations::health::checked_at(store, &of, &row)?;
             Ok(Some((row, at)))
         })
         .await

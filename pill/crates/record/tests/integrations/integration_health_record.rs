@@ -968,6 +968,55 @@ fn a_finding_is_not_kept_however_a_forges_profile_left_its_server() {
     }
 }
 
+/// A check begun under one slug and told once the profile has another is not
+/// kept where it says that slug: the sign-in it found was under the old one. One
+/// that leaves the slug out (a profile that stays signed in, or an older hub's)
+/// is kept, and so is any where the name alone changed.
+#[test]
+fn a_finding_under_a_slug_a_profile_has_left_is_not_kept() {
+    for (integration, fields) in [("uber", json!({})), ("forgejo", json!({ "server": "https://git.example.org" }))] {
+        let mut w = World::new();
+        let mac = machine(&mut w, "Mac", 1);
+        w.ok(w.member(), command("integration.connect", json!({ "integration_id": integration, "default_node": mac })));
+        let add = json!({ "integration_id": integration, "name": "Work", "slug": "work", "fields": fields });
+        let work: IntegrationProfileId = made(&w.ok(w.member(), command("integration.profile_add", add)));
+        let at = |w: &World| {
+            let connection = w.store.all::<IntegrationConnectionRow>().unwrap().into_iter().find(|c| c.integration_id == integration);
+            IntegrationCheckedAt::of(connection.as_ref(), &profile(w, &work))
+        };
+        let found = |state: ProfileAuthState, at: &IntegrationCheckedAt| {
+            let reason = (state != ProfileAuthState::Ok).then(|| "not allowed".to_owned());
+            Command::HubIntegrationProfileChecked(IntegrationProfileChecked { checked_at: Some(at.clone()), ..IntegrationProfileChecked::found(work.clone(), state, reason) })
+        };
+        let before = at(&w);
+        w.ok(w.member(), command("integration.profile_update", json!({ "profile": work, "name": "House" })));
+        w.pass(1_000);
+        w.hub(found(ProfileAuthState::Ok, &before)).unwrap();
+        assert_eq!(profile(&w, &work).auth_state, ProfileAuthState::Ok, "{integration}: named otherwise alone");
+
+        w.ok(w.member(), command("integration.profile_update", json!({ "profile": work, "slug": "home", "reset_unchecked": true })));
+        for state in [ProfileAuthState::PermissionRevoked, ProfileAuthState::Ok] {
+            w.pass(1_000);
+            let kept = w.hub(found(state, &before)).unwrap();
+            assert!(matches!(kept.output, Output::Skipped { .. }), "{integration}, {state:?}: {:?}", kept.output);
+            let row = profile(&w, &work);
+            assert_eq!((row.auth_state, row.auth_reason, row.health_incident_epoch), (ProfileAuthState::Unchecked, None, 0), "{integration}, {state:?}");
+        }
+        let now = at(&w);
+        w.hub(found(ProfileAuthState::Ok, &now)).unwrap();
+        assert_eq!(profile(&w, &work).auth_state, ProfileAuthState::Ok, "{integration}: a check under the slug it has now");
+
+        // One whose sign-in goes by no slug: renamed, it stays as it was, and
+        // what was being checked is of it still.
+        let before = at(&w).under_any_slug();
+        w.ok(w.member(), command("integration.profile_update", json!({ "profile": work, "slug": "office" })));
+        assert_eq!(profile(&w, &work).auth_state, ProfileAuthState::Ok, "{integration}");
+        w.pass(1_000);
+        w.hub(found(ProfileAuthState::PermissionRevoked, &before)).unwrap();
+        assert_eq!(profile(&w, &work).auth_state, ProfileAuthState::PermissionRevoked, "{integration}");
+    }
+}
+
 /// Wave 4C: a thread asking for a profile not checked yet is told what
 /// moves it on: a test, or, where its check found macOS has not asked for
 /// the permission, the member's own press, which no test makes.

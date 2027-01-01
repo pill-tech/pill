@@ -1612,8 +1612,8 @@ pub struct IntegrationProfileChecked {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
     /// Where the profile stood as the check began: one moved to another
-    /// machine, way in or forge's server since is left as it is, for what was
-    /// found is of the place it left. None: not compared.
+    /// machine, slug, way in or forge's server since is left as it is, for what
+    /// was found is of the place it left. None: not compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<IntegrationCheckedAt>,
     /// Whose sign-in passed, where the check was of one just put in the
@@ -1632,13 +1632,19 @@ pub struct IntegrationProfileChecked {
     pub last_tested: Option<Millis>,
 }
 
-/// The machine a profile runs on (its own, else its connection's), the way in
-/// it signs in with and, a forge's, the servers its Git token is for, as a check
-/// of it read them.
+/// The machine a profile runs on (its own, else its connection's), the slug its
+/// machine keeps its sign-in under, the way in it signs in with and, a forge's,
+/// the servers its Git token is for, as a check of it read them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IntegrationCheckedAt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
+    /// [`IntegrationProfileRow::slug`]. None for a profile whose sign-in stays
+    /// its own whatever its slug ([`IntegrationCheckedAt::under_any_slug`]), and
+    /// from a hub from before this was said: not compared
+    /// ([`IntegrationCheckedAt::holds`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// [`IntegrationProfileRow::forge_servers`], for an integration whose
@@ -1652,7 +1658,14 @@ impl IntegrationCheckedAt {
     pub fn of(connection: Option<&IntegrationConnectionRow>, profile: &IntegrationProfileRow) -> IntegrationCheckedAt {
         let node = profile.node_id.clone().or_else(|| connection.and_then(|c| c.default_node_id.clone()));
         let keeps = !crate::integrations_exec::git_token_secrets(&profile.integration_id).is_empty();
-        IntegrationCheckedAt { node, provider: profile.provider.clone(), servers: keeps.then(|| profile.forge_servers()) }
+        IntegrationCheckedAt { node, slug: Some(profile.slug.clone()), provider: profile.provider.clone(), servers: keeps.then(|| profile.forge_servers()) }
+    }
+
+    /// The same, its slug left out: for a profile given another slug that stays
+    /// signed in (a hosted server's, or one the hub hands its sign-in). Only the
+    /// hub, which knows its way in, can say so.
+    pub fn under_any_slug(self) -> IntegrationCheckedAt {
+        IntegrationCheckedAt { slug: None, ..self }
     }
 
     /// The same, a forge's servers left out: where its machine keeps what it
@@ -1664,7 +1677,7 @@ impl IntegrationCheckedAt {
     /// Whether what a check that began here found is still of the profile, which
     /// stands at `now`.
     pub fn holds(&self, now: &IntegrationCheckedAt) -> bool {
-        self.node == now.node && self.provider == now.provider && (self.servers.is_none() || self.servers == now.servers)
+        self.node == now.node && self.provider == now.provider && (self.slug.is_none() || self.slug == now.slug) && (self.servers.is_none() || self.servers == now.servers)
     }
 }
 
@@ -2043,7 +2056,7 @@ mod tests {
         }
     }
 
-    /// Where a check began says a forge's servers alone, and one from a hub
+    /// Where a check began says a server for a forge's alone, and one from a hub
     /// that said none is held to its machine and way in, as it was.
     #[test]
     fn where_a_check_began_is_held_to_a_forges_servers_where_it_says_them() {
@@ -2051,7 +2064,7 @@ mod tests {
         let mut berg = profile(idg.id(1), "forgejo", CapabilityTier::Standard);
         berg.fields.insert("server".into(), "https://git.example.org".into());
         let here = IntegrationCheckedAt::of(None, &berg);
-        assert_eq!(serde_json::to_value(&here).unwrap(), serde_json::json!({ "servers": ["git.example.org", "git.example.org"] }));
+        assert_eq!(serde_json::to_value(&here).unwrap(), serde_json::json!({ "slug": "work", "servers": ["git.example.org", "git.example.org"] }));
         berg.fields.insert("server".into(), "https://GIT.example.org:443/".into());
         assert!(here.holds(&IntegrationCheckedAt::of(None, &berg)), "the same server, written otherwise");
         berg.fields.insert("server".into(), "https://git.example.net".into());
@@ -2065,7 +2078,39 @@ mod tests {
         assert!(older.servers.is_none() && older.holds(&there));
         assert!(!IntegrationCheckedAt { provider: Some("token".into()), ..older }.holds(&there));
         let aws = IntegrationCheckedAt::of(None, &profile(idg.id(2), "aws", CapabilityTier::Standard));
-        assert_eq!(serde_json::to_value(&aws).unwrap(), serde_json::json!({}));
+        assert_eq!(serde_json::to_value(&aws).unwrap(), serde_json::json!({ "slug": "work" }));
+    }
+
+    /// Where a check began is held to the profile's slug where it says one: one
+    /// that leaves it out, or is from a hub that said none, holds under any, and
+    /// is held to the rest as it was.
+    #[test]
+    fn where_a_check_began_is_held_to_a_profiles_slug_where_it_says_one() {
+        let mut idg = ids();
+        for integration in ["aws", "forgejo"] {
+            let mut row = profile(idg.id(1), integration, CapabilityTier::Standard);
+            row.fields.insert("server".into(), "https://git.example.org".into());
+            let here = IntegrationCheckedAt::of(None, &row);
+            row.name = "Another name".into();
+            assert!(here.holds(&IntegrationCheckedAt::of(None, &row)), "{integration}: named otherwise, its slug as it was");
+            row.slug = "renamed".into();
+            let there = IntegrationCheckedAt::of(None, &row);
+            assert!(!here.holds(&there) && there.holds(&there), "{integration}");
+            assert!(!here.clone().on_any_server().holds(&there), "{integration}: whichever server it names");
+
+            let any = here.clone().under_any_slug();
+            assert_eq!(any, IntegrationCheckedAt { slug: None, ..here.clone() }, "{integration}: nothing else is left out");
+            assert!(serde_json::to_value(&any).unwrap().get("slug").is_none(), "{integration}");
+            assert!(any.holds(&there), "{integration}");
+            assert!(!any.holds(&IntegrationCheckedAt { provider: Some("token".into()), ..there.clone() }), "{integration}: its way in is compared all the same");
+            assert!(!any.holds(&IntegrationCheckedAt { node: Some(idg.id(3)), ..there.clone() }), "{integration}: and its machine");
+
+            let mut said = serde_json::to_value(&here).unwrap();
+            assert_eq!(serde_json::from_value::<IntegrationCheckedAt>(said.clone()).unwrap(), here, "{integration}");
+            said.as_object_mut().unwrap().remove("slug");
+            let older: IntegrationCheckedAt = serde_json::from_value(said).unwrap();
+            assert!(older.slug.is_none() && older.holds(&there), "{integration}: an older hub's");
+        }
     }
 
     #[test]

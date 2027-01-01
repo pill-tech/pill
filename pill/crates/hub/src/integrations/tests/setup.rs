@@ -1013,8 +1013,8 @@ async fn no_machine_is_a_vm_threads_to_set_an_integration_up_on() {
 /// What a host's check of `profile`, begun where it stands now, found:
 /// kept as the hub keeps it ([`super::super::checked`]).
 async fn keep_check(way: &WayIn, entry: &Entry, profile: &IntegrationProfileRow, probed: &IntegrationResult) {
-    let row = profile.clone();
-    let at = way.record.read(move |store| health::checked_at(store, &row)).await.unwrap();
+    let (of, row) = (entry.clone(), profile.clone());
+    let at = way.record.read(move |store| health::checked_at(store, &of, &row)).await.unwrap();
     let node = at.node.clone().unwrap_or_else(|| "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap());
     let target = super::Target { entry: entry.clone(), row: Some(profile.clone()), node, at: Some(at), planned: super::Planned::Profile(profile.id.clone()) };
     super::super::checked(way, &target, probed).await;
@@ -2982,12 +2982,12 @@ async fn a_check_begun_at_a_forges_old_server_says_nothing_of_its_new_one() {
     let id: pill_proto::IntegrationProfileId = row.id.parse().unwrap();
     let entry = hub.way.custom_plugins.for_owner().get("forgejo").expect("shipped").clone();
     let begun = async || {
-        let of = id.clone();
+        let (of, forge) = (id.clone(), entry.clone());
         let (row, at) = hub
             .record
             .read(move |store| {
                 let row = store.find::<IntegrationProfileRow>(of.as_str())?.unwrap();
-                let at = health::checked_at(store, &row)?;
+                let at = health::checked_at(store, &forge, &row)?;
                 Ok((row, at))
             })
             .await
@@ -3004,6 +3004,97 @@ async fn a_check_begun_at_a_forges_old_server_says_nothing_of_its_new_one() {
     super::super::checked(&hub.way, &begun().await, &passed).await;
     assert_eq!(begun().await.row.unwrap().auth_state, Good);
     assert!(files.git_token_checked(&id, "git.example.net").await);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A forge's check still running as its profile is given another slug says
+/// nothing of it under that one: what passed was signed in under the old, which
+/// is wiped, and a token left under the new is not said to be its own. A check
+/// begun since is. Begun as the owner's own test begins ([`super::target_of`]).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_begun_under_a_forges_old_slug_says_nothing_of_its_new_one() {
+    use pill_proto::ProfileAuthState::{Ok as Good, Unchecked};
+    let (dir, hub, actor, node) = connected_hub("forge-slug-midcheck").await;
+    send_wiped(&hub, &actor, "connect-forgejo", json!({ "name": "integration.connect", "args": { "integration_id": "forgejo", "default_node": node } })).await;
+    let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "forgejo", "name": "Work", "slug": "work", "capability_tier": "standard", "fields": { "server": "https://git.example.org" } } });
+    let pill_proto::Output::Created { row } = send_wiped(&hub, &actor, "add", add).await else { panic!("no profile") };
+    let id: pill_proto::IntegrationProfileId = row.id.parse().unwrap();
+    let begun = async || super::target_of(&hub.way, &json!({ "integration_id": "forgejo", "profile_id": id }), true).await.unwrap();
+    let stands = async || begun().await.row.unwrap().auth_state;
+    let passed = IntegrationResult::Probed { found: true, ok: true, reason: None };
+    let files = hub.way.files().unwrap().clone();
+    super::super::checked(&hub.way, &begun().await, &passed).await;
+    assert_eq!(stands().await, Good);
+
+    let old = begun().await;
+    // Another name alone is no other slug: the check is of it still.
+    on_the_way_in(&hub, &actor, "name", json!({ "name": "integration.profile_update", "args": { "profile": id, "name": "Forge" } })).await;
+    let ended = IntegrationResult::Probed { found: true, ok: false, reason: Some("its test failed: 401 Unauthorized".into()) };
+    super::super::checked(&hub.way, &old, &ended).await;
+    assert_eq!(stands().await, pill_proto::ProfileAuthState::Expired, "named otherwise, the check is kept");
+    super::super::checked(&hub.way, &old, &passed).await;
+    assert_eq!(stands().await, Good);
+
+    on_the_way_in(&hub, &actor, "rename", json!({ "name": "integration.profile_update", "args": { "profile": id, "slug": "home" } })).await;
+    assert_eq!(stands().await, Unchecked, "the premise");
+    for late in [&passed, &ended] {
+        super::super::checked(&hub.way, &old, late).await;
+        assert_eq!(stands().await, Unchecked, "{late:?}");
+        assert!(!files.git_token_checked(&id, "git.example.org").await, "{late:?}");
+    }
+    super::super::checked(&hub.way, &begun().await, &passed).await;
+    assert_eq!(stands().await, Good, "a check begun since");
+    assert!(files.git_token_checked(&id, "git.example.org").await);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A check still running as its profile is given another slug is kept just
+/// where the profile stays as it was signed in: a hosted server's, one the hub
+/// hands its sign-in over to again, and one with nothing to sign in to. One
+/// whose machine keeps its sign-in under the slug is made not checked yet, and
+/// the check says nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_across_a_new_slug_is_kept_just_where_the_sign_in_is() {
+    use pill_proto::ProfileAuthState::{Expired, Ok as Good, Unchecked};
+    let (dir, hub, actor, node) = connected_hub("slug-midcheck").await;
+    for (integration, fields, by_slug) in [
+        ("wacli", json!({}), true),
+        ("coingecko", json!({}), false),
+        ("whoop", json!({ "client_id": "client-1" }), false),
+        ("comfyui", json!({}), false),
+    ] {
+        let entry = catalog().get(integration).expect("shipped").clone();
+        assert_eq!(super::super::oauth_pkce::signs_in(&entry, None), integration == "whoop", "{integration}: the premise");
+        assert_eq!(super::super::signed_in_by_slug(&entry, None), by_slug, "{integration}");
+        send_wiped(&hub, &actor, &format!("connect-{integration}"), json!({ "name": "integration.connect", "args": { "integration_id": integration, "default_node": node } })).await;
+        let add = json!({ "name": "integration.profile_add", "args": { "integration_id": integration, "name": "Work", "slug": "work", "fields": fields } });
+        let pill_proto::Output::Created { row } = send_wiped(&hub, &actor, &format!("add-{integration}"), add).await else { panic!("{integration}: no profile") };
+        let id: pill_proto::IntegrationProfileId = row.id.parse().unwrap();
+        let begun = async || super::target_of(&hub.way, &json!({ "integration_id": integration, "profile_id": id }), true).await.unwrap();
+        let stands = async || begun().await.row.unwrap().auth_state;
+        super::super::checked_as(&hub.way, &begun().await, health::Found::Ok, None).await;
+        assert_eq!(stands().await, Good, "{integration}");
+
+        let old = begun().await;
+        assert_eq!(old.at.as_ref().unwrap().slug.as_deref(), by_slug.then_some("work"), "{integration}");
+        let (of, row) = (entry.clone(), old.row.clone().unwrap());
+        let read = hub.record.read(move |store| health::checked_at(store, &of, &row)).await.unwrap();
+        assert_eq!(Some(read), old.at, "{integration}: every check begins alike");
+
+        on_the_way_in(&hub, &actor, &format!("rename-{integration}"), json!({ "name": "integration.profile_update", "args": { "profile": id, "slug": "home" } })).await;
+        let after = if by_slug { Unchecked } else { Good };
+        assert_eq!(stands().await, after, "{integration}: renamed");
+        // What it found last, either way: a sign-in ended, then one good.
+        let ended = health::Found::Broken { state: Expired, transient: false, reason: "its sign-in ended".into() };
+        super::super::checked_as(&hub.way, &old, ended, None).await;
+        assert_eq!(stands().await, if by_slug { Unchecked } else { Expired }, "{integration}");
+        super::super::checked_as(&hub.way, &old, health::Found::Ok, None).await;
+        assert_eq!(stands().await, after, "{integration}");
+        super::super::checked_as(&hub.way, &begun().await, health::Found::Ok, None).await;
+        assert_eq!(stands().await, Good, "{integration}: a check begun since");
+    }
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1579,7 +1579,7 @@ impl IntegrationHealth {
                 seen.tried.insert(row.id.clone(), Instant::now());
             }
             let quiet = self.every.unwrap_or_else(|| interval(&entry, entry.provider_of(Some(&row)), row.auth_state));
-            let at = IntegrationCheckedAt::of(connection, &row);
+            let at = checked_from(&entry, connection, &row);
             self.start(entry, row, node, at, quiet);
         }
     }
@@ -1616,11 +1616,22 @@ impl IntegrationHealth {
     }
 }
 
-/// Where `row` stands now ([`IntegrationCheckedAt`]), for a check about to
-/// begin.
-pub(crate) fn checked_at(store: &SqliteStore, row: &IntegrationProfileRow) -> Result<IntegrationCheckedAt, StoreError> {
-    let connection = store.integration_connection_of(&row.integration_id)?;
-    Ok(IntegrationCheckedAt::of(connection.as_ref(), row))
+/// Where `row`, of `entry`, stands now ([`IntegrationCheckedAt`]), for a check
+/// about to begin: its slug with it only where its sign-in goes by that
+/// ([`super::signed_in_by_slug`]), so a check of one that stays signed in as it
+/// is renamed is kept.
+pub(crate) fn checked_from(entry: &Entry, connection: Option<&IntegrationConnectionRow>, row: &IntegrationProfileRow) -> IntegrationCheckedAt {
+    let at = IntegrationCheckedAt::of(connection, row);
+    if super::signed_in_by_slug(entry, row.provider.as_deref()) {
+        at
+    } else {
+        at.under_any_slug()
+    }
+}
+
+/// [`checked_from`], its connection read from `store`.
+pub(crate) fn checked_at(store: &SqliteStore, entry: &Entry, row: &IntegrationProfileRow) -> Result<IntegrationCheckedAt, StoreError> {
+    Ok(checked_from(entry, store.integration_connection_of(&row.integration_id)?.as_ref(), row))
 }
 
 /// The profile a hosted server's test names (by id or slug), as `by` (a
@@ -1653,12 +1664,12 @@ pub async fn manual_remote_test(way: &WayIn, args: &Value, by: Option<&pill_prot
         return Ok(None);
     }
     let named = super::opt_text(args, "profile_id")?.ok_or_else(|| Rejected::invalid("name the `profile_id`"))?;
-    let (key, wanted, thread) = (entry.id.clone(), named.clone(), by.cloned());
+    let (of, wanted, thread) = (entry.clone(), named.clone(), by.cloned());
     let (row, at) = way
         .record
         .read(move |store| {
-            let Some(row) = remote_test_row(store, &key, &wanted, thread.as_ref())? else { return Ok(None) };
-            let at = checked_at(store, &row)?;
+            let Some(row) = remote_test_row(store, &of.id, &wanted, thread.as_ref())? else { return Ok(None) };
+            let at = checked_at(store, &of, &row)?;
             Ok(Some((row, at)))
         })
         .await
