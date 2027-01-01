@@ -12098,6 +12098,15 @@ mod sent_message_tests {
             self.until(&format!("{message} runs again"), || self.was_told(words) == 1).await;
         }
 
+        /// The harness is never told `words`, sent before this: it takes one
+        /// turn at a time, and has been told what is sent after them. Looked
+        /// at sooner, they could be on their way to it still.
+        async fn never_told(&self, words: &str, what: &str) {
+            self.until(what, || !self.core.sessions.turn_in_flight(CHAT)).await;
+            self.says("by row", "c-last", "m-last", "the last of it").await;
+            assert_eq!(self.was_told(words), 0, "{what}: {words}");
+        }
+
         async fn close(self) {
             *lock(&self.host().inner.cancel_seam) = None;
             self.core.sessions.shutdown().await;
@@ -12401,11 +12410,12 @@ mod sent_message_tests {
                     "a Stop" => {
                         rig.until(&what, || rig.shown("AGENTS").len() == 1).await;
                         assert_eq!(row(), [("m-1".into(), "THEIRS".into())], "{what}");
-                        assert_eq!((rig.was_told("AGENTS"), rig.was_told("THEIRS")), (0, 0), "{what}");
+                        assert_eq!(rig.was_told("THEIRS"), 0, "{what}");
+                        rig.never_told("AGENTS", &what).await;
                     }
                     "removed" | "dropped" => {
                         rig.until(&what, || rig.was_told("AGENTS") == 1 && row().is_empty()).await;
-                        assert_eq!(rig.was_told("THEIRS"), 0, "{what}");
+                        rig.never_told("THEIRS", &what).await;
                     }
                     _ => {
                         rig.until(&what, || rig.was_told("AGENTS") == 1 && rig.was_told("THEIRS") == 1).await;
@@ -12492,8 +12502,8 @@ mod sent_message_tests {
                 rig.host().drain_commands(&rig.handle).await;
                 rig.resolved("c-1").await;
                 rig.until(&what, || !rig.marked("c-1")).await;
-                assert_eq!((rig.was_told("AGENTS"), rig.was_told("THEIRS")), (0, 1), "{what}");
-                assert_eq!(rig.shown("THEIRS").len(), 1, "{what}");
+                rig.never_told("AGENTS", &what).await;
+                assert_eq!((rig.was_told("THEIRS"), rig.shown("THEIRS").len()), (1, 1), "{what}");
                 rig.close().await;
             }
         }
@@ -12515,7 +12525,7 @@ mod sent_message_tests {
         rig.host().drain_commands(&rig.handle).await;
         assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
         rig.until("the mark is spent", || !rig.marked("c-1")).await;
-        assert_eq!(rig.was_told("AGENTS"), 0);
+        rig.never_told("AGENTS", "the mark is spent").await;
         rig.close().await;
     }
 
