@@ -77,8 +77,10 @@ pub fn pinned() -> &'static [GuestPin] {
     PINNED.get_or_init(|| guest_pins().iter().filter(|pin| super::exec::is_launched(&pin.program)).cloned().collect())
 }
 
-/// What a file is while it is the same file: its name, size and time.
-type Seen = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+/// What a build's files are while they are the same files: the digest of each
+/// one's name, size and time. Never the list itself: a node keeps this for as
+/// long as it runs, and the builds are tens of thousands of files.
+type Seen = [u8; 32];
 
 /// The builds found whole since this node started.
 #[derive(Default)]
@@ -474,7 +476,16 @@ fn files(folder: &Path) -> std::io::Result<Vec<(String, PathBuf, std::fs::Metada
 }
 
 fn seen(folder: &Path) -> std::io::Result<Seen> {
-    Ok(files(folder)?.into_iter().map(|(_, path, meta)| (path, meta.len(), meta.modified().ok())).collect())
+    let mut all = Sha256::new();
+    for (name, _, meta) in files(folder)? {
+        let time = meta.modified().ok().map(|at| at.duration_since(std::time::UNIX_EPOCH).map_or_else(|before| (true, before.duration()), |since| (false, since)));
+        // Its name's length first, and each part told apart: no two lists are
+        // the same bytes.
+        all.update((name.len() as u64).to_le_bytes());
+        all.update(name.as_bytes());
+        all.update(format!("|{}|{time:?}\n", meta.len()));
+    }
+    Ok(all.finalize().into())
 }
 
 /// Opens the plain file at `path` as `options` say, never what a link put there

@@ -49,6 +49,46 @@ use std::sync::Arc;
 
 use pill_proto::wire::Settings;
 
+/// The shipped Linux node's allocator: static musl's own keeps the pages many
+/// threads freed between what they still hold, and never looks at them again.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+mod heap {
+    use std::time::Duration;
+
+    #[global_allocator]
+    static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+    unsafe extern "C" {
+        /// Sets an option of mimalloc's unless its environment variable did.
+        fn mi_option_set_default(option: libc::c_int, value: libc::c_long);
+        /// Gives back what mimalloc holds free: the calling thread's, and the
+        /// pages threads that ended left behind. `force`: all of it at once.
+        fn mi_collect(force: bool);
+    }
+
+    /// mimalloc's `mi_option_purge_delay`, which its crate does not name: how
+    /// long, in milliseconds, it holds freed pages before the system has them.
+    const PURGE_DELAY: libc::c_int = 15;
+    /// How often what ended threads left is given back.
+    const COLLECT_EVERY: Duration = Duration::from_secs(10);
+
+    /// Has freed pages given back at once, and those that ended threads (the
+    /// blocking pool's come and go) left looked at every so often. Called by
+    /// the node that stays, before its runtime starts.
+    pub fn keep_small() {
+        // SAFETY: it only sets a number of the allocator's own.
+        unsafe { mi_option_set_default(PURGE_DELAY, 0) };
+        let _ = std::thread::Builder::new().name("heap".into()).spawn(|| {
+            loop {
+                std::thread::sleep(COLLECT_EVERY);
+                // SAFETY: mimalloc is this program's allocator, and this may be
+                // called from any thread at any time; it frees nothing in use.
+                unsafe { mi_collect(false) };
+            }
+        });
+    }
+}
+
 /// The launchd job a LaunchAgent runs `PillNode.app`'s node as: the label
 /// `pill-deploy` gives it and looks for, unless `--launchd-label` names
 /// another (`install.sh` makes no LaunchAgent). A LaunchServices start
@@ -129,6 +169,7 @@ fn kickstart_node_job() {
 }
 
 fn main() -> anyhow::Result<()> {
+    pill_platform::startup::release_relocations();
     // Before anything is started: what this node starts inherits it.
     #[cfg(windows)]
     pill_node::process::no_load_error_boxes();
@@ -478,6 +519,8 @@ fn main() -> anyhow::Result<()> {
     let data = config.data.clone();
     let shared = Arc::new(node::Shared::open(config, store, settings)?);
     lifeline::watch()?;
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    heap::keep_small();
     let runtime = tokio::runtime::Runtime::new()?;
     // Never let go of: a stop asked again while this one is under way, up to
     // the process's last moment, finds them still there ([`StopSignals`]).

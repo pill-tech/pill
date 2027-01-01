@@ -124,6 +124,11 @@ zeroize = "1"                                                                   
 pill-coalition = { path = "../coalition" }
 pill-vm-guest = { path = "vm/guest" }                                            # the Isolated VM's guest agent (Unix only): the mock driver's guest
 
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+# The shipped Linux node's own allocator (`src/main.rs`), the hub's with the
+# same settings: musl's keeps what many threads freed between what they hold.
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+
 [dev-dependencies]
 pill-git-confine = { path = "../git-confine", features = ["testing"] }
 # The test keys' fixture root (`keys::test::seed_trust`), for the update tests
