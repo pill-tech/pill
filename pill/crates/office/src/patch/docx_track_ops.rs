@@ -11,7 +11,7 @@ use super::docx_ops::{
     w_prefix, Piece, PieceKind, MARKERS, PPR_ORDER, RPR_ORDER,
 };
 use super::docx_table_ops::grid_cells;
-use super::util::{rebuild_children, rel_base_of, Quoted};
+use super::util::{quoted_pair, rebuild_children, rel_base_of, Quoted};
 use super::{check_text, invalid, precondition, unsupported, PatchError, Patcher};
 
 /// A paragraph mark's own revisions, which come first in its `w:rPr`.
@@ -671,13 +671,10 @@ impl Patcher {
         let p = self.any_paragraph(i, &loaded.doc, k, para_id, None)?;
         let current = docx::paragraph_text(p);
         if current != expect_text {
+            let [current, expect_text] = quoted_pair(&current, expect_text);
             return Err(precondition(
                 i,
-                format!(
-                    "block {k} reads {:?}, expected {:?}",
-                    Quoted(&current),
-                    Quoted(expect_text)
-                ),
+                format!("block {k} reads {current}, expected {expect_text}"),
             ));
         }
         let all = (0, current.chars().count());

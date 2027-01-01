@@ -49,7 +49,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use docx_comment_ops::{Place, Said};
 use docx_track_ops::{Chosen, Tracking};
-use util::{clipped, Quoted};
+use util::{clipped, clipped_pair, quoted_pair, Quoted};
 
 use crate::a1::{CellRef, RangeRef};
 use crate::docx;
@@ -3015,13 +3015,10 @@ impl Patcher {
         if let Some(exp) = expect {
             if let Some(v) = &exp.value {
                 if !values_match(v, &cur_value) {
+                    let [holds, want] = describe_pair(&cur_value, v);
                     return Err(precondition(
                         i,
-                        format!(
-                            "{at} holds {}, expected {}",
-                            describe(&cur_value),
-                            describe(v)
-                        ),
+                        format!("{at} holds {holds}, expected {want}"),
                     ));
                 }
             }
@@ -3032,16 +3029,19 @@ impl Patcher {
                 // `<f>` with no text of its own.
                 let textless = cur_formula.is_none() && cur_has_formula;
                 if textless || cur != f {
+                    // Where there is no text to compare, `cur` is empty and
+                    // `f` is said from its start.
+                    let [has, want] = clipped_pair(cur, f);
                     let shown = if textless {
                         "a shared formula or data table".to_string()
                     } else if cur.is_empty() {
                         "no formula".to_string()
                     } else {
-                        format!("={}", clipped(cur))
+                        format!("={has}")
                     };
                     return Err(precondition(
                         i,
-                        format!("{at} has {shown}, expected ={}", clipped(f)),
+                        format!("{at} has {shown}, expected ={want}"),
                     ));
                 }
             }
@@ -3721,13 +3721,10 @@ impl Patcher {
         }
         let current = docx::paragraph_text(p);
         if current != expect {
+            let [current, expect] = quoted_pair(&current, expect);
             return Err(precondition(
                 i,
-                format!(
-                    "block {block_index} reads {:?}, expected {:?}",
-                    Quoted(&current),
-                    Quoted(expect)
-                ),
+                format!("block {block_index} reads {current}, expected {expect}"),
             ));
         }
         let src = &doc.src;
@@ -3828,13 +3825,10 @@ impl Patcher {
             .ok_or_else(|| unsupported(i, format!("shape {shape_index} has no text frame")))?;
         let current = pptx::text_body_text(tx);
         if current != expect {
+            let [current, expect] = quoted_pair(&current, expect);
             return Err(precondition(
                 i,
-                format!(
-                    "shape {shape_index} reads {:?}, expected {:?}",
-                    Quoted(&current),
-                    Quoted(expect)
-                ),
+                format!("shape {shape_index} reads {current}, expected {expect}"),
             ));
         }
         let edit = text_body_edit(i, &doc, tx, new_text)?;
@@ -3859,13 +3853,10 @@ impl Patcher {
             let current = tx.map(pptx::text_body_text).unwrap_or_default();
             if let Some(want) = expect {
                 if current != want {
+                    let [current, want] = quoted_pair(&current, want);
                     return Err(precondition(
                         i,
-                        format!(
-                            "notes read {:?}, expected {:?}",
-                            Quoted(&current),
-                            Quoted(want)
-                        ),
+                        format!("notes read {current}, expected {want}"),
                     ));
                 }
             }
@@ -4328,6 +4319,16 @@ fn values_match(expected: &CellValue, actual: &CellValue) -> bool {
             t.is_empty()
         }
         _ => expected == actual,
+    }
+}
+
+/// What a cell holds and what was expected of it, as a reason says them: two
+/// texts (or two errors) each where they differ.
+fn describe_pair(holds: &CellValue, want: &CellValue) -> [String; 2] {
+    match (holds, want) {
+        (CellValue::Text(a), CellValue::Text(b)) => quoted_pair(a, b),
+        (CellValue::Error(a), CellValue::Error(b)) => clipped_pair(a, b),
+        _ => [describe(holds), describe(want)],
     }
 }
 

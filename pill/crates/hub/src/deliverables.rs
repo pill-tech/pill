@@ -5683,7 +5683,7 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
     }
     let result = pill_office::apply_patches_with_limits(before, patches, &PackageLimits::default()).map_err(patch_error)?;
     if !result.preservation.ok {
-        return Err(ToolError::new("preservation_failed", "the patched package changed more than its patches").with("issues", result.preservation.issues.clone()));
+        return Err(preservation_failed(&result.preservation.issues));
     }
     let after_audit = pill_office::audit_package(&result.bytes).map_err(|err| ToolError::new("preservation_failed", err.to_string()))?;
     if audit.external_relationships_truncated || after_audit.external_relationships_truncated {
@@ -5697,10 +5697,27 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
     Ok(Gated { warning: package_warning(&audit), after: result.bytes, recalc_on_load: result.recalc_on_load, preservation: result.preservation, changes })
 }
 
+/// The most issues a failed preservation check says. Past the 51 `pill_office`
+/// makes of changes no patch named (50, and how many more there were), so
+/// those are all said; what it finds of the parts themselves has no such
+/// bound.
+const ISSUES_SAID: usize = 64;
+
+/// A package the patches changed more of than they said: its issues, each as
+/// [`clipped_plain`] cuts it, no more than [`ISSUES_SAID`] of them and then
+/// how many were left out.
+fn preservation_failed(issues: &[String]) -> ToolError {
+    let mut said: Vec<String> = issues.iter().take(ISSUES_SAID).map(|issue| clipped_plain(issue)).collect();
+    if issues.len() > ISSUES_SAID {
+        said.push(format!("... (+{} more)", issues.len() - ISSUES_SAID));
+    }
+    ToolError::new("preservation_failed", "the patched package changed more than its patches").with("issues", said)
+}
+
 /// A refused patch, said on one short line however long the text it quotes
-/// (the document's own, the caller's `expect_text`): each reason, and each
-/// issue, as [`clipped_plain`] cuts it. `pill_office` cuts each quote in a
-/// reason first, so what is there and what was expected are both said.
+/// (the document's own, the caller's `expect_text`): each reason as
+/// [`clipped_plain`] cuts it. `pill_office` cuts each quote in a reason first,
+/// so what is there and what was expected are both said.
 fn patch_error(err: PatchError) -> ToolError {
     let refused = |code, patch_index: usize, reason: String| ToolError::new(code, clipped_plain(&format!("patch {patch_index}: {reason}"))).with("patch_index", patch_index);
     match err {
@@ -5710,7 +5727,7 @@ fn patch_error(err: PatchError) -> ToolError {
         PatchError::InvalidPatch { patch_index, reason } => refused("invalid_arguments", patch_index, reason),
         PatchError::KindMismatch { patch_index, expected, found } => ToolError::new("invalid_arguments", format!("patch {patch_index} is for a {} but the deliverable is a {}", kind_word(expected), kind_word(found))).with("patch_index", patch_index),
         PatchError::ProtectedPackage(why) => ToolError::new("protected_package", format!("the package is {}: rewriting it would break it", clipped_plain(&why))),
-        PatchError::PreservationFailed(issues) => ToolError::new("preservation_failed", "the patched package changed more than its patches").with("issues", issues.iter().map(|issue| clipped_plain(issue)).collect::<Vec<_>>()),
+        PatchError::PreservationFailed(issues) => preservation_failed(&issues),
         PatchError::Office(err) => ToolError::new("unreadable_package", clipped_plain(&err.to_string())),
         other => ToolError::new("patch_failed", clipped_plain(&other.to_string())),
     }
@@ -6508,6 +6525,32 @@ async fn wake_for_notes(record: &Record, deliverables: &Arc<Deliverables>, event
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_preservation_check_says_a_bounded_list_of_short_issues() {
+        let issues = |count: usize| (0..count).map(|at| format!("word/part{at}.xml changed unexpectedly")).collect::<Vec<_>>();
+        let said = |issues: Vec<String>| {
+            let refused = patch_error(PatchError::PreservationFailed(issues));
+            assert_eq!(refused.code, "preservation_failed");
+            serde_json::from_value::<Vec<String>>(refused.to_json()["issues"].clone()).unwrap()
+        };
+        // All of them, up to the most said; then how many more.
+        for count in [0, 1, ISSUES_SAID] {
+            assert_eq!(said(issues(count)), issues(count));
+        }
+        for more in [1, 10_000] {
+            let all = said(issues(ISSUES_SAID + more));
+            assert_eq!(all[..ISSUES_SAID], issues(ISSUES_SAID));
+            assert_eq!(all[ISSUES_SAID..], [format!("... (+{more} more)")]);
+        }
+        // Each on one line and cut, whatever a part is named.
+        let long = said(vec![format!("a\nb\u{1b}{}", "x".repeat(100_000)); ISSUES_SAID + 1]);
+        assert_eq!(long.len(), ISSUES_SAID + 1);
+        for issue in &long[..ISSUES_SAID] {
+            assert!(issue.starts_with("a\\nb\\u{1b}x") && issue.ends_with('…'), "{issue}");
+            assert_eq!(issue.chars().count(), 257, "256 characters and the `…`");
+        }
+    }
 
     #[test]
     fn a_long_send_keeps_each_part_s_reference_and_instructions() {
