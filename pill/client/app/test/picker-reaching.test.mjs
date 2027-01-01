@@ -43,7 +43,9 @@ const STUBS = {
     export const read = (name, args) => (ctl.reads.push([name, args]), new Promise((ok) => ok(answer(name, args))));
     export const useHealth = () => () => null;
     export const useRows = (kind) => rowsOf(kind)[0];
+    export const useRowsIn = (kind) => ({ rows: rowsOf(kind)[0], loaded: () => true });
     export const useRow = () => () => null;
+    export const engine = () => null;
     export const status = () => null;
     export const hubSaidFeatures = () => true;
     export const the = () => ({ row: () => undefined, setMemberUiPrefs: () => {} });`,

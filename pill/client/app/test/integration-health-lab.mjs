@@ -43,6 +43,7 @@ const SYNC_KNOWN = `
     useHealth: () => () => w().health ?? null,
     useRow: (kind, key) => () => { const k = key(); return k ? (w().rows[kind]?.[k] ?? null) : null; },
     useRows: (kind) => () => w().list[kind] ?? [],
+    useRowsIn: (kind) => ({ rows: () => w().list[kind] ?? [], loaded: () => true }),
     useRowsOf: (kind) => () => w().list[kind] ?? [],
     useRowsLoaded: (kind) => ({ rows: () => w().list[kind] ?? [], loaded: () => true }),
     useList: () => () => [],

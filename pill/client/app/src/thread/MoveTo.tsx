@@ -26,7 +26,7 @@ import { Btn, Search, Sheet, onAddressChange, toast } from "../kit";
 import type { ToastAction } from "../kit";
 import { go, openThread, phone, place } from "../route";
 import type { Place } from "../route";
-import { send, useRowsLoaded } from "../sync";
+import { send } from "../sync";
 import { Ic, ProjectIcon, str } from "../ui";
 import { RAW_ID, plainWords } from "../shell/refusals";
 import { MOVE_FIND_AT, findMoveRows, moveRefusedLead, moveRows } from "./blocks";
@@ -34,6 +34,7 @@ import type { MoveRow, Turn } from "./blocks";
 import { RESUME_PROMPT, buildResendCommand, interruptedMoveContext, sendResume } from "./moveResume";
 import type { LastMessage, MoveResume, ResendCommand } from "./moveResume";
 import { droppedHere } from "./pending";
+import { useSharedRows } from "./sharedRows";
 import { t } from "../i18n/t";
 import { fullStop } from "../i18n/join";
 import "../i18n/catalogs/en/composer";
@@ -173,9 +174,9 @@ export function MoveTo(props: {
   const [asking, setAsking] = createSignal<ResumeAsk | null>(null, { ownedWrite: true });
   const [sending, setSending] = createSignal<"resend" | "resume" | null>(null, { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
-  // Read only while they can matter: the window open, or the question asked of a project (Home takes no role's tag).
-  const roles = useRowsLoaded("role", () => (props.open || asking()?.project ? { kind: "role", order: [{ field: "name" }] } : null));
-  const roleOf = (rid: string) => roles.rows().find((x) => x.id === rid);
+  // From the one watch every pane shares: this window is in each of them, closed or not.
+  const roles = useSharedRows("role").rows;
+  const roleOf = (rid: string) => roles().find((x) => x.id === rid);
   const putAway = () => {
     setAsking(null);
     setSending(null);

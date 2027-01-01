@@ -14,6 +14,7 @@ import { usePage, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { hubCheckIn } from "../thread/messageable";
 import { onPark, useParked } from "../thread/parked";
+import { useSharedRows } from "../thread/sharedRows";
 import { onAddressChange } from "../kit/frame";
 import { addRef } from "./batch";
 import { UNTITLED, shownTitle } from "./Chips";
@@ -76,7 +77,7 @@ export function RefPicker(props: {
   // The Views, on a hub that takes a reference to one.
   const views = useRowsLoaded("sidebar_page", () => (props.open && viewRefOffered() ? { kind: "sidebar_page" } : null));
   // Which compartments are sealed: nothing is offered across one.
-  const compartments = useRowsLoaded("compartment", () => (props.open ? { kind: "compartment" } : null));
+  const compartments = useSharedRows("compartment");
   const [query, setQuery] = createSignal("");
   // Every list in, or waited long enough: the rows are drawn at once, never one group after another.
   const [waited, setWaited] = createSignal(false);

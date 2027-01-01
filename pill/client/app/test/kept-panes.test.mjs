@@ -238,12 +238,18 @@ test("rows from a copy kept from before are whole at once, and loaded only when 
 });
 
 test("no pane, composer or picker, nor a part a pane draws, watches one of those lists on its own", () => {
-  for (const file of ["thread/Thread.tsx", "thread/Composer.tsx", "thread/pickerData.ts", "thread/ExecBadge.tsx", "thread/VerificationCard.tsx"])
+  const own = ["thread/Thread.tsx", "thread/Composer.tsx", "thread/pickerData.ts", "thread/ExecBadge.tsx", "thread/VerificationCard.tsx", "thread/MoveTo.tsx"];
+  for (const file of [...own, "settings/useTargets.ts", "asks/ReviewBlocks.tsx", "asks/SecretPart.tsx", "attach/RefPicker.tsx"])
     assert.doesNotMatch(source(file), /useRows(?:Loaded|In|Answered)?\(\s*"(?:role|harness|account|compartment|node)"/, file);
   // The parts drawn in a pane, each list they read: from the shared watch.
   const reads = (file) => [...source(file).matchAll(/useSharedRows\("(\w+)"\)/g)].map((m) => m[1]).sort();
   assert.deepEqual(reads("thread/ExecBadge.tsx"), ["node", "role"]);
   assert.deepEqual(reads("thread/VerificationCard.tsx"), ["account", "role"]);
+  assert.deepEqual(reads("thread/MoveTo.tsx"), ["role"]);
+  assert.deepEqual(reads("settings/useTargets.ts"), ["compartment", "node"]);
+  assert.deepEqual(reads("asks/ReviewBlocks.tsx"), ["node"]);
+  assert.deepEqual(reads("asks/SecretPart.tsx"), ["compartment"]);
+  assert.deepEqual(reads("attach/RefPicker.tsx"), ["compartment"]);
 });
 
 // ── Kept by thread ──────────────────────────────────────────────────────────────────────────────────────────────────

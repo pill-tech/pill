@@ -5,8 +5,9 @@ import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import { targetsOf } from "@pill/sync";
 import type { PlaceTargets, Row } from "@pill/sync";
-import { lineDown, link, read, useHealth, useRows } from "../sync";
+import { lineDown, link, read, useHealth } from "../sync";
 import { useModel } from "../model";
+import { useSharedRows } from "../thread/sharedRows";
 import { str } from "../ui";
 import { displayedTargets } from "./placesWords";
 
@@ -38,9 +39,9 @@ function kept(scope: string, targets: PlaceTargets): void {
 export function useTargets(scope?: () => TargetScope | null): Accessor<PlaceTargets | null> {
   const m = useModel();
   const health = useHealth();
-  const nodes = useRows("node", () => ({ kind: "node" }));
+  const nodes = useSharedRows("node").rows;
   // What the hub's `reaching` is read from: each project's compartment and whether each compartment is sealed.
-  const compartments = useRows("compartment", () => ({ kind: "compartment" }));
+  const compartments = useSharedRows("compartment").rows;
   // Each answer is kept with the work it was read for: another's (its targets, its `reaching`) is never shown while
   // this one's comes, not even within the flush that moves to it.
   const [got, setGot] = createSignal<{ scope: string; targets: PlaceTargets } | null>(null, { ownedWrite: true });

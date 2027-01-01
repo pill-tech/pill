@@ -35,6 +35,7 @@ import { GIVEN } from "./planOwn";
 import { REWRITTEN, isRewrittenRefusal, secretRefusal } from "./refusal";
 import { ANSWER_NOT_SENT } from "./refusalWords";
 import { onPark, useParked } from "../thread/parked";
+import { useSharedRows } from "../thread/sharedRows";
 import { looksSecret } from "./secretGuard";
 import { NONE_REFUSED, askReach, askerChain, heldFor, offeredSaved, partKeyOf, partSecretsNow, reachAtOf, reconcileMissing, refreshPartSecrets, savedHas, watchPartSecrets } from "./secretNames";
 import type { AskReach, HeldPartSecrets, PartSecrets, Refused } from "./secretNames";
@@ -127,7 +128,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
   const role = useRow("role", () => str(thread()?.role) || null);
   const item = useRow("item", () => str(props.ask.item) || null);
   const projects = useRows("project", () => ({ kind: "project" }));
-  const compartments = useRows("compartment", () => ({ kind: "compartment" }));
+  const compartments = useSharedRows("compartment").rows;
   const who = () => askerName(thread(), role());
   // The asker's parents, watched (on a working set asked for by id, `useChosenThreads`) as the walk up its chain
   // (`askerChain`, by `parent.thread`) names them: a parent no other view watches comes, and the walk goes on from it.

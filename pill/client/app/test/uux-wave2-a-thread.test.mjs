@@ -793,7 +793,7 @@ test("T11: Continue's sheet: asked once the move is taken, put away by Undo, and
   assert.match(mv, /"1 attachment" : `\$\{m\(\)\.fileCount\} attachments`/);
   assert.match(mv, /if \(ok && resume && !undone\(\) && seq === moveSeq && showingThread\(r\.id, thread\)\) setAsking\(/);
   // #31550 M2/M3: the safe button takes the focus; a send on its way holds the sheet (aria-disabled, never disabled);
-  // another screen still puts it away. M6: the kit's own foot. M8: roles read only while they can matter.
+  // another screen still puts it away. M6: the kit's own foot. M8: roles come from the watch every pane shares.
   assert.match(mv, /initialFocus="\.mvr-safe"/);
   assert.match(mv, /<Btn class="mvr-safe" aria-disabled=\{sending\(\) \? "true" : undefined\} onClick=\{\(\) => !sending\(\) && putAway\(\)\}>/);
   assert.match(mv, /onClose=\{\(\) => !sending\(\) && putAway\(\)\}/);
@@ -801,7 +801,7 @@ test("T11: Continue's sheet: asked once the move is taken, put away by Undo, and
   assert.match(mv, /onAddressChange\(\(\) => asking\(\) && putAway\(\)\);/);
   assert.match(mv, /foot=\{\s*<>\s*<Btn class="mvr-safe"/);
   assert.doesNotMatch(mv, /class="mvr-f"/);
-  assert.match(mv, /useRowsLoaded\("role", \(\) => \(props\.open \|\| asking\(\)\?\.project \? \{ kind: "role", order: \[\{ field: "name" \}\] \} : null\)\)/);
+  assert.match(mv, /const roles = useSharedRows\("role"\)\.rows;/);
   assert.match(mv, /label: "Undo", undo: true, run: \(\) => \(\(undone = true\), o\.onUndo\?\.\(\), moveBack\(/);
   assert.match(mv, /moveThreadSaid\(\{[^\n]*onUndo: putAway \}\)/, "Undo puts the question away");
   assert.match(mv, /title=\{`Continue in \$\{asking\(\)\?\.name \?\? ""\}\?`\}/);

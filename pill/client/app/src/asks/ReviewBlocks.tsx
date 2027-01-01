@@ -33,7 +33,7 @@ import type { MediaKind } from "./askMedia";
 import { Code as KitCode } from "../kit/Code";
 import { Facts } from "../kit/Row";
 import type { Fact } from "../kit/Row";
-import { useRows } from "../sync";
+import { useSharedRows } from "../thread/sharedRows";
 import { useModel } from "../model";
 import { midSentence, programsWhere, runsOnWords } from "./rowAnswer";
 import type { Places } from "./rowAnswer";
@@ -886,7 +886,7 @@ function ProgramBlock(props: { program: Program }): JSX.Element {
  * for a whole screen: a list hands each row `placesOf(project)` rather than opening its own list of machines. */
 export function usePlaceNames(): (project: string | null) => Places {
   const m = useModel();
-  const nodes = useRows("node", () => ({ kind: "node", order: [{ field: "name" }] }));
+  const nodes = useSharedRows("node").rows;
   const byNode = createMemo(() => new Map(nodes().map((n) => [str(n.id), str(n.name)])));
   const byPlace = createMemo(() => new Map(m.places().map((pl) => [str(pl.id), str(pl.name)])));
   return (pid) => {

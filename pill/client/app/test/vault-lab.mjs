@@ -91,6 +91,7 @@ const STUBS = {
     export const useHealth = () => () => w().health ?? null;
     export const useRow = (kind, key) => () => { const k = key(); return k ? (w().rows[kind]?.[k] ?? null) : null; };
     export const useRows = (kind) => () => w().list[kind] ?? [];
+    export const useRowsIn = (kind) => ({ rows: () => w().list[kind] ?? [], loaded: () => true });
     export const useRowsOf = (kind) => () => w().list[kind] ?? [];
     export const useList = () => () => [];
     export const useListLoaded = () => ({ rows: () => [], loaded: () => true });
