@@ -108,6 +108,7 @@ test("on a slow line no list is read again before five minutes, by the clock or 
     assert.deepEqual(await c.after(30_000), names(5), "the fifth");
     assert.deepEqual(await c.after(60_000), []);
     L.showLowBandwidth({ mode: "off" });
+    await settle();
     assert.deepEqual(await c.after(60_000), names(5), "the line is well again");
     c.dispose();
   } finally {
