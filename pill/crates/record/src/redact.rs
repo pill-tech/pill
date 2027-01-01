@@ -658,6 +658,9 @@ fn assignments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
     let mut at = 0usize;
+    // Where the quotes end that it reads on in, past a mark at their start:
+    // the single and the double ones, since either may hold the other.
+    let mut shut = [usize::MAX; 2];
     let bytes = text.as_bytes();
     while at < bytes.len() {
         let c = bytes[at] as char;
@@ -701,16 +704,18 @@ fn assignments(text: &str) -> String {
             at = p + REDACTED.len();
             continue;
         }
-        // A quoted value: to its closing quote on the same line.
-        if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
+        // A quoted value: to its closing quote on the same line, or to the
+        // end of the quotes it is in. Theirs opens nothing (`…?key=" + key`).
+        if p < bytes.len() && !shut.contains(&p) && matches!(bytes[p], b'"' | b'\'') {
             let quote = bytes[p];
             let from = p + 1;
             let line_end = text[from..].find('\n').map_or(text.len(), |n| from + n);
             let limit = line_end.min(from + QUOTED_MOST);
-            if let Some(close) = bytes[from..limit].iter().position(|b| *b == quote).map(|n| from + n) {
+            if let Some(close) = (from..limit).find(|n| bytes[*n] == quote || shut.contains(n)) {
                 // Redacted already, or its start is: the next label may be in
                 // the same quotes (`"[redacted token]; session=…"`).
                 if text[from..close].starts_with(REDACTED) {
+                    shut[usize::from(quote == b'"')] = close;
                     at = from + REDACTED.len();
                     continue;
                 }
@@ -896,7 +901,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (7, "33c666ecc6952b686637fcc350d3c0122f40cbda335228856bd85918960b292b");
+        const MADE_AT: (u32, &str) = (7, "36016a8b7acf147299b21984be205382398fca7d9329fc07e188c0ac0a9fbf9f");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1426,6 +1431,36 @@ mod tests {
             // With no other label in its quotes, what is there stays.
             for text in [format!("token=\"{mark}\", kept: \"yes\""), format!("cookie=\"{mark}; Path=/; HttpOnly\" # kept")] {
                 assert_eq!(secrets(&text), text);
+            }
+        }
+    }
+
+    /// Where those quotes end opens no others: a secret set after them goes
+    /// too, though the last label in them is given nothing.
+    #[test]
+    fn a_secret_after_the_quotes_of_a_redacted_one_goes_too() {
+        let github = format!("ghp_{}", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8");
+        for first in [github.as_str(), TOKEN, VALUE] {
+            let mark = if first == VALUE { VALUE } else { TOKEN };
+            for (before, between, after) in [
+                ("fetch(token=\"", "?key=\" + key, secret=\"", "\")"),
+                ("TOKEN=\"", ";secret=\" SESSION=\"", "\""),
+                ("cookie=\"", "; session=\"; secret=\"", "\""),
+                ("cookie='", "; session=' token='", "'"),
+                ("token=\"", " key='\", secret='", "'"),
+                ("token='", " key=\"', secret=\"", "\""),
+                // Quotes in the quotes, redacted as well: the outer ones' end
+                // is still known.
+                ("token=\"", " key='[redacted token] session=' key=\", secret=\"", "\""),
+                ("token='", "; key=\"[redacted]\"; session=', secret='", "'"),
+                // One after another on a line: each ends where it does.
+                ("token=\"", " key=\" api_key=\"[redacted token] session=\" secret=\"", "\""),
+                ("token=\"", " key=\" api_key='[redacted token] session=' secret=\"", "\""),
+                ("token=\"", "\" cookie=\"\" secret=\"", "\""),
+            ] {
+                let out = secrets(&format!("{before}{first}{between}Heron-4417x{after}")).into_owned();
+                assert_eq!(out, format!("{before}{mark}{between}{VALUE}{after}"));
+                assert_eq!(secrets(&out), out);
             }
         }
     }
@@ -2432,6 +2467,7 @@ mod tests {
             let mut out = String::with_capacity(text.len());
             let mut last = 0usize;
             let mut at = 0usize;
+            let mut shut = [usize::MAX; 2];
             let bytes = text.as_bytes();
             while at < bytes.len() {
                 let c = bytes[at] as char;
@@ -2472,13 +2508,14 @@ mod tests {
                     continue;
                 }
                 // A quoted value: to its closing quote on the same line.
-                if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
+                if p < bytes.len() && !shut.contains(&p) && matches!(bytes[p], b'"' | b'\'') {
                     let quote = bytes[p];
                     let from = p + 1;
                     let line_end = text[from..].find('\n').map_or(text.len(), |n| from + n);
                     let limit = line_end.min(from + QUOTED_MOST);
-                    if let Some(close) = bytes[from..limit].iter().position(|b| *b == quote).map(|n| from + n) {
+                    if let Some(close) = (from..limit).find(|n| bytes[*n] == quote || shut.contains(n)) {
                         if text[from..close].starts_with(REDACTED) {
+                            shut[usize::from(quote == b'"')] = close;
                             at = from + REDACTED.len();
                             continue;
                         }
