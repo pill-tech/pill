@@ -1237,8 +1237,10 @@ fn place_in_folder(copy: &Path, placed: &Path) -> anyhow::Result<()> {
 }
 
 /// [`unplace`], for the copy of a session of the open format. A `.pill` that
-/// cannot be looked in (a link, or what runs in the folder shut it) is left
-/// alone: it never keeps the thread from being archived.
+/// cannot be looked in, or that the copy cannot be taken out of (a link, or
+/// what runs in the folder shut it or made it read-only), is left alone: it
+/// never keeps the thread from being archived, nor the node from being
+/// uninstalled.
 fn unplace_in_folder(copy: &Path, placed: &Path) -> anyhow::Result<bool> {
     let looked = pill_folder(placed, false).and_then(|(folder, pill, name)| Ok((at::stat(&pill, name)?, folder, pill, name)));
     let (now, folder, pill, name) = match looked {
@@ -1260,7 +1262,10 @@ fn unplace_in_folder(copy: &Path, placed: &Path) -> anyhow::Result<bool> {
         tracing::warn!(placed = %placed.display(), "what is there is not the node's copy: left alone");
         return Ok(false);
     }
-    at::remove_file(&pill, name).map_err(|err| anyhow::anyhow!("{}: {err}", placed.display()))?;
+    if let Err(err) = at::remove_file(&pill, name) {
+        tracing::warn!(placed = %placed.display(), error = %err, "the node's copy could not be taken away: left there");
+        return Ok(false);
+    }
     drop(pill);
     // The `.pill` folder the node made in a thread's folder goes when empty.
     let _ = at::remove_dir(&folder, OsStr::new(PILL_FOLDER));
@@ -1392,12 +1397,13 @@ fn add_line(folder: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 /// Take the node's line out of the exclude file of `folder`'s repository
-/// when no copy the node placed is left in that repository. One that cannot
-/// be changed safely is left as it is, and said, as in [`exclude`].
+/// when no copy the node placed is left in that repository. A folder that is
+/// no more (a subfolder since deleted) is looked for from the nearest one
+/// above it that is there: whichever repository that is in, only a line the
+/// node noted is taken out. One that cannot be changed safely is left as it
+/// is, and said, as in [`exclude`].
 fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &Path) -> anyhow::Result<()> {
-    if !folder.exists() {
-        return Ok(());
-    }
+    let Some(folder) = folder.ancestors().find(|at| at.exists()) else { return Ok(()) };
     let said = |why: String| tracing::warn!(folder = %folder.display(), %why, "the node's line was not taken out of the repository's exclude file");
     let git = match exclude_git(folder) {
         Ok(Some(git)) => git,
@@ -1414,8 +1420,11 @@ fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &P
         let others: Vec<(String, String)> = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
         (files, others)
     };
-    // (By where it is: an older node noted the same file by other words.)
-    let ours: Vec<&String> = files.iter().filter(|file| git_noted(file).and_then(|noted| noted.canonicalize().ok()).as_ref() == Some(&git)).collect();
+    // (By where it is: an older node noted the same file by other words. But
+    // never through a `.git` made a link since: the line noted there is not
+    // this repository's, whose own may be the member's.)
+    let really = |file: &str| git_noted(file).filter(|noted| noted.symlink_metadata().is_ok_and(|meta| meta.is_dir())).and_then(|noted| noted.canonicalize().ok());
+    let ours: Vec<&String> = files.iter().filter(|file| really(file).as_ref() == Some(&git)).collect();
     if ours.is_empty() {
         return Ok(());
     }
@@ -4014,6 +4023,113 @@ mod tests {
             assert!(done.placed.is_file(), "{case}: the copy is placed");
             assert_eq!(noted(&sessions), 0, "{case}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Nor is a `.git` that is a folder of its own, whose `commondir` leads
+    /// out of the checkout: only a `.git` file may lead to a repository
+    /// elsewhere.
+    #[test]
+    fn a_git_folder_whose_commondir_leads_out_leads_to_no_other_repositorys_exclude_file() {
+        let dir = scratch("commondir-out").canonicalize().unwrap();
+        let (other, folder) = (dir.join("other"), dir.join("folder"));
+        git_folder(&other.join(".git"));
+        git_folder(&folder.join(".git"));
+        std::fs::write(folder.join(".git/commondir"), format!("{}\n", other.join(".git").display())).unwrap();
+        let refused = exclude_git(&folder).unwrap_err();
+        assert!(refused.contains("through a link or a `commondir`"), "{refused}");
+        let (sessions, done) = gone_on_in(&dir.join("data"), &folder);
+        sessions.place_again("thr_open").unwrap();
+        assert!(done.placed.is_file(), "the copy is placed");
+        assert_eq!(noted(&sessions), 0);
+        for git in [&other, &folder] {
+            assert!(!git.join(".git/info/exclude").exists(), "{}: written", git.display());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `.git` made a link to another repository's, since the node's line was
+    /// put in, does not make that one's line the node's: the member's own
+    /// stays in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_line_noted_where_a_link_is_now_is_not_another_repositorys() {
+        let dir = scratch("noted-linked").canonicalize().unwrap();
+        let (repo, other) = (dir.join("repo"), dir.join("other"));
+        git_folder(&repo.join(".git"));
+        git_folder(&other.join(".git"));
+        let theirs = other.join(".git/info/exclude");
+        std::fs::write(&theirs, "*.log\n.pill/\n").unwrap();
+        let (sessions, _) = gone_on_in(&dir.join("data"), &repo);
+        sessions.place_again("thr_open").unwrap();
+        assert_eq!(noted(&sessions), 1);
+        assert!(sessions.unplace("thr_open", false).unwrap());
+        assert_eq!(noted(&sessions), 0, "a `.git` that is a folder: its line is taken out");
+        sessions.place_again("thr_open").unwrap();
+        std::fs::remove_dir_all(repo.join(".git")).unwrap();
+        std::os::unix::fs::symlink(other.join(".git"), repo.join(".git")).unwrap();
+        // The copy of the thread in `repo` is gone, so nothing else keeps the line.
+        std::fs::remove_dir_all(repo.join(".pill")).unwrap();
+        release_exclude(|| sessions.db(), &other).unwrap();
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "*.log\n.pill/\n");
+        assert_eq!(noted(&sessions), 1, "still noted where it was put");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A subfolder of a repository deleted since: its thread archived, the
+    /// line is taken out all the same, unless another thread's copy is still
+    /// in that repository.
+    #[test]
+    fn the_line_comes_out_when_the_threads_subfolder_is_no_more() {
+        let dir = scratch("sub-gone").canonicalize().unwrap();
+        let (repo, sub) = (dir.join("repo"), dir.join("repo/sub/deeper"));
+        git_folder(&repo.join(".git"));
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = repo.join(".git/info/exclude");
+        std::fs::write(&file, "*.log\n").unwrap();
+        let (sessions, done) = gone_on_in(&dir.join("data"), &sub);
+        sessions.place_again("thr_open").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "*.log\n.pill/\n");
+        let other = Continued { folder: repo.to_string_lossy().into_owned(), placed: repo.join(".pill/past.jsonl"), ..done };
+        sessions.remember("thr_other", "source", "past", &other).unwrap();
+        sessions.place_again("thr_other").unwrap();
+        std::fs::remove_dir_all(repo.join("sub")).unwrap();
+        assert!(!sessions.unplace("thr_open", false).unwrap(), "its copy went with the folder");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "*.log\n.pill/\n", "another thread's copy is there");
+        std::fs::remove_dir_all(repo.join(".pill")).unwrap();
+        assert!(!sessions.unplace("thr_open", false).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "*.log\n");
+        assert_eq!(noted(&sessions), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `.pill` made read-only by what runs in the folder keeps its copy, and
+    /// keeps neither the thread from being archived or removed nor the node
+    /// from being uninstalled.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_pill_folder_keeps_no_thread_from_being_archived() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("pill-read-only").canonicalize().unwrap();
+        let (folder, data) = (dir.join("folder"), dir.join("data"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (sessions, done) = gone_on_in(&data, &folder);
+        sessions.place_again("thr_open").unwrap();
+        let pill = folder.join(".pill");
+        let mode = |mode: u32| std::fs::set_permissions(&pill, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        if std::fs::write(pill.join("probe"), "").is_ok() {
+            // Run as root, nothing is refused: there is nothing to see here.
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        assert!(!sessions.unplace("thr_open", false).unwrap(), "archived: left there");
+        assert!(done.placed.is_file());
+        assert_eq!(unplace_all(&data).unwrap(), 0, "uninstalled: left there");
+        assert!(!sessions.unplace("thr_open", true).unwrap(), "removed: left there");
+        assert!(sessions.continued("thr_open").unwrap().is_none(), "and forgotten");
+        assert!(done.placed.is_file());
+        mode(0o755);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
