@@ -6765,7 +6765,7 @@ mod tests {
         // own `XDG_CONFIG_HOME`): what it carries back is read through the
         // account's link, never through the gateway's home.
         let mut env = home_env(&muse, &paths).unwrap();
-        let clean = crate::signin::CleanConfig::for_muse(&mut env).unwrap().unwrap();
+        let clean = crate::signin::CleanConfig::for_muse(&mut env).unwrap();
         assert_eq!(std::fs::read_to_string(clean.path().join("muse/auth.json")).unwrap(), "{\"token\":\"renewed\"}");
         std::fs::write(clean.path().join("muse/auth.json"), "{\"token\":\"signed in again\"}").unwrap();
         clean.finish().unwrap();

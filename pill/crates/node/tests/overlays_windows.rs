@@ -425,7 +425,7 @@ fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
     assert!(!there(&world.shared()) && !there(&a) && !there(&b) && !there(&account));
     // Signed in, then out, in a clean root beside the home's own: likewise.
     let xdg = world.home().join("xdg").join("config");
-    let clean = || CleanConfig::for_muse(&mut BTreeMap::from([("XDG_CONFIG_HOME".to_owned(), xdg.to_string_lossy().into_owned())])).unwrap().unwrap();
+    let clean = || CleanConfig::for_muse(&mut BTreeMap::from([("XDG_CONFIG_HOME".to_owned(), xdg.to_string_lossy().into_owned())])).unwrap();
     let root = clean();
     std::fs::write(root.path().join("muse").join("auth.json"), "signed in").unwrap();
     root.finish().unwrap();

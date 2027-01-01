@@ -344,9 +344,24 @@ pub async fn heal_before_run(settings: &Settings, harness: &str, paths: &Paths) 
 /// own config root, not on a clean one ([`CleanConfig`]): the
 /// `settings.json` it is about to read there names no gateway after
 /// ([`crate::harness_tools::drop_muse_gateway`]). Where one may still be
-/// named, an error: Muse is not to be run.
+/// named, or `env` names no config root ([`muse_config_root`]), an error:
+/// Muse is not to be run.
 async fn heal_for_account(settings: &Settings, harness: &str, paths: &Paths, env: &BTreeMap<String, String>) -> Result<(), String> {
-    heal(settings, harness, paths, env.get("XDG_CONFIG_HOME").map(|config| Path::new(config).join("muse/settings.json"))).await
+    let file = muse_config_root(env)?.join("muse/settings.json");
+    heal(settings, harness, paths, Some(file)).await
+}
+
+/// The config root `env` (a Muse home's variables, [`cli_env`]) gives Muse:
+/// its `XDG_CONFIG_HOME`. An error where it names none, or one that is no
+/// absolute path, which the XDG rules say to pass over: Muse would read, and
+/// keep its sign-in in, a folder that is not the node's, the person's own
+/// `~/.config/muse` where its `HOME` is theirs. Only a table of the
+/// operator's own can leave it out; the one pill ships names it.
+fn muse_config_root(env: &BTreeMap<String, String>) -> Result<PathBuf, String> {
+    env.get("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| "Muse would keep its sign-in outside the node's folder: its settings name no XDG_CONFIG_HOME for its home, or not an absolute path".to_owned())
 }
 
 /// [`heal_before_run`], and the gateway taken out of `no_gateway_in`, where
@@ -926,17 +941,15 @@ pub struct CleanConfig {
 
 impl CleanConfig {
     /// Gives `env` (a Muse home's variables, [`cli_env`]) a clean config
-    /// root, and takes any `META_API_KEY` out of it. None, `env` left
-    /// alone, where it names no `XDG_CONFIG_HOME` to stand in for. Never
-    /// under [`crate::grants::with_write_lock`], which it takes itself (as
-    /// its end does): blocking, so never on the runtime's own threads
+    /// root, and takes any `META_API_KEY` out of it. An error where it names
+    /// none to stand in for ([`muse_config_root`]): Muse is not to be run.
+    /// Never under [`crate::grants::with_write_lock`], which it takes itself
+    /// (as its end does): blocking, so never on the runtime's own threads
     /// ([`CleanLook`]).
-    pub fn for_muse(env: &mut BTreeMap<String, String>) -> Result<Option<CleanConfig>, String> {
+    pub fn for_muse(env: &mut BTreeMap<String, String>) -> Result<CleanConfig, String> {
         env.remove("META_API_KEY");
         env.remove("MUSE_WEB_SEARCH_MODE");
-        let Some(real) = env.get("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) else {
-            return Ok(None);
-        };
+        let real = muse_config_root(env)?;
         let parent = real.parent().ok_or_else(|| format!("{} has no folder above it", real.display()))?;
         sweep_stale_clean_configs(parent, CLEAN_CONFIG_MAX_AGE);
         let clean = parent.join(format!("{CLEAN_PREFIX}{}", uuid::Uuid::new_v4().simple()));
@@ -964,7 +977,7 @@ impl CleanConfig {
         })
         .map_err(fail)?;
         env.insert("XDG_CONFIG_HOME".into(), clean.to_string_lossy().into_owned());
-        Ok(Some(made))
+        Ok(made)
     }
 
     /// The clean config root given in its stead.
@@ -1106,14 +1119,13 @@ impl CleanLook {
     pub(crate) async fn for_muse(mut env: BTreeMap<String, String>) -> Result<(CleanLook, BTreeMap<String, String>), String> {
         // Held as a look from the start: one made after its task was given
         // up is dropped wherever that leaves it.
-        tokio::task::spawn_blocking(move || CleanConfig::for_muse(&mut env).map(|clean| (CleanLook(clean), env)))
+        tokio::task::spawn_blocking(move || CleanConfig::for_muse(&mut env).map(|clean| (CleanLook(Some(clean)), env)))
             .await
             .map_err(|why| format!("Muse's clean settings could not be made: {why}"))?
     }
 
-    /// [`CleanConfig::finish`]; nothing to carry back where there was no
-    /// config root to stand in for. Given up part way, it is carried back
-    /// all the same, and what came of it is said in the log ([`Carried`]).
+    /// [`CleanConfig::finish`]. Given up part way, it is carried back all
+    /// the same, and what came of it is said in the log ([`Carried`]).
     async fn finish(mut self) -> Result<CarryOutcome, String> {
         let Some(clean) = self.0.take() else { return Ok(CarryOutcome::Applied) };
         tokio::task::spawn_blocking(move || Carried(Some(clean.finish()))).await.map_err(|why| format!("Muse's sign-in could not be kept: {why}"))?.told()
@@ -2312,7 +2324,7 @@ mod tests {
         let config = dir.join("xdg/config");
         std::fs::write(config.join("muse/auth.json"), r#"{"label":"a@example.com"}"#).unwrap();
         let before = env.clone();
-        let clean = CleanConfig::for_muse(&mut env).unwrap().expect("a config root to stand in for");
+        let clean = CleanConfig::for_muse(&mut env).unwrap();
         let at = clean.path().to_path_buf();
         assert_eq!(env["XDG_CONFIG_HOME"], at.to_string_lossy());
         assert!(at.starts_with(dir.join("xdg")) && at != config, "{at:?}");
@@ -2347,7 +2359,7 @@ mod tests {
         // Signed in: carried back, only its owner reading it.
         let (dir, mut env) = api_mode_home("sign-in");
         let auth = dir.join("xdg/config/muse/auth.json");
-        let clean = CleanConfig::for_muse(&mut env).unwrap().unwrap();
+        let clean = CleanConfig::for_muse(&mut env).unwrap();
         assert!(!clean.path().join("muse/auth.json").exists(), "no login to carry in");
         std::fs::write(clean.path().join("muse/auth.json"), r#"{"label":"new@example.com"}"#).unwrap();
         assert_eq!(clean.finish().unwrap(), CarryOutcome::Applied);
@@ -2361,7 +2373,7 @@ mod tests {
 
         // Signed out: the home's login goes.
         let mut env = env_of(&dir);
-        let clean = CleanConfig::for_muse(&mut env).unwrap().unwrap();
+        let clean = CleanConfig::for_muse(&mut env).unwrap();
         std::fs::remove_file(clean.path().join("muse/auth.json")).unwrap();
         assert_eq!(clean.finish().unwrap(), CarryOutcome::Applied);
         assert!(!auth.exists());
@@ -2369,7 +2381,7 @@ mod tests {
         // Renewed in the clean root while a grant wrote the home's: the grant's stands.
         std::fs::write(&auth, r#"{"label":"old"}"#).unwrap();
         let mut env = env_of(&dir);
-        let clean = CleanConfig::for_muse(&mut env).unwrap().unwrap();
+        let clean = CleanConfig::for_muse(&mut env).unwrap();
         std::fs::write(clean.path().join("muse/auth.json"), r#"{"label":"renewed"}"#).unwrap();
         std::fs::write(&auth, r#"{"label":"granted"}"#).unwrap();
         assert_eq!(clean.finish().unwrap(), CarryOutcome::SkippedConcurrent(vec!["auth.json"]), "said, for the command to report");
@@ -2377,7 +2389,7 @@ mod tests {
 
         // Dropped without finishing: carried back all the same, and gone.
         let mut env = env_of(&dir);
-        let clean = CleanConfig::for_muse(&mut env).unwrap().unwrap();
+        let clean = CleanConfig::for_muse(&mut env).unwrap();
         let at = clean.path().to_path_buf();
         std::fs::write(at.join("muse/auth.json"), r#"{"label":"dropped"}"#).unwrap();
         drop(clean);
@@ -2388,11 +2400,60 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(dir.join("xdg/config/muse")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect();
         assert!(left.is_empty(), "no part file left: {left:?}");
 
-        // No config root named: nothing stood in for, no key all the same.
-        let mut bare = BTreeMap::from([("META_API_KEY".to_owned(), "k".to_owned())]);
-        assert!(CleanConfig::for_muse(&mut bare).unwrap().is_none());
-        assert!(bare.is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// No config root named, or one Muse would pass over (empty, or not
+    /// absolute): an error, never Muse left to the person's own. No key is
+    /// given all the same.
+    #[test]
+    fn a_clean_config_root_is_refused_where_the_home_names_none_to_stand_in_for() {
+        for named in [None, Some(""), Some("xdg/config")] {
+            let mut env = BTreeMap::from([("META_API_KEY".to_owned(), "k".to_owned())]);
+            env.extend(named.map(|root| ("XDG_CONFIG_HOME".to_owned(), root.to_owned())));
+            let why = CleanConfig::for_muse(&mut env).err().unwrap_or_else(|| panic!("refused: {named:?}"));
+            assert!(why.contains("XDG_CONFIG_HOME") && why.contains("outside the node's folder"), "{why}");
+            assert!(!env.contains_key("META_API_KEY"), "never an API key");
+            assert_eq!(env.get("XDG_CONFIG_HOME").map(String::as_str), named, "left as it was");
+        }
+    }
+
+    /// A table of the operator's own (`PILL_HUB_HARNESSES`) whose Muse home
+    /// leaves `XDG_CONFIG_HOME` out: every ask from the app, the command,
+    /// the lane check and the model list end without running Muse, which
+    /// would read and change the person's own `~/.config/muse`. Each that
+    /// has somewhere to say why says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn muse_is_never_run_on_its_account_where_its_home_names_no_config_root() {
+        let before = persons_muse();
+        let mut app = App::new("no-config-root");
+        app.settings.harnesses[0].home.as_mut().unwrap().env.remove("XDG_CONFIG_HOME").expect("the shipped table names it");
+        std::fs::create_dir_all(app.config()).unwrap();
+        let named = |why: &str| why.contains("XDG_CONFIG_HOME");
+        for action in [HarnessSignInAction::Status, HarnessSignInAction::Start, HarnessSignInAction::Logout] {
+            let frame = app.ask(action).await;
+            assert_eq!(frame.state, HARNESS_SIGN_IN_ERROR, "{action:?}: {frame:?}");
+            assert!(frame.error.as_deref().is_some_and(named), "{action:?}: {frame:?}");
+        }
+        // A cancel says how it stands, as where a heal fails: why is in the log.
+        assert_eq!(app.ask(HarnessSignInAction::Cancel).await.state, HARNESS_SIGNED_OUT);
+
+        let store = crate::store::Store::open(&app.data.join("node.sqlite3")).unwrap();
+        store.set_meta("settings", &serde_json::to_string(&app.settings).unwrap()).unwrap();
+        drop(store);
+        for action in [CliAction::Status, CliAction::SignIn, CliAction::Logout] {
+            let why = cli(Cli { harness: "muse".into(), action }, &app.data).await.unwrap_err();
+            assert!(named(&why.to_string()), "{action:?}: {why}");
+        }
+
+        let read = read_lane(&app.settings, &app.paths, "muse").await;
+        assert!(matches!(&read, Some(LaneRead::Failed(why)) if named(why)), "the lane check");
+        let listed = crate::harness_models::discover(&app.settings, &app.paths, "muse", Duration::from_secs(30)).await;
+        assert!(listed.as_ref().is_err_and(|why| named(why)), "{listed:?}");
+
+        assert!(app.runs().is_empty(), "Muse never ran: {:?}", app.runs());
+        assert_eq!(persons_muse(), before, "the person's own ~/.config/muse is as it was");
     }
 
     /// A login in a clean root that is the hub's never comes back to the
@@ -2418,7 +2479,7 @@ mod tests {
             revoked,
         };
         let skipped = Ok(CarryOutcome::SkippedConcurrent(vec!["auth.json"]));
-        let open = || CleanConfig::for_muse(&mut env_of(&home)).unwrap().unwrap();
+        let open = || CleanConfig::for_muse(&mut env_of(&home)).unwrap();
         let login = |clean: &CleanConfig| clean.path().join("muse/auth.json");
 
         // Held: Muse's own key is never put over the hub's.
@@ -2474,7 +2535,7 @@ mod tests {
         // unwinds would wait on it for ever.
         let (made, early) = crate::grants::with_write_lock(|| {
             let mut env = env_of(&dir);
-            let made = std::thread::spawn(move || CleanConfig::for_muse(&mut env).unwrap().unwrap());
+            let made = std::thread::spawn(move || CleanConfig::for_muse(&mut env).unwrap());
             let clean = || std::fs::read_dir(dir.join("xdg")).ok()?.flatten().map(|entry| entry.path()).find(|at| at.join("muse/settings.json").is_file() && !at.ends_with("config"));
             let until = Instant::now() + Duration::from_secs(20);
             let mut root = clean();
@@ -2528,7 +2589,7 @@ mod tests {
         // A new clean root sweeps them too.
         crate::test_files::set_dir_modified(&fresh, long_ago);
         let mut env = BTreeMap::from([("XDG_CONFIG_HOME".to_owned(), xdg.join("config").to_string_lossy().into_owned())]);
-        let clean = CleanConfig::for_muse(&mut env).unwrap().unwrap();
+        let clean = CleanConfig::for_muse(&mut env).unwrap();
         assert!(!fresh.exists());
         assert_eq!(clean.finish().unwrap(), CarryOutcome::Applied);
         // No home at all: nothing to sweep.
