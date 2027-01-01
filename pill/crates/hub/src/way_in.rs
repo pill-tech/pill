@@ -1199,8 +1199,8 @@ impl WayIn {
                     return Err(Rejected::invalid("that provider's key cannot be kept under its name: name the key otherwise"));
                 }
                 writing = Some(self.vault_writing().await?);
-                let prior = self.keys.secret(&name).map(|(value, _)| value);
-                if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
+                // Not read, it may be one.
+                if self.keys.try_holds_sign_in(&name).map_err(|error| Rejected::Failed { error })? {
                     return Err(Rejected::invalid(format!("`{name}` holds a sign-in: name the key otherwise")));
                 }
                 let before = self.keys.put_secret_over(&name, key, self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the key could not be kept: {error}") })?;
@@ -13366,7 +13366,7 @@ esac
         let keys = &k.hub.keys;
         let sql = |text: &str| keys.test_conn().execute_batch(text).unwrap();
         let held = crate::signed_in::Held::token("tok-held".into()).to_secret();
-        for name in ["a-sign-in", "dictation:groq"] {
+        for name in ["a-sign-in", "dictation:groq", "tts:openai"] {
             keys.put_secret(name, &held, 1).unwrap();
         }
         keys.put_secret("a-key", "a-key-0123456789", 1).unwrap();
@@ -13375,13 +13375,20 @@ esac
             let args = json!({ "mode": "api", "provider": "groq", "base_url": "http://127.0.0.1:3/v1", "model": "whisper-1", "wire_format": "audio_transcriptions", "key": "sk-dictation" });
             k.hub.way.send(k.owner.clone(), None, "dictation.set_transcription", args, vec![]).await
         };
+        let read_aloud = async || {
+            let args = json!({ "mode": "api", "provider": "openai", "api_model": "tts-1", "key": "sk-read-aloud" });
+            k.hub.way.send(k.owner.clone(), None, "tts.set_config", args, vec![]).await
+        };
         assert!(matches!(over("a-sign-in"), Err(Rejected::Invalid { .. })) && over("a-key").is_ok(), "the premise");
-        assert!(matches!(dictation().await, Err(Rejected::Invalid { .. })), "the premise");
+        for refused in [dictation().await, read_aloud().await] {
+            assert!(matches!(&refused, Err(Rejected::Invalid { reason }) if reason.contains("holds a sign-in")), "the premise: {refused:?}");
+        }
 
-        sql("UPDATE secret_meta SET kind = x'ff' WHERE name IN ('a-sign-in', 'dictation:groq')");
+        sql("UPDATE secret_meta SET kind = x'ff' WHERE name IN ('a-sign-in', 'dictation:groq', 'tts:openai')");
         assert!(matches!(over("a-sign-in"), Err(Rejected::Invalid { .. })));
-        let refused = dictation().await;
-        assert!(matches!(&refused, Err(Rejected::Invalid { reason }) if reason.contains("holds a sign-in")), "{refused:?}");
+        for refused in [dictation().await, read_aloud().await] {
+            assert!(matches!(&refused, Err(Rejected::Invalid { reason }) if reason.contains("holds a sign-in")), "{refused:?}");
+        }
         for (table, column) in [("secret", "vault_sealed"), ("secret_meta", "held")] {
             sql(&format!("ALTER TABLE {table} RENAME COLUMN {column} TO away"));
             for name in ["a-sign-in", "a-key"] {
@@ -13390,7 +13397,9 @@ esac
             }
             sql(&format!("ALTER TABLE {table} RENAME COLUMN away TO {column}"));
         }
-        assert_eq!(keys.try_secret_raw("dictation:groq").unwrap().expect("kept").0, held, "never written over");
+        for name in ["dictation:groq", "tts:openai"] {
+            assert_eq!(keys.try_secret_raw(name).unwrap().expect("kept").0, held, "{name}: never written over");
+        }
         k.stop().await;
     }
 
