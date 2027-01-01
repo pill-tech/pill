@@ -1292,7 +1292,7 @@ impl RunHook for Shared {
                 taken.extend(every_threads.iter().flat_map(|server| [server.name.to_ascii_lowercase(), crate::harness_tools::claude_name(&server.name)]));
                 extras.tool_servers.extend(every_threads);
             }
-            extras.tool_servers.extend(crate::harness_tools::project_tool_servers(&settings, harness, project.as_ref(), &taken));
+            extras.tool_servers.extend(crate::harness_tools::project_tool_servers(&settings, project.as_ref(), &taken));
         }
         if let Some(chat) = chat {
             let vm = vm_env.as_ref().and_then(|env| env.get(zeron_harness::ISOLATED_VM_ENV).cloned());
@@ -1870,7 +1870,10 @@ fn name_guest_servers(harness: &str, env: &mut std::collections::BTreeMap<String
 
 /// Whether `harness` speaks Streamable HTTP MCP itself, with headers of its
 /// own on every request, and opens a session the node has forgotten again:
-/// only such a one is ever given a server reached over HTTP. Claude Code
+/// only such a one is ever given a server reached over HTTP, and of those
+/// only the node's own (a project's goes through the relay whatever the
+/// harness, [`crate::harness_tools::project_tool_servers`]; Claude Code alone
+/// is given every thread's at their address). Claude Code
 /// (`"type": "http"`), Codex and Codex Security (`url`, `http_headers`),
 /// OpenCode (`"type": "remote"`) and Pi (its driver's bridge) do.
 ///
@@ -3131,11 +3134,23 @@ mod tests {
         let shared = Shared::open(config, store, Settings::default()).unwrap();
         let key = shared.store.tools_key(&thread).unwrap();
         let own = |extras: &RunExtras, name: &str| extras.tool_servers.iter().find(|server| server.name == name).cloned();
+        // A server of the thread's project, at an address with a key in it.
+        let project: pill_proto::ProjectId = "prj_01M9ECNYV31QHP2887N7N1083P".parse().unwrap();
+        shared.store.set_meta(&format!("project:{}", thread.as_str()), project.as_str()).unwrap();
+        let address = "https://mcp.example/a?api_key=fixture-key";
+        shared.settings.write().unwrap().mcp_servers = vec![pill_proto::McpServer { name: "tracker".into(), target: address.into(), on: true, projects: vec![project] }];
+        let relayed = |extras: &RunExtras, harness: &str| {
+            let tracker = own(extras, "tracker").expect("the project's server");
+            assert!(tracker.url.is_none() && tracker.headers.is_empty(), "{harness} is never given a project's address");
+            assert_eq!(tracker.args, ["mcp-http"], "{harness}");
+            assert_eq!(tracker.env.get(crate::mcp_http::URL_VAR).map(String::as_str), Some(address), "{harness}");
+        };
 
         for harness in ["claude-code", "Claude Code", "claude", "codex", "codex-security", "opencode", "pi"] {
             let extras = shared.before_run(harness, Some("chat-http")).unwrap();
             let pill = own(&extras, crate::tools::SERVER).expect("the node's own server");
             assert_eq!(pill.url, Some(format!("http://{}/mcp", shared.tools.address())), "{harness}");
+            relayed(&extras, harness);
             assert_eq!(pill.headers.get("Authorization"), Some(&format!("Bearer {key}")), "{harness}");
             assert!(pill.command.is_empty() && pill.args.is_empty(), "{harness}: no relay process: {pill:?}");
             // What Pi's bridge is told of its eager tools, and nothing else.
@@ -3157,6 +3172,7 @@ mod tests {
             let extras = shared.before_run(harness, Some("chat-http")).unwrap();
             let pill = own(&extras, crate::tools::SERVER).expect("the node's own server");
             assert!(pill.url.is_none() && pill.headers.is_empty(), "{harness} keeps its relay: {pill:?}");
+            relayed(&extras, harness);
             assert_eq!(pill.args, ["tools"], "{harness}");
             assert_eq!(pill.env.get("PILL_TOOLS_KEY"), Some(&key), "{harness}");
             if let Some(cua) = own(&extras, pill_proto::cua::CUA_SERVER) {

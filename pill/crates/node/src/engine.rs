@@ -108,9 +108,11 @@ pub fn reasoning_of(effort: Option<&str>) -> Option<zeron_proto::ReasoningLevel>
 /// ([`crate::node::speaks_http_mcp`], [`crate::tools::Tools::http_server_for`]):
 /// no helper process at all.
 ///
-/// Only the node itself makes one with a `url`: its own, and one of its
-/// settings' at an address ([`crate::harness_tools::global_tool_servers`],
-/// [`crate::harness_tools::project_tool_servers`]). What it reads from
+/// Only the node itself makes one with a `url`: its own, and for Claude
+/// Code one of its settings' for every thread at an address
+/// ([`crate::harness_tools::every_threads_servers`]). One named for a project
+/// never has any, whatever the harness: it is the relay's command
+/// ([`crate::harness_tools::project_tool_servers`]). What it reads from
 /// `tool-servers.json` is a command, as it always was (`command` required,
 /// `url` and `headers` never read), so no server reached over HTTP comes
 /// from a file, for any harness (HC-2A Review 1 P2-1). Nor is
@@ -3739,9 +3741,9 @@ print('accepted', flush=True)";
             of: BTreeMap<String, ProjectId>,
         }
         impl RunHook for Projects {
-            fn before_run(&self, harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+            fn before_run(&self, _: &str, chat: Option<&str>) -> Result<RunExtras, String> {
                 let project = chat.and_then(|chat| self.of.get(chat));
-                let tool_servers = crate::harness_tools::project_tool_servers(&self.settings, harness, project, &Default::default());
+                let tool_servers = crate::harness_tools::project_tool_servers(&self.settings, project, &Default::default());
                 let job = chat == Some("job");
                 Ok(RunExtras { tool_servers, no_tools: job, bare_system_prompt: job.then(|| "Name it.".to_owned()), ..RunExtras::default() })
             }
@@ -3755,21 +3757,34 @@ print('accepted', flush=True)";
                 let mut request: zeron_proto::RunRequest =
                     serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null })).unwrap();
                 registry.prepare_run(harness, Some(chat), &mut request).await.unwrap();
-                request.extra_mcp.into_iter().map(|server| (server.name, server.command, server.args, server.url.or_else(|| server.env.get(crate::mcp_http::URL_VAR).cloned()))).collect::<Vec<_>>()
+                request
+                    .extra_mcp
+                    .into_iter()
+                    .map(|server| {
+                        assert_eq!(server.url, None, "{harness:?} is given no address of a project's server");
+                        (server.name, server.command, server.args, server.env.get(crate::mcp_http::URL_VAR).cloned())
+                    })
+                    .collect::<Vec<_>>()
             }
         };
         let claude = zeron_engine::HarnessId::ClaudeCode;
-        let (in_a, in_a_muse, in_b, outside, job) = tokio::join!(run(claude, "chat-a"), run(zeron_engine::HarnessId::Muse, "chat-a"), run(claude, "chat-b"), run(claude, "chat-none"), run(claude, "job"));
+        let (in_a, in_b, outside, job) = tokio::join!(run(claude, "chat-a"), run(claude, "chat-b"), run(claude, "chat-none"), run(claude, "job"));
         let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-        // A harness that speaks HTTP MCP is given the address itself; for any
-        // other it is in the bridge's environment, never its arguments.
-        for (servers, command, args) in [(in_a, String::new(), vec![]), (in_a_muse, exe, vec!["mcp-http".to_owned()])] {
+        // The one at an address is the bridge's command for every harness, one
+        // that speaks HTTP MCP itself too: the address in its environment,
+        // never in its arguments.
+        use zeron_engine::HarnessId::{Codex, Muse, Opencode, Pi};
+        let mut each = vec![in_a];
+        for harness in [Codex, Opencode, Pi, Muse] {
+            each.push(run(harness, "chat-a").await);
+        }
+        for servers in each {
             assert_eq!(
                 servers,
                 [
                     ("tracker".to_owned(), "tracker-mcp".to_owned(), vec!["--stdio".to_owned()], None),
                     ("both".into(), "both-mcp".into(), vec![], None),
-                    ("remote".into(), command, args, Some("https://mcp.example/a".to_owned())),
+                    ("remote".into(), exe.clone(), vec!["mcp-http".to_owned()], Some("https://mcp.example/a".to_owned())),
                 ],
             );
         }

@@ -1,7 +1,8 @@
 // A server the bridge reaches over Streamable HTTP (its config's `url`): no
 // process is started; the headers and the session go with every request;
 // answers come as an event stream or as JSON; calls run side by side; a
-// notice refreshes the catalog; a cancel is said and its call let go; a
+// notice refreshes the catalog; a stream of notices that drops fails no call
+// and is opened again, later each time; a cancel is said and its call let go; a
 // session the server lost is opened again and the refused call, never run,
 // sent once more; one cut short is never sent again; shutdown ends the
 // session.
@@ -13,14 +14,14 @@ const {default: extension} = await import(process.argv[2]);
 const KEY = 'Bearer fixture-key';
 const sessions = new Map();
 const seen = [], ran = [], waiting = new Map();
-let json = false, extra = 0;
+let json = false, extra = 0, drop;
 
 const server = createServer(async (request, response) => {
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
   const id = request.headers['mcp-session-id'];
   const message = chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined;
-  seen.push({method: request.method, rpc: message?.method, id, key: request.headers.authorization});
+  seen.push({method: request.method, rpc: message?.method, id, key: request.headers.authorization, at: Date.now()});
   const refuse = status => { response.writeHead(status); response.end(); };
   if (request.headers.authorization !== KEY) return refuse(401);
   if (message?.method === 'initialize') {
@@ -34,8 +35,13 @@ const server = createServer(async (request, response) => {
   if (!session) return refuse(404);
   if (request.method === 'DELETE') { sessions.delete(id); return refuse(200); }
   if (request.method === 'GET') {
+    const how = drop;
+    drop = undefined;
+    // Reset before any answer, or answered and closed at once.
+    if (how === 'reset') return request.socket.resetAndDestroy();
     response.writeHead(200, {'Content-Type': 'text/event-stream'});
     response.write(': open\n\n');
+    if (how === 'close') return response.end();
     session.notices = response;
     return;
   }
@@ -52,6 +58,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, {'Content-Type': 'text/event-stream'});
     response.write(': still working\n\n');
     response.on('close', () => waiting.set('closed', true));
+    waiting.set('answer', () => response.end(`data: ${JSON.stringify({jsonrpc: '2.0', id: message.id, result: {content: [{type: 'text', text: 'held'}]}})}\n\n`));
     return waiting.set('hold', () => response.end());
   }
   answer({content: [{type: 'text', text: args.text}], structuredContent: {session: id}});
@@ -113,6 +120,35 @@ try {
     const before = lists();
     sessions.get(first).notices.write('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n');
     await until(() => lists() === before + 1, 'the refreshed catalog');
+
+    // The stream of notices is reset while a call is in flight on its own
+    // connection, and the next one drops at once: the call is not failed, the
+    // stream is opened again in the same session, later the second time, and
+    // the call's answer arrives.
+    const gets = () => seen.filter(one => one.method === 'GET');
+    const streams = gets().length;
+    ran.length = 0;
+    let settled = false;
+    const inFlight = tools.pill_hold.execute('c', {});
+    inFlight.then(() => settled = true, () => settled = true);
+    await until(() => waiting.has('answer'), 'the call in flight');
+    const {notices} = sessions.get(first);
+    drop = json ? 'close' : 'reset';
+    notices.socket.resetAndDestroy();
+    await until(() => sessions.get(first)?.notices !== notices, 'the stream of notices again');
+    const [second, third] = gets().slice(streams);
+    assert.equal(gets().length, streams + 2);
+    assert.ok(third.at - second.at >= 1900, `asked again after ${third.at - second.at} ms`);
+    assert.ok(gets().every(one => one.id === first));
+    assert.equal(settled, false, 'the call outlives the stream');
+    waiting.get('answer')();
+    assert.equal(text(await inFlight), 'held');
+    assert.deepEqual(ran, ['hold']);
+    assert.equal(seen.filter(one => one.rpc === 'initialize').length, 1);
+    const relisted = lists();
+    sessions.get(first).notices.write('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n');
+    await until(() => lists() === relisted + 1, 'a notice on the new stream');
+    waiting.clear();
 
     // A cancel is said to the server, and its call is let go.
     const stop = new AbortController();

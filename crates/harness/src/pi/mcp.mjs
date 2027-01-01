@@ -70,11 +70,21 @@ const line = (message) => JSON.stringify(message).replace(/[\u2028\u2029]/g, (c)
 // with `headers` and, once `initialize` is answered, its session. Answers
 // come as one JSON body or as an event stream. After the handshake one GET
 // holds the stream of what the server says unasked, where it has one,
-// opened again when it drops. A session the server no longer has (404), or
-// a request cut short, ends this connection as a process's exit does: what
-// waits is refused, and the next call shakes hands again. The request a 404
-// answered was not run: its error names it (`notRun`).
+// opened again when it drops, however it does: each call has a connection of
+// its own, so a lost stream of notices says nothing about the calls in
+// flight, and a server that is gone shows on the next POST. A session the
+// server no longer has (404), or a POST cut short, ends this connection as a
+// process's exit does: what waits is refused, and the next call shakes hands
+// again. The request a 404 answered was not run: its error names it
+// (`notRun`). Redirects are not followed: the host gives a `url` only for
+// servers of its own, which answer none.
+//
+// How long after a stream of notices dropped the next is asked for: twice
+// the last wait each time, from the first to the second number, and the first
+// again once a stream stayed open as long as the second. The host ends a
+// session with no such stream for 60 s, so the longest wait is well under it.
 const LISTEN_AGAIN_MS = 1000;
+const LISTEN_AGAIN_MOST_MS = 30_000;
 function connectHttp(url, headers) {
   const target = new URL(url);
   const send = target.protocol === "https:" ? httpsRequest : httpRequest;
@@ -83,7 +93,7 @@ function connectHttp(url, headers) {
   const open = new Set();
   // Requests by their JSON-RPC id, so a cancelled one is let go.
   const asked = new Map();
-  let session, listening, gone = false;
+  let session, listening, listenAgain = LISTEN_AGAIN_MS, gone = false;
   const end = error => {
     if (gone) return;
     gone = true;
@@ -122,18 +132,30 @@ function connectHttp(url, headers) {
   };
   const isEvents = response => String(response.headers["content-type"] ?? "").includes("text/event-stream");
   const listen = () => {
+    const began = Date.now();
+    // Once per GET: a reset is told twice, by the request and its response.
+    let settled = false;
+    const again = () => {
+      if (gone || settled) return;
+      settled = true;
+      if (Date.now() - began >= LISTEN_AGAIN_MOST_MS) listenAgain = LISTEN_AGAIN_MS;
+      listening = setTimeout(listen, listenAgain);
+      listenAgain = Math.min(listenAgain * 2, LISTEN_AGAIN_MOST_MS);
+    };
     const request = start("GET", {accept: "text/event-stream"}, response => {
       if (response.statusCode === 404) {
         response.resume();
         return end(lost());
       }
       // No such stream here (405): notices are not owed.
-      if (response.statusCode !== 200 || !isEvents(response)) return response.resume();
-      events(response, text => say(`${text}\n`), () => {
-        if (!gone) listening = setTimeout(listen, LISTEN_AGAIN_MS);
-      });
+      if (response.statusCode !== 200 || !isEvents(response)) {
+        settled = true;
+        return response.resume();
+      }
+      events(response, text => say(`${text}\n`), again);
     });
-    request.on("error", end);
+    // Never `end`: the calls in flight are not on this connection.
+    request.on("error", again);
     request.end();
   };
   const post = (text, done) => {

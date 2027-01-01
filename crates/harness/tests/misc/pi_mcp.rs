@@ -122,7 +122,8 @@ async fn mcp_injection_pi_offers_listed_tools_to_code_mode_scripts() {
 
 /// A server with a `url` is reached over Streamable HTTP by the bridge
 /// itself, no process started: its headers and session on every request,
-/// answers as events or JSON, calls side by side, notices, cancels, a lost
+/// answers as events or JSON, calls side by side, notices, a stream of
+/// notices reset with a call in flight (which goes on), cancels, a lost
 /// session opened again (the refused call, never run, sent once more), one
 /// cut short never sent again, and the session ended at shutdown.
 #[tokio::test]
