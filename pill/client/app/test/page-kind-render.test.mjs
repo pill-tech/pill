@@ -267,7 +267,7 @@ test("a view that takes no kept note (gone, never started, or its page unreadabl
   assert.match(s, /const ok = \(\) => typeof read\(\) !== "string";/, "`ok` is read live from the spec");
   // Closed for leaving its page and closed for never starting are the one `close`, which sets `gone`.
   assert.match(s, /setStalled\(true\);\s*close\(\);/);
-  assert.match(s, /const close = \(\) => \{\s*if \(closed\) return;\s*closed = true;\s*const left = frame;\s*frame = undefined;\s*setGone\(true\);/);
+  assert.match(s, /const close = \(keep = false\) => \{\s*if \(closed\) return;\s*closed = true;\s*const left = frame;\s*frame = undefined;\s*setGone\(true\);/);
   // The host: a view settled and taking no note holds nothing back; one not yet settled is counted as one that will
   // (its busy already bars this page's box then), so the first-draw order is kept.
   assert.match(pr, /const viewTakes = \(\) => \{\s*const api = viewApi\(\);\s*return !api \|\| \(api\.ok\(\) && !api\.gone\(\)\);\s*\};/);
@@ -289,7 +289,7 @@ test("a view that takes no kept note (gone, never started, or its page unreadabl
   // Its frame taken out as its page turns unreadable is let go of first, never heard leaving (which closes the view for
   // good): the next page it can draw is drawn, and a note kept for it opens there.
   assert.match(s, /createEffect\(ok, \(can\) => \{\s*if \(can\) return;\s*link\?\.stop\(\);\s*link = undefined;\s*unhand\?\.\(\);\s*unhand = undefined;\s*clearTimeout\(late\);\s*wheels\.cancel\(\);\s*frame = undefined;\s*(\/\/.*\n\s*)*leaveFull\(\);\s*\}\);/);
-  assert.match(s, /onEnd: \(\) => \{\s*if \(frame === el\) close\(\);\s*\}/, "only the frame shown now closes the view");
+  assert.match(s, /onEnd: \(detail\) => \{\s*if \(frame !== el\) return;/, "only the frame shown now closes the view");
 });
 
 test("full screen only of a page the view can draw: never entered on one it cannot, and left as its page turns unreadable (#51506)", () => {

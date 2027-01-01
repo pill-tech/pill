@@ -213,8 +213,12 @@ export const VOUCH_EVERY_MS = 5000;
 
 /**
  * How long a frame nothing is held against may say nothing, in seconds counted the same way: as long as its first vouch
- * may take (`LOADED_MS`), so a page busy with work of its own is given no less once it runs than as it starts. With
- * `VOUCH_EVERY_MS`, the longest another document can stay where the page was: 25 seconds of the app being seen.
+ * may take (`LOADED_MS`), so a page busy with work of its own is given no less once it runs than as it starts.
+ *
+ * So another document can stay where the page was for this long after the ask it never answers, which comes up to
+ * `VOUCH_EVERY_MS` later: 25 seconds. One that went before its own load can have that load just before the first wait is
+ * out, which begins it anew: about 39 seconds. Both are of the app being seen, whole seconds at a time; the app hidden
+ * and seen again meanwhile adds `VOUCH_WAIT_S` at most, however often.
  */
 export const SILENT_WAIT_S = LOADED_MS / TICK_MS;
 
@@ -271,8 +275,10 @@ export interface UnloadWatch {
  * frame's second load), at once and then every `VOUCH_AGAIN_MS` for as long as the frame lives, since the document it
  * went to may take any time to answer. Only the app's own document holds the port, so with no answer in `VOUCH_WAIT_S`
  * the frame is ended (`end`). Nothing is asked, or waited for, while the app is put away or its tab hidden: a browser may
- * hold a hidden frame's timers, its answer with them, for far longer than that. Once seen again it is asked at once, its
- * wait begun anew.
+ * hold a hidden frame's timers, its answer with them, for far longer than that. Once seen again it is asked at once, and
+ * what it had waited still counts, or a page that hangs would stay for good under someone who looks away now and then. An
+ * honest one may need a moment to run again, so `VOUCH_WAIT_S` of the wait is left to it then; once in a silence, or
+ * looking away more often than that would do the same.
  *
  * A page can also go without a word (the top of this file), so from `watch` on a frame is asked with no `leave` excused too:
  * every `VOUCH_EVERY_MS`, and ended only after `SILENT_WAIT_S` with no answer, as a page may be busy that long in good
@@ -295,6 +301,8 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
   let doubted = false;
   let out = false;
   let waited = 0;
+  // Whether this silence has had the wait it is left with on a return made up to `VOUCH_WAIT_S`.
+  let eased = false;
   const pausedNow = () => away || doc?.visibilityState === "hidden";
   let paused = pausedNow();
   // Counted from the app's next turn: a "Leave site?" dialog holds the app's timers, and all that came due while it was
@@ -306,14 +314,19 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
     out = true;
     if (!o.ask()) out = false;
   };
-  const ask = () => {
+  const anew = () => {
     waited = 0;
+    eased = false;
+  };
+  const ask = () => {
+    anew();
     send();
   };
+  // Its second load not vouched for yet: that has a wait of its own (`LOADED_MS`), but only once it loads.
+  const most = () => (out && doubted ? VOUCH_WAIT_S : SILENT_WAIT_S);
   const tick = () => {
     waited += 1;
-    // Its second load not vouched for yet: that has a wait of its own (`LOADED_MS`), but only once it loads.
-    if (waited >= (out && doubted ? VOUCH_WAIT_S : SILENT_WAIT_S)) {
+    if (waited >= most()) {
       const why = doubted ? LEFT : SILENT;
       stop();
       return o.end(why);
@@ -321,18 +334,26 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
     // Asked again each second: a page that clears every timer may have lost the last ask.
     const was = out;
     send();
-    if (!was && out) waited = 0;
+    if (!was && out) anew();
+  };
+  // Seen again in the middle of a wait: it goes on from where it was.
+  const resume = () => {
+    const was = out;
+    send();
+    if (!was && out) return anew();
+    const left = most() - VOUCH_WAIT_S;
+    if (waited <= left || eased) return;
+    waited = left;
+    eased = true;
   };
   // Only a change counts: told twice that the app is seen, a wait under way goes on.
   const syncPause = () => {
     const next = pausedNow();
     if (next === paused) return;
     paused = next;
-    if (paused) {
-      checking.clear();
-      out = false;
-      waited = 0;
-    } else if (watched || doubted) ask();
+    // What it was asked stays out: an answer that comes while the app is away counts.
+    if (paused) checking.clear();
+    else if (watched || doubted) resume();
   };
   // The app's own window alone: a capture listener there also hears what is dispatched at any element in the page.
   const ours = (e: Event) => !e.target || e.target === ear || e.target === doc;
@@ -376,21 +397,22 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
       else hidden = false;
       if (!asked && !hidden) settling.clear();
       doubted = true;
-      if (!paused) ask();
+      if (paused) anew();
+      else ask();
       return true;
     },
     watch() {
       if (done) return;
       watched = true;
-      if (paused) return;
-      // Not asked at once: its second load asks for itself (`watchLoads`).
       out = false;
-      waited = 0;
-      checking.after(TICK_MS, tick);
+      anew();
+      // Not asked at once: its second load asks for itself (`watchLoads`).
+      if (!paused) checking.after(TICK_MS, tick);
     },
     heard() {
       if (!out) return;
       out = false;
+      anew();
       if (!paused && !done) checking.after(doubted ? VOUCH_AGAIN_MS : VOUCH_EVERY_MS, ask);
     },
     stop,

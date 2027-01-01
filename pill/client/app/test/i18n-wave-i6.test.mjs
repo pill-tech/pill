@@ -225,7 +225,7 @@ const SENT = async () => {
       V.newViewBrief(null, null),
       ...starters.map((s) => V.newViewBrief("prj_1", null, s)),
       ...[view, { ...view, deliverable: "del_1" }, { ...view, wiki_page: "a", project: "prj_1" }].map((v) => V.editViewBrief(v, null, { selector: "body > p", quote: "" })),
-      ...["timeout", "crash", "navigation"].map((kind) => V.fixViewBrief(view, null, kind, [])),
+      ...["timeout", "crash", "navigation", "silent"].map((kind) => V.fixViewBrief(view, null, kind, [])),
       W.viewDiscussion(view, { title: "Plan the week" }),
     ];
     return { starters, sent: [...briefs.map((b) => B.withBrief("Make it blue.", b)), ...places.map((p) => T.aboutPlace(p, "Make it blue."))], briefs };

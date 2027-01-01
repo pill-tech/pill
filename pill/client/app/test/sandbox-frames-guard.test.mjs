@@ -535,7 +535,8 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
   seconds(u.clock, 1);
   assert.deepEqual([u.ends, u.asks], [[G.SILENT], 0], "ended with nothing it could have been asked");
 
-  // The tab hidden, or the app put away: nothing asked or waited for, however long; seen again, asked at once with a whole wait.
+  // The tab hidden, or the app put away: nothing asked or waited for, however long; seen again, asked at once, its wait going
+  // on from where it was with 5 s of it left at least.
   for (const [away, back] of [[(s) => s.show("hidden"), (s) => s.show("visible")], [(s) => s.say("pagehide"), (s) => s.say("pageshow")]]) {
     const h = mk();
     h.answers = false;
@@ -547,11 +548,83 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
     assert.deepEqual([h.asks - asks, h.ends], [0, []]);
     back(h);
     assert.equal(h.asks - asks, 1);
-    seconds(h.clock, 19);
+    seconds(h.clock, 4);
     assert.deepEqual(h.ends, []);
     seconds(h.clock, 1);
-    assert.deepEqual(h.ends, [G.SILENT]);
+    assert.deepEqual([h.ends, h.clock.pending], [[G.SILENT], 0]);
+
+    // Away every so often, however often: a page that hangs is ended after 20 s of being seen, and 5 more at most.
+    for (const every of [1, 2, 4, 5, 7, 18, 19]) for (const vouched of [true, false]) {
+      const o = mk();
+      o.answers = false;
+      o.vouched = vouched;
+      o.w.watch();
+      let seen = 0;
+      while (!o.ends.length && seen < 200) {
+        seconds(o.clock, 1);
+        if (++seen % every || o.ends.length) continue;
+        away(o);
+        seconds(o.clock, 30);
+        back(o);
+      }
+      assert.deepEqual(o.ends, [G.SILENT]);
+      assert.ok(seen >= 20 && seen <= 25, `away every ${every} s: ended after ${seen} s of being seen`);
+    }
+
+    // One that only needs a moment each time it is seen again is never ended: each answer ends the silence.
+    const m = mk();
+    m.w.watch();
+    for (let i = 0; i < 50; i++) {
+      m.answers = false;
+      seconds(m.clock, 19);
+      away(m);
+      seconds(m.clock, 600);
+      back(m);
+      seconds(m.clock, 4);
+      m.answers = true;
+      m.w.heard();
+    }
+    assert.deepEqual(m.ends, []);
+    // Its answer come while the app is away counts, and one it was not asked for does not.
+    m.answers = false;
+    seconds(m.clock, 5 + 19);
+    away(m);
+    m.w.heard();
+    m.w.heard();
+    back(m);
+    seconds(m.clock, 19);
+    assert.deepEqual(m.ends, []);
+    seconds(m.clock, 1);
+    assert.deepEqual(m.ends, [G.SILENT]);
+
+    // After an excused `leave`, the same of its shorter wait: 5 s, and 5 more at most.
+    const e = mk();
+    e.answers = false;
+    e.w.watch();
+    e.say("beforeunload");
+    assert.equal(e.w.excuses(), true);
+    let seen = 0;
+    while (!e.ends.length && seen < 200) {
+      seconds(e.clock, 1);
+      if (++seen % 4 || e.ends.length) continue;
+      away(e);
+      seconds(e.clock, 30);
+      back(e);
+    }
+    assert.deepEqual([e.ends, seen], [[G.LEFT], 9]);
   }
+  // Its own load while the app is away gives it the whole wait again, as one while it is seen does.
+  const w = mk();
+  w.vouched = false;
+  w.w.watch();
+  seconds(w.clock, 19);
+  w.show("hidden");
+  w.w.watch();
+  w.show("visible");
+  seconds(w.clock, 19);
+  assert.deepEqual(w.ends, []);
+  seconds(w.clock, 1);
+  assert.deepEqual(w.ends, [G.SILENT]);
   // Watched while hidden from the start: asked once seen.
   const l = mk({ shown: "hidden" });
   l.w.watch();

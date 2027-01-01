@@ -227,6 +227,39 @@ test("a page of a thread's own is let go of with it, and comes back in the room 
       assert.equal(await app.run(`!!${PANE}.querySelector('.vhv iframe') && !${PANE}.querySelector('.vgo')`), true, "and stays");
     });
 
+    await t.test("a view that stops answering is closed with no word of its leaving, and the note and the choice made in it stay", async () => {
+      const stuck = await worker(app, project, "A page that hangs");
+      const html = `<style>body{margin:0}button{display:block;width:100%;height:60px}</style><button id="a">Row one</button><button id="b">Row two</button><script>pill.send("chose", 1); document.getElementById("b").addEventListener("click", () => { document.open(); location.href = "about:blank"; for (;;); });</script>`;
+      const told = await post(app, "/__demo/say", { thread: stuck, chunk: 4000, entries: [{ kind: "text", text: `A view.\n\n\`\`\`html-view\n${J({ id: "stuck", title: "Stuck", height: 120, html })}\n\`\`\`` }] });
+      assert.ok(told.ok, J(told));
+      await goThread(app, stuck);
+      const V = `${PANE}.querySelector('.vhv')`;
+      await app.until(`${V}?.querySelector('.vev .vec')?.textContent === '1 choice to send'`, 30_000);
+      /** A press on the page's row, by the frame's own place on the screen. */
+      const row = async (n) => {
+        const at = await app.run(`(() => { const r = ${V}.querySelector('iframe').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + ${30 + 60 * n}) }; })()`);
+        for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+      };
+      await app.run(`(${V}.scrollIntoView({ block: 'center' }), true)`);
+      await sleep(300);
+      await app.run(`(${V}.querySelector('.vpk button').click(), true)`);
+      await sleep(300);
+      await row(0);
+      await app.until(`!!${V}.querySelector('.cmb textarea')`, 10_000);
+      await app.run(`(${V}.querySelector('.cmb textarea').focus(), true)`);
+      await app.send("Input.insertText", { text: "Make this one wider" });
+      await app.run(`(${V}.scrollIntoView({ block: 'start' }), true)`);
+      await sleep(300);
+      await row(1);
+      await app.until(`!!${V}.querySelector('.vgo')`, 35_000);
+      const KEPT = `({ said: ${V}.querySelector('.vgo')?.textContent.trim() ?? null, frame: !!${V}.querySelector('iframe'), note: ${V}.querySelector('.cmb textarea')?.value ?? null, held: ${V}.querySelector('.vev .vec')?.textContent ?? null })`;
+      assert.deepEqual(await app.run(KEPT), { said: "This view couldn’t be loaded.", frame: false, note: "Make this one wider", held: "1 choice to send" });
+      await goThread(app, other);
+      await goThread(app, stuck);
+      await app.until(`!${V}?.querySelector('.vgo') && !!${V}?.querySelector('iframe')`, 10_000);
+      assert.deepEqual(await app.run(KEPT), { said: null, frame: true, note: "Make this one wider", held: "1 choice to send" }, "loaded again on the way back, with both still there");
+    });
+
     await t.test("the Attach window of an ask's comment goes with its thread, and leaves the next one live", async () => {
       const title = "Ship the release notes";
       const out = cmd(app.hub, "ask.raise", { title, context: "They are ready to go out.", parts: [{ id: "a", kind: "approve", action: "Send the release notes", does: "Sends them to the beta list.", where: "The team's mail account", undo: "They cannot be unsent." }] }, thread);

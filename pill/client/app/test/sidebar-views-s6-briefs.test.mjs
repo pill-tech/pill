@@ -307,6 +307,7 @@ test("Fix with agent: the View's errors are counted, never quoted, whatever thei
     ["crash", many, "Fault: crash (30 errors reported)."],
     ["timeout", [], "Fault: timeout."],
     ["navigation", [], "Fault: navigation."],
+    ["silent", [], "Fault: silent."],
     ["crash", [{ at: 0, kind: "error", message: PLANT }], "Fault: crash (1 error reported)."],
   ]) {
     const b = B.fixViewBrief(VIEW, "Cobalt", kind, errors);
@@ -322,6 +323,10 @@ test("Fix with agent: the View's errors are counted, never quoted, whatever thei
     assert.equal(b.contextNote, null);
   }
   assert.match(B.fixViewBrief(VIEW, null, "bogus\nkind", []).context, /^Fault: crash\.$/m, "an unknown kind is never written");
+  // One that stopped answering threw nothing that was seen: no cause is claimed for it.
+  const silent = B.fixViewBrief(VIEW, null, "silent", []);
+  assert.deepEqual(silent.facts.map(([k]) => k), ["Sidebar", "Version"]);
+  assert.doesNotMatch([silent.instruction, silent.context, ...silent.facts.flat()].join("\n"), /stopped with an error|tried to leave/);
 });
 
 test("a View's slug and version are checked before they are written into context", () => {

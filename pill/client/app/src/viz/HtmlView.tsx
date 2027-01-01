@@ -16,7 +16,9 @@
 // frame's second load counts only once the bridge vouches for it there: a
 // page that wipes itself (`document.open()`, which takes its leave guard
 // with it) is closed as its bridge sees the wipe, and a document it
-// navigated to cannot answer at all.
+// navigated to cannot answer at all. One that only stops answering may have
+// gone or may just be stuck, and nothing tells which: it is closed too, but
+// never said to have left, and the person's own words and choices stay.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
@@ -35,6 +37,7 @@ import type { Sink } from "../review/Review";
 import type { Anchor } from "../attach/format";
 import { validThread } from "../dictation/context";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import { SILENT } from "../shell/frameGuard";
 import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
 import { forwardWheel, frameWheels, normalizeDelta } from "../shell/scrollPassThrough";
 import { announce } from "../shell/Announcer";
@@ -277,7 +280,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   // Sent elsewhere: closed for good. `closed` is what the handlers check,
   // the same moment it is set; `gone` is what the screen draws.
   const [gone, setGone] = createSignal(false);
-  // Closed because its frame never started (no host page to draw it in), not because it left.
+  // Closed because its frame never started (no host page to draw it in) or stopped answering, not because it left.
   const [stalled, setStalled] = createSignal(false);
   let closed = false;
   const appDark = useDark();
@@ -630,16 +633,19 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     link?.pick(on);
   };
   const tagOf = (p: Picked) => /^<([a-z0-9-]+)/i.exec(p.html)?.[1]?.toLowerCase() ?? p.selector.split(/[ >]/).pop() ?? "element";
-  // It went somewhere else: nothing of it is shown, heard or sent to again.
-  const close = () => {
+  // It went somewhere else: nothing of it is shown, heard or sent to again. `keep` for one that may only be stuck: the
+  // note being written and the choices not sent yet, all made before it stopped, are still the person's to finish.
+  const close = (keep = false) => {
     if (closed) return;
     closed = true;
     const left = frame;
     frame = undefined;
     setGone(true);
     setPicking(false);
-    drop();
-    setHeld([]);
+    if (!keep) {
+      drop();
+      setHeld([]);
+    }
     link?.stop();
     link = undefined;
     unhand?.();
@@ -670,8 +676,11 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
       onMessage: (msg) => {
         if (!closed && frame === el) heard(msg);
       },
-      onEnd: () => {
-        if (frame === el) close();
+      onEnd: (detail) => {
+        if (frame !== el) return;
+        const silent = detail === SILENT;
+        if (silent) setStalled(true);
+        close(silent);
       },
     });
     const started = () => {
@@ -934,7 +943,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
           <span>{why()}</span>
         </p>
       </Show>
-      <Show when={sendsEvents() && held().length > 0 && !gone()}>
+      {/* Kept under a view that stopped answering; one closed any other way holds none (`close`). */}
+      <Show when={sendsEvents() && held().length > 0}>
         {/* Only the count is a live region (Discard and Send, in one, would never be made inert behind a modal); a send
             refused is said by the app's announcer. */}
         <div class="vev">

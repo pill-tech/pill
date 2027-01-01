@@ -439,8 +439,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     setState("newer");
   };
 
-  // One that only stopped answering most likely hung: never told to an agent as one that tried to leave.
-  const faultKind = (f: Fault | null): FaultKind => (f?.kind === "timeout" ? "timeout" : f?.kind === "navigation" && f.detail !== SILENT ? "navigation" : "crash");
+  // One that only stopped answering is never told to an agent as one that tried to leave, nor as one that threw.
+  const faultKind = (f: Fault | null): FaultKind => (f?.kind === "timeout" ? "timeout" : f?.kind === "navigation" ? (f.detail === SILENT ? "silent" : "navigation") : "crash");
   /** Mounts the View's frame; `html` when it is in hand already (a version that waited), else read. */
   const start = async (ready?: { html: string; version: number }) => {
     if (gone) return;

@@ -182,9 +182,10 @@ export function editViewBrief(v: ViewRow, projectName: string | null, picked: Pi
   };
 }
 
-export type FaultKind = "timeout" | "crash" | "navigation";
+/** `silent`: it stopped answering, with no error told: it hung, or went somewhere, and which is not known. */
+export type FaultKind = "timeout" | "crash" | "navigation" | "silent";
 
-const FAULT_KINDS: ReadonlySet<string> = new Set<string>(["timeout", "crash", "navigation"] satisfies FaultKind[]);
+const FAULT_KINDS: ReadonlySet<string> = new Set<string>(["timeout", "crash", "navigation", "silent"] satisfies FaultKind[]);
 
 /**
  * `errors` is counted, never quoted: what a View threw or logged is its own text, read by the agent through
@@ -195,7 +196,8 @@ export function fixViewBrief(v: ViewRow, projectName: string | null, kind: Fault
   const ver = safeVersion(v.version);
   const safeKind: FaultKind = typeof kind === "string" && FAULT_KINDS.has(kind) ? kind : "crash";
   const errCount = Array.isArray(errors) ? errors.length : 0;
-  const what = safeKind === "timeout" ? "It did not finish loading" : safeKind === "navigation" ? "It tried to leave its frame" : "It stopped with an error";
+  // Nothing is claimed of a silent one: what was seen is in the diagnostics the context names.
+  const what = safeKind === "timeout" ? "It did not finish loading" : safeKind === "navigation" ? "It tried to leave its frame" : safeKind === "crash" ? "It stopped with an error" : null;
   const context = [
     `View: ${v.id} (version ${ver}, slug \`${safeSlug(v.slug)}\`).`,
     `Fault: ${safeKind}${errCount ? ` (${errCount} ${errCount === 1 ? "error" : "errors"} reported)` : ""}.`,
@@ -210,7 +212,7 @@ export function fixViewBrief(v: ViewRow, projectName: string | null, kind: Fault
     facts: [
       ["Sidebar", sidebarName(projectName)],
       ["Version", `v${ver}`],
-      ["What happened", what],
+      ...(what ? ([["What happened", what]] as Array<[string, string]>) : []),
     ],
     instruction: `The View “${title}” failed where it ran. Find the cause and publish a fixed version.`,
     prompt: t("views.brief.anythingToAddAboutWhatYou"),
