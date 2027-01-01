@@ -17,8 +17,8 @@
 //!   conversations (`assistant::is_open_home_thread`).
 //!
 //! And no new thread is started past `ROOT_DEPTH` (`run::lineage_has_room`,
-//! in `thread.create` and `hub.helper_wanted`), so a chain the record makes
-//! now always keeps its real root; removed threads in the chain count, and
+//! in `thread.create`, `hub.helper_wanted` and `thread.fork`), so a chain
+//! the record makes now always keeps its real root; removed threads in the chain count, and
 //! an unseen parent is still refused as one that is not there first. One
 //! started under a chain that names a parent not there is behind the same
 //! unknown wall, never open work.
@@ -40,17 +40,28 @@ use serde_json::{json, Value};
 const GHOST: &str = "thr_01JD0000000000000000000000";
 const SENDBLUE: &str = "dev.pill.sendblue";
 const OWNER_PHONE: &str = "+1 555 0100";
-const TOO_DEEP: &str = "64 parents below its root";
 
 fn command(name: &str, args: Value) -> Command {
     serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"))
 }
 
+/// A scratch folder, taken away (with everything in it) when dropped.
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A workspace on a file, so a test can write rows as an older or damaged
-/// record may hold them.
+/// record may hold them. Fields drop in the order written: the folder goes
+/// last, once the world has let go of the record (Windows removes no open
+/// file).
 struct Lab {
     w: World,
     path: PathBuf,
+    _scratch: ScratchDir,
 }
 
 fn lab(label: &str) -> Lab {
@@ -58,15 +69,7 @@ fn lab(label: &str) -> Lab {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("record.db");
-    Lab { w: World::with(pill_record::SqliteStore::open(&path).unwrap()), path }
-}
-
-impl Drop for Lab {
-    fn drop(&mut self) {
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
+    Lab { w: World::with(pill_record::SqliteStore::open(&path).unwrap()), path, _scratch: ScratchDir(dir) }
 }
 
 /// The record's rows, for `reaching_of`, a removed thread read as it was.
@@ -171,7 +174,8 @@ fn thread_count(w: &World) -> usize {
 }
 
 fn too_deep(refused: &Rejected, what: &str) {
-    assert!(matches!(refused, Rejected::Invalid { reason } if reason.contains(TOO_DEEP)), "{what}: {refused:?}");
+    let why = format!("{ROOT_DEPTH} parents below its root");
+    assert!(matches!(refused, Rejected::Invalid { reason } if reason.contains(&why)), "{what}: {refused:?}");
 }
 
 fn sent(thread: &ThreadId, text: &str) -> Command {
@@ -240,14 +244,14 @@ fn a_thread_starts_its_own_thread_root_depth_deep_and_no_deeper() {
         create.role = Some(reader.clone());
         Command::ThreadCreate(create)
     };
-    let deepest: ThreadId = made(&l.w.ok(World::agent(parent), in_reader(parent, ParentAs::Helper, "Its own, 64 deep")));
+    let deepest: ThreadId = made(&l.w.ok(World::agent(parent), in_reader(parent, ParentAs::Helper, "Its own, as deep as may be")));
     let row = l.row(&deepest);
     assert_eq!(row.parent.map(|p| p.thread).as_ref(), Some(parent), "started under the thread that asked");
     assert_eq!(l.reaching(&deepest).root.root.as_ref(), Some(&root), "{ROOT_DEPTH} deep keeps its real root");
 
     let before = thread_count(&l.w);
     for parent_as in [ParentAs::Helper, ParentAs::Handoff] {
-        let refused = l.w.refused(World::agent(&deepest), in_reader(&deepest, parent_as, "Its own, 65 deep"));
+        let refused = l.w.refused(World::agent(&deepest), in_reader(&deepest, parent_as, "Its own, one too deep"));
         too_deep(&refused, &format!("{parent_as:?} {} deep, by its parent", ROOT_DEPTH + 1));
     }
     assert_eq!(thread_count(&l.w), before, "a refused thread left a row");

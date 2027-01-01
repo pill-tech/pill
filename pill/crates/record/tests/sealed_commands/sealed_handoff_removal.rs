@@ -243,13 +243,15 @@ impl Drop for Scratch {
 
 /// A world on a file, so a test can write rows as an older or damaged
 /// record may hold them, past any check a command makes. Its folder goes
-/// when the `Scratch` does.
-fn on_file(label: &str) -> (World, std::path::PathBuf, Scratch) {
+/// when the `Scratch` does: bind it first, so it is dropped after the world
+/// has let go of the record (Windows removes no open file).
+fn on_file(label: &str) -> (Scratch, World, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("pill-sealed-handoff-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("record.db");
-    (World::with(pill_record::SqliteStore::open(&path).unwrap()), path, Scratch(dir))
+    let world = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    (Scratch(dir), world, path)
 }
 
 /// Makes `parent` (a thread or a ghost's id) the parent of `thread`, as
@@ -303,7 +305,7 @@ fn removed_for(removed: &Applied, thread: &ThreadId, reason: &str, what: &str) {
 /// standing alone as open work.
 #[test]
 fn a_handoff_past_root_depth_under_a_sealed_thread_is_removed_never_left_open() {
-    let (mut w, record, _scratch) = on_file("deep-open");
+    let (_scratch, mut w, record) = on_file("deep-open");
     let Work { audit, .. } = work(&mut w);
     let last = linked_chain(&mut w, &record, &audit, ROOT_DEPTH + 1);
     let carry = w.thread(None, "Carry far");
@@ -325,7 +327,7 @@ fn a_handoff_past_root_depth_under_a_sealed_thread_is_removed_never_left_open() 
 /// is its own project's, so it stays, standing alone, still sealed.
 #[test]
 fn a_sealed_projects_handoff_under_a_missing_chain_goes_and_one_past_root_depth_is_weighed() {
-    let (mut w, record, _scratch) = on_file("deep-sealed");
+    let (_scratch, mut w, record) = on_file("deep-sealed");
     let Work { sealed, vault, audit, .. } = work(&mut w);
     // Broken: its parent's own parent is not there.
     let middle = w.thread(None, "Middle");
@@ -349,6 +351,37 @@ fn a_sealed_projects_handoff_under_a_missing_chain_goes_and_one_past_root_depth_
     let kept = row(&w, &far).expect("a handoff past ROOT_DEPTH, wholly in its own sealed compartment, was removed");
     assert_eq!(kept.parent, None, "Far stands alone");
     assert_eq!(sealed_compartments(&w, &far), vec![sealed.clone()], "Far is still its sealed project's own");
+}
+
+/// A handoff in a sealed project, more than `ROOT_DEPTH` parents below a
+/// thread of another sealed compartment: `reaching_of` names its own
+/// compartment alone, as for one wholly inside it, so only its whole
+/// lineage (`run::sealed_through_lineage`) tells that it works in both.
+/// Alone it would leave the far one, so it goes with its parent, as sealed
+/// work; one beside it, wholly in the far compartment, stays.
+#[test]
+fn a_handoff_past_root_depth_into_another_sealed_compartment_goes() {
+    let (_scratch, mut w, record) = on_file("deep-cross");
+    let Work { sealed, vault, audit, .. } = work(&mut w);
+    let ledger = w.project("Ledger");
+    let other: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": "Other", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": ledger, "compartment": other })));
+    let last = linked_chain(&mut w, &record, &audit, ROOT_DEPTH + 1);
+    let far = w.thread(Some(&vault), "Far");
+    let far_2 = w.thread(Some(&ledger), "Far 2");
+    for (name, id, own) in [("Far", &far, &sealed), ("Far 2", &far_2, &other)] {
+        link(&w, &record, id, last.as_str(), ParentAs::Handoff);
+        let now = reaching_now(&w, id);
+        assert_eq!(sealed_in(&now).into_iter().collect::<Vec<_>>(), vec![own.clone()], "the premise: {name} names its own compartment alone");
+        assert!(unknown_wall(&now), "the premise: {name} also works on an unknown wall");
+    }
+
+    let removed = w.ok(w.member(), remove(&last));
+    assert!(row(&w, &far_2).is_none(), "a handoff that works in a far sealed compartment too was detached from it");
+    removed_for(&removed, &far_2, SEALED_GONE, "Far 2");
+    let kept = row(&w, &far).expect("a handoff wholly in the far compartment was removed");
+    assert_eq!(kept.parent, None, "Far stands alone");
+    assert_eq!(sealed_compartments(&w, &far), vec![sealed], "Far is still its sealed project's own");
 }
 
 /// What stays as before at the deepest a thread may be started: a handoff

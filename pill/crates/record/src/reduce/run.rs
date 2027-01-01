@@ -270,10 +270,10 @@ fn starters_folder_moved(ctx: &Ctx, by: Option<&Thread>, row: &Thread, named: Op
     Ok(Some(Some(own_folder_named(ctx, by, named)?)))
 }
 
-/// A thread started under `parent` keeps its whole lineage within
-/// `ROOT_DEPTH` parents: every walk up a lineage (`reaching_of`, and the
-/// sweeps of the threads under one) stops there, so a thread any deeper
-/// would have its root, and a sealed wall above, unseen. Refused when the
+/// A thread started under `parent`, or forked from it, keeps its whole
+/// lineage within `ROOT_DEPTH` parents: every walk up a lineage
+/// (`reaching_of`, and the sweeps of the threads under one) stops there, so
+/// a thread any deeper would have its root, and a sealed wall above, unseen. Refused when the
 /// parent has `ROOT_DEPTH` parents above it already, or its lineage loops
 /// or runs past them (as an older record may hold).
 fn lineage_has_room(ctx: &Ctx, parent: &Thread) -> R<()> {
@@ -12793,7 +12793,9 @@ const FORK_MARK: &str = " (fork)";
 /// turn, snooze, pin, place in its list, outcomes, helpers it waits on,
 /// questions from peers, paths on its node, versions or channel. A contact's conversation,
 /// or any channel's session, is never forked: the fork could otherwise
-/// carry their words where they never sent them.
+/// carry their words where they never sent them. Nor is one `ROOT_DEPTH`
+/// parents deep: its fork would be one deeper, its root and any sealed
+/// wall above unseen ([`lineage_has_room`]).
 pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
     let member = ctx.member("thread.fork")?;
     let source: Thread = ctx.need(a.thread.as_str())?;
@@ -12825,6 +12827,8 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
     if project.as_ref().is_some_and(|p| p.state == ProjectState::Archived) {
         return conflict("the project is archived");
     }
+    // A fork is one parent deeper than its source: never past `ROOT_DEPTH`.
+    lineage_has_room(ctx, &source)?;
     let hive = match &source.role {
         Some(role) => ctx.get::<Role>(role.as_str())?.is_some_and(|role| role.project_role == Some(ProjectRole::Hive)),
         None => false,

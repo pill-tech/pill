@@ -8,7 +8,8 @@
 //! above every one of those walks. So:
 //!
 //! - no thread is started past `ROOT_DEPTH` parents, by the member, by a
-//!   thread under itself, or as a helper its harness asks for: a thread
+//!   thread under itself, as a helper its harness asks for, or as the
+//!   member's fork of one (`thread.fork`, its source's child): a thread
 //!   exactly `ROOT_DEPTH` deep is started, one deeper is refused. Chains of
 //!   hand-offs are what nest that deep by threads' own doing: a helper more
 //!   than `HELPER_WALK_LIMIT` helpers deep already only reads, and starts
@@ -210,6 +211,37 @@ fn a_helper_is_never_started_past_root_depth() {
     assert_eq!(row(&w, &helper).parent.map(|p| p.thread), Some(shallower));
 }
 
+fn fork_of(source: &ThreadId) -> Command {
+    Command::ThreadFork(ThreadFork { thread: source.clone(), upto: None, version: None, title: None, id: None, copied: None })
+}
+
+/// The member's fork is its source's child, so it is held to the same
+/// depth: a project-less thread `ROOT_DEPTH` deep under a sealed root is
+/// not forked, where its fork's root and wall would be unseen; one a
+/// parent shallower is, its fork still wholly inside the vault, and that
+/// fork is not forked in turn.
+#[test]
+fn a_fork_is_never_made_past_root_depth() {
+    let mut w = World::new();
+    let (vault_project, vault) = sealed(&mut w, "Ledger");
+    let root = w.thread(Some(&vault_project), "Ledger root");
+    let steps = chain(&mut w, &root, ROOT_DEPTH, ParentAs::Handoff, "Ledger hand-off");
+    let (shallower, leaf) = (&steps[ROOT_DEPTH - 2], &steps[ROOT_DEPTH - 1]);
+    assert_eq!(depth(&w, leaf), Some(ROOT_DEPTH), "the premise: exactly ROOT_DEPTH parents deep");
+
+    let before = threads(&w);
+    too_deep(&w.refused(w.member(), fork_of(leaf)), "a fork of a thread ROOT_DEPTH deep");
+    assert_eq!(threads(&w), before, "a refused fork left a row");
+
+    let fork: ThreadId = made(&w.ok(w.member(), fork_of(shallower)));
+    let made_as = row(&w, &fork).parent.expect("a fork is its source's child");
+    assert_eq!((&made_as.thread, made_as.parent_as), (shallower, ParentAs::Fork));
+    assert_eq!(depth(&w, &fork), Some(ROOT_DEPTH));
+    assert_eq!(wall(&w, &fork), Wall::Sealed(vault), "ROOT_DEPTH deep, its sealed root is seen");
+    too_deep(&w.refused(w.member(), fork_of(&fork)), "a fork of the fork");
+    assert_eq!(threads(&w), before + 1, "only the fork that fits was made");
+}
+
 /// A store on disk, so its rows can be changed as an older or damaged
 /// record may hold them.
 fn on_disk(label: &str) -> (World, PathBuf) {
@@ -278,6 +310,7 @@ fn a_helper_an_older_record_holds_past_root_depth_fails_closed() {
         let seen = w.store.sees_thread_ids(&World::agent(thread), &[worker.clone(), home.clone(), root.clone(), leaf.clone()]).unwrap();
         assert!(seen.is_empty(), "{what}: it sees {seen:?}");
         too_deep(&w.refused(w.member(), under(thread, "Further still")), &format!("{what}: under it"));
+        too_deep(&w.refused(w.member(), fork_of(thread)), &format!("{what}: a fork of it"));
     }
     // The boundary: ROOT_DEPTH deep is seen by the vault's root, never by
     // open work.
