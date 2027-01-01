@@ -396,7 +396,8 @@ const THREAD = {
   // So does what is inside an enlarged live session (cua-preview.css `.lsp-big{container-type:inline-size}`, held
   // below): its children and descendants alone. `.lsp-big` itself reads the pane (no element is its own container), and
   // so do its siblings; a `.lsp-big` inside another's parentheses (`:not(.lsp-big)>…`, `:has(.lsp-big …)`) exempts
-  // nothing. Parentheses are read two deep; any deeper, the rule is caught.
+  // nothing. Parentheses are read two deep; any deeper, the rule is caught. `.cua-take` (a picture that can be taken
+  // over, CuaPreview.tsx) is only ever on an `.lsp-big`, held below (`takeStrays`), so it reads the same by that name.
   // All of it only where the query is unnamed and of the width alone (`unnamedQueries`): `@container th (…)`, a
   // `(max-height:…)` or an `(orientation:…)` never reads an unnamed `inline-size` container.
   // And so does what is inside a phone's fold, computer use's or a live session's (cua-preview.css `.cua-fold:not(.lsp)`
@@ -405,7 +406,7 @@ const THREAD = {
   own: new RegExp(
     String.raw`\.(?:ask|dlv)(?![\w-])` +
       String.raw`|^(?:\.cua-fold(?::not\(\.lsp\)|\.lsp)|\.cua-fb:has\(>\.cua-pill\))(?:\s*>\s*|\s+)[^\s+~>]` +
-      String.raw`|^(?:[^()[\]]|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\))*?\.lsp-big(?![\w-])` + // `.lsp-big`, in no parentheses or brackets
+      String.raw`|^(?:[^()[\]]|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\))*?\.(?:lsp-big|cua-take)(?![\w-])` + // either name, in no parentheses or brackets
       String.raw`(?:[^\s>+~()[\]]|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\))*` + // the rest of its compound
       String.raw`(?:\s*>\s*|\s+)[^\s+~>]`, // then a child or a descendant, no sibling
   ),
@@ -453,8 +454,15 @@ const subject = (sel) => {
 };
 /** The list a `:is(…)`, `:where(…)` or `:not(…)` holds, when the simple selector is one of `names`. */
 const listIn = (names, simple) => selItems(new RegExp(`^:(?:${names})\\((.*)\\)$`, "is").exec(simple)?.[1] ?? "");
-/** The enlarged live session's classes, as LiveSessionPreview.tsx writes them: a `.cua-big` rule reaches it too. */
-const LSP_BIG = "cua-big lsp-big";
+/**
+ * The classes of each `.lsp-big`, as LiveSessionPreview.tsx writes them and as CuaPreview.tsx does (a picture that can be
+ * taken over): a `.cua-big` rule reaches both, a `.cua-take` one the second.
+ */
+const LSP_BIGS = ["cua-big lsp-big", "cua-big lsp-big cua-take"];
+/** Every `cua-take` a source writes as a class outside the whole of `LSP_BIGS[1]`, with its line: one that may be on no
+ *  `.lsp-big`, and so in no container. A selector's `.cua-take` is no class written. */
+const takeStrays = (tsx) =>
+  tsx.replaceAll(`"${LSP_BIGS[1]}"`, '""').split("\n").filter((l) => /(?<![\w.-])cua-take(?![\w-])/.test(l)).map((l) => l.trim());
 /** The phone's folds', computer use's (CuaPreview.tsx) and a live session's: a `.cua` rule reaches both, a `.lsp` one the second. */
 const FOLDS = ["cua cua-fold", "cua cua-fold lsp"];
 /** Whether a simple selector picks the element of these classes by one: `.lsp-big`, `[class~="cua-big"]`, `[class*=lsp-]`. */
@@ -481,7 +489,8 @@ const onElement = (classes, sel) => {
   if (parts.some((p) => /^(?:::|:(?:before|after|first-line|first-letter)$)/i.test(p) || listIn("not", p).some((it) => always(classes, it)))) return false;
   return parts.some((p) => byClass(classes, p) || listIn("is|where", p).some((it) => onElement(classes, it)));
 };
-const onLspBig = (sel) => onElement(LSP_BIG, sel);
+/** A selector whose subject is either `.lsp-big` (`.cua-big[data-x]`, `.th .cua-take`). */
+const onLspBig = (sel) => LSP_BIGS.some((classes) => onElement(classes, sel));
 /** Whether a selector's subject is a preview's card or bar (`.cua-pv.lsp`, `:is(.cua-pv, .cua-bar).lsp`), never a fold. */
 const notFold = (sel) =>
   subject(sel).some((p) => {
@@ -587,6 +596,14 @@ test("the thread ratchet catches a step on any of the pane's parts that has no t
       ":not(.lsp-big .cua-hd)>.cua-h",
       ".cua:has(.lsp-big>.cua-hd)",
       ".lsp-big-other>.cua-hd",
+      // The same by its other name, `.cua-take`.
+      ".cua-take",
+      ".cua-take[data-driving]",
+      ".cua-take + .cua-hd",
+      ".cua-take ~ .cua-hd",
+      ":not(.cua-take)>.cua-hd",
+      ".cua:has(.cua-take>.cua-hd)",
+      ".cua-take-other>.cua-hd",
       // Either fold itself (no element is its own container), its sibling, a fold not said which, and a button with no pill.
       ".cua-fold:not(.lsp)",
       ".cua-fold:not(.lsp)+.cua-hd",
@@ -618,23 +635,35 @@ test("the thread ratchet catches a step on any of the pane's parts that has no t
   // Nor is what is inside an enlarged live session: it reads `.lsp-big`, its own container.
   for (const sel of [".lsp-big>.cua-hd", ".lsp-big .cua-hd", ".lsp-big[data-foo] > .cua-hd", ".th .lsp-big:not(.a, :is(.b))>.cua-hd", ".lsp-big>.cua-hd + .cua-pic"])
     assert.deepEqual(probe("thread/zz/probe.css", `@container (max-width:520px){${sel}{padding:0}}`), [], `${sel} reads .lsp-big`);
+  for (const q of ["(max-width:520px)", "(max-width:340px)"])
+    for (const sel of [".cua-take>.cua-hd", ".cua-take .cua-tools>.btn", ".cua-take[data-driving] > .cua-hd"])
+      assert.deepEqual(probe("thread/zz/probe.css", `@container ${q}{${sel}{padding:0}}`), [], `${sel} reads .lsp-big, ${q}`);
   for (const sel of [".cua-fold:not(.lsp)>.cua-fh", ".cua-fold:not(.lsp) .cua-stop", ".cua-fold.lsp>.cua-fh>.cua-fb>.ic", ".cua-fold.lsp .cua-fh", ".cua-fb:has(>.cua-pill)>.ic"])
     assert.deepEqual(probe("thread/zz/probe.css", `@container (max-width:327px){${sel}{padding:0}}`), [], `${sel} reads the fold`);
   // That container answers an unnamed query of the width alone, however it is written. Asked another's name, or anything
   // but the width, what is inside it is caught as the pane's.
-  const inside = (q) => probe("thread/zz/probe.css", `@container ${q}{.lsp-big>.cua-hd,.th .ask .msg,.th .dlv .msg{padding:0}}`);
+  const inside = (q) => probe("thread/zz/probe.css", `@container ${q}{.lsp-big>.cua-hd,.cua-take>.cua-hd,.th .ask .msg,.th .dlv .msg{padding:0}}`);
   for (const q of ["(max-width:520px)", "(width < 520px)", "(300px <= width < 520px)", "(min-width:300px) and (max-width:520px)", "(max-inline-size:32.5rem)", "(max-width:calc(10px + 2em))", "not (max-width:520px)"])
     assert.deepEqual(inside(q), [], `${q} reads their own container`);
   for (const q of ["th (max-width:520px)", "(max-height:400px)", "(height < 400px)", "(orientation:landscape)", "(min-aspect-ratio:1/1)", "(max-width:520px) and (max-height:400px)", "not (max-height:400px)", "th not (max-width:520px)"])
-    assert.equal(inside(q).length, 3, `${q} never reads their own container`);
+    assert.equal(inside(q).length, 4, `${q} never reads their own container`);
   // Another screen's parts are drawn in no thread, whatever the query.
   assert.deepEqual(probe("design/zz-probe.css", "@container th (max-height:400px){.th:where(.s10h) .msgs{gap:0}}"), [], "Home's, not a thread's");
   // In a list, each selector stands alone: the one that is `.lsp-big` itself is still caught.
   assert.equal(probe("thread/zz/probe.css", "@container (max-width:520px){.lsp-big>.cua-hd,.lsp-big{padding:0}}").length, 1, "a list exempts only what is inside");
 });
 
-test("a rule that makes `.lsp-big` no size container is caught by either class, in a list, nested, and by `all`", () => {
-  assert.ok(src("thread/LiveSessionPreview.tsx").includes(`class="${LSP_BIG}"`), "the element's classes, as the check reads them");
+test("a rule that makes `.lsp-big` no size container is caught by any of its classes, in a list, nested, and by `all`", () => {
+  assert.ok(src("thread/LiveSessionPreview.tsx").includes(`class="${LSP_BIGS[0]}"`), "a live session's classes, as the check reads them");
+  assert.ok(src("thread/CuaPreview.tsx").includes(`"${LSP_BIGS[1]}"`), "a picture's that can be taken over, as the check reads them");
+  // `.cua-take` stands for `.lsp-big` in THREAD.own: no source writes it without, and one file alone writes it.
+  const tsx = readdirSync(resolve(here, "../src"), { recursive: true }).map(String).filter((f) => f.endsWith(".tsx")).map((f) => ({ name: f.split("\\").join("/"), text: readFileSync(resolve(here, "../src", f), "utf8") }));
+  assert.deepEqual(tsx.flatMap((f) => takeStrays(f.text).map((l) => `${f.name} ${l}`)), [], "no `cua-take` is written without `lsp-big`");
+  assert.deepEqual(tsx.filter((f) => f.text.includes(`"${LSP_BIGS[1]}"`)).map((f) => f.name), ["thread/CuaPreview.tsx"], "the one file that writes it");
+  for (const l of ['class="cua-take"', 'class="cua-big cua-take"', 'class={on() ? "cua-big lsp-big cua-take" : "cua-big cua-take"}', 'classList={{ "cua-take": on() }}', "class={`cua-big ${on() ? 'cua-take' : ''}`}"])
+    assert.equal(takeStrays(`<div\n  ${l}\n>`).length, 1, `${l} is caught`);
+  for (const l of ['class={on() ? "cua-big lsp-big cua-take" : "cua-big"}', 'el.closest(".cua-take")', 'class="cua-take-other"'])
+    assert.deepEqual(takeStrays(l), [], `${l} is not`);
   for (const css of [
     ".lsp-big{container:none}",
     ".lsp-big{container-type:normal}",
@@ -661,6 +690,11 @@ test("a rule that makes `.lsp-big` no size container is caught by either class, 
     '.th>[class~="lsp-big"]{all:unset}',
     "[class*='lsp-']{container:none}",
     '[class="CUA-BIG LSP-BIG" i]{container:none}',
+    // A picture's that can be taken over, by `.cua-take`; and a live session's, by what leaves that one out.
+    ".cua-take{container:none}",
+    ".cua-take{all:unset}",
+    "[class~=cua-take]{container-type:normal}",
+    ".cua-big:not(.cua-take){container:none}",
     // Nested, with `&` or without, in a list, in an at-rule, two deep.
     ".th{.lsp-big{container:none}}",
     ".th{color:red;>.lsp-big{container:none}gap:0}",
@@ -685,6 +719,7 @@ test("a rule that makes `.lsp-big` no size container is caught by either class, 
     ".lsp-big:after{all:unset}",
     ".lsp-big::part(x):hover{all:unset}",
     ".cua-big:not(.lsp-big){container:none}",
+    ".cua-take>.cua-hd{container:none}",
     ".cua-big:not(.x, [class~=lsp-big]){container:none}",
     "[class=cua-big]{container:none}",
     "[class~=lsp-bigger]{container:none}",
