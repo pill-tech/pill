@@ -1356,12 +1356,21 @@ class Browser {
     for (let i = 0; i < 5; i++) {
       await new Promise((r) => setImmediate(r));
       for (const t of this.open)
-        for (const { key, newValue, late } of t.queue.splice(0)) {
-          if (!late && newValue === null) t.view.removeItem(key);
-          else if (!late) t.view.setItem(key, newValue);
-          if (!t.frozen) t.window.dispatchEvent(Object.assign(new Event("storage"), { key, newValue, storageArea: t.global.localStorage }));
-        }
+        for (const told of t.queue.splice(0)) this.#tell(t, told);
     }
+  }
+  #reach(t, { key, newValue, late }) {
+    if (!late && newValue === null) t.view.removeItem(key);
+    else if (!late) t.view.setItem(key, newValue);
+  }
+  #tell(t, told) {
+    this.#reach(t, told);
+    if (!t.frozen) t.window.dispatchEvent(Object.assign(new Event("storage"), { key: told.key, newValue: told.newValue, storageArea: t.global.localStorage }));
+  }
+  /** Told of the first `most` changes only: its view of the store has the rest before it is told of them. */
+  ahead(t, most) {
+    for (const told of t.queue.splice(0, most)) this.#tell(t, told);
+    for (const told of t.queue) this.#reach(t, told), (told.late = true);
   }
   /** An older copy of the store put back, under every tab. */
   rollBack(copy) {
@@ -2085,7 +2094,12 @@ async function played(which, steps) {
     close: (n) => b.close(at[n]),
     kill: (n) => b.kill(at[n]),
     clockBack: () => (clock -= 60 * 60_000),
+    // The step after it is at the very time of the one before.
+    sameMoment: () => void (clock -= 20),
+    ahead: (n, most = 0) => b.ahead(at[n], most),
     roomFor: (most) => ((b.d.local.draftsOnly = true), (b.d.local.room = most)),
+    full: (but = 0) => (b.fill(), (b.d.local.room += but)),
+    roomAgain: () => (b.d.local.room = Infinity),
     // For every window there is by then: opened again by none of them.
     journalDies: () => ((b.d.idb.refused = true), (b.d.idb.lost = Infinity)),
   };
@@ -2254,6 +2268,9 @@ test("an older copy put back, then words typed in one window: another that hears
   await played("typed over a draft just thrown away", [
     ["open", "journal"], ["open", "journal"], ["copy"], ["soon", "clear", 1, HOME], ["soon", "putBack"], ["kill", 1], ["soon", "type", 0, HOME, "typed since"],
   ]);
+  await played("thrown away in a window still open, its time told after the words", [
+    ["soon", "open", "journal"], ["soon", "open", "journal"], ["soon", "copy"], ["soon", "clear", 1, THREAD], ["soon", "putBack"], ["soon", "type", 0, THREAD, "typed since"],
+  ]);
 });
 
 test("an older copy put back before a window hears of the last write: what the copy holds is not taken for that write", async () => {
@@ -2283,6 +2300,9 @@ test("an older copy put back, then words typed in a window that only heard of th
 test("an older copy put back, then the very words it holds typed: they stand over the later ones heard of", async () => {
   await played("heard of from another window", [
     ["open", "journal"], ["type", 0, PROJECT, "first"], ["open", "journal"], ["copy"], ["type", 1, PROJECT, "second"], ["putBack"], ["type", 0, PROJECT, "first"],
+  ]);
+  await played("thrown away in another window", [
+    ["open", "journal"], ["open", "journal"], ["type", 0, THREAD, "first"], ["copy"], ["clear", 1, THREAD], ["putBack"], ["type", 0, THREAD, "first"],
   ]);
 });
 
@@ -2399,6 +2419,66 @@ test("an older copy a window with no journal wrote on, another such window's wor
   await played("both typing on", [
     ["soon", "open", "none"], ["soon", "type", 0, THREAD, "first"], ["soon", "open", "none"], ["soon", "copy"], ["soon", "type", 1, HOME, "kept"], ["soon", "clear", 0, PROJECT], ["soon", "putBack"],
     ["soon", "open", "journal"], ["soon", "type", 0, THREAD, "second"], ["type", 1, THREAD, "typed last"],
+  ]);
+});
+
+test("an older copy put back, holding a draft another window threw away: one that heard of it does not say it was written since", async () => {
+  await played("signed out there", [
+    ["open", "none"], ["open", "none"], ["type", 0, HOME, "signed out"], ["copy"], ["signOut", 1], ["kill", 1], ["putBack"], ["open", "journal"], ["type", 0, PROJECT, "typed since"], ["awayAndBack", 0],
+  ]);
+  // No window hears of words typed just as the store has them: only that something was written.
+  await played("the very words typed again in the other window", [
+    ["open", "none"], ["open", "journal"], ["type", 1, THREAD, "the same"], ["copy"], ["signOut", 1], ["putBack"], ["type", 1, THREAD, "the same"], ["type", 0, PROJECT, "typed since"], ["awayAndBack", 0],
+  ]);
+});
+
+test("words typed in another window, in the store before this one is told of them: writing here does not say they are older", async () => {
+  await played("typed in a window with no journal", [
+    ["open", "journal"], ["open", "journal"], ["open", "none"], ["type", 0, HOME, "first"], ["atOnce", "type", 2, HOME, "typed since"], ["atOnce", "ahead", 1], ["atOnce", "type", 1, PROJECT, "typed here"],
+  ]);
+  await played("thrown away in a window with no journal", [
+    ["open", "journal"], ["open", "journal"], ["open", "none"], ["type", 0, HOME, "first"], ["atOnce", "clear", 2, HOME], ["atOnce", "ahead", 1], ["atOnce", "type", 1, PROJECT, "typed here"],
+  ]);
+  await played("typed in a window with its journal, not journaled before the next is opened", [
+    ["open", "journal"], ["open", "none"], ["type", 0, PROJECT, "first"], ["atOnce", "type", 0, PROJECT, "typed since"], ["atOnce", "ahead", 1], ["atOnce", "type", 1, HOME, "typed here"], ["open", "journal"],
+  ]);
+  // Hearing of the one moves this window's own time past the other's. The window typed in goes before its journal has it.
+  await played("typed since a sign-out, the sign-out alone heard of", [
+    ["open", "journal"], ["open", "journal"], ["atOnce", "type", 1, THREAD, "signed out"], ["soon", "open", "none"], ["atOnce", "signOut", 1], ["atOnce", "type", 0, THREAD, "typed since"],
+    ["atOnce", "ahead", 2, 3], ["atOnce", "type", 2, HOME, "typed here"], ["atOnce", "ahead", 1], ["kill", 0],
+  ]);
+  // Neither has heard of the other, so both writes have one time.
+  await played("typed in two windows at one moment, the first alone heard of", [
+    ["open", "none"], ["open", "none"], ["open", "journal"], ["atOnce", "type", 2, PROJECT, "first"], ["atOnce", "sameMoment"], ["atOnce", "type", 0, PROJECT, "typed since"],
+    ["atOnce", "ahead", 1, 3], ["atOnce", "type", 1, THREAD, "typed here"],
+  ]);
+});
+
+test("signed out, the clock set back: words typed in a window opened since are kept by one that missed them", async () => {
+  await played("no store put back", [
+    ["open", "none"], ["open", "journal"], ["signOut", 1], ["open", "none"], ["freeze", 0], ["clockBack"], ["type", 2, THREAD, "typed since"],
+  ]);
+  await played("typed in one that missed the sign-out", [
+    ["open", "none"], ["open", "journal"], ["freeze", 0], ["open", "journal"], ["signOut", 1], ["clockBack"], ["show", 0], ["type", 0, PROJECT, "typed since"], ["show", 2],
+  ]);
+  // Numbered past the sign-out by a window that read its journal, it is an older copy all the same.
+  const older = [
+    ["open", "none"], ["open", "none"], ["type", 1, THREAD, "signed out"], ["type", 0, HOME, "signed out too"], ["copy"], ["signOut", 1], ["open", "none"], ["putBack"], ["open", "journal"],
+  ];
+  await played("an older copy put back, numbered again", [...older, ["show", 2]]);
+  await played("and typed on since in another window", [...older, ["open", "none"], ["clockBack"], ["type", 4, PROJECT, "typed since"], ["show", 2]]);
+});
+
+test("the store full, then room again: words a window puts back are not taken for newer than those typed since in another", async () => {
+  await played("put back as it is shown", [
+    ["open", "journal"], ["open", "none"], ["full"], ["type", 1, HOME, "first"], ["type", 0, HOME, "typed over it"], ["roomAgain"], ["awayAndBack", 1], ["show", 0],
+  ]);
+  await played("signed out meanwhile, unheard", [
+    ["open", "none"], ["open", "journal"], ["full"], ["type", 0, HOME, "signed out"], ["signOut", 1], ["roomAgain"], ["type", 0, PROJECT, "typed since"], ["awayAndBack", 0], ["freeze", 1],
+  ]);
+  // Names and words short enough for what room there is, when they were written too long for it.
+  await played("no room to say when words were written", [
+    ["open", "journal"], ["open", "none"], ["copy"], ["signOut", 0], ["full", 20], ["type", 1, "P", "here"], ["putBack"], ["type", 0, "H", "w1"], ["roomAgain"], ["awayAndBack", 1],
   ]);
 });
 

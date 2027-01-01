@@ -214,11 +214,14 @@ const nextGen = () => (memGen = Math.max(memGen, readGen()) + 1);
 const storeAt = () => asCount(Number(rawOf("localStorage", AT_KEY)));
 /** The latest write's time this page knows. */
 let memAt = storeAt();
+/** The latest write this page made, or was told the time of: the store's being later, one is still to be heard of. `memAt`
+ *  does not tell, moved on as each write is heard. */
+let toldAt = memAt;
 /** The time now, after every write before it, in any tab, though the device's clock was set back since. */
 const timeNow = () => Math.max(Date.now(), memAt + 1, storeAt() + 1);
 /** The time of a write made now. */
 function nextAt(): number {
-  memAt = timeNow();
+  toldAt = memAt = timeNow();
   try {
     store("localStorage")?.setItem(AT_KEY, String(memAt));
   } catch {
@@ -501,11 +504,27 @@ function noticeBack(): void {
   if (!astray && wipedGen !== null && hasJournal() && readGen() < seenGen) void reconcile();
 }
 
+/** When another tab last wrote what changed nothing here, no name heard with it: the very words the store held, say. */
+let unnamedAt = 0;
+/** Before this page says when each name was written: one only heard of, where the store holds something else, is back from an
+ *  older copy, and is said no later than the write heard of was made. `unread` has when that was heard, which is later.
+ *  Not where the store may be the newer: `kept`, its own list, says the name written then or since (two windows can write at
+ *  one moment), or its last write is one this page has yet to hear of. */
+function dateHeard(u: Unread, kept: Unread | null): void {
+  if (storeAt() > toldAt) return;
+  for (const [name, at] of u.names) {
+    const r = known.get(name);
+    if (!r || r.at || !r.dated || at <= r.seen! || unnamedAt > r.seen! || (kept?.names.get(name) ?? 0) >= r.seen!) continue;
+    if (rawAny(name) !== r.value) u.names.set(name, r.seen!);
+  }
+}
+
 /** Puts the member's own write in the store. */
 function putMember(name: string, value: string | null): boolean {
   noticeBack();
   mendUnread(name);
-  mergeUnread();
+  const kept = mergeUnread();
+  if (unread) dateHeard(unread, kept);
   return putNoted(name, value, timeNow());
 }
 
@@ -529,8 +548,9 @@ const isBare = (key: string) => [WORDS, CITES, NOTES, REFS].every((p) => read(p 
 /** Keeps `value` under `name`, or drops it (null). `asked`: the member threw it away, journaled whatever is held here. */
 function write(name: string, value: string | null, asked = false): void {
   if (value === null) return drop(name, asked);
-  // Shown from an older copy put back since, what this page knows is later: words typed as that copy has them are news.
-  if (read(name) === value && (known.get(name)?.value ?? value) === value) return;
+  // Shown from an older copy put back since, what this page knows is later, thrown away too: words typed as that copy has
+  // them are news.
+  if (read(name) === value && (!known.has(name) || known.get(name)!.value === value)) return;
   const began = !quiet && isBare(keyOf(name));
   cache.set(name, value);
   noteWrite(name, value, noteKept(name, putMember(name, value)));
@@ -682,7 +702,9 @@ async function reconcile(): Promise<void> {
     const theirs: Written | undefined = got?.records.get(name);
     let r = known.get(name);
     // With no journal to say so: never seen here, in a store last written before every draft was thrown away, and not since.
-    if (!got && !r && owedAt > 0 && owedAt < out.at && (saidAt(said, name) ?? 0) <= out.at && rawAny(name) !== null) putRight(name, null);
+    // Said to be written in a copy numbered since then, it was: the clock was set back.
+    const sinceOut = !!kept && kept.gen >= out.gen && kept.names.has(name);
+    if (!got && !r && !sinceOut && owedAt > 0 && owedAt < out.at && (saidAt(said, name) ?? 0) <= out.at && rawAny(name) !== null) putRight(name, null);
     const raw = rawAny(name);
     if (theirs) memAt = Math.max(memAt, theirs.at);
     // As old as the copy the journal was last read beside, or written since: by a name said, or one changed since.
@@ -772,14 +794,16 @@ function hearOut(said: Unread | null): void {
 }
 
 /** The names just heard of from another tab, when they were written and their number still to come: it says those after the
- *  words, and each change is told of on its own. */
-const undated = new Set<string>();
+ *  words, and each change is told of on its own. With each, whether it was said to be from before what this page knows. */
+const undated = new Map<string, boolean>();
 
 /** When another tab's last write was made: what was heard of it was written by then, and what is written here is later. */
 function hearAt(at: number): void {
   if (!at) return;
   memAt = Math.max(memAt, at);
-  for (const name of undated) {
+  toldAt = Math.max(toldAt, at);
+  if (!undated.size) unnamedAt = at;
+  for (const name of undated.keys()) {
     const r = known.get(name);
     if (r?.seen) [r.seen, r.dated] = [Math.min(r.seen, at), true];
     if (r && astray) early.add(name);
@@ -787,14 +811,15 @@ function hearAt(at: number): void {
 }
 
 /** The number of another tab's last write: what was heard of it is as new as that, the store too, unless this page has written
- *  over the number since. Lower than one seen before, the other tab counts from an older copy: it says nothing here. */
+ *  over the number since. Lower than one seen before, the other tab counts from an older copy: it says nothing here. Nor does
+ *  it of older words that tab put back, the store having room again: a new write's time is told before its number. */
 function hearGen(gen: number): void {
   const back = gen < seenGen;
   const at = readGen();
   if (at >= gen || at !== ownGen) seenGen = Math.max(seenGen, gen);
-  for (const name of undated) {
+  for (const [name, older] of undated) {
     const r = known.get(name);
-    if (r && !r.at && !back) r.gen = Math.max(r.gen, gen);
+    if (r && !r.at && !back && (r.dated || !older)) r.gen = Math.max(r.gen, gen);
   }
   undated.clear();
 }
@@ -827,10 +852,12 @@ if (typeof window !== "undefined") {
     const raw = rawAny(e.key);
     // Told late, of a write this page has written over since; or of the same words.
     if (known.has(e.key) && known.get(e.key)!.value === raw) return void behind.delete(e.key);
+    const had = known.get(e.key);
+    const older = (saidAt(readUnread(), e.key) ?? Infinity) < Math.max(had?.at || had?.seen || 0, out.at);
     adopt(e.key, raw, readGen());
     // The store went back before this was heard of: what it holds is not what was written.
     const holds = e.newValue === raw;
-    if (holds) undated.add(e.key);
+    if (holds) undated.set(e.key, older);
     if (wipedGen === null) early.add(e.key);
     cache.delete(e.key);
     bump(e.key);
