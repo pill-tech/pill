@@ -393,16 +393,16 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     () => props.ready?.() ?? true,
     () => (props.settled ? props.settled() : hubSaidFeatures()),
   );
-  const speeds = () => props.allowSpeed !== false;
+  // Each read once, here: a screen may give one as a condition (`clear={allows() ? words() : undefined}`), a getter that
+  // makes a memo each time it is read, and read from the box's ref (`size`) that halts a development build.
+  const speeds = createMemo(() => props.allowSpeed !== false);
+  const clear = createMemo(() => props.clear);
   const value = createMemo(() => {
     const v = readValue(props.value);
     if (!speeds()) delete v.speed;
     if (!sources()) delete v.source;
     return v;
   });
-  // Read once, here: a screen gives it as a condition (`clear={allows() ? words() : undefined}`), a getter that makes a
-  // memo each time it is read, and read from the box's ref (`size`) that halts a development build.
-  const clear = createMemo(() => props.clear);
   // Shut, the chip reads only its own row: through the screen's lookups where it has them (a map read), else a walk.
   // Open, the row in what it offers; a saved model it does not offer (a narrower picker's) keeps the row the shut chip
   // showed, so the chip's mark does not change as it opens.

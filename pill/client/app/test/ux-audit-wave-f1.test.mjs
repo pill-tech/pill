@@ -181,9 +181,15 @@ test("UX-29: a mascot mounted in a popover not yet shown is looked at again as i
 
 test("UX-37(1): the picker is the height of the view it shows, the dock's room held only while the dock shows", () => {
   const mp = source("kit/ModelPicker.tsx");
-  // `clear` is read once, in the picker's body: `size` runs from the box's ref, where reading a conditional prop halts a
-  // development build (dev-build.test.mjs opens one).
+  // `clear` and `allowSpeed` are each read once, in the picker's body: `size` runs from the box's ref, where reading a
+  // conditional prop halts a development build (dev-build.test.mjs opens one with a conditional `clear`). So `size` reads
+  // no prop itself, and nothing else in the picker reads `allowSpeed` past its memo.
   assert.match(mp, /const clear = createMemo\(\(\) => props\.clear\);/);
+  assert.match(mp, /const speeds = createMemo\(\(\) => props\.allowSpeed !== false\);/);
+  assert.equal(mp.match(/props\.allowSpeed\b/g)?.length, 1);
+  const size = /\n  const size = \(\) => \{\n([\s\S]*?)\n  \};\n/.exec(mp)?.[1];
+  assert.ok(size?.includes("speeds()"), "the box's sizing, whole");
+  assert.doesNotMatch(size, /\bprops\b/);
   assert.match(mp, /let n = viewRows\(rs, view, stars, !!clear\(\)\);/);
   assert.match(mp, /box\.style\.setProperty\("--u-mp-rows", String\(n\)\);/);
   // The dock's room by what it holds (Slice 4 speed tiers, kit/modelPick.ts `dockKind`/`DOCK_ROOM`): the stylesheet's own
