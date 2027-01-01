@@ -4373,8 +4373,9 @@ fn new_project_hands_over(mine: &Reaching, a: &ProjectCreate) -> R<()> {
 /// never a built-in role, a project's hive or workhorse, or one with
 /// threads, a gate or items), a project's repositories as written
 /// (`project::repos_ok`: no key in an address), a member's own screens
-/// ([`ui_prefs_checked`]), and what a Mac keeps out of Spotlight
-/// (`spotlight::changes`). Nothing is written;
+/// ([`ui_prefs_checked`]), what a Mac keeps out of Spotlight
+/// (`spotlight::changes`), and a folder of past sessions' path and harness
+/// (`setup::source_add_checked`). Nothing is written;
 /// anything else is checked by his yes, as before.
 fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command, directed: bool) -> R<()> {
     match command {
@@ -4413,6 +4414,7 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // before (`machines_seen`).
         Command::NodeSpotlightConfigure(a) => super::spotlight::changes(ctx, a).map(drop),
         Command::NodeSpotlightRefresh(a) => super::spotlight::refresh_checked(ctx, a),
+        Command::SourceAdd(a) => super::setup::source_add_checked(ctx, a),
         // The ask keeps the command as sent: an address with a key in it is
         // refused now, never kept in one nor shown there.
         Command::ProjectSetRepos(a) => super::project::repos_ok(&a.repos),
@@ -7677,12 +7679,17 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
         }
     } else if let Command::SourceAdd(_) = &command {
         // A folder added since, or there all along with its path written
-        // another way: nothing is left to add, so the ask is closed, never
-        // left open on a yes that cannot run. `source.add` writes nothing
-        // before it refuses.
+        // another way, leaves nothing to add; one whose harness was removed
+        // since it was asked (`proposal_checked` refuses one unknown then)
+        // can no longer be added as asked. No yes could run either, so the
+        // ask is closed. What is refused for how this yes was given (the
+        // hub's local key, for another machine's folder:
+        // `direct::held_to_a_device`) leaves it open, for a yes from a
+        // paired device. `source.add` writes nothing before it refuses.
         match super::run(ctx, &command) {
             Ok(_) => {}
             Err(Stop::No(Rejected::Exists { .. })) => return source_add_lapsed(ctx, ask, at, &command),
+            Err(Stop::No(why @ Rejected::Invalid { .. })) => return setting_refused(ctx, ask, at, &command, None, &why.to_string()),
             Err(other) => return Err(other),
         }
     } else {
@@ -8004,7 +8011,8 @@ fn asked_again_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Comman
 /// A setting other than a routine's or a role's whose yes the record
 /// refused when weighed again as the thread that asked (`asked_again`):
 /// what it names, or the project it is in, is no longer the thread's to
-/// use since it asked. Not done; the member is told so, and the thread
+/// use since it asked. Also a folder of past sessions whose harness was
+/// removed since (`apply_answered`). Not done; the member is told so, and the thread
 /// told why (`why`, as it reads it), by the command it sent, never by a
 /// row's name, in the words the hub uses for a yes it could not do
 /// (`ask::answer_used`). A job is told it did not start, so its thread

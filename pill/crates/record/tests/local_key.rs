@@ -2146,6 +2146,33 @@ fn with_no_machine_of_its_own_everything_runs_elsewhere() {
     }
 }
 
+/// A yes to a thread's folder on another machine is a paired device's. Given
+/// with the local key alone it is refused and the ask stays open, whether or
+/// not the folder could still be added; a device's then adds it, or closes the
+/// ask once its harness is gone.
+#[test]
+fn the_local_keys_yes_to_a_folder_elsewhere_leaves_its_ask_open() {
+    for gone in [false, true] {
+        let mut on = wide(true);
+        let folder = command("source.add", json!({ "node": on.other, "path": "/home/sam/more", "format": { "kind": "harness", "harness": "acp.offered" } }));
+        let raised = on.w.ok(World::agent(&on.thread), folder);
+        let yes = || command("ask.answer", yes_to(&raised));
+        let Output::Raised { ask } = &raised.output else { panic!("asked of him: {:?}", raised.output) };
+        if gone {
+            let m = on.w.member();
+            on.w.ok(m, command("harness.remove", json!({ "harness": "acp.offered" })));
+        }
+        for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, yes()), "a folder on another machine");
+        let open = on.w.ask(&ask.id);
+        assert!(open.state == AskState::Open && open.parts[0].answer.is_none(), "harness gone: {gone}: {open:?}");
+
+        let phone = on.phone.clone();
+        as_him(&mut on.w, &phone, yes());
+        let now = on.w.ask(&ask.id).state;
+        assert_eq!(now, if gone { AskState::Withdrawn } else { AskState::Answered }, "harness gone: {gone}");
+    }
+}
+
 /// Added by the local key as Pill offers it, a harness is as it was offered.
 /// Added again so, it is only told that it is there, and with anything changed
 /// it is a device's to add; as is one taken out, which is no more offered.

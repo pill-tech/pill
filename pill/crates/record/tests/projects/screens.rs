@@ -316,6 +316,73 @@ fn a_yes_to_a_folder_there_already_closes_its_ask_and_says_no_kept_path() {
     }
 }
 
+/// A thread's folder is asked of the member only as one that could be
+/// added: its path named, and its harness known to the record, or read for
+/// its usage alone. Any other is refused to the thread, and no ask is raised.
+#[test]
+fn a_folder_of_no_known_harness_is_refused_to_a_thread_and_never_asked() {
+    let mut w = World::new();
+    w.harness("codex");
+    let studio = homed(&mut w, "Studio", "a", Some("/Users/ana"));
+    let launch = w.project("Spring launch");
+    let talk = w.discussion(&launch, "The press kit");
+    let read_as = |harness: &str, path: &str| {
+        Command::SourceAdd(SourceAdd { node: studio.clone(), path: path.into(), name: "Past work".into(), format: SourceFormat::Harness { harness: harness.into() }, project: None })
+    };
+    for (harness, path, says) in [("some-other-tool", "~/.other/sessions", "`some-other-tool` is not a harness the record knows"), ("codex", " ", "the folder's path")] {
+        match w.refused(World::agent(&talk), read_as(harness, path)) {
+            Rejected::Invalid { reason } => assert!(reason.contains(says), "{harness} at {path:?}: {reason}"),
+            other => panic!("{harness} at {path:?}: {other:?}"),
+        }
+    }
+    assert!(w.store.all::<Ask>().unwrap().is_empty(), "nothing is asked of the member");
+
+    for harness in ["codex", "hermes"] {
+        let asked = w.ok(World::agent(&talk), read_as(harness, &format!("~/.{harness}/sessions")));
+        assert!(matches!(asked.output, Output::Raised { .. }), "{harness}: {:?}", asked.output);
+    }
+}
+
+/// A harness removed after a thread asked for a folder of its sessions: the
+/// member's yes can add nothing, so the ask is closed, its yes spent, and
+/// the thread told why. It is never left open on a yes that can't run.
+#[test]
+fn a_yes_to_a_folder_whose_harness_is_gone_closes_its_ask_and_says_why() {
+    let mut w = World::new();
+    w.harness("codex");
+    let studio = homed(&mut w, "Studio", "a", Some("/Users/ana"));
+    let launch = w.project("Spring launch");
+    let talk = w.discussion(&launch, "The press kit");
+    let asked = w.ok(World::agent(&talk), codex_at(&studio, "~/.codex/sessions"));
+    let Output::Raised { ask } = asked.output else { panic!("asked of the member: {:?}", asked.output) };
+    w.ok(w.member(), Command::HarnessRemove(OnHarness { harness: "codex".into() }));
+
+    let yes = Command::AskAnswer(AskAnswer {
+        retention_sources: Default::default(),
+        note_files: Vec::new(),
+        note_stored: Vec::new(),
+        note_refs: Vec::new(),
+        kept_files: Vec::new(),
+        ask: ask.id.clone(),
+        part: ask.parts[0].id.clone(),
+        value: AnswerValue::Yes,
+        through: "the app".into(),
+        note: String::new(),
+        expect_rev: None,
+    });
+    let said = w.ok(w.member(), yes);
+
+    let closed = w.ask(&ask.id);
+    assert_eq!(closed.state, AskState::Withdrawn);
+    assert!(closed.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "the yes is spent");
+    let note = closed.withdrawn.as_ref().map(|w| w.note.clone()).unwrap_or_default();
+    assert!(note.contains("can no longer be done as it was asked"), "{note}");
+    assert!(events_of(&said.events, EventKind::SettingChanged).is_empty(), "nothing changed");
+    assert!(paths_on(&w, &studio).is_empty(), "nothing is added");
+    let told: Vec<String> = w.store.find::<Thread>(talk.as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
+    assert!(told.iter().any(|text| text.starts_with("Your change (`source.add`) was not made: ") && text.contains("`codex` is not a harness the record knows")), "{told:?}");
+}
+
 /// Only a machine's own home, as it said it, is its `~`: another account's
 /// folder, one whose name starts the same, and another machine's are folders
 /// of their own, and so is every path on a machine that says no home. The

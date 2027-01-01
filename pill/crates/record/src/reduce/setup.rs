@@ -2790,13 +2790,10 @@ fn source_same_folder(ctx: &Ctx, a: &SourceAdd) -> R<bool> {
     Ok(sources.iter().any(|row| row.node == a.node && row.format == a.format && pill_proto::same_folder(&row.path, &a.path, &home)))
 }
 
-/// A folder of past sessions on a node, read in place. It starts out
-/// indexing; the hub says how reading it goes. One there already is
-/// refused, however its path is written ([`source_same_folder`]), and by
-/// the path it was asked with, whoever asks: the one it is kept under may
-/// write out the machine's home, or be a sealed project's. What is kept
-/// under two spellings from before stays, each under its own.
-pub(crate) fn source_add(ctx: &mut Ctx, a: &SourceAdd) -> R<Output> {
+/// What a folder of past sessions is added with, checked before a thread's
+/// is asked of the member and again as it is added: its path named, and the
+/// harness it is read as known to the record.
+pub(crate) fn source_add_checked(ctx: &Ctx, a: &SourceAdd) -> R<()> {
     named(&a.path, "the folder's path")?;
     if let SourceFormat::Harness { harness } = &a.format {
         // A tool read for its usage alone (Hermes) is no harness of the
@@ -2805,6 +2802,17 @@ pub(crate) fn source_add(ctx: &mut Ctx, a: &SourceAdd) -> R<Output> {
             super::account::harness_known(ctx, harness)?;
         }
     }
+    Ok(())
+}
+
+/// A folder of past sessions on a node, read in place. It starts out
+/// indexing; the hub says how reading it goes. One there already is
+/// refused, however its path is written ([`source_same_folder`]), and by
+/// the path it was asked with, whoever asks: the one it is kept under may
+/// write out the machine's home, or be a sealed project's. What is kept
+/// under two spellings from before stays, each under its own.
+pub(crate) fn source_add(ctx: &mut Ctx, a: &SourceAdd) -> R<Output> {
+    source_add_checked(ctx, a)?;
     if let Some(project) = &a.project {
         ctx.need::<Project>(project.as_str())?;
     }
