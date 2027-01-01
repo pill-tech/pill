@@ -3,7 +3,7 @@
 // sync's words and the live sessions' pill stand at the pane's end corner and leave the title centred,
 // left to right and right to left, in a short window too, whose title is at its foot; and a short window with chips on
 // the draft keeps the title in the pane.
-// The real app on a hub: a desktop with a mouse and an iPad under a finger. `CALM_SHOTS=<folder>` keeps pictures.
+// The real app on a hub: windows with a mouse, tablets and a phone under a finger. `CALM_SHOTS=<folder>` keeps pictures.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -147,8 +147,8 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
 // pill keep the pane's top corner, found by the pane and not by that title, as the window is made short and tall again.
 // A phone has no pill on this screen, and keeps its words.
 for (const [name, width, tall, height, finger] of [["short", 1000, 900, 480, false], ["short and narrow", 700, 900, 400, false], ["tablet, keys up", 1194, 834, 420, true], ["phone", 390, 844, 420, true]]) {
-  test(`${name}: New discussion keeps the sync's words and the sessions' pill in the pane's top corner`, { timeout: 180_000 }, async (t) => {
-    const phone = name === "phone";
+  const phone = name === "phone";
+  test(`${name}: New discussion keeps the sync's words ${phone ? "in the pane's top corner, and shows no sessions' pill" : "and the sessions' pill in the pane's top corner"}, left to right and right to left`, { timeout: 240_000 }, async (t) => {
     const app = await openApp({ width, height: tall, hover: !finger, signal: t.signal });
     try {
       if (finger) {
@@ -169,26 +169,29 @@ for (const [name, width, tall, height, finger] of [["short", 1000, 900, 480, fal
         return { high: innerHeight, pane: box(th), title: box(th.querySelector('.nt-who')), comp: box(th.querySelector('.cmp .comp')), words: box(th.querySelector('.thh>.sy-st:not([hidden])')), pill: box(th.querySelector('.thh .scp')), trail: box(th.querySelector('.thh>.u-cr')), pressed: !!hit && press.contains(hit) };
       })`);
       const apart = (a, b) => !a || !b || a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
-      for (const [what, words, pill] of [["syncing", true, false], ["a session", false, true], ["both", true, true]]) {
-        await app.run(`window.__pill.showSync(${words ? J({ phase: "history", initial: false, rows: 6512, totalRows: 10175 }) : "null"}).then(() => true)`);
-        await app.run(pill ? `__pill.sessions.fixture("ios", { thread: ${J(thread)}, other: ${J(thread)}, frames: 4 }).then(() => true)` : `__pill.sessions.clear().then(() => true)`);
-        for (const high of [tall, height, tall]) {
-          await app.send("Emulation.setDeviceMetricsOverride", { width, height: high, screenWidth: width, screenHeight: tall, deviceScaleFactor: 0, mobile: phone });
-          // The screen stays as tall as it was: it, and not the window, says whether a finger's is a phone (route.ts).
-          await app.until(`innerHeight === ${high} && screen.height === ${tall}`, 5_000);
-          await new Promise((r) => setTimeout(r, 1000));
-          const m = await at();
-          if (SHOTS) await app.shot(join(SHOTS, `${name.replace(/\W+/g, "-")}-${high}-${what.replace(" ", "-")}.png`));
-          const say = `${name} at ${high}, ${what} ${J(m)}`;
-          assert.deepEqual([!!m.words, !!m.pill], [words, pill && !phone], `what is said ${say}`);
-          for (const k of ["words", "pill"]) {
-            if (!m[k]) continue;
-            const end = m.pane.right - m[k].right;
-            assert.ok(end >= 8 && end <= 24 && m[k].top >= m.pane.top && m[k].bottom <= m.pane.top + 110, `the ${k} in the pane's top corner ${say}`);
-            for (const o of ["title", "comp", "trail"]) assert.ok(apart(m[k], m[o]), `the ${k} clear of the ${o} ${say}`);
+      for (const dir of ["ltr", "rtl"]) {
+        await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        for (const [what, words, pill] of [["syncing", true, false], ["a session", false, true], ["both", true, true]]) {
+          await app.run(`window.__pill.showSync(${words ? J({ phase: "history", initial: false, rows: 6512, totalRows: 10175 }) : "null"}).then(() => true)`);
+          await app.run(pill ? `__pill.sessions.fixture("ios", { thread: ${J(thread)}, other: ${J(thread)}, frames: 4 }).then(() => true)` : `__pill.sessions.clear().then(() => true)`);
+          for (const high of [tall, height, tall]) {
+            await app.send("Emulation.setDeviceMetricsOverride", { width, height: high, screenWidth: width, screenHeight: tall, deviceScaleFactor: 0, mobile: phone });
+            // The screen stays as tall as it was: it, and not the window, says whether a finger's is a phone (route.ts).
+            await app.until(`innerHeight === ${high} && screen.height === ${tall}`, 5_000);
+            await new Promise((r) => setTimeout(r, 1000));
+            const m = await at();
+            if (SHOTS) await app.shot(join(SHOTS, `${name.replace(/\W+/g, "-")}-${dir}-${high}-${what.replace(" ", "-")}.png`));
+            const say = `${name} ${dir} at ${high}, ${what} ${J(m)}`;
+            assert.deepEqual([!!m.words, !!m.pill], [words, pill && !phone], `what is said ${say}`);
+            for (const k of ["words", "pill"]) {
+              if (!m[k]) continue;
+              const end = dir === "rtl" ? m[k].left - m.pane.left : m.pane.right - m[k].right;
+              assert.ok(end >= 8 && end <= 24 && m[k].top >= m.pane.top && m[k].bottom <= m.pane.top + 110, `the ${k} in the pane's top corner ${say}`);
+              for (const o of ["title", "comp", "trail"]) assert.ok(apart(m[k], m[o]), `the ${k} clear of the ${o} ${say}`);
+            }
+            assert.ok(apart(m.words, m.pill), `the words clear of the pill ${say}`);
+            if (m.pill) assert.ok(m.pressed, `the pill under the pointer ${say}`);
           }
-          assert.ok(apart(m.words, m.pill), `the words clear of the pill ${say}`);
-          if (m.pill) assert.ok(m.pressed, `the pill under the pointer ${say}`);
         }
       }
     } finally {
@@ -198,10 +201,11 @@ for (const [name, width, tall, height, finger] of [["short", 1000, 900, 480, fal
 }
 
 // Offline, the bar is the pane's top row and a toast that stays stands under it: neither ever between the title and the
-// box, nor on them; and the composition stays where it stood.
-for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["laptop", 1280, 720, false], ["short", 1000, 480, false], ["iPad", 1194, 834, true], ["iPad upright", 834, 1194, true]]) {
+// box, nor on them; and the composition stays where it stood. A tablet its keyboard makes short (`tall`: its screen, as
+// tall as it was) has the least room for it: a finger's bar and pill are the tallest, and the title is at the pane's foot.
+for (const [name, width, height, finger, tall = height] of [["desktop", 1440, 900, false], ["laptop", 1280, 720, false], ["short", 1000, 480, false], ["iPad", 1194, 834, true], ["iPad upright", 834, 1194, true], ["tablet, keys up", 1194, 420, true, 834]]) {
   test(`${name}: offline, New discussion keeps its title over its box, the bar at the pane's top, a toast that stays clear of both`, { timeout: 180_000 }, async (t) => {
-    const app = await openApp({ width, height, hover: !finger, signal: t.signal });
+    const app = await openApp({ width, height: tall, hover: !finger, signal: t.signal });
     try {
       if (finger) {
         await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -211,6 +215,11 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["la
       const thread = rows(app.hub, "thread").find((t) => t.project === app.world.projects[0] && t.state !== "archived").id;
       await app.run(`__pill.go({ project: ${J(app.world.projects[0])}, screen: { kind: "new" } })`);
       await app.until(`${NEW} && ${CALM}`, 15_000);
+      if (tall !== height) {
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height, screenWidth: width, screenHeight: tall, deviceScaleFactor: 0, mobile: false });
+        await app.until(`innerHeight === ${height} && screen.height === ${tall} && ${CALM}`, 5_000);
+        await new Promise((r) => setTimeout(r, 1000));
+      }
       const at = () => app.run(`${frames}.then(() => {
         const box = (e) => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
         const th = document.querySelector('.app>.th.fresh');
@@ -233,7 +242,7 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["la
         await app.until(`!!document.querySelector('.th.fresh>.sy-off:not([hidden])') && !!document.querySelector('.u-toast-stack[data-persistent="1"] .u-toast-item')`, 10_000);
         await new Promise((r) => setTimeout(r, 700));
         const m = await at();
-        if (SHOTS) await app.shot(join(SHOTS, `${name.replace(" ", "-")}-offline${folded ? "-folded" : ""}.png`));
+        if (SHOTS) await app.shot(join(SHOTS, `${name.replace(/\W+/g, "-")}-offline${folded ? "-folded" : ""}.png`));
         const say = `${name}${folded ? ", folded" : ""} ${J({ on, m })}`;
         assert.ok(Math.abs(m.bar.top - m.pane.top) <= 0.5 && Math.abs(m.bar.left - m.comp.left) <= 1.5 && Math.abs(m.bar.right - m.comp.right) <= 1.5, `the bar at the pane's top, on the reading rail ${say}`);
         assert.ok(m.pressed, `Try again under the pointer ${say}`);
@@ -243,7 +252,7 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["la
         assert.ok(m.title.bottom <= m.comp.top + 0.5 && m.comp.top - m.title.bottom <= 40, `the title right over the box ${say}`);
         assert.ok(m.title.top >= m.bar.bottom - 0.5 && m.comp.bottom <= m.pane.bottom + 0.5, `the composition under the bar, in the pane ${say}`);
         for (const k of ["title", "comp"]) assert.ok(Math.abs(m[k].top - on[k].top) <= 1.5, `the ${k} where it stood ${say}`);
-        for (const k of ["pill", "back"]) assert.ok(apart(m[k], m.bar) && apart(m[k], m.title), `the ${k} clear ${say}`);
+        for (const k of ["pill", "trail"]) assert.ok(apart(m[k], m.bar) && apart(m[k], m.title), `the ${k} clear ${say}`);
         for (const k of ["bar", "title", "comp", "pill"]) assert.ok(apart(m.toast, m[k]), `the toast clear of the ${k} ${say}`);
         if (m.pill) {
           // The session over while offline: the toast goes up under the bar. Another begun: down again, clear of its pill.
