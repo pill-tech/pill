@@ -957,7 +957,7 @@ test("where a retired connection's sign-ins are: a machine is said only where a 
   assert.deepEqual(says("nod_b", []), ["", "", ""]);
 });
 
-test("what stops with a retired integration is found by its ids, never its name: a routine it wakes is in the confirm", async () => {
+test("what stops with a retired integration is found by its ids, never its name: a routine it wakes, or whose check calls it, is in the confirm", async () => {
   const Area = await areaWithDetail();
   const routine = (name, integration_id, trigger_id) => ({ id: name, name, state: "on", when: { kind: "integration_trigger", integration_id, profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
   const routines = [
@@ -965,14 +965,15 @@ test("what stops with a retired integration is found by its ids, never its name:
     routine("Balance the budget", "dev.pill.actual-budget", "sync.finished"),
     routine("Review PRs", "github", "prs.opened"),
     routine("Look into failed deploys", "netlify", "deploys.failed"),
+    { id: "poll", name: "Check for unsigned contracts", state: "on", when: { kind: "every", interval: 3_600_000 }, gate: { script: { kind: "inline", interpreter: "bash", content: "cat" }, integration_poll: { integration_id: "docusign", profile_id: "legal", args: ["envelopes"] } }, scope: { kind: "workspace" } },
     // The form no hub takes (`integration.<id>.<trigger>` is no event the record keeps): nothing it could set off.
     { id: "old", name: "Never made", state: "on", when: { kind: "on", event: "integration.docusign.envelope.completed" }, scope: { kind: "workspace" } },
     // Off: it stops nothing.
     { ...routine("Off already", "docusign", "envelope.completed"), state: "off" },
   ];
   const stops = (integration_id) => Area.removedStops({ id: "k", integration_id }, [], LIVE_IN, [], routines).find((g) => g.name === "Routines").items;
-  assert.deepEqual(stops("docusign"), ["File signed contracts"]);
-  assert.deepEqual(stops("dev.pill.docusign"), ["File signed contracts"]);
+  assert.deepEqual(stops("docusign"), ["File signed contracts", "Check for unsigned contracts"]);
+  assert.deepEqual(stops("dev.pill.docusign"), ["File signed contracts", "Check for unsigned contracts"]);
   assert.deepEqual(stops("dev.pill.actual-budget"), ["Balance the budget"]);
   assert.deepEqual(stops("actual-budget"), ["Balance the budget"], "either id names it");
   // One held back is asked about by the same confirm.
@@ -981,9 +982,28 @@ test("what stops with a retired integration is found by its ids, never its name:
   const all = [{ place: LIVE_IN[1].place, integration_id: "docusign", all_profiles: true }];
   assert.deepEqual(Area.removedStops({ id: "k", integration_id: "docusign" }, [], LIVE_IN, all, routines), [
     { name: "Places", items: ["Atlas"], note: "Access removed" },
-    { name: "Routines", items: ["File signed contracts"], note: "Won't run" },
+    { name: "Routines", items: ["File signed contracts", "Check for unsigned contracts"], note: "Won't run" },
   ]);
   assert.match(area, /groups: removedStops\(k, ps, places\(\), rows\.policies\(\), props\.routines\)/);
+});
+
+test("a confirm opened before the profiles have come is read again once they have, and never once the record lets go of them", async () => {
+  const Area = await areaWithDetail();
+  const k = { id: "k", integration_id: "quickbooks", default_node_id: "nod_a" };
+  let profiles = [];
+  let reads = 0;
+  const read = (of) => (reads++, { name: "QuickBooks", lead: Area.leavingLead(of, profiles, studio), hosts: C.removedHosts(of, profiles).maybe, groups: [] });
+  const first = Area.leavingNow(undefined, k, 0, read);
+  assert.doesNotMatch(first.lead, /Work/);
+  assert.equal(Area.leavingNow(first, k, 0, read), first, "nothing more has come");
+  profiles = [{ id: "p1", integration_id: "quickbooks", name: "Work", slug: "work" }];
+  const then = Area.leavingNow(first, k, 2, read);
+  assert.deepEqual([then.lead, then.k, reads], ["The Work sign-in is removed from Mac Studio.", k, 2]);
+  // Disconnected, or a list let go of and come again (the line dropped): what it said stands while it closes.
+  profiles = [];
+  assert.deepEqual([Area.leavingNow(then, k, 1, read), Area.leavingNow(then, k, 2, read), Area.leavingNow(then, null, 2, read), reads], [then, then, then, 2]);
+  assert.notEqual(Area.leavingNow(then, { ...k }, 2, read), then, "opened again, it is read again");
+  assert.match(area, /const come = \(\) => Number\(rows\.profilesLoaded\(\)\) \+ Number\(rows\.policiesLoaded\(\)\);/);
 });
 
 test("a connection made before its built-in was held back is listed Unlisted, by its own name and icon, with its Disconnect; none is without one", () => {
@@ -1038,6 +1058,13 @@ test("an Unlisted connection's confirm names the machine its row does; a retired
   assert.equal(lead("quickbooks", "nod_x", sign("quickbooks", "Work")), "The Work sign-in is removed.");
   assert.equal(lead("quickbooks", "", sign("quickbooks", "Work")), "The Work sign-in is removed.");
   assert.equal(lead("quickbooks", "nod_a"), "", "nothing was signed in");
+  // A profile with a machine of its own is wiped there, whatever the connection's default is; on two, neither is named.
+  assert.equal(lead("quickbooks", "nod_a", sign("quickbooks", "Work", "nod_b")), "The Work sign-in is removed from Home server.");
+  assert.equal(lead("quickbooks", "nod_a", sign("quickbooks", "Work", "nod_b"), sign("quickbooks", "Home")), "The Work and Home sign-ins are removed.");
+  // It goes as from an integration's own page, so what its machine would not forget is said; a retired one, which no
+  // machine can be asked of by name, by the disconnect alone.
+  assert.match(area, /const done = held \? await disconnectAll\(k\.integration_id, id, ps, \{ pair: held\.auth === "extension_pair", node: k\.default_node_id \}\) : await disconnect\(id\);/);
+  assert.match(area, /return void toast\(doneToast\(`\$\{a\.name\} disconnected`, leftAfter\(held, k, ps, done, at\)\)\);/);
   // Retired: only what its lone profile names.
   assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal")), "The Legal sign-in is removed.");
   assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal", "nod_b")), "The Legal sign-in is removed from Home server.");
@@ -1058,6 +1085,16 @@ test("a routine counts only while its trigger is watched: on, and in a place tha
   assert.match(source("settings/integrations/AccessSheet.tsx"), /\.filter\(\(p\) => !p\.archived && str\(p\.state\) !== "archived" && str\(p\.id\)\)/);
   assert.match(area, /triggersUsed\(routines\(\), x\.e, places\(\)\)/);
   assert.match(area, /unlistedRow\(x, r\.profiles\(\), m, routines\(\), places\(\), here\)/);
+});
+
+test("a paused or stopped project's routine still counts: it goes on when the project does, and a pause may keep it running", async () => {
+  const projects = ["active", "paused", "stopped", "archived"].map((state) => ({ id: `prj_${state}`, name: state, state }));
+  const Access = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../model": { useModel: () => ({ projects: () => projects }) }, "solid-js": { createMemo: (f) => f } });
+  const places = Access.usePlaces()();
+  assert.deepEqual(places.map((p) => p.key), ["prj_active", "prj_paused", "prj_stopped", "home"]);
+  const live = (project, state = "on") => C.liveRoutine({ state, scope: { kind: "project", project } }, places);
+  assert.deepEqual(projects.map((p) => live(p.id)), [true, true, true, false]);
+  assert.deepEqual([live("prj_paused", "off"), live("prj_stopped", "off")], [false, false], "one that is off is off there too");
 });
 
 test("the triggers a connection's routines use, each once, by either id", () => {

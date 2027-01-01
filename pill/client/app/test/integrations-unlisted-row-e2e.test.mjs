@@ -1,8 +1,8 @@
 // Settings → Integrations on a real hub: a connection made before its built-in was held back from the catalog. It still
 // runs, so the Added tab lists it Unlisted, by its own name and icon, and disconnects it from its row; nothing
 // offers it anywhere else, before or after. And each confirm, its own and a shipped built-in's, names the routines the
-// integration's triggers set off, as the hub keeps them (`when: { kind: "integration_trigger" }`), and what becomes of
-// them; so do a profile's Remove (those that watch it alone, never one that is off) and a custom plugin's.
+// integration's triggers set off, as the hub keeps them (`when: { kind: "integration_trigger" }`), those whose check
+// calls it first (`gate.integration_poll`), and what becomes of them; so do a profile's Remove (those that watch it alone, never one that is off) and a custom plugin's.
 //
 //   CHROME=… node --test test/integrations-unlisted-row-e2e.test.mjs    (needs pill/target/release/pill-hub and the stand-ins)
 
@@ -13,7 +13,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
-import { HUB, PLUGIN, WOKEN, cmd, offerQuickBooks, rows, seedPlugin, seedUnlisted, triggerRoutine } from "./integrations-unlisted-seed.mjs";
+import { CHECKED, HUB, PLUGIN, WOKEN, cmd, offerQuickBooks, rows, seedPlugin, seedUnlisted, triggerRoutine } from "./integrations-unlisted-seed.mjs";
 
 const STAND_IN = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/examples/stand_in_node");
 const J = JSON.stringify;
@@ -23,6 +23,7 @@ const LIST = `[...document.querySelectorAll('.um-int-conn tbody tr, .um-int-conn
 const BTN = `document.querySelector('button[aria-label="Disconnect QuickBooks"]')`;
 const ROW = `${BTN}?.closest('tr, li')`;
 const DIALOG = `document.querySelector('[role="alertdialog"]')`;
+const TOAST = `document.querySelector('.u-toast-item:not([data-leaving])')`;
 const inDialog = (word) => `[...${DIALOG}.querySelectorAll('button')].find((b) => b.textContent.trim() === ${J(word)})`;
 /** The names under one kind of what stops, and how many it says there are. */
 const stops = (kind) => `(() => { const r = [...${DIALOG}.querySelectorAll('.us-stops li')].find((x) => x.querySelector('.us-row-n').textContent === ${J(kind)}); return r && [r.querySelector('.us-row-s').textContent, r.querySelector('.us-row-v').textContent]; })()`;
@@ -63,7 +64,7 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       assert.match(says, /Disconnect QuickBooks\?/);
       assert.match(says, /The Product sign-in is removed from Studio server\./);
       assert.doesNotMatch(says, /retired|catalog|unlisted/i);
-      assert.ok(!(await app.run(stops("Routines"))), "it has no trigger, so no routine stops with it");
+      assert.deepEqual(await app.run(stops("Routines")), [`Won't run: ${CHECKED.quickbooks}`, "1"], "it has no trigger; the check of one calls it");
       assert.deepEqual(await app.run(stops("Places")), [`Access removed: ${project.name}`, "1"]);
       await app.run(`(${inDialog("Cancel")}.click(), true)`);
       await app.until(`!${DIALOG} && document.activeElement === ${BTN}`, 10_000);
@@ -73,7 +74,9 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       await app.run(`(${BTN}.click(), true)`);
       await app.until(`!!${DIALOG}`, 10_000);
       await app.run(`(${inDialog("Disconnect")}.click(), true)`);
-      await app.until(`!${DIALOG} && !(${ROW}) && document.body.innerText.includes('QuickBooks disconnected')`, 15_000);
+      // The stand-in machine refuses to forget a sign-in: the toast says so, as from an integration's own page.
+      await app.until(`!${DIALOG} && !(${ROW}) && /^QuickBooks disconnected Pill could not confirm its sign-in was removed from Studio server\\.$/.test(${TOAST}?.innerText.replace(/\\s+/g, ' ').trim() ?? '')`, 15_000);
+      assert.ok(await app.run(`[...${TOAST}.querySelectorAll('.u-toast-t, .u-toast-s')].every((x) => x.scrollHeight <= x.clientHeight + 1)`), "read whole, its machine with it");
       assert.deepEqual(["integration_connection", "integration_profile", "integration_access"].map((k) => of(k, "quickbooks").length), [0, 0, 0]);
       await app.run(type("quickbooks"));
       await app.until(`document.querySelector('.um-int-top input').value === 'quickbooks' && !document.querySelector('.um-int-browse')`, 5_000);
@@ -88,12 +91,13 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       await app.until(`!!${DIALOG}`, 10_000);
       const [names, n] = await app.run(stops("Routines"));
       assert.match(names, /^Won't run: /);
-      for (const w of WOKEN.github) assert.ok(names.includes(w), names);
-      assert.equal(n, "2");
-      // Its page lists them under What they wake, and never says beside them that Pill cannot start any.
-      const page = await app.run(`document.querySelector('.us-col').innerText`);
-      for (const w of WOKEN.github) assert.ok(page.includes(w), w);
-      assert.doesNotMatch(page, /cannot start routines/);
+      for (const w of [...WOKEN.github, CHECKED.github]) assert.ok(names.includes(w), names);
+      assert.equal(n, "3");
+      // Its page lists under What they wake those its triggers wake, and not the one that only calls it.
+      // That list alone: the confirm, still open, stands in the page's column and names all three.
+      const wakes = await app.run(`document.querySelector('section[aria-labelledby="int-wakes"]').innerText`);
+      for (const w of WOKEN.github) assert.ok(wakes.includes(w), w);
+      assert.ok(!wakes.includes(CHECKED.github), wakes);
     } finally {
       await app.close();
     }
@@ -132,14 +136,14 @@ test("a profile's Remove names the routines that watch it alone, a routine that 
     // One of two: a place given every profile keeps the other, so only its routines are said to stop.
     const work = await ask(["github", "work"], "Remove profile", "Work");
     assert.deepEqual(work.places, [project.name, "1"]);
-    assert.deepEqual([work.routines[1], WOKEN.github.every((w) => work.routines[0].includes(w))], ["2", true], work.routines[0]);
+    assert.deepEqual([work.routines[1], [...WOKEN.github, CHECKED.github].every((w) => work.routines[0].includes(w))], ["3", true], work.routines[0]);
     assert.doesNotMatch(work.routines[0], /Read my own reviews|Turned off/);
     await cancel();
     assert.deepEqual((await ask(["github", "personal"], "Remove profile", "Personal")).routines, ["Won't run: Read my own reviews", "1"]);
     await cancel();
     // The whole integration: every live one, still not the one that is off.
     const all = await ask(["github"], "Disconnect GitHub");
-    assert.equal(all.routines[1], "3");
+    assert.equal(all.routines[1], "4");
     assert.doesNotMatch(all.routines[0], /Turned off/);
     await cancel();
     assert.doesNotMatch(await app.run(`document.querySelector('.us-col').innerText`), /Turned off/, "nor under What they wake");

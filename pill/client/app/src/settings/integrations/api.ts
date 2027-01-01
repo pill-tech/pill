@@ -2340,23 +2340,14 @@ export function useListsPlugins(): () => boolean | undefined {
 }
 
 // ------------------------------------------------------------------ routines (7.5)
-// A routine from a trigger is a `when: { kind: "on" }` routine on the trigger's record event. No hub records
-// `integration.<id>.<trigger>` events yet (the record refuses an event it does not keep), and an `on` routine's filter
-// has no profile: so `triggerRuntime()` is false, the sheet offers no way to create one, and `routineFromTrigger`
-// refuses here rather than send what the record is sure to refuse or what would never fire. `routineArgs` is the shape
-// `routine.create` takes (`RoutineCreate`, proto/src/command.rs), unit-tested, for when they are.
+// A routine from a trigger is a `when: { kind: "integration_trigger" }` routine (`IntegrationTriggerWatch`,
+// proto/src/routine_script.rs): the integration, the one profile it watches, and the trigger.
 
-/**
- * Whether the hub runs integration triggers: records `integration.<id>.<trigger>` events and filters an `on` routine by
- * profile. No hub says so yet (no capability to read): false until the trigger runtime lands (Wave C,
- * itm_01M9PCAAKANWM08V1FXYTR580D), which turns this into a read of the hub's own word.
- */
-export const triggerRuntime = (): boolean => TRIGGERS_LIVE;
-/** `triggerRuntime()`'s answer today. */
-export const TRIGGERS_LIVE = false;
+/** Whether the app may offer to make one: a hub from before such routines refuses them, and never says this. */
+export const triggerRuntime = (): boolean => hasFeature("integration_trigger_routines");
 
-/** The record event a trigger sets off (`integration.<id>.<trigger>`), as a routine's `when: { kind: "on" }` names it. */
-export const triggerEvent = (integration: string, trigger: string): string => `integration.${integration}.${trigger}`;
+/** The profile a routine names of an integration that has none (`DEFAULT_PROFILE`, proto/src/integrations_exec.rs). */
+export const NO_PROFILE = "default";
 
 /** How a check's ending is read (`GateMode`): it printed something, or it exited with 0. */
 export type GoesAhead = "output" | "exit_code";
@@ -2370,29 +2361,25 @@ export function interpreterOf(script: string): string {
 }
 
 /**
- * `routine.create`'s arguments for a routine from a trigger: its scope (a project, or the workspace), the trigger's
- * event, a turn with what to do, settings that never end, and, with a check, a gate (`RoutineGate { script, mode }`)
- * that waits for the member's approval in Inbox before it ever runs. A profile is not sent: an `on` routine's filter
- * has none, so it wakes for every profile.
+ * `routine.create`'s arguments for a routine from a trigger: its scope (a project, or the workspace), the trigger of the
+ * one `profile` it watches (an id; `NO_PROFILE` where the integration has none), a turn with what to do, settings that
+ * never end, and, with a check, a gate (`RoutineGate { script, mode }`) that waits for the member's approval in Inbox
+ * before it ever runs.
  */
-export function routineArgs(a: { integration: string; trigger: string; name: string; project?: string; text: string; script?: string; goesAhead?: GoesAhead }): Record<string, unknown> {
+export function routineArgs(a: { integration: string; profile: string; trigger: string; name: string; project?: string; text: string; script?: string; goesAhead?: GoesAhead }): Record<string, unknown> {
   const script = a.script?.trim() ? a.script : "";
   return {
     scope: a.project ? { kind: "project", project: a.project } : { kind: "workspace" },
     name: a.name,
-    when: { kind: "on", event: triggerEvent(a.integration, a.trigger) },
+    when: { kind: "integration_trigger", integration_id: a.integration, profile_id: a.profile, trigger_id: a.trigger },
     does: { kind: "turn", text: a.text },
     settings: { ends: { kind: "never" } },
     ...(script ? { gate: { script: { kind: "inline", interpreter: interpreterOf(script), content: script }, ...(a.goesAhead === "exit_code" ? { mode: "exit_code" } : {}) } } : {}),
   };
 }
 
-/** The reason `routineFromTrigger` gives while no hub records trigger events. */
-export const TRIGGERS_NOT_LIVE = "triggers-not-live";
-
-/** Makes a routine from a trigger, where the hub runs triggers; refused here until one does. */
-export const routineFromTrigger = async (a: Parameters<typeof routineArgs>[0]): Promise<Answer> =>
-  triggerRuntime() ? call("routine.create", routineArgs(a)) : { ok: false, reason: TRIGGERS_NOT_LIVE };
+/** Makes a routine from a trigger. */
+export const routineFromTrigger = (a: Parameters<typeof routineArgs>[0]): Promise<Answer> => call("routine.create", routineArgs(a));
 
 // ------------------------------------------------------------------ a suggestion declined (8.1)
 

@@ -65,6 +65,7 @@ export const PRODUCT_FEATURE_IDS = [
   "outward_email_cal_drafts",
   "integration_subscriptions",
   "integration_mcp_triggers",
+  "integration_trigger_routines",
   "web_deploy_release",
   "synced_snippets",
   "synced_drafts",

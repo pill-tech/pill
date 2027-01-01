@@ -281,9 +281,10 @@ function trim(m, folder) {
   if (m.install?.strategy) out.install = { strategy: m.install.strategy };
   if (Array.isArray(m.triggers))
     out.triggers = m.triggers.map((t) => {
+      // Whether a check may read its events: said only where not, since left out means yes (`RawTrigger`).
       // Of its parameters, those it cannot run without, by name: Settings asks for none (`listedTriggers`).
       const needs = Object.entries(t.params ?? {}).filter(([, p]) => p.required === true);
-      return { ...pick(t, ["id", "name", "kind", "poll_interval_secs", "description", "subscription_only"]), ...(needs.length ? { params: Object.fromEntries(needs.map(([name]) => [name, { required: true }])) } : {}) };
+      return { ...pick(t, ["id", "name", "kind", "poll_interval_secs", "description", "subscription_only"]), ...(t.filter_script_supported === false ? { filter_script_supported: false } : {}), ...(needs.length ? { params: Object.fromEntries(needs.map(([name]) => [name, { required: true }])) } : {}) };
     });
   const a = m.auth ?? {};
   out.auth = way(a);

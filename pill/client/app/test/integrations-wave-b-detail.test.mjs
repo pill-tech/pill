@@ -777,7 +777,7 @@ async function drawnOver() {
       { h: H, tail },
     );
   const DD = await draws("settings/integrations/Detail", "export { Leave as __Leave };");
-  const GD = await draws("settings/integrations/PluginDetail", "export { Page as __Page };", { "./Detail": { ...DD, useWakes: () => none }, "./pluginMachine": M, "./PluginRuns": await loadTsx("settings/integrations/PluginRuns", { "./catalog": C }, { h: H }) });
+  const GD = await draws("settings/integrations/PluginDetail", "export { Page as __Page };", { "./Detail": { ...DD, useRoutinesUsing: () => none }, "./pluginMachine": M, "./PluginRuns": await loadTsx("settings/integrations/PluginRuns", { "./catalog": C }, { h: H }) });
   const say = (part, props) => ((cells = []), (cell = 0), wordsOf(part(props)));
   return { at, runsOn: (props) => say(DD.RunsOn, props), leave: (props) => say(DD.__Leave, props), plugin: (props) => say(GD.__Page, props) };
 }
@@ -785,7 +785,7 @@ async function drawnOver() {
 test("before the machines have come, Runs on, a plugin's page and the Disconnect confirms never say its machine is gone; once they have, they do", async () => {
   const d = await drawnOver();
   const GONE = /that is gone|machine that keeps it is gone/i;
-  const along = { along: [], wakes: [], go: () => {} };
+  const along = { along: [], routines: [], go: () => {} };
   for (const id of ["github", "docker", "dia", "aws"]) {
     const props = { entry: shipped(id), k: { id: "k", integration_id: id, default_node_id: "nod_x" }, profiles: [prof({ integration_id: id, node_id: "nod_x" })], ...along };
     Object.assign(d.at, { list: [], loaded: false });
@@ -892,7 +892,12 @@ test("Disconnect says a sign-in goes only where there is one, and where it is ke
   assert.match(detail, /if \(hostedByHub\(props\.entry\)\) return hubIn\(machines\(\)\);\s*const hosts = hostsOf\(/);
   assert.match(profile, /const here = \(\) => \(hostedByHub\(e\(\)\) \? hubIn\(machines\(\)\) : listedIn\(machines, /);
   // What is left behind is said through the one rule for both, of the profiles as they were before the call.
-  for (const src of [detail, profile]) assert.match(src, /const left = leftAfter\(entry, k, (?:profiles|\[p\]), a, (?:at|here)\);\s*(?:if \(earlier\.length\) toast\(doneSays\(name, \[\.\.\.earlier, [^\n]+\n\s*else )?toast\(left \? noteAfter\(done, left\.trim\(\)\) : done\);/);
+  assert.match(detail, /toast\(doneToast\(done, leftAfter\(entry, k, profiles, a, at\)\)\);/);
+  assert.match(profile, /const left = leftAfter\(entry, k, \[p\], a, here\);\s*if \(earlier\.length\) toast\(doneSays\(name, \[\.\.\.earlier, [^\n]+\n\s*else toast\(doneToast\(done, left\)\);/);
+  // Its machine is the last word of it: never cut short, and up as long as a refusal. Nothing left: an ordinary toast.
+  const left = "Pill could not confirm its sign-in was removed from Studio server.";
+  assert.deepEqual(LATE.doneToast("GitHub disconnected", ` ${left}`), { text: "GitHub disconnected", subtitle: left, heard: `GitHub disconnected. ${left}`, duration: 10_000, data: { full: "1" } });
+  assert.deepEqual(LATE.doneToast("GitHub disconnected", ""), { text: "GitHub disconnected", heard: "GitHub disconnected" });
 });
 
 test("Disconnect is last, and its confirm lists what stops", () => {
@@ -902,7 +907,7 @@ test("Disconnect is last, and its confirm lists what stops", () => {
   assert.equal(D.leaveSays(byId("your-browser"), undefined, two, "Sam's MacBook Pro").lead, "Its 2 pairings are revoked, and work agents have open there stops. The extension stays in each browser until you remove it there.");
   assert.match(detail, /<StopsRows groups=\{groups\(\)\} \/>/);
   assert.match(detail, /\{ name: "Integrations", items: props\.along\.map\(\(x\) => x\.name\) \}/);
-  assert.match(detail, /\.\.\.stopsWith\(placesUsing\(places\(\), rows\.policies\(\), props\.entry\.id, props\.profiles\)\.map\(\(pl\) => pl\.name\), \[\.\.\.props\.wakes\]\)/);
+  assert.match(detail, /\.\.\.stopsWith\(placesUsing\(places\(\), rows\.policies\(\), props\.entry\.id, props\.profiles\)\.map\(\(pl\) => pl\.name\), \[\.\.\.props\.routines\]\)/);
   assert.match(detail, /<p class="us-none">Nothing uses it now\.<\/p>/);
   // Each profile's secrets forgotten (and each browser revoked) before the connection goes (P1-2).
   assert.match(detail, /const a = await disconnectAll\(entry\.id, k\.id, profiles, /);
@@ -978,15 +983,46 @@ test("What they wake is read off the routines a trigger sets off", () => {
     { id: "r5", name: "Never made", state: "on", when: { kind: "on", event: "integration.github.prs.opened" }, scope: { kind: "workspace" } },
   ], gh, LIVE_IN);
   assert.deepEqual(more.map((x) => [x.routine.name, x.trigger, x.place]), [["Triage", undefined, "home"]]);
-  // The page never says Pill cannot start routines from its triggers above a list of those they wake.
-  assert.match(detail, /<Show when=\{!triggerRuntime\(\) && !wakes\(\)\.length\}>\s*<p class="um-int-say um-int-after">Pill cannot start routines/);
-  // The built-in's own confirm lists them by name.
-  assert.match(detail, /<Leave [^\n]*wakes=\{wokenNames\(wakes\(\)\)\}/);
-  // Off, in test, only proposed, or in a project archived or gone: it wakes nothing, so it stops with nothing and never
-  // puts the note away.
+  // Nothing says Pill cannot start routines from a trigger: a hub that takes none has no Create routine, and that is all.
+  assert.doesNotMatch(detail + routine, /cannot start routines/i);
+  assert.match(detail, /!triggerRuntime\(\) \? undefined : <Btn/);
+  // The built-in's own confirm lists by name every routine that needs it, not those its triggers wake alone.
+  assert.match(detail, /<Leave [^\n]*routines=\{routineNames\(routinesUsing\(routines\(\), e\(\), places\(\)\)\)\}/);
+  // Off, in test, only proposed, or in a project archived or gone: it wakes nothing, so it stops with nothing.
   const dead = [["off", "atlas"], ["test", "atlas"], ["proposed", "atlas"], ["on", "archived"]].map(([state, project]) => ({ ...routines[0], state, scope: { kind: "project", project } }));
   assert.deepEqual(D.wakesOf(dead, gh, LIVE_IN), []);
-  assert.match(detail, /const places = usePlaces\(\);\s*return createMemo\(\(\) => wakesOf\(routines\(\), e\(\), places\(\)\)\);/);
+  assert.match(detail, /const places = usePlaces\(\);\s*return createMemo\(\(\) => routinesUsing\(routines\(\), e\(\), places\(\)\)\);/);
+});
+
+/** A live routine at home: `when` and what its check calls first (`poll`: an integration and a profile of it). */
+const needing = (name, when, poll) => ({ id: name, name, state: "on", scope: { kind: "workspace" }, when, ...(poll ? { gate: { script: { kind: "inline", interpreter: "bash", content: "cat" }, integration_poll: { integration_id: poll[0], profile_id: poll[1], args: ["pr", "list"] } } } : {}) });
+const wakesOn = (integration_id, profile_id) => ({ kind: "integration_trigger", integration_id, profile_id, trigger_id: "prs.opened" });
+const HOURLY = { kind: "every", interval: 3_600_000 };
+
+test("a routine whose check calls an integration stops with it, and is woken by nothing of it", () => {
+  const gh = byId("github");
+  const names = (routines, e = gh) => D.routineNames(D.routinesUsing(routines, e, LIVE_IN));
+  const routines = [
+    needing("Trigger", wakesOn("github", "work")),
+    needing("Poll", HOURLY, ["github", "work"]),
+    needing("Poll by manifest id", HOURLY, ["dev.pill.github", "work"]),
+    needing("Both", wakesOn("github", "work"), ["github", "personal"]),
+    needing("Another's", HOURLY, ["gitlab", "work"]),
+    needing("A check that calls nothing", { ...HOURLY }),
+    { ...needing("Off", HOURLY, ["github", "work"]), state: "off" },
+    { ...needing("Archived", HOURLY, ["github", "work"]), scope: { kind: "project", project: "archived" } },
+  ];
+  // One that needs it twice is said once.
+  assert.deepEqual(names(routines), ["Trigger", "Poll", "Poll by manifest id", "Both"]);
+  // Under What they wake: only those a trigger does wake.
+  assert.deepEqual(D.wakesOf(routines, gh, LIVE_IN).map((w) => w.routine.name), ["Trigger", "Both"]);
+  // A plugin goes by its whole id.
+  const own = { id: "com.example.weatherdesk", manifestId: "com.example.weatherdesk" };
+  assert.deepEqual(names([needing("Mine", HOURLY, [own.id, "default"]), needing("Not mine", HOURLY, ["weatherdesk", "default"])], own), ["Mine"]);
+  // Half read: a gate with no call, or a call that names nothing.
+  for (const gate of [undefined, null, {}, { integration_poll: null }, { integration_poll: {} }, { integration_poll: { integration_id: 1 } }]) assert.deepEqual(C.profilesNeeded({ when: HOURLY, gate }, gh), [], JSON.stringify(gate));
+  // Your Browser's page disconnects two sides at once: a routine that needs both is one routine.
+  assert.match(source("settings/integrations/BrowserDetail.tsx"), /const using = \(\) => \[\.\.\.new Set\(props\.sides\.flatMap\(\(s\) => routinesUsing\(routines\(\), s\.e, places\(\)\)\)\)\];/);
 });
 
 /** `Overlay`'s own `stopLine`, the words of a stop's row. */
@@ -1007,30 +1043,34 @@ test("what stops is said with what becomes of it: access removed, routines that 
   assert.deepEqual(rows(D.stopsWith([], [])), ["Nothing uses it now."]);
 });
 
-test("a profile's Remove says which routines stop: all with the last one, else those that watch it, by its id or its slug", () => {
+test("a profile's Remove says which routines stop: all with the last one, else those that need it, by its id or its slug", () => {
   const work = { id: "ipr_1", slug: "work" };
-  const wakes = D.wakesOf(
-    [["By slug", "work"], ["By id", "ipr_1"], ["Personal's", "personal"], ["Personal's too", "ipr_2"]].map(([name, profile_id]) => ({ id: name, name, state: "on", when: { kind: "integration_trigger", integration_id: "github", profile_id, trigger_id: "prs.opened" }, scope: { kind: "workspace" } })),
-    byId("github"),
-    LIVE_IN,
-  );
-  assert.equal(wakes.length, 4);
+  const gh = byId("github");
+  const routines = [
+    ...[["By slug", "work"], ["By id", "ipr_1"], ["Personal's", "personal"], ["Personal's too", "ipr_2"]].map(([name, profile_id]) => needing(name, wakesOn("github", profile_id))),
+    needing("Its check calls it", HOURLY, ["github", "work"]),
+    needing("Its check calls Personal", HOURLY, ["github", "ipr_2"]),
+    // GitLab's "work" is no profile of GitHub's: this one needs GitHub's Personal alone.
+    needing("Two integrations", wakesOn("gitlab", "work"), ["github", "personal"]),
+  ];
+  assert.equal(D.routinesUsing(routines, gh, LIVE_IN).length, 7);
+  const works = ["By slug", "By id", "Its check calls it"];
   // One of several: a place may keep the others, so it is not said to lose its access.
-  assert.deepEqual(P.profileStops(["Cobalt"], wakes, work, false), [{ name: "Places", items: ["Cobalt"] }, { name: "Routines", items: ["By slug", "By id"], note: "Won't run" }]);
-  assert.deepEqual(P.profileStops([], wakes, { id: "ipr_3", slug: "third" }, false)[1].items, [], "another profile's are never listed");
+  assert.deepEqual(P.profileStops(["Cobalt"], routines, gh, work, false), [{ name: "Places", items: ["Cobalt"] }, { name: "Routines", items: works, note: "Won't run" }]);
+  assert.deepEqual(P.profileStops([], routines, gh, { id: "ipr_3", slug: "third" }, false)[1].items, [], "another profile's are never listed");
   // The last one disconnects the integration.
-  assert.deepEqual(P.profileStops(["Cobalt"], wakes, work, true), [{ name: "Places", items: ["Cobalt"], note: "Access removed" }, { name: "Routines", items: ["By slug", "By id", "Personal's", "Personal's too"], note: "Won't run" }]);
-  assert.match(profile, /const groups = \(\) => profileStops\(uses\(\), wakes\(\), props\.p, last\(\)\);/);
-  // Half read, it watches none.
-  for (const when of [undefined, null, {}, { profile_id: "" }, { profile_id: 1 }]) assert.equal(C.watchesProfile({ when }, { id: "", slug: "" }), false);
+  assert.deepEqual(P.profileStops(["Cobalt"], routines, gh, work, true), [{ name: "Places", items: ["Cobalt"], note: "Access removed" }, { name: "Routines", items: routines.map((r) => r.name), note: "Won't run" }]);
+  assert.match(profile, /const groups = \(\) => profileStops\(uses\(\), routines\(\), props\.entry, props\.p, last\(\)\);/);
+  // Half read, it needs none.
+  for (const when of [undefined, null, {}, wakesOn("github", ""), wakesOn("github", undefined)]) assert.equal(C.needsProfile({ when }, gh, { id: "", slug: "" }), false);
 });
 
 test("a custom plugin's Remove lists the routines its triggers wake, by its whole id", () => {
   const id = "com.example.weatherdesk";
   const r = (name, integration_id) => ({ id: name, name, state: "on", when: { kind: "integration_trigger", integration_id, profile_id: "default", trigger_id: "deploys.failed" }, scope: { kind: "workspace" } });
-  assert.deepEqual(D.wokenNames(D.wakesOf([r("Triage deploys", id), r("Another's", "weatherdesk"), { ...r("Off", id), state: "off" }], { id, manifestId: id, triggers: [] }, LIVE_IN)), ["Triage deploys"]);
-  assert.match(plugin, /const wakes = useWakes\(\(\) => \(\{ id: p\(\)\.id, manifestId: p\(\)\.id, triggers: \[\] \}\)\);/);
-  assert.match(plugin, /<StopsRows groups=\{stopsWith\(placesUsing\([^\n]*, wokenNames\(wakes\(\)\)\)\} \/>/);
+  assert.deepEqual(D.routineNames(D.routinesUsing([r("Triage deploys", id), r("Another's", "weatherdesk"), { ...r("Off", id), state: "off" }], { id, manifestId: id }, LIVE_IN)), ["Triage deploys"]);
+  assert.match(plugin, /const routines = useRoutinesUsing\(\(\) => \(\{ id: p\(\)\.id, manifestId: p\(\)\.id \}\)\);/);
+  assert.match(plugin, /<StopsRows groups=\{stopsWith\(placesUsing\([^\n]*, routineNames\(routines\(\)\)\)\} \/>/);
 });
 
 test("a trigger that needs a repository, a chat or the like is not listed, and a routine on one is still named", () => {
@@ -1269,13 +1309,84 @@ test("a new routine from a trigger: its errors in order, its toast, never an inb
   assert.deepEqual(R.GOES_AHEAD.map((g) => [g.value, g.name]), [["output", "It prints something"], ["exit_code", "It exits with 0"]]);
   assert.equal(R.GOES_AHEAD[0].line, "Printing nothing skips the run. An exit other than 0 counts as a failure.");
   assert.equal(R.GOES_AHEAD[1].line, "Exit 1 skips the run. Any other exit counts as a failure.");
-  assert.ok(routine.includes('<LRows label="Goes ahead when">'));
-  // No hub records trigger events yet: the sheet says so and makes nothing; a routine wakes for every profile.
-  assert.equal(R.notLiveSays("Pull request opened", "GitHub"), "Pill cannot start routines from Pull request opened on GitHub yet.");
-  assert.ok(routine.includes("when={triggerRuntime() && can().length}"), "no create button while the hub runs no triggers");
-  assert.ok(!routine.includes("profile: profile()"), "an on routine's filter has no profile: none is sent");
+  assert.ok(routine.includes('<LRows label="Goes ahead when" ref={(el) => (goesEl = el)}>'));
+  // It watches one profile, of those the place it runs in is given: any other the hub refuses.
+  const [work, own] = [prof({ id: "ipr_1", name: "Work" }), prof({ id: "ipr_2", name: "Personal" })];
+  const [atlas, home] = [{ place: { kind: "project", project: "atlas" }, key: "atlas" }, { place: { kind: "home" }, key: "home" }];
+  const policies = [{ place: atlas.place, integration_id: "github", profiles: [{ profile: "ipr_2" }] }, { place: home.place, integration_id: "github", all_profiles: true }];
+  const at = (place) => R.profilesAt(place, policies, "github", [work, own]).map((p) => p.name);
+  assert.deepEqual([at(atlas), at(home), at({ place: { kind: "project", project: "other" }, key: "other" }), at(undefined)], [["Personal"], ["Work", "Personal"], [], []]);
+  assert.ok(routine.includes("profile: profile()?.id ?? NO_PROFILE,"), "one with no profile is named as the hub names it");
+  assert.ok(routine.includes("const waits = () => busy() || !known();"), "never before the profiles and the access are known");
+  // The hub refuses a check on a trigger that hands its events on whole: none is offered there.
+  assert.match(routine, /<Show when=\{!props\.trigger\.whole\}>\s*<LSwitch name="Check before each run"/);
+  const t = { id: "a.b", name: "A", kind: "mcp_poll", poll_interval_secs: 60 };
+  const whole = (over) => C.toEntry({ ...BUNDLED_MANIFESTS.find((m) => m.folder === "github"), triggers: [{ ...t, ...over }] }).triggers[0].whole;
+  assert.deepEqual([whole({}), whole({ filter_script_supported: false }), whole({ filter_script_supported: true })], [undefined, true, undefined], "left out means yes, as the hub reads it");
+  // As shipped: Linear's manifest leaves it out, GitHub's says yes, and none says no.
+  const created = byId("linear").triggers.find((x) => x.id === "issues.created");
+  assert.deepEqual([created.name, created.whole], ["New issue", undefined]);
+  assert.deepEqual(CAT.flatMap((e) => e.triggers.filter((x) => x.whole).map((x) => `${e.id}/${x.id}`)), []);
   assert.equal(C.howSays({ how: "stream" }), "Live");
-  assert.equal(C.howSays({ how: "poll", every: 60 }), "Checked every 60 seconds");
+  // Seconds up to a minute, then the largest unit there are two of: never "Checked every 21600 seconds".
+  const every = (s) => C.howSays({ how: "poll", every: s });
+  assert.deepEqual([10, 60, 90, 120, 900, 3600, 7200, 21600].map(every), ["10 seconds", "60 seconds", "90 seconds", "2 minutes", "15 minutes", "60 minutes", "2 hours", "6 hours"].map((x) => `Checked every ${x}`));
+  assert.deepEqual(CAT.flatMap((e) => e.triggers).map(C.howSays).filter((x) => /\d{3}/.test(x)), [], "none shipped is a count to work out");
+  // The trigger is one row under its integration's mark, first, and its whole name is read: a row's value would be cut to a line.
+  assert.match(routine, /<div class="um-int-setup">\s*<LRows label="Trigger">\s*<LRow lead=\{<IntegrationIcon id=\{props\.entry\.id\} \/>\} name=/);
+});
+
+test("a routine sheet open is never changed under the member: the place it starts in and what it says stay as last known", () => {
+  const [home, atlas, bay] = ["home", "atlas", "bay"].map((key) => ({ key }));
+  // Worked out again until both lists have come, so the project is not passed over; then it stays.
+  const early = R.startIn(undefined, [home], false);
+  assert.deepEqual(early, { key: "home", known: false });
+  const bays = R.startIn(early, [bay, home], true);
+  assert.deepEqual(bays, { key: "bay", known: true });
+  assert.equal(R.startIn(bays, [atlas, bay, home], true), bays, "access given to a place before it");
+  assert.equal(R.startIn(bays, [], false), bays, "the lists read again after the line dropped");
+  assert.deepEqual(R.startIn(bays, [atlas, home], true), { key: "atlas", known: true }, "its own access taken");
+  assert.deepEqual([R.noneCan(undefined, [], false), R.noneCan(false, [], true), R.noneCan(true, [], false), R.noneCan(false, [], false), R.noneCan(true, [home], true)], [false, true, true, false, false]);
+  for (const words of ["startIn(props.open ? was : undefined, can(), known())", "noneCan(was, can(), known())", "when={!none()}"]) assert.ok(routine.includes(words), words);
+  // What a check asks comes in below the fold on a phone: turned on, it is brought into sight.
+  assert.ok(routine.includes("onChange={(on) => (setCheck(on), on && requestAnimationFrame(showCheck), true)}"));
+});
+
+test("the routine sheet says nothing can use the integration only once the profiles and the access are known; Create waits till then", async () => {
+  const [home, atlas] = [{ place: { kind: "home" }, key: "home", name: "Personal & Home" }, { place: { kind: "project", project: "atlas" }, key: "atlas", name: "Atlas" }];
+  const at = { profiles: false, policies: false, access: [] };
+  const S = await loadTsx("settings/integrations/TriggerRoutineSheet", {
+    "./catalog": C,
+    "./AccessSheet": { ...A, usePlaces: () => () => [home, atlas] },
+    "./api": { NO_PROFILE: "default", integrationRows: () => ({ profilesLoaded: () => at.profiles, policiesLoaded: () => at.policies, policies: () => at.access }) },
+    "solid-js": { ...named("Show"), createSignal, createMemo: (f) => f, createEffect: (of, then) => then(of()) },
+    "../../kit": named("Btn", "Field", "Sheet"),
+    "../DetailParts": named("LRow", "LRows"),
+    "../Form": named("LChoice", "LSwitch", "Why"),
+  }, { h: H });
+  const linear = byId("linear");
+  const draw = (profiles) => {
+    cells = [];
+    cell = 0;
+    const all = shown(S.TriggerRoutineSheet({ open: true, onClose: () => {}, entry: linear, trigger: linear.triggers.find((x) => x.id === "issues.created"), profiles }));
+    const sheet = all.find((n) => n.tag === "Sheet");
+    const create = shown(sheet.props.foot).find((n) => n.props.kind === "pri");
+    return { none: wordsOf(all).includes("Nothing can use"), form: all.some((n) => n.tag === "Field"), waits: create?.props["aria-disabled"], runs: all.find((n) => n.props.name === "Runs in")?.props.value, check: all.some((n) => n.tag === "LSwitch") };
+  };
+  // The project is given one profile by name, which has not come yet.
+  at.access = [{ place: atlas.place, integration_id: "linear", profiles: [{ profile: "ipr_1" }] }];
+  at.policies = true;
+  assert.deepEqual(draw([]), { none: false, form: true, waits: "true", runs: "", check: true }, "the profiles still to come");
+  Object.assign(at, { profiles: true, policies: false });
+  assert.deepEqual([draw([]).none, draw([]).waits], [false, "true"], "the access still to come");
+  at.policies = true;
+  const one = [prof({ id: "ipr_1", integration_id: "linear" })];
+  assert.deepEqual(draw(one), { none: false, form: true, waits: undefined, runs: "Atlas", check: true });
+  // Home can use it too: the project is still where it starts, whichever was known first.
+  at.access = [...at.access, { place: home.place, integration_id: "linear", all_profiles: true }];
+  assert.equal(draw(one).runs, "atlas");
+  at.access = [];
+  assert.deepEqual([draw(one).none, draw(one).form], [true, false], "both known, and no place is given it");
 });
 
 test("a plugin's page: Custom, Approve while in test, Remove", () => {
@@ -1930,7 +2041,7 @@ test("#25724: a plugin's own switch for other machines and sandboxes, as an inte
 
 // ------------------------------------------------------------------ what a routine and a plugin send (api.ts)
 
-test("routine.create's shape: RoutineGate { script, mode }, settings that end, no profile filter; refused here until triggers are live", async () => {
+test("routine.create's shape: the trigger of one profile, RoutineGate { script, mode }, settings that end", async () => {
   const API = await load("settings/integrations/api", {
     "solid-js": "const createSignal = (v) => { let x = v; return [() => x, (n) => (x = n)]; }; const createEffect = () => {};",
     "@pill/sync": "const keptOffDevice = () => true;",
@@ -1938,23 +2049,22 @@ test("routine.create's shape: RoutineGate { script, mode }, settings that end, n
     "../../sync": "const read = async () => ({}); const send = (n, a) => ({ answer: Promise.resolve({ ok: false, reason: `unknown variant \\`${n}\\`, expected one of …` }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });",
     "../shared": "const shared = (f) => f;",
   });
-  const a = API.routineArgs({ integration: "github", trigger: "pr_opened", name: "PRs", project: "prj_a", text: "Look", script: "#!/usr/bin/env python3\nprint(1)", goesAhead: "exit_code" });
+  const a = API.routineArgs({ integration: "github", profile: "ipr_1", trigger: "prs.opened", name: "PRs", project: "prj_a", text: "Look", script: "#!/usr/bin/env python3\nprint(1)", goesAhead: "exit_code" });
   assert.deepEqual(a, {
     scope: { kind: "project", project: "prj_a" },
     name: "PRs",
-    when: { kind: "on", event: "integration.github.pr_opened" },
+    when: { kind: "integration_trigger", integration_id: "github", profile_id: "ipr_1", trigger_id: "prs.opened" },
     does: { kind: "turn", text: "Look" },
     settings: { ends: { kind: "never" } },
     gate: { script: { kind: "inline", interpreter: "python3", content: "#!/usr/bin/env python3\nprint(1)" }, mode: "exit_code" },
   });
-  const plain = API.routineArgs({ integration: "github", trigger: "pr_opened", name: "PRs", text: "Look", script: "echo hi" });
+  const plain = API.routineArgs({ integration: "github", profile: API.NO_PROFILE, trigger: "prs.opened", name: "PRs", text: "Look", script: "echo hi" });
   assert.deepEqual(plain.scope, { kind: "workspace" });
+  assert.equal(plain.when.profile_id, "default", "an integration with no profile");
   assert.deepEqual(plain.gate, { script: { kind: "inline", interpreter: "bash", content: "echo hi" } }, "output mode is the default and left out");
-  assert.equal(API.routineArgs({ integration: "g", trigger: "t", name: "n", text: "x", script: "  " }).gate, undefined);
+  assert.equal(API.routineArgs({ integration: "g", profile: "p", trigger: "t", name: "n", text: "x", script: "  " }).gate, undefined);
   assert.equal(API.interpreterOf("#!/bin/zsh\n"), "zsh");
-  assert.equal(API.TRIGGERS_LIVE, false);
-  assert.equal(API.triggerRuntime(), false);
-  assert.deepEqual(await API.routineFromTrigger({ integration: "g", trigger: "t", name: "n", text: "x" }), { ok: false, reason: API.TRIGGERS_NOT_LIVE });
+  assert.match(source("settings/integrations/api.ts"), /export const triggerRuntime = \(\): boolean => hasFeature\("integration_trigger_routines"\);/, "offered on the hub's word");
   // A hub without the plugin commands refuses their names: that is PLUGINS_NOT_HERE, never the file's fault.
   const check = "integration.plugin_check";
   assert.equal(API.unknownCommand("unknown variant `integration.plugin_check`, expected one of `x`", check), true);

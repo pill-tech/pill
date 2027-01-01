@@ -5,6 +5,7 @@
 
 import { createRoot, onCleanup } from "solid-js";
 import { dismissToast, onAddressChange, toast } from "../../kit";
+import { noteAfter } from "../../i18n/join";
 import { plainWords } from "../../shell/refusals";
 import { asSentence } from "./sentence";
 
@@ -26,6 +27,15 @@ export interface Refused {
 export function refusedToast(text: string, ...more: string[]): Refused {
   const subtitle = more.map(asSentence).filter(Boolean).join(" ");
   return { text, ...(subtitle ? { subtitle } : {}), heard: [text, subtitle].filter(Boolean).join(" ") };
+}
+
+/**
+ * What is done, as its toast. `left`: the sign-in it left behind, if any, under it. Nothing else says that again, so it is
+ * read whole (its machine comes last) and stays up as long as a refusal.
+ */
+export function doneToast(text: string, left: string): Refused & { duration?: number; data?: Record<string, string> } {
+  const subtitle = left.trim();
+  return subtitle ? { text, subtitle, heard: noteAfter(text, subtitle), duration: REFUSED_MS, data: { full: "1" } } : { text, heard: text };
 }
 
 /** The toast an integration's or a profile's refusal goes up under, by the row's own id: one page's is known to another's. */

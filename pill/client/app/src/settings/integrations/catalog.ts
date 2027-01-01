@@ -227,7 +227,7 @@ export function customHostOf(m: RawManifest): boolean {
 function triggersOf(m: RawManifest): Trigger[] {
   return (m.triggers ?? [])
     .filter((t) => !t.subscription_only)
-    .map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30), ...(Object.values(t.params ?? {}).some((p) => p.required) ? { asks: true } : {}), ...(t.kind === "mcp_poll" ? { tool: true } : {}) }));
+    .map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30), ...(Object.values(t.params ?? {}).some((p) => p.required) ? { asks: true } : {}), ...(t.kind === "mcp_poll" ? { tool: true } : {}), ...(t.filter_script_supported === false ? { whole: true } : {}) }));
 }
 
 /**
@@ -1157,26 +1157,48 @@ export function areaSays(states: readonly Health[]): { waits: number; says: stri
 /** The profiles, as a table's cell says them: "Work and Personal", "3 profiles". */
 export const profilesSay = (profiles: readonly ProfileRow[]): string => said(profiles.map((p) => p.name), "profiles");
 
-/** How a trigger is watched: "Live", or "Checked every 30 seconds". Never an inbound address. */
-export const howSays = (one: Trigger): string => (one.how === "stream" ? t("settingsInline.catalog.live") : t("settingsInline.catalog.checkedEverySeconds", { every: String(one.every ?? 30) }));
+/**
+ * How a trigger is watched: "Live", or "Checked every 60 seconds". Never an inbound address. A longer wait is in minutes
+ * or hours from two of them up, where it is a whole number of them ("Checked every 6 hours", never 21600 seconds).
+ */
+export const howSays = (one: Trigger): string => {
+  if (one.how === "stream") return t("settingsInline.catalog.live");
+  const every = one.every ?? 30;
+  const whole = (unit: number) => every >= 2 * unit && every % unit === 0;
+  if (whole(3600)) return t("settingsInline.catalog.checkedEveryHours", { every: String(every / 3600) });
+  if (whole(60)) return t("settingsInline.catalog.checkedEveryMinutes", { every: String(every / 60) });
+  return t("settingsInline.catalog.checkedEverySeconds", { every: String(every) });
+};
+
+/** Whether a routine names `e` by this id: its catalog id, or its manifest's. */
+const namesIt = (integration: unknown, e: Pick<Entry, "id" | "manifestId">): boolean => {
+  if (typeof integration !== "string" || !integration) return false;
+  const id = catalogId({ id: integration });
+  return id === e.id || id === catalogId({ id: e.manifestId });
+};
 
 /**
  * The trigger of `e` that sets a routine off, by its id: the routine's `when`, as the record keeps it (`{ kind:
- * "integration_trigger", integration_id, profile_id, trigger_id }`). It names an integration by its catalog id or its
- * manifest's. Undefined for any other routine.
+ * "integration_trigger", integration_id, profile_id, trigger_id }`). Undefined for any other routine.
  */
 export function triggerIn(routine: { when?: unknown }, e: Pick<Entry, "id" | "manifestId">): string | undefined {
   const w = (routine.when ?? {}) as { kind?: unknown; integration_id?: unknown; trigger_id?: unknown };
-  if (w.kind !== "integration_trigger" || typeof w.integration_id !== "string" || typeof w.trigger_id !== "string") return undefined;
-  const id = catalogId({ id: w.integration_id });
-  return id === e.id || id === catalogId({ id: e.manifestId }) ? w.trigger_id : undefined;
+  return w.kind === "integration_trigger" && typeof w.trigger_id === "string" && namesIt(w.integration_id, e) ? w.trigger_id : undefined;
 }
 
-/** Whether a trigger's routine watches one profile: it names it by its id or its slug. */
-export function watchesProfile(routine: { when?: unknown }, p: Pick<ProfileRow, "id" | "slug">): boolean {
-  const named = ((routine.when ?? {}) as { profile_id?: unknown }).profile_id;
-  return typeof named === "string" && !!named && (named === p.id || named === p.slug);
+/**
+ * The profiles of `e` a routine cannot run without, as it names each (an id or a slug): the one its trigger watches, and
+ * the one its check calls first (`gate.integration_poll`). Empty for a routine that needs nothing of `e`.
+ */
+export function profilesNeeded(routine: { when?: unknown; gate?: unknown }, e: Pick<Entry, "id" | "manifestId">): string[] {
+  const poll = ((routine.gate ?? {}) as { integration_poll?: unknown }).integration_poll as { integration_id?: unknown } | null | undefined;
+  const by = [triggerIn(routine, e) === undefined ? undefined : routine.when, namesIt(poll?.integration_id, e) ? poll : undefined];
+  return by.flatMap((x) => (x ? [String((x as { profile_id?: unknown }).profile_id ?? "")] : []));
 }
+
+/** Whether a routine cannot run without one profile of `e`: it names it by its id or its slug. */
+export const needsProfile = (routine: { when?: unknown; gate?: unknown }, e: Pick<Entry, "id" | "manifestId">, p: Pick<ProfileRow, "id" | "slug">): boolean =>
+  profilesNeeded(routine, e).some((named) => !!named && (named === p.id || named === p.slug));
 
 /** A routine's place, by its key (`placeKey`): its project, or home. */
 export function routinePlace(routine: { scope?: unknown }): string {
@@ -1185,9 +1207,9 @@ export function routinePlace(routine: { scope?: unknown }): string {
 }
 
 /**
- * Whether a routine's trigger is watched, so that a disconnect stops it: it is on (never Off, in test or only proposed),
- * in one of the member's `places` (`usePlaces`: no archived project, nor one that is gone). A paused project's still
- * counts: it goes on when the project does.
+ * Whether a routine runs, so that a disconnect stops it: it is on (never Off, in test or only proposed), in one of the
+ * member's `places` (`usePlaces`: no archived project, nor one that is gone). A paused or stopped project's still counts:
+ * it goes on when the project does, and a pause may keep it running.
  */
 export const liveRoutine = (routine: { state?: unknown; scope?: unknown }, places: ReadonlyArray<{ key: string }>): boolean => {
   const at = routinePlace(routine);

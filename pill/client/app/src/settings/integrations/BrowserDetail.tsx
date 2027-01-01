@@ -21,15 +21,14 @@ import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRow
 import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, namedApart, osWord, policyFor, profileMachine, profilesNow, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
 import type { ConnectionRow, Entry, Health, ProfileRow } from "./types";
 import { openSetup } from "./launch";
-import { REFUSED_MS, lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
+import { doneToast, lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
 import type { Refused } from "./lateAnswer";
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { Head, Offer, PAIR_LOOK_MS, RunsOn, StopsRows, WhatRuns, endsOf, healthDetailLine, healthFix, hostsIn, lastErrorOf, listedIn, listedName, profileState, stopsWith, wakesOf, wokenNames } from "./Detail";
+import { Head, Offer, PAIR_LOOK_MS, RunsOn, StopsRows, WhatRuns, endsOf, healthDetailLine, healthFix, hostsIn, lastErrorOf, listedIn, listedName, profileState, stopsWith, routineNames, routinesUsing } from "./Detail";
 import { ErrorDetailsRow, FactRows } from "./parts";
 import "../../i18n/catalogs/en/settingsInline";
-import { noteAfter } from "../../i18n/join";
 import { joined } from "../../i18n/spacing";
 import { t } from "../../i18n/t";
 import { nameComma } from "../commas";
@@ -171,10 +170,8 @@ export function refusedSays(name: string, gone: readonly Gone[], names: string, 
  * Every browser disconnected, as its one toast: that, and under it any sign-in left behind, whose it is, by this
  * Disconnect or by one that stopped part way before it. It stays up as long as a refusal then: nothing else says it.
  */
-export function doneSays(name: string, gone: readonly Gone[]): Refused & { duration?: number; data?: Record<string, string> } {
-  const text = t("settingsInline.detail.disconnected.yes", { name });
-  const left = leftAcross(gone, true).trim();
-  return left ? { text, subtitle: left, heard: noteAfter(text, left), duration: REFUSED_MS, data: { full: "1" } } : { text, heard: text };
+export function doneSays(name: string, gone: readonly Gone[]): ReturnType<typeof doneToast> {
+  return doneToast(t("settingsInline.detail.disconnected.yes", { name }), leftAcross(gone, true));
 }
 
 /** The toast a refused Disconnect goes up under. */
@@ -320,8 +317,9 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
     const at = props.sides.find((s) => s.k.default_node_id)?.k.default_node_id;
     return hostsIn(machines, hosts()) || (at ? listedIn(machines, at) : "");
   };
-  const wakes = () => props.sides.flatMap((s) => wokenNames(wakesOf(routines(), s.e, places())));
-  const groups = () => stopsWith([...new Set(props.sides.flatMap((s) => placesUsing(places(), rows.policies(), s.e.id, s.ps).map((pl) => pl.name)))], wakes());
+  /** Each once, though it needs both sides. */
+  const using = () => [...new Set(props.sides.flatMap((s) => routinesUsing(routines(), s.e, places())))];
+  const groups = () => stopsWith([...new Set(props.sides.flatMap((s) => placesUsing(places(), rows.policies(), s.e.id, s.ps).map((pl) => pl.name)))], routineNames(using()));
   const leave = async () => {
     // Never over a list still on its way: a browser not known of yet would keep its pairing, and Dia its sign-in.
     if (!rows.profilesLoaded()) return;

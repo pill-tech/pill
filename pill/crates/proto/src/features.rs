@@ -255,6 +255,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // `integration_catalog` or on an integration's page, and refuses one to
     // a routine (`crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE`).
     stable("integration_mcp_triggers", "Triggers that poll a read-only tool of an integration's MCP server"),
+    // The app's alone: the hub takes a routine an integration's trigger sets
+    // off (`RoutineWhen::IntegrationTrigger`) whatever is said here. One from
+    // before refuses it, so the app offers to make one only where this is said.
+    redpill("integration_trigger_routines", "Create routine beside each trigger on an integration's page"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread

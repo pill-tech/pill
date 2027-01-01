@@ -280,7 +280,9 @@ test("a card names a connection in the language: whose account it is, or what Pi
 test("Your Browser disconnected says whose sign-in was left behind, in every language", async () => {
   const page = source("settings/integrations/BrowserDetail.tsx");
   const part = page.slice(page.indexOf("export interface Gone"), page.indexOf("/** The toast a refused Disconnect goes up under. */"));
-  const js = ts.transpileModule(part.replace(/^export /gm, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const late = source("settings/integrations/lateAnswer.ts");
+  const toastOf = late.slice(late.indexOf("export function doneToast("), late.indexOf("/** The toast an integration's or a profile's refusal goes up under"));
+  const js = ts.transpileModule((toastOf + part).replace(/^export /gm, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const { joined } = await load("i18n/spacing.ts");
   const { noteAfter } = await load("i18n/join.ts");
   const { doneSays, stoppedSays } = new Function("t", "joined", "noteAfter", "andNames", "asSentence", "REFUSED_MS", `${js}\nreturn { doneSays, stoppedSays };`)(t, joined, noteAfter, andNames, asSentence, 10_000);
@@ -358,8 +360,11 @@ test("access at two levels is one line in every language, its groups parted as t
     });
 });
 
-test("a trigger looked at each hour says its seconds plain, and a pill-router's facts are all in the language", async () => {
-  assert.equal(C.howSays({ how: "poll", every: 3600 }), "Checked every 3600 seconds");
+test("how often a trigger is looked at is in the language's own words, and a pill-router's facts are all in the language", async () => {
+  const often = () => [30, 900, 21600].map((every) => C.howSays({ how: "poll", every }));
+  assert.deepEqual(often(), ["Checked every 30 seconds", "Checked every 15 minutes", "Checked every 6 hours"]);
+  assert.deepEqual(await inLocale("zh-CN", often), ["每 30 秒检查一次", "每 15 分钟检查一次", "每 6 小时检查一次"]);
+  assert.deepEqual(await inLocale("zh-TW", often), ["每 30 秒檢查一次", "每 15 分鐘檢查一次", "每 6 小時檢查一次"]);
   const facts = () => Harness.pillRouterTraits({ antigravity_broker: true, data_plane_protected: true }, 1);
   assert.deepEqual(facts(), ["1 model", "Antigravity broker", "Key protected"]);
   for (const locale of CHINESE) for (const word of await inLocale(locale, facts)) assert.match(word, /\p{Script=Han}/u, `${locale} ${word}`);

@@ -30,23 +30,22 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftAfter, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, profilesNow, seenFacts, shownAs, unifiedChildrenOf, unifiedIds, workingLevel } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, needsProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, profilesNow, seenFacts, shownAs, unifiedChildrenOf, unifiedIds, workingLevel } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
 import { NOT_SIGNED_IN, lastErrorSays, saidHere } from "./lastError";
-import { lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
+import { doneToast, lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
 import { openIntegrations, openSetup } from "./launch";
 import { ErrorDetailsRow, FactRows, Scopes, permissionsFor } from "./parts";
 import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { AUTO_REAUTH, StopsRows, VaultRow, againWords, endsOf, listedIn, stopsWith, testedSays, useWakes, wokenNames } from "./Detail";
+import { AUTO_REAUTH, StopsRows, VaultRow, againWords, endsOf, listedIn, stopsWith, testedSays, useRoutinesUsing, routineNames } from "./Detail";
 import type { StopGroup } from "./Detail";
 import { doneSays, takeRefused } from "./BrowserDetail";
 import { StripeLinkProfileWallet } from "./StripeLinkWallet";
 import { LINK_ID } from "./stripeLink";
 import "../../i18n/catalogs/en/settings";
 import "../../i18n/catalogs/en/settingsInline";
-import { noteAfter } from "../../i18n/join";
 import { t } from "../../i18n/t";
 import { colon, sentences } from "../commas";
 
@@ -241,12 +240,12 @@ export function removeSays(e: Pick<Entry, "id" | "auth" | "name"> & Partial<Pick
 }
 
 /**
- * What stops with a profile: the last one takes the integration with it, so every routine its triggers wake; one of
- * several, those that watch it alone. A place that keeps another profile keeps its access, so only the last says it goes.
+ * What stops with a profile: the last one takes the integration with it, so every one of its `routines`; one of several,
+ * those that need that profile (`needsProfile`). A place that keeps another profile keeps its access, so only the last says it goes.
  */
-export function profileStops(places: string[], wakes: ReadonlyArray<{ routine: Row }>, p: Pick<ProfileRow, "id" | "slug">, last: boolean): StopGroup[] {
-  const [at, routines] = stopsWith(places, wokenNames(last ? wakes : wakes.filter((w) => watchesProfile(w.routine, p))));
-  return last ? [at!, routines!] : [{ name: at!.name, items: at!.items }, routines!];
+export function profileStops(places: string[], routines: readonly Row[], e: Pick<Entry, "id" | "manifestId">, p: Pick<ProfileRow, "id" | "slug">, last: boolean): StopGroup[] {
+  const [at, stopped] = stopsWith(places, routineNames(last ? routines : routines.filter((r) => needsProfile(r, e, p))));
+  return last ? [at!, stopped!] : [{ name: at!.name, items: at!.items }, stopped!];
 }
 
 // ------------------------------------------------------------------ parts
@@ -756,7 +755,7 @@ function Git(props: { entry: Entry; p: ProfileRow; here: string }): JSX.Element 
 /** Remove (or revoke a browser's pairing), last: the last profile's confirm disconnects the integration. */
 function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileRow; here: string; places: readonly PlaceRef[]; go: GoTo }): JSX.Element {
   const rows = integrationRows();
-  const wakes = useWakes(() => props.entry);
+  const routines = useRoutinesUsing(() => props.entry);
   const [asking, setAsking] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [why, setWhy] = createSignal("");
@@ -780,7 +779,7 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
         return !!pol && (pol.all_profiles || accessOf(pol, [props.p]).length > 0);
       })
       .map((pl) => pl.name);
-  const groups = () => profileStops(uses(), wakes(), props.p, last());
+  const groups = () => profileStops(uses(), routines(), props.entry, props.p, last());
   const late = lateAnswer({ id: () => refusedId(props.p.id), open: asking });
   const go = async () => {
     // Read before the call: the profiles change under the page as soon as it is answered.
@@ -811,7 +810,7 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     const done = wasLast ? t("settingsInline.detail.disconnected.yes", { name }) : paired ? t("settings.profile.sPairingRevoked", { name: p.name }) : t("settings.profile.profileRemoved", { name: p.name });
     const left = leftAfter(entry, k, [p], a, here);
     if (earlier.length) toast(doneSays(name, [...earlier, { names: p.name, one: true, left, of: entry.id }]));
-    else toast(left ? noteAfter(done, left.trim()) : done);
+    else toast(doneToast(done, left));
     if (still) props.go("integrations", to);
   };
   return (

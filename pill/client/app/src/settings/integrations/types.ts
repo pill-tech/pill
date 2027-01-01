@@ -186,6 +186,8 @@ export interface RawTrigger {
   description?: string;
   /** Only for a live subscription, never a routine: Settings, which lists what a routine can wait on, leaves it out. */
   subscription_only?: boolean;
+  /** Whether a routine on it may have a check (`RoutineGate`) read its events first. Left out means yes, as the hub reads it: it refuses one only on `false`. */
+  filter_script_supported?: boolean;
   /** What it may be narrowed by, by name (the roster keeps the required ones alone). */
   params?: Record<string, { required?: boolean }>;
 }
@@ -267,6 +269,8 @@ export interface Trigger {
   asks?: boolean;
   /** It polls a tool of an MCP server, which only a hub that says `integration_mcp_triggers` runs. */
   tool?: boolean;
+  /** Its events go to the agent whole: a routine on it takes no check. */
+  whole?: boolean;
 }
 
 /** One step of an entry's setup, as its manifest wrote it: `copy`, a value to copy there; `url`, its page, checked where it is drawn. */

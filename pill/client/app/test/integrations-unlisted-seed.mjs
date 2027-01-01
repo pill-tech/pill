@@ -1,7 +1,8 @@
 // A real demo hub with a connection made before its built-in was held back (QuickBooks), a shipped one (GitHub) and a
-// retired one (Docusign), and routines GitHub's own triggers set off (none held back has a trigger); then, where asked, a plugin of the
-// owner's own with a routine of its own (`seedPlugin`): for integrations-unlisted-row-e2e.test.mjs and
-// integrations-unlisted-row-shots.mjs.
+// retired one (Docusign), routines GitHub's own triggers set off (none held back has a trigger), and for GitHub and
+// QuickBooks each a scheduled one whose check calls it first; then, where asked, a plugin of the
+// owner's own with a routine of its own (`seedPlugin`): for integrations-unlisted-row-e2e.test.mjs,
+// integrations-unlisted-row-shots.mjs and those of integrations-trigger-routine.
 //
 // The hub refuses a held-back built-in a new connection, so this one is told to offer QuickBooks
 // (`PILL_HUB_REVIEW_INTEGRATIONS`, for a review hub kept apart). The app holds it back all the same, as it does for a
@@ -18,8 +19,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const HUB = resolve(here, "../../../target/release/pill-hub");
 const J = JSON.stringify;
 
-/** The demo's hub offers QuickBooks: set before `openApp`, whose demo reads it. */
-export const offerQuickBooks = () => (process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_REVIEW_INTEGRATIONS: "quickbooks" }));
+/**
+ * The demo's hub offers QuickBooks, with `more` of its settings, and its stand-in machine answers an integration's
+ * orders: it refuses to forget a sign-in, as a real one may. Set before `openApp`, whose demo reads both.
+ */
+export const offerQuickBooks = (more = {}) => {
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_REVIEW_INTEGRATIONS: "quickbooks", ...more });
+  process.env.PILL_STAND_IN_PLUGINS = "1";
+};
 
 export const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 
@@ -36,6 +43,18 @@ export const cmd = (hub, name, args) => {
 
 /** The routines each trigger sets off, by the integration. */
 export const WOKEN = { github: ["Review pull requests", "Sort new issues"] };
+
+/** The scheduled routine whose check calls each integration first (`gate.integration_poll`). */
+export const CHECKED = { github: "Count open pull requests", quickbooks: "Chase unpaid invoices" };
+
+/** An hourly routine whose check calls an integration first, on; its id. */
+export function checkRoutine(hub, project, name, integration_id, profile_id, args) {
+  const gate = { script: { kind: "inline", interpreter: "bash", content: "cat" }, integration_poll: { integration_id, profile_id, args } };
+  cmd(hub, "routine.create", { scope: { kind: "project", project: project.id }, name, when: { kind: "every", interval: 3_600_000 }, gate, does: { kind: "turn", text: "Look at what is new and sort it." }, settings: { ends: { kind: "never" } } });
+  const made = rows(hub, "routine").find((r) => r.name === name);
+  if (made.state !== "on") cmd(hub, "routine.turn_on", { routine: made.id });
+  return made.id;
+}
 
 /** A routine set off by one of an integration's triggers, on; its id. */
 export function triggerRoutine(hub, project, name, integration_id, profile_id, trigger_id) {
@@ -60,7 +79,18 @@ export function seedUnlisted(hub) {
     [WOKEN.github[1], "github", "work", "issues.created"],
   ])
     triggerRoutine(hub, project, name, integration_id, profile_id, trigger_id);
+  checkRoutine(hub, project, CHECKED.github, "github", "work", ["pr", "list", "--json", "number"]);
+  checkRoutine(hub, project, CHECKED.quickbooks, "quickbooks", "product", ["invoices", "list"]);
   return { node, project };
+}
+
+/** Linear, signed in, given to `project`: its triggers' manifest leaves out whether a check may read them, which means yes. */
+export function seedLinear(hub, project) {
+  cmd(hub, "integration.connect", { integration_id: "linear" });
+  cmd(hub, "integration.profile_add", { integration_id: "linear", name: "Acme", slug: "acme", capability_tier: "read_only" });
+  cmd(hub, "integration.set_access", { place: { kind: "project", project: project.id }, integration_id: "linear", all_profiles: true, max_capability_tier: "read_only" });
+  const { refused } = signInSeeded(HUB, hub, (p) => p.integration_id === "linear");
+  if (refused.length) throw new Error(refused.join("\n"));
 }
 
 /** The seeded plugin: its id, its name, and the routine its trigger sets off. */

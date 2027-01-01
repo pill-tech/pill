@@ -16,7 +16,7 @@ import { useRows } from "../../sync";
 import { hasFeature } from "../../features";
 import { Ic, str } from "../../ui";
 import { Btn, Confirm, Search, phone, toast } from "../../kit";
-import { whySays } from "./lateAnswer";
+import { doneToast, whySays } from "./lateAnswer";
 import { LPage, LRow, LRows } from "../DetailParts";
 import { connHealth, runsOnLabel } from "../connections";
 import { gitLabel, gitReason, gitRows } from "../Git";
@@ -24,10 +24,10 @@ import type { GoTo } from "../areaPage";
 import type { Backend } from "./catalog";
 import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
+import { browserOnline, disconnect, disconnectAll, integrationRows, leftAfter, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
 import type { CatalogList } from "./api";
 import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, listedMachine, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason, backendsProfilesSay, backendsRunOn, foldBackends, isUnifiedChild, namedApart, profileMachine, profilesNow, shownProfiles, unifiedChildrenOf } from "./catalog";
-import { StopsRows, hostsOf, stopsWith, wakesOf, wokenNames } from "./Detail";
+import { StopsRows, UNHEARD_HOST, hostsIn, routineNames, routinesUsing, stopsWith } from "./Detail";
 import type { StopGroup } from "./Detail";
 import { CatRow, IntegrationIcon, RowTitle } from "./parts";
 import type { IconKind } from "./parts";
@@ -596,9 +596,14 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
 
 // ------------------------------------------------------------------ one with no page: its integration left the catalog, or is held back
 
-/** What its confirm says, read once each time it opens: the record lets go of all of it while the confirm still closes. */
+/**
+ * What its confirm says, read as it opens and again as each list it reads comes (`leavingNow`), never after: the record
+ * lets go of all of it while the confirm still closes.
+ */
 interface Leaving {
   k: ConnectionRow;
+  /** How many of those lists had come when it was read. */
+  come: number;
   name: string;
   lead: string;
   /** The machines that may keep a sign-in (`removedHosts`). */
@@ -606,27 +611,32 @@ interface Leaving {
   groups: StopGroup[];
 }
 
-/** What stops with it: the places that use it and the routines it wakes, found by its ids, never by its name. */
+/** What the confirm says now: as last read, unless another row is asked about or more of what it reads has come since. */
+export const leavingNow = (was: Leaving | undefined, k: ConnectionRow | null, come: number, saidOf: (k: ConnectionRow) => Omit<Leaving, "k" | "come">): Leaving | undefined =>
+  k && (k !== was?.k || come > was.come) ? { ...saidOf(k), k, come } : was;
+
+/** What stops with it: the places that use it and the routines that need it, found by its ids, never by its name. */
 export function removedStops(k: ConnectionRow, profiles: readonly ProfileRow[], places: readonly PlaceRef[], policies: readonly AccessPolicyRow[], routines: readonly Row[]): Leaving["groups"] {
-  const e = { id: catalogId({ id: k.integration_id }), manifestId: k.integration_id, triggers: [] };
-  return stopsWith(placesUsing(places, policies, k.integration_id, profiles).map((pl) => pl.name), wokenNames(wakesOf(routines, e, places)));
+  const e = { id: catalogId({ id: k.integration_id }), manifestId: k.integration_id };
+  return stopsWith(placesUsing(places, policies, k.integration_id, profiles).map((pl) => pl.name), routineNames(routinesUsing(routines, e, places)));
 }
 
 /**
- * What its confirm says goes (`removedLead`). One held back still ships, so its manifest says where its sign-ins are, as
- * its own page would (`hostsOf`); of a retired one only what its lone profile names is known.
+ * What its confirm says goes (`removedLead`). One held back still ships, so its sign-ins are where the hub wipes them:
+ * each on its profile's own machine, else on the connection's; of a retired one only what its lone profile names is known.
  */
 export function leavingLead(k: ConnectionRow, profiles: readonly ProfileRow[], machines: readonly Machine[]): string {
   const e = unlistedOf([k], [])[0]?.e;
-  const on = e && e.tier !== "remote" ? hostsOf(e, k, profiles) : profiles.length === 1 ? removedHosts(k, profiles).on : [];
+  const on = e && e.tier !== "remote" ? removedHosts(k, profiles).maybe : profiles.length === 1 ? removedHosts(k, profiles).on : [];
   return removedLead(profiles, on, machines);
 }
 
 /**
  * The confirm before a connection with no page goes (its integration left the catalog, or is held back from it): what
- * stops, as an integration's own page says it. `integration.disconnect` alone: the hub wipes each profile off its
- * machine and lets go of the sign-ins it keeps from the record, while a profile's secrets are cleared by name only for
- * an integration the catalog has.
+ * stops, as an integration's own page says it. One held back still ships, so it goes as from that page (`disconnectAll`),
+ * and what a machine would not forget is said. A retired one by `integration.disconnect` alone: the hub wipes each profile
+ * off its machine and lets go of the sign-ins it keeps from the record, while a profile's secrets are cleared by name only
+ * for an integration the catalog has.
  *
  * One confirm serves every such row, and Cancel works while a disconnect is out (offline it waits for the line). So what
  * is out is kept by connection, and an answer closes the confirm or says why in it only while it asks of that one.
@@ -641,14 +651,12 @@ function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]
   const [refused, setRefused] = createSignal<{ k: ConnectionRow; why: string } | null>(null);
   // Disconnected, its row and the button that opened this go: the focus then goes to the tab shown, or to the search.
   let gone = false;
-  const leavingOf = (k: ConnectionRow): Leaving => {
+  const leavingOf = (k: ConnectionRow): Omit<Leaving, "k" | "come"> => {
     const ps = rows.profiles().filter((p) => p.integration_id === k.integration_id);
-    return { k, name: pagelessName(k.integration_id), lead: leavingLead(k, ps, machines()), hosts: removedHosts(k, ps).maybe, groups: removedStops(k, ps, places(), rows.policies(), props.routines) };
+    return { name: pagelessName(k.integration_id), lead: leavingLead(k, ps, machines()), hosts: removedHosts(k, ps).maybe, groups: removedStops(k, ps, places(), rows.policies(), props.routines) };
   };
-  const about = createMemo((was?: Leaving) => {
-    const k = props.k;
-    return k && k !== was?.k ? untrack(() => leavingOf(k)) : was;
-  });
+  const come = () => Number(rows.profilesLoaded()) + Number(rows.policiesLoaded());
+  const about = createMemo((was?: Leaving) => leavingNow(was, props.k, come(), (k) => untrack(() => leavingOf(k))));
   const busy = () => out().includes(about()?.k.id ?? "");
   const why = () => (refused()?.k === about()?.k ? (refused()?.why ?? "") : "");
   const close = (left: boolean) => {
@@ -657,15 +665,24 @@ function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]
   };
   const go = async () => {
     const a = about();
-    if (!a || busy()) return;
-    const { id } = a.k;
+    // Never over a list still on its way: a sign-in not known of yet would be left behind.
+    if (!a || busy() || !rows.profilesLoaded()) return;
+    const { k } = a;
+    const { id } = k;
+    // Read before the call: the record lets go of them as soon as it is answered.
+    const held = unlistedOf([k], [])[0]?.e;
+    const ps = rows.profiles().filter((p) => p.integration_id === k.integration_id);
+    const at = hostsIn(machines, removedHosts(k, ps).maybe) || UNHEARD_HOST();
     setRefused(null);
     setOut((ids) => [...ids, id]);
-    const done = await disconnect(id);
+    const done = held ? await disconnectAll(k.integration_id, id, ps, { pair: held.auth === "extension_pair", node: k.default_node_id }) : await disconnect(id);
     setOut((ids) => ids.filter((x) => x !== id));
     const asking = props.k?.id === id ? props.k : null;
     if (!done.ok) return void (asking && setRefused({ k: asking, why: whySays(done.reason, t("settingsInline.agentManagedSandboxes.notDisconnected")) }));
     if (asking) close(true);
+    if (held && "left" in done) {
+      return void toast(doneToast(t("settingsInline.detail.disconnected.yes", { name: a.name }), leftAfter(held, k, ps, done, at)));
+    }
     const left = removedLeft(a.hosts, machines(), machines.loaded());
     toast(left ? t("settings.area.disconnected", { name: a.name, left }) : t("settingsInline.detail.disconnected.yes", { name: a.name }));
   };
@@ -676,7 +693,7 @@ function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]
       lead={about()?.lead ?? ""}
       ok={t("settingsInline.agentManagedSandboxes.disconnect2")}
       danger
-      busy={busy()}
+      busy={busy() || !rows.profilesLoaded()}
       why={why()}
       onOk={() => void go()}
       onCancel={() => close(false)}

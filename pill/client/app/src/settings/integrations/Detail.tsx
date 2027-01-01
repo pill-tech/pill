@@ -38,8 +38,8 @@ import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftAfter, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
 import { lastErrorSays } from "./lastError";
-import { lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
-import { AUTH_STATE_WORD, inEnglishName, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfiles, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn, profilesNow, accessWaits, listedMachine, workingLevel } from "./catalog";
+import { doneToast, lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
+import { AUTH_STATE_WORD, inEnglishName, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfiles, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, profilesNeeded, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn, profilesNow, accessWaits, listedMachine, workingLevel } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -54,7 +54,7 @@ import { BrowserDetail } from "./BrowserDetail";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
 import { colon, semicolon } from "../commas";
-import { fullStop, joinSentences, nameGap, noteAfter } from "../../i18n/join";
+import { fullStop, joinSentences, nameGap } from "../../i18n/join";
 
 // ------------------------------------------------------------------ words (pure: the unit tests read them)
 
@@ -355,8 +355,8 @@ export const stopsWith = (places: string[], routines: string[]): StopGroup[] => 
   { name: t("settingsInline.detail.routines"), items: routines, note: t("settingsInline.detail.wontRun") },
 ];
 
-/** The names of the routines `wakesOf` found. */
-export const wokenNames = (wakes: ReadonlyArray<{ routine: Row }>): string[] => wakes.map((w) => str(w.routine.name)).filter(Boolean);
+/** The names of routines, for `stopsWith`. */
+export const routineNames = (routines: readonly Row[]): string[] => routines.map((r) => str(r.name)).filter(Boolean);
 
 /** What stops when something goes: one row for each kind, what becomes of them and their names under it, how many at its end. */
 export function StopsRows(props: { groups: readonly StopGroup[] }): JSX.Element {
@@ -395,11 +395,17 @@ export function wakesOf(routines: readonly Row[], e: Pick<Entry, "id" | "manifes
   });
 }
 
-/** The routines that read one integration, kept current. */
-export function useWakes(e: () => Pick<Entry, "id" | "manifestId" | "triggers">) {
-  const routines = useRows("routine", () => ({ kind: "routine", order: [{ field: "name" }] }));
+/** The live routines that stop with an integration: one of its triggers wakes them, or their check calls it first (`profilesNeeded`). */
+export const routinesUsing = (routines: readonly Row[], e: Pick<Entry, "id" | "manifestId">, places: ReadonlyArray<Pick<PlaceRef, "key">>): Row[] =>
+  routines.filter((r) => liveRoutine(r, places) && profilesNeeded(r, e).length > 0);
+
+const useRoutines = () => useRows("routine", () => ({ kind: "routine", order: [{ field: "name" }] }));
+
+/** `routinesUsing`, kept current. */
+export function useRoutinesUsing(e: () => Pick<Entry, "id" | "manifestId">) {
+  const routines = useRoutines();
   const places = usePlaces();
-  return createMemo(() => wakesOf(routines(), e(), places()));
+  return createMemo(() => routinesUsing(routines(), e(), places()));
 }
 
 /**
@@ -595,7 +601,8 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
   const online = (p: ProfileRow) => browserOnline(e().id, p);
   const h = createMemo(() => health(e(), props.k, profiles(), machines(), Date.now(), online, hasFeature("vault_lease"), machines.loaded()));
   const along = createMemo(() => leaning(catalog(), e(), rows.connections()));
-  const wakes = useWakes(e);
+  const routines = useRoutines();
+  const wakes = createMemo(() => wakesOf(routines(), e(), places()));
 
   // The two sheets this page opens: a place's access, and a new routine from a trigger.
   const [place, setPlace] = createSignal<PlaceRef | null>(null);
@@ -658,7 +665,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
                   name={one().name}
                   line={howSays(one())}
                   end={
-                    // No trigger runs yet (Wave C): no "Create routine" that could only make a routine that never wakes.
+                    // A hub from before such routines would refuse one.
                     !triggerRuntime() ? undefined : <Btn
                       aria-label={t("settingsInline.detail.createRoutine", { name: one().name })}
                       aria-haspopup="dialog"
@@ -674,10 +681,6 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
               )}
             </For>
           </LRows>
-          {/* Never beside a routine one of them already wakes (What they wake, just below): an agent can make one. */}
-          <Show when={!triggerRuntime() && !wakes().length}>
-            <p class="um-int-say um-int-after">{t("settingsInline.detail.pillCannotStartRoutinesS", { name: e().name })}</p>
-          </Show>
         </LSection>
       </Show>
       <Show when={wakes().length}>
@@ -696,7 +699,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
         </LSection>
       </Show>
       <WhatRuns entry={e()} k={props.k} profiles={profiles()} go={props.go} />
-      <Leave entry={e()} k={props.k} profiles={profiles()} along={along()} wakes={wokenNames(wakes())} go={props.go} />
+      <Leave entry={e()} k={props.k} profiles={profiles()} along={along()} routines={routineNames(routinesUsing(routines(), e(), places()))} go={props.go} />
       <Show when={place()}>
         {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={e().id} name={e().name} levels={e().levels} profiles={profiles()} place={pl()} returnTo={() => placeRow?.() ?? null} />}
       </Show>
@@ -1188,7 +1191,7 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
 }
 
 /** Disconnect, last: its confirm lists what stops (the integrations that sign in through it, the places, the routines). */
-function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly ProfileRow[]; along: readonly Entry[]; wakes: readonly string[]; go: GoTo }): JSX.Element {
+function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly ProfileRow[]; along: readonly Entry[]; routines: readonly string[]; go: GoTo }): JSX.Element {
   const rows = integrationRows();
   const machines = useMachines();
   const places = usePlaces();
@@ -1205,7 +1208,7 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
   const says = () => leaveSays(props.entry, props.k, props.profiles, host());
   const groups = () => [
     { name: t("settingsInline.projectParts.integrations"), items: props.along.map((x) => x.name) },
-    ...stopsWith(placesUsing(places(), rows.policies(), props.entry.id, props.profiles).map((pl) => pl.name), [...props.wakes]),
+    ...stopsWith(placesUsing(places(), rows.policies(), props.entry.id, props.profiles).map((pl) => pl.name), [...props.routines]),
   ];
   const late = lateAnswer({ id: () => refusedId(props.entry.id), open: asking });
   const go = async () => {
@@ -1229,8 +1232,7 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
     // Its profiles went too, and so what a Remove of theirs was refused.
     late.done(...profiles.map((p) => refusedId(p.id)));
     const done = t(signed ? "settingsInline.detail.disconnected.yes" : "settingsInline.detail.disconnected.no", { name: entry.name });
-    const left = leftAfter(entry, k, profiles, a, at);
-    toast(left ? noteAfter(done, left.trim()) : done);
+    toast(doneToast(done, leftAfter(entry, k, profiles, a, at)));
     if (still) props.go("integrations");
   };
   /** "Remove" is for one with no profile, which is not known before they have come: until then it is "Disconnect". */

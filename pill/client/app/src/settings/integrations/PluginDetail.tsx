@@ -25,7 +25,7 @@ import type { ConnectionRow, Health, Level, PluginRow, PluginRuns } from "./type
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, toolAccessSays, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { StopsRows, UNHEARD_HOST, listedIn, listedName, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
+import { StopsRows, UNHEARD_HOST, listedIn, listedName, othersCannot, othersGate, othersSays, sentence, stopsWith, useRoutinesUsing, routineNames } from "./Detail";
 import type { ShutWhy } from "./Detail";
 import { whySays } from "./lateAnswer";
 import { HOSTED_OTHERS, TechnicalDetails, otherMachinesFact, otherMachinesSays, outsideSandbox, runsOn } from "./PluginRuns";
@@ -187,8 +187,8 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
   // connects it again; a plugin that no longer passes its checks is only removed.
   const conn = () => connectionOf(rows.connections(), p().id);
   const connected = () => !!conn();
-  // The routines its triggers wake stop with it: a plugin goes by its whole id.
-  const wakes = useWakes(() => ({ id: p().id, manifestId: p().id, triggers: [] }));
+  // The routines that need it stop with it: a plugin goes by its whole id.
+  const routines = useRoutinesUsing(() => ({ id: p().id, manifestId: p().id }));
   // Only once the record's rows are read: never "approve it first" for a moment on a plugin given access already.
   const usable = () => p().state === "ok" && rows.loaded() && connected();
   const approvable = () => p().state !== "error" && !h().fault && (p().state === "test" || (p().state === "ok" && rows.loaded() && !connected()));
@@ -361,7 +361,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
       </Confirm>
       <Confirm open={asking()} title={pluginOthersAsk(p().name, hereIn(), p().runs).title} lead={pluginOthersAsk(p().name, hereIn(), p().runs).lead} ok={t("settingsInline.places.allow3")} busy={askBusy()} why={askWhy()} onOk={() => void allow()} onCancel={() => setAsking(false)} />
       <Confirm open={removing()} title={removePluginSays(p().name, hereIn()).title} lead={removePluginSays(p().name, hereIn()).lead} ok={t("settingsInline.settings.remove3")} danger busy={busy()} why={why()} onOk={() => void remove()} onCancel={() => setRemoving(false)}>
-        <StopsRows groups={stopsWith(placesUsing(places(), rows.policies(), p().id, profiles()).map((pl) => pl.name), wokenNames(wakes()))} />
+        <StopsRows groups={stopsWith(placesUsing(places(), rows.policies(), p().id, profiles()).map((pl) => pl.name), routineNames(routines()))} />
       </Confirm>
       <Show when={usable() && place()}>
         {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={p().id} name={p().name} levels={p().levels ?? []} profiles={profiles()} place={pl()} returnTo={() => placeRow?.() ?? null} />}

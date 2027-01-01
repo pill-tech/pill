@@ -667,8 +667,8 @@ test("done after a refusal: the old toast goes, whichever page put it up", () =>
   one.done();
   assert.equal(one.opened(["k"]), false, "nor said by the confirm");
   // Each before its own toast, and the last profile's Remove takes the integration's down too.
-  assert.match(source(`${DIR}/Detail.tsx`), /late\.done\(\.\.\.profiles\.map\(\(p\) => refusedId\(p\.id\)\)\);[^]*?toast\(left/);
-  assert.match(source(`${DIR}/Profile.tsx`), /late\.done\(\.\.\.\(wasLast \? \[refusedId\(entry\.id\)\] : \[\]\)\);[^]*?toast\(left/);
+  assert.match(source(`${DIR}/Detail.tsx`), /late\.done\(\.\.\.profiles\.map\(\(p\) => refusedId\(p\.id\)\)\);[^]*?toast\(doneToast\(done, left/);
+  assert.match(source(`${DIR}/Profile.tsx`), /late\.done\(\.\.\.\(wasLast \? \[refusedId\(entry\.id\)\] : \[\]\)\);[^]*?toast\(doneToast\(done, left/);
   // Its browsers' own refusals go with each backend as it goes, by their ids alone, before its toast.
   assert.match(source(`${DIR}/BrowserDetail.tsx`), /gone\.push\([^\n]*\n[^]*?for \(const p of s\.ps\) dismissToast\(refusedId\(p\.id\)\);\n    \}[^]*?toast\(doneSays/);
 });
