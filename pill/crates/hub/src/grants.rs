@@ -2501,9 +2501,15 @@ impl Grants {
     /// with no grant left out is as if never granted (`granted`): the node
     /// writes nothing it took before that order behind it. The take-back
     /// still holds off leases leased for the node as it comes back until
-    /// [`Grants::revoke_ended`].
+    /// [`Grants::revoke_ended`]. Nothing where the node was forgotten since
+    /// the plan ([`Grants::forget_node`]: a member's stop that went on
+    /// without its thread's lock, beside what let the sandbox go): its link
+    /// never comes back, so a mark put now would never be cleared.
     pub fn confirm_revoked(&self, node: &NodeId, plan: &RevokePlan) {
         let mut out = lock(&self.out);
+        if !lock(&self.revoking).contains_key(node) {
+            return;
+        }
         for (harness, version, last_turn) in &plan.out {
             let key = (node.clone(), harness.clone());
             if out.get(&key).is_some_and(|sent| sent.version == *version && sent.last_turn == *last_turn) {
@@ -2556,18 +2562,23 @@ impl Grants {
     /// it, bounded and let go by the upkeep as any other's is. Its lease
     /// timeline (its tokens) goes now.
     pub fn forget_node(&self, node: &NodeId) {
+        // First: what goes below no longer holds off a lease being leased
+        // for it, so it is not to show connected by then.
+        lock(&self.connected).remove(node);
         {
-            // Together, so none is ever out that is not in `granted`.
+            // Together under `out`, in the order they are always taken, so
+            // whoever holds `out` sees all of it or none: never one out that
+            // is not in `granted`, nor a node half forgotten, its take-back
+            // gone and its lease still there.
             let mut out = lock(&self.out);
             out.retain(|(n, _), _| n != node);
+            lock(&self.taken_back).retain(|(n, _)| n != node);
             lock(&self.granted).retain(|(n, _)| n != node);
+            lock(&self.revoking).remove(node);
         }
         lock(&self.lease_timeline).remove(node);
-        lock(&self.taken_back).retain(|(n, _)| n != node);
         lock(&self.rehydrate_backoff).remove(node);
-        lock(&self.revoking).remove(node);
         lock(&self.reports_grants).remove(node);
-        lock(&self.connected).remove(node);
     }
 
     /// What is held of `node`, sorted: the harnesses granted it and out,
@@ -8646,6 +8657,64 @@ pub(crate) mod tests {
         assert!(lock(&grants.connected).contains(&other));
         // Forgetting a node with nothing held is a no-op.
         grants.forget_node(&node());
+    }
+
+    /// #44174 residuals audit: a node is forgotten in one step as `out`
+    /// guards it: while its marks are still to go (`taken_back`, held here),
+    /// `out` is held too, so none reads it half forgotten.
+    #[test]
+    fn forget_node_holds_what_is_out_until_its_marks_are_gone_too() {
+        let grants = Grants::default();
+        {
+            let mut out = lock(&grants.out);
+            grants.put_out(&mut out, (node(), "claude-code".into()), sent("Claude Max", 1));
+        }
+        lock(&grants.taken_back).insert((node(), "codex".into()));
+        let _ = grants.plan_revoke_node(&node());
+        // Said once out of the scope: its thread ends only as the marks are
+        // let go of.
+        let held = std::thread::scope(|scope| {
+            let marks = lock(&grants.taken_back);
+            scope.spawn(|| grants.forget_node(&node()));
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            let mut looks = 0;
+            while looks < 50 && std::time::Instant::now() < until {
+                // Held for good, never caught between two steps.
+                looks = if grants.out.try_lock().is_err() { looks + 1 } else { 0 };
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(marks);
+            looks == 50
+        });
+        assert!(held, "`out` let go of with the node's marks still there");
+        assert_eq!(grants.held_of_node_for_tests(&node()), (Vec::new(), Vec::new(), false));
+        assert!(!grants.revoking(&node()));
+    }
+
+    /// #44174 residuals audit: a take-back confirmed once its node was
+    /// forgotten (a member's stop that went on without the thread's lock, as
+    /// the thread's sandbox was let go) marks nothing: the link never comes
+    /// back to have its marks cleared. Another node's is confirmed as ever.
+    #[test]
+    fn a_revoke_confirmed_after_its_node_was_forgotten_marks_nothing() {
+        let grants = Grants::default();
+        let other = NodeId::parse("nod_01JD0000000000000000000002").unwrap();
+        for (n, version) in [(node(), 1), (other.clone(), 2)] {
+            let mut out = lock(&grants.out);
+            grants.put_out(&mut out, (n, "claude-code".into()), sent("Claude Max", version));
+        }
+        let (plan, others) = (grants.plan_revoke_node(&node()), grants.plan_revoke_node(&other));
+        grants.forget_node(&node());
+        grants.confirm_revoked(&node(), &plan);
+        grants.revoke_ended(&node());
+        assert_eq!(grants.held_of_node_for_tests(&node()), (Vec::new(), Vec::new(), false));
+        assert!(!grants.revoking(&node()));
+
+        grants.confirm_revoked(&other, &others);
+        grants.revoke_ended(&other);
+        let (out, taken_back, _) = grants.held_of_node_for_tests(&other);
+        assert!(out.is_empty(), "{out:?}");
+        assert!(taken_back.contains(&"claude-code".to_owned()), "{taken_back:?}");
     }
 
     /// The environment's broker is looked at for the usage reports it takes

@@ -9631,6 +9631,11 @@ async fn a_sandbox_threads_reply_pictures_are_kept_past_its_link() {
 /// asked, so leases asked at once overlap. Gives its address and the leases
 /// it was asked for so far.
 async fn lease_broker() -> (String, Arc<Mutex<usize>>) {
+    lease_broker_held(Arc::default()).await
+}
+
+/// [`lease_broker`], answering no lease while `held` is locked.
+async fn lease_broker_held(held: Arc<tokio::sync::Mutex<()>>) -> (String, Arc<Mutex<usize>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(0usize));
@@ -9638,7 +9643,7 @@ async fn lease_broker() -> (String, Arc<Mutex<usize>>) {
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
-            let counted = counted.clone();
+            let (counted, held) = (counted.clone(), held.clone());
             tokio::spawn(async move {
                 let mut read = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -9667,6 +9672,7 @@ async fn lease_broker() -> (String, Arc<Mutex<usize>>) {
                 } else if path == "/v1/grants/antigravity" {
                     *counted.lock().unwrap() += 1;
                     tokio::time::sleep(Duration::from_millis(500)).await;
+                    drop(held.lock().await);
                     (200, json!({ "account_id": "ag-1", "access_token": "ya29.boxed", "token_type": "Bearer", "expires_at_ms": now_ms() + 3_600_000, "project_id": "proj-1" }))
                 } else {
                     (200, json!({ "ok": true }))
@@ -10426,8 +10432,9 @@ async fn a_woken_sandbox_whose_turn_was_stopped_as_it_woke_is_leased_once_for_th
     // meanwhile has no one to be sent to.
     m.hub.transcripts.set(&thread, pill_hub::transcripts::Meta::Link(None));
 
-    // Its next turn wakes it, slowly, and is stopped before it is reached.
-    std::fs::write(m.provs[0].here.join("resume-wait"), "3").unwrap();
+    // Its next turn wakes it, and is stopped before it is reached: the wake
+    // held open here (the thread's lock held), never left to a race.
+    let waking = links.hold_for_tests(&thread).await;
     m.member.done("thread.send", json!({ "thread": thread, "text": "Once more" }));
     wait_for("the turn said to wait for its sandbox to wake", || m.member.thread(thread.as_str()).0["sandbox_status"] == "waking").await;
     m.member.done("thread.interrupt", json!({ "thread": thread }));
@@ -10438,6 +10445,7 @@ async fn a_woken_sandbox_whose_turn_was_stopped_as_it_woke_is_leased_once_for_th
     assert_eq!(*asked.lock().unwrap(), 1, "nothing leased for the turn stopped");
 
     // Woken all the same: its work said held, again and again.
+    drop(waking);
     let mut conn = m.provs[0].sandboxd.next().await;
     assert_eq!(m.hub.sandbox_links.binding(&thread).unwrap().link, link, "the same sandbox");
     let mut pushed = 0;
@@ -10460,6 +10468,98 @@ async fn a_woken_sandbox_whose_turn_was_stopped_as_it_woke_is_leased_once_for_th
     assert_eq!(*asked.lock().unwrap(), 2, "the broker asked once for it");
     assert!(grants.lease_out(&link));
     assert_ne!(state_of(&mut m.member, &thread), "running");
+}
+
+/// #44174 residuals audit P2: a sandbox put to sleep that reads nothing
+/// more of its link never answers its take-backs nor the hub's close, which
+/// never reach it: its link is cut (`Closed::Cut`), its take-back ended
+/// unconfirmed with no mark left. That end alone never lets a lease being
+/// leased for it be put out: its link is down by then, and the cut is said
+/// to the runner (`NodeDown`) as any end is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sleeping_sandbox_whose_link_is_cut_unconfirmed_is_never_leased_for() {
+    let held = Arc::new(tokio::sync::Mutex::new(()));
+    let (url, asked) = lease_broker_held(held.clone()).await;
+    let (mut m, thread) = antigravity_in_a_sandbox("sandbox-agy-cut", &url).await;
+    let mut conn = holding_work_after_a_turn(&mut m, &thread).await;
+    assert_eq!(*asked.lock().unwrap(), 1, "its turn's lease");
+    let links = m.hub.sandbox_links.clone();
+    let link = links.binding(&thread).unwrap().link;
+    let grants = m.hub.nodes.grants().expect("the hub has its grants");
+
+    // Nothing out for it and nothing marked, as after the hub restarted.
+    let plan = grants.plan_revoke_node(&link);
+    grants.confirm_revoked(&link, &plan);
+    grants.revoke_ended(&link);
+    grants.node_welcomed(&link, env!("CARGO_PKG_VERSION"));
+    assert_eq!(grants.held_of_node_for_tests(&link), (Vec::new(), Vec::new(), true), "connected, holding nothing");
+
+    // A lease being leased for it, its broker yet to answer.
+    let answering = held.lock().await;
+    let leasing = {
+        let (grants, link, now) = (grants.clone(), link.clone(), m.clock.now());
+        tokio::spawn(async move { grants.rehydrate_node_lease(&link, &pill_proto::Routing::default(), &[], None, now, now).await })
+    };
+    wait_for("the broker to be asked", || *asked.lock().unwrap() == 2).await;
+
+    // It reads nothing more, with more queued for it than its socket takes:
+    // its take-backs and the hub's close wait behind that, never written.
+    let filler = serde_json::to_string(&"x".repeat(1 << 20)).unwrap();
+    for _ in 0..32 {
+        assert!(m.hub.nodes.outbox().send_text(&link, filler.clone()), "queued");
+    }
+    m.clock.advance(120_000);
+    assert_eq!(links.reap_now().await, 1, "stopped all the same");
+    assert!(!grants.revoking(&link), "its take-back ended");
+    assert!(!m.hub.nodes.outbox().connected(&link), "its link down by then");
+    assert_eq!(links.binding(&thread).unwrap().state, BindingState::Sleeping);
+    wait_for("the runner to be told of the cut", || !grants.held_of_node_for_tests(&link).2).await;
+    assert_eq!(grants.held_of_node_for_tests(&link).1, Vec::<String>::new(), "unconfirmed: nothing marked");
+
+    // The lease comes now, good: put out for no one.
+    drop(answering);
+    let leased = tokio::time::timeout(WITHIN, leasing).await.expect("the broker answered").unwrap();
+    assert!(leased.is_none(), "nothing to send a sandbox asleep");
+    assert!(!grants.lease_out(&link));
+    assert!(grants.may_rehydrate(&link, m.clock.now()), "refused for its link alone: no mark, take-back or failed lease held it off");
+
+    // Cut, not closed in its turn: neither ever reached it.
+    loop {
+        match tokio::time::timeout(WITHIN, conn.socket.next()).await.expect("its link ended") {
+            Some(Ok(Message::Text(text))) => assert!(!matches!(serde_json::from_str::<HubFrame>(&text), Ok(HubFrame::Grant(grant)) if grant.revoked), "a take-back reached it"),
+            Some(Ok(Message::Close(close))) => panic!("closed in its turn: {close:?}"),
+            Some(Ok(_)) => {}
+            Some(Err(_)) | None => break,
+        }
+    }
+}
+
+/// #44174 residuals audit P2: a sleep let go of while it waits for its
+/// sandbox to answer the take-backs ends its take-back with it: the link is
+/// never left held off from leases, and nothing is taken for confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sleep_let_go_of_before_its_take_backs_are_answered_ends_its_take_back() {
+    use pill_hub::clock::Clock as _;
+    let mut s = setup("sandbox-sleep-let-go", true).await;
+    let grants = s.hub.nodes.grants().expect("the hub has its grants");
+    let links = s.hub.sandbox_links.clone();
+    let thread = thread_in(&mut s, "Let go of");
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = s.sandboxd.next().await;
+    let (_, last) = conn.run_turn(&thread, "Went.").await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    let link = links.binding(&thread).unwrap().link;
+    lease_out(&grants, &link, s.clock.now());
+
+    // Never answered: waited for until it is let go of.
+    s.clock.advance(120_000);
+    let sleeping = tokio::spawn(async move { links.reap_now().await });
+    wait_for("its take-back to be under way", || grants.revoking(&link)).await;
+    sleeping.abort();
+    assert!(sleeping.await.expect_err("let go of").is_cancelled());
+    assert!(!grants.revoking(&link), "ended with the sleep");
+    let (out, taken_back, _) = grants.held_of_node_for_tests(&link);
+    assert_eq!((out, taken_back), (vec!["antigravity".to_owned()], Vec::new()), "kept out, never marked taken back");
 }
 
 /// A project archived with its threads at rest lets go of their sandboxes,
