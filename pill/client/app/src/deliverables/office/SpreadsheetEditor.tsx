@@ -783,11 +783,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     setPhase("ready");
     // The formula bar follows what the cell now holds. Words being typed there stay (edits are applied while typing goes
     // on: a redraw never overwrites a draft not yet sent): what the cell holds now is only kept under them, for Escape.
+    // Not once their sheet is renamed: under its new name the cell counts as another (`CellDraft.at`), and they would go.
     // A cell not read yet is always asked for: what is typed over it stays, and what it holds is filled in under that.
     // The foot's figures and the cell's list follow the new values too.
     const s = untrack(sel);
     const a = untrack(activeAt);
-    if (a && (!cd.heldKnown || !cd.open)) void loadDraft(a.r, a.c, true);
+    if (a && (!cd.heldKnown || (!cd.open && (cd.text === cd.held || cd.isAt(untrack(sheet).name, a.r, a.c))))) void loadDraft(a.r, a.c, true);
     if (s) {
       void loadStats(s);
       void loadList(s, false);
@@ -3250,15 +3251,17 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const next = list[at + 1] ?? list[at - 1];
     const was = activeName();
     // What the sheet had in view, put back if the engine refuses the delete (Iter 2C R2).
-    const kept = { sel: sel(), found: found(), viewFilter: viewFilter(), scan: scan(), rule: rule(), stats: stats() };
+    const kept = { sel: sel(), found: found(), viewFilter: viewFilter(), scan: scan(), rule: rule(), stats: stats(), invalid: invalid() };
     // The next sheet takes the deleted one's index (Review 1 P2-4): what was the deleted sheet's own (the selection,
-    // the view filter, Find's matches, the list rule, the foot's figures) goes with it, never onto the next.
+    // the view filter, Find's matches, the list rule, the foot's figures, a refused entry's mark) goes with it, never onto
+    // the next.
     setSel(null);
     setFound(null);
     setViewFilter([]);
     setScan({ rows: [], to: 0 });
     setRule(null);
     setStats(null);
+    setInvalid(null);
     if (next) setActiveName(next.name);
     void stage(`Delete sheet ${name}`, ops).then((ok) => {
       if (ok) return;
@@ -3269,6 +3272,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       setScan(kept.scan);
       setRule(kept.rule);
       setStats(kept.stats);
+      setInvalid(kept.invalid);
     });
   };
 

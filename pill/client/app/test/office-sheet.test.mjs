@@ -712,7 +712,7 @@ describe("#52765 m2/m3: a pick ends the bar's edit and its pause; a read landing
     // A press in a formula being typed puts a reference in, never picks.
     assert.match(src, /if \(e\.button === 0 && !editingHere\(\) && pickRef\(r, c, e\)\) return;/);
     // The redraw after a save reads the cell through `loadDraft` alone: the bar's edit goes on.
-    assert.match(src, /if \(a && \(!cd\.heldKnown \|\| !cd\.open\)\) void loadDraft\(a\.r, a\.c, true\);/);
+    assert.match(src, /if \(a && \(!cd\.heldKnown \|\| \(!cd\.open && \(cd\.text === cd\.held \|\| cd\.isAt\(untrack\(sheet\)\.name, a\.r, a\.c\)\)\)\)\) void loadDraft\(a\.r, a\.c, true\);/);
     assert.match(src, /await loadDraft\(a\.r, a\.c\);/);
     assert.match(src, /void loadDraft\(at\.r, at\.c\);/);
     assert.match(
@@ -1007,7 +1007,7 @@ function sheetBar(cells, { typable = () => true, tooled = () => true, rules = fa
     sheet: toSheet,
     /** The view drawn again after an edit, an undo or a save (`draw`). */
     redraw() {
-      if (sel && (!d.heldKnown || !d.open)) void loadDraft(sel.r, sel.c, true);
+      if (sel && (!d.heldKnown || (!d.open && (d.text === d.held || d.isAt(`${active}`, sel.r, sel.c))))) void loadDraft(sel.r, sel.c, true);
     },
     /** Escape in the bar (`cancelBar`). */
     escape() {
@@ -2762,11 +2762,12 @@ const sheetEditorOf = await (async () => {
   const ts = (await import("typescript")).default;
   const js = ts.transpileModule(
     `export function editor(env) {
-      const { cd, proj, props, latest, active, setActive, sel, setSel, activeAt, sheet, sheets, tooled, typable, rule, setInvalid, idleStage, commitChain, cellInput, cellInputOps, a1Of, createEffect, drawn } = env;
+      const { cd, proj, props, latest, active, setActive, sel, setSel, activeAt, sheet, sheets, tooled, typable, editable, rule, invalid, setInvalid, deleteSheetOps, idleStage, commitChain, cellInput, cellInputOps, a1Of, createEffect, drawn } = env;
       const untrack = (f) => f();
       const nothing = () => {};
       const [setRuleOpen, setRule, setStats, setMm, setFound, setViewFilter, setScan, setActiveName, setRows, rowsDrawn, dropJumpScroll, endCellFx, focusGridCell, scrollToCell, onCleanup, setKept, keepDrawn, letKeptGo, rowsLanded, setListWide, dropCaret, refocusCell] = Array(22).fill(nothing);
       const kept = () => null;
+      const [found, scan, stats, activeName] = Array(4).fill(() => null);
       const ruleOpen = () => false;
       const viewFilter = () => [];
       const rowsMost = () => 100;
@@ -2791,12 +2792,13 @@ const sheetEditorOf = await (async () => {
       ${cut("  async function pick(", "\n  }\n")}
       ${cut("  let reading: Promise<unknown> | null = null;", "const offFlush = props.api.onFlush(commitDraft);\n")}
       ${cut("  function clearValues(", "\n  }\n")}
+      ${cut("  const deleteSheet = ", "\n  };\n")}
       ${cut("  const typeDraft = ", "\n  };\n").replace("setDraft(text)", "drawn.text = text")}
       const redraw = () => {
         const a = activeAt();
         ${cut("    if (a && (!cd.heldKnown", "\n")}
       };
-      return { loadSheet, pick, startInline, commitInline, clearValues, typeDraft, cancelBar, commitDraft, stageOpen, redraw };
+      return { loadSheet, pick, startInline, commitInline, clearValues, deleteSheet, typeDraft, cancelBar, commitDraft, stageOpen, redraw };
     }`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } },
   ).outputText;
@@ -2867,8 +2869,11 @@ function realSheet(cells, { rules = false } = {}) {
       sheets: () => names.map((name, index) => ({ name, index })),
       tooled: () => on.tools,
       typable: () => on.tools,
+      editable: () => on.tools,
       rule: () => null,
+      invalid: () => invalid,
       setInvalid: (v) => (invalid = v),
+      deleteSheetOps: M.deleteSheetOps,
       idleStage: (o) => R.S.idleStage({ ...o, ms: 60_000 }),
       commitChain: R.S.commitChain,
       cellInput: (held) => held,
@@ -2904,6 +2909,13 @@ function realSheet(cells, { rules = false } = {}) {
     flush: () => void ed.commitDraft(),
     hidden: () => void ed.stageOpen(),
     toSheet: (i) => ed.loadSheet(i),
+    deleteSheet: () => ed.deleteSheet(),
+    /** The sheet in view renamed, and the engine opened on that. */
+    renameTo(name) {
+      names[active] = name;
+      latest.drawn = ++latest.view;
+      ed.redraw();
+    },
     /** The engine opened on the newest bytes, and the cell read again. */
     redraw() {
       latest.drawn = latest.view;
@@ -3124,6 +3136,53 @@ describe("#53387 follow-ups: what a cell holds is never the cell before's, nor a
     await ed.readAll();
     assert.deepEqual(ed.cd.bar, { r: 0, c: 0, opened: "5", staged: false });
     assert.equal(ed.drawn.text, "57");
+    ed.dispose();
+  });
+
+  test("3: the sheet deleted takes its mark with it, never onto the next one at its index; the delete refused, it is back", async () => {
+    const ed = await on({ "0!0:0": "A" }, 0, 0, { rules: true });
+    ed.type("Apple");
+    ed.flush();
+    await ed.ruled(true);
+    assert.deepEqual(ed.invalid(), { r: 0, c: 0 });
+    ed.deleteSheet();
+    assert.equal(ed.invalid(), null);
+    await ed.land(false);
+    assert.deepEqual(ed.invalid(), { r: 0, c: 0 });
+    ed.dispose();
+  });
+
+  test("4: the sheet renamed under words typed in the bar: they stay, and are written to it under its new name", async () => {
+    const ed = await on({ "0!0:0": "A" });
+    ed.type("=SUM(B1:B9)");
+    ed.renameTo("Plan");
+    await ed.readAll();
+    assert.deepEqual(ed.drawn, { text: "=SUM(B1:B9)", unsaved: true });
+    ed.flush();
+    await R.settle();
+    assert.deepEqual(ed.writes, [at(0, 0, "=SUM(B1:B9)")]);
+    ed.dispose();
+  });
+
+  test("4: the sheet renamed under words typed in the bar: Escape still shows what the cell holds", async () => {
+    const ed = await on({ "0!0:0": "A" });
+    ed.type("Ap");
+    ed.renameTo("Plan");
+    await ed.readAll();
+    ed.escape();
+    assert.deepEqual(ed.drawn, { text: "A", unsaved: false });
+    assert.deepEqual(ed.writes, []);
+    ed.dispose();
+  });
+
+  test("4: the sheet renamed with nothing typed: the cell is read again under its new name", async () => {
+    const cells = { "0!0:0": "A" };
+    const ed = await on(cells);
+    cells["0!0:0"] = "Z";
+    ed.renameTo("Plan");
+    await ed.readAll();
+    assert.deepEqual(ed.drawn, { text: "Z", unsaved: false });
+    assert.equal(ed.cd.isAt("Plan", 0, 0), true);
     ed.dispose();
   });
 });

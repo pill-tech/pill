@@ -490,8 +490,8 @@ describe("Iter 2C residuals R1-R3", () => {
 
   test("R2 · a Delete sheet the engine refuses puts the sheet's state back", () => {
     const body = src.slice(src.indexOf("const deleteSheet = () => {"), src.indexOf("// ------------------------------------------------------------------------------------------------- sheets"));
-    assert.match(body, /const kept = \{ sel: sel\(\), found: found\(\), viewFilter: viewFilter\(\), scan: scan\(\), rule: rule\(\), stats: stats\(\) \};/);
-    for (const back of ["setSel(kept.sel);", "setFound(kept.found);", "setViewFilter(kept.viewFilter);", "setScan(kept.scan);", "setRule(kept.rule);", "setStats(kept.stats);"]) assert.ok(body.includes(back), back);
+    assert.match(body, /const kept = \{ sel: sel\(\), found: found\(\), viewFilter: viewFilter\(\), scan: scan\(\), rule: rule\(\), stats: stats\(\), invalid: invalid\(\) \};/);
+    for (const back of ["setSel(kept.sel);", "setFound(kept.found);", "setViewFilter(kept.viewFilter);", "setScan(kept.scan);", "setRule(kept.rule);", "setStats(kept.stats);", "setInvalid(kept.invalid);"]) assert.ok(body.includes(back), back);
   });
 
   test("R3 · one freeze rule a merge, however many merges share a boundary", () => {
