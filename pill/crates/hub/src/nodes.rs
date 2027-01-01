@@ -5969,9 +5969,10 @@ impl Inner {
                             }
                         }
                         // A turn that ended lets go of the machines it drove,
-                        // as its end is taken: the write may take long.
-                        if matches!(piece.turn, Some(pill_proto::wire::TurnMark::Ended { .. })) {
-                            self.remote_cua_turn_closed(&piece.thread);
+                        // as its end is taken: the write may take long. A
+                        // start says whose turn is open.
+                        if piece.turn.is_some() {
+                            self.remote_cua_turn_marked(&piece.thread);
                         }
                     }
                     Taken::Repeat { have } => {
@@ -11902,6 +11903,43 @@ mod silent_cut_tests {
         std::iter::from_fn(|| rx.try_recv().ok())
             .filter_map(|out| if let Out::Frame(text) = out { Some(serde_json::from_str::<serde_json::Value>(&text).unwrap()["frame"].as_str().unwrap_or_default().to_owned()) } else { None })
             .collect()
+    }
+
+    /// A turn the record does not run, sent and its start not taken, is kept
+    /// no longer than the refusal of what it asked: no piece may ever say it
+    /// is over. Nothing else here would let go of it (no link came up, so the
+    /// router looks at none by itself).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_turn_ahead_of_its_start_is_not_kept() {
+        use pill_proto::remote_cua::{CuaRpcOp, CuaRpcReq};
+        let world = World::start("cua-refused-ahead").await;
+        let mcp = with_mcp(&world);
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let thread = thread_made(&world, "Ended before it began", serde_json::json!({})).await;
+        world.hub.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(node.clone())));
+        let turn: pill_proto::TurnId = "trn_01ARZ3NDEKTSV4RRFFQ69G5F08".parse().unwrap();
+        mcp.give(&node, &thread, Some((&turn, Default::default())), None, &[]);
+        let view = world.hub.transcripts.turn_view(&thread).unwrap();
+        assert!(mcp.turn_held(&view, &node, &thread).is_some(), "the premise: sent, and not begun");
+
+        let refused = world.nodes.may_type_on(&thread, &node).await.unwrap_err();
+        assert!(refused.contains("turn has ended"), "{refused}");
+        assert!(!inner.remote_cua.keeps_turn(&thread), "typed for no more");
+
+        let (line, mut rx) = inner.outbox.line();
+        assert!(inner.outbox.put(&node, 1, line).installed());
+        let op = CuaRpcOp::Call { name: "click".into(), arguments: serde_json::json!({ "x": 10, "y": 20 }) };
+        inner.remote_cua_take_req(&node, CuaRpcReq { req_id: "r1".into(), thread: thread.clone(), target: None, turn_mark: None, op });
+        let until = Instant::now() + Duration::from_secs(10);
+        while !kinds_sent(&mut rx).contains(&"cua_rpc_reply".to_owned()) {
+            assert!(Instant::now() < until, "the call is answered");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(!inner.remote_cua.keeps_turn(&thread), "called for no more");
+
+        inner.remote_cua_stop_thread(&thread);
+        assert!(inner.remote_cua.keeps_turn(&thread), "the premise: one is kept until something lets go of it");
+        world.end().await;
     }
 
     /// `itm_01MAJVWBQRV3PZRGEBSRPPGRTN`: a link-up whose connection was

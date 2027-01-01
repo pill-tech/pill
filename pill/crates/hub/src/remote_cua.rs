@@ -67,6 +67,9 @@ const MOST_IN_FLIGHT: usize = 8;
 pub(crate) const STOPPED: &str = "The person stopped this thread's computer use for this turn: don't try again until they ask.";
 /// What a caller is told of a turn that ended.
 pub(crate) const TURN_ENDED: &str = "this thread's turn has ended: it can call nothing until its next turn";
+/// The lowest mark a turn whose start is not taken is given ([`State::keep`]):
+/// one above what a node marks a person's own fill with, which is no turn's.
+const FIRST_AHEAD: i64 = i64::MIN + 1;
 /// What an Agent-Managed server is told of any call to another machine: the
 /// same whatever it names, so it learns of no machine by asking.
 const NOT_FROM_A_SERVER: &str = "this thread runs on an Agent-Managed server: no other machine's desktop is driven from there";
@@ -145,21 +148,26 @@ struct State {
 
 impl State {
     /// `held`, `thread`'s turn by `view`, under the mark it has already or a
-    /// new one: below zero while its start is not taken, and never one
-    /// given before, by a hub run earlier included (`now`).
+    /// new one ([`State::next_ahead`] while its start is not taken).
     fn keep(&mut self, thread: &ThreadId, held: HeldTurn, view: &ThreadView, now: Millis) -> KeptTurn {
         if let Some(kept) = self.turns.get_mut(thread) {
             if kept.held.stands(Some(view)) && kept.held.is(&held) {
                 return kept.clone();
             }
         }
-        let mark = held.started().unwrap_or_else(|| {
-            self.last_ahead = (self.last_ahead - 1).min(-now);
-            self.last_ahead
-        });
+        let mark = held.started().unwrap_or_else(|| self.next_ahead(now));
         let kept = KeptTurn { held, mark };
         self.turns.insert(thread.clone(), kept.clone());
         kept
+    }
+
+    /// A mark for a turn whose start is not taken: below zero, and never one
+    /// given before, by a hub run earlier included (`now`). Never below
+    /// [`FIRST_AHEAD`], whatever the clock says: there alone, which no real
+    /// clock reaches, would one be given twice.
+    fn next_ahead(&mut self, now: Millis) -> i64 {
+        self.last_ahead = self.last_ahead.saturating_sub(1).min(now.saturating_neg()).max(FIRST_AHEAD);
+        self.last_ahead
     }
 }
 
@@ -195,6 +203,12 @@ impl Router {
     #[cfg(test)]
     pub(super) fn kept_on(&self, link: &NodeId) -> Option<u64> {
         self.state().links.get(link).map(|kept| kept.conn)
+    }
+
+    /// Tests only: whether a turn of `thread`'s is kept.
+    #[cfg(test)]
+    pub(super) fn keeps_turn(&self, thread: &ThreadId) -> bool {
+        self.state().turns.contains_key(thread)
     }
 
     /// The machines a link may drive are worked out again soon.
@@ -683,10 +697,15 @@ impl Inner {
         let Some(record) = self.record.get().cloned() else { return Err("the hub is not ready".into()) };
         let thread = req.thread.clone();
         let ahead = turn.as_ref().and_then(|turn| turn.held.ahead());
+        let asked = ahead.clone();
         let (facts, nodes, places) = record
-            .read(move |store| Ok((thread_facts(store, &thread, ahead.as_ref())?, store.all::<Node>()?, store.all::<Place>()?)))
+            .read(move |store| Ok((thread_facts(store, &thread, asked.as_ref())?, store.all::<Node>()?, store.all::<Place>()?)))
             .await
             .map_err(|err| format!("the hub could not check this thread just now: {err}"))?;
+        if !facts.lets {
+            // Never kept past this refusal: no piece may ever say it is over.
+            self.remote_cua_not_run(ahead.map(|turn| (req.thread.clone(), turn)).into_iter().collect());
+        }
         if let Some(why) = facts.refused {
             return Err(why);
         }
@@ -766,11 +785,16 @@ impl Inner {
         let turn = self.remote_cua_taken(&runner, thread)?;
         let mark = turn.mark;
         let Some(record) = self.record.get().cloned() else { return Err("the hub is not ready".into()) };
-        let (of, ahead) = (thread.clone(), turn.held.ahead());
+        let ahead = turn.held.ahead();
+        let (of, asked) = (thread.clone(), ahead.clone());
         let (facts, nodes, places) = record
-            .read(move |store| Ok((thread_facts(store, &of, ahead.as_ref())?, store.all::<Node>()?, store.all::<Place>()?)))
+            .read(move |store| Ok((thread_facts(store, &of, asked.as_ref())?, store.all::<Node>()?, store.all::<Place>()?)))
             .await
             .map_err(|err| format!("the hub could not check this thread just now: {err}"))?;
+        if !facts.lets {
+            // Never kept past this refusal: no piece may ever say it is over.
+            self.remote_cua_not_run(ahead.map(|turn| (thread.clone(), turn)).into_iter().collect());
+        }
         if let Some(why) = facts.refused {
             return Err(why);
         }
@@ -894,8 +918,11 @@ impl Inner {
         self.outbox.send(&runner, &HubFrame::CuaEntry(frame));
     }
 
-    /// A turn whose piece said it ended: the machines it drove let go now.
-    pub(super) fn remote_cua_turn_closed(&self, thread: &ThreadId) {
+    /// A piece said `thread`'s turn ended, or another began: the machines the
+    /// one over drove let go now. Each is looked at as it is taken, so a turn
+    /// sent and not begun sees another's start before its own
+    /// ([`HeldTurn::stands`]).
+    pub(super) fn remote_cua_turn_marked(&self, thread: &ThreadId) {
         let known = {
             let state = self.remote_cua.state();
             state.turns.contains_key(thread) || state.hosted.contains_key(thread)
@@ -993,6 +1020,13 @@ impl Inner {
         if over.is_empty() {
             return;
         }
+        self.remote_cua_not_run(over);
+    }
+
+    /// Lets go of turns the record was just found not to run, where they are
+    /// still what it was asked of: a start written meanwhile, or another turn
+    /// kept in its place, is not.
+    fn remote_cua_not_run(&self, over: Vec<(ThreadId, Ahead)>) {
         {
             let mut state = self.remote_cua.state();
             for (thread, turn) in over {
@@ -1126,6 +1160,23 @@ mod tests {
             home: None,
             rev: pill_proto::Revision(1),
             created_rev: pill_proto::Revision(1),
+        }
+    }
+
+    /// Whatever the clock says, a turn ahead of its start is marked below
+    /// zero, and never as a person's own fill is.
+    #[test]
+    fn a_mark_ahead_of_a_start_never_wraps_nor_reaches_a_persons_own() {
+        let mut state = State::default();
+        let now = 1_900_000_000_000;
+        assert_eq!([state.next_ahead(now), state.next_ahead(now), state.next_ahead(now - 5), state.next_ahead(now + 9)], [-now, -now - 1, -now - 2, -now - 9], "each its own, the clock set back or not");
+        for clock in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+            for last in [0, -1, FIRST_AHEAD + 1, FIRST_AHEAD] {
+                let mut state = State { last_ahead: last, ..Default::default() };
+                let (first, second) = (state.next_ahead(clock), state.next_ahead(clock));
+                assert!(second <= first && first < 0 && second > i64::MIN, "{clock} after {last}: {first}, then {second}");
+                assert!(second < first || first == FIRST_AHEAD, "{clock} after {last}: {first} given twice");
+            }
         }
     }
 

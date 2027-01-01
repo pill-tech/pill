@@ -167,6 +167,12 @@ pub struct ThreadView {
     /// earlier, that end is of a turn begun since.
     #[serde(skip)]
     pub ended_started_seq: u64,
+    /// The turn the start at [`ThreadView::started_seq`] names, as its node
+    /// said ([`TurnMark::Started`]). None where it did not say (an older node,
+    /// a turn the node began by itself). In memory only, as those above: none
+    /// after a restart.
+    #[serde(skip)]
+    pub started_turn_id: Option<TurnId>,
     /// How the last turn ended.
     pub outcome: Option<TurnOutcome>,
     pub error: Option<String>,
@@ -795,6 +801,7 @@ impl ThreadView {
             self.starts += 1;
             self.turn_open = mark.seq > over_through;
             self.started_seq = mark.seq;
+            self.started_turn_id = mark.turn.clone();
             self.ahead = self.turn_open.then(|| StartAhead { turn: self.record_turn(mark.turn.as_ref()).cloned() });
         } else {
             self.ends += 1;
@@ -3995,6 +4002,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     starts: 0,
                     ends: 0,
                     ended_started_seq: 0,
+                    started_turn_id: None,
                     outcome: outcome.as_deref().and_then(outcome_of),
                     error: row.get(11)?,
                     live: live.as_deref().and_then(live_of),
@@ -7267,6 +7275,8 @@ struct Derived {
     ends: u64,
     /// See [`ThreadView::ended_started_seq`].
     ended_started_seq: u64,
+    /// See [`ThreadView::started_turn_id`].
+    started_turn_id: Option<TurnId>,
     /// This write saw the thread's context compacted (a compaction done,
     /// new here) and no opening sent since: what the thread's node has of
     /// its opening is gone with it, so the next turn says it all again.
@@ -7751,6 +7761,7 @@ impl Writer {
                 starts: 0,
                 ends: 0,
                 ended_started_seq: finish.started_seq,
+                started_turn_id: None,
                 // How the source's turn ended is never the fork's: nothing
                 // of it is taken up again.
                 ended_how: None,
@@ -8246,6 +8257,7 @@ impl Writer {
                                 starts: view.starts,
                                 ends: view.ends,
                                 ended_started_seq: view.ended_started_seq,
+                                started_turn_id: view.started_turn_id,
                                 compacted: false,
                                 compacted_seq: view.compacted_seq,
                                 nudge_at: if view.nudged_seq == view.started_seq { view.nudge_at } else { 0 },
@@ -8334,7 +8346,7 @@ impl Writer {
                         _ => {}
                     }
                     match &piece.turn {
-                        Some(TurnMark::Started { .. }) => {
+                        Some(TurnMark::Started { turn_id, .. }) => {
                             // One the hub ended before it is written opens
                             // nothing, on disk either, and stays as the hub
                             // said it ended: the end written since is of the
@@ -8345,6 +8357,7 @@ impl Writer {
                                 (derived.outcome, derived.error) = (outcome, error);
                             }
                             derived.started_seq = piece.seq;
+                            derived.started_turn_id = turn_id.clone();
                             // The node went on to another turn: the cut one
                             // has no end still to come.
                             if derived.cut_seq != 0 && piece.seq > derived.cut_seq {
@@ -9844,6 +9857,7 @@ impl Writer {
                         view.starts = derived.starts;
                         view.ends = derived.ends;
                         view.ended_started_seq = derived.ended_started_seq;
+                        view.started_turn_id = derived.started_turn_id.clone();
                         // How the hub said that turn ended stands too, where
                         // this write holds the end of the turn before it: its
                         // own start is in it, or still to be written.
@@ -15759,7 +15773,7 @@ mod tests {
         store.set_durable(&thread, Meta::Told(7)).await;
         assert_eq!(counts(&store), (3, 4, 6, 4));
         let said = serde_json::to_value(store.view(&thread).unwrap()).unwrap();
-        for field in ["starts", "ends", "ended_started_seq", "cut_ended_seq"] {
+        for field in ["starts", "ends", "ended_started_seq", "started_turn_id", "cut_ended_seq"] {
             assert!(said.get(field).is_none(), "{field} is never told");
         }
         // A cut one that is gone on from has no end still to come.
@@ -15793,7 +15807,7 @@ mod tests {
 
     /// What of a view says where its thread's turns stand.
     fn turns_of(view: &ThreadView) -> impl PartialEq + std::fmt::Debug {
-        (view.turn_open, (view.started_seq, view.ended_seq, view.ended_started_seq), view.ended_turn_id.clone(), (view.starts, view.ends), (view.cut_seq, view.cut_ended_seq))
+        (view.turn_open, (view.started_seq, view.ended_seq, view.ended_started_seq), (view.started_turn_id.clone(), view.ended_turn_id.clone()), (view.starts, view.ends), (view.cut_seq, view.cut_ended_seq))
     }
 
     /// `itm_01MB6B5Y74TTF7F15HCNPNF222`: a turn's marks count for
@@ -15811,6 +15825,7 @@ mod tests {
         assert!(store.turn_view(&thread).is_none(), "nothing is held of it");
         let turn: TurnId = ids.id(1);
         let ended = |of: Option<&TurnId>| TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: of.cloned() };
+        let named = || TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: Some(turn.clone()) };
         #[derive(Clone, Copy, PartialEq)]
         enum Hub {
             /// Says nothing.
@@ -15848,6 +15863,10 @@ mod tests {
             (Hub::Quiet, vec![ended(None)]),
             (Hub::EndsTaken, vec![started()]),
             (Hub::EndsTaken, vec![ended(None), started(), ended(Some(&turn)), started()]),
+            (Hub::Quiet, vec![started()]),
+            // Starts that say whose they are, then one that does not.
+            (Hub::Quiet, vec![ended(None), named()]),
+            (Hub::EndsTaken, vec![ended(Some(&turn)), named()]),
             (Hub::Quiet, vec![started()]),
         ];
         let mut seq = 0;

@@ -676,6 +676,29 @@ impl CallMark {
         let elsewhere = v.runner().is_some_and(|runner| runner != *caller);
         (!went && !elsewhere).then_some(self)
     }
+
+    /// This mark, taken for `turn` ahead of that one's start, past the start
+    /// of another turn `view` shows last: one the hub had ended before its
+    /// node's start of it was taken, say, whose marks come only once `turn` was
+    /// sent. Neither that start nor its end is then `turn`'s. None where there
+    /// is no such start and [`CallMark::now`] says it all: one that names no
+    /// turn (an older node's, a turn the node began by itself), one the record
+    /// let in as another ([`ThreadView::adopted`]: the turn sent here last may
+    /// be long over), or not the only one since, as `turn` may have begun and
+    /// ended before it.
+    fn past_anothers(self, view: &ThreadView, caller: &NodeId, turn: &TurnId) -> Option<CallMark> {
+        let CallMark::Before { starts, .. } = self else { return None };
+        let named = view.started_turn_id.as_ref().filter(|named| *named != turn)?;
+        if view.record_turn(Some(named)) != Some(named) || view.runner().is_some_and(|runner| runner != *caller) {
+            return None;
+        }
+        match view.starts.checked_sub(starts)? {
+            // Passed already, and open still.
+            0 => view.turn_open.then_some(self),
+            1 => Some(CallMark::dispatched(Some(view))),
+            _ => None,
+        }
+    }
 }
 
 /// How one of a thread's messages holds its turn, from when it is taken in.
@@ -695,6 +718,15 @@ impl TurnHeld {
         let Some(mark) = self.mark.now(view, caller) else { return false };
         self.mark = mark;
         !view.zip(self.turn.as_ref()).is_some_and(|(view, turn)| turn.ended(view))
+    }
+
+    /// As [`TurnHeld::stands`], and never taking another turn's start for that
+    /// of the one it was taken for ([`CallMark::past_anothers`]).
+    fn stands_past_others(&mut self, view: Option<&ThreadView>, caller: &NodeId) -> bool {
+        let past = view.zip(self.turn.as_ref()).and_then(|(view, turn)| Some((self.mark.past_anothers(view, caller, &turn.id)?, turn.ended(view))));
+        let Some((mark, ended)) = past else { return self.stands(view, caller) };
+        self.mark = mark;
+        !ended
     }
 }
 
@@ -762,7 +794,7 @@ impl HeldTurn {
     pub fn stands(&mut self, view: Option<&ThreadView>) -> bool {
         let stands = match self.held.mark {
             CallMark::Open(seq) => view.is_some_and(|view| view.turn_open && view.started_seq as i64 == seq),
-            CallMark::Before { .. } => self.held.stands(view, &self.caller),
+            CallMark::Before { .. } => self.held.stands_past_others(view, &self.caller),
         };
         self.unwritten = self.started().is_some() && view.is_some_and(|view| view.ahead.is_some());
         stands
@@ -3130,14 +3162,23 @@ impl McpHub {
     /// or the one sent there whose start is not taken yet (as a message of
     /// its harness for a server is let through, [`McpHub::forward`]). None
     /// between turns, for a place that does not run it, or for a turn the hub
-    /// forgot it sent (a restart) until its start is taken.
+    /// forgot it sent (a restart) until its start is taken. One open there that
+    /// names another turn than the one sent since is not the one it runs: that
+    /// is still to start ([`CallMark::past_anothers`]), and the record asked
+    /// of it.
     pub fn turn_held(&self, view: &ThreadView, caller: &NodeId, thread: &ThreadId) -> Option<HeldTurn> {
         if !view.held_by(caller) {
             return None;
         }
-        let sent = self.state().dispatched.get(&(caller.clone(), thread.clone())).filter(|turn| turn.may_start(Some(view), caller)).cloned();
+        let sent = self.state().dispatched.get_mut(&(caller.clone(), thread.clone())).and_then(|turn| {
+            if let Some(mark) = turn.mark.past_anothers(view, caller, &turn.id) {
+                turn.mark = mark;
+            }
+            turn.may_start(Some(view), caller).then(|| turn.clone())
+        });
         let id = sent.as_ref().map(|turn| turn.id.clone());
-        if let Some(open) = HeldTurn::open(view, caller) {
+        let anothers = sent.as_ref().is_some_and(|turn| turn.mark.past_anothers(view, caller, &turn.id).is_some());
+        if let Some(open) = HeldTurn::open(view, caller).filter(|_| !anothers) {
             return Some(HeldTurn { id: open.id.clone().or(id), ..open });
         }
         let turn = sent?;
@@ -23615,6 +23656,75 @@ mod tests {
         assert!(held(&at.caller).is_some(), "the premise");
         at.hub.give(&at.caller, &at.thread, None, None, &[]);
         assert!(held(&at.caller).is_none());
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// A turn sent after the hub cut another before it began: that one's
+    /// start and end, late, are not its own. It is held all along as the same
+    /// turn, still to start, and its own start then begins it. Whether those
+    /// are looked at one by one, and whether they are written yet or not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_sent_is_never_taken_for_the_one_cut_before_it() {
+        for (unwritten, each) in [(false, true), (true, true), (true, false)] {
+            let what = format!("unwritten: {unwritten}, each looked at: {each}");
+            let at = AwayHost::new(&format!("not-the-cut-{unwritten}-{each}")).await;
+            let view = || at.hub.transcripts.turn_view(&at.thread).unwrap();
+            let held = || at.hub.turn_held(&view(), &at.caller, &at.thread);
+            let (turn, runtime, _) = at.run_a_turn().await;
+            let cut: TurnId = id("trn_", 8);
+            let start_of = |turn: &TurnId| pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: Some(turn.clone()) };
+            let say = async |seq: u64, mark: pill_proto::wire::TurnMark| {
+                if unwritten {
+                    taken(&at, seq, mark);
+                } else {
+                    written(&at.hub, &at.caller, &at.thread, seq, vec![mark]).await;
+                }
+            };
+            at.give(at.judged(), &cut, &runtime, &[]);
+            at.give(at.judged(), &turn, &runtime, &[]);
+            let mut kept = held().expect("sent there");
+            for (seq, mark) in [(1, start_of(&cut)), (2, turn_ended_of(&cut))] {
+                say(seq, mark).await;
+                assert_eq!(view().turn_open, seq == 1, "{what}: the premise");
+                if each || seq == 2 {
+                    let now = held().unwrap_or_else(|| panic!("{what}, {seq}: still to start"));
+                    assert!(kept.stands(Some(&view())) && kept.is(&now), "{what}, {seq}: the same turn");
+                    for held in [&now, &kept] {
+                        assert_eq!((held.ahead(), held.started()), (Some(Ahead::Turn(turn.clone())), None), "{what}, {seq}");
+                    }
+                }
+            }
+            say(3, start_of(&turn)).await;
+            assert!(kept.stands(Some(&view())) && kept.is(&held().unwrap()), "{what}: its own start is the same turn's");
+            assert_eq!((kept.ahead().is_some(), kept.started()), (unwritten, Some(3)), "{what}");
+            say(4, turn_ended_of(&turn)).await;
+            assert!(!kept.stands(Some(&view())) && held().is_none(), "{what}: over by its own end");
+            let _ = std::fs::remove_dir_all(&at.dir);
+        }
+    }
+
+    /// A start that names no turn (an older node's) is the turn sent there's,
+    /// as ever, and so is one the record let in as that turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_of_no_other_turn_begins_the_one_sent() {
+        let at = AwayHost::new("start-unnamed").await;
+        let (turn, runtime, _) = at.run_a_turn().await;
+        let named: TurnId = id("trn_", 8);
+        let view = || at.hub.transcripts.turn_view(&at.thread).unwrap();
+        for (seq, name) in [(1, None), (3, Some(named.clone()))] {
+            if name.is_some() {
+                at.hub.transcripts.set(&at.thread, crate::transcripts::Meta::Adopted(crate::transcripts::AdoptedTurn { turn: turn.clone(), named: named.clone() }));
+            }
+            at.give(at.judged(), &turn, &runtime, &[]);
+            let mut kept = at.hub.turn_held(&view(), &at.caller, &at.thread).expect("sent there");
+            let start = pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: name.clone() };
+            written(&at.hub, &at.caller, &at.thread, seq, vec![start]).await;
+            assert!(kept.stands(Some(&view())), "{name:?}");
+            assert_eq!(kept.started(), Some(seq as i64), "{name:?}: begun");
+            assert!(kept.is(&at.hub.turn_held(&view(), &at.caller, &at.thread).unwrap()), "{name:?}");
+            written(&at.hub, &at.caller, &at.thread, seq + 1, vec![turn_ended()]).await;
+            assert!(!kept.stands(Some(&view())), "{name:?}: over");
+        }
         let _ = std::fs::remove_dir_all(&at.dir);
     }
 

@@ -248,6 +248,63 @@ async fn a_login_is_typed_by_computer_use_where_its_thread_may_drive() {
     h.hub.stop().await;
 }
 
+/// A turn's first fill may be read well before its node's start of it is: it
+/// is typed while the record runs that very turn, and not once the member
+/// stopped its computer use, nor once the turn is over there, though no piece
+/// will ever say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_is_typed_ahead_of_its_turns_start_only_while_that_turn_runs() {
+    let h = start_hub("va-ahead").await;
+    let mut own = machine_saying(&h, FILLER, &["durable_steer", VAULT_CARD_FILL_FEATURE]).await;
+    let mut member = h.client();
+    member.harness("a-harness");
+    let (project, _) = member.project_with("Trips", json!({ "harness": "a-harness" }));
+    keep_login(&h, "MAC_LOGIN", json!([])).await;
+    grant(&h, &project, "MAC_LOGIN", json!({})).await;
+    let mut node = desktop(&h).await;
+    let cua = || fill("MAC_LOGIN", "password", json!({ "focused": true }));
+
+    for stopped in [true, false] {
+        let what = if stopped { "stopped by the member" } else { "over before it began" };
+        let thread = member.created("thread.create", json!({ "title": what, "project": project, "harness": "a-harness" }));
+        let t = thread_id(&thread);
+        // No turn of it was sent: nothing to type in.
+        let refused = sent(&h, &mut node, &thread, cua(), None).await.unwrap_err();
+        assert!(refused.contains("turn has ended"), "{what}: {refused}");
+
+        member.done("thread.send", json!({ "thread": thread, "text": "Sign in" }));
+        let turn: StartTurn = own.until("a turn", |frame| match frame { HubFrame::StartTurn(turn) if turn.thread == t => Some(turn.clone()), _ => None }).await;
+        if stopped {
+            own.applied(&turn.id).await;
+        }
+        let (order, told) = sent(&h, &mut node, &thread, cua(), None).await.unwrap_or_else(|why| panic!("{what}: its turn runs, its start not taken: {why}"));
+        assert_eq!((order.value.as_str(), order.thread.as_ref()), (LOGIN_PASSWORD, Some(&t)), "{what}");
+        told.expect("filled");
+
+        if stopped {
+            member.done("thread.cua_stop", json!({ "thread": thread }));
+            let refused = sent(&h, &mut node, &thread, cua(), None).await.unwrap_err();
+            assert!(refused.contains("stopped this thread's computer use"), "{refused}");
+            // And for the rest of the turn, once its start is taken too.
+            own.send(&NodeFrame::Entry(mark_piece(&t, 1, started()))).await;
+            own.until("the start, acknowledged", |frame| acked(frame, &t, 1)).await;
+            let refused = sent(&h, &mut node, &thread, cua(), None).await.unwrap_err();
+            assert!(refused.contains("stopped this thread's computer use"), "{refused}");
+        } else {
+            member.done("thread.interrupt", json!({ "thread": thread }));
+            let stop = own.until("the stop", |frame| match frame { HubFrame::Interrupt(order) if order.thread == t => Some(order.id.clone()), _ => None }).await;
+            own.send(&NodeFrame::Applied(pill_proto::wire::Applied { id: turn.id.clone(), ok: false, error: Some("stopped before it began".into()), stopped: true, rotated: false })).await;
+            own.applied(&stop).await;
+            wait("its turn over in the record", SOON, || member.thread(&thread).0["turn"].is_null().then_some(()));
+            let refused = sent(&h, &mut node, &thread, cua(), None).await.unwrap_err();
+            assert!(refused.contains("turn has ended"), "{refused}");
+        }
+    }
+    own.close().await;
+    node.close().await;
+    h.hub.stop().await;
+}
+
 /// With a Vault password on, one unlock is one sign-in: every field typed
 /// into one window, and no other's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

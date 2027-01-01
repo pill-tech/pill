@@ -730,6 +730,94 @@ async fn a_turn_that_never_began_lets_go_of_the_machine_it_drove() {
     assert!(reply(&mut s.studio, "r2").await.error.as_deref().unwrap().contains("turn has ended"));
 }
 
+/// Interrupts `thread`'s turn `turn`, sent to the studio, before it begins
+/// there, and waits until the record has it over.
+async fn cut_before_it_began(s: &mut Stops, thread: &str, turn: &StartTurn) {
+    s.client.done("thread.interrupt", json!({ "thread": thread }));
+    let id = turn.thread.clone();
+    let stop = s
+        .studio
+        .until("the stop", move |f| match f {
+            HubFrame::Interrupt(order) if order.thread == id => Some(order.id.clone()),
+            _ => None,
+        })
+        .await;
+    s.studio.send(&NodeFrame::Applied(pill_proto::wire::Applied { id: turn.id.clone(), ok: false, error: Some("stopped before it began".into()), stopped: true, rotated: false })).await;
+    s.studio.applied(&stop).await;
+    wait("its turn over in the record", QUICK, || s.client.thread(thread).0["turn"].is_null().then_some(()));
+}
+
+/// `turn`'s start, naming it.
+fn start_of(turn: &StartTurn) -> pill_proto::wire::TurnMark {
+    let named = turn.turn_id();
+    assert!(named.is_some(), "the premise: it names its turn");
+    pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: named }
+}
+
+/// `turn`'s end, naming it.
+fn end_of(turn: &StartTurn) -> pill_proto::wire::TurnMark {
+    pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: None, grant: None, prompt_persisted: false, turn_id: turn.turn_id() }
+}
+
+/// A thread whose turn was cut before its start came, and the next one, sent
+/// to the studio since and yet to start: both, the thread's pieces at 2.
+async fn cut_then_sent(s: &mut Stops, title: &str) -> (String, ThreadId, StartTurn, StartTurn) {
+    let studio_id = s.studio_id.clone();
+    let (thread, t) = running(&mut s.client, &mut s.studio, &studio_id, title, json!({})).await;
+    marks(&mut s.studio, &t, 2, ended(TurnOutcome::Completed)).await;
+    wait("its turn ended", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+    let cut = handed(&mut s.client, &mut s.studio, &thread, false).await;
+    cut_before_it_began(s, &thread, &cut).await;
+    let next = handed(&mut s.client, &mut s.studio, &thread, true).await;
+    assert_ne!(cut.turn_id(), next.turn_id(), "the premise: two turns");
+    (thread, t, cut, next)
+}
+
+/// The member's stop of a turn yet to start outlasts the late start and end
+/// of the one cut before it: they are not its own, and lift none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_outlasts_the_late_pieces_of_the_turn_cut_before() {
+    let mut s = stops("remote-cua-late-stopped").await;
+    let (thread, t, cut, next) = cut_then_sent(&mut s, "Stopped, then a late end").await;
+    s.studio.send(&call("r0", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+    s.client.done("thread.cua_stop", json!({ "thread": thread }));
+    assert!(reply(&mut s.studio, "r0").await.error.as_deref().unwrap().contains("stopped"));
+    cut_and_stopped(&mut s.mac, &req.req_id, &t).await;
+    for (seq, mark, what) in [(3, start_of(&cut), "the cut one's start"), (4, end_of(&cut), "the cut one's end"), (5, start_of(&next), "its own start")] {
+        marks(&mut s.studio, &t, seq, mark).await;
+        let id = format!("r{seq}");
+        s.studio.send(&call(&id, &t, None)).await;
+        let r = tokio::time::timeout(Duration::from_secs(5), reply(&mut s.studio, &id)).await.unwrap_or_else(|_| panic!("after {what}, a call is refused at once, never sent on"));
+        assert!(r.error.as_deref().unwrap_or_default().contains("stopped this thread's computer use"), "after {what}: {r:?}");
+    }
+}
+
+/// Nor do they take anything from it where it was not stopped: its calls go
+/// on as one turn's, and the call under way is not cut by the other's end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_keeps_its_machine_past_the_late_pieces_of_the_one_cut_before() {
+    let mut s = stops("remote-cua-late-kept").await;
+    let (_, t, cut, next) = cut_then_sent(&mut s, "Drives past a late end").await;
+    s.studio.send(&call("r0", &t, None)).await;
+    let under_way = asked(&mut s.mac).await;
+    let mark = under_way.turn_mark.expect("the hub's turn");
+    assert!(mark < 0, "the premise: its start is not taken");
+    for (seq, piece, what) in [(3, start_of(&cut), "the cut one's start"), (4, end_of(&cut), "the cut one's end"), (5, start_of(&next), "its own start")] {
+        marks(&mut s.studio, &t, seq, piece).await;
+        let id = format!("r{seq}");
+        s.studio.send(&call(&id, &t, None)).await;
+        let req = tokio::time::timeout(Duration::from_secs(5), asked(&mut s.mac)).await.unwrap_or_else(|_| panic!("after {what}, its call goes on"));
+        assert_eq!(req.turn_mark, Some(mark), "after {what}: one turn");
+        s.mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(req.req_id, json!({ "content": [] })))).await;
+        assert!(reply(&mut s.studio, &id).await.ok, "after {what}");
+    }
+    s.mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(under_way.req_id, json!({ "content": [] })))).await;
+    assert!(reply(&mut s.studio, "r0").await.ok, "never cut");
+    marks(&mut s.studio, &t, 6, end_of(&next)).await;
+    let_go(&mut s.mac, &t).await;
+}
+
 // --- a real cloud sandbox's link -------------------------------------------
 
 /// A stand-in sandbox provider: each sandbox a folder, its secret written
