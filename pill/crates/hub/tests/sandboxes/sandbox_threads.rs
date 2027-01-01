@@ -11296,7 +11296,7 @@ async fn threads_waiting_are_let_in_before_a_backlog_of_jobs() {
     s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 1 }));
     // Taken up as a job asks (`places.list` reads them so too).
     s.member.get("read", json!({ "name": "places.list", "args": {} }));
-    let ask = || Ask { group: "p".into(), candidates: vec![provider.clone()], pinned: true, overflow: false, out: Default::default(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: true, existing_sandbox: None };
+    let ask = || Ask { group: "p".into(), thread: None, high_priority: false, run_next: false, candidates: vec![provider.clone()], pinned: true, overflow: false, out: Default::default(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: true, existing_sandbox: None };
     let mut running = scheduler.ask(ask()).try_take();
     assert!(running.is_some(), "the first job runs");
     let mut jobs: Vec<_> = (0..6).map(|_| scheduler.ask(ask())).collect();
@@ -11460,7 +11460,7 @@ async fn a_job_has_a_turn_however_many_threads_people_write_to() {
     let scheduler = links.scheduler_for_tests().expect("the hub counts its sandboxes");
     m.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 1 }));
     m.member.get("read", json!({ "name": "places.list", "args": {} }));
-    let ask = Ask { group: "p".into(), candidates: vec![provider.clone()], pinned: true, overflow: false, out: Default::default(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: true, existing_sandbox: None };
+    let ask = Ask { group: "p".into(), thread: None, high_priority: false, run_next: false, candidates: vec![provider.clone()], pinned: true, overflow: false, out: Default::default(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: true, existing_sandbox: None };
     let (_first, mut idle) = rested_at(&mut m, "First", 0).await;
     let mut job = scheduler.ask(ask);
     let mut threads = Vec::new();

@@ -1295,7 +1295,7 @@ const JOB_START_UNOFFERED: &[&str] = &["id", crate::tools::IDEMPOTENCY_KEY];
 const JOB_START_HUB_KEYS: &[&str] = &["wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
 /// `sandbox`'s keys: [`pill_proto::sandbox_jobs::JobSandbox`]'s.
 const JOB_SANDBOX_KEYS: &[&str] = &[
-    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "snapshots", "pull", "provider", "providers", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
+    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "snapshots", "pull", "provider", "providers", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force", "priority",
 ];
 /// `sandbox.pull`'s keys: [`pill_proto::sandbox_jobs::JobPull`]'s.
 const JOB_PULL_KEYS: &[&str] = &["paths", "to"];
@@ -3433,6 +3433,7 @@ mod tests {
             ("provider", json!("boat")),
             ("providers", json!(["boat"])),
             ("force", json!(true)),
+            ("priority", json!("high")),
             ("reuse_verified", json!(false)),
             ("os", json!("macos")),
             ("timeout_s", Value::Null),

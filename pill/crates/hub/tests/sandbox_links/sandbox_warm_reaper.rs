@@ -25,7 +25,7 @@ use std::time::Instant;
 
 #[cfg(unix)]
 use pill_hub::keys::Keys;
-use pill_hub::placement::{is_excluded, Ask, Grant, Out, Pace, Probe, Scheduler, Waiting, DEFAULT_FOLLOWUP_AT_ONCE, PINNED_WAITS};
+use pill_hub::placement::{is_excluded, Ask, Grant, Out, Pace, Probe, Scheduler, Waiting, DEFAULT_FOLLOWUP_AT_ONCE, PER_THREAD_MAX_JOBS, PINNED_WAITS};
 #[cfg(unix)]
 use pill_hub::places::Places;
 #[cfg(unix)]
@@ -1216,7 +1216,7 @@ async fn placement_trial(seed: u64, reached: &mut PlacementReached) {
     }
     w.sandbox_jobs.at_once = at_once.map(JobCap::Count);
     trace.step(format!("max {max:?}, overflow {policy:?}, at once {at_once:?}"));
-    let pace = Pace { cooldown: COOLDOWN, breaker_after: BREAKER_AFTER, breaker_open: BREAKER_OPEN, requeue_most: Duration::from_secs(1), tick: Duration::from_millis(10), save_every: Duration::from_secs(3600), followup_at_once: DEFAULT_FOLLOWUP_AT_ONCE };
+    let pace = Pace { cooldown: COOLDOWN, breaker_after: BREAKER_AFTER, breaker_open: BREAKER_OPEN, requeue_most: Duration::from_secs(1), tick: Duration::from_millis(10), save_every: Duration::from_secs(3600), followup_at_once: DEFAULT_FOLLOWUP_AT_ONCE, per_thread_max_jobs: PER_THREAD_MAX_JOBS };
     let (s, _notices) = Scheduler::new(16, pace, None);
     s.configure(Some(&w));
     let mut told = Told { ids: ids.clone(), max, policy, cool_until: vec![None; 3], failures: vec![0; 3], open_until: vec![None; 3] };
@@ -1243,7 +1243,7 @@ async fn placement_trial(seed: u64, reached: &mut PlacementReached) {
                     out.insert(ids[c].clone(), Out::Failed);
                 }
                 let since = now.checked_sub(Duration::from_secs(rng.below(60) as u64)).unwrap_or(now);
-                let ask = Ask { group: format!("g{}", rng.below(4)), candidates: order.iter().map(|c| ids[*c].clone()).collect(), pinned, overflow: rng.chance(85), out, since, not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
+                let ask = Ask { group: format!("g{}", rng.below(4)), thread: None, high_priority: false, run_next: false, candidates: order.iter().map(|c| ids[*c].clone()).collect(), pinned, overflow: rng.chance(85), out, since, not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
                 trace.step(format!("asks: {ask:?}"));
                 let waiting = s.ask(ask.clone());
                 pending.push(Asked { waiting, ask });

@@ -25,6 +25,16 @@
 //!   out of capacity is making sandboxes). Its sandbox alone holds it back,
 //!   running at most [`Pace::followup_at_once`] of them at once. It counts
 //!   as running, and its minutes are counted, as any other job's.
+//! - **Urgent jobs.** A job of high priority ([`Ask::high_priority`]), or one
+//!   said to run next ([`Scheduler::run_next`]), goes ahead of every other
+//!   (those said to run next first). A provider of at least
+//!   [`RESERVED_HIGH_MIN_MAX_JOBS`] jobs at once keeps its last
+//!   [`RESERVED_HIGH_SLOTS`] for them, so one starts at once however many
+//!   long builds fill the rest.
+//! - **One thread's share.** A thread's jobs start only while it runs fewer
+//!   than [`Pace::per_thread_max_jobs`]; its others wait behind other
+//!   threads' until one of its own ends. Urgent jobs and follow-ups are
+//!   never held to it.
 //! - **Threads' sandboxes.** The same lock keeps which threads' sandboxes
 //!   are awake (told by [`crate::sandbox_links`] as each changes) and which
 //!   are about to be ([`ThreadSlot`]), so jobs and threads are held to the
@@ -97,6 +107,18 @@ use tokio::time::Instant;
 /// that serves in the foreground and a few that look at it.
 pub const DEFAULT_FOLLOWUP_AT_ONCE: usize = 4;
 
+/// How many jobs one thread runs at once in sandboxes made for them, urgent
+/// ones and follow-ups aside: past these, other threads' go first.
+pub const PER_THREAD_MAX_JOBS: usize = 3;
+
+/// How many of a provider's `max_jobs` are kept for urgent jobs
+/// ([`Ask::urgent`]), where it has [`RESERVED_HIGH_MIN_MAX_JOBS`] or more.
+pub const RESERVED_HIGH_SLOTS: usize = 2;
+
+/// The fewest `max_jobs` a provider keeps slots for urgent jobs with: a
+/// smaller one's are all any job's, as are an unlimited one's.
+pub const RESERVED_HIGH_MIN_MAX_JOBS: usize = 16;
+
 /// How the scheduler is paced.
 #[derive(Clone, Debug)]
 pub struct Pace {
@@ -117,6 +139,9 @@ pub struct Pace {
     /// How many jobs run at once in one sandbox kept already
     /// ([`Ask::existing_sandbox`]), at least 1.
     pub followup_at_once: usize,
+    /// How many jobs one thread runs at once ([`PER_THREAD_MAX_JOBS`]), at
+    /// least 1.
+    pub per_thread_max_jobs: usize,
 }
 
 /// The longest the run loop sleeps toward the end of a provider's
@@ -170,6 +195,7 @@ impl Default for Pace {
             tick: Duration::from_secs(1),
             save_every: Duration::from_secs(60),
             followup_at_once: DEFAULT_FOLLOWUP_AT_ONCE,
+            per_thread_max_jobs: PER_THREAD_MAX_JOBS,
         }
     }
 }
@@ -285,6 +311,14 @@ pub enum NoGrant {
 pub struct Ask {
     /// Who it is fair among: its project, else its thread.
     pub group: String,
+    /// The thread it is for, held to its share
+    /// ([`Pace::per_thread_max_jobs`]). None: held to none.
+    pub thread: Option<ThreadId>,
+    /// It goes ahead of every job of normal priority, the oldest first.
+    pub high_priority: bool,
+    /// It was said to run next ([`Scheduler::run_next`], or while it waited
+    /// for its upload turn): urgent as one of high priority is.
+    pub run_next: bool,
     /// The providers it may run on, in order.
     pub candidates: Vec<SandboxProviderId>,
     /// It named its provider or its sandbox: it waits for that one alone.
@@ -312,7 +346,33 @@ pub struct Ask {
     pub existing_sandbox: Option<String>,
 }
 
+/// What a dry run says of a job waiting for its upload turn
+/// ([`Scheduler::look`]), all as of one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub probe: Probe,
+    /// For an unpinned job that would wait: the providers it may take once
+    /// they have room ([`Scheduler::reach`]). None for any other.
+    pub takes: Vec<SandboxProviderId>,
+    /// How many more jobs its thread may run now. None: it is held to no
+    /// share ([`Ask::shares`]).
+    pub thread_left: Option<usize>,
+}
+
 impl Ask {
+    /// It is of high priority or said to run next: it may take the slots a
+    /// provider keeps ([`RESERVED_HIGH_SLOTS`]), and is held to no thread's
+    /// share.
+    pub fn urgent(&self) -> bool {
+        self.high_priority || self.run_next
+    }
+
+    /// The thread whose share it is held to ([`Pace::per_thread_max_jobs`]):
+    /// none for an urgent job, nor for one run in a kept sandbox.
+    fn shares(&self) -> Option<&ThreadId> {
+        self.thread.as_ref().filter(|_| !self.urgent() && self.existing_sandbox.is_none())
+    }
+
     /// The kept sandbox it waits for alone, and at which provider (a job
     /// naming a sandbox has one); None for one a sandbox is made for.
     fn kept(&self) -> Option<(Option<&SandboxProviderId>, &str)> {
@@ -762,6 +822,13 @@ struct Known {
     heavy: bool,
 }
 
+/// Where a waiting job stands in the fair order ([`Scheduler::fair`]), the
+/// smallest first: whether it may not go yet, when it was said to run next
+/// (`u64::MAX` when never; the latest said, the smallest), whether it is of
+/// normal priority, its rank in its group, and when its group was last
+/// served.
+type FairKey = (bool, u64, bool, usize, u64);
+
 struct Entry {
     ticket: u64,
     ask: Ask,
@@ -771,6 +838,8 @@ struct Entry {
 struct Held {
     provider: SandboxProviderId,
     group: String,
+    /// The thread it is for: counted toward its share, urgent or not.
+    thread: Option<ThreadId>,
     since: Instant,
     counted_to: Instant,
     /// Of the minutes used today and this month, those it was counted for
@@ -794,8 +863,8 @@ struct Held {
 }
 
 impl Held {
-    fn new(provider: SandboxProviderId, group: String, now: Instant, prev_served: Option<u64>, served_stamp: u64, existing_sandbox: Option<String>) -> Held {
-        Held { provider, group, since: now, counted_to: now, day_s: 0.0, month_s: 0.0, prev_served, served_stamp, existing_sandbox, recovered: false, full_elsewhere: Vec::new() }
+    fn new(provider: SandboxProviderId, group: String, thread: Option<ThreadId>, now: Instant, prev_served: Option<u64>, served_stamp: u64, existing_sandbox: Option<String>) -> Held {
+        Held { provider, group, thread, since: now, counted_to: now, day_s: 0.0, month_s: 0.0, prev_served, served_stamp, existing_sandbox, recovered: false, full_elsewhere: Vec::new() }
     }
 }
 
@@ -1170,18 +1239,25 @@ impl Scheduler {
         }
     }
 
-    /// [`Scheduler::probe_with_bound`], and, for an unpinned job that would
-    /// wait, the providers it may take once they have room
-    /// ([`Self::reach`]); none for any other. Both as of one moment.
-    pub fn probe_and_may_take(&self, ask: &Ask, extra: &HashMap<SandboxProviderId, usize>, followups: &FollowupsOnTheirWay) -> (Probe, Vec<SandboxProviderId>) {
+    /// [`Scheduler::probe_with_bound`], and what else a job waiting for its
+    /// upload turn is weighed by ([`Look`]).
+    pub fn look(&self, ask: &Ask, extra: &HashMap<SandboxProviderId, usize>, followups: &FollowupsOnTheirWay) -> Look {
         let now = Instant::now();
         let st = self.state();
-        match self.choose_in(&st, ask, now, extra, followups, &st.recovered_full, false) {
+        let thread_left = self.thread_left(&st, ask);
+        let (probe, takes) = match self.choose_in(&st, ask, now, extra, followups, &st.recovered_full, false) {
             Pick::Now(provider, _) => (Probe::Now(provider), Vec::new()),
             Pick::Wait if ask.pinned => (Probe::Wait, Vec::new()),
             Pick::Wait => (Probe::Wait, Self::reach(&st, ask, now)),
             Pick::Never(why) => (Probe::Never(why), Vec::new()),
-        }
+        };
+        Look { probe, takes, thread_left }
+    }
+
+    /// Whether any provider keeps slots for urgent jobs
+    /// ([`RESERVED_HIGH_SLOTS`]).
+    pub fn keeps_slots(&self) -> bool {
+        self.state().providers.values().any(|k| slots_for(k, false) < slots_for(k, true))
     }
 
     /// The providers some job waiting in line may take a slot of before a
@@ -1275,6 +1351,11 @@ impl Scheduler {
     /// a job may name any of them.
     pub fn provider_count(&self) -> usize {
         self.state().providers.len()
+    }
+
+    /// The name of a provider the scheduler knows now.
+    pub fn provider_name(&self, id: &SandboxProviderId) -> Option<String> {
+        self.state().providers.get(id).map(|known| known.name.clone())
     }
 
     /// The next time what [`Scheduler::probe`] says of `ask` may change on
@@ -1708,7 +1789,7 @@ impl Scheduler {
         }
     }
 
-    /// Whether a waiting job, `next` when it was said to run next, leaves
+    /// Whether a waiting job, `next` when it is urgent, leaves
     /// the room it could take at `provider` to the threads waiting in the
     /// queue: as much as those ahead of it want ([`Turn`]), and one more in
     /// its turn. Those a person waits on are ahead of it until
@@ -1781,13 +1862,24 @@ impl Scheduler {
         !st.heavy_alone || st.providers.get(id).is_none_or(|k| k.heavy)
     }
 
-    /// Whether `id` may run one more job beside the `more` already on their
-    /// way to it: under its jobs' limit, and its sandboxes' with its
-    /// threads' counted.
-    fn has_room(st: &State, id: &SandboxProviderId, known: &Known, more: usize) -> bool {
+    /// Whether `id` may run one more job, `urgent` or not, beside the `more`
+    /// already on their way to it: under its jobs' limit (less those it
+    /// keeps, [`slots_for`]), and its sandboxes' with its threads' counted.
+    fn has_room(st: &State, id: &SandboxProviderId, known: &Known, more: usize, urgent: bool) -> bool {
         let jobs = Self::cap_running_on(st, id).saturating_add(more);
         let both = known.limits.max_sandboxes().as_usize();
-        jobs < known.limits.max_jobs().as_usize() && (both == usize::MAX || jobs.saturating_add(Self::threads_on(st, id)) < both)
+        jobs < slots_for(known, urgent) && (both == usize::MAX || jobs.saturating_add(Self::threads_on(st, id)) < both)
+    }
+
+    /// How many jobs `thread` runs in sandboxes made for them.
+    fn running_for(st: &State, thread: &ThreadId) -> usize {
+        st.held.values().filter(|h| h.existing_sandbox.is_none() && h.thread.as_ref() == Some(thread)).count()
+    }
+
+    /// How many more jobs the thread `ask` is held to the share of may run
+    /// now. None: it is held to none ([`Ask::shares`]).
+    fn thread_left(&self, st: &State, ask: &Ask) -> Option<usize> {
+        ask.shares().map(|thread| self.pace.per_thread_max_jobs.max(1).saturating_sub(Self::running_for(st, thread)))
     }
 
     /// Whether a workspace newer than the one taken up last (or the first)
@@ -1883,15 +1975,14 @@ impl Scheduler {
 
     /// A waiting job is said to run next: from now on it goes ahead of
     /// every other waiting job (the latest said first) for the next room
-    /// it may take. It still waits for room as any other job does: on its
-    /// providers' caps and the workspace's, never past them. False: the
+    /// it may take, and is urgent ([`Ask::urgent`]). It still waits for room:
+    /// on its providers' caps and the workspace's, never past them. False: the
     /// ticket waits no more (it was given a provider, refused, or left).
     pub fn run_next(&self, ticket: u64) -> bool {
         {
             let mut st = self.state();
-            if !st.queue.iter().any(|e| e.ticket == ticket) {
-                return false;
-            }
+            let Some(entry) = st.queue.iter_mut().find(|e| e.ticket == ticket) else { return false };
+            entry.ask.run_next = true;
             st.firsts += 1;
             let said = st.firsts;
             st.first.insert(ticket, said);
@@ -1925,14 +2016,15 @@ impl Scheduler {
     /// whatever the caps say now), so what runs and how many minutes it
     /// uses stay true. Its room is let go as any other's, with its grant.
     /// `existing_sandbox`: the kept sandbox it was run in, whose room it
-    /// holds rather than a slot ([`Ask::existing_sandbox`]).
-    pub fn attach(&self, provider: SandboxProviderId, group: String, existing_sandbox: Option<String>) -> Grant {
+    /// holds rather than a slot ([`Ask::existing_sandbox`]). `thread`: whose
+    /// share it counts toward ([`Ask::thread`]).
+    pub fn attach(&self, provider: SandboxProviderId, group: String, thread: Option<ThreadId>, existing_sandbox: Option<String>) -> Grant {
         let now = Instant::now();
         let number = {
             let mut st = self.state();
             let number = st.next;
             st.next += 1;
-            st.held.insert(number, Held::new(provider.clone(), group, now, None, 0, existing_sandbox));
+            st.held.insert(number, Held::new(provider.clone(), group, thread, now, None, 0, existing_sandbox));
             number
         };
         self.changed();
@@ -2354,21 +2446,24 @@ impl Scheduler {
 
     /// The waiting jobs, as indices into the queue, in the order they are
     /// served: those said to run next first, the latest said first
-    /// ([`Scheduler::run_next`]); then round-robin by group. A job's rank is
+    /// ([`Scheduler::run_next`]); then those of high priority, the oldest
+    /// first; then round-robin by group; then those past their thread's
+    /// share ([`Pace::per_thread_max_jobs`]), the oldest first, which push
+    /// no other job of their group back. A job's rank is
     /// how many of its group's run or wait ahead of it; within a rank, the
     /// group served longest ago (or never) goes first, then the job that
     /// waited longest. Jobs a sandbox is made for are ranked by those alone,
     /// and each kept sandbox's follow-ups by that sandbox's (then the one
     /// that waited longest): neither ever pushes the other's back.
-    fn fair(st: &State, now: Instant) -> Vec<usize> {
-        Self::fair_without(st, now, &HashSet::new())
+    fn fair(&self, st: &State, now: Instant) -> Vec<usize> {
+        self.fair_without(st, now, &HashSet::new())
     }
 
     /// [`Self::fair`], leaving out the jobs whose tickets are in `skip`
     /// (already given a provider, or told they never get one, earlier in
     /// the same pass): they neither rank nor push another of their
     /// project's back, as each runs already (and is counted so) or is gone.
-    fn fair_without(st: &State, now: Instant, skip: &HashSet<u64>) -> Vec<usize> {
+    fn fair_without(&self, st: &State, now: Instant, skip: &HashSet<u64>) -> Vec<usize> {
         let queue = &st.queue;
         let mut by_age: Vec<usize> = (0..queue.len()).filter(|&i| !skip.contains(&queue[i].ticket)).collect();
         by_age.sort_by_key(|&i| (queue[i].ask.since, queue[i].ticket));
@@ -2377,12 +2472,24 @@ impl Scheduler {
             let kept = h.existing_sandbox.as_deref().map(|sandbox| (Some(&h.provider), sandbox));
             *seen.entry((kept, h.group.as_str())).or_default() += 1;
         }
-        let mut keyed: Vec<((bool, u64, usize, u64), usize)> = by_age
+        // How many jobs each thread runs, and has ahead of the next here.
+        let mut shares: HashMap<&ThreadId, usize> = HashMap::new();
+        for thread in st.held.values().filter(|h| h.existing_sandbox.is_none()).filter_map(|h| h.thread.as_ref()) {
+            *shares.entry(thread).or_default() += 1;
+        }
+        let share = self.pace.per_thread_max_jobs.max(1);
+        let mut keyed: Vec<(FairKey, usize)> = by_age
             .into_iter()
             .map(|i| {
                 let group = queue[i].ask.group.as_str();
                 let kept = queue[i].ask.kept();
-                let ready = queue[i].ask.not_before.is_none_or(|at| at <= now);
+                let high = queue[i].ask.high_priority;
+                let within_share = |thread| {
+                    let n = shares.entry(thread).or_default();
+                    *n += 1;
+                    *n <= share
+                };
+                let ready = queue[i].ask.not_before.is_none_or(|at| at <= now) && queue[i].ask.shares().is_none_or(within_share);
                 let rank = if ready {
                     let n = seen.entry((kept, group)).or_default();
                     *n += 1;
@@ -2396,7 +2503,10 @@ impl Scheduler {
                 // When its group was last given a slot: nothing to a
                 // follow-up, which takes none.
                 let served = if kept.is_none() { st.served.get(group).copied().unwrap_or(0) } else { 0 };
-                ((!ready, first, rank, served), i)
+                // Of high priority: the oldest first, whosever it is. It
+                // still counts ahead of its group's others.
+                let (rank, served) = if high && ready { (0, 0) } else { (rank, served) };
+                ((!ready, first, !high, rank, served), i)
             })
             .collect();
         // Stable: within a key, the oldest first.
@@ -2436,6 +2546,14 @@ impl Scheduler {
         }
         if ask.not_before.is_some_and(|at| at > now) {
             return Pick::Wait;
+        }
+        // Past its thread's share, it waits whatever room there is; but one
+        // that can never start is told all the same.
+        if self.thread_left(st, ask) == Some(0) {
+            return match Self::scan(st, ask, now, extra, recovered, waited_counts, 0).0 {
+                never @ Pick::Never(_) => never,
+                _ => Pick::Wait,
+            };
         }
         // Run in a sandbox kept already: none is made, so neither the
         // provider's cap, those on their way to it (`extra`) nor its
@@ -2494,7 +2612,7 @@ impl Scheduler {
             };
             let cooling = || is_cooling(st, id, ask.capacity_key.as_deref(), now);
             let broken = || st.open_until.get(id).is_some_and(|until| *until > now);
-            let room = || Self::has_room(st, id, known, extra.get(id).copied().unwrap_or(0));
+            let room = || Self::has_room(st, id, known, extra.get(id).copied().unwrap_or(0), ask.urgent());
             // Only where it could start: else it is passed over as full, as
             // ever, never as busy or failing, which those after it weigh.
             let try_again = || recovered.get(id).is_some_and(|tries| *tries > 0) && !cooling() && !broken() && room();
@@ -2728,7 +2846,7 @@ impl Scheduler {
                 continue;
             }
             // Healthy but at its cap: any after it takes the job as overflow.
-            if !Self::has_room(&st, id, known, 0) {
+            if !Self::has_room(&st, id, known, 0, ask.urgent()) {
                 first_at_cap.get_or_insert_with(|| id.clone());
                 busy = true;
                 continue;
@@ -2793,7 +2911,7 @@ impl Scheduler {
             if overflow_pass && (!deferred || st.order.iter().all(|id| Self::workspace_full(st, id))) {
                 break;
             }
-            for i in Self::fair_without(st, now, &done) {
+            for i in self.fair_without(st, now, &done) {
                 let ticket = st.queue[i].ticket;
                 if done.contains(&ticket) {
                     continue;
@@ -2817,7 +2935,7 @@ impl Scheduler {
                 // A follow-up takes no room a thread could have, so it leaves
                 // none to them and is no turn of the jobs'.
                 if existing_sandbox.is_none() {
-                    let next = st.first.contains_key(&ticket);
+                    let next = st.queue[i].ask.urgent();
                     match Self::left_to_threads(st, &provider, next, now) {
                         Ok(()) => {
                             st.left_since.get_or_insert(now);
@@ -2831,7 +2949,7 @@ impl Scheduler {
                 }
                 let number = st.next;
                 st.next += 1;
-                let group = st.queue[i].ask.group.clone();
+                let (group, thread) = (st.queue[i].ask.group.clone(), st.queue[i].ask.thread.clone());
                 // A follow-up takes no slot, so no turn at one either:
                 // it has none to give back ([`Self::forget_unstarted`]).
                 let (prev, stamp) = if existing_sandbox.is_none() {
@@ -2851,7 +2969,7 @@ impl Scheduler {
                     Vec::new()
                 };
                 let recovered = existing_sandbox.is_none() && matches!(st.queue[i].ask.out.get(&provider), Some(Out::Full(_))) && use_try(&mut st.recovered_full, &provider);
-                st.held.insert(number, Held { recovered, full_elsewhere, ..Held::new(provider.clone(), group, now, prev, stamp, existing_sandbox) });
+                st.held.insert(number, Held { recovered, full_elsewhere, ..Held::new(provider.clone(), group, thread, now, prev, stamp, existing_sandbox) });
                 done.insert(ticket);
                 picks.push((ticket, Ok((provider, reason, number))));
             }
@@ -2940,6 +3058,7 @@ impl Scheduler {
         let mut placed: HashMap<u64, SandboxProviderId> = HashMap::new();
         if st.order.iter().any(|id| Self::workspace_full(st, id)) {
             let mut extra: HashMap<SandboxProviderId, usize> = HashMap::new();
+            let mut shares: HashMap<&ThreadId, usize> = HashMap::new();
             let mut recovered = st.recovered_full.clone();
             let mut done: HashSet<u64> = HashSet::new();
             let mut deferred = false;
@@ -2947,7 +3066,7 @@ impl Scheduler {
                 if overflow_pass && !deferred {
                     break;
                 }
-                for i in Self::fair_without(st, now, &done) {
+                for i in self.fair_without(st, now, &done) {
                     let ticket = st.queue[i].ticket;
                     if done.contains(&ticket) || st.queue[i].ask.existing_sandbox.is_some() {
                         continue;
@@ -2958,7 +3077,13 @@ impl Scheduler {
                         }
                         Pick::Wait => {}
                         Pick::Now(_, PlacementReason::Overflow) if !overflow_pass => deferred = true,
+                        // Those placed here fill its thread's share: it waits
+                        // for that, not for the workspace's cap.
+                        Pick::Now(..) if self.thread_left(st, &st.queue[i].ask).is_some_and(|left| st.queue[i].ask.thread.as_ref().and_then(|t| shares.get(t)).copied().unwrap_or(0) >= left) => {}
                         Pick::Now(provider, _) => {
+                            if let Some(thread) = &st.queue[i].ask.thread {
+                                *shares.entry(thread).or_default() += 1;
+                            }
                             *extra.entry(provider.clone()).or_insert(0) += 1;
                             if matches!(st.queue[i].ask.out.get(&provider), Some(Out::Full(_))) {
                                 use_try(&mut recovered, &provider);
@@ -2985,7 +3110,7 @@ impl Scheduler {
     pub fn ahead(&self, ticket: u64) -> usize {
         let st = self.state();
         let Some(entry) = st.queue.iter().find(|e| e.ticket == ticket) else { return 0 };
-        Self::fair(&st, Instant::now()).into_iter().filter(|&i| st.queue[i].ask.kept() == entry.ask.kept()).position(|i| st.queue[i].ticket == ticket).unwrap_or(0)
+        self.fair(&st, Instant::now()).into_iter().filter(|&i| st.queue[i].ask.kept() == entry.ask.kept()).position(|i| st.queue[i].ticket == ticket).unwrap_or(0)
     }
 
     /// How many run now in all, and the longest for how long.
@@ -2999,7 +3124,8 @@ impl Scheduler {
     /// its provider's ([`Self::first_waiting`]); for a job pinned to its
     /// provider, that and `; ` [`PINNED_WAITS`]; for one run in a kept
     /// sandbox, that sandbox's own jobs at once, never a cap it does not
-    /// wait for; for one with only pinned-only providers left, that.
+    /// wait for; for one with only pinned-only providers left, that; for one
+    /// past its thread's share, that.
     pub fn waiting_on(&self, ticket: u64) -> String {
         let st = self.state();
         let all = || match cap_of(st.at_once) {
@@ -3017,6 +3143,9 @@ impl Scheduler {
         if let Some(words) = entry.and_then(|e| Self::waits_out(&st, &e.ask, now)) {
             return words;
         }
+        if let Some(words) = entry.and_then(|e| self.share_full(&st, &e.ask)) {
+            return words;
+        }
         let first = entry.and_then(|e| Self::first_waiting(&st, &e.ask, now));
         let held_by = |full: fn(&State, &SandboxProviderId) -> bool| first.as_ref().map_or_else(|| st.order.iter().any(|id| full(&st, id)), |id| full(&st, id));
         if held_by(Self::jobs_full) {
@@ -3030,9 +3159,12 @@ impl Scheduler {
         let said = match first.as_ref().and_then(|id| st.providers.get(id).map(|k| (id, k))) {
             Some((_, known)) if turned_away.is_some_and(Out::is_paused) => format!("{} is paused by its operator", known.name),
             Some((id, known)) if turned_away.is_some() || is_cooling(&st, id, entry.ask.capacity_key.as_deref(), now) => format!("{} is out of capacity", known.name),
-            Some((id, known)) if Self::cap_running_on(&st, id) < known.limits.max_jobs().as_usize() && !Self::has_room(&st, id, known, 0) => format!("{} runs {} sandboxes at once", known.name, known.limits.max_sandboxes().words()),
+            Some((id, known)) if Self::cap_running_on(&st, id) < slots_for(known, entry.ask.urgent()) && !Self::has_room(&st, id, known, 0, entry.ask.urgent()) => format!("{} runs {} sandboxes at once", known.name, known.limits.max_sandboxes().words()),
             Some((_, known)) => match known.limits.max_jobs() {
-                JobCap::Count(n) => format!("{} runs {n} jobs at once", known.name),
+                JobCap::Count(n) => match kept_for_urgent(known, entry.ask.urgent()) {
+                    0 => format!("{} runs {n} jobs at once", known.name),
+                    kept => format!("{} runs {n} jobs at once, {kept} of them kept for high-priority jobs", known.name),
+                },
                 JobCap::Unlimited => format!("{} takes it in turn", known.name),
             },
             None => return all(),
@@ -3045,6 +3177,52 @@ impl Scheduler {
         } else {
             said
         }
+    }
+
+    /// What `ask` waits out, in words, where that is its thread's share.
+    fn share_full(&self, st: &State, ask: &Ask) -> Option<String> {
+        (self.thread_left(st, ask)? == 0).then(|| {
+            let n = ask.thread.as_ref().map_or(0, |thread| Self::running_for(st, thread));
+            format!("this thread already runs {n} job{} at once", if n == 1 { "" } else { "s" })
+        })
+    }
+
+    /// What keeps a job still waiting for its upload turn from a provider, in
+    /// a few words with the counts as they are now: its thread's share, its
+    /// kept sandbox, the workspace's cap, or the provider it waits on
+    /// ([`Self::first_waiting`]) full or out of capacity. None: nothing of
+    /// those does, so it waits for the turn alone.
+    pub fn held_up_by(&self, ask: &Ask) -> Option<String> {
+        let now = Instant::now();
+        let st = self.state();
+        if let Some(words) = self.share_full(&st, ask) {
+            return Some(words);
+        }
+        let id = Self::first_waiting(&st, ask, now)?;
+        let known = st.providers.get(&id)?;
+        if let Some(sandbox) = ask.existing_sandbox.as_deref() {
+            let (running, most) = (Self::followup_running_on(&st, &id, sandbox), self.pace.followup_at_once.max(1));
+            return (running >= most).then(|| format!("sandbox `{sandbox}` full at {running}/{most} running"));
+        }
+        if is_cooling(&st, &id, ask.capacity_key.as_deref(), now) {
+            return Some(format!("{} is out of capacity", known.name));
+        }
+        let running = Self::cap_running_on(&st, &id);
+        if running >= slots_for(known, ask.urgent()) {
+            let kept = match kept_for_urgent(known, ask.urgent()) {
+                0 => String::new(),
+                kept => format!(", {kept} kept for high-priority jobs"),
+            };
+            return Some(format!("{} full at {running}/{} running{kept}", known.name, known.limits.max_jobs().words()));
+        }
+        if !Self::has_room(&st, &id, known, 0, ask.urgent()) {
+            return Some(format!("{} runs {} sandboxes at once", known.name, known.limits.max_sandboxes().words()));
+        }
+        if Self::jobs_full(&st, &id) {
+            let running = st.held.values().filter(|h| h.existing_sandbox.is_none() && Self::in_at_once(&st, &h.provider)).count();
+            return Some(format!("workspace full at {running}/{} running", cap_of(st.at_once).words()));
+        }
+        Self::workspace_full(&st, &id).then(|| format!("workspace runs {} sandboxes at once", cap_of(st.sandboxes_at_once).words()))
     }
 
     /// The jobs running and waiting, in all and on each provider, with each
@@ -3272,6 +3450,23 @@ fn use_try(recovered: &mut HashMap<SandboxProviderId, usize>, provider: &Sandbox
     true
 }
 
+/// How many jobs a provider runs at once for one `urgent` or not
+/// ([`Ask::urgent`]): all its `max_jobs`, or those less the ones it keeps.
+fn slots_for(known: &Known, urgent: bool) -> usize {
+    known.limits.max_jobs().as_usize() - kept_for_urgent(known, urgent)
+}
+
+/// How many of a provider's `max_jobs` are kept from a job that is not
+/// `urgent` ([`RESERVED_HIGH_SLOTS`]).
+fn kept_for_urgent(known: &Known, urgent: bool) -> usize {
+    let most = known.limits.max_jobs().as_usize();
+    if urgent || most == usize::MAX || most < RESERVED_HIGH_MIN_MAX_JOBS {
+        0
+    } else {
+        RESERVED_HIGH_SLOTS
+    }
+}
+
 /// When `id`'s cooldown for jobs of `shape` alone ends, if one was set
 /// (over or not). None for the default shape.
 fn shape_cooling_until<'a>(st: &'a State, id: &SandboxProviderId, shape: Option<&str>) -> Option<&'a Instant> {
@@ -3312,7 +3507,7 @@ mod tests {
     }
 
     fn fast() -> Pace {
-        Pace { cooldown: Duration::from_millis(60), breaker_after: 3, breaker_open: Duration::from_millis(200), requeue_most: Duration::from_secs(1), tick: Duration::from_millis(10), save_every: Duration::from_millis(10), followup_at_once: DEFAULT_FOLLOWUP_AT_ONCE }
+        Pace { cooldown: Duration::from_millis(60), breaker_after: 3, breaker_open: Duration::from_millis(200), requeue_most: Duration::from_secs(1), tick: Duration::from_millis(10), save_every: Duration::from_millis(10), followup_at_once: DEFAULT_FOLLOWUP_AT_ONCE, per_thread_max_jobs: PER_THREAD_MAX_JOBS }
     }
 
     fn scheduler(w: &Workspace) -> (Arc<Scheduler>, mpsc::UnboundedReceiver<Notice>) {
@@ -3332,7 +3527,7 @@ mod tests {
     }
 
     fn ask(group: &str, candidates: &[u8]) -> Ask {
-        Ask { group: group.into(), candidates: candidates.iter().map(|n| id(*n)).collect(), pinned: false, overflow: true, out: HashMap::new(), since: Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None }
+        Ask { group: group.into(), thread: None, high_priority: false, run_next: false, candidates: candidates.iter().map(|n| id(*n)).collect(), pinned: false, overflow: true, out: HashMap::new(), since: Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None }
     }
 
     fn pinned(group: &str, n: u8) -> Ask {
@@ -3346,6 +3541,142 @@ mod tests {
 
     fn waited(a: Ask, secs: u64) -> Ask {
         Ask { since: Instant::now().checked_sub(Duration::from_secs(secs)).unwrap(), ..a }
+    }
+
+    /// `a`, for thread `n`.
+    fn of(n: u8, a: Ask) -> Ask {
+        Ask { thread: Some(thread(n)), ..a }
+    }
+
+    fn high(a: Ask) -> Ask {
+        Ask { high_priority: true, ..a }
+    }
+
+    /// A provider of 16 keeps its last two slots for urgent jobs: the 15th
+    /// normal one waits, and says so, while two of high priority start at
+    /// once; one said to run next takes a kept slot too. One of 15 keeps
+    /// none.
+    #[tokio::test]
+    async fn a_big_provider_keeps_its_last_slots_for_urgent_jobs() {
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(16, OverflowPolicy::Never)]), steady());
+        assert!(s.keeps_slots());
+        let mut normal: Vec<Grant> = (0..14).map(|n| s.ask(ask("a", &[1])).try_take().unwrap_or_else(|| panic!("normal job {n}"))).collect();
+        let mut fifteenth = s.ask(ask("a", &[1]));
+        assert!(fifteenth.try_take().is_none(), "the last two are kept");
+        assert_eq!(s.probe(&ask("b", &[1])), Probe::Wait);
+        assert_eq!(s.probe(&high(ask("b", &[1]))), Probe::Now(id(1)));
+        assert_eq!(s.waiting_on(fifteenth.ticket()), "A runs 16 jobs at once, 2 of them kept for high-priority jobs");
+        assert_eq!(s.held_up_by(&ask("b", &[1])).as_deref(), Some("A full at 14/16 running, 2 kept for high-priority jobs"));
+        assert_eq!(s.held_up_by(&high(ask("b", &[1]))), None, "one is kept for it");
+        let first = s.ask(high(ask("b", &[1]))).try_take().expect("a kept slot");
+        // Said to run next, the one that waits has the other.
+        assert!(s.run_next(fifteenth.ticket()));
+        let second = fifteenth.try_take().expect("the other kept slot");
+        let mut third = s.ask(high(ask("b", &[1])));
+        assert!(third.try_take().is_none(), "all 16 run");
+        assert_eq!(s.held_up_by(&high(ask("b", &[1]))).as_deref(), Some("A full at 16/16 running"));
+        // A slot freed past the kept ones is no normal job's.
+        let mut waiting = s.ask(ask("a", &[1]));
+        drop(normal.pop());
+        let third = third.try_take().expect("ahead of the normal one");
+        drop((first, second));
+        assert!(waiting.try_take().is_none(), "14 run: 13 normal, one urgent");
+        drop(third);
+        assert!(waiting.try_take().is_some());
+
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(15, OverflowPolicy::Never)]), steady());
+        assert!(!s.keeps_slots());
+        let all: Vec<Option<Grant>> = (0..15).map(|_| s.ask(ask("a", &[1])).try_take()).collect();
+        assert!(all.iter().all(Option::is_some), "a smaller one keeps none");
+    }
+
+    /// Jobs of high priority go ahead of every normal one, whoever's and
+    /// however long those waited, the oldest first; one said to run next
+    /// goes ahead of them all.
+    #[tokio::test]
+    async fn high_priority_jobs_go_first_oldest_first_behind_those_run_next() {
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(1, OverflowPolicy::Never)]), steady());
+        let mut running = s.ask(ask("z", &[1])).try_take();
+        let mut line = vec![
+            ("normal", s.ask(waited(ask("a", &[1]), 600))),
+            // Its group was served last, and has more ahead of it: neither
+            // holds the older one back.
+            ("older high", s.ask(high(waited(ask("z", &[1]), 20)))),
+            ("newer high", s.ask(high(waited(ask("b", &[1]), 10)))),
+            ("run next", s.ask(ask("z", &[1]))),
+        ];
+        assert!(s.run_next(line[3].1.ticket()));
+        assert_eq!(line.iter().map(|(_, w)| s.ahead(w.ticket())).collect::<Vec<_>>(), [3, 1, 2, 0]);
+        let mut order = Vec::new();
+        while !line.is_empty() {
+            drop(running.take());
+            let at = line.iter_mut().position(|(_, w)| {
+                running = w.try_take();
+                running.is_some()
+            });
+            order.push(line.remove(at.expect("one starts")).0);
+        }
+        assert_eq!(order, ["run next", "older high", "newer high", "normal"]);
+    }
+
+    /// A thread's normal jobs past three at once wait for its own to end,
+    /// whatever room there is, and another thread's start meanwhile; urgent
+    /// jobs and follow-ups of its start all the same.
+    #[tokio::test]
+    async fn a_thread_runs_three_at_once_and_its_others_wait_for_its_own() {
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(10, OverflowPolicy::Never)]), steady());
+        let mut a: Vec<Waiting> = (0..5).map(|_| s.ask(of(1, ask("p", &[1])))).collect();
+        let mut running: Vec<Option<Grant>> = a.iter_mut().map(Waiting::try_take).collect();
+        assert_eq!(running.iter().map(Option::is_some).collect::<Vec<_>>(), [true, true, true, false, false]);
+        assert_eq!(s.waiting_on(a[3].ticket()), "this thread already runs 3 jobs at once");
+        assert_eq!(s.held_up_by(&of(1, ask("p", &[1]))).as_deref(), Some("this thread already runs 3 jobs at once"));
+        assert_eq!(s.probe(&of(1, ask("p", &[1]))), Probe::Wait);
+        assert_eq!((s.look(&of(1, ask("p", &[1])), &HashMap::new(), &HashMap::new()).thread_left, s.look(&of(2, ask("p", &[1])), &HashMap::new(), &HashMap::new()).thread_left), (Some(0), Some(3)));
+        let _b: Vec<Grant> = (0..2).map(|_| s.ask(of(2, ask("p", &[1]))).try_take().expect("another thread's start at once")).collect();
+        let _followup = s.ask(of(1, followup("p", 1, "bx_1"))).try_take().expect("a follow-up is held to no share");
+        let urgent = s.ask(high(of(1, ask("p", &[1])))).try_take().expect("nor is an urgent one");
+        // It counts toward the share while it runs.
+        drop(running[0].take());
+        assert!(a[3].try_take().is_none(), "three still run");
+        drop(urgent);
+        assert!(a[3].try_take().is_some_and(|grant| {
+            running.push(Some(grant));
+            true
+        }), "its fourth, once two of its own ended");
+        assert!(a[4].try_take().is_none());
+        assert!(s.run_next(a[4].ticket()));
+        assert!(a[4].try_take().is_some(), "said to run next, past its share");
+    }
+
+    /// A thread's jobs past its share push no other thread's of their
+    /// project back; and one that runs since before the hub started again
+    /// counts toward it.
+    #[tokio::test]
+    async fn jobs_past_their_threads_share_wait_behind_every_other() {
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(4, OverflowPolicy::Never)]), steady());
+        let mut full: Vec<Grant> = (0..4).map(|_| s.ask(ask("z", &[1])).try_take().unwrap()).collect();
+        let mut many: Vec<Waiting> = (0..6).map(|n| s.ask(of(1, waited(ask("p", &[1]), 60 - n)))).collect();
+        let mut other = s.ask(of(2, ask("p", &[1])));
+        assert_eq!(s.ahead(other.ticket()), 3, "behind the three its project's first thread may run alone");
+        assert_eq!(many.iter().map(|w| s.ahead(w.ticket())).collect::<Vec<_>>(), [0, 1, 2, 4, 5, 6]);
+        full.clear();
+        let running: Vec<Grant> = many.iter_mut().filter_map(Waiting::try_take).collect();
+        assert_eq!(running.len(), 3, "its share, though a fourth slot is free");
+        assert!(other.try_take().is_some(), "the other thread's, before the first's older fourth");
+
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(8, OverflowPolicy::Never)]), steady());
+        let _attached: Vec<Grant> = (0..3).map(|_| s.attach(id(1), "p".into(), Some(thread(1)), None)).collect();
+        assert!(s.ask(of(1, ask("p", &[1]))).try_take().is_none(), "three of its own run already");
+    }
+
+    /// A job past its thread's share that can never start is told, rather
+    /// than left to wait for its thread.
+    #[tokio::test]
+    async fn a_job_past_its_threads_share_is_still_told_it_never_starts() {
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(8, OverflowPolicy::Never)]), steady());
+        let _running: Vec<Grant> = (0..3).map(|_| s.ask(of(1, ask("p", &[1]))).try_take().unwrap()).collect();
+        assert!(matches!(s.probe(&of(1, ask("p", &[9]))), Probe::Never(_)));
+        assert!(s.ask(of(1, ask("p", &[9]))).refused().is_some());
     }
 
     /// Where a grant went and why, by provider letter.
@@ -4083,7 +4414,7 @@ mod tests {
         let mut waiting = s.ask(ask("p0", &[1]));
         let first = waiting.try_take().expect("room");
         // Over A's cap of one: it ran before the hub restarted.
-        let attached = s.attach(id(1), "p1".into(), None);
+        let attached = s.attach(id(1), "p1".into(), None, None);
         assert_eq!(on(&attached), ('A', PlacementReason::Pinned));
         assert_eq!(s.status()["providers"][0]["running"], 2);
         assert_eq!(s.running().0, 2);
@@ -4106,7 +4437,7 @@ mod tests {
         assert!(s.ask(pinned("b", 1)).try_take().is_none(), "a fresh one waits");
         let first = s.ask(followup("b", 1, "bx_1")).try_take().expect("no slot is needed");
         assert_eq!(on(&first), ('A', PlacementReason::Pinned));
-        let _over = [s.attach(id(1), "c".into(), None), s.attach(id(1), "c".into(), None)];
+        let _over = [s.attach(id(1), "c".into(), None, None), s.attach(id(1), "c".into(), None, None)];
         assert!(s.ask(followup("b", 1, "bx_1")).try_take().is_some(), "over the cap");
 
         // At the workspace's cap.
@@ -4170,7 +4501,7 @@ mod tests {
         for (at_once, max) in [(None, 1), (Some(1), 8)] {
             let (s, _) = scheduler(&workspace(at_once, &[limits(max, OverflowPolicy::Never)]));
             let _asked = s.ask(followup("a", 1, "bx_1")).try_take().expect("room");
-            let _attached = s.attach(id(1), "a".into(), Some("bx_1".into()));
+            let _attached = s.attach(id(1), "a".into(), None, Some("bx_1".into()));
             {
                 let st = s.state();
                 assert_eq!((Scheduler::followup_running_on(&st, &id(1), "bx_1"), Scheduler::cap_running_on(&st, &id(1)), Scheduler::cap_held_all(&st)), (2, 0, 0));
@@ -4275,7 +4606,7 @@ mod tests {
         let (s, _) = scheduler_paced(&workspace(None, &[limits(2, OverflowPolicy::Never)]), pace);
         let mut b_runs: Vec<Grant> = (0..2).map(|_| s.ask(ask("b", &[1])).try_take().expect("room")).collect();
         // One of A's was reattached after a restart.
-        let _a_followups = [s.ask(followup("a", 1, "bx_1")).try_take().expect("its sandbox has room"), s.attach(id(1), "a".into(), Some("bx_1".into()))];
+        let _a_followups = [s.ask(followup("a", 1, "bx_1")).try_take().expect("its sandbox has room"), s.attach(id(1), "a".into(), None, Some("bx_1".into()))];
         let mut a_waits_on_its_sandbox = s.ask(waited(followup("a", 1, "bx_1"), 30));
         assert!(a_waits_on_its_sandbox.try_take().is_none());
         // B's backlog came first, and A has one job for a slot.
@@ -5520,7 +5851,7 @@ mod tests {
         drop(two);
         assert_eq!(served(), latest, "the later one ran");
         // One reattached never took a turn, so has none to give back.
-        s.attach(id(1), "a".into(), None).discard_unstarted();
+        s.attach(id(1), "a".into(), None, None).discard_unstarted();
         assert_eq!(served(), latest);
     }
 
@@ -5669,7 +6000,7 @@ mod tests {
         assert_eq!(s.waiting_on(waiting.ticket()), "A is in pinned-only mode (resumes in 1m)");
         assert_eq!(s.pinned_only_wait(&ask("p", &[1, 2])).as_deref(), Some("A is in pinned-only mode (resumes in 1m)"));
         assert!(s.waits_out_pinned_only(waiting.ticket()) && s.in_line(&ask("p", &[1, 2])));
-        assert_eq!(s.probe_and_may_take(&ask("p", &[1, 2]), &HashMap::new(), &FollowupsOnTheirWay::new()), (Probe::Wait, vec![]));
+        assert_eq!(s.look(&ask("p", &[1, 2]), &HashMap::new(), &FollowupsOnTheirWay::new()), Look { probe: Probe::Wait, takes: vec![], thread_left: None });
         assert_eq!(s.elsewhere(&ask("p", &[1, 2])), Err(vec!["A is in pinned-only mode".into(), "B used its daily sandbox job minutes".into()]));
         assert_eq!(on(&s.ask(pinned("p", 2)).try_take().expect("B takes it")), ('B', PlacementReason::Pinned), "pinned still runs");
         assert_eq!(on(&s.ask(ask("p", &[2, 1])).try_take().expect("B takes it")), ('B', PlacementReason::Primary), "its own first, none set aside ahead");
@@ -6005,7 +6336,8 @@ mod tests {
     /// job on an idle provider that takes no heavy jobs starts (named, or
     /// overflowing onto it from a list), and jobs there never keep a
     /// heavy-job provider's slots. Each still holds its own `max_jobs`, and
-    /// a job waiting on one is said to wait on that.
+    /// a job waiting on one is said to wait on that. (A's jobs are urgent
+    /// ones, which its last two slots are kept for.)
     #[tokio::test]
     async fn an_unset_cap_never_holds_a_job_on_a_provider_that_takes_no_heavy_jobs() {
         let mut w = workspace(None, &[limits(16, OverflowPolicy::Never), limits(3, OverflowPolicy::WhenFull)]);
@@ -6017,12 +6349,12 @@ mod tests {
         };
         let s = new();
         assert_eq!(s.status()["max"], 16);
-        let mut on_a: Vec<Grant> = (0..16).map(|n| s.ask(ask(&format!("a{n}"), &[1])).try_take().expect("A runs 16")).collect();
+        let mut on_a: Vec<Grant> = (0..16).map(|n| s.ask(high(ask(&format!("a{n}"), &[1]))).try_take().expect("A runs 16")).collect();
         let _named: Vec<Grant> = (0..2).map(|n| s.ask(pinned(&format!("b{n}"), 2)).try_take().expect("B is idle")).collect();
         let listed = s.ask(ask("listed", &[1, 2])).try_take().expect("B takes the overflow");
         assert_eq!(on(&listed), ('B', PlacementReason::Overflow));
         // Both full: each job waits on its own provider, B's never on the workspace.
-        let mut next_a = s.ask(ask("next-a", &[1]));
+        let mut next_a = s.ask(high(ask("next-a", &[1])));
         let mut next_b = s.ask(pinned("next-b", 2));
         assert!(next_a.try_take().is_none() && next_b.try_take().is_none());
         assert!(s.waiting_on(next_b.ticket()).starts_with("B runs 3 jobs at once"), "{}", s.waiting_on(next_b.ticket()));
@@ -6036,7 +6368,7 @@ mod tests {
         // The other way: B's jobs first leave A all of its 16.
         let s = new();
         let _b: Vec<Grant> = (0..3).map(|n| s.ask(pinned(&format!("b{n}"), 2)).try_take().expect("B runs 3")).collect();
-        let _a: Vec<Grant> = (0..16).map(|n| s.ask(ask(&format!("a{n}"), &[1])).try_take().expect("A runs all 16")).collect();
+        let _a: Vec<Grant> = (0..16).map(|n| s.ask(high(ask(&format!("a{n}"), &[1]))).try_take().expect("A runs all 16")).collect();
     }
 
     /// A cap that was set, by the member, the hub's own environment or the
@@ -6064,7 +6396,8 @@ mod tests {
     /// provider's number still holds (boat.dev at 50): past A's 50 a job
     /// overflows onto B, past B's 8 it waits on A's cap (never the
     /// workspace's), and a slot freed on A takes it. Settings and the digest
-    /// say the workspace is unlimited and each provider its own number.
+    /// say the workspace is unlimited and each provider its own number. (A's
+    /// jobs are urgent ones, which its last two slots are kept for.)
     #[tokio::test]
     async fn an_unlimited_workspace_still_holds_each_providers_own_cap() {
         let mut w = workspace(None, &[limits(50, OverflowPolicy::Never), limits(8, OverflowPolicy::WhenFull)]);
@@ -6074,12 +6407,12 @@ mod tests {
         let st = s.status();
         assert_eq!((&st["max"], &st["unlimited"], &st["max_set"]), (&json!("unlimited"), &json!(true), &json!(true)), "{st}");
         assert_eq!((&st["providers"][0]["max"], &st["providers"][0]["unlimited"], &st["providers"][1]["max"]), (&json!(50), &json!(false), &json!(8)), "{st}");
-        let mut on_a: Vec<Grant> = (0..50).map(|n| s.ask(ask(&format!("a{n}"), &[1, 2])).try_take().expect("A runs 50")).collect();
+        let mut on_a: Vec<Grant> = (0..50).map(|n| s.ask(high(ask(&format!("a{n}"), &[1, 2]))).try_take().expect("A runs 50")).collect();
         assert!(on_a.iter().all(|g| on(g) == ('A', PlacementReason::Primary)));
         let on_b: Vec<Grant> = (0..8).map(|n| s.ask(ask(&format!("b{n}"), &[1, 2])).try_take().expect("B takes the overflow")).collect();
         assert!(on_b.iter().all(|g| on(g) == ('B', PlacementReason::Overflow)));
         // Both full: it waits on A's own cap, and no job is said held by the workspace's.
-        let mut next = s.ask(ask("next", &[1, 2]));
+        let mut next = s.ask(high(ask("next", &[1, 2])));
         assert!(next.try_take().is_none(), "A and B are full");
         assert!(s.waiting_on(next.ticket()).contains("A runs 50 jobs at once"), "{}", s.waiting_on(next.ticket()));
         let st = s.status();
@@ -7110,8 +7443,8 @@ mod tests {
         let (s, _, _rx) = clocked(&w, steady());
         let _held = [s.ask(pinned("p", 1)).try_take().unwrap(), s.ask(pinned("p", 2)).try_take().unwrap()];
         let none = FollowupsOnTheirWay::new();
-        assert_eq!(s.probe_and_may_take(&ask("p", &[1, 2]), &HashMap::new(), &none), (Probe::Wait, vec![id(2)]));
-        assert_eq!(s.probe_and_may_take(&ask("p", &[1]), &HashMap::new(), &none), (Probe::Wait, vec![]));
+        assert_eq!(s.look(&ask("p", &[1, 2]), &HashMap::new(), &none), Look { probe: Probe::Wait, takes: vec![id(2)], thread_left: None });
+        assert_eq!(s.look(&ask("p", &[1]), &HashMap::new(), &none), Look { probe: Probe::Wait, takes: vec![], thread_left: None });
         let waiting = s.ask(ask("p", &[1, 2]));
         assert_eq!(s.queued_providers(), HashSet::from([id(2)]));
         assert!(!s.waits_out_pinned_only(waiting.ticket()), "B may take it");

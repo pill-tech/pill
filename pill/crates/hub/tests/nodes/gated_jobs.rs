@@ -660,7 +660,8 @@ async fn an_approved_sandbox_job_waiting_for_a_slot_runs_before_later_ones() {
 
     // Every slot taken, each job held open until the test lets it go (a
     // file it waits on), so one slot at a time comes free when the test says.
-    // One provider runs its own cap at most, under the workspace's.
+    // One provider runs its own cap at most, under the workspace's. Each is
+    // another thread's, as one thread runs only its share of them at once.
     let slots = pill_hub::jobs::SANDBOX_JOBS_AT_ONCE.min(pill_proto::places::PROVIDER_JOBS_DEFAULT as usize);
     let gates: Vec<std::path::PathBuf> = (0..slots).map(|n| scratch.dir.join(format!("gate-{n}"))).collect();
     let busy: Vec<String> = gates
@@ -669,7 +670,8 @@ async fn an_approved_sandbox_job_waiting_for_a_slot_runs_before_later_ones() {
         .map(|(n, gate)| {
             std::fs::write(gate, "").unwrap();
             let command = format!("while [ -e '{}' ]; do sleep 0.05; done; echo busy {n}", gate.display());
-            member.created("job.start", json!({ "thread": thread, "command": command, "sandbox": { "upload": false } }))
+            let other = member.created("thread.create", json!({ "title": format!("Busy {n}"), "harness": "a-harness" }));
+            member.created("job.start", json!({ "thread": other, "command": command, "sandbox": { "upload": false } }))
         })
         .collect();
     for job in &busy {

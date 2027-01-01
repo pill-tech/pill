@@ -259,7 +259,7 @@ fn is_false(value: &bool) -> bool {
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Its `sbx_` id or name (`boat.dev`). Default: heavy-job one.
+    /// Its `sbx_` id or name. Default: heavy-job one.
     ///
     /// The workspace's own, in its order of preference.
     // A name too (`hub::tools::sandbox_provider_named` makes it the id
@@ -387,14 +387,38 @@ pub struct JobSandbox {
     /// where that passed under a day ago, as `job_start` says of itself.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub reuse_verified: bool,
-    /// True: rerun; its result is newest.
+    /// Rerun; its result is newest.
     ///
     /// Red or green: a later job reads this run's, never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
+    /// `high`: Hive or member-directed only.
+    ///
+    /// For a release, or what the member waits on: it may also take the
+    /// slots a provider keeps for such jobs, and is not held to its
+    /// thread's share. Asked for by any other thread, the job runs as
+    /// `normal` and its stderr says so.
+    #[serde(default, skip_serializing_if = "JobPriority::is_normal")]
+    pub priority: JobPriority,
     /// macos, windows, android; unset: Linux.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
+}
+
+// How soon a sandbox job goes among those waiting ([`JobSandbox::priority`]).
+// (No doc comments: its field says what a model reads of it.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobPriority {
+    #[default]
+    Normal,
+    High,
+}
+
+impl JobPriority {
+    fn is_normal(&self) -> bool {
+        *self == JobPriority::Normal
+    }
 }
 
 /// The `os` a job asks for a macOS sandbox with.
@@ -478,7 +502,7 @@ pub struct JobPull {
     /// ([`SANDBOX_ARCHIVE_MOST`]): past it, keep the sandbox and have
     /// later jobs in it pull the rest.
     pub paths: Vec<String>,
-    /// Where; else `folder` or the thread's. Outside own/working folder: asked.
+    /// Else `folder` or the thread's. Outside own/working folder: asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 }
@@ -518,7 +542,7 @@ pub struct JobPlacement {
 /// As `{}` reads: a new sandbox, sent the folder, destroyed once it ends.
 impl Default for JobSandbox {
     fn default() -> Self {
-        JobSandbox { provider: None, providers: None, sandbox: None, folder: None, upload: true, image: None, keep: false, snapshots: None, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
+        JobSandbox { provider: None, providers: None, sandbox: None, folder: None, upload: true, image: None, keep: false, snapshots: None, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, priority: JobPriority::Normal, os: None }
     }
 }
 
@@ -3492,6 +3516,19 @@ mod tests {
         }
         assert!(pull.contains("compressed: `keep`, split `paths`"), "{pull}");
         assert!(paths.contains(&format!("1-{PULL_PATHS_MOST} in the work folder")), "{paths}");
+    }
+
+    /// `priority` is normal unless `high` is said: a row or a call from
+    /// before it reads as it did, and one that leaves it out says nothing.
+    #[test]
+    fn priority_is_normal_unless_said() {
+        let read = |v: serde_json::Value| serde_json::from_value::<JobSandbox>(v);
+        assert_eq!(read(serde_json::json!({})).unwrap().priority, JobPriority::Normal);
+        assert_eq!(read(serde_json::json!({ "priority": "normal" })).unwrap(), JobSandbox::default());
+        assert!(serde_json::to_value(JobSandbox::default()).unwrap().get("priority").is_none());
+        let high = read(serde_json::json!({ "priority": "high" })).unwrap();
+        assert_eq!((high.priority, serde_json::to_value(&high).unwrap()["priority"].as_str()), (JobPriority::High, Some("high")));
+        assert!(read(serde_json::json!({ "priority": "urgent" })).is_err());
     }
 
     /// B128: what a model reads of `folder` and `upload` (each field's

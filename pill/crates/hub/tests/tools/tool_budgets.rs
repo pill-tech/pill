@@ -511,7 +511,10 @@ mod budget {
         // 2027-01-01 (itm_01MAJXDM4DYTWWB9GTXB7YJ8FQ): that a running
         // `sandbox` names its `provider` unless kept (+23 B); `place` and
         // `folder` say less by more. Was 4608 (4601).
-        ("job_start", 4608), // 4598
+        // 2027-01-01 (itm_01MAJC2K6XA6ADSGBXFCA1AW8S): its sandbox's
+        // `priority`, two words and one line (+108 B); its other words cut by
+        // 104 B. Was 4608 (4598).
+        ("job_start", 4608), // 4602
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification

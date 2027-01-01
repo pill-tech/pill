@@ -2097,7 +2097,7 @@ pub fn with_job_wait(input: &mut Value, tool: &str) {
         return;
     }
     let Some(properties) = input.as_object_mut().and_then(|schema| schema.get_mut("properties")).and_then(Value::as_object_mut) else { return };
-    properties.insert("wait_ms".into(), json!({ "type": "integer", "description": "Wait up to this long for its end, 5000-600000 ms (0, default: answer at once). Never stops it." }));
+    properties.insert("wait_ms".into(), json!({ "type": "integer", "description": "Wait for its end, 5000-600000 ms (default 0). Never stops it." }));
 }
 
 /// Why a `job_start` that asked to wait was not waited on: the job is

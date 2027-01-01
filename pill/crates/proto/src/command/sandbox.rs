@@ -177,7 +177,7 @@ pub struct JobStart {
     #[serde(default)]
     pub id: Option<JobId>,
     pub thread: ThreadId,
-    /// Runs under /bin/sh: wrap bashisms (pipefail) in bash -lc '…'. Over 8,000 characters: use a file.
+    /// Runs under /bin/sh: wrap bashisms in bash -lc '…'. Over 8,000 characters: a file.
     #[schemars(length(max = JOB_COMMAND_MOST))]
     pub command: String,
     /// The thread's own only. Not with `sandbox`.
@@ -187,7 +187,7 @@ pub struct JobStart {
     // so itself, all a model reads of it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<crate::sandbox_jobs::JobSandbox>,
-    /// Env var to a kept secret's name (`{"KEY": "name"}`), never shown.
+    /// Env var to a kept secret's name (`{"KEY": "name"}`).
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
     /// Approved ask giving a login in `secrets` its password.
@@ -198,7 +198,7 @@ pub struct JobStart {
     // nobody unless this says so (`reduce::job::start`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_end: Option<bool>,
-    /// Another machine (id or name, `places_list`) allowing remote commands. Not with `sandbox`.
+    /// Another machine (id/name, `places_list`) taking commands. Not with `sandbox`.
     // A name too (`hub::tools::job_node_named` makes it the id before the
     // record reads it): the schema says a string, never the id's pattern,
     // so a harness that checks its input sends a name as given.
@@ -208,7 +208,7 @@ pub struct JobStart {
     /// To run in (absolute or `~/...`); remote default: home. Not with `sandbox`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    /// Run only if already allowed: never asks.
+    /// Only if already allowed: never asks.
     // Left out of what is sent and kept while false, so a job asked before
     // it was and one that says `false` read as the same (`said_himself`).
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "is_false")]

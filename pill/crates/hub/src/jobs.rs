@@ -1704,7 +1704,10 @@ enum Unplaced {
 /// [`SpoolGate::wait_cap`] turns, so those left always go to jobs that
 /// would start at once. Each machine packs and reads at most `per_node` of
 /// its jobs' folders under turns at once ([`SpoolPermit::mark_fetched`]),
-/// so one slow machine never holds every turn.
+/// so one slow machine never holds every turn. A job of high priority goes
+/// ahead of its tier's others but those said to run next; one past its
+/// thread's share ([`crate::placement::Pace::per_thread_max_jobs`]) takes no
+/// turn until its thread has room, so one thread never holds every turn.
 struct SpoolGate {
     limit: usize,
     /// The most turns one machine's jobs hold while their folder is packed
@@ -1740,6 +1743,9 @@ struct SpoolLine {
     /// provider they may take ([`SpoolPermit::wait_bound`]). Never those of
     /// pinned jobs: they alone never make a provider contested.
     wait_bound: HashMap<pill_proto::SandboxProviderId, usize>,
+    /// Turns held by each thread's jobs, those run in kept sandboxes left
+    /// out: on their way to being counted in its share.
+    by_thread: HashMap<ThreadId, ThreadTurns>,
     /// The scheduler's change last admitted at ([`SpoolGate::admit_if_new`]):
     /// waiters woken by the same change never admit again.
     last_admitted_ver: Option<u64>,
@@ -1765,6 +1771,15 @@ struct SpoolLine {
     firsts: u64,
 }
 
+/// The turns one thread's jobs hold ([`SpoolLine::by_thread`]).
+#[derive(Clone, Copy, Default)]
+struct ThreadTurns {
+    /// Given to those a provider had room for.
+    bound: usize,
+    /// Given to those that would have waited for one.
+    waited: usize,
+}
+
 struct SpoolWaiter {
     seq: u64,
     /// The job it is for: none for one no `queue.run_next` reaches.
@@ -1787,9 +1802,10 @@ struct SpoolPlace {
 
 /// Where a waiting job stands in the order turns go
 /// ([`SpoolGate::order`]): its tier's rank, when it was said to run next
-/// (`u64::MAX` when never; the latest said, the smallest),
-/// its rank in its group, and when its group was last served.
-type SpoolKey = (u8, u64, usize, u64);
+/// (`u64::MAX` when never; the latest said, the smallest), whether it is of
+/// normal priority, its rank in its group, and when its group was last
+/// served (neither for one of high priority: the oldest goes first).
+type SpoolKey = (u8, u64, bool, usize, u64);
 
 /// How a waiting job stands for a turn, by what the scheduler says of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1805,6 +1821,24 @@ enum SpoolTier {
     /// provider), or it never gets one (none: it is failed as it wakes), or
     /// not until a pinned-only provider takes every job again (none).
     Held(Option<pill_proto::SandboxProviderId>),
+    /// It takes no turn now: its thread runs, or has on their way, as many
+    /// jobs as it may at once ([`SpoolGate::over_share`]).
+    ThreadFull,
+}
+
+/// How a job said to run next stands once free turns were given
+/// ([`SpoolGate::run_next`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SpoolRunNext {
+    /// It does not wait in this line: given a turn before, or not yet in it.
+    NotWaiting,
+    /// It was given its turn.
+    Admitted,
+    /// It waits for a turn, first of those alike.
+    Ranked,
+    /// It takes no turn for now ([`SpoolTier::Held`]): the provider it waits
+    /// for, and the kept sandbox there where it waits for that alone.
+    Held(Option<pill_proto::SandboxProviderId>, Option<String>),
 }
 
 impl SpoolTier {
@@ -1813,7 +1847,7 @@ impl SpoolTier {
         match self {
             SpoolTier::Now(_) => 0,
             SpoolTier::Wait => 1,
-            SpoolTier::Held(_) => 2,
+            SpoolTier::Held(_) | SpoolTier::ThreadFull => 2,
         }
     }
 }
@@ -1824,9 +1858,12 @@ struct SpoolLook {
     /// None for a gate blind to placement.
     probe: Option<crate::placement::Probe>,
     /// The providers it takes a slot of once one frees up
-    /// ([`crate::placement::Scheduler::probe_and_may_take`]): only for an
-    /// unpinned job that would wait.
+    /// ([`crate::placement::Look::takes`]): only for an unpinned job that
+    /// would wait.
     takes: Vec<pill_proto::SandboxProviderId>,
+    /// How many more jobs its thread may run
+    /// ([`crate::placement::Look::thread_left`]).
+    thread_left: Option<usize>,
 }
 
 /// What one pass over the line learned, never asked again within it.
@@ -1887,6 +1924,9 @@ struct SpoolPermit {
     /// it may take, counted ([`SpoolLine::wait_bound`]) until the turn is
     /// given back.
     wait_bound: Vec<pill_proto::SandboxProviderId>,
+    /// The thread it is counted for ([`SpoolLine::by_thread`]) until it is
+    /// given back: none for a job run in a kept sandbox.
+    thread: Option<ThreadId>,
 }
 
 impl SpoolPermit {
@@ -1997,21 +2037,38 @@ impl SpoolGate {
 
     /// `job`, waiting in the line, is said to run next: from now on it goes
     /// ahead of every other job of its tier (the latest said first) for the
-    /// next turn it may take, and free turns are given at once. Its tier
-    /// still holds (a job pinned to a provider with no room that no other
-    /// is after takes none), as do the wait cap and each machine's packs.
-    /// False: it does not wait in this line (given a turn already, or not
-    /// yet in it).
-    fn run_next(self: &Arc<Self>, job: &JobId) -> bool {
+    /// next turn it may take, is urgent
+    /// ([`crate::placement::Ask::urgent`]), and free turns are given at once.
+    /// Its tier still holds (a job pinned to a provider with no room that no
+    /// other is after takes none), as do the wait cap and each machine's
+    /// packs. Returns how it stands then.
+    fn run_next(self: &Arc<Self>, job: &JobId) -> SpoolRunNext {
         let mut line = self.line();
-        if !line.waiting.iter().any(|w| w.job.as_ref() == Some(job)) {
-            return false;
+        let Some(waiter) = line.waiting.iter_mut().find(|w| w.job.as_ref() == Some(job)) else { return SpoolRunNext::NotWaiting };
+        if let Some(place) = &mut waiter.place {
+            place.ask.run_next = true;
         }
         line.firsts += 1;
         let said = line.firsts;
         line.first.insert(job.clone(), said);
-        self.give(&mut line);
-        true
+        let mut pass = self.give(&mut line);
+        let order = match pass.order.take() {
+            Some(order) => order,
+            None => self.order(&line, &mut pass),
+        };
+        let Some((waiter, tier)) = order.into_iter().map(|(i, tier)| (&line.waiting[i], tier)).find(|(w, _)| w.job.as_ref() == Some(job)) else { return SpoolRunNext::Admitted };
+        match tier {
+            SpoolTier::Held(on) => SpoolRunNext::Held(on, waiter.place.as_ref().and_then(|p| p.ask.existing_sandbox.clone())),
+            SpoolTier::Now(_) | SpoolTier::Wait | SpoolTier::ThreadFull => SpoolRunNext::Ranked,
+        }
+    }
+
+    /// What keeps the job waiting as `seq` from a provider
+    /// ([`crate::placement::Scheduler::held_up_by`]). None: it waits for its
+    /// turn alone, or in no line that knows where it goes.
+    fn held_up_by(&self, seq: u64) -> Option<String> {
+        let ask = self.line().waiting.iter().find(|w| w.seq == seq)?.place.as_ref()?.ask.clone();
+        self.scheduler.as_ref()?.held_up_by(&ask)
     }
 
     /// How many wait ahead of the job waiting as `seq`
@@ -2061,7 +2118,8 @@ impl SpoolGate {
         for waiter in &line.waiting {
             // Whether or not others are after it: it waits for that one.
             let Some(ask) = waiter.place.as_ref().map(|p| &p.ask).filter(|ask| ask.pinned) else { continue };
-            if self.look(waiter, &line).probe == Some(crate::placement::Probe::Wait) {
+            let look = self.look(waiter, &line);
+            if look.probe == Some(crate::placement::Probe::Wait) && !Self::over_share(&line, waiter, &look) {
                 if let Some(provider) = ask.candidates.first() {
                     *held_on.entry(provider.clone()).or_default() += 1;
                 }
@@ -2078,14 +2136,15 @@ impl SpoolGate {
     }
 
     /// The most turns jobs that would wait for a provider hold at once:
-    /// with more than one provider, a quarter of the turns (at least one)
-    /// are kept for jobs a provider has room for now, so jobs waiting on a
-    /// busy one never hold up those another would start at once. One that
-    /// takes no heavy jobs counts too: a job may name it. With one provider
-    /// (or one turn), every turn.
+    /// with more than one provider, or one that keeps slots for urgent jobs
+    /// ([`crate::placement::RESERVED_HIGH_SLOTS`]), a quarter of the turns (at
+    /// least one) are kept for jobs a provider has room for now, so jobs
+    /// waiting on a busy one never hold up those another (or a slot kept)
+    /// would start at once. One that takes no heavy jobs counts too: a job may
+    /// name it. Else (or with one turn), every turn.
     fn wait_cap(&self) -> usize {
         match &self.scheduler {
-            Some(scheduler) if self.limit > 1 && scheduler.provider_count() > 1 => self.limit - (self.limit / 4).max(1),
+            Some(scheduler) if self.limit > 1 && (scheduler.provider_count() > 1 || scheduler.keeps_slots()) => self.limit - (self.limit / 4).max(1),
             _ => self.limit,
         }
     }
@@ -2105,8 +2164,23 @@ impl SpoolGate {
                 }
             }
         }
-        let (probe, takes) = scheduler.probe_and_may_take(&place.ask, &bound, &line.followup_bound);
-        SpoolLook { probe: Some(probe), takes }
+        let crate::placement::Look { probe, takes, thread_left } = scheduler.look(&place.ask, &bound, &line.followup_bound);
+        SpoolLook { probe: Some(probe), takes, thread_left }
+    }
+
+    /// Whether a waiting job is past its thread's share, its thread's jobs
+    /// that hold a turn counted: those a provider had room for alone, for one
+    /// that would start now (one waiting elsewhere is in no way of it); every
+    /// one, for one that would wait. So a thread's waiting jobs never hold
+    /// more turns than it may run.
+    fn over_share(line: &SpoolLine, waiter: &SpoolWaiter, look: &SpoolLook) -> bool {
+        let Some(left) = look.thread_left else { return false };
+        let turns = waiter.place.as_ref().and_then(|p| line.by_thread.get(p.ask.thread.as_ref()?)).copied().unwrap_or_default();
+        let on_their_way = match look.probe {
+            Some(crate::placement::Probe::Now(_)) => turns.bound,
+            _ => turns.bound + turns.waited,
+        };
+        on_their_way >= left
     }
 
     /// The providers with jobs after them that a job pinned there and
@@ -2123,7 +2197,9 @@ impl SpoolGate {
         let Some(scheduler) = self.scheduler.as_ref().filter(|_| line.waiting.iter().any(would_wait)) else { return HashSet::new() };
         let mut contested = queued.get_or_insert_with(|| scheduler.queued_providers()).clone();
         contested.extend(line.wait_bound.keys().cloned());
-        contested.extend(line.waiting.iter().filter_map(|w| looks.get(&w.seq)).flat_map(|look| look.takes.iter().cloned()));
+        // One past its thread's share is after no slot for now.
+        let after = line.waiting.iter().filter_map(|w| looks.get(&w.seq).filter(|look| !Self::over_share(line, w, look)));
+        contested.extend(after.flat_map(|look| look.takes.iter().cloned()));
         contested
     }
 
@@ -2132,9 +2208,13 @@ impl SpoolGate {
     /// already waits for that sandbox alone, never for a slot of its
     /// provider's: it takes no turn until its sandbox has room, whoever is
     /// after its provider. One that names no provider and has none left but
-    /// pinned-only ones takes none either: it may wait for days.
-    fn tier(waiter: &SpoolWaiter, look: Option<&SpoolLook>, contested: &HashSet<pill_proto::SandboxProviderId>) -> SpoolTier {
+    /// pinned-only ones takes none either: it may wait for days. Nor does one
+    /// past its thread's share, unless it never can be placed.
+    fn tier(line: &SpoolLine, waiter: &SpoolWaiter, look: Option<&SpoolLook>, contested: &HashSet<pill_proto::SandboxProviderId>) -> SpoolTier {
         use crate::placement::Probe;
+        if look.is_some_and(|look| !matches!(look.probe, Some(Probe::Never(_))) && Self::over_share(line, waiter, look)) {
+            return SpoolTier::ThreadFull;
+        }
         match look.and_then(|look| look.probe.as_ref()) {
             None => SpoolTier::Now(None),
             Some(Probe::Now(provider)) => SpoolTier::Now(Some(provider.clone())),
@@ -2155,6 +2235,7 @@ impl SpoolGate {
     /// to them: those a provider has room for, then those that would wait,
     /// then those that take none now; within each tier, those said to run
     /// next first (the latest said first, [`SpoolGate::run_next`]), then
+    /// those of high priority (the oldest first), then
     /// the fair order (as `crate::placement`'s `fair`), a job's rank being
     /// its group's turns held and its group's jobs ahead of it in the same
     /// tier or a better one (never one that takes no turn now). With each,
@@ -2170,7 +2251,7 @@ impl SpoolGate {
             }
         }
         let contested = self.contested(line, pass);
-        let tiered: Vec<SpoolTier> = line.waiting.iter().map(|w| Self::tier(w, pass.looks.get(&w.seq), &contested)).collect();
+        let tiered: Vec<SpoolTier> = line.waiting.iter().map(|w| Self::tier(line, w, pass.looks.get(&w.seq), &contested)).collect();
         let held: HashMap<&str, usize> = line.held_by.iter().map(|(g, n)| (g.as_str(), *n)).collect();
         let mut now_by: HashMap<&str, usize> = HashMap::new();
         for (w, tier) in line.waiting.iter().zip(&tiered) {
@@ -2192,7 +2273,7 @@ impl SpoolGate {
                 let seen = match tier {
                     SpoolTier::Now(_) => Some(&mut seen_now),
                     SpoolTier::Wait => Some(&mut seen_wait),
-                    SpoolTier::Held(_) => None,
+                    SpoolTier::Held(_) | SpoolTier::ThreadFull => None,
                 };
                 let rank = seen.map_or(0, |seen| {
                     let n = seen.entry(w.group.as_str()).or_default();
@@ -2200,7 +2281,9 @@ impl SpoolGate {
                     *n - 1
                 });
                 let first = w.job.as_ref().and_then(|job| line.first.get(job)).map_or(u64::MAX, |said| u64::MAX - 1 - said);
-                ((tier.rank(), first, rank, line.served.get(&w.group).copied().unwrap_or(0)), i, tier)
+                let high = w.place.as_ref().is_some_and(|p| p.ask.high_priority);
+                let (rank, served) = if high { (0, 0) } else { (rank, line.served.get(&w.group).copied().unwrap_or(0)) };
+                ((tier.rank(), first, !high, rank, served), i, tier)
             })
             .collect();
         // Stable: within a key, the one that came first.
@@ -2211,7 +2294,8 @@ impl SpoolGate {
     /// How many wait ahead of the job waiting as `seq`, in the order turns
     /// go. One that takes no turn until the provider it is pinned to has
     /// room waits behind those bound for that provider alone: turns going to
-    /// others never hold it up. None ahead of one no longer in the line.
+    /// others never hold it up. One past its thread's share waits behind its
+    /// thread's own alone. None ahead of one no longer in the line.
     /// The line is as `pass` left it: its order is taken when it has one.
     fn position(&self, line: &SpoolLine, seq: u64, pass: &mut SpoolPass) -> usize {
         if !line.waiting.iter().any(|w| w.seq == seq) {
@@ -2224,6 +2308,11 @@ impl SpoolGate {
         let Some(at) = order.iter().position(|&(i, _)| line.waiting[i].seq == seq) else { return 0 };
         match &order[at].1 {
             SpoolTier::Held(Some(on)) => order[..at].iter().filter(|(_, tier)| matches!(tier, SpoolTier::Now(Some(p)) | SpoolTier::Held(Some(p)) if p == on)).count(),
+            SpoolTier::ThreadFull => {
+                let thread = |i: usize| line.waiting[i].place.as_ref().filter(|p| p.ask.existing_sandbox.is_none()).and_then(|p| p.ask.thread.as_ref());
+                let own = thread(order[at].0);
+                order[..at].iter().filter(|(i, _)| thread(*i) == own).count()
+            }
             _ => at,
         }
     }
@@ -2252,7 +2341,7 @@ impl SpoolGate {
                 room && match tier {
                     SpoolTier::Now(_) => true,
                     SpoolTier::Wait => line.wait_held < wait_cap,
-                    SpoolTier::Held(_) => false,
+                    SpoolTier::Held(_) | SpoolTier::ThreadFull => false,
                 }
             });
             let Some((next, tier)) = next.cloned() else {
@@ -2272,13 +2361,18 @@ impl SpoolGate {
                 _ => None,
             };
             let unpinned = waiter.place.as_ref().is_some_and(|p| !p.ask.pinned);
-            let fetching = waiter.place.map(|p| p.node);
+            let (fetching, thread) = waiter.place.map(|p| (p.node, p.ask.thread.filter(|_| p.ask.existing_sandbox.is_none()))).unzip();
+            let thread = thread.flatten();
             if let Some(node) = &fetching {
                 *line.fetching_by.entry(node.clone()).or_default() += 1;
             }
             let waited = tier == SpoolTier::Wait;
             if waited {
                 line.wait_held += 1;
+            }
+            if let Some(thread) = &thread {
+                let turns = line.by_thread.entry(thread.clone()).or_default();
+                *if waited { &mut turns.waited } else { &mut turns.bound } += 1;
             }
             let bound = match tier {
                 SpoolTier::Now(provider) if followup_bound.is_none() => provider,
@@ -2301,7 +2395,7 @@ impl SpoolGate {
             line.given += 1;
             let given = line.given;
             line.served.insert(waiter.group.clone(), given);
-            let permit = SpoolPermit { gate: Some(self.clone()), group: waiter.group, fetching, waited, bound, unpinned, followup_bound, wait_bound };
+            let permit = SpoolPermit { gate: Some(self.clone()), group: waiter.group, fetching, waited, bound, unpinned, followup_bound, wait_bound, thread };
             if let Err(mut permit) = waiter.tx.send(permit) {
                 permit.gate = None;
                 Self::let_go(line, &permit);
@@ -2345,6 +2439,15 @@ impl SpoolGate {
     fn unbind(line: &mut SpoolLine, permit: &SpoolPermit) {
         if permit.waited {
             line.wait_held = line.wait_held.saturating_sub(1);
+        }
+        if let Some(thread) = &permit.thread {
+            if let Some(turns) = line.by_thread.get_mut(thread) {
+                let n = if permit.waited { &mut turns.waited } else { &mut turns.bound };
+                *n = n.saturating_sub(1);
+                if turns.bound + turns.waited == 0 {
+                    line.by_thread.remove(thread);
+                }
+            }
         }
         let uncount = |counts: &mut HashMap<pill_proto::SandboxProviderId, usize>, provider: &pill_proto::SandboxProviderId| {
             if let Some(n) = counts.get_mut(provider) {
@@ -3303,6 +3406,20 @@ const OWNER_GONE_LINE: &str = "sandbox: its thread was archived or removed; it s
 /// What a sandbox job not started yet prints when it is said to run next
 /// (`queue.run_next`, B122): `job_output` shows the bump.
 const RUN_NEXT_LINE: &str = "sandbox: marked to run next (first in line for the next free slot)\n";
+
+/// The same of one that takes no turn for now ([`SpoolRunNext::Held`]):
+/// what it waits for, `name` its provider's.
+fn run_next_held_line(name: Option<&str>, sandbox: Option<&str>) -> String {
+    match (name, sandbox) {
+        (_, Some(sandbox)) => format!("sandbox: marked to run next (held while sandbox `{sandbox}` is busy; first in line once it has room)\n"),
+        (Some(name), None) => format!("sandbox: marked to run next (held while {name} is full or cooling; first in line once a slot opens)\n"),
+        (None, None) => "sandbox: marked to run next (held — no eligible provider available right now)\n".into(),
+    }
+}
+
+/// What a job asked for with high priority says when whoever started it may
+/// not ask for that ([`Jobs::high_priority`]).
+const PRIORITY_LOWERED_LINE: &str = "sandbox: priority=high is reserved for Hive/member-directed threads; running as normal\n";
 
 /// Each reason once, in the order first given.
 fn once_each(whys: &[String]) -> Vec<String> {
@@ -6068,7 +6185,7 @@ impl Jobs {
             let grant = match (noted.phase, &provider) {
                 (crate::sandboxes::ActivePhase::Running, Some(provider)) if noted.exited.is_none() => {
                     setup.scheduler.configure(workspace.as_ref());
-                    Some(setup.scheduler.attach(provider.id.clone(), noted.project.clone().unwrap_or_else(|| row.thread.to_string()), asked.sandbox.clone()))
+                    Some(setup.scheduler.attach(provider.id.clone(), noted.project.clone().unwrap_or_else(|| row.thread.to_string()), Some(row.thread.clone()), asked.sandbox.clone()))
                 }
                 _ => None,
             };
@@ -7294,6 +7411,30 @@ impl Jobs {
         });
     }
 
+    /// Whether a sandbox job runs with the high priority it asks for: one
+    /// the member started himself, or whose starter was on his word, or a
+    /// project's Hive's. Asked for by any other, it runs as normal and says
+    /// so, rather than fail.
+    async fn high_priority(&self, row: &Job, asked: &JobSandbox) -> bool {
+        if asked.priority != pill_proto::sandbox_jobs::JobPriority::High {
+            return false;
+        }
+        // The hub's local key alone is anyone's on its machine: no word of
+        // the member's.
+        if row.directed_by.is_some() || (matches!(row.by, Some(pill_proto::Actor::Member { .. })) && !row.local_key) {
+            return true;
+        }
+        let starter = match &row.by {
+            Some(pill_proto::Actor::Thread { thread }) => thread.clone(),
+            _ => row.thread.clone(),
+        };
+        let hive = self.record.read(move |store| store.find::<Thread>(starter.as_str())?.map_or(Ok(false), |thread| crate::board::is_hive_thread(store, &thread))).await.unwrap_or(false);
+        if !hive {
+            self.printed(&row.id, JobStream::Stderr, PRIORITY_LOWERED_LINE.into());
+        }
+        hive
+    }
+
     /// The record took a `queue.run_next` of a sandbox job not started
     /// yet: it goes first in the scheduler's line, now if it waits for a
     /// provider, else whenever it next asks for one (after its folder is
@@ -7308,18 +7449,22 @@ impl Jobs {
             let marked = inner.run_next.insert(job.clone());
             (inner.tickets.get(job).copied(), marked)
         };
-        // Said once: said again (or while its folder is still packed), it
-        // is put first again, the latest said first, with no second line.
-        if marked {
-            self.printed(job, JobStream::Stderr, RUN_NEXT_LINE.into());
-        }
+        let mut line = RUN_NEXT_LINE.to_owned();
         if let Some(setup) = self.sandboxes.get() {
             // Wherever it waits now: the uploads' line, or the scheduler's.
             // Neither yet: it is put first as it joins one.
-            setup.spool.run_next(job);
+            if let SpoolRunNext::Held(provider, sandbox) = setup.spool.run_next(job) {
+                let name = provider.and_then(|id| setup.scheduler.provider_name(&id));
+                line = run_next_held_line(name.as_deref(), sandbox.as_deref());
+            }
             if let Some(ticket) = ticket {
                 setup.scheduler.run_next(ticket);
             }
+        }
+        // Said once: said again (or while its folder is still packed), it
+        // is put first again, the latest said first, with no second line.
+        if marked {
+            self.printed(job, JobStream::Stderr, line);
         }
         true
     }
@@ -7784,6 +7929,8 @@ impl Jobs {
         // down for that shape alone (None: for every job).
         let capacity_key = capacity_shape_key(asked);
         let group = placed.project.clone().unwrap_or_else(|| row.thread.to_string());
+        let high_priority = self.high_priority(row, asked).await;
+        let run_next = || self.inner().run_next.contains(&row.id);
         let (jobs, id) = (self.clone(), row.id.clone());
         let printed = move |stream: JobStream, text: String| jobs.printed(&id, stream, text);
         // A provider that failed its check is passed over from the start: one
@@ -7833,7 +7980,7 @@ impl Jobs {
             }
         }
         if !passed.is_empty() {
-            let asks = Ask { group: group.clone(), candidates: candidates.iter().map(|p| p.id.clone()).collect(), pinned, overflow: asked.overflow, out: out.clone(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.clone(), spooled: false, existing_sandbox: asked.sandbox.clone() };
+            let asks = Ask { group: group.clone(), thread: Some(row.thread.clone()), high_priority, run_next: run_next(), candidates: candidates.iter().map(|p| p.id.clone()).collect(), pinned, overflow: asked.overflow, out: out.clone(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.clone(), spooled: false, existing_sandbox: asked.sandbox.clone() };
             // None to go to now (each cooling down, say): the first it waits for.
             let next = scheduler.elsewhere(&asks).ok().and_then(|id| candidates.iter().find(|p| p.id == id)).unwrap_or(&candidates[first]);
             for what in passed {
@@ -7949,7 +8096,7 @@ impl Jobs {
                     // provider, its archive is here already. Given by where
                     // it would go: one that can never be placed fails now,
                     // packing nothing.
-                    let place = SpoolPlace { ask: Ask { group: group.clone(), candidates: candidates.iter().map(|p| p.id.clone()).collect(), pinned, overflow: asked.overflow, out: out.clone(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.clone(), spooled: false, existing_sandbox: asked.sandbox.clone() }, node: node.clone() };
+                    let place = SpoolPlace { ask: Ask { group: group.clone(), thread: Some(row.thread.clone()), high_priority, run_next: run_next(), candidates: candidates.iter().map(|p| p.id.clone()).collect(), pinned, overflow: asked.overflow, out: out.clone(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.clone(), spooled: false, existing_sandbox: asked.sandbox.clone() }, node: node.clone() };
                     let asks = place.ask.clone();
                     match self.spool_turn(&setup, row, &group, place, stop).await {
                         Ok(turn) => spooled.permit = Some(turn),
@@ -8046,7 +8193,7 @@ impl Jobs {
             // wait it is said to have had).
             let since = tokio::time::Instant::now();
             let packed = folder.is_some();
-            let ask_now = |out: &HashMap<pill_proto::SandboxProviderId, Out>, not_before: Option<tokio::time::Instant>| Ask { group: group.clone(), candidates: candidates.iter().map(|p| p.id.clone()).collect(), pinned, overflow: asked.overflow, out: out.clone(), since, not_before, capacity_key: capacity_key.clone(), spooled: packed, existing_sandbox: asked.sandbox.clone() };
+            let ask_now = |out: &HashMap<pill_proto::SandboxProviderId, Out>, not_before: Option<tokio::time::Instant>| Ask { group: group.clone(), thread: Some(row.thread.clone()), high_priority, run_next: run_next(), candidates: candidates.iter().map(|p| p.id.clone()).collect(), pinned, overflow: asked.overflow, out: out.clone(), since, not_before, capacity_key: capacity_key.clone(), spooled: packed, existing_sandbox: asked.sandbox.clone() };
             let mut not_before: Option<tokio::time::Instant> = None;
             let mut unpauses = setup.sandboxes.unpauses();
             // The providers a fresh sandbox was made on once already, its
@@ -9964,8 +10111,9 @@ impl Jobs {
     /// next); `Err(NoTurn::Refused)` once it can never be placed
     /// ([`crate::placement::Probe::Never`]), before it joins the line or
     /// while it waits, its folder never packed. A turn free at once says
-    /// nothing; one waited for says it waits for an upload spool slot and
-    /// how many wait ahead of it (or which provider it waits out as
+    /// nothing; one waited for says it waits for an upload spool slot, how
+    /// many wait ahead of it and what keeps it from a provider, if anything
+    /// does ([`SpoolGate::held_up_by`]) (or which provider it waits out as
     /// pinned-only), every so often that it still waits, and once its turn
     /// came, after how long.
     ///
@@ -10026,13 +10174,18 @@ impl Jobs {
             // Put first since it joined: said from where it stands now.
             ahead = gate.ahead(seq);
         }
-        // How many wait ahead of it; or, with only pinned-only providers
-        // left to it, that: it takes no turn until one's time is up, however
-        // many do.
+        // How many wait ahead of it, and what keeps it from a provider where
+        // that is no turn (the provider full, its thread's share); or, with
+        // only pinned-only providers left to it, that: it takes no turn until
+        // one's time is up, however many do.
         let slots = |n: usize| match placing.as_ref().and_then(|(scheduler, ask)| scheduler.pinned_only_wait(ask)) {
             Some(why) => format!(" ({why})"),
-            None if n == 0 => String::new(),
-            None => format!(" ({n} ahead)"),
+            None => match (n, gate.held_up_by(seq)) {
+                (0, None) => String::new(),
+                (0, Some(why)) => format!(" ({why})"),
+                (_, None) => format!(" ({n} ahead)"),
+                (_, Some(why)) => format!(" ({n} ahead — {why})"),
+            },
         };
         let a = if what == "upload" { "an" } else { "a" };
         self.printed(job, JobStream::Stderr, format!("sandbox: waiting for {a} {what} spool slot{}\n", slots(ahead)));
@@ -13024,7 +13177,7 @@ mod tests {
     /// The pace tests run sandbox jobs at: looked at often, and a failed
     /// destroy tried again soon.
     fn test_pace(at_once: usize, progress_every: Duration) -> SandboxPace {
-        let placement = crate::placement::Pace { cooldown: Duration::from_millis(150), breaker_after: 3, breaker_open: Duration::from_secs(2), requeue_most: Duration::from_millis(900), tick: Duration::from_millis(20), save_every: Duration::from_millis(200), followup_at_once: crate::placement::DEFAULT_FOLLOWUP_AT_ONCE };
+        let placement = crate::placement::Pace { cooldown: Duration::from_millis(150), breaker_after: 3, breaker_open: Duration::from_secs(2), requeue_most: Duration::from_millis(900), tick: Duration::from_millis(20), save_every: Duration::from_millis(200), followup_at_once: crate::placement::DEFAULT_FOLLOWUP_AT_ONCE, per_thread_max_jobs: usize::MAX };
         SandboxPace { look_every: Duration::from_millis(40), running_within: crate::sandboxes::RUNNING_WITHIN, at_once: Some(at_once), retry_destroys_first: Duration::from_millis(100), retry_destroys: Duration::from_millis(200), creates: CreatesPace { every: Duration::from_millis(50), settle_after: SETTLE_AFTER, give_up: SETTLE_AFTER * 5, ..CreatesPace::DEFAULT }, progress_every, early_most: Duration::ZERO, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement }
     }
 
@@ -18229,7 +18382,7 @@ esac
             } else {
                 std::fs::remove_file(primary.join("pill-sandbox-mock")).unwrap();
             }
-            let held = at_cap.then(|| parts.scheduler.attach(second.clone(), "another".into(), None));
+            let held = at_cap.then(|| parts.scheduler.attach(second.clone(), "another".into(), None, None));
             if !at_cap {
                 parts.scheduler.capacity_exhausted(&second);
             }
@@ -18275,7 +18428,7 @@ esac
             until("Primary is asked", || creates(&primary) == 1).await;
             // Primary's one slot is another's from before the job is turned
             // away until long after it would ask again.
-            let held = jobs.sandboxes.get().unwrap().scheduler.attach(first.clone(), "another".into(), None);
+            let held = jobs.sandboxes.get().unwrap().scheduler.attach(first.clone(), "another".into(), None, None);
             std::fs::remove_file(&gate).unwrap();
             until("it asks again", || all_text(&jobs, &job).contains("asking again in ")).await;
             tokio::time::sleep(most + Duration::from_millis(1_500)).await;
@@ -18911,7 +19064,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let job = w.sandbox_job("echo ran", json!({ "provider": first, "upload": false, "image": "medium" })).await;
         jobs.start(job.clone()).await;
         let scheduler = jobs.sandboxes.get().unwrap().scheduler.clone();
-        let pinned = |capacity_key: Option<&str>| Ask { group: "g".into(), candidates: vec![first.clone()], pinned: true, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.map(str::to_owned), spooled: false, existing_sandbox: None };
+        let pinned = |capacity_key: Option<&str>| Ask { group: "g".into(), thread: None, high_priority: false, run_next: false, candidates: vec![first.clone()], pinned: true, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.map(str::to_owned), spooled: false, existing_sandbox: None };
         until("turned away once", || all_text(&jobs, &job).contains("asking again in ")).await;
         // Primary cools down for `medium` alone: a default-shape job pinned
         // to it would start there now (whenever it is looked at), one of
@@ -18972,7 +19125,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         jobs.start(job.clone()).await;
         until("turned away once", || all_text(&jobs, &job).contains("asking again in ")).await;
         let scheduler = jobs.sandboxes.get().unwrap().scheduler.clone();
-        let pinned = |capacity_key: Option<&str>| Ask { group: "g".into(), candidates: vec![first.clone()], pinned: true, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.map(str::to_owned), spooled: false, existing_sandbox: None };
+        let pinned = |capacity_key: Option<&str>| Ask { group: "g".into(), thread: None, high_priority: false, run_next: false, candidates: vec![first.clone()], pinned: true, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.map(str::to_owned), spooled: false, existing_sandbox: None };
         assert_eq!(scheduler.probe(&pinned(None)), Probe::Wait, "a default-shape job is held back too");
         assert_eq!(scheduler.probe(&pinned(Some("size=large"))), Probe::Wait, "and any other shape");
         assert!(scheduler.status()["providers"][0]["cooling_s"].is_u64(), "said as the provider's own: {}", scheduler.status());
@@ -22286,8 +22439,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         for _ in 0..2 {
             sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: packing the folder on its machine\n").await);
         }
-        sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot\n").await);
-        sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (1 ahead)\n").await);
+        sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (workspace full at 1/1 running)\n").await);
+        sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (1 ahead — workspace full at 1/1 running)\n").await);
         // The first two are packed and read, and wait for the busy slot.
         let (answered, most) = w.answer_until(&jobs, &folder, "both read wait for a slot", || sending[..2].iter().all(|j| all_text(&jobs, j).contains("waiting for a free slot"))).await;
         assert!(most <= 2, "{most} archives on the hub at once");
@@ -22303,7 +22456,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             assert!(!answered.iter().any(|c| packs(c, job)), "its machine was asked nothing");
             assert_eq!(w.row(job).await.state, JobState::Queued);
         }
-        assert!(all_text(&jobs, &sending[3]).contains("sandbox: still waiting for an upload spool slot (1 ahead)\n"), "{}", all_text(&jobs, &sending[3]));
+        assert!(all_text(&jobs, &sending[3]).contains("sandbox: still waiting for an upload spool slot (1 ahead — workspace full at 1/1 running)\n"), "{}", all_text(&jobs, &sending[3]));
         assert_eq!(spool.counts(), (2, 2, 2));
         // The slot is let go: each job given it lets its turn go, the next in
         // line is packed, and every one runs. Archives on the hub at once:
@@ -22386,7 +22539,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let thread = w.thread_on_the_node().await;
         let read = started_saying(&mut w, &jobs, &thread, "sandbox: packing the folder on its machine\n").await;
         w.answer_until(&jobs, &folder, "its folder read waits for a slot", || all_text(&jobs, &read).contains("waiting for a free slot")).await;
-        let held = started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot\n").await;
+        let held = started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (workspace full at 1/1 running)\n").await;
         assert_eq!(spool.counts(), (1, 1, 1), "the only turn is held");
         let bare = w.sandbox_job_of(&thread, "echo bare", json!({ "upload": false })).await;
         jobs.start(bare.clone()).await;
@@ -22428,9 +22581,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let thread = w.thread_on_the_node().await;
         let read = started_saying(&mut w, &jobs, &thread, "sandbox: packing the folder on its machine\n").await;
         w.answer_until(&jobs, &folder, "its folder read waits for a slot", || all_text(&jobs, &read).contains("waiting for a free slot")).await;
-        let stopped = started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot\n").await;
-        let failing = started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (1 ahead)\n").await;
-        let last = started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (2 ahead)\n").await;
+        let stopped = started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (workspace full at 1/1 running)\n").await;
+        let failing = started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (1 ahead — workspace full at 1/1 running)\n").await;
+        let last = started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (2 ahead — workspace full at 1/1 running)\n").await;
         let unwound = |job: &JobId| !jobs.inner().stops.contains_key(job);
         // Stopped while it waits for a turn: nothing packed, nothing made.
         w.member(Command::JobStop(pill_proto::command::OnJob { job: stopped.clone() })).await;
@@ -22850,23 +23003,23 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let (mut middle, _) = gate.ask_for(Some(&job(2)), "c", None);
         let (mut newest, ahead) = gate.ask_for(Some(&job(3)), "b", None);
         assert_eq!(ahead, 2, "fair order before: b's second after c's first");
-        assert!(gate.run_next(&job(3)));
+        assert_ne!(gate.run_next(&job(3)), SpoolRunNext::NotWaiting);
         assert_eq!((gate.ahead(newest.seq), gate.ahead(oldest.seq), gate.ahead(middle.seq)), (0, 1, 2), "the job said to run next is first");
-        assert!(gate.run_next(&job(2)));
+        assert_ne!(gate.run_next(&job(2)), SpoolRunNext::NotWaiting);
         assert_eq!((gate.ahead(middle.seq), gate.ahead(newest.seq), gate.ahead(oldest.seq)), (0, 1, 2), "the latest said first");
-        assert!(!gate.run_next(&job(9)), "a job not in the line");
-        assert!(!gate.run_next(&job(0)), "a job holding a turn is in no line");
+        assert_eq!(gate.run_next(&job(9)), SpoolRunNext::NotWaiting, "a job not in the line");
+        assert_eq!(gate.run_next(&job(0)), SpoolRunNext::NotWaiting, "a job holding a turn is in no line");
         drop(held);
         let middle_turn = middle.rx.try_recv().expect("the latest said takes the turn freed");
         assert!(oldest.rx.try_recv().is_err() && newest.rx.try_recv().is_err());
-        assert!(!gate.run_next(&job(2)), "given its turn, it waits no more");
+        assert_eq!(gate.run_next(&job(2)), SpoolRunNext::NotWaiting, "given its turn, it waits no more");
         drop(middle_turn);
         let newest_turn = newest.rx.try_recv().expect("then the other said to run next, ahead of the oldest");
         assert!(oldest.rx.try_recv().is_err());
         assert!(gate.line().first.is_empty(), "every mark let go with its turn");
         // One said to run next that leaves the line lets its mark go too.
         let (gone, _) = gate.ask_for(Some(&job(4)), "d", None);
-        assert!(gate.run_next(&job(4)));
+        assert_ne!(gate.run_next(&job(4)), SpoolRunNext::NotWaiting);
         drop(gone);
         assert!(gate.line().first.is_empty(), "let go as it leaves");
         drop(newest_turn);
@@ -22894,10 +23047,10 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let (burst, other) = (w.thread_on_the_node().await, w.thread_on_the_node().await);
         let first = started_saying(&mut w, &jobs, &burst, "sandbox: packing the folder on its machine\n").await;
         w.answer_until(&jobs, &folder, "its folder read waits for a slot", || all_text(&jobs, &first).contains("waiting for a free slot")).await;
-        let second = started_saying(&mut w, &jobs, &burst, "sandbox: waiting for an upload spool slot\n").await;
-        let third = started_saying(&mut w, &jobs, &burst, "sandbox: waiting for an upload spool slot (1 ahead)\n").await;
+        let second = started_saying(&mut w, &jobs, &burst, "sandbox: waiting for an upload spool slot (workspace full at 1/1 running)\n").await;
+        let third = started_saying(&mut w, &jobs, &burst, "sandbox: waiting for an upload spool slot (1 ahead — workspace full at 1/1 running)\n").await;
         // The other holds no turn: nobody is ahead of it.
-        let lone = started_saying(&mut w, &jobs, &other, "sandbox: waiting for an upload spool slot\n").await;
+        let lone = started_saying(&mut w, &jobs, &other, "sandbox: waiting for an upload spool slot (workspace full at 1/1 running)\n").await;
         assert_eq!(spool.counts(), (1, 3, 1));
         std::fs::remove_file(&gate).unwrap();
         let all = [first.clone(), second.clone(), third.clone(), lone.clone()];
@@ -23102,7 +23255,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         all.push(started_saying(&mut w, &jobs, &thread, waits).await);
         until("the pinned job packs", || all_text(&jobs, &before).contains("sandbox: packing the folder on its machine\n")).await;
         all.push(started_saying(&mut w, &jobs, &thread, waits).await);
-        let during = started_asking(&mut w, &jobs, &thread, pin, "sandbox: waiting for an upload spool slot (2 ahead)\n").await;
+        let during = started_asking(&mut w, &jobs, &thread, pin, "sandbox: waiting for an upload spool slot (2 ahead — Mock full at 1/1 running)\n").await;
         all.push(during.clone());
         for _ in 0..4 {
             all.push(started_saying(&mut w, &jobs, &thread, waits).await);
@@ -23113,7 +23266,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let said = still(&all_text(&jobs, &during));
         until("it says it still waits", || still(&all_text(&jobs, &during)) > said + 1).await;
         let text = all_text(&jobs, &during);
-        assert_eq!(text.matches("sandbox: still waiting for an upload spool slot (2 ahead)\n").count(), still(&text), "never more ahead of it as more come: {text}");
+        assert_eq!(text.matches("sandbox: still waiting for an upload spool slot (2 ahead — Mock full at 1/1 running)\n").count(), still(&text), "never more ahead of it as more come: {text}");
         std::fs::remove_file(&gate).unwrap();
         let (answered, _) = w.answer_until(&jobs, &folder, "every job ended", || all.iter().all(|j| !jobs.inner().stops.contains_key(j))).await;
         let packed: Vec<&JobId> = answered.iter().filter_map(|c| all.iter().find(|j| packs(c, j))).collect();
@@ -23720,7 +23873,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             }
             let before = creates_asked(&primary);
             let (_stop, stop) = watch::channel(stopped);
-            let ask = crate::placement::Ask { group: "g".into(), candidates: providers.iter().map(|p| p.id.clone()).collect(), pinned: false, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
+            let ask = crate::placement::Ask { group: "g".into(), thread: None, high_priority: false, run_next: false, candidates: providers.iter().map(|p| p.id.clone()).collect(), pinned: false, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
             let early = jobs.create_early(&setup, &row, &asked, &placed, &providers, ask, &w.node, &[], &stop).await;
             assert_eq!((early.is_some(), setup.scheduler.running().0), (begun, usize::from(begun)), "{case}");
             if let Some(early) = early {
@@ -23758,8 +23911,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         for _ in 0..2 {
             sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: packing the folder on its machine\n").await);
         }
-        sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot\n").await);
-        sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (1 ahead)\n").await);
+        sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (workspace full at 1/1 running)\n").await);
+        sending.push(started_saying(&mut w, &jobs, &thread, "sandbox: waiting for an upload spool slot (1 ahead — workspace full at 1/1 running)\n").await);
         tokio::time::sleep(Duration::from_millis(1100)).await;
         let digest = jobs.sandbox_queue_digest().await.unwrap();
         assert_eq!((digest.spool_waiting, digest.spool_packing), (2, 2), "{digest:?}");
@@ -23808,7 +23961,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             let (scheduler, _notices) = Scheduler::new(16, crate::placement::Pace::default(), None);
             scheduler.configure(Some(&w));
             // A is full; B runs two.
-            let ask = |pinned: bool, on: &[u8]| Ask { group: "g".into(), candidates: on.iter().map(|n| id(*n)).collect(), pinned, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
+            let ask = |pinned: bool, on: &[u8]| Ask { group: "g".into(), thread: None, high_priority: false, run_next: false, candidates: on.iter().map(|n| id(*n)).collect(), pinned, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
             let mut running = scheduler.ask(ask(true, &[1]));
             let _grant = running.try_take().expect("A has room");
             let gate = SpoolGate::placed(4, 2, scheduler.clone());
@@ -24003,14 +24156,14 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             let job = |n: u8| JobId::parse(&format!("job_01JD00000000000000000000{n:02}")).unwrap();
             let join = |n: u8, pinned: bool, on: &[u8]| gate.ask_for(Some(&job(n)), "g", Some(SpoolPlace { ask: ask(pinned, on), node: IdGen::new().id(8) })).0;
             let alone = join(0, true, &[1]);
-            assert!(gate.run_next(&job(0)));
+            assert_eq!(gate.run_next(&job(0)), SpoolRunNext::Held(Some(pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap()), None));
             assert_eq!(gate.counts(), (0, 1, 0), "alone on A: run next or not, no turn");
             drop(alone);
             let turn = join(1, false, &[1, 2]).rx.try_recv().expect("the only turn for those that would wait");
             let mut older: Vec<SpoolWait> = (2..5).map(|n| join(n, false, &[1, 2])).collect();
             let mut pinned = join(5, true, &[1]);
             assert_eq!(gate.ahead(pinned.seq), 3);
-            assert!(gate.run_next(&job(5)));
+            assert_ne!(gate.run_next(&job(5)), SpoolRunNext::NotWaiting);
             assert_eq!((gate.ahead(pinned.seq), gate.ahead(older[0].seq)), (0, 1));
             drop(turn);
             assert!(pinned.rx.try_recv().is_ok(), "the next turn freed is its own");
@@ -24075,7 +24228,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let place = || Some(SpoolPlace { ask: ask(false, &[1]), node: IdGen::new().id(8) });
         let _turn = gate.ask_at("g", place()).0.rx.try_recv().expect("the only turn for those that would wait");
         let _older: Vec<SpoolWait> = (0..3).map(|_| gate.ask_at("g", place()).0).collect();
-        for (marked, said) in [(false, "sandbox: waiting for an upload spool slot (3 ahead)\n"), (true, "sandbox: waiting for an upload spool slot\n")] {
+        for (marked, said) in [(false, "sandbox: waiting for an upload spool slot (3 ahead — A full at 1/1 running)\n"), (true, "sandbox: waiting for an upload spool slot (A full at 1/1 running)\n")] {
             let job = w.sandbox_job("true", json!({ "upload": false })).await;
             jobs.inner().jobs.entry(job.clone()).or_default();
             if marked {
@@ -24185,9 +24338,220 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
         let (scheduler, _notices) = crate::placement::Scheduler::new(16, crate::placement::Pace::default(), None);
         scheduler.configure(Some(&w));
-        let ask = move |pinned: bool, on: &[u8]| crate::placement::Ask { group: "g".into(), candidates: on.iter().map(|n| id(*n)).collect(), pinned, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
+        let ask = move |pinned: bool, on: &[u8]| crate::placement::Ask { group: "g".into(), thread: None, high_priority: false, run_next: false, candidates: on.iter().map(|n| id(*n)).collect(), pinned, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
         let grant = scheduler.ask(ask(true, &[1])).try_take().expect("A has room");
         (scheduler, grant, ask, id)
+    }
+
+    /// A job for thread `n` ([`spool_world`]'s `a`).
+    fn for_thread(n: u8, a: crate::placement::Ask) -> crate::placement::Ask {
+        crate::placement::Ask { thread: Some(ThreadId::parse(&format!("thr_01JD00000000000000000000{n:02}")).unwrap()), ..a }
+    }
+
+    /// One provider that keeps slots for urgent jobs keeps turns for them
+    /// too: with its others full and a crowd waiting, a job of high priority
+    /// has its turn at once. With every slot taken it goes ahead of the
+    /// crowd, behind one said to run next.
+    #[test]
+    fn a_high_priority_job_has_its_upload_turn_ahead_of_every_normal_one() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let id = pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap();
+            let mut w: Workspace = serde_json::from_value(json!({ "name": "W", "rev": 1, "created_rev": 1 })).unwrap();
+            w.sandbox_providers.push(serde_json::from_value(json!({ "id": id, "name": "A", "kind": "custom", "plugin": "/opt/p1", "added_at": 1, "use_for_heavy_jobs": true })).unwrap());
+            w.sandbox_jobs.providers.insert(id.clone(), pill_proto::places::ProviderJobLimits { max_jobs: Some(pill_proto::places::JobCap::Count(16)), ..Default::default() });
+            let (scheduler, _notices) = crate::placement::Scheduler::new(16, crate::placement::Pace::default(), None);
+            scheduler.configure(Some(&w));
+            let ask = |high_priority: bool| crate::placement::Ask { group: "g".into(), thread: None, high_priority, run_next: false, candidates: vec![id.clone()], pinned: false, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
+            let mut running: Vec<crate::placement::Grant> = (0..14).map(|_| scheduler.ask(ask(false)).try_take().expect("a slot")).collect();
+            let gate = SpoolGate::placed(PRE_SLOT_SPOOL_PERMITS, PACKS_PER_NODE, scheduler.clone());
+            assert_eq!(gate.wait_cap(), 12, "a quarter is kept, though there is one provider");
+            let job = |n: u8| JobId::parse(&format!("job_01JD00000000000000000000{n:02}")).unwrap();
+            let join = |n: u8, high: bool| gate.ask_for(Some(&job(n)), "g", Some(SpoolPlace { ask: ask(high), node: IdGen::new().id(8) }));
+            let crowd: Vec<SpoolWait> = (0..20).map(|n| join(n, false).0).collect();
+            assert_eq!(gate.counts(), (12, 8, 12));
+            assert_eq!(gate.held_up_by(crowd[19].seq).as_deref(), Some("A full at 14/16 running, 2 kept for high-priority jobs"));
+            let (mut urgent, ahead) = join(30, true);
+            assert_eq!(ahead, 0);
+            let turn = urgent.rx.try_recv().expect("a kept slot, and a turn for it");
+            running.push(scheduler.ask(ask(true)).try_take().expect("its slot"));
+            drop(turn);
+            running.push(scheduler.ask(ask(true)).try_take().expect("the last"));
+            // All 16 run: it waits, ahead of the crowd.
+            let (older, newer) = (join(31, true), join(32, true));
+            assert_eq!((older.1, newer.1, gate.ahead(crowd[12].seq)), (0, 1, 2), "the oldest of them first");
+            assert_eq!(gate.held_up_by(older.0.seq).as_deref(), Some("A full at 16/16 running"));
+            assert_eq!(gate.run_next(&job(19)), SpoolRunNext::Ranked);
+            assert_eq!((gate.ahead(crowd[19].seq), gate.ahead(older.0.seq)), (0, 1), "said to run next goes before them");
+        });
+    }
+
+    /// A thread's jobs hold no more upload turns than it may run jobs: past
+    /// them it waits behind its own alone, taking none, while another
+    /// thread's has one at once; whether its provider has room or is full.
+    #[test]
+    fn one_threads_jobs_never_hold_every_upload_turn() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            for (a_max, full) in [(9, false), (1, true)] {
+                let (scheduler, _grant, ask, id) = spool_world(a_max, 8);
+                let gate = SpoolGate::placed(16, 16, scheduler.clone());
+                let join = |thread: u8| gate.ask_at("g", Some(SpoolPlace { ask: for_thread(thread, ask(false, &[1])), node: IdGen::new().id(8) }));
+                let mut many: Vec<SpoolWait> = (0..6).map(|_| join(1).0).collect();
+                assert_eq!(gate.counts(), (3, 3, 3), "full: {full}");
+                assert_eq!((gate.ahead(many[3].seq), gate.ahead(many[5].seq)), (0, 2), "behind its own alone");
+                let (mut other, ahead) = join(2);
+                assert_eq!(ahead, 0);
+                assert!(other.rx.try_recv().is_ok(), "another thread's, at once (full: {full})");
+                // One of its turns given back is its next one's.
+                let turns: Vec<SpoolPermit> = many.iter_mut().filter_map(|w| w.rx.try_recv().ok()).collect();
+                assert_eq!(turns.len(), 3);
+                drop(turns.into_iter().next());
+                assert_eq!(many[3..].iter_mut().filter_map(|w| w.rx.try_recv().ok()).count(), 3, "each gives its own back as it is looked at here");
+                assert!(gate.line().by_thread.is_empty(), "every turn let go");
+                // Three of its own run: no turn for a fourth, and why.
+                if !full {
+                    let running: Vec<crate::placement::Grant> = (0..3).map(|_| scheduler.ask(for_thread(1, ask(true, &[1]))).try_take().expect("A has room")).collect();
+                    let (mut next, _) = join(1);
+                    assert!(next.rx.try_recv().is_err());
+                    assert_eq!(gate.held_up_by(next.seq).as_deref(), Some("this thread already runs 3 jobs at once"));
+                    assert!(gate.snapshot().held_on.is_empty(), "it waits on no provider");
+                    drop(running);
+                    gate.admit_if_new(None, None);
+                    assert_eq!(next.rx.try_recv().ok().and_then(|turn| turn.bound.clone()), Some(id(1)));
+                }
+            }
+        });
+    }
+
+    /// Who may ask for high priority: the member, a thread on his word, a
+    /// project's Hive. Any other thread's job runs as normal and says so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn high_priority_is_the_members_and_the_hives_alone() {
+        let mut w = World::new("sandbox-priority-who").await;
+        let jobs = w.jobs(START_WITHIN);
+        let project = w.made("project.create", json!({ "name": "Shop" })).await;
+        let (hive, job) = w.thread_job(Some(&project)).await;
+        let (worker, _) = w.thread_job(None).await;
+        jobs.inner().jobs.entry(job.clone()).or_default();
+        let by = |thread: &ThreadId| Some(pill_proto::Actor::Thread { thread: thread.clone() });
+        let asked = JobSandbox { priority: pill_proto::sandbox_jobs::JobPriority::High, ..JobSandbox::default() };
+        let row = w.row(&job).await;
+        let member = row.by.clone();
+        assert!(matches!(member, Some(pill_proto::Actor::Member { .. })), "the premise");
+        let directed = Some(pill_proto::DirectAuth { member: w.owner.clone(), depth: 0, root_thread: Some(worker.clone()) });
+        let of_worker = Job { thread: worker.clone(), by: by(&worker), ..row.clone() };
+        for (what, row) in [
+            ("the member's own", row.clone()),
+            ("a worker's on his word", Job { directed_by: directed, ..of_worker.clone() }),
+            ("the Hive's", Job { by: by(&hive), ..row.clone() }),
+            ("the Hive's for a worker", Job { by: by(&hive), ..of_worker.clone() }),
+        ] {
+            assert!(jobs.high_priority(&row, &asked).await, "{what}");
+        }
+        assert!(!all_text(&jobs, &job).contains("priority"), "{}", all_text(&jobs, &job));
+        for (what, row) in [("a worker's", of_worker.clone()), ("a worker's for the Hive", Job { by: by(&worker), ..row.clone() }), ("the local key's alone", Job { local_key: true, by: member, ..of_worker })] {
+            let said = all_text(&jobs, &job).matches(PRIORITY_LOWERED_LINE).count();
+            assert!(!jobs.high_priority(&row, &asked).await, "{what}");
+            assert_eq!(all_text(&jobs, &job).matches(PRIORITY_LOWERED_LINE).count(), said + 1, "{what}");
+            assert!(!jobs.high_priority(&row, &JobSandbox::default()).await);
+            assert_eq!(all_text(&jobs, &job).matches(PRIORITY_LOWERED_LINE).count(), said + 1, "{what}: a normal one says nothing");
+        }
+    }
+
+    /// A job asked for with high priority runs before one that waited
+    /// longer, with nobody saying it is to run next.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_high_priority_sandbox_job_runs_before_those_that_waited_longer() {
+        let mut w = World::new("sandbox-priority-first").await;
+        let (jobs, plugin, _) = w.sandboxed_with(1, false).await;
+        let gate = w.dir.join("priority-gate");
+        std::fs::write(&gate, "").unwrap();
+        let mut order = Vec::new();
+        for (command, sandbox) in [(held_while(&gate), json!({ "upload": false })), ("echo normal".into(), json!({ "upload": false })), ("echo high".into(), json!({ "upload": false, "priority": "high" }))] {
+            let job = w.sandbox_job(&command, sandbox).await;
+            jobs.start(job.clone()).await;
+            if order.is_empty() {
+                until_state(&w, &job, JobState::Running).await;
+            } else {
+                until("it waits", || all_text(&jobs, &job).contains("waiting for a free slot (")).await;
+            }
+            order.push(job);
+        }
+        assert!(all_text(&jobs, &order[2]).contains("; 0 waiting ahead of it)"), "{}", all_text(&jobs, &order[2]));
+        std::fs::remove_file(&gate).unwrap();
+        for job in &order {
+            assert_eq!(w.ended(job).await.state, JobState::Done, "{}", all_text(&jobs, job));
+        }
+        order.swap(1, 2);
+        assert_eq!(lines(&plugin.join("made")), order.iter().map(|job| made_for(&jobs, job)).collect::<Vec<_>>());
+    }
+
+    /// A thread's fourth sandbox job waits though the provider has room, and
+    /// says why; it starts once one of the three ends.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_fourth_sandbox_job_waits_for_one_of_its_own() {
+        let mut w = World::new("sandbox-thread-share").await;
+        let pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        let placement = crate::placement::Pace { per_thread_max_jobs: crate::placement::PER_THREAD_MAX_JOBS, ..pace.placement.clone() };
+        let (jobs, _, _) = w.sandboxed_at(SandboxPace { placement, ..pace }, false).await;
+        let mock = w.provider_id("Mock").await;
+        let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": mock, "max_jobs": 8 } })).unwrap();
+        assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        let (gate, last) = (w.dir.join("share-gate"), w.dir.join("share-last"));
+        std::fs::write(&gate, "").unwrap();
+        std::fs::write(&last, "").unwrap();
+        let thread = w.thread_on_the_node().await;
+        let mut own = Vec::new();
+        for gate in [&gate, &last, &last] {
+            let job = w.sandbox_job_of(&thread, &held_while(gate), json!({ "upload": false })).await;
+            jobs.start(job.clone()).await;
+            until_state(&w, &job, JobState::Running).await;
+            own.push(job);
+        }
+        let fourth = w.sandbox_job_of(&thread, "echo fourth", json!({ "upload": false })).await;
+        jobs.start(fourth.clone()).await;
+        until("it says what it waits for", || all_text(&jobs, &fourth).contains("sandbox: waiting for a free slot (this thread already runs 3 jobs at once; 0 waiting ahead of it)\n")).await;
+        let other = w.sandbox_job("echo other", json!({ "upload": false })).await;
+        jobs.start(other.clone()).await;
+        assert_eq!(w.ended(&other).await.state, JobState::Done, "another thread's runs meanwhile: {}", all_text(&jobs, &other));
+        assert_eq!(w.row(&fourth).await.state, JobState::Queued);
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&fourth).await.state, JobState::Done, "{}", all_text(&jobs, &fourth));
+        std::fs::remove_file(&last).unwrap();
+        for job in &own {
+            assert_eq!(w.ended(job).await.state, JobState::Done);
+        }
+    }
+
+    /// A job pinned to a full provider said to run next says it is held
+    /// until that one has room, once: never that it is first in line for the
+    /// next free slot, which it may not take.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pinned_job_said_to_run_next_says_what_holds_it() {
+        let mut w = World::new("spool-run-next-held").await;
+        let (jobs, _, _, machine) = w.two_providers_paced(test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY)).await;
+        std::fs::write(machine.folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        let first = w.provider_id("Primary").await;
+        let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": first, "max_jobs": 1 } })).unwrap();
+        assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        let gate = w.dir.join("run-next-held-gate");
+        std::fs::write(&gate, "").unwrap();
+        let holder = w.sandbox_job(&held_while(&gate), json!({ "provider": first, "upload": false })).await;
+        jobs.start(holder.clone()).await;
+        until_state(&w, &holder, JobState::Running).await;
+        let thread = w.thread_on_the_node().await;
+        let pinned = started_asking(&mut w, &jobs, &thread, json!({ "provider": first }), "sandbox: waiting for an upload spool slot (Primary full at 1/1 running)\n").await;
+        assert!(jobs.run_next(&pinned) && jobs.run_next(&pinned));
+        let text = all_text(&jobs, &pinned);
+        assert_eq!(text.matches("sandbox: marked to run next (held while Primary is full or cooling; first in line once a slot opens)\n").count(), 1, "{text}");
+        assert!(!text.contains(RUN_NEXT_LINE), "{text}");
+        std::fs::remove_file(&gate).unwrap();
+        w.answer_until(&jobs, &machine.folder, "the pinned job ended", || !jobs.inner().stops.contains_key(&pinned)).await;
+        assert_eq!(w.ended(&pinned).await.state, JobState::Done, "{}", all_text(&jobs, &pinned));
     }
 
     /// Jobs sending a folder into a kept sandbox count toward that sandbox
